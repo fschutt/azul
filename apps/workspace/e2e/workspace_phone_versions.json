@@ -211,7 +211,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Last checked 3 days ago."
+        "text": "Last checked 3 days ago"
       },
       {
         "op": "assert_response",

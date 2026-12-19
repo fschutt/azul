@@ -477,5 +477,4 @@ fn the_english_words_of_the_upgrade_say_what_they_must() {
     assert_eq!(say_("azworkspace-upgrade-go"), "Upgrade now");
     assert!(say_("azworkspace-upgrade-change-once").contains("does not try again by itself"));
     assert!(say_("azworkspace-upgrade-change-pause").contains("Senders try again later"));
-    assert!(!say_("azworkspace-upgrade-card-note").to_lowercase().contains("one-click"));
 }

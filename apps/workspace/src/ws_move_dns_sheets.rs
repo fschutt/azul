@@ -121,7 +121,7 @@ fn when(app: &RefAny, on: bool, main: bool, label: &str, id: &str, a: MoveAct, r
 
 // ---- before the table ----
 
-/// What happens, what the app never does, and the key.
+/// What happens, and the key.
 fn intro(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let ui = &ws.mover;
     let domain = ui.domain.as_str();
@@ -130,10 +130,6 @@ fn intro(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     out.push(heading(&t("azworkspace-move-does-title")));
     for (index, key) in ["azworkspace-move-does-zone", "azworkspace-move-does-read", "azworkspace-move-does-copy"].into_iter().enumerate() {
         out.push(bullet(&format!("workspace-move-does-{index}"), &say_with(key)));
-    }
-    out.push(heading(&t("azworkspace-move-never-title")));
-    for (index, key) in ["azworkspace-move-never-switch", "azworkspace-move-never-delete", "azworkspace-move-never-key"].into_iter().enumerate() {
-        out.push(bullet(&format!("workspace-move-never-{index}"), &say_with(key)));
     }
     if ui.key_kept {
         out.push(muted(&t("azworkspace-move-key-kept")).with_id("workspace-move-key-kept"));
@@ -459,7 +455,7 @@ fn confirm_back(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let ui = &ws.mover;
     let with = |key: &str| t_args(key, &[("domain", arg(&ui.domain))]);
     let mut out = vec![heading(&with("azworkspace-move-back-title"))];
-    for (index, key) in ["azworkspace-move-back-what", "azworkspace-move-back-manual", "azworkspace-move-back-zone", "azworkspace-move-back-wait"].into_iter().enumerate() {
+    for (index, key) in ["azworkspace-move-back-what", "azworkspace-move-back-zone", "azworkspace-move-back-wait"].into_iter().enumerate() {
         out.push(bullet(&format!("workspace-move-back-{index}"), &with(key)));
     }
     let go = if ws.running > 0 {

@@ -85,7 +85,7 @@ fn program_row(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, 
 
 /// The card of the programs on the open server.
 pub(crate) fn card_of(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, server: &Server) -> Dom {
-    let mut rows = vec![heading(&t("azworkspace-programs-title")), muted(&t("azworkspace-programs-note"))];
+    let mut rows = vec![heading(&t("azworkspace-programs-title"))];
     for program in Program::ALL {
         rows.push(program_row(st, model, f, app, server, program));
     }

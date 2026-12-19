@@ -35,7 +35,7 @@ fn foot(app: &RefAny, go: Dom) -> Dom {
 }
 
 fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    let mut rows = vec![muted(&t("azworkspace-drive-sheet-lead"))];
+    let mut rows: Vec<Dom> = Vec::new();
     rows.extend(said(ws));
     let drafts = &ws.drafts.drive;
     rows.push(field(app, Field::Drive(DriveField::Bucket), &drafts.bucket, "azworkspace-drive-bucket", "azworkspace-drive-bucket-placeholder", "workspace-drive-bucket", "gap: 3px;"));

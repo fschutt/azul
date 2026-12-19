@@ -161,7 +161,7 @@ fn versions(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &s
         return vec![muted(&t("azworkspace-pages-none-open"))];
     };
     let may = f.may_manage_servers(model);
-    let mut rows = vec![heading(&page.name), plain(&t("azworkspace-pages-versions-lead"))];
+    let mut rows = vec![heading(&page.name)];
     rows.extend(said_words(f.notice));
     if page.versions.is_empty() {
         rows.push(muted(&t("azworkspace-pages-versions-none")));

@@ -53,11 +53,11 @@ fn manager(ws: Ws) -> Manager {
 // ---- the pages ----
 
 #[test]
-fn the_first_page_says_what_happens_and_what_never_does_and_has_the_field_for_the_key() {
+fn the_first_page_says_what_happens_and_has_the_field_for_the_key() {
     let _words = crate::l10n::in_english();
     let (_ws, dom) = page_of("sheet-move-intro");
     has(&dom, &["workspace-move-sheet", "workspace-move-domain", "workspace-move-lead", "workspace-move-does-0", "workspace-move-does-1", "workspace-move-does-2"]);
-    has(&dom, &["workspace-move-never-0", "workspace-move-never-1", "workspace-move-never-2", "workspace-move-key", "workspace-move-start", "workspace-move-close"]);
+    has(&dom, &["workspace-move-key", "workspace-move-start", "workspace-move-close"]);
     has_not(&dom, &["workspace-move-key-kept", "workspace-move-table", "workspace-move-problem", "workspace-move-stepline"]);
 }
 
@@ -166,7 +166,7 @@ fn the_end_says_what_stays_and_still_offers_the_way_back() {
 fn go_back_has_a_page_that_says_what_it_does_and_a_page_with_the_old_servers() {
     let _words = crate::l10n::in_english();
     let (_ws, dom) = page_of("sheet-move-back-confirm");
-    has(&dom, &["workspace-move-back-0", "workspace-move-back-1", "workspace-move-back-2", "workspace-move-back-3", "workspace-move-back-go", "workspace-move-cancel"]);
+    has(&dom, &["workspace-move-back-0", "workspace-move-back-1", "workspace-move-back-2", "workspace-move-back-go", "workspace-move-cancel"]);
     let (ws, dom) = page_of("sheet-move-back-done");
     assert_eq!(ws.mover.phase, Phase::Back);
     has(&dom, &["workspace-move-gone-lead", "workspace-move-old-0", "workspace-move-old-copy-0", "workspace-move-again", "workspace-move-close"]);
@@ -314,18 +314,14 @@ fn every_key_of_the_section_is_in_both_languages() {
 }
 
 #[test]
-fn the_english_words_say_what_each_button_does_and_what_the_app_never_does() {
+fn the_english_words_say_what_each_button_does() {
     let _words = crate::l10n::in_english();
     let with = |key: &str| t_args(key, &[("domain", Arg::from("shop.example")), ("count", Arg::from(6_usize))]);
     assert!(with("azworkspace-move-confirm-what").contains("adds 6 lines"));
     assert!(with("azworkspace-move-confirm-what").contains("shop.example"));
     assert!(with("azworkspace-move-confirm-go").contains("6 lines"));
     assert!(with("azworkspace-move-confirm-no-change").contains("old name servers still answer"));
-    assert!(with("azworkspace-move-never-switch").contains("never changes the name servers"));
-    assert!(with("azworkspace-move-never-delete").contains("never deletes the zone"));
-    assert!(with("azworkspace-move-never-key").contains("key store"));
     assert!(with("azworkspace-move-does-zone").contains("Creates a pending Cloudflare DNS zone for shop.example"));
-    assert!(with("azworkspace-move-back-manual").contains("Only you can"));
     assert!(t("azworkspace-move-start").contains("zone"), "the button says that it makes the zone");
     assert!(t("azworkspace-move-switched").contains("changed"));
 }

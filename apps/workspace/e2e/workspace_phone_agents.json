@@ -79,10 +79,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-agents-note"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-agent-row-0"
       },
       {

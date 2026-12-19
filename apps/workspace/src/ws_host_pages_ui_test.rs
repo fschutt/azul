@@ -199,7 +199,7 @@ fn the_pages_vms_tab_lists_the_machines_with_an_add_button_and_the_note() {
     let _words = crate::l10n::in_english();
     let m = manager(1);
     let dom = page(&m, &app());
-    for id in ["workspace-page-pagesvms", "workspace-pagesvm-add", "workspace-pagesvm-note", "workspace-pagesvm-row-0", "workspace-pagesvm-row-2", "workspace-pagesvm-open-0"] {
+    for id in ["workspace-page-pagesvms", "workspace-pagesvm-add", "workspace-pagesvm-row-0", "workspace-pagesvm-row-2", "workspace-pagesvm-open-0"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-pagesvm-row-3"));
@@ -224,7 +224,7 @@ fn the_links_tab_lists_the_link_pages_with_what_can_be_done_with_each() {
     let _words = crate::l10n::in_english();
     let m = manager(2);
     let dom = page(&m, &app());
-    for id in ["workspace-page-links", "workspace-links-note", "workspace-link-row-0", "workspace-link-row-2", "workspace-link-paste-0", "workspace-link-remove-0", "workspace-link-paste-1"] {
+    for id in ["workspace-page-links", "workspace-link-row-0", "workspace-link-row-2", "workspace-link-paste-0", "workspace-link-remove-0", "workspace-link-paste-1"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-link-row-3"));

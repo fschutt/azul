@@ -18,7 +18,7 @@ use crate::{
     ws::Field,
     ws_actions::Act,
     ws_lines::{self, mail_state, setup_steps, Line, MailState, Place, StepState},
-    ws_look::{self, button, card, code, controls, dot, field, grey_dot, heading, line_row, muted, frame_page, plain, primary},
+    ws_look::{self, button, card, controls, dot, field, grey_dot, heading, line_row, muted, frame_page, plain, primary},
     ws_nav::{Section, View},
     Manager,
 };
@@ -93,18 +93,16 @@ fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         children.push(line_row(&id, level, &person.name, &format!("{} - {} - {}", person.address(), t(role_words(person.role)), words), end));
     }
     let has_domain = !ws.workspace.domains.is_empty();
-    children.push(card(
-        "workspace-add-person",
-        vec![
-            heading(&t("azworkspace-person-add-title")),
-            muted(&t(if has_domain { "azworkspace-person-add-note" } else { "azworkspace-person-needs-domain" })),
-            controls(vec![
-                field(app, Field::PersonName, &ws.drafts.person_name, "azworkspace-person-name", "azworkspace-person-name-placeholder", "workspace-person-name", "gap: 3px; flex-grow: 1; min-width: 160px;"),
-                field(app, Field::PersonLocal, &ws.drafts.person_local, "azworkspace-person-local", "azworkspace-person-local-placeholder", "workspace-person-local", "gap: 3px; flex-grow: 1; min-width: 140px;"),
-                primary(app, "azworkspace-person-add", "workspace-person-add", Act::AddPerson),
-            ]),
-        ],
-    ));
+    let mut add = vec![heading(&t("azworkspace-person-add-title"))];
+    if !has_domain {
+        add.push(muted(&t("azworkspace-person-needs-domain")));
+    }
+    add.push(controls(vec![
+        field(app, Field::PersonName, &ws.drafts.person_name, "azworkspace-person-name", "azworkspace-person-name-placeholder", "workspace-person-name", "gap: 3px; flex-grow: 1; min-width: 160px;"),
+        field(app, Field::PersonLocal, &ws.drafts.person_local, "azworkspace-person-local", "azworkspace-person-local-placeholder", "workspace-person-local", "gap: 3px; flex-grow: 1; min-width: 140px;"),
+        primary(app, "azworkspace-person-add", "workspace-person-add", Act::AddPerson),
+    ]));
+    children.push(card("workspace-add-person", add));
     frame_page("workspace-page-mailboxes", children)
 }
 
@@ -148,7 +146,6 @@ fn setup(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         );
     }
     children.push(pieces::column("gap: 8px;", rows));
-    children.push(plain(&t("azworkspace-setup-note")));
     frame_page("workspace-page-setup", children)
 }
 
@@ -162,7 +159,7 @@ fn health(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         rows.push(line_row(&id, line.level, &line.source, &text, end.into_iter().collect()));
     }
     if rows.is_empty() {
-        rows.push(card("workspace-health-fine", vec![plain(&t("azworkspace-overview-nothing")), code(&t("azworkspace-health-note"))]));
+        rows.push(card("workspace-health-fine", vec![plain(&t("azworkspace-overview-nothing"))]));
     }
     let mut children = vec![pieces::column("gap: 8px;", rows)];
     children.extend(on_the_server(m, app));

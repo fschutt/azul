@@ -194,7 +194,7 @@ pub(crate) enum Field {
     ServerUser,
     KeyText,
     Domain,
-    /// A name the user would like ("I do not have a domain yet").
+    /// A name the user would like ("I have no domain yet").
     Idea,
     /// The key pasted for Cloudflare. In memory only.
     CfToken,
@@ -242,7 +242,7 @@ pub(crate) struct Drafts {
     /// A pasted private key. In memory only: never in `workspace.json`, a log or a command line.
     pub(crate) key_text: String,
     pub(crate) domain: String,
-    /// A name the user would like to buy, typed on the page "I do not have a domain yet".
+    /// A name the user would like to buy, typed on the page "I have no domain yet".
     pub(crate) idea: String,
     /// The key pasted for Cloudflare: in memory only, never in `workspace.json`, a log or a command line.
     pub(crate) cf_token: String,

@@ -77,7 +77,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Not checked yet."
+        "text": "Not checked yet"
       },
       {
         "op": "assert_response",

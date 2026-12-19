@@ -770,7 +770,6 @@ fn secret_rows(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let drafts = &ws.drafts.mail;
     vec![
         secret_field(app, Field::Mail(MailField::RelaySecret), &drafts.relay_secret, "azworkspace-relay-secret", "azworkspace-relay-secret-placeholder", "workspace-relay-secret", "gap: 3px; max-width: 420px;"),
-        muted(&t("azworkspace-relay-secret-stays")),
     ]
 }
 

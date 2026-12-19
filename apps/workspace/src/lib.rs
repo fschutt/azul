@@ -83,6 +83,7 @@ mod ws_jobs;
 mod ws_keystore;
 mod ws_lines;
 mod ws_login;
+mod ws_login_art;
 mod ws_login_ui;
 mod ws_look;
 mod ws_mail;
@@ -459,7 +460,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         // the art of the login screen is decoded once, when the screen is first shown
         if guard.ws.login.shown() && !guard.ws.login_art_tried {
             guard.ws.login_art_tried = true;
-            guard.ws.login_art = ws_login_ui::decode_art();
+            let (month, day) = guard.ws.login.day;
+            guard.ws.login_art = ws_login_art::decode(ws_login_art::of(month, day));
         }
     }
     let Some(guard) = data.downcast_ref::<Manager>() else {

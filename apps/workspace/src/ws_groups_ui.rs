@@ -404,7 +404,7 @@ fn rules(ws: &Ws, app: &RefAny, group: &Group) -> Dom {
             "azworkspace-groups-not-allowed",
         ));
     }
-    pieces::column("gap: 6px;", vec![pieces::flex_row("gap: 8px; align-items: center;", head), rules_table(ws, group), muted(&t("azworkspace-groups-note-rules"))])
+    pieces::column("gap: 6px;", vec![pieces::flex_row("gap: 8px; align-items: center;", head), rules_table(ws, group)])
 }
 
 /// The open group: what a desktop shows beside the tree and a phone in its sheet.
@@ -421,15 +421,12 @@ pub(crate) fn detail(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     let state_tint = if group.state == GroupState::Active { GREEN } else { GREY };
     title.push(tag(&ws_look::say(&group.state.label()), state_tint));
     children.push(pieces::flex_row("gap: 8px; align-items: center; flex-wrap: wrap;", title));
-    if group.kind == GroupKind::Everyone {
-        children.push(plain(&t("azworkspace-groups-everyone-lead")));
-    } else {
+    if group.kind != GroupKind::Everyone {
         children.extend(buttons(ws, app, group));
     }
     children.extend(end_row(ws, app, group));
     children.push(members(ws, app, group));
     children.push(rules(ws, app, group));
-    children.push(muted(&t("azworkspace-groups-note-up")));
     card("workspace-group-detail", children)
 }
 
@@ -484,7 +481,6 @@ fn file_card(ws: &Ws, app: &RefAny) -> Dom {
     if !may {
         rows.push(muted(&t("azworkspace-groups-not-allowed")).with_id("workspace-groups-file-not-allowed"));
     }
-    rows.push(muted(&t("azworkspace-groups-file-key-note")).with_id("workspace-groups-file-key-note"));
     card("workspace-groups-file", rows)
 }
 

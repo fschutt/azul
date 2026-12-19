@@ -109,7 +109,6 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     };
     let mut children = vec![
         controls(vec![connect, button(app, "azworkspace-stores-reload", "workspace-store-reload", act(SecretsAct::Reload))]),
-        card("workspace-stores-note", vec![plain(&t("azworkspace-stores-intro"))]),
     ];
     if let Err(words) = &allowed {
         children.push(muted(&ws_look::say(words)).with_id("workspace-stores-not-allowed"));

@@ -314,20 +314,6 @@ impl Step {
         }
     }
 
-    /// The banner's subtitle (a message key; empty: none).
-    #[must_use]
-    pub const fn subtitle_key(self) -> &'static str {
-        match self {
-            Step::Welcome | Step::Finish => "",
-            Step::PackageManager => "azworkspace-subtitle-package-manager",
-            Step::Destination => "azworkspace-subtitle-destination",
-            Step::Components => "azworkspace-subtitle-components",
-            Step::Channel => "azworkspace-subtitle-channel",
-            Step::Ready => "azworkspace-subtitle-ready",
-            Step::Installing => "azworkspace-subtitle-installing",
-        }
-    }
-
     /// The name scripts and `--screen` know the step by.
     #[must_use]
     pub const fn name(self) -> &'static str {

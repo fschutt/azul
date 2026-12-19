@@ -65,7 +65,7 @@ fn connect(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         .iter()
         .map(|kind| chip(app, &ws_look::say(&kind.label()), &format!("workspace-store-kind-{}", kind.id()), act(SecretsAct::PickKind(*kind)), ui.kind == *kind))
         .collect();
-    let mut rows = vec![muted(&t("azworkspace-store-connect-intro")), pieces::flex_row("gap: 6px; flex-wrap: wrap;", kinds)];
+    let mut rows = vec![pieces::flex_row("gap: 6px; flex-wrap: wrap;", kinds)];
     rows.extend(said(ws));
     rows.push(field(app, input(SecretField::StoreName), &drafts.store_name, "azworkspace-store-name", "azworkspace-store-name-ph", "workspace-store-name", "gap: 3px;"));
     rows.push(muted(&t_args("azworkspace-store-name-rule", &[("max", Arg::from(caps.target_chars))])));
@@ -160,7 +160,6 @@ fn shown(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows = vec![who(&value.key, value.version)];
     rows.extend(said(ws));
     rows.push(code_block("workspace-kept-value-shown", value.value.as_str()));
-    rows.push(muted(&t("azworkspace-kept-shown-note")));
     rows.push(controls(vec![primary(app, "azworkspace-kept-hide", "workspace-kept-hide", act(SecretsAct::Hide))]));
     rows
 }

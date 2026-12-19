@@ -48,7 +48,6 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
     if !may {
         rows.push(muted(&t("azworkspace-runners-not-allowed")).with_id("workspace-publish-not-allowed"));
     }
-    rows.push(muted(&t("azworkspace-publish-key-note")).with_id("workspace-publish-key-note"));
     card("workspace-publish", rows)
 }
 

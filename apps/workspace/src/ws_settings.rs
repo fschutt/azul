@@ -7,7 +7,6 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::account;
 
 use crate::{
     storage,
@@ -40,7 +39,6 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
     let mut rows = account_rows(m, app);
     rows.extend([
         heading(&t("azworkspace-services-title")),
-        plain(&t("azworkspace-services-note")),
         card(
             "workspace-services-list",
             vec![
@@ -52,7 +50,7 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
             ],
         ),
         heading(&t("azworkspace-notify-title")),
-        card("workspace-services-notify", vec![crate::ws_host_mesh::notify_switch(ws, app), muted(&t("azworkspace-notify-note"))]),
+        card("workspace-services-notify", vec![crate::ws_host_mesh::notify_switch(ws, app)]),
     ]);
     frame_page("workspace-page-services", rows)
 }
@@ -60,14 +58,13 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
 /// The account that signed in and "Sign out", at the top of the page. A sample run has no login and shows none.
 fn account_rows(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let login = &m.ws.login;
-    let Some(id) = login.signed_in_id().filter(|_| login.required) else { return Vec::new() };
+    let Some(label) = login.account_label().filter(|_| login.required) else { return Vec::new() };
     vec![
         heading(&t("azworkspace-account-title")),
         card(
             "workspace-account",
             vec![
-                plain(&t_args("azworkspace-login-account", &[("id", Arg::from(account::short_id(id)))])),
-                muted(&t("azworkspace-account-note")),
+                plain(&t_args("azworkspace-login-account", &[("id", Arg::from(label))])),
                 button(app, "azworkspace-account-sign-out", "workspace-account-sign-out", Act::Login(LoginAct::SignOut)),
             ],
         ),

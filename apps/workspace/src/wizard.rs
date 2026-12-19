@@ -194,7 +194,6 @@ fn components_page(rows: &[ComponentRow]) -> WizardComponentsPage {
         })
         .collect();
     WizardComponentsPage::create(WizardComponentVec::from_vec(components))
-        .with_intro(s(&t("azworkspace-components-intro")))
         .with_total_label(s(&t("azworkspace-space-required")))
 }
 
@@ -315,21 +314,15 @@ fn manager_summary(w: &Wizard, pm: PackageManager) -> Dom {
         .map(|e| e.name)
         .collect();
     WizardSummaryPage::create(StringPairVec::from_vec(Vec::new()))
-        .with_intro(s(&t_args("azworkspace-ready-manager-intro", &[("manager", Arg::from(pm.name()))])))
         .with_row(s(&t("azworkspace-ready-apps")), s(&names.join(", ")))
         .with_row(s(&t("azworkspace-ready-command")), s(&pm.install_command(&w.selected())))
         .dom()
 }
 
-/// The welcome page's words: what Setup does, how the apps are checked (said only as far as it is
-/// true of this build), and what to click.
+/// The welcome page's words: what Setup does and how the apps are checked (said only as far as it is
+/// true of this build).
 fn welcome_text(m: &Manager) -> String {
-    format!(
-        "{}\n\n{}\n\n{}",
-        t("azworkspace-welcome-text"),
-        t(model::Proof::of(m.keys, &m.updates).welcome_key()),
-        t("azworkspace-welcome-next")
-    )
+    format!("{}\n\n{}", t("azworkspace-welcome-text"), t(model::Proof::of(m.keys, &m.updates).welcome_key()))
 }
 
 /// The current page and the reason Next is held on it (empty: it may go).
@@ -357,7 +350,6 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
         Step::Destination => {
             let mut p =
                 WizardDestinationPage::create(s(&w.path), needed_bytes(&w.selected()))
-                    .with_intro(s(&t("azworkspace-destination-intro")))
                     .with_labels(
                         s(&t("azworkspace-destination-field")),
                         s(&t("azworkspace-browse")),
@@ -427,7 +419,6 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
                 .filter(|_| model::has_source(&m.updates))
                 .unwrap_or_else(|| t("azworkspace-source-unset"));
             let p = WizardSummaryPage::create(StringPairVec::from_vec(Vec::new()))
-                .with_intro(s(&t("azworkspace-ready-intro")))
                 .with_row(s(&t("azworkspace-ready-folder")), s(&w.path))
                 .with_row(s(&t("azworkspace-ready-apps")), s(&names.join(", ")))
                 .with_row(s(&t("azworkspace-ready-channel")), s(&channel))
@@ -483,11 +474,6 @@ pub(crate) fn wizard(m: &Manager, app: &RefAny) -> Dom {
     let (page, reason) = page(m, app);
     let labels: Vec<AzString> = w.steps.iter().map(|st| s(&t(st.label_key()))).collect();
     let index = w.steps.iter().position(|st| *st == w.step).unwrap_or(0);
-    let subtitle = if w.step.subtitle_key().is_empty() {
-        String::new()
-    } else {
-        t(w.step.subtitle_key())
-    };
     WizardLayout::create(s(&t("azworkspace-wizard-title")), StringVec::from_vec(labels))
         .with_current_step(index)
         .with_style(if w.step.is_outer() {
@@ -495,7 +481,6 @@ pub(crate) fn wizard(m: &Manager, app: &RefAny) -> Dom {
         } else {
             WizardLayoutStyle::Banner
         })
-        .with_subtitle(s(&subtitle))
         .with_icon(s("install_desktop"))
         .with_labels(
             s(&t("azworkspace-button-back")),

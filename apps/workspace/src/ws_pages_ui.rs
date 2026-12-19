@@ -96,7 +96,7 @@ pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, f: &Fact
     } else {
         idle_button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)), "azworkspace-pages-not-allowed")
     };
-    let mut children = vec![controls(vec![add]), muted(&t("azworkspace-pages-intro"))];
+    let mut children = vec![controls(vec![add])];
     let rows = model.page_rows(f.today);
     if rows.is_empty() {
         children.push(muted(&t("azworkspace-pages-empty")).with_id("workspace-pages-empty"));
@@ -305,7 +305,7 @@ pub(crate) fn pages_vms(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     } else {
         idle_button(app, "azworkspace-pages-vm-add", "workspace-pagesvm-add", act(PagesAct::AddVm), "azworkspace-pages-not-allowed")
     };
-    let mut children = vec![controls(vec![add]), card("workspace-pagesvm-note", vec![plain(&t("azworkspace-pages-vms-intro"))])];
+    let mut children = vec![controls(vec![add])];
     children.extend(crate::ws_networks_ui::hint(model, f, app, NetworkKind::Pages));
     let rows = model.pages_vm_rows();
     if rows.is_empty() {
@@ -321,7 +321,7 @@ pub(crate) fn pages_vms(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
 
 /// The tab of the share links of the Link pages.
 pub(crate) fn links(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
-    let mut children = vec![card("workspace-links-note", vec![plain(&t("azworkspace-pages-links-intro"))])];
+    let mut children: Vec<Dom> = Vec::new();
     let link_pages: Vec<&Page> = model.pages.list.iter().filter(|p| p.mode == PageMode::Link).collect();
     if link_pages.is_empty() {
         children.push(muted(&t("azworkspace-pages-links-empty")).with_id("workspace-links-empty"));

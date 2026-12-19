@@ -461,10 +461,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-server-role-note"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-server-name"
       },
       {

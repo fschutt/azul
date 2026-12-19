@@ -209,7 +209,6 @@ fn new_or_rename(ws: &Ws, app: &RefAny, parent: Option<&str>, rename: Option<&st
             .map(|kind| chip(app, &ws_look::say(&kind.label()), &format!("workspace-group-kind-{}", kind_slug(kind)), act(PeopleAct::PickKind(kind)), chosen == kind))
             .collect();
         rows.push(controls(kinds));
-        rows.push(muted(&t("azworkspace-groups-kinds-note")));
     }
     let label = if rename.is_some() { "azworkspace-groups-rename-go" } else { "azworkspace-groups-new-go" };
     rows.push(foot(app, back, label, "workspace-group-save", act(PeopleAct::SaveGroup)));
@@ -341,7 +340,6 @@ fn rules(ws: &Ws, app: &RefAny, group_id: &str, edit: bool) -> Vec<Dom> {
     rows.extend(said(ws));
     if !edit {
         rows.push(rules_table(ws, group));
-        rows.push(muted(&t("azworkspace-groups-note-rules")));
         if held_back(ws, group) > 0 {
             rows.push(tag(&t("azworkspace-groups-held-note"), YELLOW));
         }
@@ -398,7 +396,7 @@ fn step_detail(ws: &Ws, key: &str, plan: &azworkspace_core::groups_ops::Offboard
 }
 
 fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
-    let mut rows = vec![heading(&t_args("azworkspace-groups-offboard-title", &[("name", Arg::from(person_name(ws, address)))])), muted(&t("azworkspace-groups-offboard-lead"))];
+    let mut rows = vec![heading(&t_args("azworkspace-groups-offboard-title", &[("name", Arg::from(person_name(ws, address)))]))];
     rows.extend(said(ws));
     let plan = match ws.workspace.offboard_plan(address, ws.today()) {
         Ok(plan) => plan,

@@ -76,7 +76,7 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
         },
     ])];
     if ws.workspace.servers.is_empty() {
-        children.push(card("workspace-servers-none", vec![plain(&t("azworkspace-servers-none")), muted(&t("azworkspace-servers-none-note"))]));
+        children.push(card("workspace-servers-none", vec![plain(&t("azworkspace-servers-none"))]));
     }
     for server in &ws.workspace.servers {
         children.push(server_row(app, server, ws.server_open.as_deref() == Some(server.id.as_str())));
@@ -315,12 +315,7 @@ fn role_choice(ws: &Ws, app: &RefAny) -> Dom {
         .into_iter()
         .map(|role| crate::ws_groups_ui::chip(app, &t(role_words(role)), &format!("workspace-server-role-{}", role_slug(role)), Act::PickServerRole(role), role == chosen))
         .collect();
-    let note = match chosen {
-        ServerRole::Mail => "azworkspace-server-role-note-mail",
-        ServerRole::Pages => "azworkspace-server-role-note-pages",
-        ServerRole::Runner => "azworkspace-server-role-note-runner",
-    };
-    pieces::column("gap: 6px;", vec![heading(&t("azworkspace-server-role")), controls(chips), muted(&t(note)).with_id("workspace-server-role-note")])
+    pieces::column("gap: 6px;", vec![heading(&t("azworkspace-server-role")), controls(chips)])
 }
 
 /// The form: what it is for, a name, the address, the user, and the key.
@@ -351,7 +346,6 @@ fn key_form(ws: &Ws, app: &RefAny) -> Dom {
     pieces::column(
         "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
         vec![
-            muted(&t("azworkspace-key-paste-note")),
             area(app, Field::KeyText, &ws.drafts.key_text, "azworkspace-key-paste-label", "azworkspace-key-paste-placeholder", "workspace-key-text"),
             controls(vec![
                 primary(app, "azworkspace-key-use", "workspace-key-use", Act::UseKey),

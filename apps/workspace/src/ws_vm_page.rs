@@ -41,7 +41,7 @@ fn act(a: VmAct) -> Act {
 /// The page of the open view.
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
-    let mut children = vec![heading(&t("azworkspace-vmp-title")), muted(&t("azworkspace-vmp-intro")), role_row(ws, app)];
+    let mut children = vec![heading(&t("azworkspace-vmp-title")), role_row(ws, app)];
     children.extend(orders(ws, app));
     match ws.vm.step.clone() {
         Step::List => children.extend(providers(ws, app)),
@@ -236,7 +236,6 @@ fn token(ws: &Ws, app: &RefAny, provider: ProviderId) -> Vec<Dom> {
         controls(vec![back(app)]),
         heading(&t_args("azworkspace-vmp-token-title", &[("provider", Arg::from(provider.display()))])),
         plain(&say(&scope_words(provider))),
-        muted(&t("azworkspace-vmp-token-note")),
         secret_field(app, Field::VmToken, &ws.drafts.vm_token, "azworkspace-vmp-token-label", "azworkspace-vmp-token-placeholder", "workspace-order-token", "gap: 3px; max-width: 520px;"),
         controls(vec![primary(app, "azworkspace-vmp-token-go", "workspace-order-token-go", act(VmAct::TokenSave))]),
     ]
@@ -302,7 +301,7 @@ fn order_row(ws: &Ws, app: &RefAny, intent: &VmIntent) -> Dom {
 fn orders(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows: Vec<Dom> = Vec::new();
     if ws.vm.sending {
-        rows.push(card("workspace-order-sending", vec![plain(&t("azworkspace-vmp-order-sending")), muted(&t("azworkspace-vmp-order-sending-note"))]));
+        rows.push(card("workspace-order-sending", vec![plain(&t("azworkspace-vmp-order-sending"))]));
     }
     let shown: Vec<&VmIntent> = ws.vm.made.iter().rev().filter(|i| i.server_id.is_some() || i.state.open()).take(5).collect();
     rows.extend(shown.iter().map(|intent| order_row(ws, app, intent)));
@@ -353,7 +352,6 @@ fn guided_path(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         None => rows.push(muted(&t("azworkspace-vmp-guided-key-wait"))),
     }
     rows.push(heading(&t("azworkspace-vmp-guided-step-order")));
-    rows.push(muted(&t("azworkspace-vmp-guided-order-note")));
     rows.extend(guided::BUYVM_PLANS.iter().filter(|p| p.region == ws.vm.region).map(|plan| plan_row(ws, app, plan)));
     rows.push(heading(&t("azworkspace-vmp-guided-step-address")));
     rows.push(field(app, Field::VmAddress, &ws.drafts.vm_address, "azworkspace-vmp-address-label", "azworkspace-vmp-address-placeholder", "workspace-order-address", "gap: 3px; max-width: 360px;"));

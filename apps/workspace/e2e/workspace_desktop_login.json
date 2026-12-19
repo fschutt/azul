@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_login",
-    "description": "The login screen on a desktop window (1280 x 800, flora): the form on the left, the art panel on the right with the portrait of St. Jean-Marie Vianney over the blue of the Azlin site. Create new account and Log in, the account this device knows, a refusal with its reason, the workspace after the sign-in with Sign out, and dark mode.",
+    "description": "The login screen on a desktop window (1280 x 800, flora): the art and the name of the app on the left, Create Account and Sign in on the right. The art is a figure of the calendar of the Tres Riches Heures, picked by the date: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode.",
     "only_on": [
       "linux",
       "windows",
@@ -57,7 +57,23 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-title"
+        "selector": "#workspace-login-panel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-art"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-caption"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-form"
       },
       {
         "op": "assert_exists",
@@ -66,10 +82,6 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-login-log-in"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-login-panel"
       },
       {
         "op": "assert_not_exists",
@@ -84,12 +96,100 @@
         "equals": true
       },
       {
+        "op": "find_node_by_text",
+        "text": "Azlin Workspace"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "April · Limbourg brothers"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Create Account"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Sign in"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
         "op": "assert_not_exists",
         "selector": "#workspace-login-account"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-problem"
+      },
+      {
         "op": "print",
-        "text": "SHOT The first start: Create new account leads, Log in beside it"
+        "text": "SHOT The first start, on a day in April: Create Account leads, Sign in under it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-signed-in"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.signed_in",
+        "equals": true
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.login",
+        "equals": false
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "overview"
+      },
+      {
+        "op": "print",
+        "text": "SHOT After Create Account: signed in, the workspace opens on its first page"
       },
       {
         "op": "take_screenshot"
@@ -117,7 +217,23 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-title"
+        "selector": "#workspace-login-panel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-art"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-caption"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-form"
       },
       {
         "op": "assert_exists",
@@ -126,10 +242,6 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-login-log-in"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-login-panel"
       },
       {
         "op": "assert_not_exists",
@@ -144,12 +256,44 @@
         "equals": true
       },
       {
+        "op": "find_node_by_text",
+        "text": "Azlin Workspace"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "November · Limbourg brothers"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Create Account"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Sign in"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
         "op": "assert_exists",
         "selector": "#workspace-login-account"
       },
       {
         "op": "print",
-        "text": "SHOT A device that knows its account: Log in leads and the account is named"
+        "text": "SHOT A device that knows its account, on a day in November: Sign in leads and the account is named"
       },
       {
         "op": "take_screenshot"
@@ -177,7 +321,23 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-title"
+        "selector": "#workspace-login-panel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-art"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-caption"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-form"
       },
       {
         "op": "assert_exists",
@@ -186,10 +346,6 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-login-log-in"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-login-panel"
       },
       {
         "op": "assert_not_exists",
@@ -204,61 +360,48 @@
         "equals": true
       },
       {
+        "op": "find_node_by_text",
+        "text": "Azlin Workspace"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "November · Limbourg brothers"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Create Account"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Sign in"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-account"
+      },
+      {
         "op": "assert_exists",
         "selector": "#workspace-login-problem"
       },
       {
         "op": "print",
         "text": "SHOT The key on the device belongs to another account: the reason under the buttons"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "login-signed-in"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-login"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-account"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-account-sign-out"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.signed_in",
-        "equals": true
-      },
-      {
-        "op": "assert_response",
-        "path": "result.login",
-        "equals": false
-      },
-      {
-        "op": "print",
-        "text": "SHOT Signed in: the workspace opens on Settings, the account named with Sign out"
       },
       {
         "op": "take_screenshot"
@@ -279,6 +422,110 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-panel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-art"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-caption"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-form"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-create"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-log-in"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-band"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.login",
+        "equals": true
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Azlin Workspace"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "April · Limbourg brothers"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Create Account"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Sign in"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-account"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The first start in dark mode"
+      },
+      {
+        "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
@@ -303,7 +550,23 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-title"
+        "selector": "#workspace-login-panel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-art"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-caption"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-form"
       },
       {
         "op": "assert_exists",
@@ -312,10 +575,6 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-login-log-in"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-login-panel"
       },
       {
         "op": "assert_not_exists",
@@ -330,12 +589,44 @@
         "equals": true
       },
       {
+        "op": "find_node_by_text",
+        "text": "Azlin Workspace"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "November · Limbourg brothers"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Create Account"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Sign in"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
         "op": "assert_exists",
         "selector": "#workspace-login-account"
       },
       {
         "op": "print",
-        "text": "SHOT The same in dark mode"
+        "text": "SHOT The device that knows its account in dark mode"
       },
       {
         "op": "take_screenshot"

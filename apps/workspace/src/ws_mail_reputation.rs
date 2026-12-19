@@ -304,7 +304,7 @@ fn domain_card(ws: &Ws, app: &RefAny, i: usize, domain: &str) -> Dom {
     };
     let mut top = vec![pieces::block("flex-grow: 1; min-width: 160px; font-weight: bold; font-size: 15px;", pieces::text(t_args("azworkspace-rep-title", &[("domain", Arg::from(domain))])))];
     top.extend(check);
-    let mut children = vec![pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", top), muted(&t("azworkspace-rep-intro"))];
+    let mut children = vec![pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", top)];
     if !ready {
         children.push(muted(&t("azworkspace-rep-need-server")).with_id(format!("workspace-rep-need-server-{i}").as_str()));
     }
@@ -348,7 +348,7 @@ fn finding_row(app: &RefAny, i: usize, domain: &str, check: &Check, look: Option
 
 /// The two explain-only cards: where the big providers show a sender its reputation.
 fn cards_of_providers(app: &RefAny) -> Dom {
-    let mut children = vec![heading(&t("azworkspace-rep-cards-title")), muted(&t("azworkspace-rep-cards-note"))];
+    let mut children = vec![heading(&t("azworkspace-rep-cards-title"))];
     for entry in &CARDS {
         let mut inner = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(t(entry.title))), plain(&t(entry.body))];
         if !entry.verified {

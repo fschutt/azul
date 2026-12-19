@@ -43,7 +43,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     };
     let mut children = vec![controls(vec![check])];
     if ws.workspace.servers.is_empty() {
-        children.push(card("workspace-versions-none", vec![plain(&t("azworkspace-servers-none")), muted(&t("azworkspace-servers-none-note"))]));
+        children.push(card("workspace-versions-none", vec![plain(&t("azworkspace-servers-none"))]));
     }
     for server in &ws.workspace.servers {
         children.push(server_part(ws, app, server));
@@ -148,7 +148,6 @@ fn mail_card(app: &RefAny, id: &str, card_: &UpgradeCard, last: Option<&RefreshS
     if let Some(url) = card_.notes_url.as_ref().filter(|url| url.starts_with("https://")) {
         rows.push(controls(vec![
             button(app, "azworkspace-versions-changed", &format!("workspace-versions-notes-{id}"), Act::OpenUrl(url.clone())),
-            muted(&t("azworkspace-versions-changed-note")),
         ]));
     }
     if card_.notes_first {

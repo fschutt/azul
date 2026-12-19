@@ -392,30 +392,36 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.login = crate::ws_login::LoginUi::default();
 }
 
+/// The day of the pictures of a first start: 14 April, the lord in the blue robe.
+const LOGIN_DAY_FIRST: (u32, u32) = (4, 14);
+/// The day of the pictures of a device that comes back: 19 November, the swineherd.
+const LOGIN_DAY_BACK: (u32, u32) = (11, 19);
+
 /// The login screen of a first start (`login`), of a device that knows its account (`login-returning`, the key made in
-/// the sample keyring), and of a device whose key belongs to another account (`login-refused`).
+/// the sample keyring), and of a device whose key belongs to another account (`login-refused`). The date is fixed, so
+/// that the figure of the art is the same in every run: April at a first start, November on a device that comes back.
 fn login_scene(ws: &mut Ws, name: &str) {
     use crate::ws_login::{LoginAct, LoginUi, Step};
-    reset(ws, Workspace::default());
+    reset(ws, admin_model::sample());
     if name != "login" {
         press(ws, Act::Login(LoginAct::Create));
         ws.notice = None;
     }
     let file = ws.login.file.clone();
     let step = if name == "login-refused" { Step::Refused(Words::new("azworkspace-login-other-key")) } else { Step::Idle };
-    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false) };
+    let day = if name == "login" { LOGIN_DAY_FIRST } else { LOGIN_DAY_BACK };
+    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), day };
     ws.login_art_tried = false;
 }
 
-/// Signed in after Create new account (the key made in the sample keyring), on Settings > Services: the account
-/// named at the top with Sign out, and the notice of the sign-in.
+/// Signed in after a press of Create Account (the key made in the sample keyring): the workspace of the sample
+/// opens on its first page, and no sentence says who signed in.
 fn login_signed_in_scene(ws: &mut Ws) {
     use crate::ws_login::LoginAct;
-    reset(ws, Workspace::default());
+    reset(ws, admin_model::sample());
     ws.login.required = true;
+    ws.login.day = LOGIN_DAY_FIRST;
     press(ws, Act::Login(LoginAct::Create));
-    ws.open_section(Section::Settings);
-    ws.tab = 1;
 }
 
 /// Asks who looks after the names of `domain`, as a worker does, and keeps the answer.

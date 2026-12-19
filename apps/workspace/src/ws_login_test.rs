@@ -26,7 +26,7 @@ fn a_sample_run_starts_signed_in_and_a_real_start_on_the_screen() {
     let st = LoginUi::at_start(dir.path(), false);
     assert!(st.shown());
     assert_eq!(st.step, Step::Idle);
-    assert_eq!(st.leads(), Doing::Create, "no account file: Create new account leads");
+    assert_eq!(st.leads(), Doing::Create, "no account file: Create Account leads");
     assert_eq!(st.route, Route::Keyring);
     assert_eq!(LoginUi::at_start(dir.path(), true).route, Route::Keystore);
 }
@@ -67,7 +67,9 @@ fn create_then_log_in_through_the_work_writes_the_file_once() {
     let again = run(job(Doing::LogIn, st.file.clone(), store, &dir), &Limits::default());
     let cmds = apply(&mut st, again);
     assert_eq!(st.account().map(|a| a.key_id.clone()), Some(account.key_id));
-    assert!(matches!(cmds.first(), Some(Cmd::Notice(Some(words))) if words.key == "azworkspace-login-signed-in"));
+    assert!(cmds.is_empty(), "no sentence says who signed in: {cmds:?}");
+    assert_eq!(st.account_label(), Some(account::short_id(&account.key_id)), "the label for the place that names the user");
+    assert_eq!(required().account_label(), None, "nobody signed in: no label");
 }
 
 #[test]
@@ -91,21 +93,14 @@ fn a_refusal_is_shown_and_the_buttons_come_back() {
 }
 
 #[test]
-fn the_words_of_the_buttons_follow_the_route() {
-    assert_eq!(label(Doing::LogIn, Route::Keyring), "azworkspace-login-log-in");
-    assert_eq!(label(Doing::LogIn, Route::Passkey), "azworkspace-login-passkey");
-    assert_eq!(label(Doing::Create, Route::Passkey), "azworkspace-login-create");
-    assert_eq!(where_words(KeyPlace::Keystore), "azworkspace-login-where-keystore");
-    assert_eq!(working_words(Doing::LogIn), "azworkspace-login-working-log-in");
+fn the_buttons_say_create_account_and_sign_in_on_every_route() {
+    let _english = crate::l10n::in_english();
+    assert_eq!(azul_appkit::l10n::t(label(Doing::Create)), "Create Account");
+    assert_eq!(azul_appkit::l10n::t(label(Doing::LogIn)), "Sign in");
 }
 
 #[test]
-fn the_place_of_the_key_follows_the_family_of_the_platform() {
-    assert_eq!(KeyPlace::of(Route::Keyring, true), KeyPlace::Keychain, "a Mac");
-    assert_eq!(KeyPlace::of(Route::Keyring, false), KeyPlace::Keyring, "Linux, Windows");
-    assert_eq!(KeyPlace::of(Route::Keystore, true), KeyPlace::Keystore);
-    assert_eq!(KeyPlace::of(Route::Keystore, false), KeyPlace::Keystore);
-    assert_eq!(KeyPlace::of(Route::Passkey, false), KeyPlace::Passkey);
+fn the_route_follows_the_form_of_the_window() {
     // the form of the window decides, not the device the run started on
     let st = required();
     assert_eq!(st.route_on(true), Route::Keystore);
@@ -142,7 +137,7 @@ fn sign_out_shows_the_screen_again_and_asks_the_host_to_forget() {
     assert!(cmds.iter().any(|c| matches!(c, Cmd::Out(Out::SignOut))));
     assert!(st.shown());
     assert_eq!(st.step, Step::Idle);
-    assert_eq!(st.leads(), Doing::LogIn, "the account is still known: Log in leads");
+    assert_eq!(st.leads(), Doing::LogIn, "the account is still known: Sign in leads");
     assert!(update(&mut st, &stage.facts(), LoginAct::SignOut).is_empty(), "signed out already: nothing to do");
     let mut sample = LoginUi::default();
     assert!(update(&mut sample, &stage.facts(), LoginAct::SignOut).is_empty(), "a sample run has no login");

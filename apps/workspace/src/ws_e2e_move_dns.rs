@@ -8,7 +8,7 @@
 //! |---|---|
 //! | `names-move` | the names page of the shop: the card offers "Move the DNS" |
 //! | `names-move-waiting` | the same card of a move that waits for the name servers |
-//! | `sheet-move-intro` | what happens, what the app never does, the field for the key |
+//! | `sheet-move-intro` | what happens, the field for the key |
 //! | `sheet-move-failed` | a key that Cloudflare does not accept: nothing was made |
 //! | `sheet-move-review` | the table: the old lines against what Cloudflare holds |
 //! | `sheet-move-paste` | after a pasted zone file: the line the questions could not read is in |

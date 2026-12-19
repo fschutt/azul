@@ -84,10 +84,6 @@
         "selector": "#workspace-groups-file-read"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-groups-file-key-note"
-      },
-      {
         "op": "find_node_by_text",
         "text": "Groups file"
       },

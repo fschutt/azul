@@ -1,4 +1,4 @@
-//! "I do not know", "I do not have a domain yet" and the waiting screen, against written-down DNS
+//! "I do not know", "I have no domain yet" and the waiting screen, against written-down DNS
 //! answers and a stand-in RDAP service.
 
 use azul_storage::transport::{HttpCall, HttpReply, Transport};

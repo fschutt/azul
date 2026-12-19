@@ -65,10 +65,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-pagesvm-note"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-pagesvm-row-0"
       },
       {

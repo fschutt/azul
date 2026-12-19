@@ -67,7 +67,6 @@ fn text_sheet(app: &RefAny, title: &str, text: &str, name: &str) -> Dom {
             muted(&t("azworkspace-adv-copied")),
             code_block("workspace-sheet-text", text),
             controls(row),
-            muted(&t(if zone { "azworkspace-adv-zone-note" } else { "azworkspace-adv-table-note" })),
         ],
     )
 }
@@ -140,7 +139,6 @@ fn connect_sheet(ws: &Ws, app: &RefAny, domain: &str, url: &str) -> Dom {
         "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
         vec![
             heading(&crate::ws_look::say(&azworkspace_core::words::Words::new("azworkspace-connect-title").arg("provider", provider))),
-            muted(&t("azworkspace-connect-note")),
             page,
             controls(vec![
                 primary(app, "azworkspace-connect-done", "workspace-connect-done", Act::ConnectDone(domain.to_string())),

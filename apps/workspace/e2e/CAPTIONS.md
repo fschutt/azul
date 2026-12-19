@@ -31,7 +31,7 @@ The Domains section on a desktop window (1280 x 800, flora) and the way each dom
 
 1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
 2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
-3. A provider that does not know our lines yet: the checklist is the page, with the plain sentence, the lines to add, and no Connect button
+3. A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button
 4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
 5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
 6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
@@ -71,7 +71,7 @@ What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the
 2. Paste your own key: it stays on this computer and is never saved in the workspace file
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
-5. The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead
+5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
 6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_desktop_address
@@ -81,7 +81,7 @@ Page 4 of the first setup on a desktop window (1280 x 800, flora), who looks aft
 1. Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines
 2. After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it
 3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
-4. I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons
+4. I have no domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
 
 ## workspace_desktop_quick
@@ -94,9 +94,9 @@ The quick check of the first setup on a desktop window (1280 x 800, flora): at t
 
 ## workspace_desktop_cloudflare
 
-A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
+A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show the lines. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
 
-1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead
+1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show the lines
 2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
 3. The lines are added, the old line was replaced, and the lines are read back from the name servers
 
@@ -338,7 +338,7 @@ The Domains section on the phone's layout (Pixel 8, 412 x 915, flora) and the wa
 
 1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
 2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
-3. A provider that does not know our lines yet: the checklist is the page, with the plain sentence, the lines to add, and no Connect button
+3. A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button
 4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
 5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
 6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
@@ -378,7 +378,7 @@ What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bo
 2. Paste your own key: it stays on this computer and is never saved in the workspace file
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
-5. The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead
+5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
 6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_phone_address
@@ -388,7 +388,7 @@ Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who
 1. Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines
 2. After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it
 3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
-4. I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons
+4. I have no domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
 
 ## workspace_phone_quick
@@ -401,9 +401,9 @@ The quick check of the first setup on the phone's layout (Pixel 8, 412 x 915, fl
 
 ## workspace_phone_cloudflare
 
-A domain whose names are kept at Cloudflare, on the phone's layout (Pixel 8, 412 x 915, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
+A domain whose names are kept at Cloudflare, on the phone's layout (Pixel 8, 412 x 915, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show the lines. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
 
-1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead
+1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show the lines
 2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
 3. The lines are added, the old line was replaced, and the lines are read back from the name servers
 
@@ -649,11 +649,11 @@ The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flo
 
 ## workspace_desktop_move_card
 
-The card of the move of the DNS to Cloudflare on the names page of a shop domain on a desktop window (1280 x 800, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and never does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.
+The card of the move of the DNS to Cloudflare on the names page of a shop domain on a desktop window (1280 x 800, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.
 
 1. The names page of the shop: under the lines of the domain a card offers to let Cloudflare look after the DNS, says that the domain stays where it was bought and that the old lines are copied first, and has one button, Move the DNS
 2. The same card of a move that waits for the name servers: one line says where the move is, and the button opens the move again where it was left
-3. The first page of the move: what the app does, what it never does (it never changes the name servers at the seller, never deletes the zone, never writes the key into a file), the field for the key from Cloudflare and one button to make the zone
+3. The first page of the move: what the app does, the field for the key from Cloudflare and one button to make the zone
 4. A key that Cloudflare does not accept: a yellow line says so, nothing was made at Cloudflare, no key was kept, and the page stays where it was
 
 ## workspace_desktop_move_lines
@@ -735,11 +735,11 @@ The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 
 
 ## workspace_phone_move_card
 
-The card of the move of the DNS to Cloudflare on the names page of a shop domain on the phone's layout (Pixel 8, 412 x 915, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and never does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.
+The card of the move of the DNS to Cloudflare on the names page of a shop domain on the phone's layout (Pixel 8, 412 x 915, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.
 
 1. The names page of the shop: under the lines of the domain a card offers to let Cloudflare look after the DNS, says that the domain stays where it was bought and that the old lines are copied first, and has one button, Move the DNS
 2. The same card of a move that waits for the name servers: one line says where the move is, and the button opens the move again where it was left
-3. The first page of the move: what the app does, what it never does (it never changes the name servers at the seller, never deletes the zone, never writes the key into a file), the field for the key from Cloudflare and one button to make the zone
+3. The first page of the move: what the app does, the field for the key from Cloudflare and one button to make the zone
 4. A key that Cloudflare does not accept: a yellow line says so, nothing was made at Cloudflare, no key was kept, and the page stays where it was
 
 ## workspace_phone_move_lines
@@ -1032,20 +1032,22 @@ The groups file on the phone's layout (Pixel 8, 412 x 915, flora). The Groups ta
 
 ## workspace_desktop_login
 
-The login screen on a desktop window (1280 x 800, flora). The form is on the left. The art panel on the right shows the portrait of St. Jean-Marie Vianney (public domain) over the blue of the Azlin site. The account is a key on the device: Create new account makes it and Log in opens it. The pictures are made from invented data, with a key made in the sample keyring.
+The login screen on a desktop window (1280 x 800, flora): the art and the name of the app on the left, Create Account and Sign in on the right. The art is a figure of the calendar of the Tres Riches Heures, picked by the date: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode. The pictures are made from invented data, with a key made in the sample keyring.
 
-1. The first start: Create new account leads, Log in beside it
-2. A device that knows its account: Log in leads and the account is named
-3. The key on the device belongs to another account: the reason under the buttons
-4. Signed in: the workspace opens on Settings, the account named with Sign out
-5. The same login in dark mode
+1. The first start, on a day in April: Create Account leads, Sign in under it
+2. After Create Account: signed in, the workspace opens on its first page
+3. A device that knows its account, on a day in November: Sign in leads and the account is named
+4. The key on the device belongs to another account: the reason under the buttons
+5. The first start in dark mode
+6. The device that knows its account in dark mode
 
 ## workspace_phone_login
 
-The login screen on the phone's layout (Pixel 8, 412 x 915, flora). The art is a band above the form.
+The login screen on the phone's layout (Pixel 8, 412 x 915, flora): the art and the name of the app at the top, Create Account and Sign in at the bottom. The art is a figure of the calendar of the Tres Riches Heures, picked by the date: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode.
 
-1. The first start: Create new account leads, Log in beside it
-2. A device that knows its account: Log in leads and the account is named
-3. The key on the device belongs to another account: the reason under the buttons
-4. Signed in: the workspace opens on Settings, the account named with Sign out
-5. The same login in dark mode
+1. The first start, on a day in April: Create Account leads, Sign in under it
+2. After Create Account: signed in, the workspace opens on its first page
+3. A device that knows its account, on a day in November: Sign in leads and the account is named
+4. The key on the device belongs to another account: the reason under the buttons
+5. The first start in dark mode
+6. The device that knows its account in dark mode

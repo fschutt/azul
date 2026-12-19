@@ -161,7 +161,7 @@ pub(crate) enum Act {
     PickAnswer(usize),
     /// A company of the list, or "I manage my DNS myself".
     Pick(Pick),
-    /// "I do not have a domain yet".
+    /// "I have no domain yet".
     NoDomain,
     /// Back to the list of companies.
     BackToList,

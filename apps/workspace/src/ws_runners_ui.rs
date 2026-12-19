@@ -111,7 +111,7 @@ fn add_button(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
 }
 
 fn runners(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, publish: Option<Dom>) -> Dom {
-    let mut children = vec![controls(vec![add_button(model, f, app)]), muted(&t("azworkspace-runners-intro"))];
+    let mut children = vec![controls(vec![add_button(model, f, app)])];
     children.extend(publish);
     children.extend(crate::ws_mesh_ui::requests_card(mesh, app));
     children.extend(crate::ws_networks_ui::hint(model, f, app, NetworkKind::Runners));
@@ -163,10 +163,8 @@ pub(crate) fn runner_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &s
         act(RunnersAct::Offload { runner: id.to_string(), on: !setting.team_offload }),
         may,
     ));
-    rows.push(muted(&t("azworkspace-runners-offload-note")));
     // the secrets
     rows.push(heading(&t("azworkspace-runners-secrets-title")));
-    rows.push(muted(&t("azworkspace-runners-secrets-note")));
     if model.runners.secrets.is_empty() {
         rows.push(muted(&t("azworkspace-runners-secrets-none")));
         if may {
@@ -229,7 +227,7 @@ fn secrets(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     } else {
         idle_button(app, "azworkspace-secrets-add", "workspace-secret-add", act(RunnersAct::Sheet(RunnerSheet::Secret { rename: None })), "azworkspace-runners-not-allowed")
     };
-    let mut children = vec![controls(vec![add]), card("workspace-secrets-note", vec![plain(&t("azworkspace-secrets-intro"))])];
+    let mut children = vec![controls(vec![add])];
     if model.runners.secrets.is_empty() {
         children.push(muted(&t("azworkspace-secrets-empty")).with_id("workspace-secrets-empty"));
     }
@@ -265,7 +263,7 @@ fn agents(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     } else {
         idle_button(app, "azworkspace-agents-add", "workspace-agent-add", act(RunnersAct::Sheet(RunnerSheet::Agent)), "azworkspace-runners-not-allowed")
     };
-    let mut children = vec![controls(vec![add]), card("workspace-agents-note", vec![plain(&t("azworkspace-agents-intro"))])];
+    let mut children = vec![controls(vec![add])];
     if model.runners.agents.is_empty() {
         children.push(muted(&t("azworkspace-agents-empty")).with_id("workspace-agents-empty"));
     }

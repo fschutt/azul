@@ -160,7 +160,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     }
 
     // the rules
-    let mut all = vec![heading(&t("azworkspace-alerts-rules")), muted(&t("azworkspace-alerts-rules-note"))];
+    let mut all = vec![heading(&t("azworkspace-alerts-rules"))];
     for rule in &ws.monitor.engine.rules {
         let toggle = if rule.enabled {
             button(app, "azworkspace-alerts-turn-off", &format!("workspace-rule-{}", rule.id), act(MonitorAct::RuleOn(rule.id.clone(), false)))

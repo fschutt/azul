@@ -46,7 +46,7 @@ pub(crate) enum Mode {
     /// The list of companies.
     #[default]
     List,
-    /// "I do not have a domain yet": names to check, sellers to open.
+    /// "I have no domain yet": names to check, sellers to open.
     NoDomain,
     /// The name was bought at a seller's page: waiting for it to appear.
     Waiting,
@@ -275,13 +275,12 @@ pub(crate) fn verdict_marks(verdict: Verdict) -> (Dom, &'static str) {
     }
 }
 
-/// "I do not have a domain yet": a name to check, the answers, the sellers of a name that looks free.
+/// "I have no domain yet": a name to check, the answers, the sellers of a name that looks free.
 fn no_domain(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let ws = &m.ws;
     let picker = &ws.onboard.picker;
     let mut out = vec![
         heading(&t("azworkspace-name-title")),
-        muted(&t("azworkspace-name-lead")),
         controls(vec![
             field(app, Field::Idea, &ws.drafts.idea, "azworkspace-name-field", "azworkspace-name-placeholder", "workspace-name-idea", "gap: 3px; flex-grow: 1; min-width: 220px;"),
             button(app, "azworkspace-name-check", "workspace-name-check", Act::CheckName),
@@ -302,9 +301,6 @@ fn no_domain(m: &Manager, app: &RefAny) -> Vec<Dom> {
         );
         let id = format!("workspace-name-{i}");
         out.push(pressable(app, row, &found.name, Act::SelectName(found.name.clone())).with_id(id.as_str()));
-    }
-    if picker.names.len() >= NAMES_KEPT {
-        out.push(muted(&t_args("azworkspace-name-kept", &[("count", Arg::from(NAMES_KEPT))])));
     }
     if let Some(found) = picker.chosen_name.as_ref().and_then(|name| picker.names.iter().find(|a| &a.name == name)) {
         out.push(plain(&ws_look::say(&found.words())).with_id("workspace-name-verdict"));
@@ -337,7 +333,6 @@ fn sellers(app: &RefAny, name: &str) -> Vec<Dom> {
     }
     vec![
         heading(&t("azworkspace-name-buy-title")),
-        muted(&t("azworkspace-name-buy-note")),
         controls(buttons),
         controls(vec![button(app, "azworkspace-name-bought", "workspace-name-bought", Act::Bought(name.to_string()))]),
     ]
