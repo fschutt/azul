@@ -903,3 +903,23 @@ fn the_help_of_the_step_command_takes_the_flags_of_a_line_and_repeats_of_a_flag(
     assert!(validate("step", &args(&["restore", "codegen", "--mystery", "1"])).is_err());
     assert!(validate("step", &args(&[])).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_in_the_checkout_does_not_send_the_restore_outside_the_checkout() {
+    let (root, cache, outside) = (checkout("link-root"), folder("link-cache"), folder("link-outside"));
+    let (signer, trust) = node();
+    let store = LocalStepStore::open(&cache);
+    let spec = codegen();
+    let run = run_in(&root, Scope::Push, 1_000);
+    let (first, _) = job(&spec, &run, &store, &trust, &signer);
+    assert!(!first.hit);
+    // a pull request commits gen/sub as a link to a folder outside of the checkout
+    fs::remove_dir_all(root.join("gen")).unwrap();
+    fs::create_dir_all(root.join("gen")).unwrap();
+    std::os::unix::fs::symlink(&*outside, root.join("gen/sub")).unwrap();
+    let second = restore(&spec, &run, &store, &trust, &root);
+    assert!(!second.hit, "{}", second.line);
+    assert!(second.reason.contains("symbolic link"), "{}", second.reason);
+    assert!(fs::read_dir(&*outside).unwrap().next().is_none(), "the restore wrote below the link");
+}

@@ -402,3 +402,16 @@ fn a_later_restore_reads_its_deps_with_the_outputs_of_the_restores_that_ran_firs
     assert!(facts.contains(&("steps.dg.outputs.hit".to_string(), "true".to_string())));
     assert_eq!(facts.len(), 8);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_in_the_work_copy_does_not_send_the_restored_files_outside() {
+    let (staging, work, outside) = (scratch("link-staging"), scratch("link-work"), scratch("link-outside"));
+    fs::create_dir_all(staging.join("gen/sub")).unwrap();
+    fs::write(staging.join("gen/sub/deep.bin"), "deep").unwrap();
+    fs::create_dir_all(work.join("gen")).unwrap();
+    std::os::unix::fs::symlink(&*outside, work.join("gen/sub")).unwrap();
+    let said = into_work(&staging, &work).unwrap_err();
+    assert!(said.contains("symbolic link"), "{said}");
+    assert!(fs::read_dir(&*outside).unwrap().next().is_none(), "the copy wrote below the link");
+}

@@ -222,6 +222,10 @@ pub fn miss_facts(plan: &Plan, scope: Scope) -> Vec<(String, String)> {
 /// What a restore put into its staging folder goes into the work copy. The staging folder is removed.
 pub fn into_work(staging: &Path, work: &Path) -> Result<(), String> {
     if staging.is_dir() {
+        // a link committed into the work copy would send a copied file to the folder it names
+        for path in speculate::scan(staging).keys() {
+            crate::cache_step::real_folders_below(work, path)?;
+        }
         speculate::copy_tree(staging, work)?;
         fs::remove_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     }

@@ -1504,6 +1504,32 @@ fn lookup(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn Ste
     Err(refusal.unwrap_or_else(|| reason_for_miss(spec, run, store, deps)))
 }
 
+/// Walks the folders of `rel` below `root` and refuses the first one that is a symbolic link (or a file): the restore writes below
+/// `root` only. A folder that is missing ends the walk, because the restore makes it as a real folder.
+pub(crate) fn real_folders_below(root: &Path, rel: &str) -> Result<(), String> {
+    let mut at = root.to_path_buf();
+    let mut parts = Path::new(rel).components().peekable();
+    while let Some(part) = parts.next() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(format!("{rel}: the path of an output holds a part that is no plain name"));
+        };
+        if parts.peek().is_none() {
+            break;
+        }
+        at.push(name);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!("{}: a symbolic link in the checkout; the step cache restores into real folders only", at.display()));
+            }
+            Ok(meta) if !meta.is_dir() => return Err(format!("{}: a file where the folder of an output belongs", at.display())),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) => return Err(io_err(&at, e)),
+        }
+    }
+    Ok(())
+}
+
 /// Checks the archive of an entry, unpacks it beside the target and moves the files into place.
 fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) -> Result<Vec<String>, String> {
     let scratch = store.scratch();
@@ -1519,6 +1545,10 @@ fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) ->
     let temp = into.join(format!(".azci-step-tmp-{}", entry.name));
     let _ = fs::remove_dir_all(&temp);
     let placed = unpack(&archive, &temp, entry).and_then(|()| {
+        // every folder on the way is a real folder: a link committed into the checkout would send the write elsewhere
+        for f in &entry.files {
+            real_folders_below(into, &f.path)?;
+        }
         let mut files = Vec::new();
         for f in &entry.files {
             let target = into.join(&f.path);
