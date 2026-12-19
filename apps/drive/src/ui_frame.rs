@@ -4,8 +4,8 @@
 //! Preview docked at its right (a phone's: under it), and the command line at the foot
 //! (`ui_command_bar`). A phone's quick-action sheet lies over the whole frame (`ui_sheet`).
 //!
-//! The windows that keep a title row are the Options and the About (the backstage): they have no
-//! ribbon, and the title row is what the window is moved by there.
+//! The File pages (the Options, About, Close) are the body in place of the folder view, under the same ribbon with its first tab
+//! (File) selected; they have no title row of their own, and the tab strip is what the window is moved by.
 //!
 //! The window is made for the right hand and AzDrive decides no side of its own: the sidebar's
 //! edge and the preview's dock are the widget family's (`sidebar_edge`, `preview_edge`, read from
@@ -64,34 +64,22 @@ pub(crate) fn frame(s: &DriveState, app: &RefAny, look: &Look) -> Dom {
         inset: 0.0,
     };
     let header = ui_ribbon::ribbon(s, app, &strip);
-    let body = ui_view::content(s, app, s.content_size(look.window));
+    // The File pages stand in place of the folder view, and the preview of an item has no item to show beside them.
+    let pages = s.backstage_shown();
+    let body = match pages {
+        Some(page) => ui_dialogs::backstage(s, app, page, s.phone),
+        None => ui_view::content(s, app, s.content_size(look.window)),
+    };
+    let preview = ui_preview::preview(s, app, look.dark);
     let mut frame = AppFrame::create(header, body)
         .with_sidebar(sidebar)
-        .with_preview(ui_preview::preview(s, app, look.dark))
+        .with_preview(if pages.is_some() { preview.with_open(false) } else { preview })
         .with_footer(ui_command_bar::footer(s, app))
         .with_form(s.form);
     if let Some(sheet) = ui_sheet::sheet(s, app) {
         frame = frame.with_sheet(sheet);
     }
     frame.dom()
-}
-
-/// The Options and the About: the title row over the page (the window is moved by the row; there
-/// is no ribbon to move it by).
-pub(crate) fn backstage_window(s: &DriveState, app: &RefAny, page: usize) -> Dom {
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
-        .with_child(azul_appkit::ui::title_row(&crate::window_title(s)))
-        .with_child(
-            Dom::create_div()
-                .with_id("shell-backstage")
-                .with_class("__azul-native-office-shell-backstage")
-                .with_css(
-                    "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
-                     min-width: 0px;",
-                )
-                .with_child(ui_dialogs::backstage(s, app, page)),
-        )
 }
 
 #[cfg(test)]

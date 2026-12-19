@@ -35,6 +35,10 @@ impl BarHost for DriveState {
     }
 
     fn scope(&self) -> &'static str {
+        // while the File pages are shown the line searches them: their names and the names of the settings
+        if self.backstage_shown().is_some() {
+            return azul_appkit::pages_view::SEARCH_SCOPE;
+        }
         match self.settings.search_scope {
             SearchScope::Folder => "azdrive-bar-scope-folder",
             SearchScope::Drive => "azdrive-bar-scope-drive",
@@ -48,6 +52,10 @@ impl BarHost for DriveState {
 
     fn search(&mut self, info: &mut CallbackInfo, app: &RefAny, needle: &str) -> SearchStatus {
         ui_command_bar::open(info, app, self);
+        // while the File pages are shown the line narrows their list, which reads the bar's text itself: no folder is searched
+        if self.backstage_shown().is_some() {
+            return SearchStatus::default();
+        }
         if needle.trim().is_empty() {
             end_search(info, app, self);
         } else {
@@ -57,6 +65,10 @@ impl BarHost for DriveState {
     }
 
     fn step(&mut self, info: &mut CallbackInfo, app: &RefAny, forward: bool) -> SearchStatus {
+        // the rows of the folder are not in view beside the File pages: there is no result to step to
+        if self.backstage_shown().is_some() {
+            return SearchStatus::default();
+        }
         let step = if forward { Step::Next } else { Step::Prev };
         actions::run_command(info, app, self, KeyCommand::Move { step, extend: false, keep: false });
         self.live_status().unwrap_or_default()

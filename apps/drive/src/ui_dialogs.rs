@@ -1,27 +1,28 @@
 //! The dialogs (a modal window, or a sheet inside the window for scripts):
 //! Add drive, delete for good, remove a drive, Replace or Skip Files,
 //! Properties (General / Details), Choose location, the transfer queue;
-//! and the backstage (the gear, See more > Options) with the Options (azlin-appkit's settings
+//! and the File pages (the gear, See more > Options): the Options (azlin-appkit's settings
 //! page: View, Navigation and Drives, then the kit's Appearance, Data, Keyboard shortcuts and
-//! About) and azul's About box.
+//! About), azul's About box and Close, inside the window's frame as the kit's pages list.
 
 use azul::{
     callbacks::{
-        BackstageOnNavSelectCallbackType, ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType,
+        ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType,
         DropDownOnChoiceChangeCallbackType, StandardDialogOnEventCallbackType,
         TabOnClickCallbackType, TextInputOnTextInputCallbackType,
     },
     prelude::*,
     str::String as AzString,
-    vec::{BackstageNavItemVec, StringVec},
+    vec::StringVec,
     widgets::{
-        AboutDialog, Backstage, BackstageNavItem, ButtonType, CheckBoxState, DialogClosedBy,
+        AboutDialog, ButtonType, CheckBoxState, DialogClosedBy,
         DialogState, DropDown, MessageBox, MessageBoxKind, OnTextInputReturn, ProgressDialog, StandardDialogEvent,
         StandardDialogEventKind, TabHeader, TabHeaderState, TextInputState, TextInputValid,
     },
 };
 use azul_appkit::{
     l10n::{self, t, t_args, t_label, t_text, Arg, Text},
+    pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS},
     ui::AppSection,
 };
 use azul_storage::{config::DriveLocation, key};
@@ -927,47 +928,96 @@ extern "C" fn on_location_done(mut data: RefAny, mut info: CallbackInfo) -> Upda
     })
 }
 
-// ==== The backstage ====
+// ==== The File pages ====
 
-/// The backstage (the gear, See more > Options / About): the Options, About, Close. The Options
-/// are azlin-appkit's settings page (Outlook's Options dialog, the same in every Azlin app): it
-/// covers the window on its own, with its categories on the left, and its OK / Cancel return to
-/// the files.
-pub(crate) fn backstage(s: &DriveState, app: &RefAny, page: usize) -> Dom {
-    if page == 0 {
-        return options(s, app);
-    }
-    let items = vec![
-        BackstageNavItem::create(l10n::label("azdrive-backstage-options")),
-        BackstageNavItem::create(l10n::label("azdrive-backstage-about")),
-        BackstageNavItem::create(l10n::label("azdrive-button-close")).with_gap_before(),
-    ];
-    let content = if page == 1 { about(app) } else { options(s, app) };
-    Backstage::create(BackstageNavItemVec::from(items))
-        .with_active_item(page.min(1))
-        .with_content(content)
-        .with_on_nav_select(app.clone(), on_backstage_nav as BackstageOnNavSelectCallbackType)
-        .with_on_back(app.clone(), on_backstage_back as ButtonOnClickCallbackType)
-        .dom()
+/// The File pages, in the order of the list: the key of the name, the glyph and the word the page's id carries (`ids::backstage_page`).
+static PAGES: [(&str, &str, &str); 3] = [
+    ("azdrive-backstage-options", "tune", "options"),
+    ("azdrive-backstage-about", "info", "about"),
+    ("azdrive-button-close", "close", "close"),
+];
+/// The row of the Options in [`PAGES`].
+const PAGE_OPTIONS: usize = 0;
+/// The row of About in [`PAGES`].
+const PAGE_ABOUT: usize = 1;
+/// The row of Close in [`PAGES`]: it closes the window.
+const PAGE_CLOSE: usize = 2;
+
+/// The File pages (the gear, See more > Options / About) as the body of the frame: the Options, About, Close. A desktop shows the list
+/// of the pages and the page `page` (0 the Options, 1 About) beside it; a phone shows every page in one scroll. The Options are
+/// azlin-appkit's settings page (Outlook's Options dialog, the same in every Azlin app), built only where it shows, with its own
+/// categories at the left and its OK / Cancel returning to the files. While the band's line holds a word the list shows the pages
+/// that the word finds, by their names and by the names of the kit's settings.
+pub(crate) fn backstage(s: &DriveState, app: &RefAny, page: usize, phone: bool) -> Dom {
+    let pages: Vec<Page> = PAGES
+        .iter()
+        .enumerate()
+        .map(|(index, (name, icon, id))| {
+            let content = match index {
+                PAGE_OPTIONS if page == PAGE_OPTIONS => options(s, app),
+                PAGE_OPTIONS => action_button(name, app, Action::Options),
+                PAGE_ABOUT => about(app),
+                _ => action_button(name, app, Action::CloseWindow),
+            };
+            let content = Dom::create_div()
+                .with_id(ids::backstage_page(id))
+                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
+                .with_child(content);
+            let row = Page::create(
+                name,
+                icon,
+                content,
+                RefAny::new(PageRef { app: app.clone(), index }),
+                on_page_row as ButtonOnClickCallbackType,
+            );
+            match index {
+                PAGE_OPTIONS => row.with_terms(SETTINGS_TERMS),
+                PAGE_CLOSE => row.with_gap_before(),
+                _ => row,
+            }
+        })
+        .collect();
+    let (pages, selected) = found_pages(pages, page.min(PAGE_ABOUT), s.command_bar.bar.needle());
+    pages_view(pages, selected, phone)
 }
 
-extern "C" fn on_backstage_nav(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    with_state(&mut data, &mut info, |info, _app, s| {
-        if index == 2 {
-            info.close_window();
-        } else {
-            if index == 0 {
-                let was_open = azul_appkit::ui::settings_open(&s.kit);
-                azul_appkit::ui::open_settings(&s.kit, None);
-                crate::options_opened(s, was_open);
-            }
+/// A row of the list of File pages: the index of its page.
+struct PageRef {
+    app: RefAny,
+    index: usize,
+}
+
+extern "C" fn on_page_row(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, index)) = data.downcast_ref::<PageRef>().map(|p| (p.app.clone(), p.index)) else {
+        return Update::DoNothing;
+    };
+    with_state(&mut app, &mut info, |info, _app, s| open_page(info, s, index))
+}
+
+/// A row of the list chosen: the Options open the kit's settings, About leaves them (every change kept), Close closes the window.
+fn open_page(info: &mut CallbackInfo, s: &mut DriveState, index: usize) {
+    match index {
+        PAGE_CLOSE => info.close_window(),
+        PAGE_OPTIONS => {
+            let was_open = azul_appkit::ui::settings_open(&s.kit);
+            azul_appkit::ui::open_settings(&s.kit, None);
+            crate::options_opened(s, was_open);
+            s.backstage = Some(PAGE_OPTIONS);
+        }
+        _ => {
+            azul_appkit::ui::close_settings(&s.kit);
             s.backstage = Some(index);
         }
-    })
+    }
 }
 
-extern "C" fn on_backstage_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |_info, _app, s| s.backstage = None)
+/// The File pages end (another tab of the ribbon was chosen): the kit's settings close with every change kept, and the word the band's
+/// line held to search the pages is gone.
+pub(crate) fn leave_backstage(info: &mut CallbackInfo, s: &mut DriveState) {
+    if s.backstage.take().is_some() {
+        azul_appkit::ui::close_settings(&s.kit);
+        crate::ui_command_bar::clear_search(info, s);
+    }
 }
 
 /// AzDrive's own categories of the Options; azlin-appkit adds General, Data, Shortcuts and
@@ -1303,9 +1353,8 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
     }
 }
 
-/// The backstage's About: azul's standard About box (DEDUP_OFFICE D12); OK closes the
-/// backstage. The data folder and the keys are on the Options' Data and Keyboard shortcuts
-/// pages.
+/// The About page: azul's standard About box (DEDUP_OFFICE D12); OK closes the File pages. The data
+/// folder and the keys are on the Options' Data and Keyboard shortcuts pages.
 fn about(app: &RefAny) -> Dom {
     let about = crate::ABOUT;
     let mut dialog = AboutDialog::create(about.name, about.version)
@@ -1408,3 +1457,6 @@ extern "C" fn on_start_place(mut data: RefAny, mut info: CallbackInfo, index: us
     })
 }
 
+#[cfg(test)]
+#[path = "ui_dialogs_test.rs"]
+mod ui_dialogs_test;

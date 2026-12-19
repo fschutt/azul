@@ -23,8 +23,8 @@
 //! quick-action sheet (`ui_sheet`). The window's title (the open place's path) is what the
 //! system's window list names it by. There is no status bar and no path bar: the command line
 //! says how the folder stands, the location says where it is, the pies' popover has the
-//! numbers. The Options and About are the backstage (the dots beside the location's pen, `ui_more`,
-//! hold what File did: New tab, New window, Options, About, Close).
+//! numbers. The Options and About are the File pages, the frame's body in place of the folder (the dots beside the
+//! location's pen, `ui_more`, hold what File did: New tab, New window, Options, About, Close).
 //!
 //! The window has location tabs (`location_tabs`, `ui_tabs`): Ctrl+T opens one on the folder
 //! in view, Ctrl+W closes one, Ctrl+Tab and Ctrl+1..9 switch, the strip's tab button (or
@@ -1380,7 +1380,7 @@ pub(crate) struct DriveState {
     /// The icon layouts' grid as its last event left it: the first row in view, a rubber band
     /// in progress (its selection is the app's, handed in on every build).
     pub grid_view: IconGridView,
-    /// The backstage, open on its page (0 the Options, 1 About).
+    /// The File pages, open on their page (0 the Options, 1 About).
     pub backstage: Option<usize>,
     /// The ribbon's tab chosen last (the place shows it where it has it).
     pub ribbon_tab: ui_ribbon::RibbonTabKind,
@@ -1539,7 +1539,7 @@ impl DriveState {
         }
     }
 
-    /// The backstage page showing: the Options only while azlin-appkit's settings page is open
+    /// The File page showing: the Options only while azlin-appkit's settings page is open
     /// (its OK / Cancel close it), About while it is chosen.
     pub fn backstage_shown(&self) -> Option<usize> {
         self.backstage
@@ -2670,7 +2670,10 @@ pub(crate) fn go(
     s.thumbnails_pending.clear();
     s.loading = false;
     s.list_serial += 1;
-    s.backstage = None;
+    // The File pages end where a place is visited (the sidebar and the bar stand beside them), and the kit's settings with them.
+    if s.backstage.take().is_some() {
+        azul_appkit::ui::close_settings(&s.kit);
+    }
     // The new folder opens at its top, wherever the last one was scrolled to.
     s.view_scroll.0 = 0.0;
     ui_view::scroll_view_to_top(info);
@@ -4098,21 +4101,17 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 
     // The sidebar full height at the left (the window controls over its top), the ribbon over
     // the rest, the folder view with the preview beside it, the command line at the foot
-    // (`ui_frame`). No title row while the frame shows - the ribbon's tabs are the title bar; the
-    // backstage (the Options, About), which has no ribbon, keeps azul's title row to move the
-    // window by.
-    let main = match s.backstage_shown() {
-        Some(page) => ui_frame::backstage_window(s, &app, page),
-        None => ui_frame::frame(
-            s,
-            &app,
-            &ui_frame::Look {
-                window,
-                dark,
-                insets,
-            },
-        ),
-    };
+    // (`ui_frame`). No title row - the ribbon's tabs are the title bar; the File pages (the Options,
+    // About) are the frame's body while they are open.
+    let main = ui_frame::frame(
+        s,
+        &app,
+        &ui_frame::Look {
+            window,
+            dark,
+            insets,
+        },
+    );
     let mut body = Dom::create_body()
         // The design's typeface under flora: Calmet UI everywhere (EB Garamond for what it
         // lacks), 15 px on 1.3, tabular figures so sizes and dates line up.
@@ -4286,10 +4285,13 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
             s.window_height = size.height;
         }
         let place = s.place.clone();
-        // `--screen settings` opens on the backstage, which a visit closes.
+        // `--screen settings` opens on the File pages, which a visit closes: they open again after it.
         let backstage = s.backstage;
         go(info, app, s, place, false);
         s.backstage = backstage;
+        if backstage == Some(0) {
+            azul_appkit::ui::open_settings(&s.kit, None);
+        }
         // The trash of the drives on this computer: what is a month old and was found so a week
         // ago goes (AZ-U16).
         trash::start(info, app, s);

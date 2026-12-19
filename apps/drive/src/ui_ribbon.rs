@@ -162,6 +162,15 @@ pub(crate) fn active_index(place: &Place, searching: bool, chosen: RibbonTabKind
         .unwrap_or(0)
 }
 
+/// [`active_index`], except that File (the first tab) is the selected pill while the File pages (`pages`) are the body.
+pub(crate) fn shown_index(pages: bool, place: &Place, searching: bool, chosen: RibbonTabKind) -> usize {
+    if pages {
+        0
+    } else {
+        active_index(place, searching, chosen)
+    }
+}
+
 // ==== The controls ====
 
 /// Every ribbon button runs an [`Action`] through `on_action` (azlin-appkit's ribbon builder).
@@ -867,7 +876,7 @@ pub(crate) fn ribbon(s: &DriveState, app: &RefAny, strip: &Strip) -> Dom {
         })
         .collect();
     Ribbon::create(tabs)
-        .with_active_tab(active_index(&s.place, searching, s.ribbon_tab))
+        .with_active_tab(shown_index(s.backstage_shown().is_some(), &s.place, searching, s.ribbon_tab))
         .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
         // No title row over the ribbon: its tabs are the title bar.
         .with_tabs_in_titlebar(strip_offsets(strip))
@@ -898,7 +907,7 @@ pub(crate) fn ribbon(s: &DriveState, app: &RefAny, strip: &Strip) -> Dom {
         .with_id(ids::RIBBON)
 }
 
-extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
+extern "C" fn on_ribbon_tab(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     let Some(mut s) = data.downcast_mut::<DriveState>() else {
         return Update::DoNothing;
     };
@@ -906,6 +915,8 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
     let Some(tab) = tabs_of(&s.place, searching).get(index).copied() else {
         return Update::DoNothing;
     };
+    // A tab of the ribbon is the files again: the File pages end.
+    crate::ui_dialogs::leave_backstage(&mut info, &mut s);
     s.ribbon_tab = tab;
     println!("AZDRIVE_RIBBON_TAB {}", tab.label());
     Update::RefreshDom
@@ -946,6 +957,15 @@ mod tests {
         assert_eq!(active_index(&folder, false, RibbonTabKind::Computer), 0);
         assert_eq!(active_index(&folder, false, RibbonTabKind::File), 0);
         assert_eq!(RibbonTabKind::default(), RibbonTabKind::File, "a window starts on the location");
+    }
+
+    /// While the File pages are the body, File (the first tab) is the selected pill whichever tab was chosen last.
+    #[test]
+    fn file_is_the_selected_pill_while_its_pages_are_the_body() {
+        let folder = Place::folder("home", "");
+        assert_eq!(shown_index(true, &folder, false, RibbonTabKind::View), 0);
+        assert_eq!(shown_index(true, &Place::ThisPc, false, RibbonTabKind::View), 0);
+        assert_eq!(shown_index(false, &folder, false, RibbonTabKind::View), 3);
     }
 
     /// While a search of a folder is open, Windows 8's Search tab (Search Tools) follows View;

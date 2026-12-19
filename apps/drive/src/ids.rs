@@ -421,6 +421,12 @@ pub const SETTING_LAYOUT: AzString = AzString::from_const_str("__azdrive_setting
 pub const SETTING_START: AzString = AzString::from_const_str("__azdrive_setting_start");
 /// The About page.
 pub const ABOUT: AzString = AzString::from_const_str("__azdrive_about");
+/// One of the File pages (`ui_dialogs::backstage`): `__azdrive_backstage-options`, `__azdrive_backstage-about`,
+/// `__azdrive_backstage-close`.
+#[must_use]
+pub fn backstage_page(name: &str) -> AzString {
+    AzString::from(format!("__azdrive_backstage-{name}"))
+}
 
 /// The preview pane and what it shows.
 pub const PREVIEW_PANE: AzString = AzString::from_const_str("__azdrive_preview_pane");
