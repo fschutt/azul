@@ -13,7 +13,7 @@
 //!   `GetPublicKeyCredentialOption`; the relying party's Digital Asset Links file names the app.
 //! - Linux: no platform authenticator (a FIDO2 USB path through libfido2 comes later).
 //!
-//! None is wired yet: outside an armed scenario every call ends `NotAvailable`.
+//! macOS is wired (`apple.rs`); elsewhere a call outside an armed scenario ends `NotAvailable`.
 
 use azul_core::{refany::RefAny, task::RequestId};
 use azul_css::{OptionU8Vec, U8Vec};
@@ -24,6 +24,12 @@ use azul_layout::{
         mock::{self, Answer, MockPasskey},
     },
 };
+
+/// The raw answers of a platform read into results (every desktop; tested on every host).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod answer;
+#[cfg(target_os = "macos")]
+mod apple;
 
 use crate::unified::passkey::{
     parse_byte_list, parse_prf_by_credential, PasskeyAssertion, PasskeyAttachment, PasskeyCapabilities,
@@ -43,7 +49,7 @@ pub fn capabilities() -> PasskeyCapabilities {
 /// `Passkey::create` once the options passed the checks.
 pub fn create(options: PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     match mock::take_passkey("Passkey::create") {
-        Answer::NotArmed => request::complete(data, on_result, platform_create(&options)),
+        Answer::NotArmed => platform_create(&options, data, on_result),
         answer => request::complete(data, on_result, registration_from(answer, &options)),
     }
 }
@@ -51,16 +57,24 @@ pub fn create(options: PasskeyCreateOptions, data: RefAny, on_result: ResumeCall
 /// `Passkey::get` once the options passed the checks.
 pub fn get(options: PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     match mock::take_passkey("Passkey::get") {
-        Answer::NotArmed => request::complete(data, on_result, platform_get(&options)),
+        Answer::NotArmed => platform_get(&options, data, on_result),
         answer => request::complete(data, on_result, assertion_from(answer, &options)),
     }
 }
 
-/// `Passkey::cancel`: a mocked request has ended already, and no platform request runs yet.
+/// `Passkey::cancel`: a platform request still running resumes with `Abort`; a mocked one has
+/// ended already.
 #[must_use]
 pub fn cancel(request: RequestId) -> bool {
-    let _ = request;
-    false
+    #[cfg(target_os = "macos")]
+    {
+        apple::cancel(request)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = request;
+        false
+    }
 }
 
 /// The capabilities a scenario's mock answers with.
@@ -75,16 +89,56 @@ pub const fn mocked_capabilities() -> PasskeyCapabilities {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn platform_capabilities() -> PasskeyCapabilities {
+    apple::capabilities()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_create(options: &PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
+    match apple::create(options) {
+        Ok(started) => {
+            let id = request::defer(data, on_result, started.poll);
+            apple::bind(started.key, id);
+            id
+        }
+        Err((status, why)) => request::complete(data, on_result, PasskeyRegistration::ended(status, &why)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn platform_get(options: &PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
+    match apple::get(options) {
+        Ok(started) => {
+            let id = request::defer(data, on_result, started.poll);
+            apple::bind(started.key, id);
+            id
+        }
+        Err((status, why)) => request::complete(data, on_result, PasskeyAssertion::ended(status, &why)),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn platform_capabilities() -> PasskeyCapabilities {
     PasskeyCapabilities::none()
 }
 
-fn platform_create(_options: &PasskeyCreateOptions) -> PasskeyRegistration {
-    PasskeyRegistration::ended(PasskeyStatus::NotAvailable, "no passkey platform is wired on this system yet")
+#[cfg(not(target_os = "macos"))]
+fn platform_create(_options: &PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
+    request::complete(
+        data,
+        on_result,
+        PasskeyRegistration::ended(PasskeyStatus::NotAvailable, "no passkey platform is wired on this system yet"),
+    )
 }
 
-fn platform_get(_options: &PasskeyGetOptions) -> PasskeyAssertion {
-    PasskeyAssertion::ended(PasskeyStatus::NotAvailable, "no passkey platform is wired on this system yet")
+#[cfg(not(target_os = "macos"))]
+fn platform_get(_options: &PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
+    request::complete(
+        data,
+        on_result,
+        PasskeyAssertion::ended(PasskeyStatus::NotAvailable, "no passkey platform is wired on this system yet"),
+    )
 }
 
 fn output(prf: Option<[u8; 32]>, asked: bool) -> OptionU8Vec {
