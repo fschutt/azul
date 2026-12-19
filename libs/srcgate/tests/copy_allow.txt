@@ -1,0 +1,33 @@
+# The allow-list of tests/copy_gate.rs: texts that a rule of the apps' words (apps/DESLOP.md) finds
+# and that are right as they are. One line each: file | key | rule | reason. A line that no finding
+# uses fails the gate: delete it when the text changes.
+#
+# The rules: phrase (a filler phrase), label-stop (a label ends in a full stop), short-stop (at most
+# three English words end in a full stop), button-length (a button's text is too long).
+
+# A name that someone else gave, and a verb.
+apps/workspace/resources/en.ftl | azworkspace-preset-godaddy-where | phrase | "Add New Record" is the name of GoDaddy's own button, which the person looks for
+apps/drive/resources/de.ftl | azdrive-add-consent | phrase | "Ich bitte Azlin" ("I ask Azlin") is the verb of the consent the person gives, no filler
+
+# A sentence whose key ends in the word it is about.
+apps/calendar/resources/en.ftl | azcalendar-give-a-title | label-stop | a message that asks for a title, a sentence; the key names what is missing
+apps/calendar/resources/de.ftl | azcalendar-give-a-title | label-stop | a message that asks for a title, a sentence; the key names what is missing
+apps/password-manager/resources/en.ftl | azpasswordmanager-item-needs-title | label-stop | a message that asks for a title, a sentence; the key names what is missing
+apps/password-manager/resources/de.ftl | azpasswordmanager-item-needs-title | label-stop | a message that asks for a title, a sentence; the key names what is missing
+apps/workspace/resources/en.ftl | azworkspace-monitor-limit-title | label-stop | the limit of a title's length, a sentence like the other limits of a dashboard
+apps/workspace/resources/de.ftl | azworkspace-monitor-limit-title | label-stop | the limit of a title's length, a sentence like the other limits of a dashboard
+
+# The stop of an abbreviation.
+apps/erp/resources/en.ftl | azerp-label-fields-asset-number-label | label-stop | "Asset no." ends in the stop of its abbreviation
+apps/erp/resources/de.ftl | azerp-label-fields-asset-number-label | label-stop | "Anlagen-Nr." ends in the stop of its abbreviation
+
+# A short sentence among sentences.
+apps/erp/resources/en.ftl | azerp-problem-required | short-stop | one problem of a form in a list of problems, which are all sentences
+apps/maps/resources/en.ftl | azmaps-voice-arrived | short-stop | spoken by the voice of the navigation: the stop ends the sentence for the speech engine
+apps/maps/resources/en.ftl | azmaps-voice-rerouting | short-stop | spoken by the voice of the navigation: the stop ends the sentence for the speech engine
+apps/workspace/resources/en.ftl | azworkspace-alerts-since | short-stop | joined to the other sentences of an alert's line (ws_alerts.rs)
+apps/workspace/resources/en.ftl | azworkspace-alerts-silenced | short-stop | joined to the other sentences of an alert's line (ws_alerts.rs)
+apps/workspace/resources/en.ftl | azworkspace-upgrade-program | short-stop | one line of the upgrade's report, next to "{ $name } is not installed."
+apps/writer/resources/en.ftl | azwriter-import-gone | short-stop | the message of an import whose file is gone, next to the import's other messages
+libs/appkit/resources/en.ftl | kit-job-cancelled | short-stop | why a job stopped, shown where the other reasons are sentences
+libs/forge-ui/resources/en.ftl | azforge-error-cancelled | short-stop | one of the forge's errors, which are all sentences
