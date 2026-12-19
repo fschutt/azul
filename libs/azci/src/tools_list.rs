@@ -24,10 +24,10 @@
 //! `ci.toml` (30 by default) keeps its tool lines and gives its modules up; the modules are compiled here until a newer list arrives.
 //! The pins of `tools.json` for bash, coreutils and Wasmer stay in the binary and hold on their own.
 //!
-//! A machine that holds secrets can ask for more (`[tools]` of `ci.toml`). With `require_list = true` a tool of the store is taken
-//! only when a signed list that verified here names it. The refusal names the setting and the reason: the list is absent, another
-//! key signed it, or it is older than `tool_days`. With the setting off, a machine that has no verified list takes the rows of the
-//! store on the digests of the rows, as before.
+//! A tool of the store is taken only when a signed list that verified here names it (`[tools] require_list` of `ci.toml`, on by
+//! default). The refusal names the setting and the reason: the list is absent, another key signed it, or it was issued more than
+//! `tool_days` ago. With `require_list = false` a machine whose list did not verify takes the rows of the store on their own digests,
+//! and a row of the store hands its tool an empty list of variables: only a line of a verified list says which variables a tool reads.
 
 use std::{
     collections::BTreeSet,
@@ -364,14 +364,14 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// The rules of a node that sets the days of the modules only.
+    /// The rules of a node that sets the days of the modules only: a tool of the store needs a signed list.
     pub fn with_days(list_days: u64) -> Rules {
-        Rules { list_days, tool_days: None, require: false }
+        Rules { list_days, tool_days: None, require: true }
     }
 
     /// The rules of the settings of a node.
     pub fn of(chosen: &crate::mesh::settings::Settings) -> Rules {
-        Rules { list_days: chosen.tools_list_days.unwrap_or(LIST_DAYS), tool_days: chosen.tools_tool_days, require: chosen.tools_require_list == Some(true) }
+        Rules { list_days: chosen.tools_list_days.unwrap_or(LIST_DAYS), tool_days: chosen.tools_tool_days, require: chosen.tools_require_list != Some(false) }
     }
 }
 
@@ -457,11 +457,11 @@ impl Guard {
         let list = match &self.state {
             State::Off => return Ok(()),
             State::Unverified(why) if self.require => {
-                return Err(format!("{name} {version} ({target}): [tools] require_list is set and {why}: refused before the download"));
+                return Err(format!("{name} {version} ({target}): [tools] require_list is on and {why}: refused before the download; require_list = false in ci.toml takes the rows on their own digests and gives them an empty list of variables"));
             }
             State::Unverified(_) => return Ok(()),
             State::Verified { tools_stale: Some(why), .. } if self.require => {
-                return Err(format!("{name} {version} ({target}): [tools] require_list is set and {why}: refused before the download"));
+                return Err(format!("{name} {version} ({target}): [tools] require_list is on and {why}: refused before the download; require_list = false in ci.toml takes the rows on their own digests and gives them an empty list of variables"));
             }
             State::Verified { list, .. } => list,
         };
@@ -480,6 +480,12 @@ impl Guard {
     pub fn variables(&self, row: &Row) -> Option<Vec<String>> {
         let State::Verified { list, .. } = &self.state else { return None };
         list.tool_line(field(row, "name"), field(row, "version"), field(row, "target")).map(|line| line.variables.clone())
+    }
+
+    /// Whether the variables of a store row are held back: only a guard that judges rows (not the guard of a store of the user's own)
+    /// does, and only a line of a verified list says which variables a tool reads.
+    pub fn holds_back_row_variables(&self) -> bool {
+        !matches!(self.state, State::Off)
     }
 
     /// Whether a row of `artifacts` may be placed: a line of the list names its key and its digest.

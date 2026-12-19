@@ -184,13 +184,15 @@ fn a_machine_that_requires_a_list_takes_no_tool_without_one() {
     let held = folder("require-absent");
     let cache = held.join("tools.sqlite.db");
     let row = tool_row("bash", D1, Value::Null);
-    let loose = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, Rules::with_days(30));
-    assert!(loose.tool(&row).is_ok(), "a machine without the setting takes the rows on their digests");
+    let loose = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, Rules { list_days: 30, tool_days: None, require: false });
+    assert!(loose.tool(&row).is_ok(), "a machine that sets require_list = false takes the rows on their digests");
+    let default = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, Rules::with_days(30));
+    assert!(default.tool(&row).unwrap_err().contains("[tools] require_list is on and the signed list of the tool store is absent"));
     let strict = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, required(None));
     let why = strict.tool(&row).unwrap_err();
     assert_eq!(
         why,
-        "bash 1.2 (wasm32-wasix): [tools] require_list is set and the signed list of the tool store is absent from this machine: refused before the download"
+        "bash 1.2 (wasm32-wasix): [tools] require_list is on and the signed list of the tool store is absent from this machine: refused before the download; require_list = false in ci.toml takes the rows on their own digests and gives them an empty list of variables"
     );
     // a list that another key signed fails to verify
     let held = folder("require-key");
@@ -198,7 +200,7 @@ fn a_machine_that_requires_a_list_takes_no_tool_without_one() {
     keep_signed(&cache, &release, &list(7, 100)).unwrap();
     let other = Signing::generate().unwrap();
     let why = Guard::kept_by(&cache, Ok(other.verify_keys()), 200, required(None)).tool(&row).unwrap_err();
-    assert!(why.starts_with("bash 1.2 (wasm32-wasix): [tools] require_list is set and the kept list is refused"), "{why}");
+    assert!(why.starts_with("bash 1.2 (wasm32-wasix): [tools] require_list is on and the kept list is refused"), "{why}");
     // the rows of signed texts still come, so that a newer list can be fetched
     let kept_sig = self::row(json!({"name": LIST_NAME, "version": "6", "target": "list.sig", "digest": D1}));
     assert!(strict.tool(&kept_sig).is_ok());
@@ -223,7 +225,7 @@ fn a_list_that_is_older_than_the_days_for_tools_is_no_reason_to_take_a_tool_on_a
     let old = Guard::kept_by(&cache, Ok(keys.clone()), 100 + 31 * DAY, required(Some(30)));
     for row in [&listed, &unlisted] {
         let why = old.tool(row).unwrap_err();
-        assert!(why.contains("[tools] require_list is set and the signed list (serial 7) was issued 31 days ago, and a list of 30 days is used for tools"), "{why}");
+        assert!(why.contains("[tools] require_list is on and the signed list (serial 7) was issued 31 days ago, and a list of 30 days is used for tools"), "{why}");
     }
     // with the setting off the same old list judges as before, and an empty day count lets a list of any age stand
     let loose = Guard::kept_by(&cache, Ok(keys.clone()), 100 + 31 * DAY, Rules { list_days: 30, tool_days: Some(30), require: false });
@@ -386,4 +388,32 @@ fn the_refresh_refuses_a_list_of_another_key_and_a_lower_serial_and_leaves_the_k
     let empty = Master { list: RefCell::new(None), asked: RefCell::new(Vec::new()), calls: Cell::new(0) };
     assert_eq!(refresh(&cache, "https://tools.test/v1", &|url| empty.fetch(url), &keys, 1_000 + 3 * POLL_S), None);
     assert_eq!(fs::read(&kept.list).unwrap(), before);
+}
+
+#[test]
+fn a_row_of_the_store_holds_no_variables_without_a_verified_list_and_a_store_of_the_user_keeps_them() {
+    let release = Signing::generate().unwrap();
+    let held = folder("require-variables");
+    let cache = held.join("tools.sqlite.db");
+    let row = tool_row("bash", D1, json!("[\"AWS_SECRET_ACCESS_KEY\"]"));
+    let opted_out = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, Rules { list_days: 30, tool_days: None, require: false });
+    assert!(opted_out.tool(&row).is_ok());
+    assert_eq!(opted_out.variables(&row), None);
+    assert!(opted_out.holds_back_row_variables(), "an unsigned row gives its tool an empty list of variables");
+    assert!(!Guard::off().holds_back_row_variables(), "the store of the user is the user's choice");
+    keep_signed(&cache, &release, &list(7, 100)).unwrap();
+    let verified = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, required(None));
+    // the signed line names the variables, the row of the store names others and the list wins
+    assert_eq!(verified.variables(&row), Some(vec!["TOKEN".to_string(), "HOST".to_string()]));
+}
+
+#[test]
+fn the_rules_of_a_node_require_a_list_unless_the_setting_says_false() {
+    assert!(Rules::with_days(30).require);
+    let mut chosen = crate::mesh::settings::Settings::default();
+    assert!(Rules::of(&chosen).require);
+    chosen.tools_require_list = Some(false);
+    assert!(!Rules::of(&chosen).require);
+    chosen.tools_require_list = Some(true);
+    assert!(Rules::of(&chosen).require);
 }

@@ -1354,6 +1354,8 @@ pub fn bring_with(
         let mut one = lay_out(from.as_ref(), row, &shelf)?;
         if let Some(variables) = guard.variables(row) {
             one.tool.variables = variables;
+        } else if guard.holds_back_row_variables() {
+            one.tool.variables.clear();
         }
         brought.push(one);
     }
@@ -1420,6 +1422,8 @@ pub fn bring_build_with(
     let mut one = lay_out(from.as_ref(), &row, &shelf_in(setup, folder)?)?;
     if let Some(variables) = guard.variables(&row) {
         one.tool.variables = variables;
+    } else if guard.holds_back_row_variables() {
+        one.tool.variables.clear();
     }
     Ok(Some(one))
 }
