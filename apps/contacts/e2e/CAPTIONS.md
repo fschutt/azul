@@ -7,9 +7,9 @@ run on a phone itself (Android, iOS).
 
 ## contacts_desktop_first_look
 
-AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the sidebar holds the address books (All contacts, Favorites, Possible duplicates, Recently added, each with its count) and the groups; the ribbon runs over the main view with Home open; the main view is the list (search, order, the name and count of what is shown, the contacts in letter sections, the A-Z bar) with the Preview docked at its right showing the first contact's card; the status line at the foot counts the contacts and the possible duplicates.
+AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the sidebar holds the address books (All contacts, Favorites, Possible duplicates, Recently added, each with its count) and the groups; the ribbon runs over the main view with Home open; the main view is the list (search, order, the name and count of what is shown, the contacts in letter sections, the A-Z bar) with the Preview docked at its right showing the first contact's card; no bar stands at the foot while there is no notice.
 
-1. Desktop, light, flora: the sidebar with the address books and the groups, the ribbon on Home, the list of 300 contacts, the Preview with the first contact's card, the status line at the foot
+1. Desktop, light, flora: the sidebar with the address books and the groups, the ribbon on Home, the list of 300 contacts, the Preview with the first contact's card, no bar at the foot
 2. The same window in dark
 3. The flat theme
 
@@ -98,9 +98,10 @@ Merge duplicates opens the merge screen at the first of the three pairs of possi
 
 ## contacts_desktop_status_line_links_to_the_duplicates
 
-The status line under the window says how many possible duplicates there are and its link (review) opens the merge screen at the first pair - the same screen as Merge duplicates in the ribbon.
+The footer exists only while there is something to say: with the 300 sample contacts and their possible duplicates no bar stands at the foot (the count is in the list's heading and the duplicates are the rail's badge); Copy vCard says whose card is on the clipboard and the bar stands with those words.
 
-1. The status line's link clicked: the merge screen at the first pair
+1. The window ends with the list: no bar stands at the foot while there is no notice
+2. A notice speaks: the bar stands at the foot with the words of what was done
 
 ## contacts_desktop_import_a_vcard_file
 
@@ -237,7 +238,7 @@ New contact from the rail's last quick-access button (nearest the thumb): the fo
 
 ## contacts_phone_import_and_merge_screens
 
-The screens that replace the list on a phone: the import preview of a vCard file (each person on a few lines, no table) and the merge screen (each field's two values side by side, the picker under them) are as wide as the view beside the rail; the status line's link to the possible duplicates opens the merge screen.
+The screens that replace the list on a phone: the import preview of a vCard file (each person on a few lines, no table) and the merge screen (each field's two values side by side, the picker under them) are as wide as the view beside the rail; Mod+D opens the merge screen (a phone has no status line: the rail's badge and the sidebar's Possible duplicates lead there too).
 
 1. The import preview on a phone: the check box and the name on one line, what is known under it
 2. The merge screen on a phone: the two values side by side, the picker under them

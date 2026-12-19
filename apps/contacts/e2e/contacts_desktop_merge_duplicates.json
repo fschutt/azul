@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_desktop_the_merge_screen_merges_a_pair_and_not_a_duplicate_dismisses_one",
-    "description": "Merge duplicates (and the status line's link) opens the merge screen at the first of the three pairs of possible duplicates of the sample: the Left / Right pickers stand in one column; Merge writes one contact and removes the other (299 contacts, two pairs left); Not a duplicate dismisses a pair for good.",
+    "description": "Merge duplicates opens the merge screen at the first of the three pairs of possible duplicates of the sample: the Left / Right pickers stand in one column; Merge writes one contact and removes the other (299 contacts, two pairs left); Not a duplicate dismisses a pair for good.",
     "only_on": [
       "linux",
       "windows",

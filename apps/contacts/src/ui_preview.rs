@@ -15,7 +15,6 @@
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, PreviewOnEventCallbackType},
-    dom::{AccessibilityInfo, AccessibilityRole},
     prelude::*,
     shells::ShellEmptyState,
     str::String as AzString,
@@ -81,14 +80,19 @@ fn edit_button(app: &RefAny) -> Dom {
     icon_button("edit", &t("azcontacts-edit"), ids::CARD_EDIT, actions::action_ref(app, Action::Edit))
 }
 
-/// A button of an icon alone (the words are its name for a screen reader and its tooltip).
+/// A button of an icon alone: the glyph without a button face (the words are its name for a screen reader).
 fn icon_button(icon: &str, name: &str, id: AzString, data: RefAny) -> Dom {
-    Button::create("")
-        .with_icon(icon)
-        .with_on_click(data, actions::on_action as ButtonOnClickCallbackType)
-        .dom()
-        .with_id(id)
-        .with_accessibility_assign(AccessibilityInfo::named(name, AccessibilityRole::PushButton))
+    azul_appkit::edit_line::bare_icon_button(
+        icon,
+        AzString::from(name),
+        data,
+        actions::on_action as ButtonOnClickCallbackType,
+        None,
+        None,
+        20,
+        "flex-grow: 0; flex-shrink: 0; min-width: 34px; min-height: 34px;",
+    )
+    .with_id(id)
 }
 
 /// A button with words.

@@ -1,7 +1,7 @@
 [
   {
-    "name": "azcontacts_desktop_the_status_lines_link_to_the_possible_duplicates_opens_the_merge_screen",
-    "description": "The status line names the possible duplicates of the sample and a click on that segment opens the merge screen at the first pair (the same action as the ribbon's Merge duplicates and Mod+D).",
+    "name": "azcontacts_desktop_no_bar_stands_at_the_foot_until_a_notice_speaks",
+    "description": "The footer exists only while there is something to say: with the 300 sample contacts and their possible duplicates no bar stands at the foot (the count is in the list's heading and the duplicates are the rail's badge); Copy vCard says whose card is on the clipboard and the bar stands with those words.",
     "only_on": [
       "linux",
       "windows",
@@ -64,8 +64,19 @@
         "equals": "card"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#__azcontacts_contacts-status"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The window ends with the list: no bar stands at the foot while there is no notice"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
         "op": "click",
-        "selector": "#__azcontacts_contacts-status .__azul-native-statusbar-segment:nth-child(2)"
+        "text": "Share"
       },
       {
         "op": "wait_frame"
@@ -81,16 +92,37 @@
         "op": "wait_frame"
       },
       {
+        "op": "click",
+        "text": "Copy vCard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contacts-status"
+      },
+      {
         "op": "azcontacts_state"
       },
       {
         "op": "assert_response",
-        "path": "result.reading",
-        "equals": "merge"
+        "path": "result.notice",
+        "contains": "as vCard"
       },
       {
         "op": "print",
-        "text": "SHOT The status line's link clicked: the merge screen at the first pair"
+        "text": "SHOT A notice speaks: the bar stands at the foot with the words of what was done"
       },
       {
         "op": "take_screenshot"

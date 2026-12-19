@@ -166,10 +166,6 @@ azcontacts-none-selected = Kein Kontakt ausgewählt
 azcontacts-none-selected-detail = Jemanden in der Liste wählen oder einen neuen Kontakt anlegen.
 azcontacts-settings = Einstellungen
 azcontacts-jump-to-letter = Zum Buchstaben springen
-azcontacts-status-contacts = { $count ->
-    [one] 1 Kontakt
-   *[other] { $count } Kontakte
- }
 azcontacts-status-duplicates = { $count ->
     [one] 1 mögliches Duplikat – prüfen
    *[other] { $count } mögliche Duplikate – prüfen
