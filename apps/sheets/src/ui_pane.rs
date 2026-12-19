@@ -19,21 +19,22 @@ pub(crate) fn pane(s: &AppState, app: &RefAny) -> Option<Preview> {
     let (title, content) = crate::panel_content(s, app)?;
     // the pane never closes itself: the cross is the app's
     let close = azul_appkit::drawer::close_button("azsheets-close", app.clone(), crate::on_panel_close as ButtonOnClickCallbackType, s.phone);
-    // the drawer of a chart has the chart's types in the place of its title, and its own cross
-    let (title, header_end) = if s.panel == Panel::Chart {
-        (AzString::from(""), ui_chart::header(s, app).unwrap_or(close))
-    } else {
-        (label(title), close)
-    };
-    Some(
-        Preview::create(Dom::create_div(), content)
-            .with_title(title)
-            .with_header_end(header_end)
-            .with_dom_id(ids::PREVIEW)
-            .with_size(s.pane_size)
-            .with_open(true)
-            .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType),
-    )
+    let pane = Preview::create(Dom::create_div(), content)
+        .with_dom_id(ids::PREVIEW)
+        .with_size(s.pane_size)
+        .with_open(true)
+        .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);
+    if s.panel != Panel::Chart {
+        return Some(pane.with_title(label(title)).with_header_end(close));
+    }
+    // the drawer of a chart has no title word in its header (a screen reader hears "Chart"): a desktop's header holds the chart's types
+    // and its own cross, a phone's the grip alone (the title and the cross are the first row of the body)
+    let pane = pane.with_title(AzString::from("")).with_accessibility_name(label("azsheets-chart"));
+    Some(match (ui_chart::header(s, app), s.phone) {
+        (Some(header), _) => pane.with_header_end(header),
+        (None, true) if s.chart_open.is_some() => pane,
+        (None, _) => pane.with_header_end(close),
+    })
 }
 
 /// The pane was dragged or let go: its size is kept (the pane owns nothing). Its foot row "Collapse" closes it as the cross does.

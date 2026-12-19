@@ -288,3 +288,18 @@ fn the_drawers_collapse_row_closes_the_chart_as_its_cross_does_and_any_other_pan
     crate::ui_pane::collapse(&mut s);
     assert_eq!(s.panel, crate::Panel::None);
 }
+
+#[test]
+fn a_phones_drawer_has_the_grip_alone_in_its_header_and_the_title_first_in_its_body() {
+    let _words = crate::l10n::in_english();
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).unwrap();
+    s.chart_open = Some(id);
+    assert!(header(&s, &RefAny::new(())).is_some(), "a desktop's header holds the types and the cross");
+    s.phone = true;
+    assert!(header(&s, &RefAny::new(())).is_none(), "a phone's header bar is the grip's");
+    let said = text_of(&body(&s, &RefAny::new(())).expect("the body of the open chart"));
+    let first = said.iter().position(|t| t == "Chart 1").expect("the title is in the body");
+    let colors = said.iter().position(|t| t == "Colors").expect("the options are in the body");
+    assert!(first < colors, "the title comes before the options: {said:?}");
+}

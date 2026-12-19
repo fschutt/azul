@@ -302,19 +302,26 @@ fn close_key(app: &RefAny, spec: &ChartSpec, phone: bool) -> Dom {
     azul_appkit::drawer::close_button("azsheets-close", change_ref(app, spec.id, Change::Close), on_button as ButtonOnClickCallbackType, phone)
 }
 
-/// The header of the view. On a desktop: the chart types (the selected one marked) and the cross that closes it. On a phone the grip of the
-/// drawer stands in the middle of the header bar, so the header holds the title at the left and the cross at the right, and the types are
-/// the first row of the body.
+/// The title of the view as a row of its own that keeps its height: the edit line at the left and, on a phone, the cross at the right.
+/// The row neither grows nor shrinks, so the drawer's spare height goes under the options and not around the title.
+fn title_row(s: &AppState, app: &RefAny, spec: &ChartSpec) -> Dom {
+    let mut row = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 0; flex-shrink: 0; min-width: 0px;")
+        .with_child(Dom::create_div().with_css("flex-grow: 1; min-width: 0px;").with_child(title_line(s, app, spec)));
+    if s.phone {
+        row.add_child(close_key(app, spec, true));
+    }
+    row
+}
+
+/// The header of the view: on a desktop the chart types (the selected one marked) and the cross that closes it. A phone's bottom drawer
+/// has the grip alone in its header bar: the title and the cross are the first row of the body, under the grip, and the types the second
+/// (`None`: no header of the app's).
 #[must_use]
 pub(crate) fn header(s: &AppState, app: &RefAny) -> Option<Dom> {
     let spec = charts::find(&s.charts, s.chart_open?)?;
     if s.phone {
-        return Some(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;")
-                .with_child(Dom::create_div().with_css("flex-grow: 1; min-width: 0px;").with_child(title_line(s, app, spec)))
-                .with_child(close_key(app, spec, s.phone)),
-        );
+        return None;
     }
     Some(
         Dom::create_div()
@@ -370,10 +377,9 @@ pub(crate) fn body(s: &AppState, app: &RefAny) -> Option<Dom> {
         "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: {PANE_PADDING}px; overflow-y: auto;"
     ));
     let (width, height) = chart_size(s);
+    view.add_child(title_row(s, app, spec));
     if s.phone {
         view.add_child(types_row(app, spec, true));
-    } else {
-        view.add_child(title_line(s, app, spec));
     }
     if data.series.is_empty() {
         view.add_child(line(t("azsheets-chart-nothing")));
