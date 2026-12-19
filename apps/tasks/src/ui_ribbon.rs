@@ -84,6 +84,7 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
             )
             .with_group(
                 RibbonGroup::create(label("aztasks-group-manage"))
+                    .with_icon("tune")
                     .with_item(RibbonItem::LargeButton(button(Command::Complete, all_done, no_task)))
                     .with_item(kit::column(vec![
                         small(Command::Flag, all_flagged, no_task),
@@ -96,13 +97,16 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
                     ])),
             )
             .with_group(
-                RibbonGroup::create(label("aztasks-group-due")).with_item(kit::column(vec![
-                    small(Command::DueToday, false, no_task),
-                    small(Command::DueTomorrow, false, no_task),
-                ])),
+                RibbonGroup::create(label("aztasks-group-due"))
+                    .with_icon("event")
+                    .with_item(kit::column(vec![
+                        small(Command::DueToday, false, no_task),
+                        small(Command::DueTomorrow, false, no_task),
+                    ])),
             )
             .with_group(
                 RibbonGroup::create(label("aztasks-group-repeat"))
+                    .with_icon("repeat")
                     .with_item(kit::column(
                         schedule::RIBBON_REPEATS[..3].iter().map(|&n| repeat_button(n)).collect(),
                     ))
@@ -112,6 +116,7 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
             )
             .with_group(
                 RibbonGroup::create(label("aztasks-group-arrange"))
+                    .with_icon("sort")
                     .with_item(kit::column(vec![
                         small(Command::MoveUp, false, no_task),
                         small(Command::MoveDown, false, no_task),
@@ -120,6 +125,7 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
             )
             .with_group(
                 RibbonGroup::create(label("aztasks-group-share"))
+                    .with_icon("share")
                     .with_item(large(Command::Export, None))
                     .with_item(kit::column(vec![small(Command::Import, false, None)])),
             );

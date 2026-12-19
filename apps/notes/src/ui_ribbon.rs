@@ -106,6 +106,7 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
             )
             .with_group(
                 RibbonGroup::create(label("aznotes-group-styles"))
+                    .with_icon("style")
                     .with_item(kind_toggle("looks_one", "aznotes-tool-heading-1", actions::heading(1), RichBlockKind::Heading(1)))
                     .with_item(kind_toggle("looks_two", "aznotes-tool-heading-2", actions::heading(2), RichBlockKind::Heading(2)))
                     .with_item(kind_toggle("looks_3", "aznotes-tool-heading-3", actions::heading(3), RichBlockKind::Heading(3)))
@@ -116,6 +117,7 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
             )
             .with_group(
                 RibbonGroup::create(label("aznotes-group-lists"))
+                    .with_icon("format_list_bulleted")
                     .with_item(kind_toggle("format_list_bulleted", "aznotes-tool-bullets", actions::bullets(), RichBlockKind::Bullet(0)))
                     .with_item(kind_toggle("format_list_numbered", "aznotes-tool-numbers", actions::numbers(), RichBlockKind::Numbered(0)))
                     .with_item(kind_toggle(
