@@ -47,6 +47,9 @@ pub struct ChartSpec {
     pub first_column: i32,
     pub last_row: i32,
     pub last_column: i32,
+    /// The title over the chart, as the person gave it; empty: "Chart n" in the person's language, n the chart's place among the
+    /// workbook's charts ([`number_of`]). A new chart gets that default written in.
+    pub title: String,
     /// The type, by name ([`KIND_NAMES`]): a name stays what it is when the list of types grows.
     pub kind: String,
     /// The series run along the rows (the first column holds the names) instead of down the columns.
@@ -81,6 +84,7 @@ impl Default for ChartSpec {
             first_column: 1,
             last_row: 1,
             last_column: 1,
+            title: String::new(),
             kind: String::from("bar"),
             by_rows: false,
             legend: true,
@@ -272,6 +276,12 @@ pub fn add(
         ..ChartSpec::default()
     });
     Some(id)
+}
+
+/// The place of chart `id` among the workbook's charts, counted from 1 (the n of its default title "Chart n"); 0 when there is no such chart.
+#[must_use]
+pub fn number_of(charts: &[ChartSpec], id: u32) -> usize {
+    charts.iter().position(|c| c.id == id).map_or(0, |at| at + 1)
 }
 
 /// The chart with this number.

@@ -434,8 +434,8 @@ pub struct AppState {
     pub chart_drag: Option<Vec<charts::ChartSpec>>,
     /// The chart whose view is open: in the sidebar of a desktop, in the drawer of a phone.
     pub chart_open: Option<u32>,
-    /// What is typed in the data range of the open chart's view, while it is edited.
-    pub chart_range: Option<String>,
+    /// What is typed in the title of the open chart's view, while it is edited.
+    pub chart_title: Option<String>,
     /// How the workbook is shown: the flow (the grid, the default) or the pages of the report side by side.
     pub view_mode: page_layout::ViewMode,
 }
@@ -532,7 +532,7 @@ impl AppState {
             chart_log: chart_history::History::default(),
             chart_drag: None,
             chart_open: None,
-            chart_range: None,
+            chart_title: None,
             view_mode: page_layout::ViewMode::Flow,
         }
     }
@@ -1100,7 +1100,7 @@ fn forget_closed_chart(s: &mut AppState) {
         return;
     }
     s.chart_open = None;
-    s.chart_range = None;
+    s.chart_title = None;
     if s.panel == Panel::Chart {
         s.panel = Panel::None;
     }
@@ -1758,7 +1758,7 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
     s.charts.truncate(charts::MAX_CHARTS);
     s.chart_log.clear();
     s.chart_open = None;
-    s.chart_range = None;
+    s.chart_title = None;
     s.sheet_menu = None;
     s.view_mode = page_layout::ViewMode::Flow;
     s.screen = Screen::Workbook;
@@ -2476,17 +2476,17 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
 
 /// Text inputs reporting to the app with their purpose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field {
+pub(crate) enum Field {
     NameBox,
     Formula,
     Rename,
-    /// The data range in the view of a chart.
-    ChartRange,
+    /// The title in the view of a chart.
+    ChartTitle,
 }
 
-struct FieldRef {
-    app: RefAny,
-    field: Field,
+pub(crate) struct FieldRef {
+    pub(crate) app: RefAny,
+    pub(crate) field: Field,
 }
 
 /// A field reporting as `which`; its placeholder a key (or nothing).
@@ -3755,7 +3755,7 @@ fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
             Dom::create_p_with_text(AzString::from(s.doc.title.as_str()))
                 .with_css("font-size: 16px; font-weight: bold; margin: 0px 0px 12px 0px;"),
         )
-        .with_child(ui_chart::chart_dom(&spec, &data, 640.0, 400.0));
+        .with_child(ui_chart::chart_dom(&spec, &ui_chart::title_of(&s.charts, &spec), &data, 640.0, 400.0));
     let bytes = Pdf::create().from_dom_in_callback(*info, doc, 794.0, 1123.0).as_ref().to_vec();
     if bytes.is_empty() {
         s.message = t("azsheets-pdf-empty");
@@ -3789,7 +3789,7 @@ const fn text_return(update: Update) -> OnTextInputReturn {
     }
 }
 
-extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+pub(crate) extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     let Some((mut app, which)) = data.downcast_ref::<FieldRef>().map(|r| (r.app.clone(), r.field)) else {
         return text_return(Update::DoNothing);
     };
@@ -3802,7 +3802,7 @@ extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: Tex
                 s.renaming = Some((sheet, text));
             }
         }
-        Field::ChartRange => s.chart_range = Some(text),
+        Field::ChartTitle => s.chart_title = Some(text),
         Field::Formula => {
             // The formula bar edits the active cell: the grid shows the
             // same edit in the cell.
@@ -3817,26 +3817,37 @@ extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: Tex
     text_return(if rebuild { Update::RefreshDom } else { Update::DoNothing })
 }
 
-/// Gives the open chart the data range typed ("A2:D6"): a range on the chart's own sheet. Anything else is said in the message bar and the
-/// chart keeps its range.
-fn set_chart_range(s: &mut AppState, text: &str) {
-    s.chart_range = None;
+/// Gives the open chart the title typed (one Undo step when it differs). An empty title is the default "Chart n" again.
+pub(crate) fn set_chart_title(s: &mut AppState, text: &str) {
+    s.chart_title = None;
     let Some(id) = s.chart_open else {
         return;
     };
-    let sheets = s.cache.snapshot.sheets.clone();
-    let on = charts::find(&s.charts, id).map_or(s.sheet, |c| c.sheet);
-    match parse_reference(text, &sheets, on) {
-        Some((sheet, range)) if sheet == on => s.edit_charts(|charts| {
-            if let Some(spec) = charts::find_mut(charts, id) {
-                spec.first_row = range.first.row.min(range.last.row) as i32 + 1;
-                spec.first_column = range.first.column.min(range.last.column) as i32 + 1;
-                spec.last_row = range.first.row.max(range.last.row) as i32 + 1;
-                spec.last_column = range.first.column.max(range.last.column) as i32 + 1;
-            }
-        }),
-        _ => s.message = t_args("azsheets-not-a-reference", &[("text", Arg::from(text))]),
+    let title = text.trim().to_string();
+    if charts::find(&s.charts, id).is_some_and(|spec| spec.title == title) {
+        return;
     }
+    s.edit_charts(|charts| {
+        if let Some(spec) = charts::find_mut(charts, id) {
+            spec.title = title;
+        }
+    });
+}
+
+/// Leaving the title of a chart gives the chart what was typed; leaving another field keeps what it does on Return for Return.
+pub(crate) extern "C" fn on_field_blur(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> Update {
+    let Some((mut app, which)) = data.downcast_ref::<FieldRef>().map(|r| (r.app.clone(), r.field)) else {
+        return Update::DoNothing;
+    };
+    if which != Field::ChartTitle {
+        return Update::DoNothing;
+    }
+    let text = state_text(&state);
+    with_app(&mut app, &mut info, |_, _, s| {
+        if s.chart_title.is_some() {
+            set_chart_title(s, &text);
+        }
+    })
 }
 
 /// While the chart drawer is open, a new selection of at least two cells with a number among them becomes the open chart's data range
@@ -3876,7 +3887,7 @@ pub(crate) fn follow_selection_with_chart(s: &mut AppState) {
 /// Opens the view of chart `id` in the drawer of the window: at the right of a desktop's grid, at the bottom of a phone.
 pub(crate) fn show_chart(s: &mut AppState, id: u32) {
     s.chart_open = Some(id);
-    s.chart_range = None;
+    s.chart_title = None;
     // the chart has the drawer of the window: at the right of a desktop's grid, at the bottom of a phone
     s.panel = Panel::Chart;
     // A phone's drawer opens at 60 % of the window height the first time. The default peek is too short to show the chart.
@@ -3917,7 +3928,7 @@ fn commit_formula(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, down:
     s.view.ranges = CellGridRangeVec::from_vec(vec![CellGridRange { first: next, last: next }]);
 }
 
-extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+pub(crate) extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     let Some((mut app, which)) = data.downcast_ref::<FieldRef>().map(|r| (r.app.clone(), r.field)) else {
         return text_return(Update::DoNothing);
     };
@@ -3976,8 +3987,8 @@ extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: Text
             }
         }
         (Field::Rename, _) => s.renaming = None,
-        (Field::ChartRange, Some(VirtualKeyCode::Return)) => set_chart_range(s, &text),
-        (Field::ChartRange, _) => s.chart_range = None,
+        (Field::ChartTitle, Some(VirtualKeyCode::Escape)) => s.chart_title = None,
+        (Field::ChartTitle, _) => set_chart_title(s, &text),
     });
     text_return(update)
 }
@@ -4211,7 +4222,7 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
     s.charts.clear();
     s.chart_log.clear();
     s.chart_open = None;
-    s.chart_range = None;
+    s.chart_title = None;
     s.sheet_menu = None;
     s.view_mode = page_layout::ViewMode::Flow;
     s.screen = Screen::Workbook;

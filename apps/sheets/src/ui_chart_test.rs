@@ -176,7 +176,7 @@ fn with_nothing_to_draw_the_view_says_so_and_still_has_its_options() {
 fn the_range_is_written_with_a_colon() {
     let _words = crate::l10n::in_english();
     let spec = ChartSpec { first_row: 2, first_column: 1, last_row: 6, last_column: 4, ..ChartSpec::default() };
-    assert_eq!(range_text(area_of(&spec)), "A2:D6");
+    assert_eq!(crate::range_text(area_of(&spec)), "A2:D6");
 }
 
 #[test]
@@ -238,4 +238,31 @@ fn the_open_chart_takes_a_new_selection_of_numbers_and_a_single_cell_changes_not
     let spec = charts::find(&s.charts, id).expect("the chart");
     assert_eq!((spec.first_row, spec.last_row), (2, 4), "one cell changes no chart");
     assert_eq!(s.panel, crate::Panel::Chart, "the drawer stays open");
+}
+
+#[test]
+fn a_new_chart_is_titled_chart_and_its_number_and_the_title_typed_is_its_own_until_it_is_emptied() {
+    let _words = crate::l10n::in_english();
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).expect("room for a chart");
+    assert_eq!(charts::find(&s.charts, id).unwrap().title, "Chart 1", "the default is written in and saved");
+    s.chart_open = Some(id);
+    s.chart_title = Some("Revenue".into());
+    crate::set_chart_title(&mut s, "  Revenue ");
+    let spec = charts::find(&s.charts, id).unwrap().clone();
+    assert_eq!((spec.title.as_str(), s.chart_title.clone()), ("Revenue", None));
+    assert_eq!(title_of(&s.charts, &spec), "Revenue");
+    crate::set_chart_title(&mut s, "");
+    let spec = charts::find(&s.charts, id).unwrap().clone();
+    assert_eq!(title_of(&s.charts, &spec), "Chart 1", "an empty title is the default again");
+}
+
+#[test]
+fn the_title_stands_over_the_chart_and_in_the_view_as_a_line_to_edit() {
+    let _words = crate::l10n::in_english();
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).unwrap();
+    s.chart_open = Some(id);
+    let said = text_of(&body(&s, &RefAny::new(())).unwrap());
+    assert!(said.iter().any(|t| t == "Chart 1"), "{said:?}");
 }

@@ -19,7 +19,8 @@
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CallbackInfo, CheckBoxOnToggleCallbackType, RefAny, SegmentedOnChangeCallbackType, Update,
+        ButtonOnClickCallbackType, CallbackInfo, CheckBoxOnToggleCallbackType, RefAny, SegmentedOnChangeCallbackType,
+        TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, Update,
     },
     css::ColorU,
     dom::Dom,
@@ -30,7 +31,7 @@ use azul::{
     },
 };
 use azul_appkit::{
-    edit_line::{bare_icon_button, plain_toggle},
+    edit_line::{bare_icon_button, plain_toggle, EditLine, EditLineSize},
     l10n::{label, t, t_args, Arg},
 };
 
@@ -104,8 +105,9 @@ pub(crate) fn area_of(spec: &ChartSpec) -> CellArea {
 
 /// The chart of `data` as the Chart widget draws it, `width` x `height` px: the view and the page of the PDF.
 #[must_use]
-pub(crate) fn chart_dom(spec: &ChartSpec, data: &chart_data::ChartData, width: f32, height: f32) -> Dom {
+pub(crate) fn chart_dom(spec: &ChartSpec, title: &str, data: &chart_data::ChartData, width: f32, height: f32) -> Dom {
     let mut chart = Chart::create(kind_of(spec), width, height)
+        .with_title(AzString::from(title))
         .with_show_legend(spec.legend)
         .with_show_grid(spec.grid);
     let names: Vec<AzString> = if data.categories.is_empty() {
@@ -138,6 +140,31 @@ pub(crate) fn chart_dom(spec: &ChartSpec, data: &chart_data::ChartData, width: f
         chart = chart.with_added_series(one);
     }
     chart.dom()
+}
+
+/// The title of chart `spec` among `charts`: the person's, else "Chart n".
+#[must_use]
+pub(crate) fn title_of(charts: &[ChartSpec], spec: &ChartSpec) -> String {
+    let own = spec.title.trim();
+    if own.is_empty() {
+        t_args("azsheets-chart-name", &[("n", Arg::from(charts::number_of(charts, spec.id).max(1)))])
+    } else {
+        own.to_string()
+    }
+}
+
+/// The title of the open chart as an edit line with a pencil in front: what is typed while it is edited, else the chart's title. Return
+/// or leaving the line gives the chart the title (one Undo step); Escape keeps the one it had.
+fn title_line(s: &AppState, app: &RefAny, spec: &ChartSpec) -> Dom {
+    let text = s.chart_title.clone().unwrap_or_else(|| title_of(&s.charts, spec));
+    let reporting = || RefAny::new(crate::FieldRef { app: app.clone(), field: crate::Field::ChartTitle });
+    EditLine::create(ids::CHART_TITLE.as_str(), &text, "azsheets-chart-title")
+        .with_size(EditLineSize::Small)
+        .with_pencil(true)
+        .with_on_text(reporting(), crate::on_field_text as TextInputOnTextInputCallbackType)
+        .with_on_key(reporting(), crate::on_field_key as TextInputOnVirtualKeyDownCallbackType)
+        .with_on_focus_lost(reporting(), crate::on_field_blur as TextInputOnFocusLostCallbackType)
+        .dom(s.phone)
 }
 
 /// What a control of the view does to its chart.
@@ -277,12 +304,18 @@ fn close_key(app: &RefAny, spec: &ChartSpec, phone: bool) -> Dom {
 }
 
 /// The header of the view. On a desktop: the chart types (the selected one marked) and the cross that closes it. On a phone the grip of the
-/// drawer stands in the middle of the header bar, so the header holds the cross only and the types are the first row of the body.
+/// drawer stands in the middle of the header bar, so the header holds the title at the left and the cross at the right, and the types are
+/// the first row of the body.
 #[must_use]
 pub(crate) fn header(s: &AppState, app: &RefAny) -> Option<Dom> {
     let spec = charts::find(&s.charts, s.chart_open?)?;
     if s.phone {
-        return Some(close_key(app, spec, s.phone));
+        return Some(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;")
+                .with_child(Dom::create_div().with_css("flex-grow: 1; min-width: 0px;").with_child(title_line(s, app, spec)))
+                .with_child(close_key(app, spec, s.phone)),
+        );
     }
     Some(
         Dom::create_div()
@@ -340,11 +373,13 @@ pub(crate) fn body(s: &AppState, app: &RefAny) -> Option<Dom> {
     let (width, height) = chart_size(s);
     if s.phone {
         view.add_child(types_row(app, spec, true));
+    } else {
+        view.add_child(title_line(s, app, spec));
     }
     if data.series.is_empty() {
         view.add_child(line(t("azsheets-chart-nothing")));
     } else {
-        view.add_child(chart_dom(spec, &data, width, height));
+        view.add_child(chart_dom(spec, &title_of(&s.charts, spec), &data, width, height));
         if data.cut_rows > 0 || data.cut_columns > 0 {
             view.add_child(line(t_args(
                 "azsheets-chart-cut",
@@ -390,7 +425,13 @@ pub(crate) fn open_or_add(s: &mut AppState) -> Option<u32> {
     };
     let sheet = s.sheet;
     s.edit_charts(|charts| {
-        charts::add(charts, sheet, (at.row, at.column), (area.row, area.column, area.last_row(), area.last_column()))
+        let id = charts::add(charts, sheet, (at.row, at.column), (area.row, area.column, area.last_row(), area.last_column()))?;
+        // the default title is written in, so the chart keeps its name when charts before it go
+        let title = t_args("azsheets-chart-name", &[("n", Arg::from(charts::number_of(charts, id)))]);
+        if let Some(spec) = charts::find_mut(charts, id) {
+            spec.title = title;
+        }
+        Some(id)
     })
 }
 

@@ -179,7 +179,7 @@ fn page_dom(s: &AppState, page: &Page, on_sheet: &[&ChartSpec], placed: &[(usize
                     frame.width * scale,
                     frame.height * scale
                 ))
-                .with_child(ui_chart::chart_dom(spec, &data, frame.width * scale, frame.height * scale)),
+                .with_child(ui_chart::chart_dom(spec, &ui_chart::title_of(&s.charts, spec), &data, frame.width * scale, frame.height * scale)),
         );
     }
     paper

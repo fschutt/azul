@@ -69,8 +69,8 @@ pub struct Book {
     pub chart_log: History,
     /// The chart whose view is open.
     pub chart_open: Option<u32>,
-    /// What is typed in the data range of the open chart's view.
-    pub chart_range: Option<String>,
+    /// What is typed in the title of the open chart's view.
+    pub chart_title: Option<String>,
     /// The worksheet whose quick actions are open.
     pub sheet_menu: Option<u32>,
     /// How it is shown: the flow or the pages.
@@ -107,7 +107,7 @@ impl Book {
             charts: Vec::new(),
             chart_log: History::default(),
             chart_open: None,
-            chart_range: None,
+            chart_title: None,
             sheet_menu: None,
             view_mode: ViewMode::Flow,
         }
@@ -137,7 +137,7 @@ impl AppState {
         std::mem::swap(&mut self.charts, &mut other.charts);
         std::mem::swap(&mut self.chart_log, &mut other.chart_log);
         std::mem::swap(&mut self.chart_open, &mut other.chart_open);
-        std::mem::swap(&mut self.chart_range, &mut other.chart_range);
+        std::mem::swap(&mut self.chart_title, &mut other.chart_title);
         std::mem::swap(&mut self.sheet_menu, &mut other.sheet_menu);
         std::mem::swap(&mut self.view_mode, &mut other.view_mode);
     }

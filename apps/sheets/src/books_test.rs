@@ -44,7 +44,7 @@ fn book(tag: u32, cache: &Arc<ViewCache>) -> Book {
         charts: charts_of(tag),
         chart_log: log_of(tag),
         chart_open: Some(tag + 1),
-        chart_range: Some(format!("A1:B{tag}")),
+        chart_title: Some(format!("A1:B{tag}")),
         sheet_menu: Some(tag),
         view_mode: if tag % 2 == 1 { ViewMode::Pages } else { ViewMode::Flow },
     }
@@ -88,7 +88,7 @@ fn same(a: &Book, b: &Book) -> bool {
         && a.charts == b.charts
         && a.chart_log == b.chart_log
         && a.chart_open == b.chart_open
-        && a.chart_range == b.chart_range
+        && a.chart_title == b.chart_title
         && a.sheet_menu == b.sheet_menu
         && a.view_mode == b.view_mode
 }
@@ -119,7 +119,7 @@ fn on_screen(s: &mut AppState) -> Book {
         charts: holder.charts.clone(),
         chart_log: holder.chart_log.clone(),
         chart_open: holder.chart_open,
-        chart_range: holder.chart_range.clone(),
+        chart_title: holder.chart_title.clone(),
         sheet_menu: holder.sheet_menu,
         view_mode: holder.view_mode,
     };
