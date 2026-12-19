@@ -108,18 +108,20 @@ fn after_the_install_the_server_joins_a_network_that_is_made_and_keeps_its_place
 }
 
 #[test]
-fn the_sites_of_the_network_on_this_computer_are_named_so_that_a_deploy_puts_them_on_the_new_server() {
+fn a_network_with_sites_needs_no_deploy_line_because_the_install_brings_them() {
     let (dir, home) = home_with(&["web1"]);
     let folder = dir.path().join("pages");
-    for host in ["f.test", "e.test", "d.test", "c.test", "b.test", "a.test", "z.other"] {
+    for host in ["a.test", "z.other"] {
         bind(&home, host, if host == "z.other" { "apps" } else { "main" }, &folder);
     }
     let request = Request { network: Some("main".to_string()), place: None, ..Request::default() };
     let (result, out) = after(&home, &request, "web1");
     result.unwrap();
-    assert!(out.contains("sites of this network on this computer: a.test, b.test, c.test, d.test, e.test and 1 more. Deploy each once more and the new server takes it"), "{out}");
-    assert!(!out.contains("z.other"), "{out}");
-    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy deploy {} --site a.test --network main", folder.display()));
+    assert_eq!(out, "network main: made now, web1 is its first server\n");
+    let other = Request { network: Some("empty".to_string()), place: None, ..Request::default() };
+    let (result, out) = after(&home, &other, "web1");
+    result.unwrap();
+    assert_eq!(out.lines().last().unwrap(), "Next: azproxy deploy FOLDER --site HOST --network empty");
 }
 
 #[test]

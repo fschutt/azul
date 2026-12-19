@@ -1,0 +1,87 @@
+//! What a server that joins a network needs to serve what the other servers of the network serve (`azproxy install --network NAME`):
+//! for each site of the network, the plan reads one server that has it live and says what the new server gets. A site that follows a
+//! public link is followed on the new server too. A site that was put on the servers as a file is sent again from the build that this
+//! computer keeps (`builds/HOST.sdt`) when that build is the version that is live, so the new server never serves a version the others
+//! do not. Everything else is a step that is left out, with the reason.
+
+use std::path::PathBuf;
+
+use crate::sitelist::{Listing, SiteInfo};
+
+/// The most sites that one install brings (the cap of the sites of a proxy, so never more than a server holds).
+pub const MOST_SITES: usize = 64;
+
+/// What is done for one site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The new server follows the same public link.
+    Follow { host: String, link: String, from: String },
+    /// The build of this computer goes to the new server and is live there; `staged` keeps the site in the mode staged, `acme` brings
+    /// the certificate that the authority gave the network.
+    Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool },
+    /// The new server has this version live already.
+    Have { host: String, version: u64 },
+    /// Not brought, with the reason.
+    Skip { host: String, why: String },
+}
+
+impl Step {
+    /// The host the step is for.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        match self {
+            Step::Follow { host, .. } | Step::Push { host, .. } | Step::Have { host, .. } | Step::Skip { host, .. } => host,
+        }
+    }
+}
+
+/// The plan for the server `new` of `network`. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
+#[must_use]
+pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>) -> Vec<Step> {
+    let on_new = |host: &str| -> Option<SiteInfo> { listing.proxies.iter().find(|proxy| proxy.proxy == new)?.sites.as_ref().ok()?.iter().find(|site| site.host == host).cloned() };
+    let mut steps: Vec<Step> = Vec::new();
+    let mut silent: Vec<String> = Vec::new();
+    for proxy in listing.proxies.iter().filter(|proxy| proxy.proxy != new) {
+        let Ok(sites) = &proxy.sites else { continue };
+        for site in sites {
+            let host = site.host.clone();
+            if steps.iter().any(|step| step.host() == host) || steps.len() == MOST_SITES {
+                continue;
+            }
+            // A server that has nothing live for the host says nothing about it: another server may.
+            let Some(live) = &site.live else {
+                if !silent.contains(&host) {
+                    silent.push(host);
+                }
+                continue;
+            };
+            if let Some(held) = on_new(&host).and_then(|row| row.live) {
+                if held.root == live.root {
+                    steps.push(Step::Have { host, version: held.version });
+                    continue;
+                }
+            }
+            let from = proxy.proxy.clone();
+            let step = match (&site.follows, kept(&host)) {
+                (Some(link), _) if link.starts_with("https://") || link.starts_with("http://") => Step::Follow { host, link: link.clone(), from },
+                (Some(object), _) => Step::Skip { why: format!("{from} follows {object}, a place of a drive: connect the new server to it with azproxy connect"), host },
+                (None, Some((file, root))) if root == live.root => {
+                    Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme: site.certificate.as_ref().is_some_and(|certificate| certificate.renewal.is_some()) }
+                }
+                (None, Some(_)) => Step::Skip { why: format!("version {} is live on {from}, and the build of it is not on this computer: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
+                (None, None) => Step::Skip { why: format!("version {} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
+            };
+            steps.push(step);
+        }
+    }
+    for host in silent {
+        if !steps.iter().any(|step| step.host() == host) && steps.len() < MOST_SITES {
+            steps.push(Step::Skip { why: "no server of the network has a version of it live".to_string(), host });
+        }
+    }
+    steps
+}
+
+#[cfg(test)]
+#[path = "bring_test.rs"]
+mod tests;

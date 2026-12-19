@@ -1210,10 +1210,83 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     // The network says what comes next, so the line of the install itself is left out.
     say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
     crate::mesh::after_install(&home, &mesh_request, &installed.name, out)?;
-    match &mesh_request.network {
-        Some(network) => network_changed(&home, &ssh, env, network, &mesh_request.dns, out, err),
-        None => Ok(exit::OK),
+    let Some(network) = &mesh_request.network else { return Ok(exit::OK) };
+    let brought = bring_sites(&home, &ssh, env, network, &installed.name, out, err)?;
+    let changed = network_changed(&home, &ssh, env, network, &mesh_request.dns, out, err)?;
+    Ok(if brought == exit::OK { changed } else { brought })
+}
+
+/// The sites of `network` on its new server `new` (`install --network`): a site that follows a link is followed there too, a site that
+/// was put on the servers as a file gets the build of this computer when that build is the live version, in the same mode, and a site
+/// whose certificate the authority gave the network gets it there too. One line for each site.
+#[cfg(feature = "install")]
+#[allow(clippy::too_many_arguments)]
+fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    use crate::bring::Step;
+    let listing = sitelist::listing(ssh, home, &sitelist::Scope::Network(network.to_string()), None, env.now)?;
+    let limits = Limits::default();
+    let kept = |host: &str| -> Option<(PathBuf, String)> {
+        let file = home.build_file(host);
+        if !file.is_file() {
+            return None;
+        }
+        match look_at(&file.display().to_string(), &limits).ok()? {
+            Subject::File(opened) => Some((file, azlin_sdt::text::hex(&opened.build_id))),
+            Subject::Folder(..) => None,
+        }
+    };
+    let deploy = help::find("deploy").ok_or_else(|| Failure::usage("deploy is no command of this program"))?;
+    let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
+    let mut status = exit::OK;
+    for step in crate::bring::plan(&listing, new, network, &kept) {
+        // What the commands inside say goes to the error output only when the step fails.
+        let mut quiet: Vec<u8> = Vec::new();
+        let done: Result<String, Failure> = match &step {
+            Step::Have { host, version } => Ok(format!("{host}: version {version} is live on {new} already")),
+            Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
+            Step::Follow { host, link, from } => args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()])
+                .and_then(|parsed| follow_link("deploy", &parsed, env, &mut quiet, err))
+                .map(|_| format!("{host}: {new} follows the link that {from} follows")),
+            Step::Push { host, file, version, from, staged, acme } => {
+                let pushed = push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err).and_then(|_| {
+                    if *staged {
+                        let scoped = args::parse(deploy, &["--proxy".to_string(), new.to_string()])?;
+                        stage_site(env, home, &scoped, host, err)?;
+                    }
+                    Ok(())
+                });
+                pushed.and_then(|()| {
+                    let mut line = format!("{host}: version {version} is live on {new}, as on {from}{}", if *staged { ", in the mode staged" } else { "" });
+                    // The account of the network on this computer is the one whose terms were accepted when it was made.
+                    let production = acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file();
+                    let staging = acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file();
+                    if *acme && (production || staging) {
+                        let mut words = vec![host.clone(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
+                        if !production {
+                            words.push("--staging".to_string());
+                        }
+                        let parsed = args::parse(cert, &words)?;
+                        cert_acme_command(&parsed, env, &mut quiet, err)?;
+                        line.push_str(", with the certificate of the network");
+                    } else if *acme {
+                        line.push_str(&format!("; the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}"));
+                    }
+                    Ok(line)
+                })
+            }
+        };
+        match done {
+            Ok(line) => say(out, &format!("{line}\n"))?,
+            Err(failure) => {
+                let _ = err.write_all(&quiet);
+                say(out, &format!("{}: not brought to {new}: {}\n", step.host(), failure.message))?;
+                if status == exit::OK {
+                    status = failure.exit;
+                }
+            }
+        }
     }
+    Ok(status)
 }
 
 /// After a server joined or left `network`: the signed proxy list goes to every server of it, and the DNS line says which addresses the

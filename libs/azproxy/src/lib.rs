@@ -26,6 +26,7 @@ pub mod acme_site;
 pub mod adopt;
 pub mod app;
 pub mod args;
+pub mod bring;
 pub mod builds;
 pub mod certs;
 pub mod cli;

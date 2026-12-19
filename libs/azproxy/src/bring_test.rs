@@ -1,0 +1,70 @@
+use super::*;
+use crate::sitelist::{CertificateInfo, PreviewInfo, ProxySites, VersionRef};
+
+fn root(byte: char) -> String {
+    std::iter::repeat_n(byte, 64).collect()
+}
+
+fn site(host: &str, live: Option<(u64, char)>, follows: Option<&str>, mode: &str, acme: bool) -> SiteInfo {
+    SiteInfo {
+        host: host.to_string(),
+        mode: mode.to_string(),
+        live: live.map(|(version, byte)| VersionRef { version, root: root(byte) }),
+        staged: Vec::new(),
+        older: Vec::new(),
+        rollout: None,
+        previews: PreviewInfo::default(),
+        bytes: 0,
+        changed: 0,
+        follows: follows.map(str::to_string),
+        certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 80, ended: false, renewal: acme.then(|| "renews by itself".to_string()), failing: false }),
+        problem: None,
+    }
+}
+
+fn listing(rows: Vec<(&str, Result<Vec<SiteInfo>, String>)>) -> Listing {
+    Listing { proxies: rows.into_iter().map(|(name, sites)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites }).collect() }
+}
+
+fn kept(host: &str) -> Option<(PathBuf, String)> {
+    match host {
+        "files.test" => Some((PathBuf::from("/b/files.test.sdt"), root('a'))),
+        "old.test" => Some((PathBuf::from("/b/old.test.sdt"), root('0'))),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_new_server_follows_links_gets_the_live_build_and_is_told_what_is_left_out() {
+    let picture = listing(vec![
+        ("fra1", Ok(vec![site("link.test", Some((3, 'c')), Some("https://drive.example.org/l/abc#pk=00"), "auto", false), site("files.test", Some((7, 'a')), None, "staged", true), site("old.test", Some((2, 'b')), None, "auto", false), site("none.test", Some((1, 'd')), None, "auto", false)])),
+        ("sfo1", Err("did not answer".to_string())),
+        ("new1", Ok(Vec::new())),
+    ]);
+    let steps = plan(&picture, "new1", "main", &kept);
+    assert_eq!(steps[0], Step::Follow { host: "link.test".to_string(), link: "https://drive.example.org/l/abc#pk=00".to_string(), from: "fra1".to_string() });
+    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true });
+    let Step::Skip { why, .. } = &steps[2] else { panic!("{steps:?}") };
+    assert_eq!(why, "version 2 is live on fra1, and the build of it is not on this computer: azproxy deploy FOLDER --site old.test --network main");
+    let Step::Skip { why, .. } = &steps[3] else { panic!("{steps:?}") };
+    assert!(why.contains("keeps no build of none.test"), "{why}");
+    assert_eq!(steps.len(), 4);
+}
+
+#[test]
+fn a_second_run_finds_the_site_in_place_and_a_site_with_nothing_live_is_named_once() {
+    let picture = listing(vec![
+        ("fra1", Ok(vec![site("files.test", Some((7, 'a')), None, "auto", false), site("wait.test", None, None, "staged", false)])),
+        ("sfo1", Ok(vec![site("wait.test", None, None, "staged", false)])),
+        ("new1", Ok(vec![site("files.test", Some((7, 'a')), None, "auto", false)])),
+    ]);
+    let steps = plan(&picture, "new1", "main", &kept);
+    assert_eq!(steps, vec![Step::Have { host: "files.test".to_string(), version: 7 }, Step::Skip { host: "wait.test".to_string(), why: "no server of the network has a version of it live".to_string() }]);
+}
+
+#[test]
+fn a_drive_place_is_not_followed_by_hand() {
+    let picture = listing(vec![("fra1", Ok(vec![site("d.test", Some((1, 'a')), Some("bucket s3.example.org pages"), "auto", false)])), ("new1", Ok(Vec::new()))]);
+    let steps = plan(&picture, "new1", "main", &kept);
+    assert!(matches!(&steps[0], Step::Skip { why, .. } if why.contains("a place of a drive")), "{steps:?}");
+}

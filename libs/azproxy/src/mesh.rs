@@ -25,8 +25,6 @@ use crate::{
 
 /// The most servers named as the nearest ones of a server.
 pub const NEAREST_MOST: usize = 3;
-/// The most sites that `install --network` names when it says which sites to put on the new server.
-pub const SITES_NAMED: usize = 5;
 
 /// What `install` was asked besides the install itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -139,16 +137,12 @@ pub fn after_install(home: &Home, request: &Request, proxy: &str, out: &mut dyn 
             (true, false) => format!("network {name}: {proxy} is a member already, the network has {servers}\n"),
         },
     )?;
-    let sites = folders::of_network(home, name).unwrap_or_default();
-    match sites.first() {
-        Some(first) => {
-            let shown: Vec<&str> = sites.iter().take(SITES_NAMED).map(|binding| binding.host.as_str()).collect();
-            let more = if sites.len() > SITES_NAMED { format!(" and {} more", sites.len() - SITES_NAMED) } else { String::new() };
-            say(out, format!("sites of this network on this computer: {}{more}. Deploy each once more and the new server takes it, the others keep what they have\n", shown.join(", ")))?;
-            say(out, format!("Next: azproxy deploy {} --site {} --network {name}\n", first.folder.display(), first.host))
-        }
-        None => say(out, format!("Next: azproxy deploy FOLDER --site HOST --network {name}\n")),
+    // The sites of the network come to the new server by themselves after this (`cli::bring_sites`, one line each); a network that has
+    // none yet gets its first one by a deploy.
+    if folders::of_network(home, name).unwrap_or_default().is_empty() {
+        say(out, format!("Next: azproxy deploy FOLDER --site HOST --network {name}\n"))?;
     }
+    Ok(())
 }
 
 /// One server of the network picture.
