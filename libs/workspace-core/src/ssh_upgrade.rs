@@ -174,8 +174,8 @@ pub fn remove_line(keep_ssh: &dyn SshTransport, target: &Target, old: &KeyRef, k
 }
 
 /// What the sign-in key of a server is, as a line of its checks: the hybrid (fine), Ed25519 on a
-/// server that cannot take more (a named exception: the server's OpenSSH is older than 10.6), or
-/// Ed25519 on a server that could take the hybrid. `openssh` is what the host check read.
+/// server that cannot take more (a named exception, a line of its own on every look: the server's
+/// OpenSSH is older than 10.6), or Ed25519 on a server that could take the hybrid (a warning). `openssh` is what the host check read.
 #[must_use]
 pub fn auth_check(key: &KeyRef, openssh: &str) -> Check {
     let version = openssh_version(openssh).map_or_else(String::new, |(major, minor)| format!("{major}.{minor}"));
@@ -188,7 +188,8 @@ pub fn auth_check(key: &KeyRef, openssh: &str) -> Check {
     if openssh_takes_hybrid(openssh) {
         Check::new("auth-key", Level::Warn, Words::new("azworkspace-check-auth-can-upgrade").arg("type", &key.algorithm).arg("version", version))
     } else {
-        Check::new("auth-key-classical", Level::Warn, Words::new("azworkspace-check-auth-classical").arg("type", &key.algorithm).arg("version", version))
+        // the named exception: shown on every look, and not a warning, since nothing on this side can do better
+        Check::new("auth-key-classical", Level::Ok, Words::new("azworkspace-check-auth-classical").arg("type", &key.algorithm).arg("version", version))
     }
 }
 
