@@ -1,0 +1,127 @@
+//! The stand-in of [`crate::connect::ConnectBackend`] for the tests and the sample run: it registers and certifies in memory.
+//!
+//! It can be told to fail the next registration (once), and to fail the HTTP proof or the DNS proof. It keeps a log of the
+//! calls, one line each, which never holds the token: only whether one was handed over. Nothing is written anywhere and no
+//! network is used.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::{
+    connect::{ConnectBackend, Points, Proof, Serve},
+    stalwart_plan::Secret,
+    words::Words,
+};
+
+/// The most lines the log keeps (the oldest go first).
+pub const MAX_CALLS: usize = 200;
+
+#[derive(Debug, Default)]
+struct State {
+    fail_register: u32,
+    fail_http: bool,
+    fail_dns: bool,
+    registered: Vec<String>,
+    certified: Vec<(String, Proof)>,
+    calls: Vec<String>,
+}
+
+/// The stand-in. Every clone shares one state, so a test keeps a clone and reads what a job did.
+#[derive(Clone, Debug, Default)]
+pub struct FakeConnect {
+    state: Arc<Mutex<State>>,
+}
+
+impl FakeConnect {
+    #[must_use]
+    pub fn new() -> FakeConnect {
+        FakeConnect::default()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next registration fails, the one after works.
+    pub fn fail_register_once(&self) {
+        self.state().fail_register = 1;
+    }
+
+    /// Every HTTP proof fails (the authority does not reach port 80).
+    pub fn fail_http_proof(&self) {
+        self.state().fail_http = true;
+    }
+
+    /// Every DNS proof fails.
+    pub fn fail_dns_proof(&self) {
+        self.state().fail_dns = true;
+    }
+
+    /// The calls, in order: `register HOST --network NAME`, `certificate HOST http`, `certificate HOST dns token`.
+    #[must_use]
+    pub fn calls(&self) -> Vec<String> {
+        self.state().calls.clone()
+    }
+
+    /// The hosts that were registered.
+    #[must_use]
+    pub fn registered(&self) -> Vec<String> {
+        self.state().registered.clone()
+    }
+
+    /// The hosts that have a certificate, with the proof that got it.
+    #[must_use]
+    pub fn certified(&self) -> Vec<(String, Proof)> {
+        self.state().certified.clone()
+    }
+}
+
+fn log(state: &mut State, line: String) {
+    if state.calls.len() >= MAX_CALLS {
+        state.calls.remove(0);
+    }
+    state.calls.push(line);
+}
+
+impl ConnectBackend for FakeConnect {
+    fn is_sample(&self) -> bool {
+        true
+    }
+
+    fn register(&self, serve: &Serve, host: &str, points: &Points) -> Result<(), Words> {
+        let mut state = self.state();
+        let [flag, name] = serve.flag();
+        log(&mut state, format!("register {host} {flag} {name}"));
+        let _ = points;
+        if state.fail_register > 0 {
+            state.fail_register -= 1;
+            return Err(Words::new("azworkspace-connect-register-failed").arg("host", host).arg("why", "a server did not answer"));
+        }
+        if !state.registered.iter().any(|have| have == host) && state.registered.len() < MAX_CALLS {
+            state.registered.push(host.to_string());
+        }
+        Ok(())
+    }
+
+    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words> {
+        let mut state = self.state();
+        let _ = serve;
+        let line = match (proof, token.is_some()) {
+            (Proof::Http, _) => format!("certificate {host} http"),
+            (Proof::Dns, true) => format!("certificate {host} dns token"),
+            (Proof::Dns, false) => format!("certificate {host} dns"),
+        };
+        log(&mut state, line);
+        let failed = match proof {
+            Proof::Http => state.fail_http,
+            Proof::Dns => state.fail_dns || token.is_none(),
+        };
+        if failed {
+            return Err(Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", "a server did not answer"));
+        }
+        state.certified.retain(|(have, _)| have != host);
+        if state.certified.len() < MAX_CALLS {
+            state.certified.push((host.to_string(), proof));
+        }
+        Ok(())
+    }
+}
