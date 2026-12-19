@@ -289,7 +289,7 @@ alt = "The Home tab with the cell styles as chips, and every style in the drawer
 steps = [
   { op = "click", text = "HOME" },
   # "All styles": the last place of the chips, under the fourth column
-  { op = "click", selector = "#__azsheets_style-chips > div:nth-child(4) > div:nth-child(2)" },
+  { op = "click", selector = "#__azsheets_style-chips > div:nth-child(4) > button:nth-child(2)" },
 ]
 
 [[app.scene]]
@@ -314,7 +314,7 @@ steps = [
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "click", text = "New or open" },
-  { op = "click", text = "New" },
+  { op = "click", selector = "#__azsheets_backstage-new-row" },
   { op = "click", selector = "#__azsheets_new-blank" },
   { op = "click", text = "Budget 2027" },
 ]
@@ -356,8 +356,7 @@ steps = [
   { op = "text_input", text = "/conditional formatting" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
-  { op = "click", selector = "#__azsheets_side-panel .__azul-native-text-input-container" },
-  { op = "text_input", text = "250" },
+  { op = "assert_exists", selector = "#__azsheets_rule-code" },
   { op = "click", text = "Apply" },
 ]
 
@@ -947,7 +946,7 @@ key = "storage"
 alt = "The page Storage and backup: the switch for the backup, what waits, and the buttons Copy the key, Back up now and Restore from the drive."
 steps = [
   { op = "azchat_load_sample" },
-  { op = "click", text = "On this device only" },
+  { op = "click", text = "Storage and backup" },
   { op = "azchat_backup", stage = "ready", waiting = 2 },
   { op = "wait_settled" },
 ]
