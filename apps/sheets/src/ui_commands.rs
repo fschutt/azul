@@ -90,7 +90,11 @@ impl BarHost for AppState {
     }
 
     fn scope(&self) -> &'static str {
-        "azsheets-search-name"
+        if crate::backstage_shown(self) {
+            azul_appkit::pages_view::SEARCH_SCOPE
+        } else {
+            "azsheets-search-name"
+        }
     }
 
     fn phone(&self) -> bool {
@@ -99,6 +103,10 @@ impl BarHost for AppState {
 
     /// The worker finds the next match from the active cell. Its answer sets the count of the bar.
     fn search(&mut self, info: &mut CallbackInfo, app: &RefAny, needle: &str) -> SearchStatus {
+        // while the File pages are shown the line narrows their list, which reads the bar's text itself
+        if crate::backstage_shown(self) {
+            return SearchStatus::default();
+        }
         self.find = needle.to_string();
         if needle.trim().is_empty() {
             return SearchStatus::default();

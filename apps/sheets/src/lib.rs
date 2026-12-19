@@ -109,7 +109,7 @@ use azul::{
     },
 };
 use azul_appkit::{
-    pages_view::{pages_view, Page},
+    pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS},
     home_band::{Binding, HomeBand, Row},
     job::{Board, JobId, Outcome, Stop, Token},
     job_ui,
@@ -2452,7 +2452,7 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
     // groups follow them. The other tabs are the bands.
     let file = RibbonTab::create(label("azsheets-tab-file"))
         .with_icon("folder")
-        .with_location(crate::ui_location::location(s, app));
+        .with_location(crate::ui_location::location(s, app, strip.width));
     let home = if strip.phone { tab("azsheets-tab-home", Vec::new()) } else { home };
     let tabs = vec![
         file,
@@ -2830,13 +2830,15 @@ pub(crate) fn backstage(s: &AppState, app: &RefAny, phone: bool) -> Dom {
                 on_nav_row as ButtonOnClickCallbackType,
             );
             if *name == "Options" {
-                page.with_gap_before()
+                page.with_gap_before().with_terms(SETTINGS_TERMS)
             } else {
                 page
             }
         })
         .collect();
-    pages_view(pages, backstage_row(s), phone)
+    // the band's search line finds pages by their names and the names of their settings
+    let (pages, selected) = found_pages(pages, backstage_row(s), s.bar.needle());
+    pages_view(pages, selected, phone)
 }
 
 /// The row of the File pages that is selected: Options while the kit's settings are open, else the page the person chose.

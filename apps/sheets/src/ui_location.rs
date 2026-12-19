@@ -22,13 +22,18 @@ pub(crate) fn open_pane() -> usize {
 
 /// The location block of the File tab.
 #[must_use]
-pub(crate) fn location(s: &AppState, app: &RefAny) -> Dom {
-    LocationBar::create(s.doc.title.clone())
+pub(crate) fn location(s: &AppState, app: &RefAny, window_width: f32) -> Dom {
+    let block = LocationBar::create(s.doc.title.clone())
         .with_parent(LocationCrumb::create(t("azsheets-location-workbooks"), WORKBOOKS))
         .with_editable(false)
         .with_more(true)
         .with_on_event(app.clone(), on_location as LocationOnEventCallbackType)
-        .dom()
+        .dom();
+    if !crate::backstage_shown(s) {
+        return block;
+    }
+    // while the File pages are the body, the band's search line searches the names of the pages and their settings
+    azul_appkit::pages_view::location_with_search(block, azul_appkit::command_bar::command_bar::<AppState>(app, s, window_width))
 }
 
 /// The block's reports: the crumb opens the list of workbooks, `...` File's first page.

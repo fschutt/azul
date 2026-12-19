@@ -427,6 +427,7 @@ kit-office-lost-masters = { $count ->
 ## A file that arrives (azul_appkit::arrive): why it was refused
 kit-bar-field = Search or command
 kit-bar-placeholder = { $scope }, or type / for commands
+kit-settings-search = Search settings
 kit-bar-commands = Commands
 kit-bar-no-command = No command /{ $name }
 kit-bar-no-matches = No matches

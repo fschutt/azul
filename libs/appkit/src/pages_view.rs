@@ -28,6 +28,11 @@ pub const LIST_PX: u32 = 240;
 pub const ROW_PX: u32 = 40;
 /// The widest a page's content column grows, in px.
 pub const CONTENT_MAX_PX: u32 = 640;
+/// What the band's search line says while the pages are shown: it searches the names of the pages and of their settings.
+pub const SEARCH_SCOPE: &str = "kit-settings-search";
+/// The names of the settings on the kit's settings page, for [`Page::with_terms`] of the page that holds it.
+pub const SETTINGS_TERMS: &[&str] =
+    &["kit-general-theme", "kit-general-mode", "kit-general-stone", "kit-general-language", "kit-data-folder"];
 
 /// One page: its name (a key of the resources), its glyph, its content and who hears a click on its row.
 pub struct Page {
@@ -37,13 +42,31 @@ pub struct Page {
     pub open: (RefAny, ButtonOnClickCallbackType),
     /// A gap above the row (the last row, Close, stands apart).
     pub gap_before: bool,
+    /// The names of the settings on the page (keys of the resources or plain words): a search finds the page by them too.
+    pub terms: Vec<String>,
 }
 
 impl Page {
     /// A page named `name` with the glyph `icon` and `content`; a click on its row runs `callback` with `data`.
     #[must_use]
     pub fn create(name: &str, icon: &str, content: Dom, data: RefAny, callback: ButtonOnClickCallbackType) -> Self {
-        Self { name: name.to_string(), icon: icon.to_string(), content, open: (data, callback), gap_before: false }
+        Self { name: name.to_string(), icon: icon.to_string(), content, open: (data, callback), gap_before: false, terms: Vec::new() }
+    }
+
+    /// The names of the settings on the page, which a search of the settings also finds it by.
+    #[must_use]
+    pub fn with_terms(mut self, terms: &[&str]) -> Self {
+        self.terms = terms.iter().map(|t| (*t).to_string()).collect();
+        self
+    }
+
+    /// Whether `needle` (case ignored) is in the page's name or in the name of one of its settings, as the window's language says
+    /// them. An empty needle finds every page.
+    #[must_use]
+    pub fn matches(&self, needle: &str) -> bool {
+        let needle = needle.trim().to_lowercase();
+        needle.is_empty()
+            || core::iter::once(&self.name).chain(self.terms.iter()).any(|key| label(key).to_lowercase().contains(&needle))
     }
 
     /// The row stands apart from the one above it.
@@ -115,6 +138,41 @@ pub fn pages_view(pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
                 .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; padding: 24px; overflow-y: auto;")
                 .with_child(page),
         )
+}
+
+/// The block of the FILE tab while the pages are the body: the location block over the band's search line, which then searches the
+/// pages and their settings ([`SEARCH_SCOPE`]). The location gives up height first; the search line keeps its own.
+#[must_use]
+pub fn location_with_search(location: Dom, search_line: Dom) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
+        .with_child(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: column; flex: 1 1 0px; min-height: 0px; overflow: hidden;")
+                .with_child(location),
+        )
+        .with_child(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: row; flex-grow: 0; flex-shrink: 0; min-width: 0px; padding: 0px 12px 6px 12px;")
+                .with_child(search_line),
+        )
+}
+
+/// The pages a search of the settings finds, and where the selected page is among them: the selected page if it is found, else
+/// the first page found. A page that is not found is left out of the list; with an empty needle every page stays.
+#[must_use]
+pub fn found_pages(pages: Vec<Page>, selected: usize, needle: &str) -> (Vec<Page>, usize) {
+    let mut kept = Vec::with_capacity(pages.len());
+    let mut at = None;
+    for (index, page) in pages.into_iter().enumerate() {
+        if page.matches(needle) {
+            if index == selected {
+                at = Some(kept.len());
+            }
+            kept.push(page);
+        }
+    }
+    (kept, at.unwrap_or(0))
 }
 
 #[cfg(test)]

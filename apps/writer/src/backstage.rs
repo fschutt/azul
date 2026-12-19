@@ -11,7 +11,7 @@ use azul::{
     str::String as AzString,
     widgets::{Button, ButtonType},
 };
-use azul_appkit::pages_view::{pages_view, Page};
+use azul_appkit::pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS};
 
 use crate::{
     app::{command, AppState, BackstagePage, Command, Screen},
@@ -226,7 +226,8 @@ pub fn backstage(app: &RefAny, st: &AppState, phone: bool) -> Dom {
         page(BackstagePage::Open, "folder_open", open_page(app, st)),
         page(BackstagePage::Save, "save", save_page(app, st)),
         page(BackstagePage::Export, "ios_share", export_page(app, st)),
-        Page::create("azwriter-settings", "settings", settings, command(app, Command::Settings), on_command as ButtonOnClickCallbackType),
+        Page::create("azwriter-settings", "settings", settings, command(app, Command::Settings), on_command as ButtonOnClickCallbackType)
+            .with_terms(SETTINGS_TERMS),
         page(BackstagePage::Close, "close", close_page(app)).with_gap_before(),
     ];
     let selected = if settings_open {
@@ -237,6 +238,8 @@ pub fn backstage(app: &RefAny, st: &AppState, phone: bool) -> Dom {
             other => other.index(),
         }
     };
+    // the band's search line finds pages by their names and the names of their settings
+    let (pages, selected) = found_pages(pages, selected, st.bar.needle());
     pages_view(pages, selected, phone)
 }
 

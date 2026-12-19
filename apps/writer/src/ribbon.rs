@@ -456,7 +456,7 @@ pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip) -> Dom {
     let editor = st.doc().map(|d| &d.editor);
     let file = RibbonTab::create(s(TABS[0]))
         .with_icon(TAB_ICONS[0])
-        .with_location(ui_location::location(app, st));
+        .with_location(ui_location::location(app, st, strip.width));
     // A phone's Home is the band alone: the formatting is the rail's and the search bar's `/commands`.
     let home = if strip.phone {
         RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1])

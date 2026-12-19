@@ -51,13 +51,18 @@ pub(crate) fn place(st: &AppState) -> String {
 
 /// The location block of the File tab.
 #[must_use]
-pub(crate) fn location(app: &RefAny, st: &AppState) -> Dom {
-    LocationBar::create(place(st))
+pub(crate) fn location(app: &RefAny, st: &AppState, window_width: f32) -> Dom {
+    let block = LocationBar::create(place(st))
         .with_parent(LocationCrumb::create(t("azwriter-location-documents"), DOCUMENTS))
         .with_editable(false)
         .with_more(true)
         .with_on_event(app.clone(), on_location as LocationOnEventCallbackType)
-        .dom()
+        .dom();
+    if !crate::backstage::shown(st) {
+        return block;
+    }
+    // while the File and settings pages are the body, the band's search line searches the names of their settings
+    azul_appkit::pages_view::location_with_search(block, command_bar::<AppState>(app, st, window_width))
 }
 
 /// The block's reports: the crumb opens the list of documents, `...` File's other pages.

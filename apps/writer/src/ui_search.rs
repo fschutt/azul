@@ -120,7 +120,11 @@ impl BarHost for AppState {
     }
 
     fn scope(&self) -> &'static str {
-        "azwriter-search-name"
+        if crate::backstage::shown(self) {
+            azul_appkit::pages_view::SEARCH_SCOPE
+        } else {
+            "azwriter-search-name"
+        }
     }
 
     fn phone(&self) -> bool {
@@ -128,6 +132,10 @@ impl BarHost for AppState {
     }
 
     fn search(&mut self, info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+        // while the File and settings pages are shown the line narrows their list, which reads the bar's text itself
+        if crate::backstage::shown(self) {
+            return SearchStatus::default();
+        }
         self.find = needle.to_string();
         let hits = matching_blocks(&block_texts(self), needle);
         show_match(self, info, &hits, 0)
