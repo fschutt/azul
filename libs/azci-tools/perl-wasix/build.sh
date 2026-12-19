@@ -103,7 +103,11 @@ t0=$(date +%s)
 mkdir -p "$STAGE"
 make DESTDIR="$STAGE" install > install.out 2>&1 || { tail -n 40 install.out >&2; echo "build.sh: install failed" >&2; exit 5; }
 CORE_DIR="$(find "$STAGE" -type f -name perl.h -path '*/CORE/*' | head -n 1)"
-[ -n "$CORE_DIR" ] && cp azci-wasi.h "$(dirname "$CORE_DIR")/azci-wasi.h" || { echo "build.sh: no CORE/perl.h in the install for azci-wasi.h" >&2; exit 5; }
+[ -n "$CORE_DIR" ] || { echo "build.sh: no CORE/perl.h in the install for azci-wasi.h" >&2; exit 5; }
+CORE_DIR="$(dirname "$CORE_DIR")"
+# the install makes CORE/ read-only: open it for the one file, then give both the modes of the other headers
+chmod u+w "$CORE_DIR" && cp azci-wasi.h "$CORE_DIR/azci-wasi.h" && chmod --reference="$CORE_DIR/perl.h" "$CORE_DIR/azci-wasi.h" && chmod u-w "$CORE_DIR" \
+  || { echo "build.sh: could not add azci-wasi.h to $CORE_DIR" >&2; exit 5; }
 BP="$(grep -rl --exclude='*.a' -F "$PWD" "$STAGE" 2>/dev/null | head -n 5 || true)"
 [ -z "$BP" ] || echo "build.sh: WARNING the build path $PWD is in: $BP"
 echo "build.sh: installed in $(( $(date +%s) - t0 )) s"
