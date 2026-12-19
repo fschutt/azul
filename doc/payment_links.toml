@@ -1,0 +1,13 @@
+# The Stripe Payment Links of the two buy buttons under the prices on /sdk.
+#
+# A Payment Link is a checkout page that Stripe hosts: the button only links to it.
+# Make one per product in the Stripe Dashboard (Payment Links, "New"), copy its address and paste it below.
+# Paste the TEST-MODE links first (https://buy.stripe.com/test_...), the live links once checkout works.
+#
+# An empty link shows its button greyed out, with "coming soon". A link must start with https://buy.stripe.com/.
+
+[links]
+# "Buy storage": the storage plans of storage.azlin.io.
+storage = ""
+# "Buy CI credits": prepaid AzCI minutes.
+ci_credits = ""

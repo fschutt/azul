@@ -10,8 +10,10 @@
 use crate::docgen::example_block::esc;
 use crate::l10n;
 
+pub mod ci_prices;
 pub mod docs;
 pub mod downloads;
+pub mod pay;
 pub mod sdk;
 pub mod server;
 
@@ -30,7 +32,7 @@ pub const SERVER_PRODUCT: &str = "storage";
 
 static CSS: &str = include_str!("../../../storage_pages/storage-pages.css");
 
-/// Stylesheet link loaded in `<head>` on `/sdk` and `/storage`.
+/// Stylesheet link loaded in `<head>` on `/sdk`, `/storage` and `/ci` (its prices).
 const STORAGE_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/storage-pages.css\">";
 
 /// The plans of `storage.azlin.io`: `(size, price by the month in EUR)`. They are the signed price
@@ -103,6 +105,8 @@ pub fn mirror_entries() -> Vec<(String, String)> {
     out.push((sdk_key("price-on-request"), SDK_BIG_PLANS[0].1.to_string()));
     out.push((sdk_key("price-note"), SDK_BIG_PLANS_NOTE.to_string()));
     out.push((sdk_key("use-cases"), SDK_USE_CASES_LABEL.to_string()));
+    out.extend(pay::mirror_entries());
+    out.extend(ci_prices::mirror_entries());
     if let Ok(snippets) = sync_sdk::embedded() {
         for case in &snippets.cases {
             out.push((use_case_key(&case.id, "name"), case.title.clone()));
@@ -220,7 +224,13 @@ pub fn sdk_page_with(
     sdk_page_full(product, snippets, installation, None, None, features, examples)
 }
 
-/// The right-column hero box on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
+/// The right column of the top band of `/sdk`: the box of the prices, and under it the buy buttons with the marks of the
+/// payment methods (`pay`).
+pub fn sdk_pricing_column_html(links: &pay::Links) -> String {
+    format!("<div class=\"sdk-price-col\">\n{}{}</div>\n", sdk_pricing_box_html(), pay::buy_html(links))
+}
+
+/// The box of the prices on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
 /// two big sizes greyed out with an asterisk and "on request" in place of a price.
 pub fn sdk_pricing_box_html() -> String {
     let mut cells = String::new();
@@ -292,7 +302,7 @@ pub fn sdk_page_full(
             intro.map(|intro| product_page::intro_token(&product.id, intro)).as_deref(),
             &docs_button,
             "",
-            &sdk_pricing_box_html(),
+            &sdk_pricing_column_html(&pay::links()?),
         ),
         blocks = sdk_use_cases_html(snippets, examples, &tabs),
         picker = super::get_language_picker_script(),
@@ -410,10 +420,18 @@ pub fn extend(
     }
     // the docs pages: the long material of the two products
     mine.extend(docs::pages(map, &content)?);
-    let mut out: Vec<(String, String)> = pages
-        .into_iter()
-        .filter(|(path, _)| !mine.iter().any(|(m, _)| m == path))
-        .collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (path, html) in pages {
+        if mine.iter().any(|(m, _)| *m == path) {
+            continue;
+        }
+        // the page of CI gets its prices and the estimator as the first section under the top band
+        if path == ci_prices::CI_PRODUCT {
+            out.push((path, ci_prices::insert(&html, STORAGE_CSS_LINK)?));
+        } else {
+            out.push((path, html));
+        }
+    }
     out.extend(mine);
     Ok(out)
 }
@@ -433,7 +451,7 @@ pub fn write_assets(project_root: &Path, root_dir: &Path) -> anyhow::Result<()> 
         fs::copy(from.join(&picture.file), to.join(&picture.file))
             .map_err(|e| anyhow::anyhow!("picture {}: {e}", picture.file))?;
     }
-    Ok(())
+    pay::write_assets(project_root, root_dir)
 }
 
 #[cfg(test)]

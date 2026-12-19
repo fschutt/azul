@@ -1,0 +1,275 @@
+//! The prices of WASM CI and the estimator, the first section under the top band of /ci.
+//!
+//! CI is sold at cost: the price of a vCPU-minute is what our servers cost, shared out at a stated use. The estimator runs in
+//! the page (plain JavaScript, no request): builds per month, minutes per build on GitHub today, vCPUs and the gigabytes of
+//! logs and artifacts give our cost with the measured speed-up of the cache, the cost of the same minutes at five other forges,
+//! and the Drive plan for the logs and artifacts. Every price is net (EU businesses, reverse charge).
+
+use super::SDK_PLANS;
+use crate::docgen::example_block::esc;
+use crate::docgen::product_page;
+use crate::l10n;
+
+/// The id of WASM CI in the site map.
+pub const CI_PRODUCT: &str = "ci";
+
+/// The anchor of the section: /sdk links to `/ci#prices`.
+pub const ANCHOR: &str = "prices";
+
+// ---- the cost basis ------------------------------------------------------------------------------------------------------
+
+/// The net price of one server a month in EUR: Worldstream Performance VPS (vps1: 8 vCPU, 16 GB, 77 GB), EUR 51.32 a month
+/// including 19 % VAT, so 43.13 net (owner, 2026-12-17). vps2 (8 vCPU, 16 GB, 97 GB) is taken at the same price.
+pub const SERVER_EUR_MONTH: f64 = 43.13;
+
+/// The vCPUs of one server.
+pub const SERVER_VCPUS: u32 = 8;
+
+/// The minutes of a month: 30 days.
+pub const MONTH_MINUTES: u32 = 43_200;
+
+/// The use the price is computed at, in percent: half of every vCPU-minute is sold.
+pub const UTILISATION_PERCENT: u32 = 50;
+
+/// EUR per vCPU-minute, rounded up to the shown digits: 43.13 / (8 x 43,200 x 0.5) = 0.0002496.
+pub const EUR_PER_VCPU_MINUTE: f64 = 0.00025;
+
+/// The VAT the storage prices of /sdk include: the estimator shows them net.
+pub const VAT_PERCENT: f64 = 19.0;
+
+// ---- the measured speed-up -----------------------------------------------------------------------------------------------
+
+/// The lower end: azci run 49382620914 (2026-12-15, ubuntu-22.04, 4 cpus), four jobs on one machine with a warm cache in
+/// 583.0 s against GitHub's slowest job of the same pipeline, 918 s: 918 / 583.0 = 1.57.
+pub const SPEEDUP_LOW: f64 = 1.57;
+
+/// The upper end: PULL3C, a build of 18.4 s with the cache against a plain build of 55.2 s: 3.0 (PULL4: 19.0 s, 93 of 93 hits,
+/// 2.9).
+pub const SPEEDUP_HIGH: f64 = 3.0;
+
+// ---- the other forges ----------------------------------------------------------------------------------------------------
+
+/// USD per EUR: the ECB reference rate of 14 December 2026,
+/// https://www.ecb.europa.eu/stats/exchange/eurofxref/shared/pdf/2026/12/20261214.pdf
+pub const USD_PER_EUR: f64 = 1.0754;
+
+/// The list price of the other forges in USD per vCPU-minute, Linux x86-64, read 2026-12-19:
+/// - GitHub Actions: 2-core runner 0.006 USD a minute, https://docs.github.com/en/billing/reference/actions-runner-pricing
+/// - GitLab SaaS: 10 USD per 1,000 compute minutes, small runner (2 vCPU) cost factor 1, https://about.gitlab.com/pricing/ and
+///   https://docs.gitlab.com/ci/pipelines/compute_minutes/
+/// - Bitbucket Pipelines: 10 USD per 1,000 build minutes, a 2x step (4 cores) counts 2 minutes a minute,
+///   https://www.atlassian.com/software/bitbucket/pricing and https://bitbucket.org/product/en/features/pipelines
+/// - CircleCI: Docker medium (2 vCPU) 10 credits a minute, 15 USD per 25,000 credits, https://circleci.com/pricing/
+/// - Buildkite hosted agents: Linux 0.004 USD per vCPU-minute (Small, 2 vCPU: 0.008 a minute),
+///   https://buildkite.com/platform/pipelines/hosting-options/linux-hosted-agents/
+pub static FORGES: &[(&str, f64)] = &[
+    ("GitHub Actions", 0.006 / 2.0),
+    ("GitLab SaaS", 0.010 / 2.0),
+    ("Bitbucket Pipelines", 0.010 * 2.0 / 4.0),
+    ("CircleCI", 10.0 * 15.0 / 25_000.0 / 2.0),
+    ("Buildkite", 0.004),
+];
+
+/// The values the estimator starts with.
+pub const START_BUILDS: u32 = 400;
+pub const START_MINUTES: u32 = 12;
+pub const START_VCPUS: u32 = 4;
+pub const START_GB: u32 = 50;
+
+// ---- the words -----------------------------------------------------------------------------------------------------------
+
+static WORDS: &[(&str, &str)] = &[
+    ("price-title", "Prices"),
+    ("price-intro", "CI is sold at cost: you pay what the servers cost us. Prices are net, reverse charge for EU businesses."),
+    ("price-unit", "per vCPU-minute"),
+    ("price-basis", "One server a month, shared out at 50% use:"),
+    ("price-drive", "Logs and artifacts stream straight into your team's Drive, so the CI machines stay small and are wiped after every job."),
+    ("est-title", "Estimate your bill"),
+    ("est-builds", "Builds per month"),
+    ("est-minutes", "Minutes per build on GitHub today"),
+    ("est-vcpus", "vCPUs per build"),
+    ("est-gb", "Logs and artifacts, GB per month"),
+    ("est-speed", "Faster with our cache, measured on our repo"),
+    ("est-ours", "WASM CI, with the cache"),
+    ("est-storage", "Drive plan for logs and artifacts"),
+    ("est-others", "The same minutes elsewhere"),
+    ("est-on-request", "on request"),
+    ("est-rates", "List prices per vCPU-minute, at 1 EUR = 1.0754 USD."),
+];
+
+fn key(what: &str) -> String {
+    product_page::page_key(CI_PRODUCT, what)
+}
+
+fn word(what: &str) -> String {
+    let english = WORDS.iter().find(|(k, _)| *k == what).map(|(_, v)| *v).unwrap_or_else(|| panic!("no word `{what}`"));
+    l10n::mirror(&key(what), english)
+}
+
+/// The words of the section with their keys, for `doc/l10n/en/products.ftl`.
+pub fn mirror_entries() -> Vec<(String, String)> {
+    WORDS.iter().map(|(k, v)| (key(k), v.to_string())).collect()
+}
+
+/// The size of a plan of /sdk in GB: "500 GB" is 500, "1 TB" is 1000.
+fn plan_gb(size: &str) -> Option<f64> {
+    let (number, unit) = size.split_once(' ')?;
+    let number: f64 = number.parse().ok()?;
+    match unit {
+        "GB" => Some(number),
+        "TB" => Some(number * 1000.0),
+        _ => None,
+    }
+}
+
+/// The plans of /sdk as `[gb, net EUR a month]`, smallest first.
+pub fn plans_net() -> Vec<(f64, f64)> {
+    SDK_PLANS
+        .iter()
+        .filter_map(|&(size, gross)| {
+            let gross: f64 = gross.parse().ok()?;
+            Some((plan_gb(size)?, (gross * 100.0 / (100.0 + VAT_PERCENT) * 100.0).round() / 100.0))
+        })
+        .collect()
+}
+
+/// The data of the script, as JSON.
+fn data_json() -> String {
+    let plans: Vec<String> = plans_net().iter().map(|(gb, eur)| format!("[{gb},{eur}]")).collect();
+    let forges: Vec<String> = FORGES.iter().map(|(_, usd)| format!("{}", usd / USD_PER_EUR)).collect();
+    format!(
+        "{{\"rate\":{EUR_PER_VCPU_MINUTE},\"lo\":{SPEEDUP_LOW},\"hi\":{SPEEDUP_HIGH},\"plans\":[{}],\"forges\":[{}]}}",
+        plans.join(","),
+        forges.join(",")
+    )
+}
+
+/// The formula of the price, in one line.
+pub fn formula() -> String {
+    format!(
+        "€ {SERVER_EUR_MONTH:.2} ÷ ({SERVER_VCPUS} vCPU × {} min × {UTILISATION_PERCENT} %) = € {EUR_PER_VCPU_MINUTE:.5}",
+        group(MONTH_MINUTES)
+    )
+}
+
+/// `43200` as `43,200`.
+fn group(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn input_html(id: &str, what: &str, value: u32, max: u32) -> String {
+    format!(
+        "<label class=\"ci-est-in\"><span>{}</span>\
+         <input type=\"number\" id=\"{id}\" min=\"1\" max=\"{max}\" step=\"1\" value=\"{value}\" inputmode=\"numeric\"></label>\n",
+        word(what)
+    )
+}
+
+fn row_html(label_html: &str, out_id: &str) -> String {
+    format!("<tr><th scope=\"row\">{label_html}</th><td><output id=\"{out_id}\" translate=\"no\"></output></td></tr>\n")
+}
+
+/// The section: the price, its formula, the line about the Drive, then the estimator.
+pub fn section_html() -> String {
+    let mut others = String::new();
+    for (i, (name, _)) in FORGES.iter().enumerate() {
+        others.push_str(&row_html(&format!("<span translate=\"no\">{}</span>", esc(name)), &format!("ci-est-f{i}")));
+    }
+    format!(
+        "<section class=\"pf-section ci-prices\" id=\"{ANCHOR}\" aria-labelledby=\"ci-prices-title\">\n\
+         <div class=\"container\">\n\
+         <h2 id=\"ci-prices-title\">{title}</h2>\n\
+         <p class=\"ci-price-lead\">{intro}</p>\n\
+         <p class=\"ci-price-main\"><span class=\"ci-price-num\" translate=\"no\">€ {EUR_PER_VCPU_MINUTE:.5}</span> {unit}</p>\n\
+         <p class=\"ci-price-basis\">{basis} <code>{formula}</code></p>\n\
+         <p class=\"ci-price-drive\">{drive}</p>\n\
+         <div class=\"ci-est\" id=\"ci-est\">\n\
+         <h3>{est_title}</h3>\n\
+         <div class=\"ci-est-inputs\">\n{inputs}</div>\n\
+         <table class=\"ci-est-out\">\n<tbody>\n{speed}{ours}{storage}</tbody>\n</table>\n\
+         <table class=\"ci-est-out ci-est-others\">\n<caption>{others_title}</caption>\n<tbody>\n{others}</tbody>\n</table>\n\
+         <p class=\"ci-est-note\">{rates}</p>\n\
+         <span id=\"ci-est-request\" hidden>{on_request}</span>\n\
+         </div>\n</div>\n</section>\n\
+         <script>\n{script}</script>\n",
+        title = word("price-title"),
+        intro = word("price-intro"),
+        unit = word("price-unit"),
+        basis = word("price-basis"),
+        formula = esc(&formula()),
+        drive = word("price-drive"),
+        est_title = word("est-title"),
+        inputs = [
+            input_html("ci-est-builds", "est-builds", START_BUILDS, 1_000_000),
+            input_html("ci-est-minutes", "est-minutes", START_MINUTES, 10_000),
+            input_html("ci-est-vcpus", "est-vcpus", START_VCPUS, 512),
+            input_html("ci-est-gb", "est-gb", START_GB, 1_000_000),
+        ]
+        .concat(),
+        speed = row_html(&word("est-speed"), "ci-est-speed"),
+        ours = row_html(&word("est-ours"), "ci-est-ours"),
+        storage = row_html(&word("est-storage"), "ci-est-storage"),
+        others_title = word("est-others"),
+        rates = word("est-rates"),
+        on_request = word("est-on-request"),
+        script = script(),
+    )
+}
+
+/// The estimator: reads the four inputs and writes the outputs, in the language of the page.
+fn script() -> String {
+    format!(
+        "(function () {{\n\
+         var D = {data};\n\
+         var lang = document.documentElement.lang || 'en';\n\
+         var eur = new Intl.NumberFormat(lang, {{ style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }});\n\
+         var num = new Intl.NumberFormat(lang, {{ maximumFractionDigits: 1 }});\n\
+         function v(id) {{ var x = parseFloat(document.getElementById(id).value); return isFinite(x) && x > 0 ? x : 0; }}\n\
+         function put(id, text) {{ document.getElementById(id).textContent = text; }}\n\
+         function run() {{\n\
+           var vcpuMin = v('ci-est-builds') * v('ci-est-minutes') * v('ci-est-vcpus');\n\
+           var gb = v('ci-est-gb');\n\
+           put('ci-est-speed', num.format(D.lo) + '× – ' + num.format(D.hi) + '×');\n\
+           put('ci-est-ours', eur.format(vcpuMin / D.hi * D.rate) + ' – ' + eur.format(vcpuMin / D.lo * D.rate));\n\
+           var plan = null;\n\
+           for (var i = 0; i < D.plans.length; i++) {{ if (D.plans[i][0] >= gb) {{ plan = D.plans[i]; break; }} }}\n\
+           put('ci-est-storage', plan ? (plan[0] >= 1000 ? num.format(plan[0] / 1000) + ' TB' : plan[0] + ' GB') + ': ' + eur.format(plan[1])\n\
+             : document.getElementById('ci-est-request').textContent);\n\
+           for (var f = 0; f < D.forges.length; f++) {{ put('ci-est-f' + f, eur.format(vcpuMin * D.forges[f])); }}\n\
+         }}\n\
+         var box = document.getElementById('ci-est');\n\
+         box.addEventListener('input', run);\n\
+         run();\n\
+         }})();\n",
+        data = data_json()
+    )
+}
+
+/// Puts the section under the top band of the page of CI and links the stylesheet that has its rules.
+pub fn insert(html: &str, css_link: &str) -> Result<String, String> {
+    let hero = html.find("<section class=\"hero\"").ok_or("the page of CI has no top band")?;
+    let end = hero + html[hero..].find("</section>\n").ok_or("the top band of the page of CI has no end")? + "</section>\n".len();
+    let head_end = html.find("</head>").ok_or("the page of CI has no head")?;
+    let mut out = String::with_capacity(html.len() + 8000);
+    out.push_str(&html[..head_end]);
+    if !html[..head_end].contains(css_link) {
+        out.push_str(css_link);
+        out.push('\n');
+    }
+    out.push_str(&html[head_end..end]);
+    out.push_str(&section_html());
+    out.push_str(&html[end..]);
+    Ok(out)
+}
+
+#[cfg(test)]
+#[path = "ci_prices_test.rs"]
+mod ci_prices_test;

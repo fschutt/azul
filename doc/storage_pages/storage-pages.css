@@ -26,9 +26,15 @@
 }
 
 /* ---- Sync SDK hero: the plans and prices of storage.azlin.io ---- */
-.hero .sdk-price-box {
+.hero .sdk-price-col {
     order: 2;
     justify-self: end;
+    width: 100%;
+    max-width: 560px;
+    margin: 0;
+}
+
+.hero .sdk-price-box {
     margin: 0;
 }
 
@@ -153,7 +159,7 @@
 }
 
 @media (max-width: 768px) {
-    .hero .sdk-price-box {
+    .hero .sdk-price-col {
         justify-self: center;
         margin: 0 auto;
     }
@@ -166,4 +172,183 @@
         padding-left: 14px;
         padding-right: 14px;
     }
+}
+
+/* ---- Under the prices on /sdk: the two buy buttons and the marks of the payment methods ---- */
+.sdk-buy {
+    margin-top: 14px;
+    display: grid;
+    gap: 8px;
+}
+
+.sdk-buy-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+}
+
+.sdk-buy-btn {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+}
+
+/* A button whose Payment Link is not set yet: greyed out, with "coming soon". */
+.sdk-buy-off {
+    opacity: 0.55;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.sdk-buy-soon {
+    font-size: 12px;
+    font-style: italic;
+    font-weight: 400;
+}
+
+.sdk-buy-more {
+    font-size: 14px;
+}
+
+.sdk-pay-marks {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* Each mark on a light chip of one height: the marks keep their own colours in the dark theme too. */
+.sdk-pay-marks li {
+    display: flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 6px;
+    background: #fff;
+    border: 1px solid var(--fl-sep);
+    border-radius: var(--fl-r);
+}
+
+.sdk-pay-marks img {
+    display: block;
+    height: 24px;
+    width: auto;
+}
+
+.sdk-pay-word {
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #10298e;
+}
+
+/* ---- /ci: the prices and the estimator, the first section under the top band ---- */
+.ci-prices .ci-price-lead,
+.ci-prices .ci-price-drive {
+    font-style: italic;
+    max-width: 46em;
+}
+
+.ci-price-main {
+    font-size: 20px;
+    margin: 12px 0 4px;
+}
+
+.ci-price-num {
+    font-family: var(--font-mono);
+    font-weight: 700;
+}
+
+.ci-price-basis code {
+    font-family: var(--font-mono);
+    font-size: 13.5px;
+    background: var(--fl-code-bg);
+    color: var(--fl-code-fg);
+    padding: 2px 6px;
+    border-radius: var(--fl-r);
+    white-space: normal;
+}
+
+.ci-est {
+    margin-top: 24px;
+    padding: 16px 18px;
+    background-color: var(--fl-sur);
+    background-image: var(--fl-grain);
+    border: 1px solid var(--fl-gold-b);
+    border-radius: var(--fl-r2);
+    box-shadow: var(--fl-lip), var(--fl-shadow-3);
+}
+
+.ci-est h3 {
+    margin-top: 0;
+}
+
+.ci-est-inputs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px 14px;
+}
+
+.ci-est-in {
+    display: grid;
+    gap: 4px;
+    font-size: 14px;
+}
+
+.ci-est-in input {
+    font-family: var(--font-mono);
+    font-size: 15px;
+    padding: 6px 8px;
+    background: var(--fl-fld);
+    color: var(--fl-ink);
+    border: 1px solid var(--fl-sep);
+    border-radius: var(--fl-r);
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ci-est-out {
+    width: 100%;
+    margin-top: 14px;
+    border-collapse: collapse;
+    font-size: 15px;
+}
+
+.ci-est-out caption {
+    text-align: left;
+    font-weight: 700;
+    padding-bottom: 4px;
+}
+
+.ci-est-out th {
+    text-align: left;
+    font-weight: 400;
+    padding: 4px 8px 4px 0;
+    border-top: 1px solid var(--fl-sep);
+}
+
+.ci-est-out td {
+    text-align: right;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+    padding: 4px 0;
+    border-top: 1px solid var(--fl-sep);
+}
+
+.ci-est-note {
+    margin: 10px 0 0;
+    font-size: 13px;
+    color: var(--fl-soft1);
+}
+
+@media (max-width: 768px) {
+    .ci-est-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 480px) {
+    .ci-est { padding: 12px 14px; }
+    .ci-est-inputs { grid-template-columns: minmax(0, 1fr); }
 }
