@@ -382,8 +382,10 @@ def provenance(t, label):
             refuse("a package of a third party must pass its smoke test without network, and ingest.json does not say \"offline\": true "
                    "(ingest.sh needs `sudo -n unshare -n`, which a runner of GitHub has)")
     base = p["base"]
-    if not isinstance(base, dict) or set(base) != {"repo", "ref", "commit"} or not (base["repo"] and base["ref"]):
-        refuse("provenance.base needs repo, ref and commit (commit may be null)")
+    # perl_tree: ingest.sh records the perl-cross release unpacked over the perl release as base.overlay, with the same three keys
+    plain = lambda b: isinstance(b, dict) and set(b) == {"repo", "ref", "commit"} and bool(b["repo"] and b["ref"])
+    if not isinstance(base, dict) or not plain({k: v for k, v in base.items() if k != "overlay"}) or ("overlay" in base and not plain(base["overlay"])):
+        refuse("provenance.base needs repo, ref and commit (commit may be null), and an overlay the same three")
     if not isinstance(p["patches"], list):
         refuse("provenance.patches must be a list; an empty one means the original")
     for patch in p["patches"]:

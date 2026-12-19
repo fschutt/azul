@@ -17,6 +17,7 @@
     when one digest is wrong, one size is wrong, one object is missing from the list or from the files, or the files are another ingest of the same tools
   - the publisher of a package of a third party: a complete block is listed; a missing or false "offline", a copyleft license without its source, a bad
     date, a URL without TLS, an unknown key and a field of two lines are refused; a tool without a publisher is as it was
+  - the base: an overlay of repo, ref and commit (perl with perl-cross) is listed; an overlay without them and another key are refused
 Leaves <work folder>/store.sqlite (the packed store) for the Worker test. Needs the program zstd."""
 import hashlib, json, os, pathlib, shutil, sqlite3, subprocess, sys
 
@@ -400,4 +401,15 @@ tool = {"name": "make", "version": "4.4.2", "target": "wasm32-wasix", "ok": True
 (pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
 code, said = result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
 check(code == 0, "a tool without a publisher block needs no offline result: the rows from before are as they were")
+# perl_tree: ingest.sh records the perl-cross release unpacked over perl as base.overlay
+def base_run(base):
+    t = {**tool, "provenance": {"base": base, "patches": []}}
+    (pub_dir / "ingest.json").write_text(json.dumps({"tools": [t]}))
+    return result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
+code, said = base_run({"repo": "x", "ref": "y", "commit": None, "overlay": {"repo": "o", "ref": "1.6.5", "commit": "c"}})
+check(code == 0, "a base with an overlay of repo, ref and commit (perl with perl-cross) is listed")
+code, said = base_run({"repo": "x", "ref": "y", "commit": None, "overlay": {"repo": "o"}})
+check(code != 0 and "an overlay the same three" in said, "an overlay without ref and commit is refused")
+code, said = base_run({"repo": "x", "ref": "y", "commit": None, "mirror": "z"})
+check(code != 0 and "needs repo, ref and commit" in said, "another key in the base is still refused")
 print("upload-test: all passed")
