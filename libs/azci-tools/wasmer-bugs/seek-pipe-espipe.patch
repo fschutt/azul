@@ -1,0 +1,224 @@
+WASIX: a pipe on fd 0 (a shell's here-document) is no tty and does not seek. fd_fdstat_get on fds 0-2 answers for the fd they hold now (not always the stdio character device), and fd_seek and fd_tell on a pipe, socket or event fd fail with ESPIPE (wasix-libc answers lseek(fd,0,SEEK_CUR) with fd_tell). bash's read builtin then reads a here-document byte by byte, so two read x <<EOF in a row each see their own document.
+fschutt/wasmer fix/wasix-seek-pipe-espipe at 6b286bd227ae (three commits, draft PR #18 of the fork). Applies to wasmer v7.6.0 (5684dea91d). Tested: WASMERSEEK3 (tests fd_seek_on_a_pipe_is_spipe and fd_fdstat_get_on_stdin_replaced_by_a_pipe, red control, branch CLI heredoc repro).
+
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index cc21229..ff2b2b2 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -1926,7 +1926,15 @@ impl WasiFs {
+     }
+ 
+     pub fn fdstat(&self, fd: WasiFd) -> Result<Fdstat, Errno> {
++        // fds 0 to 2 answer as the character devices of stdio only while they still hold the
++        // stdio of the process. A guest may replace them (dup2 of a pipe or a file onto fd 0,
++        // as a shell does for `cmd <<EOF` and `cmd < file`); then they answer like any other fd.
++        // Otherwise isatty(0) stays true on a pipe, and bash's `read` takes a here-document for
++        // a terminal, reads ahead and cannot seek back.
++        let replaced_stdio = fd <= __WASI_STDERR_FILENO
++            && self.get_fd(fd).map(|entry| !entry.is_stdio).unwrap_or(false);
+         match fd {
++            _ if replaced_stdio => (),
+             __WASI_STDIN_FILENO => {
+                 return Ok(Fdstat {
+                     fs_filetype: Filetype::CharacterDevice,
+diff --git a/lib/wasix/src/syscalls/wasi/fd_seek.rs b/lib/wasix/src/syscalls/wasi/fd_seek.rs
+index 35fdf7a..07037a9 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_seek.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_seek.rs
+@@ -58,6 +58,14 @@ pub(crate) fn fd_seek_internal(
+     let (memory, _) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
+     let fd_entry = wasi_try_ok_ok!(state.fs.get_fd(fd));
+ 
++    // A pipe, socket or event descriptor has no file offset: lseek() on it fails with ESPIPE
++    // (POSIX). Programs test for a pipe that way: bash's `read` builtin reads one byte at a
++    // time only when lseek(fd, 0, SEEK_CUR) fails with ESPIPE, and otherwise reads ahead and
++    // seeks back, which leaves the read-ahead of one here-document for the next `read`.
++    if has_no_offset(&fd_entry.inode.read()) {
++        return Ok(Err(Errno::Spipe));
++    }
++
+     if !fd_entry.inner.rights.contains(Rights::FD_SEEK) {
+         return Ok(Err(Errno::Access));
+     }
+@@ -146,3 +154,17 @@ pub(crate) fn fd_seek_internal(
+ 
+     Ok(Ok(new_offset))
+ }
++
++/// A pipe, socket or event descriptor has no file offset: `lseek()` and `tell` on it fail
++/// with `ESPIPE` (POSIX).
++pub(crate) fn has_no_offset(kind: &Kind) -> bool {
++    matches!(
++        kind,
++        Kind::Socket { .. }
++            | Kind::PipeRx { .. }
++            | Kind::PipeTx { .. }
++            | Kind::DuplexPipe { .. }
++            | Kind::EventNotifications { .. }
++            | Kind::Epoll { .. }
++    )
++}
+diff --git a/lib/wasix/src/syscalls/wasi/fd_tell.rs b/lib/wasix/src/syscalls/wasi/fd_tell.rs
+index ce6f3e3..4882f85 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_tell.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_tell.rs
+@@ -23,6 +23,12 @@ pub fn fd_tell<M: MemorySize>(
+ 
+     let fd_entry = wasi_try_ok!(state.fs.get_fd(fd));
+ 
++    // wasix-libc answers lseek(fd, 0, SEEK_CUR) with fd_tell; on a pipe that is ESPIPE, which
++    // is how bash's `read` tells a pipe from a file (see fd_seek).
++    if super::fd_seek::has_no_offset(&fd_entry.inode.read()) {
++        return Ok(Errno::Spipe);
++    }
++
+     if !fd_entry.inner.rights.contains(Rights::FD_TELL) {
+         return Ok(Errno::Access);
+     }
+diff --git a/lib/wasix/tests/preopen_rights.rs b/lib/wasix/tests/preopen_rights.rs
+index 5eca0ac..cf2ee02 100644
+--- a/lib/wasix/tests/preopen_rights.rs
++++ b/lib/wasix/tests/preopen_rights.rs
+@@ -27,6 +27,11 @@ const GUEST: &str = r#"
+   (import "wasi_snapshot_preview1" "fd_prestat_get" (func $fd_prestat_get (param i32 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "fd_prestat_dir_name" (func $fd_prestat_dir_name (param i32 i32 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
++  (import "wasi_snapshot_preview1" "fd_seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
++  (import "wasi_snapshot_preview1" "fd_tell" (func $fd_tell (param i32 i32) (result i32)))
++  (import "wasix_32v1" "fd_pipe" (func $fd_pipe (param i32 i32) (result i32)))
++  (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $fd_fdstat_get (param i32 i32) (result i32)))
++  (import "wasi_snapshot_preview1" "fd_renumber" (func $fd_renumber_stdio (param i32 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "fd_readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "path_create_directory" (func $path_create_directory (param i32 i32 i32) (result i32)))
+@@ -42,6 +47,11 @@ const GUEST: &str = r#"
+   (export "fd_prestat_get" (func $fd_prestat_get))
+   (export "fd_prestat_dir_name" (func $fd_prestat_dir_name))
+   (export "fd_read" (func $fd_read))
++  (export "fd_seek" (func $fd_seek))
++  (export "fd_tell" (func $fd_tell))
++  (export "fd_pipe" (func $fd_pipe))
++  (export "fd_fdstat_get" (func $fd_fdstat_get))
++  (export "fd_renumber_stdio" (func $fd_renumber_stdio))
+   (export "fd_readdir" (func $fd_readdir))
+   (export "path_open" (func $path_open))
+   (export "path_create_directory" (func $path_create_directory))
+@@ -710,3 +720,118 @@ fn permitted_operations_succeed() {
+     assert_eq!(guest.path_filestat_get(output, "hard"), Errno::Success);
+     assert!(!guest.host("output/new.txt").exists());
+ }
++
++/// A pipe has no file offset: `lseek()` on either end fails with `ESPIPE`
++/// (POSIX), whatever the whence. bash's `read` builtin reads ahead and seeks
++/// back when `lseek(fd, 0, SEEK_CUR)` succeeds, so the unread lines of one
++/// here-document (a pipe in bash 5.1) came out of the next `read`. A file
++/// keeps its offset.
++#[test]
++fn fd_seek_on_a_pipe_is_spipe() {
++    let mut guest = Guest::new();
++    assert_eq!(
++        guest.call(
++            "fd_pipe",
++            &[Value::I32(OUT as i32), Value::I32(OUT as i32 + 4)]
++        ),
++        Errno::Success
++    );
++    let ends = [guest.read_u32(OUT) as i32, guest.read_u32(OUT + 4) as i32];
++    // whence: 0 = SET, 1 = CUR, 2 = END
++    for fd in ends {
++        for whence in 0..3 {
++            assert_eq!(
++                guest.call(
++                    "fd_seek",
++                    &[
++                        Value::I32(fd),
++                        Value::I64(0),
++                        Value::I32(whence),
++                        Value::I32(BUF as i32)
++                    ]
++                ),
++                Errno::Spipe,
++                "fd_seek({fd}, 0, {whence})"
++            );
++        }
++        // wasix-libc answers lseek(fd, 0, SEEK_CUR) with fd_tell
++        assert_eq!(
++            guest.call("fd_tell", &[Value::I32(fd), Value::I32(BUF as i32)]),
++            Errno::Spipe,
++            "fd_tell({fd})"
++        );
++    }
++    let input = guest.preopen("input");
++    assert_eq!(
++        guest.path_open(
++            input,
++            "target.txt",
++            Oflags::empty(),
++            Rights::FD_READ | Rights::FD_SEEK
++        ),
++        Errno::Success
++    );
++    let fd = guest.opened_fd();
++    assert_eq!(
++        guest.call(
++            "fd_seek",
++            &[
++                Value::I32(fd),
++                Value::I64(4),
++                Value::I32(0),
++                Value::I32(BUF as i32)
++            ]
++        ),
++        Errno::Success
++    );
++    assert_eq!(guest.read_u32(BUF), 4);
++}
++
++/// A pipe moved onto fd 0 (a shell's `cmd <<EOF`) is no character device:
++/// `fd_fdstat_get(0)` answers for the pipe, so `isatty(0)` is false and
++/// bash's `read` asks `lseek` whether it reads a pipe. While fd 0 still holds
++/// the stdio of the process it stays a character device.
++#[test]
++fn fd_fdstat_get_on_stdin_replaced_by_a_pipe() {
++    const CHARACTER_DEVICE: u8 = 2;
++    let mut guest = Guest::new();
++    let filetype = |guest: &mut Guest, fd: i32| {
++        assert_eq!(
++            guest.call("fd_fdstat_get", &[Value::I32(fd), Value::I32(BUF as i32)]),
++            Errno::Success
++        );
++        let mut b = [0u8; 1];
++        guest.memory.view(&guest.store).read(BUF as u64, &mut b).unwrap();
++        b[0]
++    };
++    assert_eq!(filetype(&mut guest, 0), CHARACTER_DEVICE);
++    assert_eq!(
++        guest.call(
++            "fd_pipe",
++            &[Value::I32(OUT as i32), Value::I32(OUT as i32 + 4)]
++        ),
++        Errno::Success
++    );
++    let read_end = guest.read_u32(OUT) as i32;
++    assert_eq!(
++        guest.call("fd_renumber_stdio", &[Value::I32(read_end), Value::I32(0)]),
++        Errno::Success
++    );
++    assert_ne!(filetype(&mut guest, 0), CHARACTER_DEVICE);
++    assert_eq!(
++        guest.call(
++            "fd_seek",
++            &[
++                Value::I32(0),
++                Value::I64(0),
++                Value::I32(1),
++                Value::I32(BUF as i32)
++            ]
++        ),
++        Errno::Spipe
++    );
++    assert_eq!(
++        guest.call("fd_tell", &[Value::I32(0), Value::I32(BUF as i32)]),
++        Errno::Spipe
++    );
++}
