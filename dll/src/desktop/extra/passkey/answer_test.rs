@@ -1,5 +1,6 @@
 //! The public key read out of an attestation object, the raw answers as results, and the Apple
-//! errors as statuses. The objects are written byte by byte here, as an authenticator writes them.
+//! and Windows errors as statuses. The objects are written byte by byte here, as an
+//! authenticator writes them.
 
 use super::*;
 
@@ -167,4 +168,21 @@ fn apple_errors_are_the_statuses_a_browser_names() {
     assert_eq!(apple_status(apple_code::FAILED, "something else"), PasskeyStatus::Unknown);
     assert_eq!(apple_status(apple_code::UNKNOWN, ""), PasskeyStatus::Unknown);
     assert_eq!(apple_status(apple_code::INVALID_RESPONSE, ""), PasskeyStatus::Unknown);
+}
+
+#[test]
+fn windows_errors_are_named_first_and_read_by_hresult_after() {
+    assert_eq!(windows_status("NotAllowedError", 0), PasskeyStatus::NotAllowed);
+    assert_eq!(windows_status("InvalidStateError", 0), PasskeyStatus::InvalidState);
+    assert_eq!(windows_status("ConstraintError", 0), PasskeyStatus::Constraint);
+    assert_eq!(windows_status("NotSupportedError", 0), PasskeyStatus::NotSupported);
+    // the name wins over the HRESULT
+    assert_eq!(windows_status("NotAllowedError", windows_code::NTE_EXISTS), PasskeyStatus::NotAllowed);
+    assert_eq!(windows_status("UnknownError", windows_code::NTE_USER_CANCELLED), PasskeyStatus::NotAllowed);
+    assert_eq!(windows_status("", windows_code::CANCELLED), PasskeyStatus::NotAllowed);
+    assert_eq!(windows_status("", windows_code::TIMEOUT), PasskeyStatus::NotAllowed);
+    assert_eq!(windows_status("", windows_code::NTE_EXISTS), PasskeyStatus::InvalidState);
+    assert_eq!(windows_status("", windows_code::NTE_NOT_SUPPORTED), PasskeyStatus::NotSupported);
+    assert_eq!(windows_status("", windows_code::E_INVALIDARG), PasskeyStatus::Type);
+    assert_eq!(windows_status("UnknownError", -1), PasskeyStatus::Unknown);
 }

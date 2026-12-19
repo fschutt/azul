@@ -80,6 +80,7 @@ pub(crate) fn assertion(raw: RawAssertion) -> PasskeyAssertion {
 }
 
 /// `ASAuthorizationError` codes (AuthenticationServices).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod apple_code {
     pub(crate) const UNKNOWN: isize = 1000;
     pub(crate) const CANCELED: isize = 1001;
@@ -93,12 +94,59 @@ pub(crate) mod apple_code {
 /// An `ASAuthorizationError` as a status. `Failed` is `Security` when the system says the app is
 /// not associated with the relying party (no `webcredentials:` entry), else `Unknown`.
 #[must_use]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn apple_status(code: isize, description: &str) -> PasskeyStatus {
     match code {
         apple_code::CANCELED | apple_code::NOT_INTERACTIVE => PasskeyStatus::NotAllowed,
         apple_code::MATCHED_EXCLUDED_CREDENTIAL => PasskeyStatus::InvalidState,
         apple_code::NOT_HANDLED => PasskeyStatus::NotSupported,
         apple_code::FAILED if description.contains("not associated with domain") => PasskeyStatus::Security,
+        _ => PasskeyStatus::Unknown,
+    }
+}
+
+/// The HRESULTs webauthn.dll ends a call with (winerror.h).
+#[allow(clippy::cast_possible_wrap)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod windows_code {
+    pub(crate) const NTE_EXISTS: i32 = 0x8009_000F_u32 as i32;
+    pub(crate) const NTE_NOT_FOUND: i32 = 0x8009_0011_u32 as i32;
+    pub(crate) const NTE_INVALID_PARAMETER: i32 = 0x8009_0027_u32 as i32;
+    pub(crate) const NTE_NOT_SUPPORTED: i32 = 0x8009_0029_u32 as i32;
+    pub(crate) const NTE_DEVICE_NOT_FOUND: i32 = 0x8009_0035_u32 as i32;
+    pub(crate) const NTE_USER_CANCELLED: i32 = 0x8009_0036_u32 as i32;
+    pub(crate) const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
+    /// `HRESULT_FROM_WIN32(ERROR_CANCELLED)`.
+    pub(crate) const CANCELLED: i32 = 0x8007_04C7_u32 as i32;
+    /// `HRESULT_FROM_WIN32(ERROR_TIMEOUT)`.
+    pub(crate) const TIMEOUT: i32 = 0x8007_05B4_u32 as i32;
+}
+
+/// A webauthn.dll error as a status: by the DOMException name `WebAuthNGetErrorName` gives for
+/// it, else by the HRESULT (a cancel, a timeout or no authenticator is `NotAllowed`, as in a
+/// browser).
+#[must_use]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn windows_status(name: &str, hresult: i32) -> PasskeyStatus {
+    match name {
+        "NotAllowedError" => return PasskeyStatus::NotAllowed,
+        "InvalidStateError" => return PasskeyStatus::InvalidState,
+        "NotSupportedError" => return PasskeyStatus::NotSupported,
+        "ConstraintError" => return PasskeyStatus::Constraint,
+        "SecurityError" => return PasskeyStatus::Security,
+        "AbortError" => return PasskeyStatus::Abort,
+        "TypeError" => return PasskeyStatus::Type,
+        _ => {}
+    }
+    match hresult {
+        windows_code::NTE_USER_CANCELLED
+        | windows_code::CANCELLED
+        | windows_code::TIMEOUT
+        | windows_code::NTE_NOT_FOUND
+        | windows_code::NTE_DEVICE_NOT_FOUND => PasskeyStatus::NotAllowed,
+        windows_code::NTE_EXISTS => PasskeyStatus::InvalidState,
+        windows_code::NTE_NOT_SUPPORTED => PasskeyStatus::NotSupported,
+        windows_code::NTE_INVALID_PARAMETER | windows_code::E_INVALIDARG => PasskeyStatus::Type,
         _ => PasskeyStatus::Unknown,
     }
 }

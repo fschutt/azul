@@ -557,6 +557,9 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_Media_Speech",
     "Media_SpeechRecognition",
     "Globalization",
+    # Passkeys (extra/passkey/windows.rs): the webauthn.h structures only. The functions are
+    # looked up in a System32 webauthn.dll at the call, so a Windows without it still starts.
+    "Win32_Networking_WindowsWebServices",
 ] }
 # Direct windows-core dep so the `#[implement(IDropTarget)]` macro's
 # `::windows_core::` paths (windows/dnd.rs) resolve to 0.62, not the 0.54

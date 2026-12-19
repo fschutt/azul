@@ -11,12 +11,11 @@
 
 use std::{
     ffi::{c_char, c_void, CStr, CString},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
-    time::{Duration, Instant},
+    sync::{Arc, OnceLock},
+    time::Instant,
 };
 
-use azul_core::refany::RefAny;
-use azul_layout::request::{CancelFn, PollFn};
+use azul_layout::request::PollFn;
 use objc2::{
     define_class, msg_send,
     rc::Retained,
@@ -25,17 +24,16 @@ use objc2::{
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 
-use super::answer::{self, apple_status, RawAssertion, RawRegistration};
+use super::{
+    answer::{apple_status, RawAssertion, RawRegistration},
+    pending::{self, fill, Kind, Outcome, Slot, Started},
+};
 use crate::unified::passkey::{
-    parse_byte_list, parse_prf_by_credential, PasskeyAssertion, PasskeyAttachment, PasskeyCapabilities,
-    PasskeyCreateOptions, PasskeyGetOptions, PasskeyRegistration, PasskeyStatus, PasskeyUserVerification,
+    parse_byte_list, parse_prf_by_credential, PasskeyAttachment, PasskeyCapabilities, PasskeyCreateOptions,
+    PasskeyGetOptions, PasskeyStatus, PasskeyUserVerification,
 };
 
 const FRAMEWORK_PATH: &str = "/System/Library/Frameworks/AuthenticationServices.framework/AuthenticationServices";
-/// How long a request waits when the options name no timeout (WebAuthn's clients use minutes).
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
-/// The longest a request waits, whatever the options say.
-const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// `AuthenticationServices.framework`, loaded once, at the first passkey call of the process.
 fn framework() -> Option<&'static libloading::Library> {
@@ -156,32 +154,6 @@ fn user_verification(preference: PasskeyUserVerification) -> Retained<NSString> 
             constant("ASAuthorizationPublicKeyCredentialUserVerificationPreferenceDiscouraged", "discouraged")
         }
     }
-}
-
-/// What the delegate hands the poll.
-enum Outcome {
-    Registration(RawRegistration),
-    Assertion(RawAssertion),
-    Ended(PasskeyStatus, String),
-}
-
-type Slot = Arc<Mutex<Option<Outcome>>>;
-
-/// The delegate's answer for the poll; the first one counts. Wakes the loop so the pump asks.
-fn fill(slot: &Slot, outcome: Outcome) {
-    {
-        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.is_none() {
-            *slot = Some(outcome);
-        }
-    }
-    crate::desktop::loop_waker::wake();
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Create,
-    Get,
 }
 
 /// Ivars of [`Delegate`].
@@ -382,12 +354,6 @@ struct OnMainThread(Running);
 // Its only call that needs the main thread, `cancel`, checks for it (`Running::close`).
 unsafe impl Send for OnMainThread {}
 
-/// A request the controller is showing: its poll and what it resumes with when cancelled.
-pub(super) struct Started {
-    pub poll: PollFn,
-    pub on_cancel: CancelFn,
-}
-
 /// What the platform offers: passkeys where the provider class exists (macOS 12), PRF where its
 /// classes exist (macOS 15), the nearby phone where the controller can cancel (macOS 13).
 pub(super) fn capabilities() -> PasskeyCapabilities {
@@ -451,11 +417,9 @@ unsafe fn perform(request: *mut AnyObject, kind: Kind, timeout_ms: u32) -> Resul
         controller
     };
     let mut running = OnMainThread(Running { controller, _delegate: delegate, ended: false });
-    let wait = if timeout_ms == 0 { DEFAULT_TIMEOUT } else { Duration::from_millis(u64::from(timeout_ms)).min(MAX_TIMEOUT) };
-    let deadline = Instant::now() + wait;
+    let deadline = Instant::now() + pending::wait_of(timeout_ms);
     let poll: PollFn = Box::new(move || {
-        let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let outcome = match taken {
+        let outcome = match pending::take(&slot) {
             Some(outcome) => {
                 // the delegate answered: the sheet is gone
                 running.0.ended = true;
@@ -464,23 +428,12 @@ unsafe fn perform(request: *mut AnyObject, kind: Kind, timeout_ms: u32) -> Resul
             None if Instant::now() < deadline => return None,
             None => {
                 running.0.close();
-                Outcome::Ended(PasskeyStatus::NotAllowed, String::from("the passkey request timed out"))
+                Outcome::timed_out()
             }
         };
-        Some(result_of(kind, outcome))
+        Some(pending::result_of(kind, outcome))
     });
-    let on_cancel: CancelFn = Box::new(move || result_of(kind, Outcome::Ended(PasskeyStatus::Abort, String::from("cancelled by the app"))));
-    Ok(Started { poll, on_cancel })
-}
-
-/// The result an outcome resumes the request with.
-fn result_of(kind: Kind, outcome: Outcome) -> RefAny {
-    match (kind, outcome) {
-        (_, Outcome::Registration(raw)) => RefAny::new(answer::registration(raw)),
-        (_, Outcome::Assertion(raw)) => RefAny::new(answer::assertion(raw)),
-        (Kind::Create, Outcome::Ended(status, why)) => RefAny::new(PasskeyRegistration::ended(status, &why)),
-        (Kind::Get, Outcome::Ended(status, why)) => RefAny::new(PasskeyAssertion::ended(status, &why)),
-    }
+    Ok(Started { poll, on_cancel: pending::on_cancel(kind) })
 }
 
 /// `Passkey::create` on macOS.

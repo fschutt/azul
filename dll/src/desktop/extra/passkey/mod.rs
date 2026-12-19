@@ -13,7 +13,8 @@
 //!   `GetPublicKeyCredentialOption`; the relying party's Digital Asset Links file names the app.
 //! - Linux: no platform authenticator (a FIDO2 USB path through libfido2 comes later).
 //!
-//! macOS is wired (`apple.rs`); elsewhere a call outside an armed scenario ends `NotAvailable`.
+//! macOS (`apple.rs`) and Windows (`windows.rs`) are wired; elsewhere a call outside an armed
+//! scenario ends `NotAvailable`. Both own a running request inside its poll (`pending.rs`).
 
 use azul_core::{refany::RefAny, task::RequestId};
 use azul_css::{OptionU8Vec, U8Vec};
@@ -26,10 +27,23 @@ use azul_layout::{
 };
 
 /// The raw answers of a platform read into results (every desktop; tested on every host).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod answer;
 #[cfg(target_os = "macos")]
 mod apple;
+/// What a running platform request hands its poll (tested on every host).
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod pending;
+#[cfg(target_os = "windows")]
+mod windows;
+/// The Windows path's client data, PRF salts and versions (tested on every host).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod windows_logic;
+
+#[cfg(target_os = "macos")]
+use self::apple as platform;
+#[cfg(target_os = "windows")]
+use self::windows as platform;
 
 use crate::unified::passkey::{
     parse_byte_list, parse_prf_by_credential, PasskeyAssertion, PasskeyAttachment, PasskeyCapabilities,
@@ -81,33 +95,33 @@ pub const fn mocked_capabilities() -> PasskeyCapabilities {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn platform_capabilities() -> PasskeyCapabilities {
-    apple::capabilities()
+    platform::capabilities()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn platform_create(options: &PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
-    match apple::create(options) {
+    match platform::create(options) {
         Ok(started) => request::defer_cancellable(data, on_result, started.poll, started.on_cancel),
         Err((status, why)) => request::complete(data, on_result, PasskeyRegistration::ended(status, &why)),
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn platform_get(options: &PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
-    match apple::get(options) {
+    match platform::get(options) {
         Ok(started) => request::defer_cancellable(data, on_result, started.poll, started.on_cancel),
         Err((status, why)) => request::complete(data, on_result, PasskeyAssertion::ended(status, &why)),
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn platform_capabilities() -> PasskeyCapabilities {
     PasskeyCapabilities::none()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn platform_create(_options: &PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     request::complete(
         data,
@@ -116,7 +130,7 @@ fn platform_create(_options: &PasskeyCreateOptions, data: RefAny, on_result: Res
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn platform_get(_options: &PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     request::complete(
         data,
