@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_the_keyboard_writes_into_the_page_and_edits_it",
-    "description": "The page is a writing surface for the keyboard: a click puts the caret in it, Ctrl+End goes to the end of the page, Return opens a paragraph, typed words land in it (the block's text is read back with assert_text: typed text lives in the editor's inline text, not in the DOM the app built), Backspace takes them away one by one, Ctrl+Z undoes a change (the picture shows what). The status line counts the words of the page as they change.",
+    "description": "The page is a writing surface for the keyboard: a click puts the caret in it, Ctrl+End goes to the end of the page, Return opens a paragraph, typed words land in it (the block's text is read back with assert_text: typed text lives in the editor's inline text, not in the DOM the app built), Backspace takes them away one by one, Ctrl+Z undoes a change (the picture shows what).",
     "only_on": [
       "linux",
       "windows",
@@ -120,7 +120,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Typed at the end of the page: a new paragraph holds the words, the status line counts them"
+        "text": "SHOT Typed at the end of the page: a new paragraph holds the words"
       },
       {
         "op": "take_screenshot"

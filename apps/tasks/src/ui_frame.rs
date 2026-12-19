@@ -10,7 +10,7 @@
 //! |bar | sections)            | (?) (?) .. |      |i+------------------------+
 //! |    |                      |            |      |l| Preview (bottom pane)  |
 //! |    +----------------------+------------+      +-+------------------------+
-//! |    | status: due today, overdue, open  |      | status                   |
+//! |    | (a footer only while a write fails)|     | (the same)               |
 //! +----+-----------------------------------+      +--------------------------+
 //! ```
 //!
@@ -25,7 +25,7 @@
 //!   or the list's board, or the planned month (`layouts`); on a desktop the To-Do bar may stand
 //!   beside it. The PREVIEW (`ui_preview`) shows the task, docked at the right of the list, on a phone
 //!   as a bottom pane that follows the task at the TOP EDGE of the list while it scrolls.
-//! - The footer is the status line (`ui_status`). A phone's quick-action sheets (`ui_sheet`) lie over it
+//! - The footer (`ui_status`) shows only while a write is failing. A phone's quick-action sheets (`ui_sheet`) lie over it
 //!   all.
 //!
 //! The window is made for the right hand and AzTasks decides no side of its own: the sidebar's and the

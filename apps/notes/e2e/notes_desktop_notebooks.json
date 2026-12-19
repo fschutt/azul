@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_a_notebook_is_renamed_and_sent_to_the_trash_with_its_pages",
-    "description": "The bar's commands manage a notebook: /show opens it, /rename notebook renames it by a new path (its pages and the Trash's twin move in one storage job), /trash notebook sends it to the Trash with its pages (a notebook with pages asks first, says how many go and that they can come back). The status line keeps the answer. A right click on the notebook's row and a long press on a phone offer the same.",
+    "description": "The bar's commands manage a notebook: /show opens it, /rename notebook renames it by a new path (its pages and the Trash's twin move in one storage job), /trash notebook sends it to the Trash with its pages (a notebook with pages asks first, says how many go and that they can come back). The footer keeps the answer. A right click on the notebook's row and a long press on a phone offer the same.",
     "only_on": [
       "linux",
       "windows",
@@ -445,7 +445,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The notebook went to the Trash with its page: the status line says so and the pages section shows All pages again"
+        "text": "SHOT The notebook went to the Trash with its page: the footer says so and the pages section shows All pages again"
       },
       {
         "op": "take_screenshot"

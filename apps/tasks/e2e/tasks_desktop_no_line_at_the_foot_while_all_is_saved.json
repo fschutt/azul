@@ -1,7 +1,7 @@
 [
   {
-    "name": "aztasks_desktop_the_status_line_says_the_save_state_as_an_icon",
-    "description": "The status line at the foot says what is due and how many tasks are open. It ends in the save state as one icon, a floppy disk with a green dot, not in the word Saved.",
+    "name": "aztasks_desktop_no_line_at_the_foot_while_all_is_saved",
+    "description": "No window has a standing status line: while every write is saved the window ends with its main view and has no footer. The footer shows only while a write is failing.",
     "only_on": [
       "linux",
       "windows",
@@ -56,20 +56,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#__aztasks_footer"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__aztasks_footer div"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "due today"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "find_node_by_text",
@@ -81,7 +69,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The status line at the foot: what is due and open, and the save state as a disk with a dot"
+        "text": "SHOT The window with no line at the foot"
       },
       {
         "op": "take_screenshot"

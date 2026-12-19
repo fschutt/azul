@@ -124,12 +124,12 @@
         "op": "wait_frame"
       },
       {
-        "op": "find_node_by_text",
-        "text": "14 pages"
+        "op": "aznotes_state"
       },
       {
         "op": "assert_response",
-        "contains": "\"found\":true"
+        "path": "result.pages",
+        "equals": 14
       },
       {
         "op": "print",

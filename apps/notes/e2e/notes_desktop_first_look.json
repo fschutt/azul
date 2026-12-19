@@ -80,7 +80,7 @@
         "selector": "#__azbar_input"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#__aznotes_footer"
       },
       {
@@ -117,7 +117,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Desktop, light, flora: the sidebar with the library, the notebooks and the pages, the page as the whole main view, the status line at the foot"
+        "text": "SHOT Desktop, light, flora: the sidebar with the library, the notebooks and the pages, the page as the whole main view, no line at the foot"
       },
       {
         "op": "take_screenshot"

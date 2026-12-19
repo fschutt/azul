@@ -29,14 +29,11 @@ fn a_save_state_says_itself_in_words() {
 }
 
 #[test]
-fn a_phone_has_no_standing_status_line_and_speaks_only_while_a_write_fails() {
-    assert!(is_silent(true, SaveState::Saved));
-    assert!(is_silent(true, SaveState::Saving(2)));
-    assert!(is_silent(true, SaveState::Reading));
-    assert!(!is_silent(true, SaveState::Failed(1)));
-    for state in [SaveState::Saved, SaveState::Failed(1)] {
-        assert!(!is_silent(false, state), "a desktop keeps its status line");
-    }
+fn no_window_has_a_standing_status_line_and_the_footer_speaks_only_while_a_write_fails() {
+    assert!(is_silent(SaveState::Saved));
+    assert!(is_silent(SaveState::Saving(2)));
+    assert!(is_silent(SaveState::Reading));
+    assert!(!is_silent(SaveState::Failed(1)));
 }
 
 #[test]

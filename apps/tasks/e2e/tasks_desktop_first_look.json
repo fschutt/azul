@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_desktop_the_sidebar_the_tasks_with_check_boxes_and_the_preview",
-    "description": "AzTasks on a desktop (1280 x 800, flora): a heavy app on the widget family. The sidebar holds the smart lists and the user's lists with their counts, the main view the quick-add line and the tasks of Today (each with a check box), the Preview at the right the task at the top of the list (its details are behind (?) buttons), the ribbon (File is the location) runs over it all, the footer says what is due.",
+    "description": "AzTasks on a desktop (1280 x 800, flora): a heavy app on the widget family. The sidebar holds the smart lists and the user's lists with their counts, the main view the quick-add line and the tasks of Today (each with a check box), the Preview at the right the task at the top of the list (its details are behind (?) buttons), the ribbon (File is the location) runs over it all, the window has no footer while every write is saved.",
     "only_on": [
       "linux",
       "windows",
@@ -84,7 +84,7 @@
         "selector": ".__azul-native-preview-right"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#__aztasks_footer"
       },
       {
@@ -133,7 +133,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Desktop, light, flora: the sidebar with the smart lists and the lists (counts), the tasks of Today with their check boxes, the Preview with the first task, the status line at the foot"
+        "text": "SHOT Desktop, light, flora: the sidebar with the smart lists and the lists (counts), the tasks of Today with their check boxes, the Preview with the first task, no line at the foot"
       },
       {
         "op": "take_screenshot"

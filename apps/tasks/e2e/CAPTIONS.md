@@ -12,7 +12,7 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 1. The `...` pressed: File's old items are the system's menu on a desktop (a headless host draws none, so the picture shows the window under it)
 
 ## tasks_desktop_first_look
-0. Desktop, light, flora: the sidebar with the smart lists and the lists (counts), the tasks of Today with their check boxes, the Preview with the first task, the status line at the foot
+0. Desktop, light, flora: the sidebar with the smart lists and the lists (counts), the tasks of Today with their check boxes, the Preview with the first task, no line at the foot
 1. The same window in dark
 2. The flat theme
 
@@ -124,8 +124,8 @@ On a phone the Home band has the name of the shown list (or the title of the sel
 
 0. The band on a phone: the title alone, the quadrant of four buttons and the bar
 
-## tasks_desktop_the_status_line_ends_in_the_save_icon
+## tasks_desktop_no_line_at_the_foot_while_all_is_saved
 
-The status line at the foot says what is due and how many tasks are open. It ends in the save state as one icon, a floppy disk with a green dot, not in the word Saved.
+No window has a standing status line: while every write is saved the window ends with its main view and has no footer. The footer shows only while a write is failing.
 
-0. The status line at the foot: what is due and open, and the save state as a disk with a dot
+0. The window with no line at the foot

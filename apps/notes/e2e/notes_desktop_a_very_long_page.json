@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_a_very_long_page_opens_and_scrolls",
-    "description": "One page of 5000 paragraphs (the QA op aznotes_load_long): it opens, the status line counts its words, and a wheel scrolls it. The page size has a limit of 8 MiB a file when a library is read (the storage job's tests).",
+    "description": "One page of 5000 paragraphs (the QA op aznotes_load_long): it opens and a wheel scrolls it. The page size has a limit of 8 MiB a file when a library is read (the storage job's tests).",
     "only_on": [
       "linux",
       "windows",

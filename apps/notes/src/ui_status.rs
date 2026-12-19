@@ -1,6 +1,6 @@
-//! The footer line of the frame: the status of the window - how many pages, how long the open one
-//! is, whether it is saved, or the notice of the last problem. The search over the pages is the bar in the third row of the
-//! Home band (`ui_location`).
+//! The footer line of the frame: it exists only while there is a notice of the last problem or a save
+//! failed; the status it then shows is the pages, the open page's words and the save state. The search over the pages is the
+//! bar in the third row of the Home band (`ui_location`).
 
 use azul::prelude::*;
 use azul_appkit::l10n::{t, t_args, Arg};
@@ -26,16 +26,16 @@ pub(crate) fn is_error(status: &Status) -> bool {
     matches!(status, Status::Error(_))
 }
 
-/// Whether the footer has nothing to say. A phone has no standing status line (the sidebar holds the
-/// counts): its footer speaks only when there is a notice or a save failed.
+/// Whether the footer is absent. No window has a standing status line: the footer speaks only when there is a notice or a save
+/// failed.
 #[must_use]
-pub(crate) fn is_silent(phone: bool, notice: &str, status: &Status) -> bool {
-    phone && notice.is_empty() && !is_error(status)
+pub(crate) fn is_silent(notice: &str, status: &Status) -> bool {
+    notice.is_empty() && !is_error(status)
 }
 
-/// The footer: the notice of the last problem, else the status.
+/// The footer: the notice of the last problem, else the status of the failed save.
 pub(crate) fn footer(s: &AppState) -> Dom {
-    if is_silent(s.phone, &s.notice, &s.status) {
+    if is_silent(&s.notice, &s.status) {
         return Dom::create_div();
     }
     let said = if s.notice.is_empty() { status_text(s) } else { s.notice.clone() };

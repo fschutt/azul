@@ -1,6 +1,6 @@
-//! The footer line of the frame - the command bar of the wireframe, idle: it says the status of the
+//! The footer line of the frame - it exists only while a write is failing: it says the status of the
 //! window (what is due, how many tasks are open) and ends in the save state as the kit's floppy disk
-//! with a green, yellow or red dot, not as a word - and the status slot of the sidebar: the save
+//! with a red dot - and the status slot of the sidebar: the save
 //! state as a pie (a tap gives a short popover; where a write failed it holds "Retry") and the
 //! overdue tasks as a badge.
 
@@ -117,16 +117,15 @@ pub fn status_text(s: &Tasks, now: NaiveDateTime) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// Whether the footer has nothing to say. A phone has no standing status line (the sidebar's slot holds
-/// the save state and the overdue badge): its footer speaks only while a write is failing.
+/// Whether the footer is absent. No window has a standing status line: the footer speaks only while a write is failing.
 #[must_use]
-pub fn is_silent(phone: bool, state: SaveState) -> bool {
-    phone && !matches!(state, SaveState::Failed(_))
+pub fn is_silent(state: SaveState) -> bool {
+    !matches!(state, SaveState::Failed(_))
 }
 
-/// The footer: the status and the save icon at its end, in the danger ink while a write is failing.
+/// The footer: the status and the save icon at its end, in the danger ink, while a write is failing.
 pub fn footer(s: &Tasks, now: NaiveDateTime) -> Dom {
-    if is_silent(s.phone, save_state(s)) {
+    if is_silent(save_state(s)) {
         return Dom::create_div();
     }
     let ink = if matches!(save_state(s), SaveState::Failed(_)) {

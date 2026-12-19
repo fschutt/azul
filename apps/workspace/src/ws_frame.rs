@@ -294,17 +294,20 @@ fn keys_waiting(app: &RefAny) -> Dom {
 
 // ---- the foot ----
 
-/// The foot: how the whole stands, and what is running.
+/// The foot: what needs a look and what is running. A workspace in which all is fine and no job runs has no foot.
 fn footer(ws: &Ws, lines: &[Line]) -> Dom {
     let level = ws_lines::overall(lines);
     let count = ws_lines::to_look_at(lines);
+    if count == 0 && ws.busy.is_none() {
+        return Dom::create_div();
+    }
     let said = if count == 0 { t("azworkspace-status-fine") } else { t_args("azworkspace-status-look", &[("count", Arg::from(count))]) };
     let mut row = vec![crate::ws_look::dot(level), pieces::text(said)];
     if let Some(busy) = &ws.busy {
         row.push(pieces::block("flex-grow: 1; text-align: right; opacity: 0.75;", pieces::text(crate::ws_look::say(&busy.words))));
     }
     pieces::flex_row(
-        "gap: 8px; padding: 4px 14px; font-size: 12px; border-top: 1px solid rgba(127, 127, 127, 0.25); flex-shrink: 0;",
+        "gap: 8px; padding: 4px 14px; font-size: 13px; border-top: 1px solid system:separator; flex-shrink: 0;",
         row,
     )
     .with_id(s("workspace-footer"))
