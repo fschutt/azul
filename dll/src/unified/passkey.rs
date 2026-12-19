@@ -2,6 +2,8 @@
 //!
 //! Native targets re-export `desktop::extra::passkey`; wasm and `az_engine_stubs` builds get
 //! `#[repr(C)]` stubs of the same layout whose calls complete at once with `NotAvailable`.
+//! The web implementation (WebAuthn) belongs in the lift-replacement DLL, not here and not in
+//! `dll/src/web`: an app calls the same `Passkey` API on every target.
 
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::passkey::*;
@@ -118,7 +120,8 @@ impl Passkey {
         Self { _reserved: 0 }
     }
 
-    /// No passkeys here (the web side answers through the request queue once it is wired).
+    /// No passkeys here. A lifted web build gets its passkeys from the lift-replacement DLL,
+    /// whose `Passkey` calls WebAuthn; this stub is not that implementation.
     #[must_use]
     pub fn is_available() -> bool {
         false
