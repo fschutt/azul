@@ -3488,6 +3488,8 @@ azworkspace-account-title = Konto
 azworkspace-account-note = Sie bleiben auf diesem Gerät angemeldet, bis Sie sich abmelden.
 azworkspace-account-sign-out = Abmelden
 
+## SSH-Schlüssel (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)
+
 # SSH keys: the hybrid key, the steps of the hosting companies, the audit of this computer
 azworkspace-ssh-key-type-unknown = Die Suite { $suite } ist in dieser Version kein SSH-Schlüsseltyp.
 azworkspace-ssh-key-test-failed = Anmeldetest auf { $host } ohne die erwartete Antwort (Code { $code }).
