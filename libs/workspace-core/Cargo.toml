@@ -33,6 +33,8 @@ getrandom = "0.2"
 microdns = "0.2.1"
 # The one crypto crate: hashes by role (the pinned program hashes, the fingerprints) and the Ed25519 pair of an SSH key; core names roles and never a primitive crate.
 azlin-crypto = { path = "../crypto", features = ["serde"] }
+# Finds private keys in bytes without keeping them: the audit of ~/.ssh (`ssh_audit`); azproxy package shares it.
+azlin-keyfind = { path = "../keyfind" }
 # A secret (a pasted key, a password) is zeroed when it is dropped.
 zeroize = "1"
 
