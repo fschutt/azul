@@ -232,6 +232,13 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             }
             rules.read(&file.path, &dir, &text);
         }
+        // A note never repeats a word of a line that holds a secret: only its place is shown.
+        let secret_places: Vec<String> = secrets_found.iter().filter(|finding| finding.commit.is_none()).map(Finding::place).collect();
+        for note in rules.refused.iter_mut().chain(rules.dropped.iter_mut()) {
+            if secret_places.contains(&note.place) {
+                note.text = "this line holds a secret (see Secrets); it is not shown and not translated".to_string();
+            }
+        }
         for note in &rules.refused {
             refusals.push(Refusal { code: "pkg-htaccess", text: format!("{}: {}", note.place, note.text), fix: "write the rule in .azproxy/sdt.toml, or remove it from .htaccess".to_string() });
         }

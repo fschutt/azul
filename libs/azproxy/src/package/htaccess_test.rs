@@ -79,6 +79,21 @@ fn what_is_not_understood_is_refused_with_its_line() {
 }
 
 #[test]
+fn a_refused_line_shows_its_directive_and_never_its_values() {
+    let value = ["Zq", "8v", "Lm", "3x"].concat();
+    let text = format!("SetEnv DB_PASS {value}\nphp_value mysql.default_password {value}\nphp_value mysqli.default_pw {value}\nAuthUserFile /srv/{value}\n");
+    let mut rules = Rules::default();
+    rules.read(".htaccess", "/", &text);
+    let places: Vec<&str> = rules.refused.iter().map(|note| note.place.as_str()).collect();
+    assert_eq!(places, [".htaccess:1", ".htaccess:2", ".htaccess:3", ".htaccess:4"]);
+    assert!(rules.ini.is_empty(), "{:?}", rules.ini);
+    for note in &rules.refused {
+        assert!(!note.text.contains(&value), "{}", note.place);
+    }
+    assert!(secret_setting("MySQL.Default_Password") && secret_setting("stripe_key") && !secret_setting("upload_max_filesize") && !secret_setting("short_open_tag"));
+}
+
+#[test]
 fn headers_of_the_allow_list_are_kept_and_cache_control_in_files_is_a_cache_rule() {
     let text = "Header always set X-Frame-Options \"SAMEORIGIN\"\n<FilesMatch \"\\.(woff2|svg)$\">\nHeader set Cache-Control \"max-age=86400, public\"\n</FilesMatch>\nHeader unset ETag\nFileETag None\n";
     let mut rules = Rules::default();

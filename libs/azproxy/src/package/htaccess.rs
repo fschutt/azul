@@ -186,6 +186,14 @@ fn files_match(regex: &str, dir: &str) -> Option<Vec<String>> {
     list.iter().all(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).then(|| list.iter().map(|name| format!("{dir}{name}")).collect())
 }
 
+/// Whether a PHP setting from `php_value` holds a credential (`mysql.default_password`, `mysqli.default_pw`, `*.secret`, `*_key`).
+/// Such a value would go into the public settings file of the build, so it is refused and never shown.
+#[must_use]
+pub fn secret_setting(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["password", "passwd", "_pw", ".pw", "secret", "token", "apikey", "api_key", "private"].iter().any(|word| key.contains(word)) || key.ends_with("_key") || key.ends_with(".key")
+}
+
 /// The folder of `dir` joined with a script target (`index.php`, `/index.php`).
 fn resolve(dir: &str, target: &str) -> String {
     if target.starts_with('/') {
@@ -279,11 +287,11 @@ impl Rules {
                     }
                 }
                 "allow" | "require" if args.iter().any(|word| word.eq_ignore_ascii_case("granted") || word.eq_ignore_ascii_case("all")) && !args.iter().any(|word| word.eq_ignore_ascii_case("denied")) => {}
-                "allow" => self.drop(&place, format!("{line}: the proxy has no exceptions by address; the folder stays denied")),
+                "allow" => self.drop(&place, format!("{first}: the proxy has no exceptions by address; the folder stays denied")),
                 "deny" | "require" => {
                     let denied = name == "deny" || args.iter().any(|word| ["denied", "local", "ip", "host"].contains(&word.to_ascii_lowercase().as_str()));
                     if !denied {
-                        self.refuse(&place, format!("{line} is not translated: an account check of Apache (use a preview link of the proxy, or remove it)"));
+                        self.refuse(&place, format!("{first} is not translated: an account check of Apache (use a preview link of the proxy, or remove it)"));
                         continue;
                     }
                     let patterns = files.unwrap_or_else(|| vec![format!("{dir}*")]);
@@ -295,7 +303,7 @@ impl Rules {
                 }
                 "rewritebase" => {
                     if args.first().map(String::as_str) != Some("/") && args.first().map(String::as_str) != Some(dir) {
-                        self.refuse(&place, format!("{line} is not translated: the rules are read from the folder {dir}"));
+                        self.refuse(&place, format!("{first} is not translated: the rules are read from the folder {dir}"));
                     }
                 }
                 "rewritecond" => conds.push(args.to_vec()),
@@ -317,12 +325,12 @@ impl Rules {
                         [from, to] if from.starts_with('/') && (to.starts_with('/') || to.starts_with("https://")) && [301, 302, 303, 307, 308].contains(&status) => {
                             self.redirects.push((from.clone(), to.clone(), status));
                         }
-                        _ => self.refuse(&place, format!("{line} is not translated: write a [[redirect]] with from, to and status")),
+                        _ => self.refuse(&place, format!("{first} is not translated: write a [[redirect]] with from, to and status")),
                     }
                 }
                 "errordocument" => match args {
                     [code, page] if code == "404" && page.starts_with('/') => self.not_found = Some(page.clone()),
-                    _ => self.drop(&place, format!("{line}: the proxy answers its own error pages; [routes] error_403, error_500 name a page")),
+                    _ => self.drop(&place, format!("{first}: the proxy answers its own error pages; [routes] error_403, error_500 name a page")),
                 },
                 "directoryindex" => {
                     for page in args {
@@ -345,14 +353,15 @@ impl Rules {
                             self.add_cache(format!("*.{ending}"), seconds);
                         }
                     }
-                    _ => self.refuse(&place, format!("{line} is not translated: write a [[cache]] rule")),
+                    _ => self.refuse(&place, format!("{first} is not translated: write a [[cache]] rule")),
                 },
                 "header" => self.header(&place, dir, args, files.as_deref()),
                 "php_value" | "php_flag" | "php_admin_value" | "php_admin_flag" => match args {
+                    [key, _] if secret_setting(key) => self.refuse(&place, format!("{first} {key}: a secret is not taken into the settings file (the build is public); give it with azproxy secret set")),
                     [key, value] => self.ini.push((key.clone(), value.clone())),
-                    _ => self.refuse(&place, format!("{line} is not translated: one setting and one value")),
+                    _ => self.refuse(&place, format!("{first} is not translated: one setting and one value")),
                 },
-                _ => self.refuse(&place, format!("{line} is not translated: write the rule in sdt.toml, or remove it")),
+                _ => self.refuse(&place, format!("{first} is not translated: write the rule in sdt.toml, or remove it")),
             }
         }
         if !conds.is_empty() {
