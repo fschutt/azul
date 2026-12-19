@@ -282,6 +282,9 @@ pub fn read_target(name: &str, text: &str) -> Result<Target> {
     let drive = lines.optional("drive")?.map(|text| if valid_drive(text) { Ok(text.to_string()) } else { Err(bad("drive")) }).transpose()?;
     let publisher = lines.optional("publisher")?.map(|text| unhex::<KEY_BYTES>(text).ok_or_else(|| bad("publisher"))).transpose()?;
     let instance = lines.optional("instance")?.map(|text| if valid_instance(text) { Ok(text.to_string()) } else { Err(bad("instance")) }).transpose()?;
+    // The port of the peers of the proxy and how it is installed on its server: `azproxy` reads them; here they are only checked.
+    lines.optional("peer-port")?.map(|text| text.parse::<u16>().ok().filter(|port| *port != 0 && *port != 80).ok_or_else(|| bad("peer-port"))).transpose()?;
+    lines.optional("mode")?.map(|text| if text == "user" { Ok(()) } else { Err(bad("mode")) }).transpose()?;
     lines.end()?;
     Ok(Target { name: name.to_string(), login, port, bridge_public, object, drive, publisher, instance })
 }
