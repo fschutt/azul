@@ -443,9 +443,14 @@ fn browser_check_script(sdt_text: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(sdt_text).ok()?;
     let options = azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: azlin_sdt::pack::AZPROXY_VERSION.to_string() };
     let meta = azlin_sdt::sitemeta::parse(text, &options, &azlin_sdt::Limits::default()).ok()?;
-    let names = meta.package.browser_baseline.filter(|names| meta.package.browser_check && !names.is_empty())?;
-    let baseline: Vec<&str> = names.iter().map(String::as_str).collect();
-    Some(azlin_sdt::browser_check::script(&baseline))
+    if !meta.package.browser_check {
+        return None;
+    }
+    let baseline: Vec<&str> = match &meta.package.browser_baseline {
+        Some(names) => names.iter().map(String::as_str).collect(),
+        None => azlin_sdt::browser_check::server_baseline(),
+    };
+    (!baseline.is_empty()).then(|| azlin_sdt::browser_check::script(&baseline))
 }
 
 /// The key of the handles of a site: 32 random bytes in `sqlkeys/HOST.key` of the folder of azproxy (mode 0600), made once.

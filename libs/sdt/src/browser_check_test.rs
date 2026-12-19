@@ -111,7 +111,7 @@ fn the_script_runs_in_node_against_a_stub_page_and_a_closed_bar_stays_closed() {
     let text = String::from_utf8_lossy(&output.stdout).to_string();
     assert!(output.status.success(), "{text}\n{}", String::from_utf8_lossy(&output.stderr));
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[..6], ["new: no bar", "old en: Your browser is out of date. Some features may not work. |Update|\u{d7}|https://browser-update.org/update-browser.html", "old de: Ihr Browser ist veraltet. Einige Funktionen funktionieren m\u{f6}glicherweise nicht. |Aktualisieren", "closed: azl-browser-check=1, no bar", "closed again: no bar", "other site: bar"], "{text}");
+    assert_eq!(lines[..6], ["new: no bar", "old en: Your browser is out of date. Some features may not work. |Update|\u{d7}|https://azlin.io/docs/browsers", "old de: Ihr Browser ist veraltet. Einige Funktionen funktionieren m\u{f6}glicherweise nicht. |Aktualisieren", "closed: azl-browser-check=1, no bar", "closed again: no bar", "other site: bar"], "{text}");
     assert!(lines.contains(&"probe wasm-bulk-memory: true") && lines.contains(&"probe wasm-simd: true"), "{text}");
     assert!(lines.contains(&"probe broken: false"), "{text}");
     if exnref_flag {
