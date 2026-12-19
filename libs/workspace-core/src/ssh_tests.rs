@@ -398,6 +398,21 @@ fn an_ssh_without_a_strong_exchange_is_refused_before_anything_runs_unless_an_ex
     assert_eq!(output.kex.as_deref(), Some("curve25519-sha256"), "the weaker exchange is named in the answer so it can be shown and logged");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_error_that_ssh_writes_into_its_log_is_read_like_one_on_the_standard_error() {
+    // with `-E FILE`, ssh writes its own errors into FILE: a refused exchange must still be said as one
+    let dir = TempDir::new("ssh-policy-log-error");
+    let body = "if [ \"$1\" = \"-Q\" ]; then\necho mlkem768x25519-sha256\nexit 0\nfi\nLOG=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-E\" ]; then LOG=\"$2\"; fi; shift; done\ncat >/dev/null\nprintf 'debug1: Connecting to 203.0.113.7 port 22.\\nUnable to negotiate with 203.0.113.7 port 22: no matching key exchange method found. Their offer: curve25519-sha256\\n' > \"$LOG\"\nexit 255";
+    let ssh = with_programs(program(&dir, "ssh", body), "unused".to_string());
+    let transport = PolicySsh::new(ssh, None, 0).unwrap();
+    let error = transport.run(&target(&dir), "true\n", Duration::from_secs(10)).unwrap_err();
+    assert_eq!(error.key, "azworkspace-ssh-kex-refused");
+    assert_eq!(error.get("offer"), Some("curve25519-sha256"));
+    // the debug lines of the log are no part of what is classified
+    assert_eq!(crate::ssh::with_log_errors("", Some("debug1: Connection timed out in a debug line\n")), "");
+}
+
 #[test]
 fn a_host_key_record_holds_both_fingerprints_and_a_key_matches_only_when_both_do() {
     let key = host_key("mail.example.org");

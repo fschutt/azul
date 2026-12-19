@@ -3,7 +3,7 @@
 
 use crate::{
     limits::Limits,
-    policy::{choose_kex, is_strong, negotiated_kex, parse_kex_query, their_offer, peer_rule, used_words, KexList, RULE_SECONDS, STRONG_KEX},
+    policy::{choose_kex, classical_line, cli_kex, is_strong, negotiated_kex, parse_kex_query, their_offer, peer_rule, used_words, KexList, RULE_SECONDS, STRONG_KEX},
 };
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -129,4 +129,31 @@ fn the_exchange_that_was_used_is_read_from_the_log_of_ssh() {
 #[test]
 fn an_empty_list_has_no_option() {
     assert_eq!(KexList { names: Vec::new(), then_default: false }.option(), None);
+}
+
+#[test]
+fn a_command_line_tool_offers_only_the_strong_exchanges_without_the_flag() {
+    let list = cli_kex(&names(&["curve25519-sha256", "sntrup761x25519-sha512", "mlkem768x25519-sha256"]), false).unwrap();
+    assert_eq!(list.names, names(&["mlkem768x25519-sha256", "sntrup761x25519-sha512"]));
+    assert_eq!(list.option().as_deref(), Some("KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512"));
+    assert_eq!(cli_kex(&names(&["curve25519-sha256"]), false).unwrap_err().key, "azworkspace-ssh-local-no-pq-kex");
+}
+
+#[test]
+fn the_flag_puts_the_strong_exchanges_first_and_then_the_default_of_ssh() {
+    let list = cli_kex(&names(&["curve25519-sha256", "sntrup761x25519-sha512@openssh.com"]), true).unwrap();
+    assert_eq!(list.option().as_deref(), Some("KexAlgorithms=^sntrup761x25519-sha512@openssh.com"));
+    // an ssh that knows no strong exchange keeps its own default with the flag, and the option is left out
+    let old = cli_kex(&names(&["curve25519-sha256"]), true).unwrap();
+    assert!(old.names.is_empty() && old.then_default);
+    assert_eq!(old.option(), None);
+}
+
+#[test]
+fn only_a_classical_exchange_that_was_used_gives_the_one_line() {
+    let line = classical_line("box.example", Some("curve25519-sha256")).unwrap();
+    assert!(line.contains("box.example") && line.contains("curve25519-sha256") && line.contains("--allow-classical-kex"), "{line}");
+    assert_eq!(classical_line("box.example", Some("mlkem768x25519-sha256")), None);
+    assert_eq!(classical_line("box.example", Some("sntrup761x25519-sha512")), None);
+    assert_eq!(classical_line("box.example", None), None);
 }

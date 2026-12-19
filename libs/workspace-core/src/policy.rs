@@ -118,6 +118,35 @@ pub fn choose_kex(local: &[String], rule: Option<&PeerRule>, now: u64) -> Outcom
     }
 }
 
+/// The flag of the command-line tools (azproxy, azci) that lets them reach a server that offers no
+/// post-quantum key exchange. It is the exception of the command line: given on purpose, on the
+/// command that needs it, and said in one line when a connection really used a classical exchange.
+pub const ALLOW_CLASSICAL_FLAG: &str = "--allow-classical-kex";
+
+/// The exchanges a command-line tool offers: [`STRONG_KEX`] out of what `local` (the answer of
+/// `ssh -Q kex`) knows, and with `allow_classical` ([`ALLOW_CLASSICAL_FLAG`]) after them what `ssh`
+/// offers by default.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-local-no-pq-kex` when this computer's `ssh` knows no strong exchange and the
+/// flag was not given.
+pub fn cli_kex(local: &[String], allow_classical: bool) -> Outcome<KexList> {
+    match choose_kex(local, None, 0) {
+        Ok(list) => Ok(KexList { then_default: allow_classical, ..list }),
+        Err(_) if allow_classical => Ok(KexList { names: Vec::new(), then_default: true }),
+        Err(words) => Err(words),
+    }
+}
+
+/// The one line a command-line tool prints when a connection to `host` used `kex`, an exchange
+/// outside [`STRONG_KEX`]. None for a strong exchange, and none when the exchange is not known.
+#[must_use]
+pub fn classical_line(host: &str, kex: Option<&str>) -> Option<String> {
+    kex.filter(|name| !is_strong(name))
+        .map(|name| format!("{host} offers no post-quantum key exchange: this connection used the classical {name} ({ALLOW_CLASSICAL_FLAG})"))
+}
+
 /// The names `ssh -Q kex` printed, one per line.
 #[must_use]
 pub fn parse_kex_query(stdout: &str) -> Vec<String> {

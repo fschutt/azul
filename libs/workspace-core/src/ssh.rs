@@ -441,7 +441,8 @@ impl OpenSsh {
         let args = self.arguments_with(target, kex, log.as_deref());
         let max = self.limits.command_output_bytes;
         let raw = run_program_env(&self.ssh, &args, env, script.as_bytes(), timeout, max);
-        let negotiated = log.as_deref().and_then(|path| fs::read_to_string(path).ok()).and_then(|text| negotiated_kex(&text));
+        let log_text = log.as_deref().and_then(|path| fs::read_to_string(path).ok());
+        let negotiated = log_text.as_deref().and_then(negotiated_kex);
         if let Some(path) = log.as_deref() {
             // the log is ours alone; it held nothing secret, and it is not kept
             let _ = fs::remove_file(path);
@@ -453,10 +454,22 @@ impl OpenSsh {
         };
         let stderr = String::from_utf8_lossy(&raw.stderr).into_owned();
         if raw.code == 255 {
-            return Err(classify_ssh_failure(&stderr, target));
+            return Err(classify_ssh_failure(&with_log_errors(&stderr, log_text.as_deref()), target));
         }
         Ok(Output { code: raw.code, stdout: plain_lines(&String::from_utf8_lossy(&raw.stdout)), stderr: plain_lines(&stderr), truncated: raw.truncated, kex: negotiated })
     }
+}
+
+/// What `ssh` said about a failure: its standard error and, when it wrote a log (`-E`), the lines
+/// of the log that are not debug lines. With `-E`, ssh writes its own errors (no matching key
+/// exchange, permission denied) into the log and not on the standard error.
+pub(crate) fn with_log_errors(stderr: &str, log: Option<&str>) -> String {
+    let mut text = stderr.to_string();
+    for line in log.unwrap_or_default().lines().filter(|line| !line.starts_with("debug")) {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
 }
 
 /// A name for ssh's log of one connection, next to the workspace's `known_hosts`.
