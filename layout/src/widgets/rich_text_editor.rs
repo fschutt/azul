@@ -1280,22 +1280,18 @@ fn with_runs_in(mut node: Dom, ctx: &RenderCtx<'_>, block: &RichBlock, wrap_plai
     node
 }
 
-/// The marker of a bullet at `indent`.
-const fn bullet_style(indent: u8) -> &'static str {
+/// The counter style of a numbered item at `indent`: Roman numerals first ("i.", "ii."), then letters, then figures.
+const fn number_style(indent: u8) -> &'static str {
     match indent % 3 {
-        0 => "disc",
-        1 => "circle",
-        _ => "square",
+        0 => "lower-roman",
+        1 => "lower-alpha",
+        _ => "decimal",
     }
 }
 
-/// The counter style of a numbered item at `indent`.
-const fn number_style(indent: u8) -> &'static str {
-    match indent % 3 {
-        0 => "decimal",
-        1 => "lower-alpha",
-        _ => "lower-roman",
-    }
+/// The width of a bullet's petal glyph, in px of a text `px` tall: half an em.
+fn petal_px(px: f32) -> f32 {
+    (px * 0.5).round().max(4.0)
 }
 
 /// The size of a check item's box at the editor's 14 px default text size, in px: it grows and shrinks with the text (`em` of
@@ -1339,7 +1335,7 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
         0.0
     };
     let quote_css = if depth > 0 {
-        "border-left: 3px solid system:separator; padding-left: 10px; color: system:secondary-text;"
+        "border-left: 2px solid system:accent; padding-left: 12px; color: system:secondary-text;"
     } else {
         ""
     };
@@ -1385,12 +1381,26 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
         RichBlockKind::Bullet(indent) => {
             classes.push(rich_html::BULLET_CLASS.to_string());
             classes.push(rich_html::indent_class(*indent));
-            with_runs(Dom::create_li(), ctx, block).with_css(&format!(
-                "{base} {quote_css} display: list-item; list-style-type: {}; margin-left: {}px; \
-                 margin-bottom: 2px;",
-                if continued { "none" } else { bullet_style(*indent) },
-                indent_px(*indent)
-            ))
+            // The bullet is the four-petal glyph, drawn (a font's disc is a dot at a phone's size): the item makes room for it the
+            // way a check item does, and the glyph stands in that room, on the middle of the first line's x-height.
+            // the text starts where a disc's text started: the room is the 26 em-units the indent keeps for a marker
+            let room = 26.0 * em;
+            let item = with_runs_in(Dom::create_li(), ctx, block, true).with_css(&format!(
+                "{base} {quote_css} display: list-item; list-style-type: none; position: relative; \
+                 padding-left: {room}px; margin-left: {}px; margin-bottom: 2px;",
+                indent_px(*indent) - 26.0 * em
+            ));
+            if continued {
+                // the tail of an item the page before holds: its bullet is there
+                return finish_block(ctx, index, item, classes, continued);
+            }
+            let size = petal_px(px);
+            let left = room - size - 0.6 * px;
+            let top = ((line - size) / 2.0 + 0.08 * px).max(0.0);
+            item.with_child(
+                crate::widgets::rich_text::petal::petal_dom(size, left, top)
+                    .with_class(AzString::from_const_str(rich_html::ISLAND_CLASS)),
+            )
         }
         RichBlockKind::Numbered(indent) => {
             classes.push(rich_html::NUMBERED_CLASS.to_string());

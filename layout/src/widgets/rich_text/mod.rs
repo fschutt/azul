@@ -18,6 +18,7 @@ pub mod doc;
 pub mod history;
 pub mod html;
 pub mod markdown;
+pub mod petal;
 
 pub use self::{
     doc::{
