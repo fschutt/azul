@@ -1,0 +1,13 @@
+--- a/compiler/commands.nim
++++ b/compiler/commands.nim
+@@ -544,7 +544,9 @@
+   # memory before C compilation.
+   # In theory, `optCRun` would benefit from this treatment as well but this gets
+   # complex with its command line hashing
+-  if cmd in {cmdCompileToC, cmdCompileToCpp}:
++  # wasm32 (WASIX): getAppFilename gives the host path of the module, which the
++  # sandbox cannot start; codegen stays in-process (`--spawnCodegen:on` still works).
++  if cmd in {cmdCompileToC, cmdCompileToCpp} and not defined(wasm32):
+     conf.globalOptions.incl optSpawnCodegen
+ 
+ proc setCommandEarly*(conf: ConfigRef, command: string) =

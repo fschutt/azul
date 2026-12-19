@@ -1,0 +1,53 @@
+--- a/src/bin/tpl/whereami/whereami.cpp
++++ b/src/bin/tpl/whereami/whereami.cpp
+@@ -793,10 +793,50 @@
+ 
+     break;
+   }
++
++  return length;
++}
++
++#elif defined(__wasi__)
++
++// WASIX (wasm32): the module has no path of its own inside the sandbox. The path is
++// $WAI_EXECUTABLE_PATH, or /lfortran/bin/lfortran where the store tree is mounted.
++#include <string.h>
+ 
++static int WAI_PREFIX(wasiPath_)(char* out, int capacity, int* dirname_length)
++{
++  const char* path = getenv("WAI_EXECUTABLE_PATH");
++  int length, i;
++  if (!path || !path[0])
++    path = "/lfortran/bin/lfortran";
++  length = (int)strlen(path);
++  if (length <= capacity)
++    memcpy(out, path, length);
++  if (dirname_length)
++  {
++    *dirname_length = 0;
++    for (i = length - 1; i >= 0; --i)
++      if (path[i] == '/')
++      {
++        *dirname_length = i;
++        break;
++      }
++  }
+   return length;
+ }
+ 
++WAI_FUNCSPEC
++int WAI_PREFIX(getExecutablePath)(char* out, int capacity, int* dirname_length)
++{
++  return WAI_PREFIX(wasiPath_)(out, capacity, dirname_length);
++}
++
++WAI_FUNCSPEC
++int WAI_PREFIX(getModulePath)(char* out, int capacity, int* dirname_length)
++{
++  return WAI_PREFIX(wasiPath_)(out, capacity, dirname_length);
++}
++
+ #else
+ 
+ #error unsupported platform
