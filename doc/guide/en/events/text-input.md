@@ -172,9 +172,7 @@ Suppress with `info.prevent_default()` to override. The rest of the callback cha
 
 ## IME and composition
 
-Chinese, Japanese and Korean input - and dead keys, and emoji pickers -
-go through an *input method*: the user types several keystrokes that
-build up a provisional string, and only the commit produces real text.
+Input methods (for CJK text, dead keys, and emoji pickers) send provisional pre-edit text before committing characters:
 
 ```rust,ignore
 if let Some(pre) = info.get_composition_text().into_option() {
@@ -183,21 +181,13 @@ if let Some(pre) = info.get_composition_text().into_option() {
 let caret = info.get_composition_cursor();   // caret WITHIN the composition
 ```
 
-Composition text is not committed text. An editor that writes it into
-its buffer will duplicate every character once the commit arrives.
-Draw it, and wait. `is_composing()` is the boolean form, and it is also
-the guard a key handler needs: Enter during a composition selects a
-candidate and must not submit the form.
+Do not write `get_composition_text()` into your application buffer; wait for the commit event so characters are not duplicated. `is_composing()` reports active composition (use it to avoid submitting forms on Enter while selecting an IME candidate).
 
-On mobile, `request_soft_keyboard(true)` raises the on-screen keyboard
-and `get_keyboard_inset()` reports how much of the window it now
-covers - which is what you pad the layout with so the field being
-edited is not behind the keyboard.
+On mobile, `request_soft_keyboard(true)` shows the on-screen keyboard and `get_keyboard_inset()` returns the occluded bottom height for padding layouts.
 
 ## Moving the cursor programmatically
 
-Every motion the arrow keys perform has a method, each taking whether
-to extend the selection - which is what the Shift modifier means:
+Cursor movement methods match keyboard navigation and take an `extend_selection` flag (`Shift`):
 
 ```rust,ignore
 info.move_cursor_left(node, /* extend_selection */ false);
@@ -206,65 +196,43 @@ info.move_cursor_to_document_start(node, false);
 info.move_cursor(dom_id, node_id, cursor);     // to an exact position
 ```
 
-`delete_backward(node)` and `delete_forward(node)` are Backspace and
-Delete, and `insert_text(dom_id, node_id, text)` types a string in.
-All of them respect grapheme boundaries, so a family emoji deletes as
-one character rather than leaving half a sequence behind.
+`delete_backward(node)`, `delete_forward(node)`, and `insert_text(dom_id, node_id, text)` edit on grapheme cluster boundaries.
 
 ## Dry runs: the inspect_ family
 
-Each of those mutations has an `inspect_` twin that computes the result
-and changes nothing:
+Each edit and cursor method has an `inspect_` variant that computes the result without modifying state:
 
 ```rust,ignore
 let would_be = info.inspect_move_cursor_right(node);   // OptionTextCursor
 let deletion = info.inspect_backspace(node);           // OptionDeleteResult
 ```
 
-This is how you answer "would this do anything?" before doing it -
-greying out a Delete button when the cursor is at the end, previewing
-what a paste would replace with `inspect_paste_target_range(node)`, or
-validating an edit before applying it. Nothing in an `inspect_` call
-touches the document, so it is safe to call every frame.
+Use `inspect_` methods to enable or disable toolbar actions, preview paste ranges (`inspect_paste_target_range(node)`), or validate edits before applying them.
 
 ## Undo
 
-There are three histories, and they are separate on purpose:
+Three independent undo histories are maintained:
 
 ```rust,ignore
 info.undo_app_state();        // your model: back to the last snapshot
 info.undo_structural_edit();  // the newest structural document edit
 ```
 
-Text edits go on a history of their own, one per text node,
-automatically. `commit_undo_snapshot()` saves the current app state as
-one undo step, which is how you decide what one `undo_app_state()`
-reverts.
+Per-node text edits record into separate per-node histories. `commit_undo_snapshot()` marks an application state undo point for `undo_app_state()`.
 
-`can_undo(node)` and `can_redo(node)` drive the toolbar buttons, and
-`get_undo_text(node)` and `get_redo_text(node)` give the text an undo
-or a redo would restore. `inspect_undo_operation(node)` and
-`inspect_redo_operation(node)` return the operation itself.
+`can_undo(node)`, `can_redo(node)`, `get_undo_text(node)`, `get_redo_text(node)`, `inspect_undo_operation(node)`, and `inspect_redo_operation(node)` query undo availability and entries.
 
 ## Validation
 
-`get_validity_state()` reports the hit control's validity and
-`get_validity_state_of(node)` any other node's - required-but-empty,
-too long, failing a pattern. Reading it is how a submit button stays
-disabled without your own parallel validation pass.
+`get_validity_state()` and `get_validity_state_of(node)` report constraint validity (required-but-empty, length bounds, or pattern mismatch).
 
 ## Cursor blink
 
-`start_cursor_blink_timer()` and `stop_cursor_blink_timer()` control
-the caret's blink, and `reset_cursor_blink()` restarts the cycle at
-"visible". Call the reset on every edit and cursor move: a caret that
-keeps blinking on its own schedule while you type disappears exactly
-when you are looking for it.
+`start_cursor_blink_timer()`, `stop_cursor_blink_timer()`, and `reset_cursor_blink()` manage caret visibility; call `reset_cursor_blink()` on edits and cursor movement so the caret stays visible while typing.
 
 ## Collaborative editing
 
-A document app folds live edits back into its own model, and the
-framework keeps that bookkeeping:
+Document editors synchronize edits using revision tracking and structural changesets:
 
 ```rust,ignore
 info.record_document_edit(changeset);              // record a structural edit
@@ -272,18 +240,11 @@ let pending = info.get_unsynced_text_edits();      // typing the model has not t
 info.mark_text_revision_synced(revision);          // the model holds all up to here
 ```
 
-`get_document_text_revision()` is the monotonic revision counter,
-`get_document_edit_clone()` a snapshot of the pending structural edit, and
-`get_document_caret()` the caret as a document position rather than a
-node-local one - which is the form that survives a DOM rebuild.
+`get_document_text_revision()` returns the monotonic revision counter, `get_document_edit_clone()` snapshots the pending structural edit, and `get_document_caret()` returns a document-level caret position that survives DOM rebuilds.
 
-Applying a structural edit to your model is acknowledged with
-`mark_document_edit_applied(id)`, or
-`mark_document_edit_applied_with_inverse(id, inverse)` when you also
-supply the inverse operation, so the edit remains undoable.
+Acknowledge applied structural edits with `mark_document_edit_applied(id)` or `mark_document_edit_applied_with_inverse(id, inverse)` to keep them undoable.
 
-Other users' cursors are painted through the selection-owner API; see
-[Text Selection](text-selection.md).
+Remote collaborator cursors use the selection-owner API; see [Text Selection](text-selection.md).
 
 ## Where it goes wrong
 

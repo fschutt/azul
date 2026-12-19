@@ -26,18 +26,11 @@ default-search-keys:
 
 # Media Playback
 
-`Dom::create_audio()` and `Dom::create_video()` make a media node. This
-page is the control surface: a callback drives the node, reads its
-state, and tells the OS what is playing.
+`Dom::create_audio(aria)` and `Dom::create_video(aria)` (or `create_audio_no_a11y()` / `create_video_no_a11y()`) construct media nodes controlled from callbacks via `CallbackInfo`.
 
 ## Introduction
 
-A media node holds its own playback state. Every method here addresses
-one by `DomNodeId`, so a page with three videos is three independent
-players and no global "current track" exists unless you make one.
-`create_audio()` and `create_video()` take accessibility info, because
-a player nobody can announce is a player a screen reader user cannot
-operate.
+Each media node maintains its own playback state, addressed by `DomNodeId`. Multiple audio and video nodes on a page operate independently.
 
 ## Transport
 
@@ -57,9 +50,7 @@ let total    = info.get_media_duration(node);
 let state    = info.get_media_state(node);      // OptionPlaybackState
 ```
 
-`is_media_playing()` is the boolean shortcut; `get_media_state()` is
-the full state - stopped, playing, paused, buffering, ended - which is
-what a progress bar needs to distinguish "stalled" from "paused".
+`is_media_playing()` returns a boolean; `get_media_state()` returns `OptionPlaybackState`, a struct with `position_s`, `duration_s`, `volume`, `playing` and `muted`.
 
 ## Volume
 
@@ -68,15 +59,11 @@ info.media_set_volume(node, 0.5);   // 0.0 ..= 1.0
 info.media_set_muted(node, true);
 ```
 
-Mute is not volume zero, and the pair is kept separate deliberately:
-unmuting restores the volume the user had set, so a mute button must
-use `media_set_muted()` rather than saving and restoring a level
-itself. `get_media_volume()` and `is_media_muted()` read both back.
+Mute state is stored independently from volume level (`get_media_volume()` and `is_media_muted()`), so toggling mute preserves the previous volume.
 
 ## Driving a custom source
 
-If you decode media yourself and push frames into the node, three
-methods let you own the clock:
+When pushing decoded frames from application code, advance the node clock with `CallbackInfo`:
 
 ```rust,ignore
 info.media_set_duration(node, total_seconds);  // once, when known
@@ -84,12 +71,7 @@ info.media_advance(node, dt);                  // per frame
 info.media_report_error(node);                 // decode failed
 ```
 
-`media_advance(node, dt)` moves the node's clock forward by a delta
-rather than seeking to an absolute point, which is what keeps it in
-step with a timer-driven decode loop. `media_report_error()` moves the
-node into its error state so the UI and accessibility layer both see
-that playback failed, instead of the node sitting silently at a
-position that never advances.
+`media_advance(node, dt)` increments playback time by a delta; `media_report_error(node)` transitions the node to an error state for UI and accessibility reporting.
 
 ## Telling the OS what is playing
 
@@ -97,12 +79,9 @@ position that never advances.
 info.set_now_playing(now_playing);
 ```
 
-This populates the platform's media panel - macOS Now Playing, Windows
-SMTC, MPRIS on Linux - with title, artist, artwork and duration. Set it
-whenever the track changes, and it is what makes the lock screen and
-the media keys show your app at all.
+`set_now_playing` publishes metadata to the OS media integration (macOS Now Playing, Windows SMTC, Linux MPRIS).
 
-The keys then come back as requests:
+Incoming hardware or lock-screen media key events arrive as requests:
 
 ```rust,ignore
 if let Some(req) = info.get_media_control_request().into_option() {
@@ -111,33 +90,18 @@ if let Some(req) = info.get_media_control_request().into_option() {
 }
 ```
 
-These are *requests*, not commands: the OS is asking, and your app
-decides. Ignoring one is legitimate - a request to skip when there is
-no next track should do nothing rather than stop playback.
+Ignore unsupported requests (such as `Next` on the last track) without altering playback.
 
 ## System audio
 
-`is_system_audio_active()` reports whether something else on the
-machine is playing, and `get_system_audio_change()` fires when that
-changes - a call starting, another app taking the output device. The
-usual response is to duck or pause.
-
-`set_system_audio_takeover(true)` declares that your app is now the
-primary audio application, which is the other side of the same
-negotiation.
+`is_system_audio_active()` reports whether another application is playing audio, and `get_system_audio_change()` reports audio focus transitions. `set_system_audio_takeover(true)` requests primary audio focus.
 
 ## More methods
 
-**Transport** - `media_play`, `media_pause`, `media_toggle`,
-`media_seek`, `media_advance`.
+**Transport** - `media_play`, `media_pause`, `media_toggle`, `media_seek`, `media_advance`.
 
-**State** - `is_media_playing`, `get_media_state`,
-`get_media_position`, `get_media_duration`, `media_set_duration`,
-`media_report_error`.
+**State** - `is_media_playing`, `get_media_state`, `get_media_position`, `get_media_duration`, `media_set_duration`, `media_report_error`.
 
-**Volume** - `media_set_volume`, `get_media_volume`, `media_set_muted`,
-`is_media_muted`.
+**Volume** - `media_set_volume`, `get_media_volume`, `media_set_muted`, `is_media_muted`.
 
-**OS integration** - `set_now_playing`, `get_media_control_request`,
-`is_system_audio_active`, `get_system_audio_change`,
-`set_system_audio_takeover`.
+**OS integration** - `set_now_playing`, `get_media_control_request`, `is_system_audio_active`, `get_system_audio_change`, `set_system_audio_takeover`.

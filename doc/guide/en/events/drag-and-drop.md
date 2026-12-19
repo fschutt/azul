@@ -28,20 +28,13 @@ default-search-keys:
 
 # Drag & Drop
 
-Drag and drop is two halves that never meet directly: a *source* that
-says what is being dragged, and a *target* that says whether it will
-take it. They communicate through a MIME-keyed payload, the same model
-the W3C `DataTransfer` API uses.
+Drag and drop separates the **source** (providing data) from the **target** (accepting drops) via a MIME-keyed payload, matching the W3C `DataTransfer` model.
 
 ## Introduction
 
-The drag system covers selection drags, scrollbar thumbs, window moves,
-window resizes, OS file drops and DOM-node drags. The framework handles
-the first four itself. This page is about the last two, which are the
-ones you write callbacks for.
+The drag subsystem handles text-selection drags, scrollbar thumb drags, window moves/resizes, OS file drops, and DOM-node drags. This page documents callbacks for OS file drops and DOM-node drags.
 
-*Dragging data out* of an azul window into another application is not
-implemented on any platform. Everything else on this page works.
+On macOS, dragging a node with exportable drag data out of the window starts an AppKit `NSDraggingSession`; desktop backends handle incoming OS file drops via `IDropTarget` (Windows), XDND (X11), `wl_data_device` (Wayland), and AppKit (macOS).
 
 ## Marking a node draggable
 
@@ -52,28 +45,19 @@ let card = Dom::create_div()
     .with_css("padding: 12px; background: #fef;");
 ```
 
-The gesture manager sees the attribute during hit testing and starts a
-drag when the user begins one. Nothing else is needed to make a node
-pick up.
+Setting `AttributeType::Draggable(true)` enables hit-tested node drags for that node.
 
 ## The event sequence
 
-On the **source** node: `DragStart`, then `Drag` on every cursor move,
-then `DragEnd` exactly once - on a successful drop, a rejected one, or a
-cancel. `DragEnd` always fires, which makes it the only correct place to
-undo optimistic UI.
+On the **source** node: `DragStart`, `Drag` on pointer motion, and `DragEnd` once (whether dropped, rejected, or cancelled). Reset optimistic drag state in `DragEnd`.
 
-On a **target** node: `DragEnter`, `DragOver` (throttled, repeated),
-`DragLeave`, and `Drop` if the target accepted.
+On a **target** node: `DragEnter`, `DragOver` (repeated), `DragLeave`, and `Drop` if accepted.
 
-Each of these exists as `HoverEventFilter`, `FocusEventFilter` and
-`WindowEventFilter`. Use the hover form for "this node is the drop
-zone"; use the window form to observe drags anywhere in the window, for
-example to highlight every valid target the moment a drag starts.
+All seven variants exist on `HoverEventFilter`, `FocusEventFilter`, and `WindowEventFilter`. Use `Hover` on drop zones and `Window` to observe drags window-wide (for example to highlight valid targets).
 
 ## Drag data
 
-Set it on the source at `DragStart`, read it on the target at `Drop`:
+Write payloads on `DragStart` and read them on `Drop`:
 
 ```rust,ignore
 // DragStart, on the source
@@ -86,19 +70,13 @@ if let Some(bytes) = info.get_drag_data("application/x-myapp-task".into()).into_
 }
 ```
 
-Several MIME types per drag are allowed and the usual pattern is two:
-your own structured type for drops inside the app, and `text/plain` so
-the same drag means something to a foreign target.
+Multiple MIME types can be attached per drag (such as an app-specific type plus `text/plain`).
 
-`get_drag_types()` lists the types the current drag carries. It is
-readable during `DragOver`, which is the point - a target decides
-whether to accept *before* it is allowed to read the payload, exactly as
-in the browser. `get_drag_data()` returns nothing until `Drop`.
+`get_drag_types()` returns the offered MIME types during `DragOver` so targets can decide whether to accept before `Drop`. `get_drag_data()` returns `None` outside `Drop`.
 
 ## Accepting a drop
 
-Targets opt in. A node that never calls `accept_drop()` is not a drop
-target: the cursor shows the no-drop indicator and `Drop` never fires.
+Call `info.accept_drop()` during `DragOver` to opt a target into receiving `Drop`; otherwise `Drop` will not fire and the cursor indicates no drop.
 
 ```rust,ignore
 // DragOver, on the target
@@ -108,26 +86,19 @@ if info.get_drag_types().iter().any(|t| t.as_str() == "application/x-myapp-task"
 }
 ```
 
-`accept_drop()` is the equivalent of `event.preventDefault()` in a W3C
-`dragover` handler, and the same trap applies: accepting only in
-`DragEnter` is not enough, because a later `DragOver` that does not
-accept revokes it.
+Like W3C `dragover`, `accept_drop()` must be called in `DragOver` (accepting only in `DragEnter` is cleared on subsequent `DragOver` events).
 
 ## Effects
 
-`DragEffect` is what the source *allows*, set at `DragStart`:
-`Uninitialized`, `None`, `Copy`, `CopyLink`, `CopyMove`, `Link`,
-`LinkMove`, `Move`, `All`.
+`DragEffect` (set by the source at `DragStart`) specifies allowed operations: `Uninitialized`, `None`, `Copy`, `CopyLink`, `CopyMove`, `Link`, `LinkMove`, `Move`, `All`.
 
-`DropEffect` is what the target *chose*: `None`, `Copy`, `Link`, `Move`.
+`DropEffect` (chosen by the target) selects one operation: `None`, `Copy`, `Link`, `Move`.
 
-The chosen effect must be in the set the source allows, or the drop is
-rejected. The effect also drives the cursor, so a target that means
-"copy" but says `Move` will lie to the user.
+The chosen `DropEffect` must be allowed by the source's `DragEffect`, or the drop is rejected.
 
 ## Styling during a drag
 
-Two pseudo-classes, so drag feedback does not need callbacks:
+Use `:dragging` on the dragged node and `:drag-over` on the active drop target:
 
 ```css
 .card:dragging  { opacity: 0.4; }
@@ -136,9 +107,7 @@ Two pseudo-classes, so drag feedback does not need callbacks:
 
 ## Files dragged in from the OS
 
-File drops arrive on the same pipeline, with their own events.
-`HoverEventFilter::DroppedFile` fires when the drop lands, and the
-hovered-file methods report what is over the window before it does:
+`HoverEventFilter::DroppedFile` (and `WindowEventFilter::DroppedFile`) fires when OS files are dropped:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -151,37 +120,19 @@ extern "C" fn on_dropped_file(_: RefAny, info: CallbackInfo) -> Update {
 }
 ```
 
-`get_dropped_files()` is the full list and `get_dropped_file()` the
-first of them; `get_hovered_files()` and `get_hovered_file()` are the
-same pair while the drag is still in flight, which is what a drop zone
-uses to preview "3 files" before the user lets go.
-`is_file_drag_active()` distinguishes an OS file drag from an in-app
-node drag, which matters because both are "a drag" to everything else.
+`get_dropped_files()` / `get_dropped_file()` read dropped paths; `get_hovered_files()` / `get_hovered_file()` inspect hovered OS files before drop. `is_file_drag_active()` distinguishes OS file drags from internal node drags.
 
 ## More methods
 
-**Querying the drag** - `is_drag_active`, `is_dragging`,
-`is_node_drag_active`, `is_file_drag_active`, `get_drag_state`,
-`get_dragged_node`. `get_drag_state()` returns the whole picture at once
-- drag type, source node, current drop target, and the file path for a
-file drag - if you would rather read one struct than call four
-predicates.
+**Querying the drag** - `is_drag_active`, `is_dragging`, `is_node_drag_active`, `is_file_drag_active`, `get_drag_state` (returns an `OptionDragState` snapshot with source, target, type, and file path), `get_dragged_node`.
 
-**Movement** - `get_drag_delta`, `get_drag_delta_screen`,
-`get_drag_delta_screen_incremental`. The first is relative to the drag's
-start in window coordinates, the second the same in desktop
-coordinates, and the incremental form is the delta *since the previous
-event* - which is the one a window-move or a resize handle wants, since
-it never accumulates rounding error.
+**Movement** - `get_drag_delta` (window-space offset from drag start), `get_drag_delta_screen` (screen-space offset from drag start), `get_drag_delta_screen_incremental` (per-event screen delta).
 
-**Data and acceptance** - `set_drag_data`, `get_drag_data`,
-`get_drag_types`, `accept_drop`, `set_drop_effect`.
+**Data and acceptance** - `set_drag_data`, `get_drag_data`, `get_drag_types`, `accept_drop`, `set_drop_effect`.
 
-**Files** - `get_dragged_file`, `get_dropped_file`, `get_dropped_files`,
-`get_hovered_file`, `get_hovered_files`.
+**Files** - `get_dragged_file`, `get_dropped_file`, `get_dropped_files`, `get_hovered_file`, `get_hovered_files`.
 
 ## Cross-references
 
-- [Pointer, Pen & Touch](pointer.md) - pointer capture, which a
-  hand-rolled drag needs and a `draggable` node does not.
-- [Scrolling](scrolling.md) - drag auto-scroll runs on the scroll timer.
+- [Pointer, Pen & Touch](pointer.md): pointer capture for custom drags without `Draggable(true)`.
+- [Scrolling](scrolling.md): drag auto-scroll behavior.

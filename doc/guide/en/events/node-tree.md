@@ -27,49 +27,33 @@ default-search-keys:
 
 # Node Tree & Hit Testing
 
-A callback fires with a whole DOM behind it. This page is about reaching
-into that tree: finding the node that fired, walking to its relatives,
-asking where it is on screen, and changing it without rebuilding
-anything.
+`CallbackInfo` inspects the laid-out DOM tree, resolves node geometry, and performs targeted in-place node mutations without calling `layout()`.
 
 ## Introduction
 
-Everything here hangs off `CallbackInfo`. Nothing on this page rebuilds
-the DOM - these are reads against the tree `layout()` already produced,
-plus a handful of targeted writes that skip `layout()` entirely. If you
-want a new tree, return `Update::RefreshDom` instead and let `layout()`
-run.
+Methods on this page read the tree built by `layout()` or apply narrow in-place edits after the callback returns. Return `Update::RefreshDom` when `layout()` should rebuild the tree instead.
 
 ## Addressing a node
 
-There are two spellings, and which one a method takes is not a matter of
-taste - it tells you which layer the method belongs to.
+Node queries use either `DomNodeId` or a split `(DomId, NodeId)` pair:
 
-**`DomNodeId`** is the pair `(DomId, NodeId)` and is what callbacks hand
-you. `get_hit_node()` returns one. Most read methods take one:
+**`DomNodeId`** bundles `(DomId, NodeId)`. `get_hit_node()` returns a `DomNodeId`, and most high-level inspection methods accept it:
 
 ```rust,ignore
 let hit: DomNodeId = info.get_hit_node();
 let rect = info.get_node_rect(hit);
 ```
 
-**A split `dom_id` + `node_id`** pair appears on the methods that reach
-the node *hierarchy* directly, and those return a
-`NodeHierarchyItemId` rather than an `OptionDomNodeId`:
+**Split `(dom_id, node_id)`** methods read the node hierarchy directly and return `NodeHierarchyItemId` instead of `OptionDomNodeId`:
 
 ```rust,ignore
 let parent = info.get_parent_node(dom_id, node_id);   // NodeHierarchyItemId
 let parent = info.get_parent(some_dom_node_id);       // OptionDomNodeId
 ```
 
-Both reach the same node. The `DomNodeId` form is the one to reach for
-in application code; the split form exists for callers that already hold
-the two halves and want to avoid rebuilding the pair. A
-`NodeHierarchyItemId` is not an option type - it carries its own "no
-such node" state, so check it before use.
+`NodeHierarchyItemId` encodes its own invalid/none sentinel; check it before indexing.
 
-Most apps have a single root DOM, `DomId::ROOT_ID`. Sub-DOMs come from
-virtual views; `get_dom_ids()` lists them all.
+Single-DOM apps use `DomId::ROOT_ID`. Sub-DOMs come from virtual views; `get_dom_ids()` returns all active `DomId`s.
 
 ## Which node fired
 
@@ -79,13 +63,9 @@ let deepest = info.get_deepest_hovered_node();  // innermost node under the curs
 let hovered = info.get_hovered_nodes();         // every node under the cursor
 ```
 
-`get_hit_node()` is the node the event was dispatched to, which is not
-always the innermost one under the pointer: an event that bubbles is
-dispatched to an ancestor while the pointer is over a child.
-`get_deepest_hovered_node()` answers the other question.
+`get_hit_node()` returns the node receiving the dispatched event (which may be an ancestor during bubbling); `get_deepest_hovered_node()` returns the innermost node under the cursor.
 
-For a callback attached to many nodes - one "submit" shared by several
-forms - the dataset is how you tell instances apart:
+When one callback serves multiple nodes, inspect the node's dataset to distinguish instances:
 
 ```rust,ignore
 let hit = info.get_hit_node();
@@ -95,10 +75,7 @@ let me = match info.get_dataset(hit).into_option() {
 };
 ```
 
-To reach a node that did *not* fire, give it an address in `layout()`
-and resolve it here. A marker is the cheapest one, because it is
-invisible to CSS and does not affect node equality, so minting a fresh
-one every frame costs no `AfterMount` / `BeforeUnmount` churn:
+To locate a different node from a callback, attach a marker string in `layout()` and resolve it with `get_node_id_by_marker`. Markers are ignored by CSS matching and node equality, so generating fresh markers per rebuild causes no `AfterMount` / `BeforeUnmount` churn:
 
 ```rust,ignore
 // layout()
@@ -109,19 +86,13 @@ let bar = ProgressBar::create(0.0).dom().with_marker(Some(marker.clone()).into()
 if let Some(node) = info.get_node_id_by_marker(marker).into_option() { /* ... */ }
 ```
 
-`get_node_id_by_id_attribute(dom_id, id)` does the same for a node
-carrying a real `id`.
+`get_node_id_by_id_attribute(dom_id, id)` looks up a node by its CSS `id` attribute.
 
 ## Walking the tree
 
-`get_parent`, `get_first_child`, `get_last_child`, `get_next_sibling` and
-`get_previous_sibling` take and return `DomNodeId`s.
-`get_all_children_nodes(dom_id, node_id)` returns the whole child list at
-once, and `get_children_count(dom_id, node_id)` its length.
+`get_parent`, `get_first_child`, `get_last_child`, `get_next_sibling`, and `get_previous_sibling` accept `DomNodeId` and return `OptionDomNodeId`. `get_all_children_nodes(dom_id, node_id)` returns all child `NodeHierarchyItemId`s, and `get_children_count(dom_id, node_id)` returns the child count.
 
-`get_node_child_index_path(ancestor, node)` gives the child indices from
-one node down to another - a stable path you can store and re-resolve
-after a rebuild, which raw ids do not survive.
+`get_node_child_index_path(ancestor, node)` returns the child index path from `ancestor` to `node`, which remains valid across rebuilds when tree structure is stable.
 
 ## Geometry
 
@@ -132,31 +103,17 @@ let size  = info.get_node_size(node);
 let bounds = info.get_node_hit_test_bounds(node);  // what hit testing uses
 ```
 
-`get_node_rect` is the laid-out box. `get_node_hit_test_bounds` is the
-area that actually receives pointer events, which differs wherever a node
-was given a larger or smaller hit area than its visual box.
-`get_hit_node_rect()` and `get_hit_node_layout_rect()` are shorthands for
-the node that fired.
+`get_node_rect` returns the laid-out rect; `get_node_hit_test_bounds` returns the pointer hit-test region (which can differ from the visual rect). `get_hit_node_rect()` and `get_hit_node_layout_rect()` return those for the hit node.
 
-To measure a tree you have *not* mounted, `measure_dom(dom, available)`
-lays it out against a bound and returns the size it would take;
-`measure_dom_shrink_to_fit(dom, bound)` gives the smallest box that still
-fits its content. Both are the right way to size a popup before showing
-it.
+`measure_dom(dom, available)` lays out an unmounted `Dom` within `available` and returns its size; `measure_dom_shrink_to_fit(dom, bound)` measures its shrink-to-fit size (useful for sizing popups before mounting).
 
 ## Reading content and attributes
 
-`get_node_text_content(node)`, `get_node_text_length(node)`,
-`get_node_tag_name(node)`, `get_node_classes(node)`, `get_node_id(node)`
-and `get_node_attribute(node, name)` read what the node is. They answer
-from the styled DOM, so they see what `layout()` produced, including
-anything a previous callback changed in place.
+`get_node_text_content(node)`, `get_node_text_length(node)`, `get_node_tag_name(node)`, `get_node_classes(node)`, `get_node_id(node)`, and `get_node_attribute(node, name)` read the current styled DOM, including in-place mutations made by earlier callbacks.
 
 ## Changing a node without rebuilding
 
-These write straight into the current tree. No `layout()` call, no diff -
-which is why they are the fast path for high-frequency updates such as a
-drag or a pressure curve:
+These methods mutate the active tree directly without calling `layout()` or running a full diff:
 
 ```rust,ignore
 info.change_node_text(node, "42".into());
@@ -164,14 +121,9 @@ info.override_node_css_properties(dom_id, node_id, props);
 info.change_node_image(dom_id, node_id, image, UpdateImageType::Background);
 ```
 
-The cost is that the change is invisible to your data model: the next
-`RefreshDom` rebuilds from `layout()` and the override is gone unless the
-model produces it too. Use them for transient visual state, and the model
-for anything that must survive a rebuild.
+These mutations do not update your application model, so the next `Update::RefreshDom` overwrites them unless `layout()` produces the same values.
 
-`insert_child_node` and `delete_node` change the shape of the tree the
-same way. They are deliberately narrow - structural edits are the diff's
-job, and doing many of them by hand will lose to a single `RefreshDom`.
+`insert_child_node` and `delete_node` perform targeted structural edits on the active tree; use `Update::RefreshDom` for larger changes.
 
 ## More methods
 
