@@ -19,6 +19,13 @@ CC="${CC:-wasixcc}"
 JOBS="${AZCI_JOBS:-2}"
 [ -f Makefile ] && [ -f config.h ] && [ -f shell.c ] || { echo "build.sh: run it in the source folder of wasix-bash" >&2; exit 2; }
 
+# version.h of the tree is a placeholder (DEFAULT_COMPAT_LEVEL 1, DISTVERSION "dist", no RELSTATUS): shell_compatibility_level was 1, so every
+# compat31..compat50 behaviour was on (quotes inside ${...} in double quotes, pattern-substitution quote removal, the old RANDOM sequence)
+# and BASH_VERSION read "dist.16(0)". It is made here as `make version.h` of bash's own Makefile makes it: mkversion.sh -b, version 5.1, release.
+sh support/mkversion.sh -b -S . -s release -d 5.1 -o version.h.new && mv version.h.new version.h
+grep -q '^#define DEFAULT_COMPAT_LEVEL 51$' version.h && grep -q '^#define SCCSVERSION "@(#)Bash version 5.1.16(1) release GNU"$' version.h \
+  || { echo "build.sh: version.h is not the one of bash 5.1.16 release:" >&2; cat version.h >&2; exit 6; }
+
 # the object files of the top Makefile, one per line, as dir/name (the top folder is "."): the SRC list and the OBJS list
 python3 - > objects.list <<'PY'
 import re
