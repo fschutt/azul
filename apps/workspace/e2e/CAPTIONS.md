@@ -20,24 +20,24 @@ The Servers section on a desktop window (1280 x 800, flora): the list with each 
 
 ## workspace_desktop_ssh_keys
 
-SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the sheet to add a server with the new key, its QR code and where each company takes it; the keys page with the post-quantum key and the old one; the question before the old key is removed; the check of the keys on this computer.
+SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: mail1 is added with a new key and the Hetzner steps, the key goes on with the root password once, the post-quantum key replaces it, the old key is removed and passwords are turned off.
 
-1. Add a server: the new key with its QR code, the companies to pick, the steps for Worldstream and the day they were checked
-2. Keys: the server signs in with a post-quantum key, the old Ed25519 key with Remove the old key
-3. Remove the old key: the question, before the server opens only with the post-quantum key
-4. Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do
+1. Add a server: mail1 at 203.0.113.10, the new key shortened with Copy and its QR code, Hetzner picked with its steps and the day they were checked
+2. Add key with password: the server is already running at Hetzner, so the key goes on with its root password once
+3. Keys: mail1 signs in with a post-quantum key; the old key is still active, with Remove old key
+4. Remove old key: the question before mail1 opens only with the post-quantum key
+5. Turn off passwords on mail1, after the sign-in with the key worked
 
 ## workspace_desktop_ssh_agent
 
-SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the key agent with its rules and its log, a program's question, the move of a key file into the keyring (backup, then the question before the file goes), the replace of a key on its hosts, the first sign-in with a password and turning password sign-in off.
+SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), this computer's keys around mail1: the check of the keys, the key agent with its rules and its log, a sign request, the move of a key file into the keyring (backup, then the question before the file goes), and replacing a key on its hosts.
 
-1. Keys: the key agent runs, each key with its rules, the signatures it gave, and the key moved into the keyring
-2. A program asks for a signature: which program, its parents, the server and the key, with Allow once, Allow for 10 minutes and Deny
-3. Move into the keyring: the backup, here the paper code with its QR code
-4. Move into the keyring: the test sign-in passed, the question before the file is deleted
-5. Replace a key: a new key on every host that uses the old one, the old one removed after the test
-6. Sign in once with the password: the key is put on the server and tested
-7. Turn off password sign-in, after a sign-in with the key worked
+1. Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do
+2. Key agent: on, each key with its rules and wait, the signatures it gave, and the key moved into the keyring
+3. Sign request: which program and its parents, sign-in to mail1 as root, the key, with Allow once, Allow 10 minutes and Deny
+4. Move to keyring: the backup, here the paper code with its QR code
+5. Move to keyring: the test sign-in to mail1 passed, the question before the file is deleted
+6. Replace key: a new key on every host that uses the old one, the old one removed after the test
 
 ## workspace_desktop_versions
 
@@ -348,18 +348,18 @@ The Servers section on the phone's layout (Pixel 8, 412 x 915, flora): the list 
 
 ## workspace_phone_ssh_keys
 
-SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the sheet to add a server with the new key, its QR code and where each company takes it; the keys page with the post-quantum key and the old one; the question before the old key is removed.
+SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): mail1 at Hetzner is added with a new key, then signs in with the post-quantum key, and the old key is removed.
 
-1. Add a server: the new key with its QR code, the companies to pick, the steps for Worldstream and the day they were checked
-2. Keys: the server signs in with a post-quantum key, the old Ed25519 key with Remove the old key
-3. Remove the old key: the question, before the server opens only with the post-quantum key
+1. Add a server: mail1 at 203.0.113.10, the new key shortened with Copy and its QR code, Hetzner picked with its steps and the day they were checked
+2. Keys: mail1 signs in with a post-quantum key; the old key is still active, with Remove old key
+3. Remove old key: the question before mail1 opens only with the post-quantum key
 
 ## workspace_phone_ssh_password
 
-SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the first sign-in with a server's password and turning password sign-in off.
+SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the key goes onto mail1 with its root password once, and passwords are turned off.
 
-1. Sign in once with the password: the key is put on the server and tested
-2. Turn off password sign-in, after a sign-in with the key worked
+1. Add key with password: the server is already running at Hetzner, so the key goes on with its root password once
+2. Turn off passwords on mail1, after the sign-in with the key worked
 
 ## workspace_phone_versions
 

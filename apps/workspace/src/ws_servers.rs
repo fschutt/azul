@@ -225,8 +225,7 @@ fn keys(ws: &Ws, app: &RefAny) -> Dom {
             rows.push(code(fingerprint));
         }
         if let Some(public) = &key.public_line {
-            rows.push(code(public));
-            rows.push(controls(vec![button(app, "azworkspace-key-copy", &format!("workspace-key-copy-{}", server.id), Act::CopyText(public.clone()))]));
+            rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, public, &format!("-{}", server.id)));
         }
         rows.extend(crate::ws_sshkeys_ui::classical_rows(app, server));
         rows.extend(crate::ws_sshagent_ui::server_rows(app, server));
@@ -282,8 +281,7 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny, said_above: bool) -> Dom {
                     if !said_above {
                         rows.push(muted(&t("azworkspace-server-key-share")));
                     }
-                    rows.push(code(line));
-                    rows.push(controls(vec![button(app, "azworkspace-key-copy", "workspace-key-copy", Act::CopyText(line.clone()))]));
+                    rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, line, ""));
                     rows.push(muted(&t("azworkspace-server-key-put")));
                     rows.push(crate::ws_sshkeys_ui::paste_help(ws, app, line));
                 }
