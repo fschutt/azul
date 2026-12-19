@@ -178,7 +178,7 @@ fn initialize_tools_list_and_a_call_go_over_a_pipe() {
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "azci");
     assert_eq!(answers[0]["result"]["capabilities"]["tools"]["listChanged"], false);
     let names: Vec<&str> = answers[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["azci_run", "azci_wait", "azci_logs", "azci_cancel", "azci_watch_github"]);
+    assert_eq!(names, ["azci_run", "azci_wait", "azci_logs", "azci_cancel", "azci_watch_github", "azci_credits"]);
     assert_eq!(answers[2]["id"], "three");
     assert_eq!(text_of(&answers[2]), format!("job {CODE} started on here.\nestimate: 20.0 min, the median of 3 earlier passed runs of this command.\nnext: azci_wait with jobs [\"{CODE}\"]"));
     assert!(!is_error(&answers[2]));
