@@ -263,7 +263,7 @@ impl Delegate {
                 match protocol {
                     Some(protocol) => {
                         let cls = Self::class();
-                        objc2::ffi::class_addProtocol(cls as *const AnyClass as *mut AnyClass, protocol);
+                        objc2::ffi::class_addProtocol(core::ptr::from_ref(cls).cast_mut(), protocol);
                     }
                     None => all = false,
                 }

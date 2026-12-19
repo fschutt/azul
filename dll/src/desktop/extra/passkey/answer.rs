@@ -11,7 +11,7 @@ use crate::unified::passkey::{
 
 /// A registration as the platform gave it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RawRegistration {
+pub(crate) struct RawRegistration {
     pub credential_id: Vec<u8>,
     pub client_data_json: Vec<u8>,
     pub attestation_object: Vec<u8>,
@@ -23,7 +23,7 @@ pub struct RawRegistration {
 
 /// An assertion as the platform gave it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RawAssertion {
+pub(crate) struct RawAssertion {
     pub credential_id: Vec<u8>,
     pub user_handle: Vec<u8>,
     pub client_data_json: Vec<u8>,
@@ -44,7 +44,7 @@ fn optional(v: Option<Vec<u8>>) -> OptionU8Vec {
 /// The registration `raw` gives: `Ok`, with the authenticator data and the public key read out of
 /// the attestation object (empty when it cannot be read: the caller still has the object).
 #[must_use]
-pub fn registration(raw: RawRegistration) -> PasskeyRegistration {
+pub(crate) fn registration(raw: RawRegistration) -> PasskeyRegistration {
     let auth_data = auth_data_of_attestation(&raw.attestation_object).map(<[u8]>::to_vec);
     let (spki, alg) = auth_data.as_deref().and_then(public_key_of_auth_data).unwrap_or_default();
     PasskeyRegistration {
@@ -65,7 +65,7 @@ pub fn registration(raw: RawRegistration) -> PasskeyRegistration {
 
 /// The assertion `raw` gives: `Ok` with its fields.
 #[must_use]
-pub fn assertion(raw: RawAssertion) -> PasskeyAssertion {
+pub(crate) fn assertion(raw: RawAssertion) -> PasskeyAssertion {
     PasskeyAssertion {
         status: PasskeyStatus::Ok,
         credential_id: bytes(raw.credential_id),
@@ -80,20 +80,20 @@ pub fn assertion(raw: RawAssertion) -> PasskeyAssertion {
 }
 
 /// `ASAuthorizationError` codes (AuthenticationServices).
-pub mod apple_code {
-    pub const UNKNOWN: isize = 1000;
-    pub const CANCELED: isize = 1001;
-    pub const INVALID_RESPONSE: isize = 1002;
-    pub const NOT_HANDLED: isize = 1003;
-    pub const FAILED: isize = 1004;
-    pub const NOT_INTERACTIVE: isize = 1005;
-    pub const MATCHED_EXCLUDED_CREDENTIAL: isize = 1006;
+pub(crate) mod apple_code {
+    pub(crate) const UNKNOWN: isize = 1000;
+    pub(crate) const CANCELED: isize = 1001;
+    pub(crate) const INVALID_RESPONSE: isize = 1002;
+    pub(crate) const NOT_HANDLED: isize = 1003;
+    pub(crate) const FAILED: isize = 1004;
+    pub(crate) const NOT_INTERACTIVE: isize = 1005;
+    pub(crate) const MATCHED_EXCLUDED_CREDENTIAL: isize = 1006;
 }
 
 /// An `ASAuthorizationError` as a status. `Failed` is `Security` when the system says the app is
 /// not associated with the relying party (no `webcredentials:` entry), else `Unknown`.
 #[must_use]
-pub fn apple_status(code: isize, description: &str) -> PasskeyStatus {
+pub(crate) fn apple_status(code: isize, description: &str) -> PasskeyStatus {
     match code {
         apple_code::CANCELED | apple_code::NOT_INTERACTIVE => PasskeyStatus::NotAllowed,
         apple_code::MATCHED_EXCLUDED_CREDENTIAL => PasskeyStatus::InvalidState,
@@ -189,7 +189,7 @@ impl<'a> Cbor<'a> {
 
 /// The `authData` of an attestation object (a CBOR map of `fmt`, `attStmt`, `authData`).
 #[must_use]
-pub fn auth_data_of_attestation(object: &[u8]) -> Option<&[u8]> {
+pub(crate) fn auth_data_of_attestation(object: &[u8]) -> Option<&[u8]> {
     let mut cbor = Cbor { rest: object };
     let (major, pairs) = cbor.head()?;
     if major != 5 {
@@ -224,7 +224,7 @@ const ED25519_SPKI_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b,
 /// The credential's public key in authenticator data with attested credential data: its DER
 /// `SubjectPublicKeyInfo` and its COSE algorithm. ES256 (P-256) and EdDSA (Ed25519) only.
 #[must_use]
-pub fn public_key_of_auth_data(auth_data: &[u8]) -> Option<(Vec<u8>, i64)> {
+pub(crate) fn public_key_of_auth_data(auth_data: &[u8]) -> Option<(Vec<u8>, i64)> {
     if auth_data.get(32)? & FLAG_AT == 0 {
         return None;
     }

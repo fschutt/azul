@@ -16,6 +16,9 @@ pub mod keyring;
 pub mod map;
 pub mod network;
 /// Passkeys (WebAuthn L3: create, get with PRF, cancel, capabilities): api.json's `passkey` module.
+/// Compiled where the engine crates are (a desktop, wasm, the engine stubs); a `link-dynamic` app
+/// reaches it through the generated bindings.
+#[cfg(any(az_desktop, az_engine_stubs, target_arch = "wasm32"))]
 pub mod passkey;
 pub mod pdf;
 pub mod power;
