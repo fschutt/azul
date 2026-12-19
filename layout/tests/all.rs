@@ -1595,3 +1595,5 @@ mod a_commit_of_text_into_a_field_is_cut_at_the_limit;
 mod on_a_screen_the_optical_size_is_drawn_at_the_nearest_step;
 #[path = "a_box_that_scrolls_its_own_text_shows_the_text_it_scrolled_to.rs"]
 mod a_box_that_scrolls_its_own_text_shows_the_text_it_scrolled_to;
+#[path = "a_widget_hugs_its_content_or_fills_its_parent_as_its_kind_says.rs"]
+mod a_widget_hugs_its_content_or_fills_its_parent_as_its_kind_says;
