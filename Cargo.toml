@@ -40,6 +40,7 @@ members = [
     "libs/credits", # azlin-credits: prepaid credits of AzCI minutes and Azlin storage (balance in micro-units, holds before a cloud job, settle from the receipt, storage per GiB-day, monthly spend limits per account and project, 5.00 by default); a pure ledger, builds for wasm32
     "libs/contract", # azlin-contract: what the Azlin apps and services say to each other (contract version, client hello, ids and units, idempotency key, deadlines, error codes, golden fixtures); serde only
     "libs/cbor", # Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats (W1-S14a)
+    "libs/keyfind", # azlin-keyfind: finds private keys in bytes (OpenSSH, PEM, PKCS#8, PuTTY, PGP) and whether each is encrypted, never the key; the SSH key audit of AzWorkspace and the secret check of azproxy package
     "libs/groupkeys", # azlin-groupkeys: the key tree of nested groups: a key per group and epoch, wrapped to members and to child group keys, a removal rekeys the path; all sealing through azlin-crypto
     "libs/keys", # Azlin keys: typed ids, secrets, entropy and clock seams, key derivation, signatures, envelopes, key hierarchy, recovery (W1-S15a)
     "libs/drop", # azlin-drop: the sealed drop (AZX header, suite 5 hybrid X25519 + ML-KEM-1024, the drop plain text, the spool hand-over files); no libazul, no I/O
