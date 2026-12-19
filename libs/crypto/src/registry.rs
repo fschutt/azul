@@ -17,7 +17,7 @@
 
 use crate::error::CryptoError;
 use crate::ids::{
-    Component, SuiteId, AES_256_GCM, ED25519, FRODO_KEM_1344_SHAKE, ML_DSA_65, ML_DSA_87, ML_KEM_1024, ML_KEM_768, P384_ECDH,
+    Component, SuiteId, AES_256_GCM, ED25519, FRODO_KEM_1344_SHAKE, ML_DSA_44, ML_DSA_65, ML_DSA_87, ML_KEM_1024, ML_KEM_768, P384_ECDH,
     SLH_DSA_SHAKE_256S, X25519, XCHACHA20_POLY1305,
 };
 use crate::ids::AlgId;
@@ -89,7 +89,7 @@ impl Suite {
     /// Whether any signature component survives a quantum computer.
     #[must_use]
     pub fn sig_post_quantum(&self) -> bool {
-        self.sig.iter().any(|c| matches!(c.alg, ML_DSA_65 | ML_DSA_87 | SLH_DSA_SHAKE_256S))
+        self.sig.iter().any(|c| matches!(c.alg, ML_DSA_44 | ML_DSA_65 | ML_DSA_87 | SLH_DSA_SHAKE_256S))
     }
 }
 
@@ -119,9 +119,16 @@ pub const SUITE_COMPAT_DOMAINCONNECT_RS256: SuiteId = SuiteId(0x8005);
 /// The certificate authority fixes ES256 (or RS256), so this step is classical and outside the post-quantum default. It has no key
 /// exchange and no signature set: no suite of the default or of the roots reaches it, and nothing else of a page changes.
 pub const SUITE_COMPAT_ACME_ES256: SuiteId = SuiteId(0x8006);
+/// `compat-ssh-mldsa44-ed25519`: the OpenSSH user and host key `ssh-mldsa44-ed25519` (OpenSSH 10.6,
+/// draft-ietf-sshm-composite-sigs): ML-DSA-44 and Ed25519, both must verify. Below suite 3's ML-DSA-87:
+/// it is the strongest key type a released OpenSSH takes (`ssh-mldsa87-p384` is not enabled there).
+pub const SUITE_COMPAT_SSH_MLDSA44_ED25519: SuiteId = SuiteId(0x8007);
+/// `compat-ssh-ed25519`: the OpenSSH key `ssh-ed25519`, classical. For a server or a provider that
+/// takes nothing stronger, named per peer; deprecated for a new key where the peer takes the hybrid.
+pub const SUITE_COMPAT_SSH_ED25519: SuiteId = SuiteId(0x8008);
 
 /// The registry. Ids are never reused.
-pub static SUITES: [Suite; 11] = [
+pub static SUITES: [Suite; 13] = [
     Suite {
         id: SUITE_CLASSIC,
         name: "classic-v2",
@@ -274,6 +281,34 @@ pub static SUITES: [Suite; 11] = [
         compat: true,
         kem: &[],
         sig: &[],
+        aead: XCHACHA20_POLY1305,
+        labels: SealLabels { salt: b"", info: b"" },
+    },
+    Suite {
+        id: SUITE_COMPAT_SSH_MLDSA44_ED25519,
+        name: "compat-ssh-mldsa44-ed25519",
+        strength: 2,
+        status: Status::Accepted,
+        deprecate_after: None,
+        successor: None,
+        root_only: false,
+        compat: true,
+        kem: &[],
+        sig: &[Component::new(ML_DSA_44, ONE), Component::new(ED25519, ONE)],
+        aead: XCHACHA20_POLY1305,
+        labels: SealLabels { salt: b"", info: b"" },
+    },
+    Suite {
+        id: SUITE_COMPAT_SSH_ED25519,
+        name: "compat-ssh-ed25519",
+        strength: 1,
+        status: Status::Accepted,
+        deprecate_after: None,
+        successor: Some(SUITE_COMPAT_SSH_MLDSA44_ED25519),
+        root_only: false,
+        compat: true,
+        kem: &[],
+        sig: &[Component::new(ED25519, ONE)],
         aead: XCHACHA20_POLY1305,
         labels: SealLabels { salt: b"", info: b"" },
     },

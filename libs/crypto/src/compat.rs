@@ -409,6 +409,12 @@ pub static SSH_KEX: [(&str, SuiteId); 3] = [
     ("sntrup761x25519-sha512@openssh.com", SUITE_COMPAT_SSH_SNTRUP761X25519),
 ];
 
+#[path = "compat_ssh_sig.rs"]
+mod ssh_sig;
+pub use ssh_sig::{
+    ssh_mldsa44_ed25519_generate, ssh_mldsa44_ed25519_public, ssh_sig_name, ssh_sig_suite, SSH_MLDSA44_ED25519_PUBLIC_BYTES, SSH_MLDSA44_ED25519_SEED_BYTES, SSH_SIG,
+};
+
 #[path = "compat_azlin_boxes.rs"]
 mod azlin_boxes;
 pub use azlin_boxes::{
@@ -443,3 +449,7 @@ mod compat_ed25519_public_test;
 #[cfg(test)]
 #[path = "compat_azlin_keys_test.rs"]
 mod compat_azlin_keys_test;
+
+#[cfg(test)]
+#[path = "compat_ssh_sig_test.rs"]
+mod compat_ssh_sig_test;
