@@ -154,7 +154,7 @@ pub fn question(path: &str) -> Option<Question> {
     if key.len() != Suite::DEFAULT.slot_public_bytes() * 2 {
         return None;
     }
-    let key = unhex_vec(key).ok()?;
+    let key = unhex_vec(key)?;
     let what = match &parts[2..] {
         ["live"] => What::Live,
         ["file", host, version] if crate::store::valid_site_name(host) => What::File { host: (*host).to_string(), version: version.parse().ok()? },

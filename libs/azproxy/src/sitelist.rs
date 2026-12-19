@@ -941,7 +941,7 @@ mod remote_list {
         stalwart_plan::{sh_quote, values},
     };
 
-    use super::{read_server_json, ProxySites};
+    use super::ProxySites;
     use crate::{
         home::{split_login, Home},
         networks,

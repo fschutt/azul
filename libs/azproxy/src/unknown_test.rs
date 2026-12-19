@@ -10,7 +10,7 @@ fn counting(answer: Result<Vec<IpAddr>, String>) -> (HostCheck, Arc<AtomicUsize>
     (HostCheck::new(Arc::new(move |_: &str| { seen.fetch_add(1, Ordering::SeqCst); answer.clone() })), count)
 }
 
-fn asked(host: Option<&str>, client: &str, now: u64) -> Asked<'_> {
+fn asked<'a>(host: Option<&'a str>, client: &str, now: u64) -> Asked<'a> {
     Asked { host, reached: Reached::Plain(80), local: Some(HERE.parse().unwrap()), client: Some(client.parse().unwrap()), now }
 }
 
