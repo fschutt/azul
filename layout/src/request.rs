@@ -101,7 +101,7 @@ impl core::fmt::Debug for PendingRequest {
 mod queue {
     use azul_core::refany::{RefAny, RefAnyHolder};
 
-    use super::{CompletedRequest, PendingRequest};
+    use super::{CompletedRequest, HostPending, HostPost, PendingRequest};
 
     pub(super) struct RequestQueue {
         pub completed: Vec<CompletedRequest>,
@@ -111,6 +111,11 @@ mod queue {
         /// the start ([`super::set_file_picker`]); `None` leaves it to the registration in the
         /// config folder.
         pub file_picker: Option<String>,
+        /// Requests handed to the host ([`super::host`]) whose answer has not come back yet.
+        pub host_pending: Vec<HostPending>,
+        /// What [`super::__az_host_post`] handed over, for a host that reads it here: a test, or a
+        /// native host. On the web the lifted `__az_host_post` goes to JavaScript instead.
+        pub host_posts: Vec<HostPost>,
     }
 
     impl RefAnyHolder for RequestQueue {
@@ -121,6 +126,9 @@ mod queue {
             for request in &mut self.pending {
                 request.for_each_refany(visit);
             }
+            for request in &mut self.host_pending {
+                visit(&mut request.data);
+            }
         }
     }
 
@@ -130,6 +138,8 @@ mod queue {
         completed: Vec::new(),
         pending: Vec::new(),
         file_picker: None,
+        host_pending: Vec::new(),
+        host_posts: Vec::new(),
     });
 
     #[cfg(not(test))]
@@ -158,6 +168,8 @@ mod queue {
                     completed: Vec::new(),
                     pending: Vec::new(),
                     file_picker: None,
+                    host_pending: Vec::new(),
+                    host_posts: Vec::new(),
                 })
             };
     }
@@ -333,6 +345,158 @@ pub fn pending_count() -> usize {
         0
     }
 }
+
+// ---- requests the host answers (the web) ----
+
+/// Turns the host's answer to a request into the request's result struct, type-erased. `ok` is `false`
+/// when the host had no handler for the kind or its work failed: the API then says "not available" or
+/// "failed" in its own result, so a request never stays unanswered because the host could not help.
+pub type HostDecode = fn(answer: &[u8], ok: bool) -> RefAny;
+
+/// A request handed to the host, waiting for [`answer`].
+pub struct HostPending {
+    pub request_id: RequestId,
+    pub data: RefAny,
+    pub callback: ResumeCallback,
+    pub decode: HostDecode,
+}
+
+impl core::fmt::Debug for HostPending {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HostPending")
+            .field("request_id", &self.request_id)
+            .field("callback", &self.callback)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A request as the host receives it: its id, its kind (`passkey.prf`, `file.open`, ...) and its
+/// arguments (JSON, as the API wrote them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPost {
+    pub request_id: u64,
+    pub kind: alloc::string::String,
+    pub args: Vec<u8>,
+}
+
+/// The longest kind of a host request, in bytes.
+pub const HOST_KIND_MAX: usize = 64;
+
+/// Hands a request to the host of the runtime: the JavaScript of the page in a lifted web build. The
+/// request is parked with `decode` until [`answer`] brings the host's bytes; then it completes like any
+/// other request, and `on_result` runs on the next pump, never inside the caller.
+///
+/// `kind` names the host's handler (printable ASCII, at most [`HOST_KIND_MAX`] bytes). A kind that
+/// breaks that rule is answered at once with `decode(&[], false)`.
+#[must_use]
+pub fn host(kind: &str, args: &[u8], data: RefAny, on_result: ResumeCallback, decode: HostDecode) -> RequestId {
+    if kind.is_empty() || kind.len() > HOST_KIND_MAX || !kind.bytes().all(|b| b.is_ascii_graphic()) {
+        return complete_erased(data, on_result, decode(&[], false));
+    }
+    let request_id = RequestId::unique();
+    #[cfg(feature = "std")]
+    {
+        queue::with_queue(|q| {
+            q.host_pending.push(HostPending { request_id, data, callback: on_result, decode });
+        });
+        // one message: the kind, a zero byte, the arguments (the boundary takes three arguments)
+        let mut message = Vec::with_capacity(kind.len() + 1 + args.len());
+        message.extend_from_slice(kind.as_bytes());
+        message.push(0);
+        message.extend_from_slice(args);
+        __az_host_post(request_id.id, message.as_ptr(), message.len());
+    }
+    #[cfg(not(feature = "std"))]
+    drop((args, data, on_result, decode));
+    request_id
+}
+
+/// The one step of a host request that leaves the runtime. In a lifted web build this function is the
+/// boundary (`FnClass::HostRequest`): its body is replaced by the import `__az_host_request(id, ptr,
+/// len)`, which JavaScript serves. Natively it keeps the request in the queue's outbox
+/// ([`take_host_posts`]).
+///
+/// `message` must point to `len` readable bytes (the kind, a zero byte, the arguments), or be null.
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn __az_host_post(request_id: u64, message: *const u8, len: usize) {
+    #[cfg(feature = "std")]
+    {
+        if message.is_null() {
+            return;
+        }
+        // SAFETY: `host` passes the pointer and the length of a live Vec.
+        let bytes = unsafe { core::slice::from_raw_parts(message, len) };
+        let split = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+        let kind = alloc::string::String::from_utf8_lossy(&bytes[..split]).into_owned();
+        let args = bytes.get(split + 1..).unwrap_or(&[]).to_vec();
+        queue::with_queue(|q| q.host_posts.push(HostPost { request_id, kind, args }));
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = (request_id, message, len);
+}
+
+/// Takes what was handed to the host since the last call, oldest first: what a native host or a test
+/// serves. A lifted web build never fills it (JavaScript gets each request at once).
+#[must_use]
+pub fn take_host_posts() -> Vec<HostPost> {
+    #[cfg(feature = "std")]
+    {
+        queue::with_queue(|q| core::mem::take(&mut q.host_posts))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        Vec::new()
+    }
+}
+
+/// The host's answer to the request `request_id`: decodes it with the request's own decoder and
+/// completes the request, which the next pump delivers. Returns `false` for an id that is not waiting
+/// (answered already, or never handed to the host): an answer is delivered once at most.
+pub fn answer(request_id: u64, bytes: &[u8], ok: bool) -> bool {
+    #[cfg(feature = "std")]
+    {
+        let Some(entry) = queue::with_queue(|q| {
+            let at = q.host_pending.iter().position(|p| p.request_id.id == request_id)?;
+            Some(q.host_pending.remove(at))
+        }) else {
+            return false;
+        };
+        // the decoder runs outside the lock: it builds the app's result and may allocate freely
+        let result = (entry.decode)(bytes, ok);
+        queue::with_queue(|q| {
+            q.completed.push(CompletedRequest {
+                request_id: entry.request_id,
+                data: entry.data,
+                callback: entry.callback,
+                result,
+            });
+        });
+        true
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = (request_id, bytes, ok);
+        false
+    }
+}
+
+/// Number of requests waiting for the host's answer.
+#[must_use]
+pub fn host_pending_count() -> usize {
+    #[cfg(feature = "std")]
+    {
+        queue::with_queue(|q| q.host_pending.len())
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        0
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+#[path = "request_host_test.rs"]
+mod request_host_test;
 
 /// Tells the runtime which file picker answers the dialogs: `AZUL_FILE_PICKER` as the run was
 /// started with it (`native`, or the path of the registration file of a provider), `None` for the
