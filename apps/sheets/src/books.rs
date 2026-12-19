@@ -19,7 +19,7 @@ use std::{
 use azul::widgets::CellGridView;
 use azul_appkit::docs::{self, DocRow, DocSync};
 
-use crate::{chart_history::History, charts::ChartSpec, page_layout::ViewMode, worker::EngineMsg, AppState, DocInfo, Pending, ViewCache};
+use crate::{chart_history::History, charts::ChartSpec, conditional_panel::RuleText, page_layout::ViewMode, worker::EngineMsg, AppState, DocInfo, Pending, ViewCache};
 
 /// The most renames (Save As) kept for the replies that are still on their way under an old id.
 const MAX_RENAMES: usize = 32;
@@ -65,6 +65,8 @@ pub struct Book {
     pub last_change: u64,
     /// Its charts (saved in its sidecar).
     pub charts: Vec<ChartSpec>,
+    /// The functions of its conditional formats (saved in its sidecar).
+    pub rule_texts: Vec<RuleText>,
     /// The steps of Undo and Redo that concern its charts.
     pub chart_log: History,
     /// The chart whose view is open.
@@ -105,6 +107,7 @@ impl Book {
             blank: true,
             last_change: 0,
             charts: Vec::new(),
+            rule_texts: Vec::new(),
             chart_log: History::default(),
             chart_open: None,
             chart_title: None,
@@ -135,6 +138,7 @@ impl AppState {
         std::mem::swap(&mut self.blank, &mut other.blank);
         std::mem::swap(&mut self.last_change, &mut other.last_change);
         std::mem::swap(&mut self.charts, &mut other.charts);
+        std::mem::swap(&mut self.rule_texts, &mut other.rule_texts);
         std::mem::swap(&mut self.chart_log, &mut other.chart_log);
         std::mem::swap(&mut self.chart_open, &mut other.chart_open);
         std::mem::swap(&mut self.chart_title, &mut other.chart_title);

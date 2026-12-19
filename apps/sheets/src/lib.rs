@@ -433,6 +433,8 @@ pub struct AppState {
     pub pane_size: f32,
     /// The charts anchored in the workbook (saved in its sidecar).
     pub charts: Vec<charts::ChartSpec>,
+    /// The functions of the conditional formats, kept with the rules (saved in the sidecar).
+    pub rule_texts: Vec<conditional_panel::RuleText>,
     /// The steps of Undo and Redo that concern the charts ([`chart_history`]).
     pub chart_log: chart_history::History,
     /// The charts as they were when the pointer took a chart up, while it is moved or sized (one step of the history for the whole drag).
@@ -534,6 +536,7 @@ impl AppState {
             renamed: Vec::new(),
             pane_size: 0.0,
             charts: Vec::new(),
+            rule_texts: Vec::new(),
             chart_log: chart_history::History::default(),
             chart_drag: None,
             chart_open: None,
@@ -1772,6 +1775,8 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
     s.zoom = sidecar.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
     s.charts = sidecar.charts.clone();
     s.charts.truncate(charts::MAX_CHARTS);
+    s.rule_texts = sidecar.rule_texts.clone();
+    s.rule_texts.truncate(conditional_panel::TEXTS_MAX);
     s.chart_log.clear();
     s.chart_open = None;
     s.chart_title = None;
@@ -1853,6 +1858,7 @@ fn sidecar_of(s: &AppState) -> Sidecar {
         modified: storage::now_secs(),
         origin: s.doc.origin.clone(),
         charts: s.charts.clone(),
+        rule_texts: s.rule_texts.clone(),
     }
 }
 
@@ -2676,7 +2682,7 @@ fn panel_content(s: &AppState, app: &RefAny) -> Option<(&'static str, Dom)> {
     let line = |text: &str| Dom::create_p_with_text(label(text)).with_css("font-size: 0.8rem; margin: 2px 0px;");
     match s.panel {
         Panel::None => None,
-        Panel::Conditional => Some(("azsheets-conditional-formatting", conditional_panel::panel(s, app))),
+        Panel::Conditional => Some(("azsheets-cond-rule", conditional_panel::panel(s, app))),
         Panel::Styles => Some(("azsheets-all-styles", ui_styles::drawer(s, app))),
         Panel::Functions => {
             let mut p = body();

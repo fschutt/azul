@@ -213,7 +213,9 @@ fn rule_input(rule: &CondRule, look: CondLook) -> CfRuleInput {
     };
     match rule {
         CondRule::GreaterThan(v) => cell_is(ValueOperator::GreaterThan, v, None),
+        CondRule::GreaterOrEqual(v) => cell_is(ValueOperator::GreaterThanOrEqual, v, None),
         CondRule::LessThan(v) => cell_is(ValueOperator::LessThan, v, None),
+        CondRule::LessOrEqual(v) => cell_is(ValueOperator::LessThanOrEqual, v, None),
         CondRule::Between(a, b) => cell_is(ValueOperator::Between, a, Some(b)),
         CondRule::EqualTo(v) => cell_is(ValueOperator::Equal, v, None),
         CondRule::TextContains(t) => CfRuleInput::Text {
@@ -249,7 +251,9 @@ fn describe_rule(rule: &CfRule) -> Text {
         } => {
             let ours = match operator {
                 ValueOperator::GreaterThan => Some(CondRule::GreaterThan(formula.clone())),
+                ValueOperator::GreaterThanOrEqual => Some(CondRule::GreaterOrEqual(formula.clone())),
                 ValueOperator::LessThan => Some(CondRule::LessThan(formula.clone())),
+                ValueOperator::LessThanOrEqual => Some(CondRule::LessOrEqual(formula.clone())),
                 ValueOperator::Equal => Some(CondRule::EqualTo(formula.clone())),
                 ValueOperator::Between => {
                     Some(CondRule::Between(formula.clone(), formula2.clone().unwrap_or_default()))
@@ -1254,7 +1258,7 @@ mod tests {
             e.set_cell_input(at(row, 1), v).unwrap();
         }
         let area = CellArea::spanning(0, 1, 1, 3, 1);
-        e.add_conditional_format(area, &CondRule::GreaterThan(String::from("5")), CondLook::LightRed)
+        e.add_conditional_format(area, &CondRule::GreaterThan(String::from("5")), CondLook::default())
             .unwrap();
         let list = e.conditional_formats(0);
         assert_eq!(list.len(), 1);
@@ -1269,6 +1273,24 @@ mod tests {
         e.clear_conditional_formats(CellArea::cell(at(2, 1))).unwrap();
         assert!(e.conditional_formats(0).is_empty());
         assert_eq!(e.cell_style(at(2, 1)).fill, None);
+    }
+
+    /// A rule of "at least" and "at most" takes the cell that equals the limit as well.
+    #[test]
+    fn a_rule_of_at_least_and_at_most_takes_the_cell_that_equals_the_limit() {
+        let mut e = IronCalcEngine::new_empty();
+        for (row, v) in [(1, "1"), (2, "6"), (3, "9")] {
+            e.set_cell_input(at(row, 1), v).unwrap();
+        }
+        let area = CellArea::spanning(0, 1, 1, 3, 1);
+        e.add_conditional_format(area, &CondRule::GreaterOrEqual(String::from("6")), CondLook::default())
+            .unwrap();
+        let has_fill = |e: &IronCalcEngine, row| e.cell_style(at(row, 1)).fill.is_some();
+        assert_eq!((has_fill(&e, 1), has_fill(&e, 2), has_fill(&e, 3)), (false, true, true));
+        e.clear_conditional_formats(area).unwrap();
+        e.add_conditional_format(area, &CondRule::LessOrEqual(String::from("6")), CondLook::default())
+            .unwrap();
+        assert_eq!((has_fill(&e, 1), has_fill(&e, 2), has_fill(&e, 3)), (true, true, false));
     }
 
     #[test]

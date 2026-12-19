@@ -377,3 +377,17 @@ azsheets-page-layout = Page layout
 azsheets-style-money = Money
 azsheets-all-styles = All styles
 azsheets-rules = Rules
+azsheets-rule-style = Style: { $name }
+azsheets-rule-style-plain = Style
+azsheets-rule-fill = Fill
+azsheets-rule-ink = Text color
+azsheets-rule-code = Function of the rule
+azsheets-rule-stored = The function is kept with the rule. For now only the simple form colors cells: if value > 250: return "Warning"
+azsheets-rule-empty = Write the function of the rule first.
+azsheets-rule-greater-equal = Cell value >= { $value }
+azsheets-rule-less-equal = Cell value <= { $value }
+azsheets-color-red = Red
+azsheets-color-yellow = Yellow
+azsheets-color-green = Green
+azsheets-color-blue = Blue
+azsheets-color-gray = Gray

@@ -262,7 +262,9 @@ pub enum StylePatch {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CondRule {
     GreaterThan(String),
+    GreaterOrEqual(String),
     LessThan(String),
+    LessOrEqual(String),
     Between(String, String),
     EqualTo(String),
     TextContains(String),
@@ -277,7 +279,9 @@ impl CondRule {
     pub fn describe(&self) -> Text {
         match self {
             Self::GreaterThan(v) => Phrase::new("azsheets-rule-greater").arg("value", v.as_str()).into(),
+            Self::GreaterOrEqual(v) => Phrase::new("azsheets-rule-greater-equal").arg("value", v.as_str()).into(),
             Self::LessThan(v) => Phrase::new("azsheets-rule-less").arg("value", v.as_str()).into(),
+            Self::LessOrEqual(v) => Phrase::new("azsheets-rule-less-equal").arg("value", v.as_str()).into(),
             Self::Between(a, b) => Phrase::new("azsheets-rule-between")
                 .arg("low", a.as_str())
                 .arg("high", b.as_str())
@@ -291,39 +295,48 @@ impl CondRule {
     }
 }
 
-/// How a matching cell looks: Excel's three presets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum CondLook {
-    /// Light red fill with dark red text.
-    #[default]
-    LightRed,
-    /// Yellow fill with dark yellow text.
-    Yellow,
-    /// Green fill with dark green text.
-    Green,
+/// How a matching cell looks: a fill and a text color, `#RRGGBB`, each one of the short palettes the drawer of a rule offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CondLook {
+    pub fill: &'static str,
+    pub ink: &'static str,
 }
 
 impl CondLook {
-    pub const ALL: [Self; 3] = [Self::LightRed, Self::Yellow, Self::Green];
+    /// The fills a rule offers: light red, yellow, green, blue, gray (Excel's light red, yellow and green come first).
+    pub const FILLS: [&'static str; 5] = ["#FFC7CE", "#FFEB9C", "#C6EFCE", "#DDEBF7", "#E7E6E6"];
+    /// The text colors, in the order of the fills: the dark partner of each fill.
+    pub const INKS: [&'static str; 5] = ["#9C0006", "#9C5700", "#006100", "#1F4E79", "#404040"];
+    /// The names of the colors of both palettes, in their order (keys of AzSheets' resources).
+    pub const NAMES: [&'static str; 5] = [
+        "azsheets-color-red",
+        "azsheets-color-yellow",
+        "azsheets-color-green",
+        "azsheets-color-blue",
+        "azsheets-color-gray",
+    ];
 
-    /// The name the dialog shows (a key of AzSheets' resources).
+    /// The look with the fill and the text color at these places of the palettes (a place past the end is the last one).
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::LightRed => "azsheets-look-light-red",
-            Self::Yellow => "azsheets-look-yellow",
-            Self::Green => "azsheets-look-green",
+    pub const fn of(fill: usize, ink: usize) -> Self {
+        let last = Self::FILLS.len() - 1;
+        Self {
+            fill: Self::FILLS[if fill < last { fill } else { last }],
+            ink: Self::INKS[if ink < last { ink } else { last }],
         }
     }
 
     /// (`#RRGGBB` fill, `#RRGGBB` text).
     #[must_use]
     pub const fn colors(self) -> (&'static str, &'static str) {
-        match self {
-            Self::LightRed => ("#FFC7CE", "#9C0006"),
-            Self::Yellow => ("#FFEB9C", "#9C5700"),
-            Self::Green => ("#C6EFCE", "#006100"),
-        }
+        (self.fill, self.ink)
+    }
+}
+
+impl Default for CondLook {
+    /// Light red fill with dark red text.
+    fn default() -> Self {
+        Self::of(0, 0)
     }
 }
 

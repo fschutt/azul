@@ -377,3 +377,17 @@ azsheets-page-layout = Seitenlayout
 azsheets-style-money = Währung
 azsheets-all-styles = Alle Formatvorlagen
 azsheets-rules = Regeln
+azsheets-rule-style = Stil: { $name }
+azsheets-rule-style-plain = Stil
+azsheets-rule-fill = Füllung
+azsheets-rule-ink = Schriftfarbe
+azsheets-rule-code = Funktion der Regel
+azsheets-rule-stored = Die Funktion ist bei der Regel gespeichert. Zellen färbt vorerst nur die einfache Form: if value > 250: return "Warning"
+azsheets-rule-empty = Schreiben Sie zuerst die Funktion der Regel.
+azsheets-rule-greater-equal = Zellwert >= { $value }
+azsheets-rule-less-equal = Zellwert <= { $value }
+azsheets-color-red = Rot
+azsheets-color-yellow = Gelb
+azsheets-color-green = Grün
+azsheets-color-blue = Blau
+azsheets-color-gray = Grau

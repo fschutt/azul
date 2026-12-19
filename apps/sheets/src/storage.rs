@@ -56,6 +56,8 @@ pub struct Sidecar {
     pub origin: Option<String>,
     /// The charts anchored in the workbook (`crate::charts`); a file written before charts were anchored has none.
     pub charts: Vec<crate::charts::ChartSpec>,
+    /// The functions of the conditional formats (`crate::conditional_panel`), kept with the rules; a file written before has none.
+    pub rule_texts: Vec<crate::conditional_panel::RuleText>,
 }
 
 impl Default for Sidecar {
@@ -69,6 +71,7 @@ impl Default for Sidecar {
             modified: 0,
             origin: None,
             charts: Vec::new(),
+            rule_texts: Vec::new(),
         }
     }
 }
@@ -203,6 +206,11 @@ mod tests {
             modified: 1_790_000_000,
             origin: Some(String::from("/home/me/Budget.xlsx")),
             charts: Vec::new(),
+            rule_texts: vec![crate::conditional_panel::RuleText::of(
+                crate::engine::CellArea::spanning(0, 3, 2, 12, 2),
+                "def style(value):\n    return None",
+                false,
+            )],
         };
         let json = serde_json::to_string(&sidecar).unwrap();
         assert_eq!(serde_json::from_str::<Sidecar>(&json).unwrap(), sidecar);
