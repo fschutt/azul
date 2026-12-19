@@ -54,6 +54,9 @@ fn each_form_names_a_block_of_the_document() {
 
 #[test]
 fn the_line_says_the_page_and_how_many_there_are() {
-    assert_eq!(place_text(1, 5), "p. 2 / 5");
-    assert_eq!(place_text(0, 0), "p. 1 / 1", "a document nobody paginated has one page");
+    assert_eq!(place_text(1, 5), "2:5pp");
+    assert_eq!(place_text(0, 0), "1:1pp", "a document nobody paginated has one page");
+    assert_eq!(parse("2:5pp"), Some(Jump::Page(2)));
+    assert_eq!(parse("3"), Some(Jump::Page(3)));
+    assert_eq!(parse(":40"), Some(Jump::Line(40)));
 }

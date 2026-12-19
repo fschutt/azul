@@ -6,7 +6,7 @@
 //!
 //! The Home tab shows the band, the three lines of every document app:
 //!
-//! - line 1, small and in a monospace font: where the caret is (`p. 2 / 5`). A person types a page (`3`), a heading (`#2`, `#budget`) or
+//! - line 1, small, in the face of the title: where the caret is (`2:5pp`). A person types a page (`3`), a heading (`#2`, `#budget`) or
 //!   a line (`:40`) into it and Enter goes there (`crate::jump`);
 //! - line 2, big: the title of the document, which the person changes in place (the text of the first heading);
 //! - line 3: the search bar, which also takes `/commands` (`ui_search`).
@@ -79,7 +79,7 @@ fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: Option
 /// rail does not offer them again.
 pub(crate) static BAND_QUICK: [Quick; 4] = [Quick::Bold, Quick::Italic, Quick::Underline, Quick::Bullets];
 
-/// What the first line shows: the page the caret is on, of all the pages (`p. 2 / 5`). Empty with no document open.
+/// What the first line shows: the page the caret is on, of all the pages (`2:5pp`). Empty with no document open.
 #[must_use]
 pub(crate) fn jump_place(st: &AppState) -> String {
     st.doc().map_or_else(String::new, |doc| {

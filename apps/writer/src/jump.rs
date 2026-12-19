@@ -1,8 +1,8 @@
 //! The first line of the band: where the reader is, and a way to go somewhere else by typing it.
 //!
-//! The line shows the page of the caret (`p. 2 / 5`). What a person types in it is one of
+//! The line shows the page of the caret (`2:5pp`). What a person types in it is one of
 //!
-//! - a page: `3`, `p3`, `p. 3`, `page 3` (the `/ 5` after it is ignored);
+//! - a page: `3`, `p3`, `p. 3`, `page 3` (the count after it, `:5pp` or `/ 5`, is ignored);
 //! - a heading by its number in the outline: `#2`;
 //! - a heading by its words: `#budget` (the first heading that has them);
 //! - a block by its number, the way a text editor counts lines: `:40`, `l40`, `line 40`.
@@ -55,8 +55,9 @@ pub fn parse(text: &str) -> Option<Jump> {
             }
         }
     }
-    // only the page form carries a `/ 5` after it, the way the line shows the place: it is cut there
-    let before_slash = lower.split('/').next().unwrap_or("").trim();
+    // only the page form carries the count after it, the way the line shows the place (`2:5pp`, and `2 / 5` as people type it): it is
+    // cut there
+    let before_slash = lower.split(['/', ':']).next().unwrap_or("").trim();
     let rest = ["page", "p.", "p"].iter().find_map(|prefix| before_slash.strip_prefix(prefix)).unwrap_or(before_slash);
     number(rest).filter(|_| rest.trim().chars().all(|c| c.is_ascii_digit())).map(Jump::Page)
 }
@@ -79,10 +80,10 @@ pub fn target(doc: &RichTextDoc, starts: &[(u32, u32)], jump: &Jump) -> Option<u
     }
 }
 
-/// What the first line shows when the caret is on page `page` (counted from 0) of `pages`: `p. 2 / 5`.
+/// What the first line shows when the caret is on page `page` (counted from 0) of `pages`: `2:5pp`.
 #[must_use]
 pub fn place_text(page: usize, pages: usize) -> String {
-    format!("p. {} / {}", page + 1, pages.max(1))
+    azul_appkit::edit_line_rules::counter(page + 1, pages.max(1), "pp")
 }
 
 #[cfg(test)]
