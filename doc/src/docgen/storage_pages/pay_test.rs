@@ -44,6 +44,10 @@ fn every_payment_method_is_shown_and_every_mark_file_is_in_the_repo() {
         assert!(html.contains(name), "{name}: {html}");
     }
     assert!(html.contains("href=\"/ci#prices\""), "{html}");
+    for (file, _) in FRAMED {
+        assert!(MARKS.iter().any(|(f, _, _)| f == file), "{file} is a mark");
+        assert!(html.contains(&format!("<li class=\"sdk-pay-framed\"><img src=\"/pay/{file}\"")), "{file}: {html}");
+    }
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("storage_pages").join(MARK_DIR);
     let logos = std::fs::read_to_string(dir.join("LOGOS.md")).unwrap();
     for &(file, _, _) in MARKS {

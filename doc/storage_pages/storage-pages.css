@@ -237,6 +237,17 @@
     width: auto;
 }
 
+/* Apple Pay and Google Pay bring their own frame: the mark is the chip. */
+.sdk-pay-marks li.sdk-pay-framed {
+    padding: 0;
+    background: none;
+    border: 0;
+}
+
+.sdk-pay-marks li.sdk-pay-framed img {
+    height: 32px;
+}
+
 .sdk-pay-word {
     font-family: Arial, Helvetica, sans-serif;
     font-size: 14px;
@@ -263,6 +274,10 @@
 }
 
 .ci-price-basis code {
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    margin-top: 6px;
     font-family: var(--font-mono);
     background: var(--fl-code-bg);
     color: var(--fl-code-fg);

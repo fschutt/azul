@@ -161,7 +161,7 @@ fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_hero_two_big_sizes_an
     assert_eq!(price_box.matches("class=\"sdk-price-tier\"").count(), ladder.len(), "{price_box}");
     for (size, monthly) in ladder {
         let cell = format!(
-            "<span class=\"sdk-price-cap\">{size}</span><span class=\"sdk-price-mo\">{monthly}</span>"
+            "<span class=\"sdk-price-cap\">{size}</span><span class=\"sdk-price-mo\" data-num=\"{monthly}\" data-d=\"2\">{monthly}</span>"
         );
         assert!(price_box.contains(&cell), "the plan {size}: {price_box}");
     }

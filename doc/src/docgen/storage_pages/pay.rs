@@ -31,6 +31,10 @@ pub static MARKS: &[(&str, &str, u32)] = &[
     ("usdc.svg", "USDC", 83),
 ];
 
+/// The marks that bring their own frame (Apple Pay, Google Pay): shown at the full height of a chip, on no chip of ours,
+/// `(file, width at a height of 32 px)`.
+pub static FRAMED: &[(&str, u32)] = &[("apple-pay.svg", 50), ("google-pay.svg", 47)];
+
 /// SEPA is shown as a word: the SEPA logo may not stand next to other marks (LOGOS.md).
 pub const SEPA: &str = "SEPA";
 
@@ -116,8 +120,12 @@ fn button_html(link: &str, label_key: &str, label: &str, primary: bool) -> Strin
 pub fn buy_html(links: &Links) -> String {
     let mut marks = String::new();
     for &(file, name, width) in MARKS {
+        let (class, width, height) = match FRAMED.iter().find(|(f, _)| *f == file) {
+            Some(&(_, framed)) => (" class=\"sdk-pay-framed\"", framed, 32),
+            None => ("", width, 24),
+        };
         marks.push_str(&format!(
-            "<li><img src=\"/{MARK_DIR}/{file}\" alt=\"{name}\" width=\"{width}\" height=\"24\"></li>"
+            "<li{class}><img src=\"/{MARK_DIR}/{file}\" alt=\"{name}\" width=\"{width}\" height=\"{height}\"></li>"
         ));
     }
     marks.push_str(&format!("<li class=\"sdk-pay-word\">{SEPA}</li>"));

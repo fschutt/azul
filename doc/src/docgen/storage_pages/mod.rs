@@ -24,6 +24,29 @@ use super::sync_sdk::{self, Snippets};
 use crate::api::Installation;
 use std::path::Path;
 
+/// Writes the numbers of a page in the format of its language: an element with `data-num` (the value), `data-d` (the digits
+/// after the point) and `data-kind="eur"` for an amount in euros. The HTML holds the English ("1.49", "€ 0.00025"); a page in
+/// another language gets "1,49" and "0,00025 €" from `Intl.NumberFormat`, and again when the language changes (`azlin:i18n`).
+pub static NUMBERS_SCRIPT: &str = "(function () {
+  function fmt() {
+    var lang = document.documentElement.lang || 'en';
+    var en = lang.indexOf('en') === 0;
+    var all = document.querySelectorAll('[data-num]');
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!el.hasAttribute('data-en')) el.setAttribute('data-en', el.textContent);
+      if (en) { el.textContent = el.getAttribute('data-en'); continue; }
+      var d = +(el.getAttribute('data-d') || 0);
+      var o = { minimumFractionDigits: d, maximumFractionDigits: d };
+      if (el.getAttribute('data-kind') === 'eur') { o.style = 'currency'; o.currency = 'EUR'; }
+      el.textContent = new Intl.NumberFormat(lang, o).format(parseFloat(el.getAttribute('data-num')));
+    }
+  }
+  fmt();
+  document.addEventListener('azlin:i18n', fmt);
+})();
+";
+
 /// The id of the Sync SDK in the site map.
 pub const SDK_PRODUCT: &str = "sdk";
 
@@ -238,7 +261,7 @@ pub fn sdk_pricing_box_html() -> String {
         cells.push_str(&format!(
             "<div class=\"sdk-price-tier\">\
              <span class=\"sdk-price-cap\">{}</span>\
-             <span class=\"sdk-price-mo\">{}</span>\
+             <span class=\"sdk-price-mo\" data-num=\"{monthly}\" data-d=\"2\">{}</span>\
              </div>\n",
             esc(size),
             esc(monthly),
@@ -296,7 +319,7 @@ pub fn sdk_page_full(
         })
         .unwrap_or_default();
     let main = format!(
-        "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n{closing}",
+        "{hero}{about}{blocks}{picker}\n{script}\n<script>\n{NUMBERS_SCRIPT}</script>\n{prism}\n{closing}",
         hero = product_page::top_html_with_media_html(
             &product_page::headline_html(product, headline),
             intro.map(|intro| product_page::intro_token(&product.id, intro)).as_deref(),

@@ -6,7 +6,12 @@ fn the_price_is_the_server_cost_at_the_stated_use_rounded_up() {
     assert!(EUR_PER_VCPU_MINUTE >= exact, "{EUR_PER_VCPU_MINUTE} covers {exact}");
     assert!(EUR_PER_VCPU_MINUTE - exact < 0.000_005, "{EUR_PER_VCPU_MINUTE} is {exact} rounded to the shown digits");
     assert!((51.32_f64 / 1.19 - SERVER_EUR_MONTH).abs() < 0.005, "43.13 is 51.32 without 19 % VAT");
-    assert_eq!(formula(), "€ 43.13 ÷ (8 vCPU × 43,200 min × 50 %) = € 0.00025");
+    assert_eq!(
+        formula(),
+        "<span data-num=\"43.13\" data-d=\"2\" data-kind=\"eur\">€ 43.13</span> ÷ (8 vCPU × \
+         <span data-num=\"43200\" data-d=\"0\">43,200</span> min × 50 %) = \
+         <span data-num=\"0.00025\" data-d=\"5\" data-kind=\"eur\">€ 0.00025</span>"
+    );
     let basis = WORDS.iter().find(|(k, _)| *k == "price-basis").unwrap().1;
     assert!(basis.contains(&format!("{UTILISATION_PERCENT}%")), "the sentence names the use the formula takes: {basis}");
 }

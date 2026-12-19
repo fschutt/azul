@@ -144,12 +144,19 @@ fn data_json() -> String {
     )
 }
 
-/// The formula of the price, in one line.
+/// The formula of the price, in one line, as HTML: the numbers carry `data-num` for the format of the language of the page.
 pub fn formula() -> String {
     format!(
-        "€ {SERVER_EUR_MONTH:.2} ÷ ({SERVER_VCPUS} vCPU × {} min × {UTILISATION_PERCENT} %) = € {EUR_PER_VCPU_MINUTE:.5}",
-        group(MONTH_MINUTES)
+        "{} ÷ ({SERVER_VCPUS} vCPU × {} min × {UTILISATION_PERCENT} %) = {}",
+        eur_html(SERVER_EUR_MONTH, 2),
+        format!("<span data-num=\"{MONTH_MINUTES}\" data-d=\"0\">{}</span>", group(MONTH_MINUTES)),
+        eur_html(EUR_PER_VCPU_MINUTE, 5),
     )
+}
+
+/// An amount in euros: "€ 0.00025" in English, written in the format of the language of the page by the number script.
+fn eur_html(value: f64, digits: usize) -> String {
+    format!("<span data-num=\"{value}\" data-d=\"{digits}\" data-kind=\"eur\">€ {value:.digits$}</span>")
 }
 
 /// `43200` as `43,200`.
@@ -188,7 +195,7 @@ pub fn section_html() -> String {
          <div class=\"container\">\n\
          <h2 id=\"ci-prices-title\">{title}</h2>\n\
          <p class=\"ci-price-lead\">{intro}</p>\n\
-         <p class=\"ci-price-main\"><span class=\"ci-price-num\" translate=\"no\">€ {EUR_PER_VCPU_MINUTE:.5}</span> {unit}</p>\n\
+         <p class=\"ci-price-main\"><span class=\"ci-price-num\" translate=\"no\">{price}</span> {unit}</p>\n\
          <p class=\"ci-price-basis\">{basis} <code>{formula}</code></p>\n\
          <p class=\"ci-price-drive\">{drive}</p>\n\
          <div class=\"ci-est\" id=\"ci-est\">\n\
@@ -199,12 +206,13 @@ pub fn section_html() -> String {
          <p class=\"ci-est-note\">{rates}</p>\n\
          <span id=\"ci-est-request\" hidden>{on_request}</span>\n\
          </div>\n</div>\n</section>\n\
-         <script>\n{script}</script>\n",
+         <script>\n{numbers}{script}</script>\n",
         title = word("price-title"),
         intro = word("price-intro"),
         unit = word("price-unit"),
         basis = word("price-basis"),
-        formula = esc(&formula()),
+        formula = formula(),
+        price = eur_html(EUR_PER_VCPU_MINUTE, 5),
         drive = word("price-drive"),
         est_title = word("est-title"),
         inputs = [
@@ -220,6 +228,7 @@ pub fn section_html() -> String {
         others_title = word("est-others"),
         rates = word("est-rates"),
         on_request = word("est-on-request"),
+        numbers = super::NUMBERS_SCRIPT,
         script = script(),
     )
 }
@@ -229,12 +238,12 @@ fn script() -> String {
     format!(
         "(function () {{\n\
          var D = {data};\n\
-         var lang = document.documentElement.lang || 'en';\n\
-         var eur = new Intl.NumberFormat(lang, {{ style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }});\n\
-         var num = new Intl.NumberFormat(lang, {{ maximumFractionDigits: 1 }});\n\
          function v(id) {{ var x = parseFloat(document.getElementById(id).value); return isFinite(x) && x > 0 ? x : 0; }}\n\
          function put(id, text) {{ document.getElementById(id).textContent = text; }}\n\
          function run() {{\n\
+           var lang = document.documentElement.lang || 'en';\n\
+           var eur = new Intl.NumberFormat(lang, {{ style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 }});\n\
+           var num = new Intl.NumberFormat(lang, {{ maximumFractionDigits: 1 }});\n\
            var vcpuMin = v('ci-est-builds') * v('ci-est-minutes') * v('ci-est-vcpus');\n\
            var gb = v('ci-est-gb');\n\
            put('ci-est-speed', num.format(D.lo) + '× – ' + num.format(D.hi) + '×');\n\
@@ -247,6 +256,7 @@ fn script() -> String {
          }}\n\
          var box = document.getElementById('ci-est');\n\
          box.addEventListener('input', run);\n\
+         document.addEventListener('azlin:i18n', run);\n\
          run();\n\
          }})();\n",
         data = data_json()
