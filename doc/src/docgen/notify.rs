@@ -21,6 +21,11 @@ static EMBEDDED: &str = include_str!("../../notify.toml");
 
 /// The name of the button that opens the form. The nav agent writes it into the banner.
 pub const BUTTON: &str = "Get notified";
+/// The heading of the page `/notify.html` and the one line under it.
+pub const PAGE_TITLE: &str = "Get product news";
+pub const PAGE_LINE: &str = "Pick a product and we email you its news.";
+/// The heading of the form of one product: "Get news about" and the name of the product.
+pub const NEWS_ABOUT: &str = "Get news about";
 pub const EMAIL_LABEL: &str = "Email address";
 pub const SUBMIT: &str = "Notify me";
 pub const PRODUCT_LABEL: &str = "Product";
@@ -28,7 +33,7 @@ pub const SENT: &str = "Thanks. You are on the list.";
 pub const INVALID: &str = "Enter a valid email address.";
 pub const FAILED: &str = "Could not save your address. Please try again later.";
 /// The privacy line of a product form.
-pub const PRIVACY_PRODUCT: &str = "We use your address only to tell you when this product ships.";
+pub const PRIVACY_PRODUCT: &str = "We use your address only to send you news about this product.";
 /// The privacy line of the form under a blog post.
 pub const PRIVACY_BLOG: &str = "We use your address only to tell you about new posts.";
 pub const PRIVACY_LINK: &str = "Privacy policy";
@@ -42,11 +47,18 @@ pub const EMAIL_MAX: usize = 254;
 /// Every version of the consent text, oldest first: the version, the product line and the blog line.
 /// The Worker stores the version of the line a visitor saw. Add a row when a line changes and raise
 /// `consent_version` in `doc/notify.toml`. A test holds the last row against the lines above.
-pub static CONSENT_HISTORY: &[(&str, &str, &str)] = &[(
-    "1",
-    "We use your address only to tell you when this product ships.",
-    "We use your address only to tell you about new posts.",
-)];
+pub static CONSENT_HISTORY: &[(&str, &str, &str)] = &[
+    (
+        "1",
+        "We use your address only to tell you when this product ships.",
+        "We use your address only to tell you about new posts.",
+    ),
+    (
+        "2",
+        "We use your address only to send you news about this product.",
+        "We use your address only to tell you about new posts.",
+    ),
+];
 
 /// The settings of `doc/notify.toml`.
 #[derive(Debug, Clone, Deserialize)]
@@ -239,9 +251,14 @@ pub fn banner_popover(banner_html: &str) -> String {
 
 /// The form at the end of a blog post.
 pub fn inline_section(product: &str, config: &Config, map: &SiteMap) -> String {
+    // the form of a product names the product; the form of the blog keeps the name of the button
+    let title = match map.products.iter().find(|p| p.id == product) {
+        Some(p) => format!("{NEWS_ABOUT} {}", esc(&p.name)),
+        None => BUTTON.to_string(),
+    };
     format!(
         "<section class=\"fl-notify-inline\" aria-labelledby=\"notify-inline-title\" data-pagefind-ignore>\n\
-         <h2 id=\"notify-inline-title\">{BUTTON}</h2>\n{form}\n</section>",
+         <h2 id=\"notify-inline-title\">{title}</h2>\n{form}\n</section>",
         form = form_html(Placement::Inline(product), config, map)
     )
 }
@@ -253,14 +270,15 @@ pub fn page_html(config: &Config, map: &SiteMap) -> String {
         "<div class=\"docs-content\">\n\
          <div class=\"fl-notify-result\" id=\"sent\" role=\"status\">{SENT}</div>\n\
          <div class=\"fl-notify-result fl-notify-failed\" id=\"failed\" role=\"status\">{FAILED}</div>\n\
+         <p>{PAGE_LINE}</p>\n\
          <div class=\"fl-notify-inline\">\n{form}\n</div>\n\
          </div>\n",
         form = form_html(Placement::Page, config, map)
     );
-    let main_html = docs_chrome::sections(BUTTON, &Frame::default(), &inner);
+    let main_html = docs_chrome::sections(PAGE_TITLE, &Frame::default(), &inner);
     azlin_page(
         &AzlinPage {
-            title: format!("{BUTTON} - Azlin"),
+            title: format!("{PAGE_TITLE} - Azlin"),
             active_nav: "",
             head_extra: format!("<meta name=\"robots\" content=\"noindex\">\n{}", asset_tags()),
             page_css: None,

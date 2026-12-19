@@ -6,7 +6,7 @@ worker_url = ""
 
 # The version of the consent text. The Worker stores it with every address.
 # Raise it when a text in notify.rs changes: a test fails until it is raised.
-consent_version = "1"
+consent_version = "2"
 
 # A site path such as "/privacy". The form links its privacy line to it. Leave it empty until
 # the site has such a page: the form then shows no link.

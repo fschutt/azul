@@ -61,7 +61,7 @@ fn bad_settings_are_refused() {
 
 #[test]
 fn the_texts_are_short_plain_sentences() {
-    for text in [BUTTON, EMAIL_LABEL, SUBMIT, PRODUCT_LABEL, SENT, INVALID, FAILED, PRIVACY_PRODUCT, PRIVACY_BLOG, PRIVACY_LINK] {
+    for text in [BUTTON, PAGE_TITLE, PAGE_LINE, NEWS_ABOUT, EMAIL_LABEL, SUBMIT, PRODUCT_LABEL, SENT, INVALID, FAILED, PRIVACY_PRODUCT, PRIVACY_BLOG, PRIVACY_LINK] {
         let words = text.split_whitespace().count();
         assert!(words <= 14, "{text:?} has {words} words");
         assert!(text.matches(['.', '?', '!']).count() <= 2, "{text:?}");
@@ -231,8 +231,10 @@ fn the_form_page_shows_a_message_for_each_answer_of_the_worker() {
     assert!(html.contains(&format!("id=\"sent\" role=\"status\">{SENT}</div>")));
     assert!(html.contains(&format!("id=\"failed\" role=\"status\">{FAILED}</div>")));
     assert!(html.contains("<meta name=\"robots\" content=\"noindex\">"));
-    assert!(html.contains("<h1>Get notified</h1>"));
-    assert!(html.contains("<title>Get notified - Azlin</title>"));
+    assert!(html.contains("<h1>Get product news</h1>"));
+    assert!(html.contains("<title>Get product news - Azlin</title>"));
+    assert!(html.contains(&format!("<p>{PAGE_LINE}</p>")));
+    assert!(!html.contains("ships"), "the page offers news of a product that is there");
     assert!(!html.contains("aria-hidden=\"false\""));
 }
 
@@ -290,3 +292,13 @@ fn px(rule: &str, property: &str) -> f64 {
     rule[at..].split("px").next().unwrap().trim().parse().unwrap_or_else(|_| panic!("`{property}` is no pixel value in {rule}"))
 }
 
+
+#[test]
+fn the_form_of_a_product_is_named_after_the_product_and_the_form_of_the_blog_keeps_the_button() {
+    let site = map();
+    let product = site.products.first().expect("a product");
+    let html = inline_section(&product.id, &config("", ""), &site);
+    assert!(html.contains(&format!("<h2 id=\"notify-inline-title\">{NEWS_ABOUT} {}</h2>", product.name)), "{html}");
+    let blog = inline_section("blog", &config("", ""), &site);
+    assert!(blog.contains(&format!("<h2 id=\"notify-inline-title\">{BUTTON}</h2>")), "{blog}");
+}
