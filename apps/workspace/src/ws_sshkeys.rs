@@ -85,9 +85,9 @@ pub(crate) enum SshAnswer {
     Removed { server: String, result: Result<(), Words> },
 }
 
-/// The home folder of the person: `HOME`, or `USERPROFILE` on Windows.
+/// The home folder of the person, from azul's file facade (the one reader of the environment).
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+    azul::file::FilePath::get_home_dir().into_option().map(|p| PathBuf::from(p.inner.as_str()))
 }
 
 fn key_store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
