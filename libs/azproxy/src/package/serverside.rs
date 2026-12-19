@@ -390,16 +390,18 @@ pub fn decide(framework: &Framework, functions: &[Function], hooks: &[(String, S
         callbacks.entry(hook.as_str()).or_default().push(callback.as_str());
     }
     loop {
+        // Each pass reads the decisions of the pass before, so the order of the functions changes neither a place nor a rule.
+        let before = server.clone();
         let mut changed = false;
         for (index, function) in functions.iter().enumerate() {
-            if server.contains_key(&index) {
+            if before.contains_key(&index) {
                 continue;
             }
             let mut found = None;
             for call in function.calls.iter().chain(function.methods.iter()) {
                 match by_name.get(call) {
                     Some(targets) => {
-                        if let Some(target) = targets.iter().find(|target| server.contains_key(*target)) {
+                        if let Some(target) = targets.iter().find(|target| before.contains_key(*target)) {
                             found = Some(format!("calls a server function: {}", functions[*target].name));
                             break;
                         }
@@ -416,7 +418,7 @@ pub fn decide(framework: &Framework, functions: &[Function], hooks: &[(String, S
             if found.is_none() && dispatches {
                 found = function.strings.iter().find_map(|hook| {
                     let targets = callbacks.get(hook.as_str())?;
-                    let target = targets.iter().find_map(|callback| by_name.get(*callback)?.iter().find(|target| server.contains_key(*target)))?;
+                    let target = targets.iter().find_map(|callback| by_name.get(*callback)?.iter().find(|target| before.contains_key(*target)))?;
                     Some(format!("dispatches the hook {hook} to a server function: {}", functions[*target].name))
                 });
             }
