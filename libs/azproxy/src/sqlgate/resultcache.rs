@@ -1,0 +1,301 @@
+//! The result cache of keyed reads (DESIGN 4.10): the client keeps the answer of an approved read by its handle and its values,
+//! and a write of the same client drops every answer that read a table the write touches.
+//!
+//! - A key is the handle of the statement and the encoded values, under the scope of the visitor's token: a new token (another
+//!   visitor, a login, a logout) empties the cache, so an answer bound to one visitor's claims is never shown to another.
+//! - The tables are opaque tags (`table_tag`, keyed with the site key), so the client learns no table names. A write whose tables
+//!   are unknown (a trigger, a procedure, a text the lint could not read) drops everything.
+//! - Writes of other visitors are not seen here: the TTL bounds how old an answer can be.
+//! - Caps: entries, bytes in all, bytes of one answer, the length of a key, tags per entry. An answer over a cap is not kept; the
+//!   oldest entries go first when the cache is full. Nothing here grows without a limit and nothing panics.
+//! - No clock and no I/O: the caller passes the time in milliseconds. The client runtime (PHP-wasm) and the tests use the same code.
+
+use std::collections::{BTreeMap, HashMap};
+
+use azlin_sdt::text::hex;
+use azul_crypto::{
+    hash::{hash_parts, HashRole},
+    kdf,
+};
+
+/// The settings of the cache of one site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// On by default for the reads of handle mode.
+    pub enabled: bool,
+    pub ttl_ms: u64,
+    pub max_entries: usize,
+    pub max_bytes: usize,
+    pub max_entry_bytes: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { enabled: true, ttl_ms: 10_000, max_entries: 2_000, max_bytes: 8 << 20, max_entry_bytes: 256 << 10 }
+    }
+}
+
+impl Settings {
+    /// The hard caps: a setting above one is lowered to it.
+    pub const HARD: Settings = Settings { enabled: true, ttl_ms: 3_600_000, max_entries: 50_000, max_bytes: 256 << 20, max_entry_bytes: 16 << 20 };
+
+    /// The settings with every number inside its hard cap.
+    #[must_use]
+    pub fn capped(self) -> Settings {
+        let hard = Settings::HARD;
+        Settings {
+            enabled: self.enabled,
+            ttl_ms: self.ttl_ms.min(hard.ttl_ms),
+            max_entries: self.max_entries.min(hard.max_entries),
+            max_bytes: self.max_bytes.min(hard.max_bytes),
+            max_entry_bytes: self.max_entry_bytes.min(hard.max_entry_bytes).min(self.max_bytes.min(hard.max_bytes)),
+        }
+    }
+}
+
+/// The longest key and the most table tags of one entry.
+pub const MAX_KEY_BYTES: usize = 64 << 10;
+pub const MAX_TAGS: usize = 64;
+
+/// The tables a statement touches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tables {
+    Known(Vec<String>),
+    /// Not known: a write of this kind drops every answer, a read of this kind is not kept.
+    Unknown,
+}
+
+/// The opaque tag of a table: the client compares tags and never sees the name.
+///
+/// # Errors
+///
+/// The text of the crypto crate when the key cannot be used.
+pub fn table_tag(site_key: &[u8], table: &str) -> Result<String, String> {
+    let lower = table.trim_matches('`').to_ascii_lowercase();
+    let mac = kdf::mac(site_key, &[b"azl-sql-table-v1\0".as_slice(), lower.as_bytes()].concat()).map_err(|error| format!("the tag of a table cannot be made: {error:?}"))?;
+    Ok(hex(&mac[..8]))
+}
+
+/// The key of one read: the handle, then each value with its length in front, so two lists of values never give one key.
+#[must_use]
+pub fn key_of(handle: &str, values: &[&[u8]]) -> Option<Vec<u8>> {
+    let mut key = Vec::with_capacity(handle.len() + 1 + values.iter().map(|value| value.len() + 4).sum::<usize>());
+    key.extend_from_slice(handle.as_bytes());
+    key.push(0);
+    for value in values {
+        let len = u32::try_from(value.len()).ok()?;
+        key.extend_from_slice(&len.to_le_bytes());
+        key.extend_from_slice(value);
+        if key.len() > MAX_KEY_BYTES {
+            return None;
+        }
+    }
+    Some(key)
+}
+
+struct Kept {
+    answer: Vec<u8>,
+    tags: Vec<String>,
+    until_ms: u64,
+    order: u64,
+}
+
+/// What [`Cache::get`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lookup<'a> {
+    Hit(&'a [u8]),
+    Miss,
+}
+
+/// The counts of a cache, for the measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub hits: u64,
+    pub misses: u64,
+    pub kept: u64,
+    pub not_kept: u64,
+    pub dropped_by_writes: u64,
+    pub evicted: u64,
+    pub expired: u64,
+}
+
+/// The cache of one site in one client.
+pub struct Cache {
+    settings: Settings,
+    scope: Vec<u8>,
+    entries: HashMap<Vec<u8>, Kept>,
+    by_order: BTreeMap<u64, Vec<u8>>,
+    bytes: usize,
+    next: u64,
+    pub counts: Counts,
+}
+
+impl Cache {
+    #[must_use]
+    pub fn new(settings: Settings) -> Cache {
+        Cache { settings: settings.capped(), scope: Vec::new(), entries: HashMap::new(), by_order: BTreeMap::new(), bytes: 0, next: 0, counts: Counts::default() }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Names the visitor (a digest of the token, not the token): another scope empties the cache.
+    pub fn set_scope(&mut self, scope: &[u8]) {
+        if self.scope != scope {
+            self.clear();
+            self.scope = scope.to_vec();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.by_order.clear();
+        self.bytes = 0;
+    }
+
+    fn remove(&mut self, key: &[u8]) -> bool {
+        match self.entries.remove(key) {
+            Some(kept) => {
+                self.by_order.remove(&kept.order);
+                self.bytes -= kept.answer.len() + key.len();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The kept answer of a read, if it is younger than its TTL.
+    pub fn get(&mut self, key: &[u8], now_ms: u64) -> Lookup<'_> {
+        if !self.settings.enabled {
+            return Lookup::Miss;
+        }
+        let expired = self.entries.get(key).is_some_and(|kept| kept.until_ms <= now_ms);
+        if expired {
+            self.remove(key);
+            self.counts.expired += 1;
+        }
+        match self.entries.get(key) {
+            Some(kept) => {
+                self.counts.hits += 1;
+                Lookup::Hit(&kept.answer)
+            }
+            None => {
+                self.counts.misses += 1;
+                Lookup::Miss
+            }
+        }
+    }
+
+    /// Keeps the answer of a read. Returns whether it was kept: an answer over a cap, a key over [`MAX_KEY_BYTES`], more than
+    /// [`MAX_TAGS`] tables or unknown tables are not kept.
+    pub fn put(&mut self, key: &[u8], answer: &[u8], tables: &Tables, now_ms: u64) -> bool {
+        let settings = self.settings;
+        let tags = match tables {
+            Tables::Known(tags) if tags.len() <= MAX_TAGS => tags,
+            _ => {
+                self.counts.not_kept += 1;
+                return false;
+            }
+        };
+        let size = answer.len() + key.len();
+        if !settings.enabled || settings.max_entries == 0 || key.len() > MAX_KEY_BYTES || answer.len() > settings.max_entry_bytes || size > settings.max_bytes {
+            self.counts.not_kept += 1;
+            return false;
+        }
+        self.remove(key);
+        while self.entries.len() >= settings.max_entries || self.bytes + size > settings.max_bytes {
+            let Some((_, oldest)) = self.by_order.pop_first() else { break };
+            if let Some(kept) = self.entries.remove(&oldest) {
+                self.bytes -= kept.answer.len() + oldest.len();
+                self.counts.evicted += 1;
+            }
+        }
+        let order = self.next;
+        self.next += 1;
+        self.by_order.insert(order, key.to_vec());
+        self.entries.insert(key.to_vec(), Kept { answer: answer.to_vec(), tags: tags.clone(), until_ms: now_ms.saturating_add(settings.ttl_ms), order });
+        self.bytes += size;
+        self.counts.kept += 1;
+        true
+    }
+
+    /// A write of this client: every answer that read one of its tables goes; unknown tables empty the cache. Returns the count.
+    pub fn write(&mut self, tables: &Tables) -> usize {
+        let gone: Vec<Vec<u8>> = match tables {
+            Tables::Unknown => self.entries.keys().cloned().collect(),
+            Tables::Known(tags) => self.entries.iter().filter(|(_, kept)| kept.tags.iter().any(|tag| tags.contains(tag))).map(|(key, _)| key.clone()).collect(),
+        };
+        for key in &gone {
+            self.remove(key);
+        }
+        self.counts.dropped_by_writes += gone.len() as u64;
+        gone.len()
+    }
+}
+
+/// The tables a template names, by the words after `FROM`, `JOIN`, `INTO`, `UPDATE` and `TABLE`. A template with a subquery in a
+/// place the tokenizer does not follow, or a word it cannot read as a name, is [`Tables::Unknown`]. A guess for the manifest; the
+/// admin's lint can name the tables of an entry instead.
+#[must_use]
+pub fn tables_of(template: &str) -> Tables {
+    let words: Vec<&str> = template.split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')').filter(|word| !word.is_empty()).collect();
+    let mut found: Vec<String> = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let upper = word.to_ascii_uppercase();
+        if !matches!(upper.as_str(), "FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE") {
+            continue;
+        }
+        let Some(next) = words.get(at + 1) else { return Tables::Unknown };
+        if next.eq_ignore_ascii_case("SELECT") || next.eq_ignore_ascii_case("IGNORE") || next.eq_ignore_ascii_case("LOW_PRIORITY") {
+            return Tables::Unknown;
+        }
+        let name = next.trim_matches('`');
+        let name = name.rsplit('.').next().unwrap_or(name).trim_matches('`');
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+            return Tables::Unknown;
+        }
+        let lower = name.to_ascii_lowercase();
+        if !found.contains(&lower) {
+            found.push(lower);
+        }
+    }
+    if found.is_empty() || found.len() > MAX_TAGS {
+        Tables::Unknown
+    } else {
+        Tables::Known(found)
+    }
+}
+
+/// [`tables_of`] with each name as its [`table_tag`].
+///
+/// # Errors
+///
+/// The text of the crypto crate when the key cannot be used.
+pub fn tags_of(site_key: &[u8], template: &str) -> Result<Tables, String> {
+    match tables_of(template) {
+        Tables::Unknown => Ok(Tables::Unknown),
+        Tables::Known(names) => names.iter().map(|name| table_tag(site_key, name)).collect::<Result<Vec<_>, _>>().map(Tables::Known),
+    }
+}
+
+/// The digest of a token, for [`Cache::set_scope`]: the cache never holds the token itself.
+#[must_use]
+pub fn scope_of(token: &[u8]) -> Vec<u8> {
+    hash_parts(HashRole::Id.alg(), &[b"azl-sql-scope-v1\0".as_slice(), token]).bytes.to_vec()
+}
+
+#[cfg(test)]
+#[path = "resultcache_test.rs"]
+mod tests;
