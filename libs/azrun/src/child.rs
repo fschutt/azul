@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     engine::Line,
+    host_panic::Watch,
     logs::{redact, Logs},
     sys,
 };
@@ -19,11 +20,16 @@ use crate::{
 pub struct Spawned {
     child: Child,
     readers: Vec<JoinHandle<()>>,
+    /// The host panic of the engine, when the process is the engine.
+    watch: Option<Watch>,
 }
 
-fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[String], cap: usize) {
+/// Reads a stream into the log, line by line. With `watch`, each line is looked at from its first character for the host panic of
+/// the engine; a line longer than `cap` is read in pieces, and only its first piece is looked at.
+fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[String], cap: usize, watch: Option<&Watch>) {
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
+    let mut fresh = true;
     loop {
         line.clear();
         match (&mut reader).take(cap as u64).read_until(b'\n', &mut line) {
@@ -32,13 +38,18 @@ fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[Stri
         }
         let text = String::from_utf8_lossy(&line);
         let text = text.trim_end_matches(['\n', '\r']);
+        if let (Some(watch), true) = (watch, fresh) {
+            watch.look(text);
+        }
+        fresh = line.ends_with(b"\n");
         if !text.is_empty() {
             logs.line(kind, &redact(text, secrets));
         }
     }
 }
 
-/// Starts the process of `line`. Its standard output and error go to `logs` as the kinds `app` and `app-err`.
+/// Starts the process of `line`. Its standard output and error go to `logs` as the kinds `app` and `app-err`. When the line is the
+/// engine's (it has a panic tag), its error output is also looked at for the host panic of the engine ([`Spawned::host_panic`]).
 ///
 /// # Errors
 ///
@@ -55,15 +66,16 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
     sys::own_group(&mut command);
     let mut child = command.spawn()?;
     let mut readers = Vec::new();
+    let watch = line.panic_tag.clone().map(Watch::new);
     if let Some(out) = child.stdout.take() {
         let (logs, secrets) = (Arc::clone(logs), secrets.to_vec());
-        readers.push(std::thread::spawn(move || pump(out, &logs, "app", &secrets, line_bytes)));
+        readers.push(std::thread::spawn(move || pump(out, &logs, "app", &secrets, line_bytes, None)));
     }
     if let Some(err) = child.stderr.take() {
-        let (logs, secrets) = (Arc::clone(logs), secrets.to_vec());
-        readers.push(std::thread::spawn(move || pump(err, &logs, "app-err", &secrets, line_bytes)));
+        let (logs, secrets, watch) = (Arc::clone(logs), secrets.to_vec(), watch.clone());
+        readers.push(std::thread::spawn(move || pump(err, &logs, "app-err", &secrets, line_bytes, watch.as_ref())));
     }
-    Ok(Spawned { child, readers })
+    Ok(Spawned { child, readers, watch })
 }
 
 impl Spawned {
@@ -134,6 +146,20 @@ impl Spawned {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// For a process that has ended: KILL to what it left of its group, and the wait for the readers, so that its whole output is
+    /// read (and [`Spawned::host_panic`] has seen every line).
+    pub fn settle(&mut self) {
+        self.kill();
+        self.join_readers();
+    }
+
+    /// The reason of the host panic of the engine, when its error output had the line of the tag of this process. Whole only after
+    /// the readers ended ([`Spawned::settle`], [`Spawned::end`], [`Spawned::wait_for`]).
+    #[must_use]
+    pub fn host_panic(&self) -> Option<String> {
+        self.watch.as_ref().and_then(Watch::found)
     }
 
     fn join_readers(&mut self) {

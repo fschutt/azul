@@ -140,3 +140,19 @@ fn the_schedule_runs_after_start_once_and_every_job_on_its_clock_until_it_is_sto
     assert_eq!(instance.state(), State::Ready);
     instance.stop();
 }
+
+#[test]
+fn a_host_panic_fails_a_job_whose_engine_ended_with_zero_and_names_the_reason() {
+    let reason = crate::host_panic::reason_in("wasmer host panic [0123456789abcdef0123456789abcdef]: panicked at lib/wasix/src/a.rs:1:2: boom", "0123456789abcdef0123456789abcdef");
+    let failed = finished("cron".to_string(), Some(0), "exit code 0".to_string(), reason.clone());
+    assert!(!failed.ok(), "{failed:?}");
+    assert_eq!(failed.code, Some(crate::host_panic::PANIC_EXIT));
+    assert_eq!(failed.note, "the engine panicked (host): panicked at lib/wasix/src/a.rs:1:2: boom (exit code 0)");
+    let passed = finished("cron".to_string(), Some(0), "exit code 0".to_string(), None);
+    assert!(passed.ok(), "{passed:?}");
+    assert_eq!(passed.note, "exit code 0");
+    let still_failed = finished("cron".to_string(), Some(3), "exit code 3".to_string(), None);
+    assert_eq!((still_failed.code, still_failed.ok()), (Some(3), false));
+    let both = finished("cron".to_string(), Some(3), "exit code 3".to_string(), reason);
+    assert_eq!((both.code, both.ok()), (Some(3), false));
+}

@@ -62,6 +62,32 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
 }
 
 #[test]
+fn each_wasmer_line_has_a_new_panic_tag_in_its_environment_and_not_on_its_line() {
+    let scratch = Scratch::new("engine5");
+    let mut plan = plan_in(scratch.path(), "");
+    // a variable of the plan with the name of the tag, which goes into the environment of the engine as a secret does
+    plan.run.env.push((crate::host_panic::TAG_ENV.to_string(), "${secret:APP_SECRET}".to_string()));
+    let tools = scratch.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let hex = "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407";
+    std::fs::write(tools.join(hex), b"webc").unwrap();
+    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{hex}") };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
+    let make = || line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["php".to_string()]).unwrap();
+    let (one, two) = (make(), make());
+    for made in [&one, &two] {
+        let tag = made.panic_tag.clone().unwrap();
+        assert!(crate::host_panic::is_tag(&tag), "{tag}");
+        let tags: Vec<&str> = made.env.iter().filter(|(name, _)| name == crate::host_panic::TAG_ENV).map(|(_, value)| value.as_str()).collect();
+        assert_eq!(tags, [tag.as_str()], "one tag in the environment of the engine, the plan's variable of the name replaced");
+        assert!(made.argv.iter().all(|word| !word.contains(&tag) && !word.contains(crate::host_panic::TAG_ENV)), "{:?}", made.argv);
+    }
+    assert_ne!(one.panic_tag, two.panic_tag);
+    let direct = line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["x".to_string()]).unwrap();
+    assert_eq!(direct.panic_tag, None);
+}
+
+#[test]
 fn a_package_that_is_not_in_the_tools_folder_is_named() {
     let scratch = Scratch::new("engine3");
     let mut plan = plan_in(scratch.path(), "");

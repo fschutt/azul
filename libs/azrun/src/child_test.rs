@@ -2,7 +2,7 @@ use super::*;
 use crate::{limits::Limits, testkit::Scratch};
 
 fn sh(script: &str) -> Line {
-    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string()), ("MY_SECRET".to_string(), "hunter2-hunter2".to_string())], cwd: None }
+    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string()), ("MY_SECRET".to_string(), "hunter2-hunter2".to_string())], cwd: None, panic_tag: None }
 }
 
 fn logs() -> Arc<Logs> {
@@ -84,11 +84,41 @@ fn what_the_process_started_ends_with_it() {
     assert!(gone, "the group was ended, with the process it started");
 }
 
+/// A line that stands for the engine: the tag in its environment, as `engine::line` puts it there.
+fn engine_sh(script: &str, tag: &str) -> Line {
+    let mut line = sh(script);
+    line.env.push((crate::host_panic::TAG_ENV.to_string(), tag.to_string()));
+    line.panic_tag = Some(tag.to_string());
+    line
+}
+
+#[test]
+fn the_host_panic_of_the_engine_is_seen_in_its_error_output_and_the_guest_panic_is_not() {
+    let tag = "0123456789abcdef0123456789abcdef";
+    let script = "echo \"thread 'main' panicked at src/lib.rs:3:5:\" >&2; \
+                  echo \"wasmer host panic [$WASMER_HOST_PANIC_TAG]: panicked at lib/wasix/src/a.rs:1:2: boom\" >&2; exit 0";
+    let mut child = spawn(&engine_sh(script, tag), &logs(), &[], 4096).unwrap();
+    let status = child.wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(child.host_panic().as_deref(), Some("the engine panicked (host): panicked at lib/wasix/src/a.rs:1:2: boom"));
+    // another tag, a panic message of the guest, and a line that is not the engine's
+    let other = "echo \"thread 'main' panicked at src/lib.rs:3:5:\" >&2; \
+                 echo 'wasmer host panic [fedcba9876543210fedcba9876543210]: panicked at x:1:1: y' >&2; \
+                 echo \"says wasmer host panic [$WASMER_HOST_PANIC_TAG]: panicked at x:1:1: y\" >&2";
+    let mut child = spawn(&engine_sh(other, tag), &logs(), &[], 4096).unwrap();
+    child.wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
+    assert_eq!(child.host_panic(), None);
+    // a process that is not the engine is not looked at
+    let mut child = spawn(&sh(&format!("echo 'wasmer host panic [{tag}]: panicked at x:1:1: y' >&2")), &logs(), &[], 4096).unwrap();
+    child.wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
+    assert_eq!(child.host_panic(), None);
+}
+
 #[test]
 fn a_program_that_does_not_exist_is_an_error_not_a_panic() {
-    let line = Line { argv: vec!["/nonexistent/program".to_string()], env: vec![], cwd: None };
+    let line = Line { argv: vec!["/nonexistent/program".to_string()], env: vec![], cwd: None, panic_tag: None };
     assert!(spawn(&line, &logs(), &[], 4096).is_err());
-    assert!(spawn(&Line { argv: vec![], env: vec![], cwd: None }, &logs(), &[], 4096).is_err());
+    assert!(spawn(&Line { argv: vec![], env: vec![], cwd: None, panic_tag: None }, &logs(), &[], 4096).is_err());
 }
 
 #[test]

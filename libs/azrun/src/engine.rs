@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use azlin_sdt::sitemeta_run::Program;
 
 use crate::{
+    host_panic::{new_tag, TAG_ENV},
     mounts::MountPath,
     plan::{expand, Plan},
 };
@@ -36,6 +37,9 @@ pub struct Line {
     /// The whole environment of the process (no variable of the runner's own is passed on).
     pub env: Vec<(String, String)>,
     pub cwd: Option<PathBuf>,
+    /// The tag of a host panic of the engine ([`crate::host_panic`]), also in `env` as [`TAG_ENV`] and never a word of `argv`.
+    /// `None` for a process that is not the engine.
+    pub panic_tag: Option<String>,
 }
 
 /// The package file of a runtime: `tools/HEX`.
@@ -54,7 +58,8 @@ fn uses_secret(text: &str) -> bool {
 ///
 /// # Errors
 ///
-/// A sentence for a placeholder that cannot be filled, a package that is not in the tools folder, or a mount that is not usable.
+/// A sentence for a placeholder that cannot be filled, a package that is not in the tools folder, a mount that is not usable, or a
+/// system that gives no random bytes for the tag of the engine.
 pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Path, run_dir: &Path, port: Option<u16>, command: &[String]) -> Result<Line, String> {
     if command.is_empty() {
         return Err("the command is empty".to_string());
@@ -83,7 +88,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             let mut env = base_env(run_dir);
             env.extend(plain);
             env.extend(hidden);
-            Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()) })
+            Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None })
         }
         Engine::Wasmer { program, tools, compiler, cache } => {
             let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--net".to_string()];
@@ -124,7 +129,12 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             let mut env = base_env(run_dir);
             env.push(("WASMER_CACHE_DIR".to_string(), cache.display().to_string()));
             env.extend(hidden);
-            Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()) })
+            // a fresh tag for each process of the engine, in its own environment only: a variable of the plan with the same name
+            // does not replace it
+            let tag = new_tag()?;
+            env.retain(|(name, _)| name != TAG_ENV);
+            env.push((TAG_ENV.to_string(), tag.clone()));
+            Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag) })
         }
     }
 }

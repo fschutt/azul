@@ -13,7 +13,7 @@ use std::{
 
 use azlin_sdt::sitemeta_run::{Job, When};
 
-use crate::{child, instance::Instance, mounts};
+use crate::{child, host_panic, instance::Instance, logs::redact, mounts};
 
 /// How a job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +69,8 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
         }
     };
     let started = Instant::now();
-    let mut spawned = match child::spawn(&line, logs, &instance.plan.secret_values(), 8192) {
+    let secrets = instance.plan.secret_values();
+    let mut spawned = match child::spawn(&line, logs, &secrets, 8192) {
         Ok(spawned) => spawned,
         Err(error) => {
             logs.line("job", &format!("{name}: the engine cannot be started: {error}"));
@@ -80,8 +81,10 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
     let result = loop {
         match spawned.try_wait() {
             Ok(Some(status)) => {
-                spawned.kill();
-                break JobResult { name: name.clone(), code: status.code(), timed_out: false, skipped: false, note: child::describe(Some(status)) };
+                // the whole error output is read before the job is judged: the line of a host panic may come last
+                spawned.settle();
+                let panic = spawned.host_panic().map(|reason| redact(&reason, &secrets));
+                break finished(name.clone(), status.code(), child::describe(Some(status)), panic);
             }
             Ok(None) => {}
             Err(error) => break JobResult { name: name.clone(), code: None, timed_out: false, skipped: false, note: error.to_string() },
@@ -96,6 +99,20 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
     drop(permit);
     logs.line("job", &format!("{name}: {} after {:.1} seconds", result.note, started.elapsed().as_secs_f32()));
     result
+}
+
+/// How a job ended whose engine exited with `code` (described as `described`), given the reason of a host panic of the engine when
+/// its error output had one. A host panic fails the job whatever the exit code; an exit of 0 is then recorded as
+/// [`host_panic::PANIC_EXIT`], and the note names the panic and the real exit.
+#[must_use]
+pub fn finished(name: String, code: Option<i32>, described: String, panic: Option<String>) -> JobResult {
+    match panic {
+        None => JobResult { name, code, timed_out: false, skipped: false, note: described },
+        Some(reason) => {
+            let code = code.filter(|code| *code != 0).or(Some(host_panic::PANIC_EXIT));
+            JobResult { name, code, timed_out: false, skipped: false, note: format!("{reason} ({described})") }
+        }
+    }
 }
 
 /// Runs the jobs of one `when`, in the order of the file, and stops at the first that does not end with 0.
