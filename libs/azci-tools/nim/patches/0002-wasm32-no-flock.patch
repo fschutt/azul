@@ -1,0 +1,29 @@
+--- a/compiler/ic/sharedcounters.nim
++++ b/compiler/ic/sharedcounters.nim
+@@ -38,6 +38,8 @@
+                     overlapped: ptr OVERLAPPED): WINBOOL {.
+       stdcall, dynlib: "kernel32", importc: "UnlockFileEx".}
+   const LockfileExclusiveLock = 2'i32
++elif defined(wasm32):
++  discard # WASIX: the libc has no flock; the compiler in the engine is one process, the counter file needs no lock
+ else:
+   proc flock(fd: cint; op: cint): cint {.importc, header: "<sys/file.h>".}
+   var LockEx {.importc: "LOCK_EX", header: "<sys/file.h>".}: cint
+@@ -50,6 +52,8 @@
+     if lockFileEx(Handle(getOsFileHandle(f)), LockfileExclusiveLock, 0, 1, 0,
+                   addr ov) == 0:
+       raiseOSError(osLastError())
++  elif defined(wasm32):
++    discard
+   else:
+     while flock(getOsFileHandle(f), LockEx) != 0:
+       let err = osLastError()
+@@ -59,6 +63,8 @@
+   when defined(windows):
+     var ov = default(OVERLAPPED)
+     discard unlockFileEx(Handle(getOsFileHandle(f)), 0, 1, 0, addr ov)
++  elif defined(wasm32):
++    discard
+   else:
+     discard flock(getOsFileHandle(f), LockUn)
+ 
