@@ -26,7 +26,7 @@ use azul::{
     },
     option::OptionString,
     str::String as AzString,
-    vec::{AccessibilityStateVec, CssPropertyWithConditionsVec},
+    vec::{AccessibilityStateVec, CssPropertyWithConditionsVec, DomVec},
     widgets::TextInput,
 };
 
@@ -404,7 +404,7 @@ pub fn home_band(id: &str, rows: Vec<Dom>, side: Option<Dom>, search: Dom) -> Do
              box-sizing: border-box;"
         ))
         .with_child(column)
-        .with_children(side.into_iter().collect::<Vec<Dom>>().into())
+        .with_children(DomVec::from_vec(side.into_iter().collect::<Vec<Dom>>()))
 }
 
 /// An icon button with no face of its own: the glyph in `glyph_px`, no frame, no fill and no underline at rest (the tile of a category under
