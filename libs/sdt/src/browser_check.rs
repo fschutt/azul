@@ -87,7 +87,7 @@ var s=b.style;s.position="relative";s.zIndex="2147483647";s.margin="0";s.padding
 if(d.body)d.body.insertBefore(b,d.body.firstChild);return b}
 function say(text){var b=bar();while(b.firstChild)b.removeChild(b.firstChild);b.appendChild(d.createTextNode(text));return b}
 function hide(){if(timer!==null){clearTimeout(timer);timer=null}if(tick!==null){clearInterval(tick);tick=null}var b=d.getElementById(B);if(b&&b.parentNode)b.parentNode.removeChild(b)}
-function wait(id){if(pending[id])return;pending[id]=1;count++;if(timer===null&&tick===null)timer=setTimeout(function(){timer=null;if(count>0)say(de()?"Gerade ausgelastet, einen Moment bitte …":"Busy, one moment …")},MS)}
+function wait(id){if(pending[id])return;pending[id]=1;count++;if(timer===null&&tick===null)timer=setTimeout(function(){timer=null;if(count>0)say(de()?"Gerade ausgelastet, einen Moment bitte \u2026":"Busy, one moment \u2026")},MS)}
 function done(id){if(!pending[id])return;delete pending[id];count--;if(count<=0){count=0;hide()}}
 function busy(seconds,retry){var left=Math.max(1,Math.min(300,seconds|0));if(timer!==null){clearTimeout(timer);timer=null}if(tick!==null)clearInterval(tick);
 function draw(){var b=say(de()?"Bitte versuchen Sie es in "+left+" s erneut. ":"Try again in "+left+" s. ");var k=d.createElement("button");k.type="button";k.appendChild(d.createTextNode(de()?"Erneut versuchen":"Retry"));
