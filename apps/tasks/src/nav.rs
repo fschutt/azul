@@ -11,12 +11,13 @@
 //! - SMART LISTS: Today, Upcoming, Scheduled, Flagged, All, Completed, each with its count (Completed
 //!   shows none: it only grows);
 //! - LISTS: the user's lists in the order the app keeps them, a list group as a row with a triangle
-//!   and its lists under it, each list with its open count and its color;
+//!   and its lists under it, each list with its open count and its color, and as the last row "New list"
+//!   (the section is there even while there is no list);
 //! - TAGS: every tag of an open task with its count (left out while there is none).
 //!
 //! A row carries ONE number, its tag, and the tag says what the row is: a smart list (1 to 6, the
 //! place in `views::Smart::ALL`), a list (its place in the app's lists), a group (its place among the
-//! groups as listed now) or a tag (its place in the tags as listed now). The app builds the same lists
+//! groups as listed now), a tag (its place in the tags as listed now) or the row "New list". The app builds the same lists
 //! from its state when a row is clicked and finds the target again from the tag ([`target_of`]).
 
 use std::collections::BTreeSet;
@@ -45,6 +46,8 @@ const SMART_BASE: usize = 1;
 const LIST_BASE: usize = 1_000;
 const GROUP_BASE: usize = 10_000;
 const TAG_BASE: usize = 20_000;
+/// The tag of the row "New list".
+const NEW_LIST_TAG: usize = 30_000;
 
 /// What a row of the sidebar stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +60,8 @@ pub enum NavTarget {
     Group(usize),
     /// The tag at this place of the tags as listed now.
     Tag(usize),
+    /// The row "New list" at the foot of the lists section.
+    NewList,
 }
 
 /// The tag of the row for `target` (a place past the limit is held to the last of its range).
@@ -67,6 +72,7 @@ pub fn tag_of(target: NavTarget) -> usize {
         NavTarget::List(i) => LIST_BASE + i.min(MAX_LISTS - 1),
         NavTarget::Group(i) => GROUP_BASE + i.min(MAX_GROUPS - 1),
         NavTarget::Tag(i) => TAG_BASE + i.min(MAX_TAGS - 1),
+        NavTarget::NewList => NEW_LIST_TAG,
     }
 }
 
@@ -78,6 +84,7 @@ pub fn target_of(tag: usize) -> Option<NavTarget> {
         t if (LIST_BASE..LIST_BASE + MAX_LISTS).contains(&t) => Some(NavTarget::List(t - LIST_BASE)),
         t if (GROUP_BASE..GROUP_BASE + MAX_GROUPS).contains(&t) => Some(NavTarget::Group(t - GROUP_BASE)),
         t if (TAG_BASE..TAG_BASE + MAX_TAGS).contains(&t) => Some(NavTarget::Tag(t - TAG_BASE)),
+        NEW_LIST_TAG => Some(NavTarget::NewList),
         _ => None,
     }
 }
@@ -156,6 +163,8 @@ pub struct Words {
     pub smart_lists: String,
     pub lists: String,
     pub tags: String,
+    /// The row at the foot of the lists section.
+    pub new_list: String,
 }
 
 /// One smart list as the app counts it.
@@ -326,15 +335,27 @@ pub fn plan(input: &NavInput<'_>) -> Vec<NavSection> {
         }
     }
 
-    let mut sections = vec![smart];
-    if !rows.is_empty() {
-        sections.push(NavSection {
+    // the last row of the lists section makes a list; the section is there while there is no list, too
+    rows.push(NavRow {
+        tag: tag_of(NavTarget::NewList),
+        depth: 0,
+        label: input.words.new_list.clone(),
+        icon: "playlist_add",
+        badge: String::new(),
+        disclosure: None,
+        selected: false,
+        in_rail: false,
+        tint: None,
+    });
+    let mut sections = vec![
+        smart,
+        NavSection {
             kind: SectionKind::Lists,
             title: input.words.lists.clone(),
             open: input.groups_open[1],
             rows,
-        });
-    }
+        },
+    ];
     if !input.tags.is_empty() {
         sections.push(NavSection {
             kind: SectionKind::Tags,

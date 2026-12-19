@@ -50,7 +50,10 @@ fn the_sidebar_lists_the_smart_lists_the_lists_in_their_groups_and_the_tags() {
         labels(&sections, nav::SectionKind::Smart),
         vec!["Today", "Upcoming", "Scheduled", "Flagged", "All", "Completed"]
     );
-    assert_eq!(labels(&sections, nav::SectionKind::Lists), vec!["Work", "Launch", "Design", "Website"]);
+    assert_eq!(
+        labels(&sections, nav::SectionKind::Lists),
+        vec!["Work", "Launch", "Design", "Website", "New list"]
+    );
     assert_eq!(labels(&sections, nav::SectionKind::Tags), vec!["#home"]);
 }
 
@@ -97,7 +100,7 @@ fn a_folded_group_hides_its_lists() {
     s.lists = vec![list("b", "Design", 2, "Launch")];
     s.folded_groups.insert("Launch".into());
     let sections = sections_of(&s, now, false);
-    assert_eq!(labels(&sections, nav::SectionKind::Lists), vec!["Launch"]);
+    assert_eq!(labels(&sections, nav::SectionKind::Lists), vec!["Launch", "New list"]);
     assert_eq!(group_name(&s, 0).as_deref(), Some("Launch"));
     assert_eq!(group_name(&s, 1), None);
 }

@@ -1,6 +1,6 @@
-//! The main window's sidebar (azul's `Sidebar`): "New list" in its header, the
-//! smart lists (Today, Upcoming, Scheduled, Flagged, All, Completed), the user's lists in their groups
-//! and the tags, each with its count. What the sidebar shows and what its tags mean is `nav.rs`; this
+//! The main window's sidebar (azul's `Sidebar`): the smart lists (Today, Upcoming, Scheduled, Flagged,
+//! All, Completed), the user's lists in their groups with the row "New list" last, and the tags, each
+//! with its count. What the sidebar shows and what its tags mean is `nav.rs`; this
 //! file turns it into widgets and runs what the sidebar reports.
 //!
 //! Collapsed it is the 18 px rail: the smart lists, the lists and the groups as the navigation icons at
@@ -10,7 +10,7 @@
 //! list aside, and choosing a list closes it.
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, SidebarOnEventCallbackType},
+    callbacks::SidebarOnEventCallbackType,
     css::ColorU,
     prelude::*,
     widgets::{
@@ -96,6 +96,7 @@ pub fn sections_of(s: &Tasks, now: NaiveDateTime, dark: bool) -> Vec<nav::NavSec
         smart_lists: t("aztasks-smart-lists"),
         lists: t("aztasks-my-lists"),
         tags: t("aztasks-tags"),
+        new_list: t("aztasks-cmd-new-list"),
     };
     nav::plan(&nav::NavInput {
         words: &words,
@@ -112,7 +113,6 @@ pub fn sections_of(s: &Tasks, now: NaiveDateTime, dark: bool) -> Vec<nav::NavSec
 pub fn sidebar(s: &Tasks, app: &RefAny, now: NaiveDateTime, dark: bool) -> Sidebar {
     let sections: Vec<SidebarSection> = sections_of(s, now, dark).iter().map(section).collect();
     let mut sidebar = Sidebar::create()
-        .with_header(header(app))
         .with_sections(sections)
         .with_quick_access(quick_actions(s))
         .with_help(label("aztasks-help"))
@@ -156,23 +156,10 @@ fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
     if let Some((r, g, b)) = row.tint {
         built = built.with_tint(ColorU::rgb(r, g, b));
     }
+    if nav::target_of(row.tag) == Some(NavTarget::NewList) {
+        built = built.with_dom_id(ids::NEW_LIST);
+    }
     built
-}
-
-// ---- the header: New list ----
-
-/// "New list" over the rows (the rail drops the header). The bar is the Home band's third row.
-fn header(app: &RefAny) -> Dom {
-    let new_list = Button::create(label("aztasks-cmd-new-list"))
-        .with_icon("playlist_add")
-        .with_on_click(app.clone(), on_new_list as ButtonOnClickCallbackType)
-        .dom()
-        .with_id(ids::NEW_LIST);
-    Dom::create_div().with_css("display: flex; flex-direction: column; padding: 8px; gap: 6px;").with_child(new_list)
-}
-
-extern "C" fn on_new_list(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_tasks(&mut data, &mut info, |info, app, s| chrome::run(info, app, s, Command::NewList))
 }
 
 // ---- the quick-access buttons ----
@@ -235,6 +222,8 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                         s.sidebar = after_choice(s.sidebar, phone);
                     }
                 }
+                // the last row of the lists makes a list (it closes a phone's drawer itself)
+                Some(NavTarget::NewList) => chrome::run(info, app, s, Command::NewList),
                 Some(NavTarget::Tag(i)) => {
                     if let Some((tag, _)) = views::tags(&s.tasks).get(i).cloned() {
                         s.search.clear();

@@ -8,6 +8,7 @@ fn words() -> Words {
         smart_lists: "Smart lists".into(),
         lists: "Lists".into(),
         tags: "Tags".into(),
+        new_list: "New list".into(),
     }
 }
 
@@ -95,6 +96,7 @@ fn a_tag_leads_back_to_its_target_for_every_kind_of_row() {
         NavTarget::Group(MAX_GROUPS - 1),
         NavTarget::Tag(0),
         NavTarget::Tag(MAX_TAGS - 1),
+        NavTarget::NewList,
     ] {
         assert_eq!(target_of(tag_of(target)), Some(target), "{target:?}");
     }
@@ -108,6 +110,8 @@ fn zero_and_a_number_no_row_has_lead_nowhere() {
     assert_eq!(target_of(LIST_BASE + MAX_LISTS), None);
     assert_eq!(target_of(GROUP_BASE + MAX_GROUPS), None);
     assert_eq!(target_of(TAG_BASE + MAX_TAGS), None);
+    assert_eq!(target_of(NEW_LIST_TAG - 1), None);
+    assert_eq!(target_of(NEW_LIST_TAG + 1), None);
     assert_eq!(target_of(usize::MAX), None);
 }
 
@@ -123,6 +127,7 @@ fn a_place_past_the_limit_is_held_to_the_last_tag_of_its_range() {
 const _: () = assert!(SMART_BASE + SMART_COUNT <= LIST_BASE);
 const _: () = assert!(LIST_BASE + MAX_LISTS <= GROUP_BASE);
 const _: () = assert!(GROUP_BASE + MAX_GROUPS <= TAG_BASE);
+const _: () = assert!(TAG_BASE + MAX_TAGS <= NEW_LIST_TAG);
 
 #[test]
 fn the_crumb_of_the_location_shows_all_and_all_is_the_fifth_smart_list() {
@@ -163,7 +168,7 @@ fn the_sidebar_has_the_smart_lists_the_lists_and_the_tags() {
     );
     assert_eq!(
         labels(&sections[1]),
-        vec!["Release", "Azlin launch", "Design", "Website", "Shopping"]
+        vec!["Release", "Azlin launch", "Design", "Website", "Shopping", "New list"]
     );
     assert_eq!(labels(&sections[2]), vec!["#errand", "#home"]);
 }
@@ -174,7 +179,7 @@ fn every_row_carries_its_count_and_a_list_without_tasks_carries_none() {
     let badges: Vec<&str> = sections[0].rows.iter().map(|r| r.badge.as_str()).collect();
     assert_eq!(badges, vec!["5", "12", "15", "3", "21", ""], "Completed shows no count");
     let list_badges: Vec<&str> = sections[1].rows.iter().map(|r| r.badge.as_str()).collect();
-    assert_eq!(list_badges, vec!["4", "5", "2", "3", "3"], "a group shows the sum of its lists");
+    assert_eq!(list_badges, vec!["4", "5", "2", "3", "3", ""], "a group shows the sum of its lists");
     let none = vec![ListEntry::List(list(0, "Empty", 0))];
     let sections = plan(&input(&words(), &smart(), &none, &[], &BTreeSet::new(), Shown::Smart(0)));
     assert_eq!(sections[1].rows[0].badge, "");
@@ -201,7 +206,7 @@ fn the_row_of_what_is_shown_is_the_selected_one() {
 fn a_folded_group_hides_its_lists_and_keeps_every_tag() {
     let folded: BTreeSet<String> = ["Azlin launch".to_string()].into_iter().collect();
     let sections = planned(Shown::Smart(0), &folded);
-    assert_eq!(labels(&sections[1]), vec!["Release", "Azlin launch", "Shopping"]);
+    assert_eq!(labels(&sections[1]), vec!["Release", "Azlin launch", "Shopping", "New list"]);
     let group = &sections[1].rows[1];
     assert_eq!(group.disclosure, Some(false), "folded: its triangle points right");
     assert_eq!(group.tag, tag_of(NavTarget::Group(0)));
@@ -228,7 +233,7 @@ fn the_rail_has_the_smart_lists_the_lists_and_the_groups_but_no_list_in_a_group_
     let sections = planned(Shown::Smart(0), &BTreeSet::new());
     assert!(sections[0].rows.iter().all(|r| r.in_rail));
     let rail: Vec<&str> = sections[1].rows.iter().filter(|r| r.in_rail).map(|r| r.label.as_str()).collect();
-    assert_eq!(rail, vec!["Release", "Azlin launch", "Shopping"]);
+    assert_eq!(rail, vec!["Release", "Azlin launch", "Shopping"], "the row New list is no button of the rail");
     assert!(sections[2].rows.iter().all(|r| !r.in_rail));
 }
 
@@ -247,6 +252,22 @@ fn a_list_icon_wears_its_color_and_the_other_rows_none() {
 }
 
 #[test]
+fn new_list_is_the_last_row_of_the_lists_with_its_own_icon_and_tag() {
+    let sections = planned(Shown::Smart(0), &BTreeSet::new());
+    let row = sections[1].rows.last().expect("a last row");
+    assert_eq!(row.label, "New list");
+    assert_eq!(row.icon, "playlist_add");
+    assert_eq!((row.depth, row.badge.as_str(), row.selected, row.tint), (0, "", false, None));
+    assert_eq!(target_of(row.tag), Some(NavTarget::NewList));
+    assert!(!accepts_drops(row.tag), "no task is dropped on it");
+    assert_eq!(drop_effect(Some(NavTarget::NewList)), DropEffect::Nothing);
+    // a shown search or list never lights it
+    for shown in [Shown::Search, Shown::List(0), Shown::Tag(0)] {
+        assert!(!planned(shown, &BTreeSet::new())[1].rows.last().is_some_and(|r| r.selected));
+    }
+}
+
+#[test]
 fn the_sections_know_whether_they_are_open_and_which_group_each_is() {
     let words = words();
     let (smart, lists, tags) = (smart(), lists(), tags());
@@ -262,17 +283,20 @@ fn the_sections_know_whether_they_are_open_and_which_group_each_is() {
 }
 
 #[test]
-fn without_tags_or_lists_those_sections_are_left_out_and_group_of_follows_what_is_there() {
+fn without_tags_that_section_is_left_out_and_the_lists_section_stays_for_its_new_list_row() {
     let words = words();
     let smart = smart();
     let folded = BTreeSet::new();
     let only_tags = vec![("a".to_string(), 1)];
     let sections = plan(&input(&words, &smart, &[], &only_tags, &folded, Shown::Smart(0)));
     let kinds: Vec<SectionKind> = sections.iter().map(|s| s.kind).collect();
-    assert_eq!(kinds, vec![SectionKind::Smart, SectionKind::Tags]);
-    assert_eq!(group_of(&sections, 1), Some(2), "the second section is the tags, the third group");
+    assert_eq!(kinds, vec![SectionKind::Smart, SectionKind::Lists, SectionKind::Tags]);
+    assert_eq!(group_of(&sections, 1), Some(1));
+    assert_eq!(group_of(&sections, 2), Some(2));
     let nothing = plan(&input(&words, &smart, &[], &[], &folded, Shown::Smart(0)));
-    assert_eq!(nothing.len(), 1);
+    let kinds: Vec<SectionKind> = nothing.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, vec![SectionKind::Smart, SectionKind::Lists]);
+    assert_eq!(labels(&nothing[1]), vec!["New list"], "no list yet: the row alone");
 }
 
 #[test]
@@ -282,7 +306,7 @@ fn more_lists_than_the_limit_are_dropped_and_counted() {
     let smart = smart();
     let folded = BTreeSet::new();
     let sections = plan(&input(&words, &smart, &many, &[], &folded, Shown::Smart(0)));
-    assert_eq!(sections[1].rows.len(), MAX_LISTS);
+    assert_eq!(sections[1].rows.len(), MAX_LISTS + 1, "the lists up to the limit and the row New list");
     assert_eq!(lists_dropped(MAX_LISTS + 5), 5);
     assert_eq!(lists_dropped(3), 0);
 }
