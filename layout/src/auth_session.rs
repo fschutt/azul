@@ -352,8 +352,19 @@ pub fn code_challenge_s256(verifier: &str) -> String {
     base64url(&Sha256::digest(verifier.as_bytes()))
 }
 
-/// `bytes` as base64url without padding (RFC 4648 section 5).
-fn base64url(bytes: &[u8]) -> String {
+/// The SHA-256 of `bytes` (also the dll's passkey PRF salts on Windows).
+#[must_use]
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&Sha256::digest(bytes));
+    out
+}
+
+/// `bytes` as base64url without padding (RFC 4648 section 5); also a passkey's challenge in the
+/// client data the dll writes on Windows.
+#[must_use]
+pub fn base64url(bytes: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
