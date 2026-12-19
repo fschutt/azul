@@ -12,6 +12,7 @@ pub mod favicon;
 pub mod notify;
 pub mod orb;
 pub mod docs_chrome;
+pub mod docs_pages;
 pub mod donate;
 pub mod dropcap;
 pub mod guide;
@@ -31,6 +32,7 @@ pub mod site_nav;
 pub mod site_pictures;
 pub mod site_screens;
 pub mod site_urls;
+pub mod story;
 pub mod widgets;
 pub use site_urls::{absolute_url, site_relative};
 pub mod storage_pages;
@@ -562,6 +564,11 @@ fn generate_index_html(
     .replace("<!-- HEAD -->", &get_landing_head_tags(inline_css))
     .replace("<!-- NAV -->", &azlin_nav("overview"))
     .replace("<!-- FOOTER -->", &azlin_footer())
+    // The cards of the other products stand above the closing band, as on every product page (docgen/story.rs).
+    .replace(
+        "<!-- CLOSING_BAND ui -->",
+        &format!("{}<!-- CLOSING_BAND ui -->", story::section_for("ui")),
+    )
     .replace("<!-- LANG_PICKER_SCRIPT -->", get_language_picker_script())
     .replace(
         "<!-- PRISM_SCRIPT -->",
