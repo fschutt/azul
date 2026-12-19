@@ -9,6 +9,8 @@
 use std::sync::Arc;
 
 use azworkspace_core::{
+    connect::ConnectBackend,
+    connect_fake::FakeConnect,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
     installs_fake::FakeInstall,
     mesh::{Found, JoinRequest, Machine, MeshBackend, MeshError},
@@ -21,23 +23,25 @@ use azworkspace_core::{
 
 use crate::ws::Ws;
 
-/// The three handles of a window.
+/// The handles of a window.
 #[derive(Clone)]
 pub(crate) struct Backends {
     pub(crate) pages: Arc<dyn PagesBackend>,
     pub(crate) mesh: Arc<dyn MeshBackend>,
     pub(crate) install: Arc<dyn InstallBackend>,
+    /// "Connect" of a page: the site and its certificate through the library of azproxy.
+    pub(crate) connect: Arc<dyn ConnectBackend>,
 }
 
 impl Backends {
-    /// The real world: nothing is wired in yet.
+    /// The real world: "Connect" calls the library of azproxy; the rest is not wired in yet.
     pub(crate) fn real() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt) }
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(crate::ws_connect_real::AzproxyConnect::of_this_computer()) }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()) }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()) }
     }
 }
 

@@ -44,6 +44,10 @@ azlin-storage-azul = { path = "../../libs/storage-azul" }
 # The stand-in services of a `--sample` run and of the pictures: the Cloudflare API on a virtual network, written from the
 # public documentation. A run for users never calls them (`ws_fakes`); the crate has no libazul and no socket.
 azlin-workspace-testbeds = { path = "../../libs/workspace-testbeds" }
+# "Connect" of a page: the library of azproxy registers the site and gets its certificate, in this process (`ws_connect_real`),
+# so the Cloudflare token of the DNS proof is handed over in memory and never stands in the arguments of a program. Default
+# features (`install`, the part that reaches a server over ssh); not `keyring`, which links libazul a second way.
+azlin-azproxy = { path = "../../libs/azproxy" }
 
 # The Android entry (`azul_android_init` in src/lib.rs): the library is loaded by the activity and its constructor starts the app.
 [target.'cfg(target_os = "android")'.dependencies]

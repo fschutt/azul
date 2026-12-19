@@ -142,6 +142,8 @@ pub(crate) enum Act {
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
     Mesh(crate::ws_mesh::MeshAct),
+    /// A button of "Connect" of a page.
+    PageConnect(crate::ws_connect::ConnectAct),
     // ---- the first setup ----
     Next,
     Back,
@@ -543,7 +545,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -593,6 +595,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
+        Act::PageConnect(act) => crate::ws_host_connect::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {
@@ -955,6 +958,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
         Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
         Field::Networks(_) => Some(Act::Networks(crate::ws_networks::NetworksAct::Enter)),
+        Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
         _ => None,
     };
     match act {
@@ -1073,7 +1077,7 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
-    let (due, health, waiting, versions, sync, mail, vm, mover, buy, secrets, deploy, mesh) = match app.downcast_ref::<Manager>() {
+    let (due, health, waiting, versions, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
             health_due(&m.ws, now()),
@@ -1087,6 +1091,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             crate::ws_secrets::due(&m.ws, now()),
             crate::ws_host_deploy::due(&m.ws, now()),
             crate::ws_host_mesh::due(&m.ws, now()),
+            crate::ws_host_connect::due(&m.ws, now()),
         ),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
@@ -1136,6 +1141,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = mesh {
         let _updated = run_timed(app, &mut info.callback_info, Act::Mesh(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = connect {
+        let _updated = run_timed(app, &mut info.callback_info, Act::PageConnect(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if redraw {

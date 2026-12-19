@@ -138,6 +138,9 @@ pub(crate) enum WsJob {
     Pages(Box<crate::ws_deploy::Job>),
     /// Calls to the mesh of the runners: the look, accept, refuse, ask, update, remove.
     Mesh(Box<crate::ws_mesh::Job>),
+    /// One step of "Connect" of a page: the provider, the token, the records, DNS, the site, the certificate. A token is in
+    /// this job and nowhere else.
+    PageConnect(Box<crate::ws_connect::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -184,6 +187,7 @@ impl WsJob {
             WsJob::Programs(_) => "programs",
             WsJob::Pages(_) => "pages",
             WsJob::Mesh(_) => "mesh",
+            WsJob::PageConnect(_) => "page-connect",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -270,6 +274,8 @@ pub(crate) enum WsResult {
     Pages(Box<crate::ws_deploy::Answer>),
     /// What the mesh of the runners answered.
     Mesh(Box<crate::ws_mesh::Answer>),
+    /// What one step of "Connect" of a page found.
+    PageConnect(Box<crate::ws_connect::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -684,6 +690,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
         WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
+        WsJob::PageConnect(job) => WsResult::PageConnect(Box::new(crate::ws_connect::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
@@ -952,6 +959,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
         WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
         WsResult::Mesh(answer) => crate::ws_host_mesh::apply(ws, *answer),
+        WsResult::PageConnect(answer) => crate::ws_host_connect::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()

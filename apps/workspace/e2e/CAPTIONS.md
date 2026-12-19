@@ -1029,3 +1029,27 @@ The groups file on the phone's layout (Pixel 8, 412 x 915, flora). The Groups ta
 
 1. The card on the Groups tab: the folder of the drive, Write the groups, Read the groups, and one line about the key
 2. The sheet of a file that is newer: what it holds, the id of the key from the folder to compare, the red warning that the groups here are replaced, the red button and Cancel
+
+## workspace_desktop_page_connect
+
+Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, and the same rows green after Try again.
+
+1. The shop's page: Connect next to Rename, Pause and Remove
+2. shop.example.com typed: its DNS is at Cloudflare
+3. The token for the zone example.com, pasted (shown as dots)
+4. The network main of two servers, and the folder of the shop
+5. Token, Records, Resolves, Registered, Certificate: all green
+6. Registered is red: a server did not answer; the fix line and Try again
+7. After Try again: Registered and Certificate are green
+
+## workspace_phone_page_connect
+
+Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, and the same rows green after Try again.
+
+1. The shop's page: Connect next to Rename, Pause and Remove
+2. shop.example.com typed: its DNS is at Cloudflare
+3. The token for the zone example.com, pasted (shown as dots)
+4. The network main of two servers, and the folder of the shop
+5. Token, Records, Resolves, Registered, Certificate: all green
+6. Registered is red: a server did not answer; the fix line and Try again
+7. After Try again: Registered and Certificate are green

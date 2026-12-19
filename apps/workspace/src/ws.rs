@@ -69,6 +69,8 @@ pub(crate) struct Services {
     pub(crate) secrets: crate::ws_secrets::SecretServices,
     /// The seams to the machines that serve the pages and build together: the proxy, the mesh, the install of their programs.
     pub(crate) backends: crate::ws_backends::Backends,
+    /// The DNS of "Connect" of a page: who keeps the zone of a host, and whether the host answers with the servers.
+    pub(crate) connect_dns: Arc<dyn DnsLookup>,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -100,6 +102,7 @@ impl Services {
             mover: crate::ws_move_fakes::MoveServices::real(),
             secrets: crate::ws_secrets::SecretServices::real(),
             backends: crate::ws_backends::Backends::real(),
+            connect_dns: Arc::new(MicroDns::default()),
         }
     }
 
@@ -149,6 +152,7 @@ impl Services {
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
             secrets: crate::ws_secrets::SecretServices::sample(),
             backends: crate::ws_backends::Backends::sample(azul_appkit::update::unix_now()),
+            connect_dns: Arc::new(ws_fakes::connect_dns()),
         }
     }
 
@@ -230,6 +234,8 @@ pub(crate) enum Field {
     Networks(crate::ws_networks::NetworkField),
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
     Runners(crate::ws_runners::RunnerField),
+    /// A text of "Connect" of a page (the host name, the Cloudflare token: in memory only, the source).
+    PageConnect(crate::ws_connect::ConnectField),
 }
 
 /// The drafts, one per field.
@@ -302,6 +308,8 @@ impl Drafts {
             Field::Buy(field) => self.buy.get(*field),
             Field::Secrets(field) => self.secrets.get(*field),
             Field::Deploy(_) => "",
+            // the texts of "Connect" are kept by its screen (`Ws::draft`)
+            Field::PageConnect(_) => "",
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
@@ -350,6 +358,8 @@ impl Drafts {
                 return;
             }
             Field::Deploy(_) => return,
+            // the texts of "Connect" are kept by its screen (`Ws::keep_draft`)
+            Field::PageConnect(_) => return,
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
@@ -480,6 +490,8 @@ pub(crate) enum Sheet {
     Deploy(crate::ws_deploy::DeploySheet),
     /// A request to join the mesh of the runners, or the question before a machine leaves it.
     Mesh(crate::ws_mesh::MeshSheet),
+    /// "Connect" of a page: the host name, the way the records are written, the servers, the progress.
+    PageConnect(crate::ws_connect::ConnectSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -642,6 +654,8 @@ pub(crate) struct Ws {
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
     pub(crate) mesh_ui: crate::ws_mesh::MeshUi,
+    /// "Connect" of a page while its sheets are open (the token in memory only).
+    pub(crate) connect_ui: crate::ws_connect::ConnectUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
 }
@@ -654,6 +668,7 @@ impl Ws {
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
             Sheet::Programs(_) => crate::ws_host_programs::closed(self),
             Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
+            Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
             _ => {}
         }
     }
@@ -741,6 +756,7 @@ impl Ws {
             networks_ui: crate::ws_networks::NetworksUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
+            connect_ui: crate::ws_connect::ConnectUi::default(),
             outbox: Vec::new(),
         }
     }
@@ -765,6 +781,7 @@ impl Ws {
         self.tab = 0;
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
+        crate::ws_host_connect::closed(self);
         self.sheet = Sheet::None;
         self.onboarding_open = false;
     }

@@ -2299,6 +2299,7 @@ name = "azlin-workspace"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit",
+ "azlin-azproxy",
  "azlin-deliver",
  "azlin-start-mode",
  "azlin-storage",
