@@ -79,7 +79,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Mail clients require a valid TLS certificate."
+        "text": "The server requests a certificate once the DNS lines are live."
       },
       {
         "op": "assert_response",

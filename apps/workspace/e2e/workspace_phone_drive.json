@@ -107,7 +107,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your server needs three things to copy mail to your drive: the bucket, the region and the public key of the drive."
+        "text": "The server needs the bucket, the region and the public key of the drive."
       },
       {
         "op": "assert_response",
@@ -115,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The key for uploading is added later, when you sign in to your drive. Until then the copy waits."
+        "text": "The copy waits until you sign in to the drive."
       },
       {
         "op": "assert_response",

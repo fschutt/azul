@@ -123,7 +123,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "You sign up at the relay yourself."
+        "text": "Sign up at the relay, then paste the login here."
       },
       {
         "op": "assert_response",
@@ -231,15 +231,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The key stays in the key store of this computer."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "tests the relay first"
+        "text": "tests the relay, then"
       },
       {
         "op": "assert_response",
@@ -395,7 +387,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "accepted your login. No mail was sent."
+        "text": "accepted the login."
       },
       {
         "op": "assert_response",

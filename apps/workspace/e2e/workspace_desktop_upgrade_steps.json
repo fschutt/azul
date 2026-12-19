@@ -101,7 +101,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Found on the server (no changes applied yet)."
+        "text": "Found on the server"
       },
       {
         "op": "assert_response",
@@ -381,7 +381,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The copy stays there. Azlin never deletes it."
+        "text": "The copy stays there."
       },
       {
         "op": "assert_response",

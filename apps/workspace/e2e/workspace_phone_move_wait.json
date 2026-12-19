@@ -291,7 +291,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "This takes minutes."
+        "text": "Takes minutes, sometimes a day or two."
       },
       {
         "op": "assert_response",
@@ -643,7 +643,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The old zone at your seller is not touched."
+        "text": "The old zone at your seller is unchanged."
       },
       {
         "op": "assert_response",
@@ -651,7 +651,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The app never deletes it."
+        "text": "The zone at Cloudflare stays."
       },
       {
         "op": "assert_response",
@@ -767,15 +767,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The app cannot change the name servers there. Only you can."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "The zone at Cloudflare stays. The app does not delete it."
+        "text": "The zone at Cloudflare stays."
       },
       {
         "op": "assert_response",

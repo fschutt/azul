@@ -149,7 +149,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your old provider can show its zone file."
+        "text": "Paste the zone file of the old provider."
       },
       {
         "op": "assert_response",
@@ -429,7 +429,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your visitors see no change."
+        "text": "The old name servers still answer for"
       },
       {
         "op": "assert_response",

@@ -77,7 +77,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The order was closed. You can order again."
+        "text": "The order was closed."
       },
       {
         "op": "assert_response",

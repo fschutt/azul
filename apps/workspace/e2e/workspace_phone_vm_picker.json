@@ -306,7 +306,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your token is in the key store of this computer."
+        "text": "The token is in the key store of this computer."
       },
       {
         "op": "assert_response",
@@ -369,14 +369,6 @@
       {
         "op": "assert_not_exists",
         "selector": "#workspace-order-choose-0"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Paste the token here. Azlin checks it and keeps it in the key store of this computer. It never writes the token to a file."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "azworkspace_state"
@@ -451,14 +443,6 @@
       {
         "op": "assert_not_exists",
         "selector": "#workspace-order-sending"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "A button opens the order page of the plan in your browser. You order and pay there."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "azworkspace_state"

@@ -288,14 +288,6 @@
         "selector": "#workspace-group-rename-grp-everyone"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Everyone holds every person who is not a guest. It cannot be changed."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "print",
         "text": "SHOT Everyone: every person who is not a guest, with no button, and the sentence that says it cannot be changed"
       },

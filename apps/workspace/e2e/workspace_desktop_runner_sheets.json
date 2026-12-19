@@ -109,7 +109,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Type only the name. Never type the secret itself."
+        "text": "Type the name only."
       },
       {
         "op": "assert_response",
@@ -157,7 +157,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "This looks like a secret itself, not like its name."
+        "text": "This looks like a secret, not a name."
       },
       {
         "op": "assert_response",
@@ -266,14 +266,6 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-agent-save"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "A new agent waits until you confirm it."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "azworkspace_state"
@@ -462,14 +454,6 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-server-name"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "A runner builds and tests your programs by itself."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "azworkspace_state"

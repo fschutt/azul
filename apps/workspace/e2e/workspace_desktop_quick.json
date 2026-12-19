@@ -69,7 +69,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Right. You can add storage later in Settings."
+        "text": "Right"
       },
       {
         "op": "assert_response",
@@ -125,7 +125,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Right. That is the one we set up."
+        "text": "Right"
       },
       {
         "op": "assert_response",

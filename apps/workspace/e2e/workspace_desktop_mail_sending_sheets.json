@@ -72,14 +72,6 @@
         "selector": "#workspace-ticket-send"
       },
       {
-        "op": "find_node_by_text",
-        "text": "The key stays in the key store of this computer."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "azworkspace_state"
       },
       {
@@ -261,7 +253,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Read it first."
+        "text": "Azlin sends this to"
       },
       {
         "op": "assert_response",

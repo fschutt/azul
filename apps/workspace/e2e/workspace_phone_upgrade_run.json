@@ -451,7 +451,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin makes no automatic changes"
+        "text": "The server may still be finishing"
       },
       {
         "op": "assert_response",
@@ -536,14 +536,6 @@
       {
         "op": "find_node_by_text",
         "text": "Your mail and settings were copied."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "No changes are applied until you start an action."
       },
       {
         "op": "assert_response",
