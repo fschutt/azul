@@ -128,3 +128,20 @@ sentence does not get a key that ends in one of the first set (`azapp-title-miss
 A text that is right and is found anyway gets a line with its reason in
 `libs/srcgate/tests/copy_allow.txt`. After a line under a title is deleted, its catalog's number
 in `EXPLAINERS` is lowered.
+
+## 11. Settings: what is rarely changed stands under "Advanced"
+
+A settings page shows what the owner of a site needs. The defaults work untouched.
+
+Everything about the database of a site (AzWorkspace, AzPages) stands in one section named
+"Advanced", closed until it is opened:
+
+- the topology: single, primary and replicas, multi-primary (Galera, Group Replication),
+  sharded (Citus, Vitess);
+- the allowlist of SQL queries;
+- the defaults of the burst queue and of the read cache;
+- the mode overrides of the classifier.
+
+A row there is a short label and its control, with no line under it (rule 1). The settings are
+the config keys of the azproxy package (its DESIGN, sections 4.11 and 4.12): take the names
+from there.
