@@ -253,21 +253,144 @@ azproxy status --network main --long
 - `azproxy update [NAME...] [--binary FILE]`: Bring the program on your servers to the one on this computer. The settings stay as they are. A proxy that fails does not stop the others.
 - `azproxy remove NAME`: Stop the proxy on a server and take it out of your list. Its files stay on the server. `--uninstall` deletes the service, its settings, its folder with the keys and the pages, and its user. `--forget` does not ask the server, for a machine that is gone. A proxy in a network leaves it first.
 
+## Send a page for approval
+
+In AzDrive, choose Package as page, then Share link, then Send to admin. The link is for named people, or it needs approval. A bare public link is not offered for this. The link has an expiry and a note, and it can be revoked.
+
+The admin reads one screen, What this page asks for. Nothing runs before the admin approves.
+
+- Database statements, new and changed.
+- The sign-in mode the page asks for.
+- External hosts, and changes to dependencies.
+- The publisher, and whether the signature is valid.
+
+Approve signs the page record that pins this version. A later version with new statements comes back to the same screen.
+
+## A database for a page
+
+A page can use a database of its owner: MySQL 8, MariaDB 10.6 or later, or libSQL. Azlin hosts no database. The real address and password stay with Page Proxy and never reach the page. The page talks to the relay of Page Proxy, which plays the database server and judges every command. In the app, a placeholder address such as `libsql://localhost` is typed. Page Proxy puts its own address in its place.
+
+Only approved statements run. `azproxy package` finds the SQL of the app and turns each statement into a handle. The list of statements travels inside the signed `.sdt` file, without the SQL text. The relay runs the stored statement with the values bound, and never runs text from the browser.
+
+Each statement is checked when it is proposed: exactly one statement, no schema change, no file access, a limit or a key on reads, and the tables and secret columns it touches. Identity values come from the sign-in token. A statement can set a value from the token (`set:user.id`) or check that the value of the page matches it (`check:user.email`). A result that carries a column marked secret is refused.
+
+```
+Backends                       shop
+
+  alias   kind     secret                   access      last check
+  main    libsql   shop-db (team store)      read-only   2 min ago
+
+  [ Connect ]   [ Check ]   [ Rotate ]
+```
+
+```
+Statements                     shop
+
+  list_orders    main   read    orders   enabled
+  add_order      main   write   orders   enabled   20 a minute
+  count_orders   main   read    orders   disabled
+
+  [ Approve ]   [ Disable ]   [ Edit limits ]
+```
+
+Disable takes a statement off at once, without a new build.
+
+**Limits.** Each site has limits. The life of a session and who may write are set within hard caps.
+
+```
+Limits                         shop
+
+  Session life           15 minutes
+  Who may write          signed-in visitors
+  Rows a statement returns   at most 500
+```
+
+The relay has caps of its own: 50 statements a connection in 10 seconds (at most 500), 2 open connections a token (at most 8), and 2,000 statements a site (at most 20,000).
+
+**Bursts.** At most 8 queries of a site run on its database at once. The others wait, up to 256 reads and 64 writes, for up to 5 seconds. Writes are never reordered. A query that waits longer gets the answer 503 with Retry-After, and it never ran. After one second of waiting the page shows a small bar, "Busy, one moment", with a countdown and a Retry button. `[package] busy_banner = false` turns the bar off.
+
+**Cache.** The browser keeps the answers of approved reads for 10 seconds, up to one hour. A write of the same visitor drops every answer that read a table the write touches. A new sign-in empties the cache.
+
+**A log that can be checked.** Every write, every refusal and every limit hit goes into a log. Reads are counted per minute and statement. No values and no addresses are logged. AzWorkspace shows the log and says if someone changed it.
+
+```
+Audit                          shop     chain intact up to 4,212
+
+  time    statement     decision   reason            rows
+  14:02   add_order     allowed                      1
+  14:03   drop_orders   refused    not on the list   0
+
+  [ Verify ]   [ Export JSON ]   [ Export CSV ]
+```
+
+**More than one database.** Under Advanced in AzWorkspace, a site can use more than one database node. The default is one primary with read replicas: writes go to the primary, and each visitor reads from a replica that has caught up with that visitor's last write. Multi-primary (Galera, Group Replication) raises availability. Sharding (Citus, Vitess) raises write throughput. Managed databases such as AWS RDS, Aurora, PlanetScale, Azure Database for MySQL, Cloud SQL, Neon and Supabase plug in like any other node.
+
 ## In AzWorkspace
 
 The Pages section of AzWorkspace lists the pages, the Pages VMs that serve them and the share links. A page is served in one of two modes: Link, from a pasted share link, or Proxy, by your Pages VMs. The page shows the DNS lines to copy for its address.
 
 The deploy sheet takes a folder or a `.sdt` file. "Keep it back until I roll it out" stages the version. The sheets for Roll out, Roll back and Preview show each step as the `azproxy` command of this page, under "The same in a terminal", with a Copy button. The [Workspace documentation](/workspace/docs) describes the screens.
 
+Visitors see the page. In AzWorkspace, the owner sees each site, its statements and its log.
+
+```
+Pages
+
+  shop.example.org     relay ok     live v14
+  docs.example.org     relay ok     warning: the bundle on a VM is older than the policy
+  press.example.org    relay ok     Public read-only
+```
+
+Requests, errors, speed and memory of each site are charts. Only summaries are kept, never single visits.
+
+```
+Monitor                        shop     last 24 hours
+
+  requests    peak 420 a minute at 14:05
+  errors      0.3%
+  speed       38 ms (p50), 140 ms (p95)
+  memory      212 MB
+  surge       1 event, 13:58 to 14:20
+```
+
+**Two versions online.** Page Proxy keeps two versions of a site online during a rollout and sends a share of the visitors to the new one. If the new one fails more often than the old one, Page Proxy goes back by itself.
+
+```
+Versions                       shop
+
+  v15   10% of visitors   errors 0.4%   rollout step 2 of 4
+  v14   90% of visitors   errors 0.1%   live
+
+  [ Start rollout ]   [ Promote ]   [ Pause ]   [ Rollback ]
+```
+
+**Pages kept in memory.** A list names the pages that must always be in memory. Page Proxy keeps room free for a page that suddenly becomes popular.
+
+```
+Health                         Pages VM 1
+
+  relay worker      up, last report 12 s ago
+  backend           reachable, 38 ms (p50), 140 ms (p95)
+  errors            0.3%
+  limit hits        0
+  cache use         212 MB of 512 MB
+  certificate       valid for 61 more days
+```
+
 ## Who may visit
 
-One of five sign-in modes is picked in AzWorkspace. The page calls one function, `azl.signIn()`. It never handles a token.
+One of six sign-in modes is picked in AzWorkspace. The page calls one function, `azl.signIn()`. It never handles a token.
 
 - Anonymous.
 - An identity provider that the owner already runs.
 - Passkeys at the site.
 - Team members only.
 - Key as account.
+- The site's own users.
+
+With the site's own users, the admin names the table, the id column, the login column, the hash column and the hash kind (bcrypt, argon2id or phpass). The relay reads the row, checks the password on the server, and makes a token whose claims come from the row. The hash never reaches a browser. `azproxy package` rewrites the password checks of an old app into this call.
+
+A token lives 15 minutes and carries the claims the admin chooses, such as `user.id`, `user.email` and `user.group`.
 
 ## Reference
 
