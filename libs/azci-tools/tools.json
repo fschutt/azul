@@ -2799,6 +2799,50 @@
       ],
       "commands": ["arch", "b2sum", "base32", "base64", "basename", "basenc", "cat", "chgrp", "chmod", "chown", "cksum", "comm", "cp", "csplit", "cut", "date", "dd", "df", "dir", "dircolors", "dirname", "du", "echo", "env", "expand", "expr", "factor", "false", "fmt", "fold", "groups", "head", "hostid", "hostname", "id", "install", "join", "kill", "link", "ln", "logname", "ls", "md5sum", "mkdir", "mkfifo", "mknod", "mktemp", "mv", "nl", "nohup", "nproc", "numfmt", "od", "paste", "pathchk", "pinky", "pr", "printenv", "printf", "ptx", "pwd", "readlink", "realpath", "rm", "rmdir", "seq", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shred", "shuf", "sleep", "sort", "split", "stat", "stty", "sum", "sync", "tac", "tail", "tee", "test", "timeout", "touch", "tr", "true", "truncate", "tsort", "tty", "uname", "unexpand", "uniq", "unlink", "uptime", "users", "vdir", "wc", "who", "whoami", "yes"],
       "smoke": {"entrypoint": "ls", "args": ["-1", "/coreutils/bin"], "expect": "sha256sum"}
+    },
+    {
+      "name": "wasix-sysroot-azlin4",
+      "version": "2026-10-02.1-azlin4",
+      "needed_by": "wasixcc builds of programs that fork or get signals they did not ask for (a SIGCHLD before any sigaction trapped with uninitialized element; SIG_IGN was called as a function) on top of the fixes of wasix-sysroot-azlin3: the five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 13 patches. Every program exports __wasix_signal_defaults_safe, so an engine may deliver SIGCHLD to it. The pin line azlin4 in pin_wasixcc.sh reads this row. Programs built with it run on stock Wasmer: the patches add no import (WASIX-LIBC 2026-12-19, run WASIXLIBC8b)",
+      "get": "build",
+      "sysroot": {
+        "source": {
+          "url": "https://codeload.github.com/wasix-org/wasix-libc/tar.gz/refs/tags/v2026-10-02.1",
+          "sha256": "517e077aec125d5a37e50946375990076c82e198408b8f983fa541c3467b9ee9",
+          "tag": "v2026-10-02.1",
+          "commit": "2025b44a5d2eb22b64ecdbf1bb16f3e7699dfb60",
+          "released": "2026-10-02"
+        },
+        "build": "wasix-libc/build.sh",
+        "smoke": "wasix-libc/smoke.sh",
+        "sha256": {
+          "sysroot": "a52381798c8e72662c100e9d678654d6f22d3f83a8f321745b346a24ecb8458f",
+          "sysroot-eh": "b13bafbe3791b7fd3ff8a93267c0ee21959cf525c2fe06e50154115ce91b5a2d",
+          "sysroot-ehpic": "19f02021933e7d6ac82d9d21d89aadece0bacfa29368720827522b0b07ccb1be",
+          "sysroot-exnref-eh": "60871fb63b9507bae1a0d7854818f31e5127a123eabe4301282a9a86382f92dd",
+          "sysroot-exnref-ehpic": "b6186d96eec5081bb1dfd9f15837ebd232f2c3164aa0ef250bd4a0687f675c01"
+        },
+        "bundle_sha256": "f1ec283d85f427fc28ea310d31ec81a07ea4a4adecc3e60a73df10f97690b03f"
+      },
+      "layout": "one tar: wasix-sysroot-azlin4/<variant>.tar.gz for sysroot, sysroot-eh, sysroot-ehpic, sysroot-exnref-eh and sysroot-exnref-ehpic, each in the layout of the release asset (wasix-sysroot/sysroot/...): the release sysroot with our include/, lib/wasm32-wasi/ and share/",
+      "usage": ". libs/azci-tools/pins.sh; . libs/azci-tools/pin_wasixcc.sh; azci_pin_wasixcc <dir>; azci_pin_wasixcc_line azlin4 <dir>/azlin4; WASIXCC_SYSROOT_PREFIX=$AZCI_WASIXCC_AZLIN4_PREFIX wasixcc ...; a row of tools.json takes it with \"wasixcc_pin\": \"azlin4\"",
+      "license": "wasix-libc: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with parts under MIT (musl), BSD-2-Clause (cloudlibc) and CC0 (dlmalloc); libc++, libc++abi, libunwind, compiler-rt of the release sysroots: Apache-2.0 WITH LLVM-exception",
+      "patches": [
+        {"file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch", "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198", "upstream": "https://github.com/fschutt/wasix-libc/pull/1", "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch", "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb", "upstream": "https://github.com/fschutt/wasix-libc/pull/2", "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch", "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae", "upstream": "https://github.com/fschutt/wasix-libc/pull/3", "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch", "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a", "upstream": "https://github.com/fschutt/wasix-libc/pull/4", "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch", "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f", "upstream": "https://github.com/fschutt/wasix-libc/pull/5", "why": "gettid was declared only for Linux and not built; it is now declared and built."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch", "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54", "upstream": "https://github.com/fschutt/wasix-libc/pull/6", "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch", "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f", "upstream": "https://github.com/fschutt/wasix-libc/pull/7", "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch", "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f", "upstream": "https://github.com/fschutt/wasix-libc/pull/8", "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch", "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79", "upstream": "https://github.com/fschutt/wasix-libc/pull/9", "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch", "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307", "upstream": "https://github.com/fschutt/wasix-libc/pull/10", "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0011-time-read-TZ-strings-and-zoneinfo-files-in-tzset.patch", "sha384": "81ed04f2608741b852b226f0bf5963332ceb896189b8146a79b40b9f8f591938490cccdfb87450cc095b8bb176678c9b", "upstream": "https://github.com/fschutt/wasix-libc/pull/11", "why": "tzset was a stub, so localtime, mktime and strftime always used UTC; TZ strings and zoneinfo files now work (a bare TZ such as EST5EDT and DST without rules as glibc does)."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0012-statvfs-statfs-report-a-pseudo-file-system-instead-o.patch", "sha384": "3c155adb97a2b797f0ba866620593faca8b56dc62f591396c590bff7b5344189622cdc37efabec3fba6aac6b663ecac3", "upstream": "https://github.com/fschutt/wasix-libc/pull/12", "why": "statvfs and fstatvfs failed with ENOSYS and statfs/fstatfs were stubs; they now report a pseudo file system as Linux does for proc: block size 4096, NAME_MAX, fsid = st_dev, f_type WASX, all counts 0."},
+        {"file": "libs/azci-tools/wasix-libc/patches/0013-signal-never-call-SIG_IGN-or-a-null-default-handler.patch", "sha384": "acae849fa9bfe76ee8f064f17beb025bdb4e2f77ed9c56f6eb78bee2b0e37afcc80fdcede98f1747c268fd1933b1bc55", "upstream": "https://github.com/fschutt/wasix-libc/pull/13", "why": "signal delivery called a null default handler before the first sigaction (every program registers the callback at startup, and every fork child) and called SIG_IGN as a function; now SIG_IGN never runs, CHLD/URG/WINCH are ignored by default, other defaults use the POSIX actions, and the startup files export the marker __wasix_signal_defaults_safe."}
+      ],
+      "smoke": {"note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer", "expect": "smoke: 2 of 2 programs ok"}
     }
   ]
 }

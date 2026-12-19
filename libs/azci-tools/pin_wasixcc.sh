@@ -56,7 +56,8 @@ azci_pin_wasixcc() {
 
 # The lines of patched sysroots: the same clang and binaryen, and the sysroots of wasix-libc v2026-10-02.1 with our patches (wasix-libc/patches,
 # built by wasix-libc/build.sh). azlin1 is patches 0001-0010 (store row wasix-sysroot-azlin1), azlin2 adds 0011, time zones (wasix-sysroot-azlin2),
-# azlin3 adds 0012, statvfs and statfs of a pseudo file system (wasix-sysroot-azlin3). A line is pinned by its four AZCI_WASIXCC_<LINE>_* values.
+# azlin3 adds 0012, statvfs and statfs of a pseudo file system (wasix-sysroot-azlin3),
+# azlin4 adds 0013, signal delivery without SIG_IGN calls or a null default handler (wasix-sysroot-azlin4). A line is pinned by its four AZCI_WASIXCC_<LINE>_* values.
 # The store keeps the five sysroots of a line as one tar (wasix-libc/bundle.py, top folder = the row name), read from the tools store in parts of
 # 1 MiB; its sha256 and then each sysroot's are checked. A row of tools.json takes a line with "wasixcc_pin": "<line>"; the other rows keep
 # the release sysroots above.
@@ -86,6 +87,14 @@ sysroot-eh aac38141dcdc5af0f0112cc9143015e2f94b7bca46668994d2020be6b856e71e
 sysroot-ehpic 64d94f48f2ddca575e5fb77329b7bc869b78287637888fe41979893731e28959
 sysroot-exnref-eh 92ecaf699b6f3e4cdea2a70d73b198f9e6ca884eec6b4c9cdcfe0b95cdd055d4
 sysroot-exnref-ehpic e05ccf414e35e068139a84bb9d38e6eb54722fbb71738b9e0d9ddba4fcacd8da"
+AZCI_WASIXCC_AZLIN4_BLOB=https://tools.azlin.io/v1/blobs/sha384-367d946ee761b3f1ed7b6184cca5a4699d6ce59afbcd4367a06615844b7ad6b6b5f21d00dbb2c76c0a81a8b86bc205cb
+AZCI_WASIXCC_AZLIN4_SHA256=f1ec283d85f427fc28ea310d31ec81a07ea4a4adecc3e60a73df10f97690b03f
+AZCI_WASIXCC_AZLIN4_SIZE=30177280
+AZCI_WASIXCC_AZLIN4_SYSROOTS="sysroot a52381798c8e72662c100e9d678654d6f22d3f83a8f321745b346a24ecb8458f
+sysroot-eh b13bafbe3791b7fd3ff8a93267c0ee21959cf525c2fe06e50154115ce91b5a2d
+sysroot-ehpic 19f02021933e7d6ac82d9d21d89aadece0bacfa29368720827522b0b07ccb1be
+sysroot-exnref-eh 60871fb63b9507bae1a0d7854818f31e5127a123eabe4301282a9a86382f92dd
+sysroot-exnref-ehpic b6186d96eec5081bb1dfd9f15837ebd232f2c3164aa0ef250bd4a0687f675c01"
 
 azci_pin_wasixcc_line() {
   local line=$1 dir=$2 key blob sha256 size sysroots top tar first last name sha
