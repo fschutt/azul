@@ -212,7 +212,8 @@ fn the_h1_hash_is_the_one_of_the_go_command() {
 
 #[test]
 fn output_names_that_an_entry_refuses_are_sanitized_and_the_entry_reads_back() {
-    assert_eq!(output_name("foo_bar-1.0-py3-none-any.whl"), "foo-bar-1.0-py3-none-any.whl");
+    assert_eq!(output_name("foo_bar-1.0-py3-none-any.whl"), "foo_bar-1.0-py3-none-any.whl", "an underscore is a valid output name");
+    assert_eq!(output_name("a b~c-1.0.whl"), "a-b-c-1.0.whl");
     assert_eq!(output_name("@scope/pkg-1.0.0.tgz"), "-scope-pkg-1.0.0.tgz");
     assert_eq!(output_name(".hidden"), "-.hidden");
     assert_eq!(output_name(""), "-");
@@ -318,7 +319,7 @@ fn pip_files_go_from_a_wheelhouse_to_the_cache_folder_and_into_a_find_links_fold
     assert_eq!((report.pins, report.stored, report.absent, report.refused), (2, 1, 1, 0), "{:?}", report.lines);
     let entry = chain.local.read_entries().pop().unwrap();
     assert_eq!(entry.crate_name, "foo_bar-1.0-py3-none-any.whl");
-    assert_eq!(entry.outputs[0].name, "foo-bar-1.0-py3-none-any.whl");
+    assert_eq!(entry.outputs[0].name, "foo_bar-1.0-py3-none-any.whl");
 
     let project = dir.join("project");
     put(&project.join("requirements.txt"), lock.as_bytes());
