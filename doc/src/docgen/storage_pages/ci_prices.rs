@@ -2,7 +2,7 @@
 //!
 //! CI is sold at cost: the price of a vCPU-minute is what our servers cost, shared out at a stated use. The estimator runs in
 //! the page (plain JavaScript, no request): builds per month, minutes per build on GitHub today, vCPUs and the gigabytes of
-//! logs and artifacts give our cost with the measured speed-up of the cache, the cost of the same minutes at five other forges,
+//! logs and artifacts give our cost with the measured speed-up of the cache, the cost of the same minutes at eight other rows of runners,
 //! and the Drive plan for the logs and artifacts. Every price is net (EU businesses, reverse charge).
 
 use super::SDK_PLANS;
@@ -53,22 +53,86 @@ pub const SPEEDUP_HIGH: f64 = 3.0;
 /// https://www.ecb.europa.eu/stats/exchange/eurofxref/shared/pdf/2026/12/20261214.pdf
 pub const USD_PER_EUR: f64 = 1.0754;
 
-/// The list price of the other forges in USD per vCPU-minute, Linux x86-64, read 2026-12-19:
-/// - GitHub Actions: 2-core runner 0.006 USD a minute, https://docs.github.com/en/billing/reference/actions-runner-pricing
+/// The runner sizes a price row gives, in vCPUs. A build of `v` vCPUs takes the smallest size of at least `v`; above the
+/// largest, the price of the largest grows with the vCPUs.
+pub const SIZES: [u32; 4] = [2, 4, 8, 16];
+
+/// One row of the other forges: the list price of a Linux x86-64 runner of each of [`SIZES`] in USD a minute.
+#[derive(Debug, Clone, Copy)]
+pub struct Forge {
+    pub name: &'static str,
+    pub usd_per_minute: [f64; 4],
+    /// RunsOn: the AWS runner, plus the licence and the control plane ([`RUNS_ON`]). Its name is a word with a key.
+    pub runs_on: bool,
+}
+
+const fn flat(usd_per_vcpu_minute: f64) -> [f64; 4] {
+    [usd_per_vcpu_minute * 2.0, usd_per_vcpu_minute * 4.0, usd_per_vcpu_minute * 8.0, usd_per_vcpu_minute * 16.0]
+}
+
+/// The list prices of the other forges, read 2026-12-19. Every row prices the same minutes as the input: no row assumes a
+/// speed of its own.
+/// - GitHub Actions: 2-core 0.006, 4-core 0.012, 8-core 0.022, 16-core 0.042 USD a minute,
+///   https://docs.github.com/en/billing/reference/actions-runner-pricing
 /// - GitLab SaaS: 10 USD per 1,000 compute minutes, small runner (2 vCPU) cost factor 1, https://about.gitlab.com/pricing/ and
 ///   https://docs.gitlab.com/ci/pipelines/compute_minutes/
 /// - Bitbucket Pipelines: 10 USD per 1,000 build minutes, a 2x step (4 cores) counts 2 minutes a minute,
 ///   https://www.atlassian.com/software/bitbucket/pricing and https://bitbucket.org/product/en/features/pipelines
 /// - CircleCI: Docker medium (2 vCPU) 10 credits a minute, 15 USD per 25,000 credits, https://circleci.com/pricing/
-/// - Buildkite hosted agents: Linux 0.004 USD per vCPU-minute (Small, 2 vCPU: 0.008 a minute),
-///   https://buildkite.com/platform/pipelines/hosting-options/linux-hosted-agents/
-pub static FORGES: &[(&str, f64)] = &[
-    ("GitHub Actions", 0.006 / 2.0),
-    ("GitLab SaaS", 0.010 / 2.0),
-    ("Bitbucket Pipelines", 0.010 * 2.0 / 4.0),
-    ("CircleCI", 10.0 * 15.0 / 25_000.0 / 2.0),
-    ("Buildkite", 0.004),
+/// - Buildkite hosted agents: Linux 0.004 USD per vCPU-minute, https://buildkite.com/platform/pipelines/hosting-options/linux-hosted-agents/
+/// - Ubicloud: Standard 0.0012 / 0.0025 / 0.0050 / 0.0100, Premium 0.0020 / 0.0040 / 0.0080 / 0.0160 USD a minute for 2 / 4 / 8 / 16
+///   vCPU, https://www.ubicloud.com/use-cases/github-actions (official page, 2026-12-19, pasted by the owner)
+/// - RunsOn: AWS us-east-1 spot runner 0.0009 / 0.0017 / 0.0022 / 0.0048 USD a minute for 2 / 4 / 8 / 16 cpu, plus licence and
+///   control plane ([`RUNS_ON`]), https://runs-on.com/pricing/ (official page, 2026-12-19, pasted by the owner)
+pub static FORGES: &[Forge] = &[
+    Forge { name: "GitHub Actions", usd_per_minute: [0.006, 0.012, 0.022, 0.042], runs_on: false },
+    Forge { name: "GitLab SaaS", usd_per_minute: flat(0.010 / 2.0), runs_on: false },
+    Forge { name: "Bitbucket Pipelines", usd_per_minute: flat(0.010 * 2.0 / 4.0), runs_on: false },
+    Forge { name: "CircleCI", usd_per_minute: flat(10.0 * 15.0 / 25_000.0 / 2.0), runs_on: false },
+    Forge { name: "Buildkite", usd_per_minute: flat(0.004), runs_on: false },
+    Forge { name: "Ubicloud Standard", usd_per_minute: [0.0012, 0.0025, 0.0050, 0.0100], runs_on: false },
+    Forge { name: "Ubicloud Premium", usd_per_minute: [0.0020, 0.0040, 0.0080, 0.0160], runs_on: false },
+    Forge { name: "RunsOn", usd_per_minute: [0.0009, 0.0017, 0.0022, 0.0048], runs_on: true },
 ];
+
+/// What RunsOn adds to the AWS runner (https://runs-on.com/pricing/, 2026-12-19).
+pub struct RunsOn {
+    /// The licence by launches a month (one launch per job): `(launches below, USD a year)`, the last tier has no upper end.
+    pub licence: [(f64, f64); 4],
+    /// The AWS control plane, USD a month.
+    pub control_plane_usd_month: f64,
+    /// Each job is billed 30 seconds more than it runs, and at least one minute (the setup of RunsOn's own example).
+    pub extra_minutes_per_job: f64,
+    pub min_minutes_per_job: f64,
+}
+
+pub static RUNS_ON: RunsOn = RunsOn {
+    licence: [(50_000.0, 350.0), (200_000.0, 1_050.0), (500_000.0, 2_100.0), (f64::INFINITY, 4_200.0)],
+    control_plane_usd_month: 7.02,
+    extra_minutes_per_job: 0.5,
+    min_minutes_per_job: 1.0,
+};
+
+/// The price of a runner of `vcpus` in USD a minute: the smallest size of at least `vcpus`, or the largest grown with the vCPUs.
+pub fn usd_per_minute(forge: &Forge, vcpus: f64) -> f64 {
+    for (i, size) in SIZES.iter().enumerate() {
+        if vcpus <= f64::from(*size) {
+            return forge.usd_per_minute[i];
+        }
+    }
+    forge.usd_per_minute[3] * vcpus / f64::from(SIZES[3])
+}
+
+/// A month at `forge` in USD: `builds` builds (jobs) of `minutes` minutes on `vcpus` vCPUs. The script of the page does the same.
+pub fn month_usd(forge: &Forge, builds: f64, minutes: f64, vcpus: f64) -> f64 {
+    let price = usd_per_minute(forge, vcpus);
+    if !forge.runs_on {
+        return builds * minutes * price;
+    }
+    let billed = (minutes + RUNS_ON.extra_minutes_per_job).max(RUNS_ON.min_minutes_per_job);
+    let licence = RUNS_ON.licence.iter().find(|(below, _)| builds < *below).map_or(0.0, |(_, year)| year / 12.0);
+    builds * billed * price + licence + RUNS_ON.control_plane_usd_month
+}
 
 /// The values the estimator starts with.
 pub const START_BUILDS: u32 = 400;
@@ -94,7 +158,8 @@ static WORDS: &[(&str, &str)] = &[
     ("est-storage", "Drive plan for logs and artifacts"),
     ("est-others", "The same minutes elsewhere"),
     ("est-on-request", "on request"),
-    ("est-rates", "List prices per vCPU-minute, at 1 EUR = 1.0754 USD."),
+    ("est-runs-on", "RunsOn (AWS spot + licence)"),
+    ("est-rates", "List prices of a runner of that size, at 1 EUR = 1.0754 USD."),
 ];
 
 fn key(what: &str) -> String {
@@ -136,11 +201,29 @@ pub fn plans_net() -> Vec<(f64, f64)> {
 /// The data of the script, as JSON.
 fn data_json() -> String {
     let plans: Vec<String> = plans_net().iter().map(|(gb, eur)| format!("[{gb},{eur}]")).collect();
-    let forges: Vec<String> = FORGES.iter().map(|(_, usd)| format!("{}", usd / USD_PER_EUR)).collect();
+    let forges: Vec<String> = FORGES
+        .iter()
+        .map(|f| {
+            let eur: Vec<String> = f.usd_per_minute.iter().map(|usd| format!("{}", usd / USD_PER_EUR)).collect();
+            format!("{{\"s\":[{}],\"ro\":{}}}", eur.join(","), f.runs_on)
+        })
+        .collect();
+    let licence: Vec<String> = RUNS_ON
+        .licence
+        .iter()
+        .map(|(below, year)| format!("[{},{}]", if below.is_finite() { format!("{below}") } else { "1e300".into() }, year / 12.0 / USD_PER_EUR))
+        .collect();
+    let sizes: Vec<String> = SIZES.iter().map(u32::to_string).collect();
     format!(
-        "{{\"rate\":{EUR_PER_VCPU_MINUTE},\"lo\":{SPEEDUP_LOW},\"hi\":{SPEEDUP_HIGH},\"plans\":[{}],\"forges\":[{}]}}",
+        "{{\"rate\":{EUR_PER_VCPU_MINUTE},\"lo\":{SPEEDUP_LOW},\"hi\":{SPEEDUP_HIGH},\"plans\":[{}],\"sizes\":[{}],\"forges\":[{}],\
+         \"ro\":{{\"lic\":[{}],\"cp\":{},\"extra\":{},\"min\":{}}}}}",
         plans.join(","),
-        forges.join(",")
+        sizes.join(","),
+        forges.join(","),
+        licence.join(","),
+        RUNS_ON.control_plane_usd_month / USD_PER_EUR,
+        RUNS_ON.extra_minutes_per_job,
+        RUNS_ON.min_minutes_per_job,
     )
 }
 
@@ -187,8 +270,9 @@ fn row_html(label_html: &str, out_id: &str) -> String {
 /// The section: the price, its formula, the line about the Drive, then the estimator.
 pub fn section_html() -> String {
     let mut others = String::new();
-    for (i, (name, _)) in FORGES.iter().enumerate() {
-        others.push_str(&row_html(&format!("<span translate=\"no\">{}</span>", esc(name)), &format!("ci-est-f{i}")));
+    for (i, forge) in FORGES.iter().enumerate() {
+        let label = if forge.runs_on { word("est-runs-on") } else { format!("<span translate=\"no\">{}</span>", esc(forge.name)) };
+        others.push_str(&row_html(&label, &format!("ci-est-f{i}")));
     }
     format!(
         "<section class=\"pf-section ci-prices\" id=\"{ANCHOR}\" aria-labelledby=\"ci-prices-title\">\n\
@@ -252,7 +336,18 @@ fn script() -> String {
            for (var i = 0; i < D.plans.length; i++) {{ if (D.plans[i][0] >= gb) {{ plan = D.plans[i]; break; }} }}\n\
            put('ci-est-storage', plan ? (plan[0] >= 1000 ? num.format(plan[0] / 1000) + ' TB' : plan[0] + ' GB') + ': ' + eur.format(plan[1])\n\
              : document.getElementById('ci-est-request').textContent);\n\
-           for (var f = 0; f < D.forges.length; f++) {{ put('ci-est-f' + f, eur.format(vcpuMin * D.forges[f])); }}\n\
+           var b = v('ci-est-builds'), m = v('ci-est-minutes'), c = v('ci-est-vcpus');\n\
+           for (var f = 0; f < D.forges.length; f++) {{\n\
+             var F = D.forges[f], p = F.s[F.s.length - 1] * c / D.sizes[D.sizes.length - 1];\n\
+             for (var k = 0; k < D.sizes.length; k++) {{ if (c <= D.sizes[k]) {{ p = F.s[k]; break; }} }}\n\
+             var cost = b * m * p;\n\
+             if (F.ro) {{\n\
+               var lic = 0;\n\
+               for (var t = 0; t < D.ro.lic.length; t++) {{ if (b < D.ro.lic[t][0]) {{ lic = D.ro.lic[t][1]; break; }} }}\n\
+               cost = b * Math.max(m + D.ro.extra, D.ro.min) * p + lic + D.ro.cp;\n\
+             }}\n\
+             put('ci-est-f' + f, eur.format(cost));\n\
+           }}\n\
          }}\n\
          var box = document.getElementById('ci-est');\n\
          box.addEventListener('input', run);\n\

@@ -23,13 +23,55 @@ fn the_speed_up_is_the_measured_range() {
 }
 
 #[test]
-fn the_forges_are_priced_per_vcpu_minute_and_dearer_than_ours() {
-    let names: Vec<&str> = FORGES.iter().map(|(n, _)| *n).collect();
-    assert_eq!(names, ["GitHub Actions", "GitLab SaaS", "Bitbucket Pipelines", "CircleCI", "Buildkite"]);
-    for (name, usd) in FORGES {
-        assert!(*usd >= 0.002 && *usd <= 0.01, "{name}: {usd} USD per vCPU-minute");
-        assert!(usd / USD_PER_EUR > EUR_PER_VCPU_MINUTE, "{name}");
+fn the_forges_are_the_listed_rows_with_a_price_for_every_size() {
+    let names: Vec<&str> = FORGES.iter().map(|f| f.name).collect();
+    assert_eq!(
+        names,
+        ["GitHub Actions", "GitLab SaaS", "Bitbucket Pipelines", "CircleCI", "Buildkite", "Ubicloud Standard", "Ubicloud Premium", "RunsOn"]
+    );
+    assert_eq!(FORGES.iter().filter(|f| f.runs_on).count(), 1);
+    for forge in FORGES {
+        for (i, size) in SIZES.iter().enumerate() {
+            let per_vcpu = forge.usd_per_minute[i] / f64::from(*size);
+            assert!((0.0002..=0.01).contains(&per_vcpu), "{}: {per_vcpu} USD per vCPU-minute at {size}", forge.name);
+        }
+        assert!(forge.usd_per_minute.windows(2).all(|w| w[0] <= w[1]), "{}: a larger runner costs at least as much", forge.name);
     }
+}
+
+fn forge(name: &str) -> &'static Forge {
+    FORGES.iter().find(|f| f.name == name).unwrap()
+}
+
+#[test]
+fn a_build_takes_the_smallest_runner_that_fits_and_grows_above_the_largest() {
+    let github = forge("GitHub Actions");
+    assert_eq!(usd_per_minute(github, 1.0), 0.006);
+    assert_eq!(usd_per_minute(github, 4.0), 0.012);
+    assert_eq!(usd_per_minute(github, 6.0), 0.022);
+    assert_eq!(usd_per_minute(github, 16.0), 0.042);
+    assert!((usd_per_minute(github, 32.0) - 0.084).abs() < 1e-12);
+    // the same minutes everywhere: no row changes the minutes of a build
+    assert!((month_usd(github, 400.0, 12.0, 4.0) - 400.0 * 12.0 * 0.012).abs() < 1e-9);
+    assert!((month_usd(forge("Ubicloud Premium"), 100.0, 10.0, 8.0) - 100.0 * 10.0 * 0.008).abs() < 1e-9);
+}
+
+#[test]
+fn runs_on_matches_its_own_example_of_130_58_usd_a_month() {
+    // https://runs-on.com/pricing/ (2026-12-19): 10,000 jobs of 5 minutes on 4 vCPU (m8a.xlarge), each billed 30 s more,
+    // Starter licence 350 / 12 = 29.17, AWS runners 94.39, control plane 7.02: 130.58 USD a month. The page computes the runners
+    // with the unrounded spot price (94.39 / 55,000 minutes = 0.001716); the listed 0.0017 gives 93.50, so the total here is
+    // 129.69, within 1 % of the page.
+    let total = month_usd(forge("RunsOn"), 10_000.0, 5.0, 4.0);
+    assert!((total - 129.69).abs() < 0.01, "{total}");
+    assert!((total - 130.58).abs() / 130.58 < 0.01, "{total} against the page's 130.58");
+    // the licence follows the launches a month
+    let runs_on = forge("RunsOn");
+    let runners = |builds: f64| builds * 5.5 * 0.0017;
+    assert!((month_usd(runs_on, 60_000.0, 5.0, 4.0) - runners(60_000.0) - 1_050.0 / 12.0 - 7.02).abs() < 1e-6);
+    assert!((month_usd(runs_on, 300_000.0, 5.0, 4.0) - runners(300_000.0) - 2_100.0 / 12.0 - 7.02).abs() < 1e-6);
+    // a job is billed at least one minute
+    assert!((month_usd(runs_on, 100.0, 0.25, 2.0) - 100.0 * 1.0 * 0.0009 - 350.0 / 12.0 - 7.02).abs() < 1e-9);
 }
 
 #[test]
@@ -52,7 +94,7 @@ fn the_section_goes_under_the_top_band_and_links_the_sheet() {
     let prices = html.find("id=\"prices\"").unwrap();
     assert!(hero_end < prices && prices < html.find(">next<").unwrap(), "{html}");
     assert_eq!(insert(&html, link).unwrap().matches(link).count(), 1, "the sheet is linked once");
-    for id in ["ci-est-builds", "ci-est-minutes", "ci-est-vcpus", "ci-est-gb", "ci-est-speed", "ci-est-ours", "ci-est-storage", "ci-est-f4"] {
+    for id in ["ci-est-builds", "ci-est-minutes", "ci-est-vcpus", "ci-est-gb", "ci-est-speed", "ci-est-ours", "ci-est-storage", "ci-est-f4", "ci-est-f7"] {
         assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
     }
     assert!(html.contains("net, reverse charge for EU businesses"));

@@ -91,7 +91,8 @@ pp-ci-est-ours = WASM CI, mit Cache
 pp-ci-est-storage = Drive-Tarif für Logs und Artefakte
 pp-ci-est-others = Dieselben Minuten anderswo
 pp-ci-est-on-request = auf Anfrage
-pp-ci-est-rates = Listenpreise pro vCPU-Minute, umgerechnet mit 1 EUR = 1,0754 USD.
+pp-ci-est-runs-on = RunsOn (AWS Spot + Lizenz)
+pp-ci-est-rates = Listenpreise eines Runners dieser Größe, umgerechnet mit 1 EUR = 1,0754 USD.
 pp-sdk-uc-sync-folder-name = Ordner über Geräte hinweg synchronisieren
 pp-sdk-uc-background-sync-name = Im Hintergrund synchronisieren
 pp-sdk-uc-estimate-sync-name = Vorschau der Sync-Übertragungen
