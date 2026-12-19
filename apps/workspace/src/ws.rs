@@ -472,6 +472,8 @@ pub(crate) enum Sheet {
     Buy(crate::ws_buy::BuySheet),
     /// A form or a question of the stores of secrets (the Stores tab of the Runners section).
     Secrets(crate::ws_secrets::SecretSheet),
+    /// A sheet of the SSH keys (the removal of an old key).
+    Ssh(crate::ws_sshkeys::SshSheet),
     /// The counted steps of the install of a program on a server.
     Programs(crate::ws_programs::ProgramSheet),
     /// A network, or a form or a question about one.
@@ -642,6 +644,8 @@ pub(crate) struct Ws {
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
     pub(crate) mesh_ui: crate::ws_mesh::MeshUi,
+    /// The SSH keys: the company of the steps, the audit, the keys being moved.
+    pub(crate) ssh_ui: crate::ws_sshkeys::SshUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
     /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
@@ -752,6 +756,7 @@ impl Ws {
             networks_ui: crate::ws_networks::NetworksUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
+            ssh_ui: crate::ws_sshkeys::SshUi::default(),
             outbox: Vec::new(),
             login: crate::ws_login::LoginUi::default(),
             login_art: None,

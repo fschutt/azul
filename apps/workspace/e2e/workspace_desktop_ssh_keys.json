@@ -1,0 +1,211 @@
+[
+  {
+    "name": "azworkspace_desktop_ssh_keys",
+    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the sheet to add a server with the new key, its QR code and where each company takes it; the keys page with the post-quantum key and the old one; the question before the old key is removed; the check of the keys on this computer.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-add-server"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-qr"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-paste-worldstream"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-paste-steps"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-paste-checked"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "add-server"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Add a server: the new key with its QR code, the companies to pick, the steps for Worldstream and the day they were checked"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-upgraded"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-keys"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Keys: the server signs in with a post-quantum key, the old Ed25519 key with Remove the old key"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-remove-classical"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-classical-remove"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "ssh-remove-classical"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Remove the old key: the question, before the server opens only with the post-quantum key"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-audit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-keys"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-audit-run"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-audit-key-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-audit-finding-0"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
