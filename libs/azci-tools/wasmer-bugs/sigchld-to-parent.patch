@@ -1,0 +1,143 @@
+WASIX sends SIGCHLD to the parent when a child process exits (fork links the parent; set_pid sets the inner pid, so getppid is right). libuv parents waiting in poll() wake; CMake execute_process no longer hangs.
+fschutt/wasmer fix/wasix-sigchld-to-parent at 5b1943d870bb (two commits, draft PR #16 of the fork). Applies to wasmer v7.6.0 (5684dea91d). Tested: WASMERCHLD (probe ok with the branch CLI, red with 7.6.0), WASMERCHLD2 (unit tests).
+
+diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
+index 94e3850..728b667 100644
+--- a/lib/wasix/src/os/task/control_plane.rs
++++ b/lib/wasix/src/os/task/control_plane.rs
+@@ -217,6 +217,39 @@ mod tests {
+ 
+     use super::*;
+ 
++    /// A child's exit sends SIGCHLD to its parent's main thread. libuv waits
++    /// for that signal in poll() before it reaps a child with waitpid.
++    #[test]
++    fn child_exit_sends_sigchld_to_the_parent() {
++        use std::sync::Arc;
++        use wasmer_wasix_types::types::Signal;
++
++        let p = WasiControlPlane::new(ControlPlaneConfig {
++            max_task_count: None,
++            enable_asynchronous_threading: false,
++            enable_exponential_cpu_backoff: None,
++        });
++        let layout = WasiMemoryLayout::default();
++        let parent = p.new_process(ModuleHash::random()).unwrap();
++        let parent_main = parent
++            .new_thread(layout.clone(), ThreadStartType::MainThread)
++            .unwrap();
++        let mut child = p.new_process(ModuleHash::random()).unwrap();
++        child.parent = Some(Arc::downgrade(&parent.inner));
++        let child_main = child
++            .new_thread(layout.clone(), ThreadStartType::MainThread)
++            .unwrap();
++        assert_eq!(child.ppid(), parent.pid());
++
++        child.signal_parent_child_exited();
++        assert!(parent_main.as_thread().has_signal(&[Signal::Sigchld]));
++        assert!(!child_main.as_thread().has_signal(&[Signal::Sigchld]));
++
++        // A process the runtime started has no parent to tell.
++        parent.signal_parent_child_exited();
++        assert!(!child_main.as_thread().has_signal(&[Signal::Sigchld]));
++    }
++
+     /// Simple test to ensure task limits are respected.
+     #[test]
+     fn test_control_plane_task_limits() {
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index 692193f..13bedf4 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -9,7 +9,7 @@ use std::{
+     convert::TryInto,
+     ops::Range,
+     sync::{
+-        Arc, Condvar, Mutex, MutexGuard, RwLock, Weak,
++        Arc, Condvar, Mutex, MutexGuard, Weak,
+         atomic::{AtomicU32, Ordering},
+     },
+     task::Waker,
+@@ -94,8 +94,9 @@ pub struct WasiProcess {
+     pub(crate) pid: WasiProcessId,
+     /// Hash of the module that this process is using
+     pub(crate) module_hash: ModuleHash,
+-    /// List of all the children spawned from this thread
+-    pub(crate) parent: Option<Weak<RwLock<WasiProcessInner>>>,
++    /// The process that forked or spawned this one (for `getppid` and
++    /// SIGCHLD); `None` for a process the runtime started.
++    pub(crate) parent: Option<Weak<(Mutex<WasiProcessInner>, Condvar)>>,
+     /// The inner protected region of the process with a conditional
+     /// variable that is used for coordination such as snapshots.
+     pub(crate) inner: LockableWasiProcessInner,
+@@ -492,6 +493,9 @@ impl WasiProcess {
+ 
+     pub(super) fn set_pid(&mut self, pid: WasiProcessId) {
+         self.pid = pid;
++        // The inner copy is what a child (ppid, SIGCHLD) and the signal
++        // tracing read; it was left at the placeholder 0.
++        self.inner.0.lock().unwrap().pid = pid;
+     }
+ 
+     /// Gets the process ID of this process
+@@ -504,7 +508,7 @@ impl WasiProcess {
+         self.parent
+             .iter()
+             .filter_map(|parent| parent.upgrade())
+-            .map(|parent| parent.read().unwrap().pid)
++            .map(|parent| parent.0.lock().unwrap().pid)
+             .next()
+             .unwrap_or(WasiProcessId(0))
+     }
+@@ -617,6 +621,29 @@ impl WasiProcess {
+         signal_process_internal(&self.inner, signal);
+     }
+ 
++    /// Tells the parent that this process has exited: SIGCHLD to the parent's
++    /// main thread. POSIX parents (libuv, shells) learn of a child's exit this
++    /// way and then reap it with `waitpid`; without it a parent that waits in
++    /// `poll` for the signal never wakes. The signal goes to the parent's own
++    /// thread, not through `signal_process`, which would forward it to the
++    /// parent's children while the parent waits on them.
++    pub fn signal_parent_child_exited(&self) {
++        let Some(parent) = self.parent.as_ref().and_then(|parent| parent.upgrade()) else {
++            return;
++        };
++        let inner = parent.0.lock().unwrap();
++        let main_tid: WasiThreadId = inner.pid.raw().into();
++        trace!(pid = %self.pid, parent = %inner.pid, "signal-parent(Sigchld)");
++        wake_atomic_waiters(&inner, Signal::Sigchld);
++        if let Some(thread) = inner
++            .threads
++            .get(&main_tid)
++            .or_else(|| inner.threads.values().next())
++        {
++            thread.signal(Signal::Sigchld);
++        }
++    }
++
+     /// Registers the shared memory used by this process.
+     pub fn register_memory(&self, memory: impl Into<MemoryOps>) {
+         let mut inner = self.inner.0.lock().unwrap();
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 7a41ba1..4fcc5db 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -299,7 +299,8 @@ impl WasiEnv {
+ 
+     /// Forking the WasiState is used when either fork or vfork is called
+     pub fn fork(&self) -> Result<(Self, WasiThreadHandle), ControlPlaneError> {
+-        let process = self.control_plane.new_process(self.process.module_hash)?;
++        let mut process = self.control_plane.new_process(self.process.module_hash)?;
++        process.parent = Some(Arc::downgrade(&self.process.inner));
+         let handle = process.new_thread(self.layout.clone(), ThreadStartType::MainThread)?;
+ 
+         let thread = handle.as_thread();
+@@ -1376,6 +1377,7 @@ impl WasiEnv {
+                     // Otherwise a pending Sigquit can win the status race and
+                     // make waiters observe a successful exit.
+                     process.terminate(process_exit_code);
++                    process.signal_parent_child_exited();
+                     process.signal_process(Signal::Sigquit);
+                 }
+             })
