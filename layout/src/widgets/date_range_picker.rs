@@ -1,13 +1,13 @@
-//! Date range picker widget - a span of days picked on two months side by
-//! side, with presets for the spans people ask for: a report's period, a
-//! mail search's dates, a booking, the days a calendar shows.
+//! Date range picker widget - a span of days picked on one calendar, with
+//! presets for the spans people ask for: a report's period, a mail search's
+//! dates, a booking, the days a calendar shows.
 //!
 //! ```text
-//!   Today          <  March 2026              April 2026      >
-//!   Yesterday      Mo Tu We Th Fr Sa Su   Mo Tu We Th Fr Sa Su
-//!   Last 7 days                      1          1  2  3  4  5
-//!   Last 30 days    2  3 [4][=][=][=][=]    6  7  8  9 10 11 12
-//!   This month     [=][=][10] 11 12 13 14   ...
+//!   Today          <   March 2026   >
+//!   Yesterday      Mo Tu We Th Fr Sa Su
+//!   Last 7 days                      1
+//!   Last 30 days    2  3 [4][=][=][=][=]
+//!   This month     [=][=][10] 11 12 13 14
 //!   Last month
 //!                  4 Mar 2026 - 10 Mar 2026
 //! ```
@@ -20,20 +20,20 @@
 //! again). A preset picks its span at once.
 //!
 //! THE APP OWNS THE STATE ([`DateRangePickerView`]: the range, the anchor,
-//! the months shown): every action reports a [`DateRangePickerEvent`] whose
+//! the month shown): every action reports a [`DateRangePickerEvent`] whose
 //! `view` is the NEXT view. Anchoring, picking and the preview repaint the
-//! two grids in place, so a picker works before the app stores anything;
-//! turning the months (the header arrows, Page Up / Down, an arrow key past
-//! the second month, a preset in another month) is a rebuild: the grids
-//! hold other days.
+//! grid in place, so a picker works before the app stores anything;
+//! turning the month (the header arrows, Page Up / Down, an arrow key past
+//! the month's ends, a preset in another month) is a rebuild: the grid
+//! holds other days.
 //!
 //! THE CALENDARS ARE THE DATE PICKER'S: the same look (`date_picker_look` of
 //! the theme), the same grid frame (`date_picker::day_grid`), the same week
 //! start ([`DatePickerWeekStart`]) and the same day names for a screen
 //! reader; only the day cells' behaviour is the range picker's.
 //!
-//! KEYBOARD: the days of both months are ONE Tab stop; the arrows move the
-//! focus across both months (Left / Right a day, Up / Down a week, Home /
+//! KEYBOARD: the days of the month are ONE Tab stop; the arrows move the
+//! focus across it (Left / Right a day, Up / Down a week, Home /
 //! End the week's ends), Enter or Space picks the focused day, Page Up /
 //! Down turn the months, Shift+Page Up / Down a year. The presets are
 //! buttons and ONE Tab stop: Up / Down walk them, Home / End go to the
@@ -66,7 +66,7 @@ pub const DATE_RANGE_PICKER_CLASS: &str = "__azul-native-date-range-picker";
 pub const DATE_RANGE_PRESETS_CLASS: &str = "__azul-native-date-range-presets";
 /// One preset.
 pub const DATE_RANGE_PRESET_CLASS: &str = "__azul-native-date-range-preset";
-/// The row of the two months.
+/// The row of the month.
 pub const DATE_RANGE_MONTHS_CLASS: &str = "__azul-native-date-range-months";
 /// One month's calendar.
 pub const DATE_RANGE_MONTH_CLASS: &str = "__azul-native-date-range-month";
@@ -420,7 +420,7 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: DateRangePickerEvent ],
 }
 
-/// A range of days picked on two months, with presets (module docs).
+/// A range of days picked on one calendar, with presets (module docs).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DateRangePicker {
@@ -643,16 +643,11 @@ pub(crate) fn range_text(range: &DateRange) -> String {
     }
 }
 
-/// The summary line under the months: the range shown, or what to do.
+/// The summary line under the calendar: the range shown, the first day alone while the last is still to be picked, and
+/// no words while no day is picked.
 #[must_use]
 pub(crate) fn summary_text(view: &DateRangePickerView, over: Option<DatePickerState>) -> String {
-    match (view.anchor.is_some(), shown_range(view, over)) {
-        (true, Some(r)) if r.start == r.end => {
-            format!("{} \u{2013} pick the last day", day_text(r.start))
-        }
-        (_, Some(r)) => range_text(&r),
-        (_, None) => String::from("Pick the first day"),
-    }
+    shown_range(view, over).map_or_else(String::new, |r| range_text(&r))
 }
 
 // ==== the look ====
@@ -757,19 +752,8 @@ fn day_face(
     }
 }
 
-/// `n` px wide, never shrinking: the spacer opposite a header's one arrow.
-fn spacer(px: f32) -> azul_core::dom::Dom {
-    use crate::widgets::themes::decl;
-    azul_core::dom::Dom::create_div().with_css_props(
-        azul_css::dynamic_selector::CssPropertyWithConditionsVec::from_vec(alloc::vec![
-            decl::px_width(px),
-            decl::no_shrink(),
-        ]),
-    )
-}
-
 impl DateRangePicker {
-    /// Builds the date-range picker DOM (presets, dual calendars, and summary line) styled for the active theme.
+    /// Builds the date-range picker DOM (presets, one calendar, and summary line) styled for the active theme.
     ///
     /// # Returns
     ///
@@ -876,9 +860,10 @@ impl DateRangePicker {
             ]
         };
 
-        // ---- the two months ----
-        let mut months: Vec<Dom> = Vec::with_capacity(2);
-        for (k, (year, month)) in [(view.year, view.month), (ry, rm)].into_iter().enumerate() {
+        // ---- the month: one calendar, both arrows in its header ----
+        let mut months: Vec<Dom> = Vec::with_capacity(1);
+        {
+            let (year, month) = (view.year, view.month);
             let label = crate::widgets::widget_p_with_text(AzString::from(format!(
                 "{} {}",
                 crate::widgets::date_picker::month_name(month),
@@ -888,31 +873,23 @@ impl DateRangePicker {
             .with_css_props(CssPropertyWithConditionsVec::from_vec(
                 look.header_label.clone(),
             ));
-            let header_kids = if k == 0 {
-                alloc::vec![
-                    header_nav_button(
-                        PREV_ARROW,
-                        "Previous month",
-                        on_range_prev as usize,
-                        shared.clone(),
-                        look
-                    ),
-                    label,
-                    spacer(24.0),
-                ]
-            } else {
-                alloc::vec![
-                    spacer(24.0),
-                    label,
-                    header_nav_button(
-                        NEXT_ARROW,
-                        "Next month",
-                        on_range_next as usize,
-                        shared.clone(),
-                        look
-                    ),
-                ]
-            };
+            let header_kids = alloc::vec![
+                header_nav_button(
+                    PREV_ARROW,
+                    "Previous month",
+                    on_range_prev as usize,
+                    shared.clone(),
+                    look
+                ),
+                label,
+                header_nav_button(
+                    NEXT_ARROW,
+                    "Next month",
+                    on_range_next as usize,
+                    shared.clone(),
+                    look
+                ),
+            ];
             let header = Dom::create_div()
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(HEADER_CLASS))
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(look.header.clone()))
@@ -1125,7 +1102,7 @@ impl From<DateRangePicker> for azul_core::dom::Dom {
 
 use azul_core::dom::DomNodeId;
 
-/// Every day cell of both months shown, in order, with its date: from any
+/// Every day cell of the month shown, in order, with its date: from any
 /// day cell up to the months row (day -> week row -> grid -> month -> row),
 /// then each month's grid (its last child) by position. `None` when `cell`
 /// is not in a range picker's grid.
@@ -1364,7 +1341,7 @@ extern "C" fn on_range_day_key(mut data: RefAny, mut info: CallbackInfo) -> Upda
             Update::DoNothing
         }
         None if matches!(key, K::Left | K::Right | K::Up | K::Down) => {
-            // Past the two months: they turn (the app rebuilds).
+            // Past the month's ends: the month turns (the app rebuilds).
             let delta = if matches!(key, K::Left | K::Up) {
                 -1
             } else {
@@ -1729,7 +1706,7 @@ mod dom_tests {
             .collect()
     }
 
-    /// The day cells: March's 31, then April's 30.
+    /// The day cells: March's 31.
     fn days(styled: &StyledDom) -> Vec<usize> {
         with_class(styled, DATE_RANGE_DAY_CLASS)
     }
@@ -1768,16 +1745,16 @@ mod dom_tests {
     }
 
     #[test]
-    fn the_picker_shows_two_months_of_days() {
+    fn the_picker_shows_one_month_of_days() {
         let (s, _) = styled(sample());
-        assert_eq!(days(&s).len(), 31 + 30);
+        assert_eq!(days(&s).len(), 31);
         let all = texts(&sample().with_theme(UiTheme::Flat).dom());
         assert!(all.iter().any(|t| t == "March 2026"), "{all:?}");
-        assert!(all.iter().any(|t| t == "April 2026"), "{all:?}");
+        assert!(!all.iter().any(|t| t == "April 2026"), "{all:?}");
     }
 
     #[test]
-    fn the_days_of_both_months_are_one_tab_stop_on_the_ranges_start() {
+    fn the_days_of_the_month_are_one_tab_stop_on_the_ranges_start() {
         let (s, _) = styled(sample());
         let nodes = s.node_data.as_ref();
         let stops: Vec<usize> = days(&s)
@@ -1807,16 +1784,14 @@ mod dom_tests {
     }
 
     #[test]
-    fn two_clicks_anchor_then_pick_and_repaint_both_months_in_place() {
+    fn two_clicks_anchor_then_pick_and_repaint_the_month_in_place() {
         let (s, log) = styled(empty());
         let all = days(&s);
         let changes = click(&s, all[9]); // 10 March
-        assert_eq!(styles_written(&changes), 61, "every day repainted");
-        assert!(texts_written(&changes)
-            .iter()
-            .any(|t| t == "10 Mar 2026 \u{2013} pick the last day"));
+        assert_eq!(styles_written(&changes), 31, "every day repainted");
+        assert!(texts_written(&changes).iter().any(|t| t == "10 Mar 2026"));
         let changes = click(&s, all[3]); // 4 March
-        assert_eq!(styles_written(&changes), 61);
+        assert_eq!(styles_written(&changes), 31);
         assert!(texts_written(&changes)
             .iter()
             .any(|t| t == "4 Mar 2026 \u{2013} 10 Mar 2026"));
@@ -1849,11 +1824,11 @@ mod dom_tests {
         };
         assert_eq!(styles_written(&hover(14)), 0, "no anchor, no preview");
         let _ = click(&s, all[9]);
-        let changes = hover(31 + 4); // 5 April
-        assert_eq!(styles_written(&changes), 61);
+        let changes = hover(19); // 20 March
+        assert_eq!(styles_written(&changes), 31);
         assert!(texts_written(&changes)
             .iter()
-            .any(|t| t == "10 Mar 2026 \u{2013} 5 Apr 2026"));
+            .any(|t| t == "10 Mar 2026 \u{2013} 20 Mar 2026"));
         assert_eq!(
             log.lock().expect("log").len(),
             1,
@@ -1883,7 +1858,7 @@ mod dom_tests {
     }
 
     #[test]
-    fn page_down_and_the_arrows_past_the_months_turn_them() {
+    fn page_down_and_the_arrows_past_the_month_turn_it() {
         let (s, log) = styled(sample());
         let all = days(&s);
         let _ = rv::press(&s, node(all[0]), VirtualKeyCode::PageDown, &[]).expect("keys");
@@ -1901,15 +1876,15 @@ mod dom_tests {
     }
 
     #[test]
-    fn the_arrow_keys_cross_from_one_month_into_the_next() {
+    fn the_arrow_keys_move_inside_the_month_and_turn_it_past_its_last_day() {
+        let (s, log) = styled(sample());
+        let all = days(&s);
+        let _ = rv::press(&s, node(all[30]), VirtualKeyCode::Right, &[]).expect("keys"); // 31 March
+        let last = log.lock().expect("log").last().copied().expect("an event");
+        assert_eq!(last.kind, DateRangePickerEventKind::Navigated);
+        assert_eq!((last.view.year, last.view.month), (2026, 4), "to April");
         let (s, _) = styled(sample());
         let all = days(&s);
-        let (_, changes) = rv::press(&s, node(all[30]), VirtualKeyCode::Right, &[]).expect("keys"); // 31 March
-        assert_eq!(
-            rv::focus_request(&changes),
-            Some(node(all[31])),
-            "to 1 April"
-        );
         let (_, changes) = rv::press(&s, node(all[3]), VirtualKeyCode::Down, &[]).expect("keys");
         assert_eq!(
             rv::focus_request(&changes),
@@ -2006,3 +1981,7 @@ mod dom_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "date_range_picker_test.rs"]
+mod one_calendar_tests;
