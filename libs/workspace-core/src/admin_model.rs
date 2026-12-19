@@ -519,6 +519,9 @@ pub struct Workspace {
     /// The networks of machines (Pages VMs, runners) and who is in them. Old files have none. Left out of the file while there are none.
     #[serde(default, skip_serializing_if = "crate::networks::Networks::is_empty")]
     pub networks: crate::networks::Networks,
+    /// The databases a provider hosts and the workspace is connected to. Old files have none. Left out of the file while there never was one.
+    #[serde(default, skip_serializing_if = "crate::databases::Databases::is_empty")]
+    pub databases: crate::databases::Databases,
     pub onboarding: Onboarding,
     /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
     #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
@@ -538,7 +541,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default() }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default() }
     }
 }
 
@@ -861,6 +864,8 @@ pub fn load(dir: &Path, limits: &Limits) -> Outcome<Loaded> {
         Ok(mut workspace) => {
             // What was repaired in the groups is said, the first thing only: one notice per load.
             let notice = workspace.heal_groups(limits).into_iter().next();
+            // A database a hand-edited file holds twice, with a password or over the cap is dropped.
+            let _dropped = workspace.heal_databases(limits);
             Ok(Loaded { workspace, notice })
         }
         Err(_) => aside("azworkspace-model-unreadable"),
