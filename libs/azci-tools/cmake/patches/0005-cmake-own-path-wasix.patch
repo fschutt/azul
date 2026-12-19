@@ -1,0 +1,32 @@
+CMake 4.5.1 for WASIX (wasixcc, wasm EH, sysroot-exnref-eh): own path.
+
+CMake finds CMAKE_ROOT next to its own executable, from argv[0].  A WASI
+engine may pass the host path of the module as argv[0], which does not
+exist in the guest, so CMAKE_ROOT came out empty ("Could not find
+CMAKE_ROOT").  Under __wasi__, look the base name up on PATH, then fall
+back to /cmake/bin/<name>, the folder the azci store mounts cmake at.
+
+--- a/Source/cmSystemTools.cxx
++++ b/Source/cmSystemTools.cxx
+@@ -3259,6 +3259,21 @@
+       exe = cmStrCat(dir, "/cmake-gui");
+     }
+   }
++#elif defined(__wasi__)
++  // A WASI engine may pass a host path as argv[0], which does not exist
++  // in the guest.  Look the base name up on PATH, then fall back to the
++  // folder the azci store mounts the tarball at.
++  std::string exe = cmsys::SystemTools::FindProgram(argv0);
++  if (exe.empty()) {
++    std::string name = cmSystemTools::GetFilenameName(argv0);
++    if (name.empty()) {
++      name = "cmake";
++    }
++    exe = cmsys::SystemTools::FindProgram(name);
++    if (exe.empty()) {
++      exe = cmStrCat("/cmake" CMAKE_BIN_DIR "/", name);
++    }
++  }
+ #else
+   std::string exe = cmsys::SystemTools::FindProgram(argv0);
+ #endif

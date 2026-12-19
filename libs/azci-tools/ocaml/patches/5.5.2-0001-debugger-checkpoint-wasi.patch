@@ -1,0 +1,19 @@
+OCaml 5.5.2 for WASIX (wasixcc 0.4.7, wasm EH): the debugger's checkpoint.
+
+runtime/debugger.c forks the program for an ocamldebug checkpoint.  Under
+wasm exceptions the WASIX libc has no fork(), so the runtime did not
+compile.  Under __wasi__ REQ_CHECKPOINT takes the existing _WIN32 branch,
+a fatal error.  ocamldebug talks to a program only over a socket given in
+CAML_DEBUG_SOCKET; without it this code never runs.
+
+--- a/runtime/debugger.c
++++ b/runtime/debugger.c
+@@ -546,7 +546,7 @@
+       restore_instruction(pc_from_pos(frag, pos));
+       break;
+     case REQ_CHECKPOINT:
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__wasi__)
+       caml_release_domain_lock (); /* Don't fork while holding locks. */
+       i = fork();
+       caml_acquire_domain_lock ();
