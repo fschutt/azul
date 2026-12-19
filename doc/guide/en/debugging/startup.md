@@ -23,9 +23,7 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* The marks and their names may grow; the switch (`AZ_STARTUP`) and the output format are stable.
-
-An app starts in a few steps that look like one: the OS creates the process and loads the libraries, your `main` runs, `App::create` reads the system style and sets up fonts, the window is made (a native window, and with the GPU renderer a GL context and WebRender), the first layout runs your `layout()` callback and the solver, a display list is built, the first frame is drawn and handed to the OS. The startup timeline puts a time on each of them, from the moment the OS created the process to the first frame on screen and the first input event the app handled. It is OFF by default and costs one test of a bool per mark when off.
+`AZ_STARTUP=1` records timestamps from OS process start through library entry, `App::create`, font scanning, window setup, first layout, display-list build, first frame presentation, and first input event. When unset, instrumentation reduces to a disabled boolean check.
 
 ```bash
 AZ_STARTUP=1 ./my_app                                     # the table is printed to stderr at the first present
