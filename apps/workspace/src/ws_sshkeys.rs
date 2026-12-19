@@ -37,6 +37,8 @@ pub(crate) struct SshUi {
     pub(crate) audit: Option<AuditReport>,
     /// The servers whose key is being moved to the hybrid now.
     pub(crate) upgrading: Vec<String>,
+    /// The key agent, the moves into the keyring and their texts.
+    pub(crate) agent: crate::ws_sshagent::AgentUi,
 }
 
 /// The presses.
@@ -50,6 +52,8 @@ pub(crate) enum SshAct {
     AskRemoveClassical(String),
     /// "Remove it": the person confirmed.
     RemoveClassical(String),
+    /// The agent, a move, a replace, a password.
+    Agent(crate::ws_sshagent::AgentAct),
 }
 
 /// The sheets.
@@ -57,12 +61,14 @@ pub(crate) enum SshAct {
 pub(crate) enum SshSheet {
     /// "Remove the Ed25519 key from <server>?"
     RemoveClassical { server: String },
+    Agent(crate::ws_sshagent::AgentSheet),
 }
 
 /// The name of a sheet in the state of the scenarios.
 pub(crate) fn name(sheet: &SshSheet) -> &'static str {
     match sheet {
         SshSheet::RemoveClassical { .. } => "ssh-remove-classical",
+        SshSheet::Agent(sheet) => crate::ws_sshagent::name(sheet),
     }
 }
 
@@ -75,6 +81,7 @@ pub(crate) enum SshJob {
     Upgrade { server: String, target: Target, current: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
     /// Takes the line of `old` off `server`, signed in with `keep`, then forgets `old`.
     RemoveClassical { server: String, target: Target, old: KeyRef, keep: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
+    Agent(Box<crate::ws_sshagent::AgentJob>),
 }
 
 /// What the work came to.
@@ -83,6 +90,12 @@ pub(crate) enum SshAnswer {
     Audited(AuditReport),
     Upgraded { server: String, result: Result<KeyRef, Words> },
     Removed { server: String, result: Result<(), Words> },
+    Agent(crate::ws_sshagent::AgentAnswer),
+}
+
+/// Whether an answer is a step of a job that goes on (the agent's start and its questions).
+pub(crate) fn is_progress(answer: &SshAnswer) -> bool {
+    matches!(answer, SshAnswer::Agent(a) if crate::ws_sshagent::is_progress(a))
 }
 
 /// The home folder of the person, from azul's file facade (the one reader of the environment).
@@ -97,9 +110,10 @@ fn key_store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
     }
 }
 
-/// Runs the work.
-pub(crate) fn run(job: SshJob, limits: &Limits) -> SshAnswer {
+/// Runs the work. `emit` carries the answers of a job that goes on (the agent).
+pub(crate) fn run(job: SshJob, limits: &Limits, emit: &mut dyn FnMut(SshAnswer)) -> SshAnswer {
     match job {
+        SshJob::Agent(job) => SshAnswer::Agent(crate::ws_sshagent::run(*job, limits, &mut |a| emit(SshAnswer::Agent(a)))),
         SshJob::Audit { sample: true } => SshAnswer::Audited(sample_audit()),
         SshJob::Audit { sample: false } => {
             let Some(home) = home_dir() else { return SshAnswer::Audited(AuditReport::default()) };
@@ -127,6 +141,7 @@ pub(crate) fn run(job: SshJob, limits: &Limits) -> SshAnswer {
 pub(crate) fn reduce(ws: &mut Ws, act: SshAct, out: &mut Vec<Effect>) {
     match act {
         SshAct::PickProvider(provider) => ws.ssh_ui.provider = provider,
+        SshAct::Agent(a) => crate::ws_sshagent::reduce(ws, a, out),
         SshAct::Audit => {
             let sample = ws.services.sample_dns.is_some();
             work(ws, "azworkspace-busy-audit", WsJob::Ssh(Box::new(SshJob::Audit { sample })), out);
@@ -163,6 +178,7 @@ pub(crate) fn after_look(ws: &mut Ws, server: &str, openssh: &str) -> Option<WsJ
 /// An answer.
 pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
     match answer {
+        SshAnswer::Agent(answer) => crate::ws_sshagent::apply(ws, answer),
         SshAnswer::Audited(report) => {
             ws.ssh_ui.audit = Some(report);
             Next::default()

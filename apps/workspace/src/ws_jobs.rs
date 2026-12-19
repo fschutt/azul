@@ -688,7 +688,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
         WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
-        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits))),
+        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
@@ -1145,7 +1145,8 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     let m = &mut *guard;
     // a save is no work the window shows, and neither is the monitor's: only the other answers end a "running"
     let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer))
-        || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer));
+        || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer))
+        || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer));
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }

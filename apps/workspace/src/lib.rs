@@ -119,6 +119,8 @@ mod ws_secret_sheets;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
+mod ws_sshagent;
+mod ws_sshagent_ui;
 mod ws_sshkeys;
 mod ws_sshkeys_ui;
 mod ws_settings;
@@ -714,6 +716,9 @@ fn azul_android_init() {
 
 pub fn start() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `AzWorkspace agent`: the key agent of the login item, without a window (`ws_sshagent::headless`).
+    let agent_mode = argv.first().is_some_and(|a| a == "agent");
+    let argv: Vec<String> = if agent_mode { argv.into_iter().skip(1).collect() } else { argv };
     // `-h` and `--help` print the usage on stdout and end with the code 0, wherever they stand.
     if azlin_start_mode::asks_for_help(&argv) {
         azlin_start_mode::print_help(&usage::usage(&SPEC));
@@ -761,6 +766,9 @@ pub fn start() {
     let storage = model::read_storage(&shared);
     let mut updates = shared.updates;
     let places = places_for(config_path, &updates);
+    if agent_mode {
+        std::process::exit(ws_sshagent::headless(places.azlin_dir.clone()));
+    }
     let (cohort, problem) = update::machine_cohort(&AzulEngine, &places.config, &updates);
     if let Some(problem) = problem {
         eprintln!("[workspace] {problem}");

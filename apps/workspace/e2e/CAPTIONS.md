@@ -27,6 +27,18 @@ SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the sheet to ad
 3. Remove the old key: the question, before the server opens only with the post-quantum key
 4. Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do
 
+## workspace_desktop_ssh_agent
+
+SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the key agent with its rules and its log, a program's question, the move of a key file into the keyring (backup, then the question before the file goes), the replace of a key on its hosts, the first sign-in with a password and turning password sign-in off.
+
+1. Keys: the key agent runs, each key with its rules, the signatures it gave, and the key moved into the keyring
+2. A program asks for a signature: which program, its parents, the server and the key, with Allow once, Allow for 10 minutes and Deny
+3. Move into the keyring: the backup, here the paper code with its QR code
+4. Move into the keyring: the test sign-in passed, the question before the file is deleted
+5. Replace a key: a new key on every host that uses the old one, the old one removed after the test
+6. Sign in once with the password: the key is put on the server and tested
+7. Turn off password sign-in, after a sign-in with the key worked
+
 ## workspace_desktop_versions
 
 The Versions tab of the servers on a desktop window (1280 x 800, flora), read only: the mail program with the version installed and the newest one, the date, What changed (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.
@@ -341,6 +353,13 @@ SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the s
 1. Add a server: the new key with its QR code, the companies to pick, the steps for Worldstream and the day they were checked
 2. Keys: the server signs in with a post-quantum key, the old Ed25519 key with Remove the old key
 3. Remove the old key: the question, before the server opens only with the post-quantum key
+
+## workspace_phone_ssh_password
+
+SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the first sign-in with a server's password and turning password sign-in off.
+
+1. Sign in once with the password: the key is put on the server and tested
+2. Turn off password sign-in, after a sign-in with the key worked
 
 ## workspace_phone_versions
 

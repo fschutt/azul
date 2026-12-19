@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 256] = [
+pub(crate) static SCENES: [&str; 263] = [
     "overview",
     "servers",
     "server-detail",
@@ -53,6 +53,13 @@ pub(crate) static SCENES: [&str; 256] = [
     "ssh-upgraded",
     "ssh-remove-classical",
     "ssh-audit",
+    "ssh-agent",
+    "ssh-agent-ask",
+    "ssh-move-backup",
+    "ssh-move-delete",
+    "ssh-rotate",
+    "ssh-first-login",
+    "ssh-password-off",
     "activity",
     "domains",
     "names-connect",
@@ -555,6 +562,97 @@ fn add_case(ws: &mut Ws, domain: &str, found: usize) {
 }
 
 /// A key the app made, for the pages that show one.
+/// The scenes of the key agent and the move into the keyring: a sample, nothing runs and no key
+/// file is read (the keys are made in memory).
+fn ssh_agent_scene(ws: &mut Ws, name: &str) {
+    use azworkspace_core::{
+        ssh_agent_policy::{LogLine, Peer, Verdict},
+        ssh_move::{Backup, Progress},
+        ssh_vault::MovedKey,
+    };
+
+    use crate::ws_sshagent::{AgentSheet, Asked, BackupPick, DestKind, MoveStep, MoveUi, RunningAgent};
+    use crate::ws_sshkeys::SshSheet;
+
+    reset(ws, admin_model::sample());
+    let kept = KeyRef { path: String::new(), key_id: Some("5a3p1e".to_string()), ..made_key() };
+    if let Some(server) = ws.workspace.servers.first_mut() {
+        server.key = Some(kept.clone());
+        server.host_key = Some("SHA256:hOsTkEyOfThEmAiLsErVeRsAmPlE0123456789ab".to_string());
+    }
+    let laptop = azworkspace_core::ssh_keys::generate_as("you@laptop", azworkspace_core::ssh_keys::strongest_for("OpenSSH_9.9p2")).ok();
+    let moved_key = KeyRef {
+        label: "id_ed25519".to_string(),
+        path: String::new(),
+        algorithm: "ssh-ed25519".to_string(),
+        public_line: laptop.as_ref().map(|p| p.public_line.clone()),
+        fingerprint: laptop.as_ref().map(|p| p.fingerprint.clone()),
+        key_id: Some("1a2b3c".to_string()),
+        generated: false,
+    };
+    let done = Progress { kept: true, backup: Some(Backup::Paper), passed: vec!["build".to_string()], no_host: false, config_written: true, deleted: false };
+    ws.workspace.ssh.moved = vec![MovedKey { key: moved_key.clone(), file: "~/.ssh/id_ed25519".to_string(), hosts: vec!["build".to_string()], moved_at: 1_700_000_000, progress: done.clone() }];
+    ws.ssh_ui.audit = Some(crate::ws_sshkeys::sample_audit());
+    ws.open_section(Section::Servers);
+    ws.tab = 2;
+    let agent = &mut ws.ssh_ui.agent;
+    agent.running = Some(RunningAgent {
+        socket: std::path::PathBuf::from("~/.ssh/azlin-agent/agent.sock"),
+        keys: 2,
+        #[cfg(unix)]
+        control: None,
+    });
+    let peer = Peer { pid: Some(48_213), program: "/usr/bin/ssh".to_string(), parents: vec!["git".to_string(), "zsh".to_string(), "Terminal".to_string()] };
+    agent.log = (0..4u64)
+        .map(|i| LogLine {
+            time: azul_appkit::update::unix_now().saturating_sub(60 * (i + 1)),
+            key: kept.fingerprint.clone().unwrap_or_default(),
+            dest: "SHA256:hOsTkEyOfThEmAiLsErVeRsAmPlE0123456789ab".to_string(),
+            name: "root".to_string(),
+            peer: peer.clone(),
+            verdict: if i == 2 { Verdict::Deny } else { Verdict::Allow },
+            asked: i != 1,
+        })
+        .collect();
+    let sheet = match name {
+        "ssh-agent-ask" => {
+            let (reply, _answer) = std::sync::mpsc::channel();
+            ws.ssh_ui.agent.asks = vec![Asked {
+                key: kept.fingerprint.clone().unwrap_or_default(),
+                comment: "mail-server".to_string(),
+                dest: ws.workspace.servers.first().map(|s| s.name.clone()).unwrap_or_default(),
+                dest_kind: DestKind::Host,
+                user: "root".to_string(),
+                peer,
+                reply,
+            }];
+            Some(AgentSheet::Ask)
+        }
+        "ssh-move-backup" | "ssh-move-delete" => {
+            let backup = name == "ssh-move-backup";
+            let paper = laptop.as_ref().and_then(|p| azworkspace_core::ssh_move::paper_code(&p.private_pem)).map(|p| p.to_string());
+            ws.ssh_ui.agent.moving = Some(MoveUi {
+                path: "~/.ssh/id_ed25519".to_string(),
+                hosts: vec!["build".to_string()],
+                step: if backup { MoveStep::Backup } else { MoveStep::Delete },
+                key: Some(moved_key),
+                paper: if backup { paper } else { None },
+                pick: backup.then_some(BackupPick::Paper),
+                tests: if backup { Vec::new() } else { vec![("build".to_string(), None)] },
+                progress: if backup { Progress { kept: true, ..Progress::default() } } else { done },
+            });
+            Some(AgentSheet::Move)
+        }
+        "ssh-rotate" => Some(AgentSheet::Rotate { path: "~/.ssh/work_rsa".to_string() }),
+        "ssh-first-login" => ws.workspace.servers.first().map(|s| AgentSheet::FirstLogin { server: s.id.clone() }),
+        "ssh-password-off" => ws.workspace.servers.first().map(|s| AgentSheet::PasswordOff { server: s.id.clone() }),
+        _ => None,
+    };
+    if let Some(sheet) = sheet {
+        ws.sheet = Sheet::Ssh(SshSheet::Agent(sheet));
+    }
+}
+
 pub(crate) fn made_key() -> KeyRef {
     KeyRef {
         label: "mail-server".to_string(),
@@ -752,6 +850,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.tab = 2;
             ws.ssh_ui.audit = Some(crate::ws_sshkeys::sample_audit());
         }
+        "ssh-agent" | "ssh-agent-ask" | "ssh-move-backup" | "ssh-move-delete" | "ssh-rotate" | "ssh-first-login" | "ssh-password-off" => ssh_agent_scene(ws, name),
         "versions" => versions_page(ws, false),
         "versions-offline" => versions_page(ws, true),
         "activity" => {

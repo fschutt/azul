@@ -1,0 +1,330 @@
+[
+  {
+    "name": "azworkspace_desktop_ssh_agent",
+    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the key agent with its rules and its log, a program's question, the move of a key file into the keyring (backup, then the question before the file goes), the replace of a key on its hosts, the first sign-in with a password and turning password sign-in off.",
+    "only_on": [
+      "linux",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-agent"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent-stop"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent-log-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-moved"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Keys: the key agent runs, each key with its rules, the signatures it gave, and the key moved into the keyring"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-agent-ask"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent-ask"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent-allow-once"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent-deny"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "ssh-agent-ask"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A program asks for a signature: which program, its parents, the server and the key, with Allow once, Allow for 10 minutes and Deny"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-move-backup"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-paper"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "ssh-move"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Move into the keyring: the backup, here the paper code with its QR code"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-move-delete"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-delete"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "ssh-move"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Move into the keyring: the test sign-in passed, the question before the file is deleted"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-rotate"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rotate"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rotate-yes"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "ssh-rotate"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Replace a key: a new key on every host that uses the old one, the old one removed after the test"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-first-login"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-first-login"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-first-login-password"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "ssh-first-login"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Sign in once with the password: the key is put on the server and tested"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "ssh-password-off"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-password-off"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-password-off-yes"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "ssh-password-off"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Turn off password sign-in, after a sign-in with the key worked"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
