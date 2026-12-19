@@ -246,6 +246,36 @@ pub enum JobOwner {
     ThirdParty,
 }
 
+/// How a job reached this node.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Arrival {
+    /// The user of this node started it on this node, with the command line (`azci run`, `azci ci run`), in any folder, git or not.
+    Local,
+    /// It came from elsewhere: the mesh, ssh, a forge or a queue.
+    Remote,
+}
+
+/// Whose job it is. A job that the user of the node starts here is the owner's. A job that arrives from elsewhere is the owner's when the
+/// repository the node verified for it belongs to an owner of the node (see [`owner_of_repo`]), and a third party's when it has no
+/// verified repository.
+pub fn owner_of_job(arrival: Arrival, repo: Option<&str>, owners: &[String]) -> JobOwner {
+    match arrival {
+        Arrival::Local => JobOwner::Own,
+        Arrival::Remote => owner_of_repo(repo, owners),
+    }
+}
+
+/// Whose job a repository's job is: the owner's when the owner part of `repo` (`owner/name`, as the node read it from the `origin`
+/// remote of the checkout it starts the job in, see `native_policy::repo_of_remote` and `repo_of_job`) is one of `owners`. A job
+/// without a known repository is a third party's.
+pub fn owner_of_repo(repo: Option<&str>, owners: &[String]) -> JobOwner {
+    let owner = repo.and_then(|r| r.split_once('/')).map(|(owner, _)| owner.to_ascii_lowercase());
+    match owner {
+        Some(owner) if owners.iter().any(|o| *o == owner) => JobOwner::Own,
+        _ => JobOwner::ThirdParty,
+    }
+}
+
 /// The jail for the steps of one job. The jobs of the owner run as they did (`Ok(None)`). A third-party job needs a node whose `ci.toml`
 /// takes such jobs (`accepts`, `[jobs] third_party = true`), else it is refused with one line; and it needs a mode that keeps the
 /// cache signing key apart ([`require_isolation`]), else it is refused with the line that names the blocker. In mode A the job runs

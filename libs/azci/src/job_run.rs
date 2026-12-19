@@ -1724,7 +1724,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let jobserver = std::env::var(crate::sched::JOBSERVER_VARIABLE)
             .ok()
             .and_then(|value| crate::sched::jobserver_for_job(&crate::sched::Config::load(&store.root), Some(&value)));
-        let mut exec = NativeExec::new(std::env::current_dir().map_err(|e| e.to_string())?).with_jobserver(jobserver);
+        let checkout = std::env::current_dir().map_err(|e| e.to_string())?;
+        // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
+        let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
+        let mut exec = NativeExec::new(checkout).with_owner(owner).with_jobserver(jobserver);
         run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
     } else {
         let wasmer = runner::announced(store)?;
