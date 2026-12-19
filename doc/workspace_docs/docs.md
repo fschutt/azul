@@ -2,21 +2,21 @@
 
 ## Quick start
 
-AzWorkspace is the desktop app that runs your own workspace: servers, domains, mail, pages, runners, people and updates. It talks to your servers over ssh and to your DNS provider with a key you give it. Keys stay in the keyring of the device.
+AzWorkspace is the desktop app for managing your workspace infrastructure: servers, domains, mail, pages, runners, team access, and updates. It connects to servers over SSH and updates DNS providers using a supplied API token, storing private keys in the local device keyring.
 
-![Sign in, add a server, add a domain and its DNS lines, then set up mail and the first address](/docs-flow/workspace/setup.svg)
+![Initial workspace setup flow: sign in, add a server with fingerprint verification, add a domain and DNS records, configure mail, and create the first mailbox](/docs-flow/workspace/setup.svg)
 
-1. Open AzWorkspace. "Sign in to your workspace" comes first. Choose "Create new account", "Log in" or "Log in with a passkey".
-2. The first setup, "Your own mail, your own address", takes about 20 minutes. Its chapters are Start, Storage, Your address, Your server, Set up, Connect and First mail.
-3. Choose a goal: "Mail on my own address", or "Only look around".
-4. Follow the pages: storage, the web address, the server, its key and fingerprint, the host check, the install, the DNS lines, and the first address.
-5. "Open the overview" ends the setup. "Stop for now" keeps your place, and the setup goes on where you left it.
+1. Launch AzWorkspace. The initial **Sign in to your workspace** screen offers **Create new account**, **Log in**, and **Log in with a passkey**.
+2. The initial setup flow (**Your own mail, your own address**, roughly 20 minutes) walks through seven chapters: Start, Storage, Your address, Your server, Set up, Connect, and First mail.
+3. Select a goal: **Mail on my own address** or **Only look around**.
+4. Step through configuring storage, domain name, server connection, SSH key and host-key fingerprint check, mail server installation, DNS records, and the first mailbox.
+5. Click **Open the overview** to finish, or **Stop for now** to pause and resume from your current step later.
 
-Your account is a signing key pair. The private half stays in the keyring of the device. A later start signs you in without asking. "Sign out" forgets the device.
+Accounts use a signing key pair whose private half remains in the device keyring for automatic sign-in on future launches. Clicking **Sign out** clears the local credential.
 
 ## The sections
 
-The sidebar has these sections, in this order:
+Sidebar navigation lists nine sections in order:
 
 - Overview: Overview, Graphs, Alerts.
 - Servers: Servers, Versions, Keys, Activity, Get a server, Graphs.
@@ -24,194 +24,192 @@ The sidebar has these sections, in this order:
 - Mail: Mailboxes, Set up, Health, Sync, Sending, Reputation, Graphs.
 - People: People, Groups, Permissions.
 - Runners: Runners, Secrets, Agents, Compute, Stores.
-- Pages: Pages, Pages VMs, Share links, and Advanced, collapsed, with the databases.
+- Pages: Pages, Pages VMs, Share links, and collapsed **Advanced** (databases).
 - Updates: Apps, Channel.
 - Settings: Storage, Services, Language.
 
-The Overview says "Everything is fine", or how many things need a look, with a list of action items. A check runs when you press "Check now".
+**Overview** displays health status (**Everything is fine** or the count of items needing attention with actionable links). Click **Check now** to run an immediate check.
 
-Many sheets show "The same in a terminal": the `azproxy` or `azci` command that does the same step, with a Copy button.
+Sheets that wrap CLI operations include a **The same in a terminal** panel showing the equivalent `azproxy` or `azci` command with a Copy button.
 
 ## Servers
 
-Add a server under Servers:
+Add an existing host under **Servers**:
 
-1. Fill in Name, "Its address", "User name" (root by default) and Port (22 by default). Press "Connect".
-2. Choose a key: "Make a key for me" or "Use my own key".
-3. "Is this your server?" shows the fingerprint of its host key. Compare it with the one your provider shows, then press "Yes, it is mine". "No, stop" ends the connection.
-4. Choose what it is for: Mail, Web pages, or Runner.
+1. Enter Name, **Its address**, **User name** (default `root`), and Port (default `22`), then click **Connect**.
+2. Select **Make a key for me** or **Use my own key**.
+3. On **Is this your server?**, match the host-key fingerprint against your hosting provider's record and click **Yes, it is mine** (or **No, stop** to abort).
+4. Assign server roles: Mail, Web pages, or Runner.
 
-The Programs sheet installs or updates `azproxy` for web pages and `azci` for a runner. Press Install, Update or "Install both". AzWorkspace signs in over ssh with the key of the server, copies the program, sets up its service and checks that it answers. The host key must be confirmed first. The terminal form is `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`.
+The **Programs** sheet installs or updates `azproxy` (Web pages) and `azci` (Runner). Click **Install**, **Update**, or **Install both**; AzWorkspace connects over SSH, uploads the binary, configures its systemd service, and verifies health after host-key confirmation. Equivalent CLI: `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`.
 
-A network groups the Pages VMs that serve the same pages. "New network" makes one, "Add a server" puts a server in, and "Take it out" removes it. The terminal form is `azproxy network create NAME`.
+Networks group Pages VMs serving identical sites. Click **New network**, **Add a server**, or **Take it out** (equivalent CLI: `azproxy network create NAME`). AzWorkspace signs the network member list and distributes it to every server in the network.
 
-A network is kept on every server of it: AzWorkspace signs the list of servers and gives it to each one.
+**Get a server** provisions new machines:
 
-"Get a server" orders a new one:
+- Select a server role and provider; each provider notes inbound/outbound mail support.
+- **Order in Azlin** integrates directly with DigitalOcean, Hetzner, Linode, or Vultr APIs: paste an API token, click **Check and keep**, browse **See offers** (with **Hide what is out of stock**, **Europe only**, and **Cheapest first** filters), click **Choose**, then **Confirm the order**. Progress tracks under **Your orders**.
+- **Order on its page** provides a five-step guided workflow for manual provider checkout: pick a region, **Copy the key**, **Open the order page**, paste the IP and click **Add the server**, or **Watch the stock**.
+- **To compare only** displays pricing across offers without ordering.
 
-- Pick the role, then a provider. Each provider shows whether mail can come in and go out.
-- "Order in Azlin" uses the API of the provider: DigitalOcean, Hetzner, Linode or Vultr. Paste a token and press "Check and keep". "See offers" lists the offers, with "Hide what is out of stock", "Europe only" and "Cheapest first". "Choose", then "Confirm the order". "Your orders" shows each order until it is ready.
-- "Order on its page" guides you through five steps on the page of the provider: choose the place, "Copy the key", "Open the order page", paste the address and "Add the server", and "Watch the stock".
-- "To compare only" lists the offer.
-
-Only an administrator of the workspace may order. An order is sent once. The default caps are 25 for one server and 50 in all. Then "Set up the server" continues as above.
+Only workspace administrators can place orders. Orders submit once, subject to default safety caps (`25` per server, `50` total), then resume at server setup above.
 
 ## SSH keys
 
-AzWorkspace makes an Ed25519 key for a new server, or takes one you paste. The private key is kept in the keyring of the device only. The workspace keeps its name, its kind and its fingerprint. A key you point at as a file is used in place and never copied. A key with a passphrase is refused.
+AzWorkspace generates Ed25519 keys in the device keyring or imports user-supplied private keys while recording only name, type, and public fingerprint in workspace metadata. Key files referenced by path are read in place without copying; passphrase-protected keys are rejected.
 
-- "Make a key for me": A new key, kept in the keyring.
-- "Use my own key": Paste a key that starts with `-----BEGIN OPENSSH PRIVATE KEY-----`, then "Use this key".
-- "Copy key": Copy the public half, to add it at the provider.
+- **Make a key for me**: Generate a new Ed25519 key in the keyring.
+- **Use my own key**: Paste a private key starting with `-----BEGIN OPENSSH PRIVATE KEY-----`, then click **Use this key**.
+- **Copy key**: Copy the public key to register at your host or provider.
 
-Servers, Keys lists every key. A key is made when you add a server.
+**Servers › Keys** lists all configured keys. Adding a server generates a key automatically when requested.
 
 ## Domains and DNS
 
-Under Domains, "Add a domain" takes a web address, such as example.org. The Names page reads who keeps the names of the domain and lists every line the workspace needs: Name, Type, "Should be" and State. A line is Found, Waiting, Missing, Optional, "Needs a change", or "Could not ask".
+Under **Domains**, **Add a domain** registers a domain (such as `example.org`). The **Names** tab inspects its current nameservers and lists required records (`Name`, `Type`, **Should be**, `State`: `Found`, `Waiting`, `Missing`, `Optional`, **Needs a change**, or **Could not ask**).
 
-![The DNS lines get in by Domain Connect, a key of the provider, a checklist or a zone file, and the app checks each one](/docs-flow/workspace/dns.svg)
+![DNS provisioning options: Domain Connect, provider API key, guided checklist, or zone file import, all ending with live DNS verification](/docs-flow/workspace/dns.svg)
 
-The lines get in one of four ways:
+Four flows apply the records:
 
-- Domain Connect: "Continue to" the provider, log in there and press Approve. The app never sees your password. Then press "I added them".
-- A key of the provider: Paste a Cloudflare key with "Zone: Read" and "DNS: Edit", press "Check the key", then "Add the lines". The key is not saved. Lines you made yourself stay as they are unless you press "Replace them". Keys of Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger, OVH and IONOS work the same way.
-- Checklist: "Add these lines at your provider", with where to click for each provider.
-- "I manage my DNS myself": The lines as a table or a zone file, with "Copy all", "Copy the zone file" and "Save as a file". The app asks the name servers of the zone, a public resolver, or one you name, and checks again every 30 seconds.
+- Domain Connect: Click **Continue to** your provider, sign in, approve the prompt without sharing credentials with AzWorkspace, then click **I added them**.
+- Provider API key: Paste a Cloudflare key with `Zone: Read` and `DNS: Edit`, click **Check the key**, then **Add the lines** (tokens are not persisted; existing custom records remain untouched unless you click **Replace them**). Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger, OVH, and IONOS keys follow the same flow.
+- Checklist: Guided provider-specific instructions (**Add these lines at your provider**).
+- **I manage my DNS myself**: Export the required records as a table or zone file (**Copy all**, **Copy the zone file**, **Save as a file**). AzWorkspace polls the authoritative nameservers, a public resolver, or a custom resolver every `30` seconds.
 
-Every way ends the same: the app reads DNS and marks each line.
+Every flow finishes by querying live DNS and updating record states automatically.
 
-To let Cloudflare keep the names, open the Names page and press "Move the DNS" on the card "Let Cloudflare look after the DNS":
+To delegate DNS management to Cloudflare, open **Names** and click **Move the DNS** under **Let Cloudflare look after the DNS**:
 
-1. Paste a Cloudflare key with Zone Edit, DNS Edit and Account Settings Read.
-2. "Make the zone and read the lines". The app reads the usual names from the old name servers. You can paste a zone file too. "Add N lines" imports them as DNS only.
-3. Change the name servers at the seller of your domain, then press "I changed the name servers". The button stays off while DNSSEC is on.
-4. The app looks every 30 seconds until Cloudflare says the zone is active, then checks every line.
+1. Supply a Cloudflare API token with Zone Edit, DNS Edit, and Account Settings Read.
+2. Click **Make the zone and read the lines** to import existing records from current nameservers or paste a zone file, then **Add N lines** (imported DNS-only).
+3. Update nameservers at your registrar and click **I changed the name servers** (disabled while DNSSEC remains active).
+4. AzWorkspace polls every `30` seconds until Cloudflare activates the zone, then verifies all required records.
 
-The app never changes the name servers at your seller and never deletes the zone.
+AzWorkspace never modifies registrar nameservers automatically and never deletes zones.
 
-"Get a domain" buys one from Cloudflare Registrar or Epik. Check the price, "Review the purchase", then "Buy". A purchase is sent once. The default caps are 50 USD for one purchase and 100 USD a day. Premium names are off by default.
+**Get a domain** purchases domains through Cloudflare Registrar or Epik: inspect pricing, click **Review the purchase**, and click **Buy** (single-submit guard; default spend caps `50 USD` per domain and `100 USD` per day; premium domains excluded by default).
 
 ## Mail
 
-The mail server is Stalwart, installed on your server over ssh. The Set up tab lists the steps:
+AzWorkspace installs Stalwart Mail Server over SSH. **Mail › Set up** executes four steps:
 
-1. "Put the mail program on the server": sign in, look at the server, fetch the mail server and check it, set it up as a service, set up the domain and the mail ports, open the ports, and check that it works.
-2. "Add the lines to your web address": the DNS lines, as in Domains and DNS.
-3. "Get a certificate": The button appears once the DNS lines are there. The server asks for the certificate itself, in 1 to 2 minutes. "Look again" checks it.
-4. "Make the first address".
+1. **Put the mail program on the server**: Connect over SSH, probe the host, download and verify Stalwart, register the systemd service, configure the domain and mail ports, open firewall ports, and verify startup.
+2. **Add the lines to your web address**: Configure required MX, SPF, DKIM, and DMARC records as described under Domains and DNS.
+3. **Get a certificate**: Trigger server-side TLS provisioning once DNS propagates (`1`–`2` minutes; click **Look again** to re-check).
+4. **Make the first address**: Create the initial mailbox.
 
-Under Mailboxes, add a person with Name and "Address before the @", then "Make the mailbox". The password is shown once: "Copy the password". "New password" makes another one.
+Under **Mailboxes**, enter a name and local-part (**Address before the @**), then click **Make the mailbox**. Passwords display once with **Copy the password**; **New password** rotates credentials.
 
-- Health: What is wrong, with a fix for each: "Restart it", "Open the doors", "Add the lines", "Get a certificate", "Set it up again".
-- Sync: "Set up the copy" copies mail to your storage. A setting deletes the copy on the server after it is safe in your storage, after a wait you choose.
-- Sending: "Can this server send mail?" checks port 25 every 4 hours. When the provider blocks it, the tab writes the ticket for you: "Copy the ticket" or "Send this ticket for me", then "I filed it". "Send through a relay" sends through Amazon SES, Mailgun, Postmark, SendGrid, Brevo, Mailjet, SMTP2GO, Resend or "My own relay". "Test the relay" checks it, and "Send directly again" turns it off.
-- Reputation: Reverse DNS, block lists, DMARC reports, and links to the pages of the big mail providers.
+- Health: Diagnostic checks with one-click fixes (**Restart it**, **Open the doors**, **Add the lines**, **Get a certificate**, **Set it up again**).
+- Sync: Click **Set up the copy** to mirror mail to Azlin storage, optionally deleting server copies after a configured retention window once archived.
+- Sending: Tests outbound port `25` every `4` hours. If blocked by the host provider, generate a support ticket (**Copy the ticket** / **Send this ticket for me** / **I filed it**) or route through an SMTP relay (Amazon SES, Mailgun, Postmark, SendGrid, Brevo, Mailjet, SMTP2GO, Resend, or **My own relay**), with **Test the relay** and **Send directly again**.
+- Reputation: Inspects reverse DNS, blocklists, DMARC aggregates, and major provider deliverability portals.
 
 ## Pages
 
-The Pages section lists your pages, the Pages VMs that serve them, and the share links. "Add a page" takes a `.sdt` file from `~/.azlin/pages`, a name, and the address. A page is served in one of two modes:
+**Pages** manages sites, Pages VMs, and share links. **Add a page** takes a `.sdt` file from `~/.azlin/pages`, a name, and a hostname, serving via:
 
-- Link: From a share link you paste under Share links. The key of the link is kept in the keyring.
-- Proxy: By your Pages VMs, which run Page Proxy.
+- Link: Served from a pasted share link under **Share links** (the link fragment key stays in the device keyring).
+- Proxy: Served by Pages VMs running Page Proxy.
 
-The page shows the DNS lines to copy for its address. Pause, "Serve again", Rename and Remove act on one page.
+Required DNS records display directly on each site, alongside **Pause**, **Serve again**, **Rename**, and **Remove** controls.
 
-Deploy puts a version on the Pages VMs of the page:
+Deploying uploads a release to every Pages VM for the site:
 
-1. Choose "A folder" or "A .sdt file". A folder is packaged and signed on this computer.
-2. Choose the network and the address of the site.
-3. "Keep it back until I roll it out" puts the version on the servers without showing it. Without it, the version goes live.
-4. Press Deploy. AzWorkspace sends the file to every Pages VM of the network over ssh, and each one checks the signature.
+1. Choose **A folder** (packaged and signed locally) or **A .sdt file**.
+2. Select target network and hostname.
+3. Check **Keep it back until I roll it out** to stage without shifting live traffic.
+4. Click **Deploy** to push over SSH and verify signatures on every VM.
 
-"Roll out" gives a share of the visitors the new version, and 100 percent makes it live. "Roll back" returns them to the older version. "Preview" makes a link that shows a version to one browser, shown once; "End the previews" takes the links back. "Check now" asks every Pages VM which version it serves. Each step also shows its `azproxy` command, such as `azproxy deploy FOLDER --network N --site HOST`.
+**Roll out** shifts a visitor percentage to the staged version (`100%` makes it live). **Roll back** reverts traffic to the prior release. **Preview** generates a single-use browser preview URL (**End the previews** revokes active links), and **Check now** queries live versions across all Pages VMs. Every action shows its matching `azproxy` command (e.g., `azproxy deploy FOLDER --network N --site HOST`).
 
 ## Databases
 
-The databases of your pages are under Pages, Advanced. The section is collapsed. A site that never opens it runs on one database with the defaults, and the defaults work untouched. Azlin hosts no database: Page Proxy connects to yours or to a managed one.
+Database configuration lives under collapsed **Pages › Advanced**. Sites that never open it run on a single database with working defaults. Azlin hosts no databases; Page Proxy connects to owner-hosted or managed databases.
 
-- Connections: The connections of each network, with their kind (MySQL, MariaDB or libSQL), host, the pinned TLS certificate, the secret that holds the credential (never its value), the last check, and whether the credential is read-only. "Add a connection" puts the credential in the keyring or the secret store at once. Check, Rotate and "Mark as private" act on one connection.
-- Network mapping: Which network of pages relays to which connection. A site names only the alias of a connection. A change takes effect at the next deploy.
-- Statements: For each version of a page, the new and changed statements, where each came from (file and line), its text, the lint, read or write, the binds and the tables. Approve signs the page record that pins the version. Disable stops a statement at once. "Set binding" and "Edit limits" change one statement.
-- Sign-in: The sign-in mode of the site. For the site's own users: the table, the columns, the hash kind and the claims. Save, and "Test sign-in".
-- Columns: The secret columns, and the tables owned by a user with their owner column.
-- Migration: What the packager could not rewrite in an old app, with Open and "Mark as done".
-- Audit and Health: The log of the relay and the state of each connection.
+- Connections: Lists configured databases per network with engine (`MySQL`, `MariaDB`, or `libSQL`), host, pinned TLS cert, secret name (never the credential value), last check time, and read-only status. **Add a connection** saves credentials straight to the keyring or secret store; per-entry actions include **Check**, **Rotate**, and **Mark as private**.
+- Network mapping: Maps page networks to connection aliases (applied on next deploy).
+- Statements: Reviews new and changed SQL queries per site version (source file/line, query text, lint status, read/write mode, bindings, tables). **Approve** pins the site release record; **Disable** halts a statement immediately; **Set binding** and **Edit limits** customize query behavior.
+- Sign-in: Selects the visitor authentication mode. For site-managed user tables, maps table name, columns, hash algorithm, and claims, with **Save** and **Test sign-in**.
+- Columns: Marks secret columns to redact and per-user ownership columns on user-owned tables.
+- Migration: Tracks legacy queries that `azproxy package` could not rewrite automatically, with **Open** and **Mark as done**.
+- Audit and Health: Displays the proxy audit chain and database connection health.
 
-Opening these screens reads no keyring. Connect, Check, Deploy and Rotate are clicks you make.
+Opening Advanced views never accesses the keyring; keyring reads happen only when clicking Connect, Check, Deploy, or Rotate.
 
-**Topology.** One choice for each site:
+**Topology.** Select one topology per site:
 
-- Single: One database. This is the default.
-- Primary and replicas: Writes go to the primary, reads to a replica that has caught up with the last write of the visitor. A replica that lags more than 5 seconds is left out. Promote makes a replica the primary.
-- Multi-primary: MariaDB Galera, MySQL Group Replication or Percona XtraDB Cluster, with 3 nodes or more. Any node takes a write. This raises availability, not write throughput.
-- Sharded: Citus or Vitess, also TiDB, YugabyteDB and CockroachDB. Each query goes to its shard by a key column that the site config names. This raises write throughput.
+- Single: One database node (default).
+- Primary and replicas: Routes writes to primary and reads to caught-up replicas; replicas lagging beyond `5` seconds are skipped. **Promote** fails over a replica to primary.
+- Multi-primary: MariaDB Galera, MySQL Group Replication, or Percona XtraDB Cluster (`>= 3` nodes). Any node accepts writes, increasing availability rather than write throughput.
+- Sharded: Citus, Vitess, TiDB, YugabyteDB, or CockroachDB; routes queries by a configured shard-key column to scale write throughput.
 
-**Managed databases.** A connection can be AWS RDS or Aurora, PlanetScale, Azure Database for MySQL, Google Cloud SQL, Neon, Supabase, or Citus on Azure. TLS is required by default, with the certificate pinned or the system roots, and the server name checked.
+**Managed databases.** Supported targets include AWS RDS/Aurora, PlanetScale, Azure Database for MySQL, Google Cloud SQL, Neon, Supabase, and Citus on Azure. TLS is required by default with server-name verification and certificate pinning or system roots.
 
-**SQL defaults.** At most 8 queries of a site run at once. Up to 256 reads and 64 writes wait, for up to 5 seconds, then get the answer 503 with Retry-After. The browser keeps the answers of reads for 10 seconds. Each number can be changed here within its hard cap.
+**SQL defaults.** Defaults cap each site at `8` concurrent database queries, queuing up to `256` reads and `64` writes for `5` seconds before returning HTTP `503` with `Retry-After`, and caching read responses in browsers for `10` seconds. All limits are tunable within hard caps.
 
 ## Runners
 
-A runner is a server or computer that runs CI jobs with `azci`. "Add a runner" adds one, with the tags Builds, Tests and "Compute on". "Computers of your team may hand heavy runs to this runner" lets the team use it. The settings of the runners are signed and published to the drive folder of the workspace.
+Runners are servers or workstations executing CI jobs via `azci`. **Add a runner** registers a host with tags (`Builds`, `Tests`, **Compute on**) and an option (**Computers of your team may hand heavy runs to this runner**) to share capacity; runner definitions are signed and synced to the workspace drive folder.
 
-- Agents: "Add an agent". A new agent waits until you press "Confirm".
-- Compute: "Confidential compute", with "Turn on" and "Only while the runner is idle".
-- A machine that asks to join the network of your runners shows "A runner wants to join". Compare the code and the fingerprint with the screen of that machine, then press Accept or Refuse. Accept adds the machine to the network at once, and it takes jobs from then on. The Runners list shows each machine and whether it is there.
+- Agents: **Add an agent** registers coding agents, holding pending grants until you click **Confirm**.
+- Compute: Enables **Confidential compute** (**Turn on**, **Only while the runner is idle**).
+- Incoming network join requests display **A runner wants to join** with the candidate's code and fingerprint for verification; clicking **Accept** admits the machine into the runner network immediately (or **Refuse** rejects it), and **Runners** tracks live node presence.
 
 ## Secrets and stores
 
-The Secrets tab holds the names of secrets and who sees them. "New secret" takes a Name, such as `PAGES_DEPLOY_KEY`, and a scope: Organization, Repository, Environment or Runner. Show, Edit, "New value" and Delete act on one secret. A deleted secret does not go to a trash. Values are sealed with a key of the keyring and never stored in the workspace file.
+**Secrets** manages secret names and visibility scopes. **New secret** defines a key name (such as `PAGES_DEPLOY_KEY`) at scope `Organization`, `Repository`, `Environment`, or `Runner`, with Show, Edit, **New value**, and permanent Delete actions. Secret values are encrypted with a keyring key and never written to the workspace config file.
 
-Stores keep the values. "Connect a store" takes one of three kinds:
+Stores hold secret values (**Connect a store**):
 
-- File on this computer.
-- Turso database: The address starts with `libsql://`. It needs a read-write token of the database; an account token is refused.
-- Vault: KV version 2, at `secret/`.
+- Local file store on this machine.
+- Turso database (`libsql://` endpoint requiring a database read-write token; account tokens are rejected).
+- Vault KV v2 mounted at `secret/`.
 
-"Test the token" checks a store, "Use this store" makes it the one in use, and Forget removes it.
+Use **Test the token** to validate, **Use this store** to activate, and **Forget** to unlink a store.
 
 ## People and groups
 
-Each person has a role: Owner, Administrator, Member or Guest. A change of role asks first.
+Members hold one of four roles (`Owner`, `Administrator`, `Member`, or `Guest`); role changes prompt for confirmation.
 
-Groups are of four kinds: Team, Department, Project and Everyone. Everyone is built in. A department or a team holds teams and projects. A project holds no group and may take guests.
+Groups use four types: `Team`, `Department`, `Project`, and built-in `Everyone`. Departments and teams can contain sub-teams and projects; projects contain no child groups and can include guests.
 
-- "New group", "Add person", "Add group inside", Rename, Move, Archive, Restore and Delete. Delete works on an empty group only.
-- A membership can end after 7, 30, 90 or 365 days ("Until").
-- "Edit rules" sets the rules of a group. A group can only be stricter than the group above it.
-- "A guest counts for the groups above its project": a setting for owners.
-- "Write the groups file" writes all groups to one signed file in the drive folder. "Read the groups file" replaces all groups with a newer file.
+- **New group**, **Add person**, **Add group inside**, Rename, Move, Archive, Restore, and Delete (empty groups only).
+- **Until** caps membership duration at `7`, `30`, `90`, or `365` days.
+- **Edit rules** restricts group policies (child groups may only tighten parent policies).
+- **A guest counts for the groups above its project**: Owner-level policy toggle.
+- **Write the groups file** exports a signed group manifest to the drive folder; **Read the groups file** imports a newer signed manifest.
 
 ## Updates and versions
 
-Updates, Apps lists the apps with Update, "Revert to" the version before, Uninstall, and "Check for updates". Channel sets stable or beta, the update source, the rollout group, background updates and the install folder.
+**Updates › Apps** manages local Azlin apps with Update, **Revert to** previous version, Uninstall, and **Check for updates**; **Channel** configures stable/beta tracks, update URL, rollout group, background checks, and installation directory.
 
-Servers, Versions shows the mail program, the sync program `azdrive`, the operating system and the certificate of each server. It reads the newest versions over https, and shows the last answer while offline. System updates of the server are done by hand: the tab shows the command to run.
+**Servers › Versions** reports installed versions of Stalwart Mail, `azdrive`, the OS, and TLS certificates from HTTPS checks (displaying cached readings when offline), along with manual server OS update commands.
 
-"Upgrade…" on the card "Upgrade the mail server" upgrades Stalwart:
+Clicking **Upgrade…** on **Upgrade the mail server** runs an atomic Stalwart upgrade:
 
-1. A check that changes nothing: room for the copies, the backup path, and the firewall.
-2. Tick "I read the notes", then "Upgrade now".
-3. Port 25 is closed, the server stops, mail and settings are backed up, the program is replaced, and the server starts again. The backup is never deleted.
+1. Read-only preflight check validating disk space, backup path, and firewall state.
+2. Confirm **I read the notes** and click **Upgrade now**.
+3. Close port `25`, stop Stalwart, back up mail and configuration (backups are retained permanently), swap the binary, and restart the service.
 
-A failed upgrade goes back to the old version by itself. An interrupted upgrade can go on with "Continue the upgrade" or go back.
+Failed upgrades roll back automatically; interrupted upgrades offer **Continue the upgrade** or rollback.
 
 ## Reference
 
-The options of the program:
+CLI flags accepted by AzWorkspace:
 
-- `--screen auto|workspace|wizard|apps|settings`: The screen to open.
-- `--theme`, `--language`, `--size`: The look of the app.
-- `--data-dir DIR`: Where the workspace keeps its files.
-- `--sample`: Open a sample workspace with made-up machines.
-- `--apply KEY`: Install or update one app.
+- `--screen auto|workspace|wizard|apps|settings`: Open directly on a specific view.
+- `--theme`, `--language`, `--size`: Override theme, locale, or initial viewport size.
+- `--data-dir DIR`: Override workspace state directory.
+- `--sample`: Launch a sample workspace populated with simulated servers.
+- `--apply KEY`: Install or update a single app by key.
 
-The installer, "Azlin Workspace Setup", has the steps Welcome, Package manager (when one is found), Destination, Apps, Updates, Ready to install, Installing and Done. Updates sets the channel, automatic updates and the update source, an http or https address.
+**Azlin Workspace Setup** walks through Welcome, Package manager (if detected), Destination, Apps, Updates (channel, auto-updates, HTTP/HTTPS update URL), Ready to install, Installing, and Done.
 
-Limits of one workspace:
+Per-workspace resource caps:
 
-- Servers: 100. Domains: 100. Pages: 1000. Versions: 50. Previews: 8.
-- Runners: 500. Secrets: 200, 50 for one runner. Agents: 100.
-- People: 5000. Groups: 2000, 8 deep, 32 for one person, 16 admins for one group.
-- Networks: 32, with 15 servers each. Pages VMs: 8.
+- Servers: `100`. Domains: `100`. Pages: `1000`. Versions: `50`. Previews: `8`.
+- Runners: `500`. Secrets: `200` (`50` per runner). Agents: `100`.
+- People: `5000`. Groups: `2000` (depth `8`, `32` per person, `16` admins per group).
+- Networks: `32` (`15` servers each). Pages VMs: `8`.

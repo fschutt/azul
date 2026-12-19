@@ -17,21 +17,21 @@
 <text x="320.0" y="80.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">address, key,</text>
 <text x="320.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">fingerprint</text>
 <rect x="470" y="40" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
-<text x="570.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">What is it for?</text>
+<text x="570.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Server role</text>
 <text x="570.0" y="80.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Mail, Web pages,</text>
 <text x="570.0" y="98.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Runner</text>
 <rect x="720" y="40" width="170" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="805.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Add a domain</text>
-<text x="805.0" y="89.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">web address</text>
+<text x="805.0" y="89.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">domain name</text>
 <rect x="720" y="160" width="170" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
-<text x="805.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">DNS lines</text>
-<text x="805.0" y="200.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">checked by</text>
-<text x="805.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">reading DNS</text>
+<text x="805.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">DNS records</text>
+<text x="805.0" y="200.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">verified via</text>
+<text x="805.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">live DNS</text>
 <rect x="470" y="160" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
-<text x="570.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Mail set up</text>
-<text x="570.0" y="200.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">program, lines,</text>
+<text x="570.0" y="182.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Mail setup</text>
+<text x="570.0" y="200.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Stalwart, DNS,</text>
 <text x="570.0" y="218.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">certificate</text>
 <rect x="220" y="160" width="200" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
-<text x="320.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">First address</text>
+<text x="320.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">First mailbox</text>
 <text x="320.0" y="209.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Make the mailbox</text>
 </svg>

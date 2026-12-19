@@ -22,7 +22,7 @@
 <text x="565.0" y="122.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">backups/</text>
 <text x="565.0" y="140.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">sealed objects</text>
 <text x="565.0" y="158.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">backup prune</text>
-<text x="565.0" y="176.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">keeps by rules</text>
+<text x="565.0" y="176.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">applies keep rules</text>
 <rect x="710" y="40" width="180" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="800.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">backup verify</text>
 <text x="800.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">--secret-file</text>
@@ -31,5 +31,5 @@
 <text x="330.0" y="209.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">--to new_name</text>
 <rect x="10" y="160" width="170" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="95.0" y="191.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">New database</text>
-<text x="95.0" y="209.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">not overwritten</text>
+<text x="95.0" y="209.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">never overwritten</text>
 </svg>

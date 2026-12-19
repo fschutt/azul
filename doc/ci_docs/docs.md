@@ -2,11 +2,11 @@
 
 ## Quick start
 
-Azlin CI runs your builds and tests in WebAssembly on machines you own: this computer, servers over ssh, other computers of your network, and the runners of a GitHub repository. One program, `azci`, starts a job, plans where it goes and brings the logs and files back. It reads your GitHub workflow files as they are.
+Azlin CI executes builds and tests inside WebAssembly on machines you control: the local computer, SSH servers, networked peer machines, and GitHub repository runners. `azci` submits jobs, schedules placement, streams logs, collects artifacts, and reads existing GitHub workflow files directly.
 
-![A job flows from the git checkout through the plan to a machine, and its logs and files come back](/docs-flow/ci/run.svg)
+![Job lifecycle from git checkout through scheduling to execution, log streaming, and artifact retrieval](/docs-flow/ci/run.svg)
 
-Install azci, run a command, wait for it and read its output:
+Install `azci`, run a command, wait for completion, and inspect its logs:
 
 ```
 curl -fsSL ci.azlin.io/install.sh | bash
@@ -15,23 +15,23 @@ azci wait abc-defg-hij
 azci logs abc-defg-hij
 ```
 
-`azci run` prints a job code, such as `abc-defg-hij`. Every later command takes that code. To see what your CI files would do here, run `azci check`.
+`azci run` prints a job code (such as `abc-defg-hij`) used by subsequent commands. Run `azci check` to verify whether your workflow files can execute locally.
 
 ## Install
 
-`install.sh` installs azci on this machine. One command downloads it and runs it:
+Install `azci` on Linux or macOS:
 
 ```
 curl -fsSL ci.azlin.io/install.sh | bash
 ```
 
-In PowerShell, the same address gives the script for PowerShell:
+Or in PowerShell:
 
 ```
 irm ci.azlin.io/install.sh | iex
 ```
 
-To read the script first, download it, look at it, and run it:
+To inspect the installer before running it:
 
 ```
 curl -fsSLo install.sh ci.azlin.io/install.sh
@@ -39,92 +39,90 @@ less install.sh
 bash install.sh
 ```
 
-The script picks the build for the CPU of this machine. It checks the size and the sha384 of the file. On a mismatch it stops with exit code 1 and changes nothing else. It never uses sudo, starts no service, does not change the shell profile and does not start azci.
+The installer selects the binary matching your host CPU, verifies file size and SHA-384 checksum (exiting with `1` and making no changes on mismatch), and writes `$HOME/.local/bin/azci` without `sudo`, background services, or shell profile edits. Existing binaries are atomically replaced, keeping the previous copy at `azci.prev`. When run as `root`, it installs into root's home directory and reports the path.
 
-The file goes to `$HOME/.local/bin/azci`. A new file is renamed over the old one in the same folder, and the old one stays as `azci.prev`. Run as root, the script installs into the home of root and says so.
+Supported hosts are Linux x86-64, Linux arm64, and macOS Apple Silicon (unsupported hosts exit with an error). Output lists the detected platform, chosen download URL, `sha384 verified: <hex>`, install location, and `PATH` hint. Downloads rely on HTTPS/TLS from the host serving both the script and binary.
 
-The script covers Linux x86-64, Linux arm64 and macOS Apple Silicon. On any other system it says so and stops. It prints what it found, the build it chose with its address, the line `sha384 verified: <hex>`, the place of the file and how to put that folder on the PATH. It trusts TLS and the host, which serves both the script and the program.
-
-- `bash install.sh --list`: Print every build in the list.
-- `AZCI_VERSION=<version>`: Install another version.
-- `AZCI_STORE_URL=<address>`: Take the files from another store.
+- `bash install.sh --list`: List available builds.
+- `AZCI_VERSION=<version>`: Install a specific version.
+- `AZCI_STORE_URL=<address>`: Download binaries from an alternate store URL.
 
 ## Run and watch
 
-`azci help` prints the commands with their options. A job finds `CI`, `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_ENV` and `GITHUB_OUTPUT` as on GitHub, and has no network. Wasmer arrives from the tool store by itself when the first job needs it.
+`azci help` prints the commands with their options. Jobs receive `CI`, `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_ENV`, and `GITHUB_OUTPUT` like GitHub Actions, and run without network access. Wasmer is fetched automatically from the tool store on the first run.
 
-- `azci`: Open the window.
-- `azci run [--use PKG] [--tool NAME] [--engine E] [--node N] [--secret NAME] -- '<cmd>'`: Copy the git checkout, start a job, print its code, like `abc-defg-hij`.
-- `azci status [CODE]`: List the jobs, or show one job or one CI run.
-- `azci wait CODE`: Wait for a job, and end with its exit code.
-- `azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]`: Print the output of a job: all of it, its last N lines, or the lines of the last 10 minutes. `-f` follows it until the job ends.
-- `azci cancel CODE`: Stop a job or a CI run.
-- `azci files CODE`: List the files in the work folder of a job, also while it runs.
-- `azci get CODE <path> [dest]`: Copy one file out of the work folder.
-- `azci split <steps.txt> [-j N] [--node A --node B]`: Run one command per line as parallel jobs, over several nodes if given. What they write comes back into one local job.
-- `azci artifacts <run> [--to <place>]`: Fetch the outputs of a run.
+- `azci`: Open the GUI window.
+- `azci run [--use PKG] [--tool NAME] [--engine E] [--node N] [--secret NAME] -- '<cmd>'`: Snapshot the git checkout, start a job, and print its job code (such as `abc-defg-hij`).
+- `azci status [CODE]`: List all jobs, or show one job or CI run.
+- `azci wait CODE`: Block until a job finishes and exit with its exit code.
+- `azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]`: Print job output (full, last `N` lines, or recent window); `-f` streams live output until completion.
+- `azci cancel CODE`: Cancel a job or CI run.
+- `azci files CODE`: List files in a job's workspace while running or after completion.
+- `azci get CODE <path> [dest]`: Copy a file out of a job's workspace.
+- `azci split <steps.txt> [-j N] [--node A --node B]`: Run each line as a parallel job (optionally across multiple nodes) and merge outputs back into one local job.
+- `azci artifacts <run> [--to <place>]`: Download artifacts produced by a run.
 
-Logs stream to this machine by default. `--logs-to` and `--artifacts-to` send the logs and the files of a run to a folder or a drive. A failed run keeps its logs, up to 1 GB for each place. Files over 100 MB in all stay on their node until they are asked for.
+Logs stream back to the local machine by default. `--logs-to` and `--artifacts-to` redirect outputs to a directory or drive. Failed runs retain logs up to 1 GB per destination. Artifacts totaling over 100 MB stay on the executing node until explicitly requested.
 
-To follow jobs as they change:
+Monitor or trigger runs continuously:
 
-- `azci run ci:push --on-push`: Run every new commit of the remote as it arrives, from a service that runs as the user. `azci uninstall --watcher` takes the service away.
-- `azci watch [CODE]`: Print one short line for each change of every job that runs, of one job or of one CI run. `--hook COMMAND` runs COMMAND when a job fails or finishes.
+- `azci run ci:push --on-push`: Poll the git remote in a user service and run new commits automatically (`azci uninstall --watcher` removes the service).
+- `azci watch [CODE]`: Print one status line per state change across all jobs, a single job, or a run. `--hook COMMAND` runs `COMMAND` when a job ends or fails.
 
-The service asks the remote with `git ls-remote` every 60 seconds, runs `ci:push` for a new commit of a branch and `ci:pr` for a new commit of a pull request, and stops the run that the same ref has going. The commits that are there when it starts are left alone. `--remote`, `--every` and `--once` choose the remote, the seconds between two looks and a single look.
+The watcher polls `git ls-remote` every 60 seconds, triggers `ci:push` on new branch commits and `ci:pr` on pull-request updates, cancels superseded runs on the same ref, and ignores commits already present at startup. Override defaults with `--remote`, `--every`, and `--once`.
 
 ## Plan
 
-`check` reads the CI files that an event runs and gives each job one verdict: ready for the WASM lane, needs a native node, needs a tool added to the store, or GitHub-only. For every blocker it names the step, the exact command or action, why it blocks and the fix. Without a node, `plan` shows what this machine alone can do. `--network fake:<file>` reads a small file of made-up nodes, so a plan can be tried before a machine is added.
+`check` evaluates workflow files triggered by an event and classifies each job as WASM-ready, requiring a native node, missing a store tool, or GitHub-only, printing the exact failing step, cause, and fix. Without remote nodes, `plan` evaluates local capacity only; `--network fake:<file>` simulates a node topology from a config file.
 
-- `azci check [file.yml | ci:push | ci:pr] [--manifest FILE] [--plan] [--json]`: Say which jobs of the CI files can run here and what blocks the others. With no argument it judges ci:push. Exit 0, or 3 when a job cannot run.
-- `azci plan [file.yml] [--manifest FILE] [--costs FILE] [--network none|fake:<file.toml>] [--explain] [--json]`: Show where each job would go if it were submitted now, and why.
-- `azci plan -- '<command>'`: Show where this command would go right now, node by node.
+- `azci check [file.yml | ci:push | ci:pr] [--manifest FILE] [--plan] [--json]`: Validate workflow compatibility (defaults to `ci:push`). Exits `0` if runnable, or `3` if any job is blocked.
+- `azci plan [file.yml] [--manifest FILE] [--costs FILE] [--network none|fake:<file.toml>] [--explain] [--json]`: Preview node placement and selection reasons for a workflow.
+- `azci plan -- '<command>'`: Show node-by-node placement for a single command.
 
 ## Workflows
 
-`job` runs the steps of one job of a workflow file. The jobs it waits for are assumed, not run, and a step that publishes is never run. `--keep-going` goes on after a failure. The workflow file is read as it is, and never changed.
+`job` runs the steps of one job in a workflow file without modifying the file. Prior dependency jobs are mocked (`--assume`) rather than executed, publishing steps are skipped, and `--keep-going` continues past step failures.
 
-- `azci job <file.yml> <job> [--assume JOB=DIR] [--native] [--keep-going] [--json]`: Run the steps of one job of a GitHub workflow file. The jobs it waits for are assumed.
-- `azci inventory <file.yml>`: Show what a workflow uses: jobs, longest chain, programs, actions. Nothing is run.
-- `azci export <file.yml> --dir D --job ID...`: Write the steps of jobs as scripts. Nothing is run.
-- `azci advise [FILE.yml | FOLDER] [--rules] [--json]`: List what the workflow files and the `Cargo.toml` files of a folder leave on the table, each with the change that answers it. `--rules` prints the rules: a timeout, a cache, incremental builds, a cdylib next to an rlib, a pinned action, and more. The files stay as they are.
-- `azci context-pack [FOLDER] [--max-bytes N] [--out FILE]`: Make one text of the text files of a folder, with its size, its tokens and its sha384. The same files give the same bytes. Secrets, binaries and big files are left out and counted. The pack stays on this machine.
+- `azci job <file.yml> <job> [--assume JOB=DIR] [--native] [--keep-going] [--json]`: Execute a single job from a GitHub workflow file.
+- `azci inventory <file.yml>`: Inspect jobs, longest dependency chain, tools, and actions without executing anything.
+- `azci export <file.yml> --dir D --job ID...`: Export job steps as shell scripts without running them.
+- `azci advise [FILE.yml | FOLDER] [--rules] [--json]`: Suggest workflow and `Cargo.toml` optimizations without modifying files (`--rules` lists checks such as timeouts, caches, incremental builds, `cdylib`/`rlib` separation, and pinned actions).
+- `azci context-pack [FOLDER] [--max-bytes N] [--out FILE]`: Bundle text files under a directory into a deterministic summary with byte counts, token estimates, and SHA-384 hashes while excluding and counting secrets, binaries, and oversized files locally.
 
 ## Machines
 
-A node gets the files git tracks. Build caches stay on the node. A step that must run natively goes to a machine that allows it. In a steps file, `@macos` in front of a program marks such a step. A step needs a native machine for one of five reasons:
+Nodes receive git-tracked files and retain build caches locally between runs. Steps marked `@macos` in a steps file require native execution on an enabled node. A step needs native execution for one of five reasons:
 
-- `wasm-lib-fails`: a library or tool that does not run in WASM today.
-- `graphics`: a test that needs a real window, a GPU or a graphics library.
-- `os-sdk`: the Apple SDK, codesign, xcrun and the like.
-- `memory`: a crate over the 4 GiB limit of a wasm32 guest.
-- `kernel`: a step that needs a kernel feature, such as a mount.
+- `wasm-lib-fails`: a library or tool does not execute in WASM today.
+- `graphics`: the step requires a real display, GPU, or graphics library.
+- `os-sdk`: the step invokes platform SDK tools such as `codesign` or `xcrun`.
+- `memory`: the build exceeds the 4 GiB wasm32 guest memory limit.
+- `kernel`: the step requires kernel-level features such as mounts.
 
-The commands:
+Node and network management commands:
 
 - `azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh.
 - `azci node ls`: List the nodes and their addresses.
-- `azci network create NAME [--name MACHINE]`: Create the network of this machine and start its service. `azci network` shows it, and `azci network remove MACHINE` takes a machine out of it.
-- `azci join NAME [--lan | --ssh USER@HOST | --at ID@IP:PORT]`: Ask to join the network NAME. A person accepts on a machine of that network.
-- `azci leave`: Take this machine out of its network.
-- `azci install --ssh USER@HOST --key FILE`: Put azci on a Linux machine over ssh, start its service and join it to the network of this machine.
-- `azci uninstall`: Take the service of this machine away, with the firewall rule that azci made for its port.
-- `azci native allow macos`: Let this Mac run native steps. They are off until allowed; `forbid` turns them off.
-- `azci node update NAME|--all [--binary FILE] [--dry-run]`: Replace azci on a node. The signed record of the file is verified, the sha384 is checked on both sides and a smoke job runs. The old program stays as `~/.local/bin/azci.prev`. It waits while a job runs there.
-- `azci node ignore-version NAME [--for DAYS | --forever | --clear]`: Stop the line that says a node runs another azci.
-- `azci node discover`: List the machines of the local network that announce azci. `azci node announce` makes this machine one of them until stopped. `azci node add USER@NAME --lan --host-key SHA256:HASH --key FILE` adds one by the name it announced.
-- `azci kvm test [--keep] [--json]`: Tell whether this machine runs a virtual machine with KVM. It reads `/dev/kvm`, the CPU flags and the groups, and boots a 512-byte sector with `qemu-system-x86_64` when that is installed. `azci kvm setup --print --user NAME` and `azci kvm teardown --print --user NAME` print the lines that make or remove a user for a node; azci runs none of them.
+- `azci network create NAME [--name MACHINE]`: Create a mesh network on this host and start its listener (`azci network` inspects it; `azci network remove MACHINE` removes a member).
+- `azci join NAME [--lan | --ssh USER@HOST | --at ID@IP:PORT]`: Request membership in `NAME`; an existing member must approve on its side.
+- `azci leave`: Disconnect this machine from its network.
+- `azci install --ssh USER@HOST --key FILE`: Install `azci` on a Linux host over SSH, start its service, and join it to this network.
+- `azci uninstall`: Remove the local service and its firewall rule.
+- `azci native allow macos`: Permit native step execution on macOS (`forbid` disables it again).
+- `azci node update NAME|--all [--binary FILE] [--dry-run]`: Upgrade `azci` on nodes after verifying signatures and SHA-384 checksums on both sides, running a smoke job, keeping `~/.local/bin/azci.prev`, and waiting for active jobs to drain.
+- `azci node ignore-version NAME [--for DAYS | --forever | --clear]`: Suppress version-mismatch warnings for a node.
+- `azci node discover`: List LAN peers announcing `azci` (`azci node announce` advertises this host until stopped; `azci node add USER@NAME --lan --host-key SHA256:HASH --key FILE` registers an announced host).
+- `azci kvm test [--keep] [--json]`: Check KVM readiness (`/dev/kvm`, CPU flags, user groups, and a 512-byte `qemu-system-x86_64` boot check if installed). `azci kvm setup --print --user NAME` and `azci kvm teardown --print --user NAME` print the commands without executing them.
 
-A command that needs `/dev/kvm` runs on a node whose nodes file says `kvm = true`. `check` and `plan` say so.
+Commands requiring `/dev/kvm` schedule only onto nodes configured with `kvm = true`; `check` and `plan` report this constraint.
 
 ## Your own network
 
-A network is a group of your own machines that share jobs. A machine is in one network. The machine that creates the network holds its owner key and accepts new members. The members find each other on the local network, over ssh, or by a known id and address.
+A mesh network connects machines you own to share CI jobs. Each machine belongs to one network at a time, and the creator holds the owner key used to approve new peers. Members discover one another over LAN, SSH, or an explicit peer ID and IP/port.
 
-![A new machine asks to join, both screens show the same code, and the owner accepts](/docs-flow/ci/network.svg)
+![Joining a mesh network: the new machine requests access, both hosts compare the 6-digit code and fingerprint, and the owner accepts](/docs-flow/ci/network.svg)
 
-Create the network on the first machine, then ask to join from each other machine:
+Initialize a network on the first host and join from additional machines:
 
 ```
 azci network create home
@@ -133,32 +131,32 @@ azci node requests
 azci node accept desktop 123456
 ```
 
-`join` waits up to 10 minutes. The joining machine prints its code and its fingerprint. A person compares them with the screen of the machine it asked, and accepts there. A machine in another network moves to the new one.
+`join` waits up to 10 minutes while displaying a 6-digit code and key fingerprint. Compare both values on the approving host before accepting. Joining a new network moves a machine off its previous network.
 
-- `azci network create NAME [--name MACHINE]`: Create the network and start the service of this machine. NAME is lower case: letters, digits, hyphens and dots, at most 32 characters.
-- `azci network [--json]`: Show the network: its name, its short id and its machines.
-- `azci network remove MACHINE`: Take a machine out. It runs on the machine with the owner key.
-- `azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at ID@IP:PORT] [--id SHORT] [--name MACHINE]`: Ask to join. `--id` picks one of two networks with the same name.
-- `azci node requests`: On a member: who wants to join, with the code and the fingerprint of each machine.
-- `azci node accept NAME CODE`: Accept a machine. CODE is the 6 digits the joining machine shows.
-- `azci node refuse NAME`: Turn a machine away.
-- `azci node ask NAME CODE`: Send a request from another member to the machine that holds the owner key.
-- `azci list [--json]`: List your machines: those installed over ssh, and the members of the network with whether they are there.
-- `azci remove NAME --ssh | --mesh`: Take a machine out of the list. An ssh machine is forgotten here and azci stays on it.
-- `azci mesh ls`: The members and whether they are there. `azci mesh status` shows the key of this machine, its network and its settings.
-- `azci mesh serve [--name NAME] [--port N]`: Run the listener in this terminal instead of the service.
-- `azci set port N`: The UDP port of the listener. It is 7477 by default, from 1024 to 65535. The firewall rule moves to the new port.
-- `azci set disk-max SIZE`: The most disk the caches and the files of jobs use, such as `20G` or `512M`.
-- `azci set relay URL|off`: A relay of your own, an https address. It is off by default.
-- `azci set compiled-modules local|signed`: Compile every module on this machine, or take the compiled modules that the signed list names. `signed` is the default.
-- `azci update [--apply | --rollback]`: Show which azci each machine runs. `--apply` takes the newest release from a member; it is signed by the owner key, checked by hash and size, and run once before it is swapped in. `--rollback` puts `azci.prev` back.
-- `azci update --publish FILE [--version V] [--target T]`: On the machine with the owner key: sign FILE as the release for a kind of machine.
+- `azci network create NAME [--name MACHINE]`: Create a network and start the local service. `NAME` uses lowercase letters, digits, hyphens, and dots (up to 32 characters).
+- `azci network [--json]`: Show network name, short ID, and member machines.
+- `azci network remove MACHINE`: Remove a machine from the network (must run on the owner-key host).
+- `azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at ID@IP:PORT] [--id SHORT] [--name MACHINE]`: Request to join a network (`--id` disambiguates duplicate names).
+- `azci node requests`: List pending join requests with codes and fingerprints.
+- `azci node accept NAME CODE`: Approve a pending host using its 6-digit `CODE`.
+- `azci node refuse NAME`: Reject a pending join request.
+- `azci node ask NAME CODE`: Forward a join request seen by a non-owner member to the owner-key host.
+- `azci list [--json]`: List SSH nodes and network peers with online status.
+- `azci remove NAME --ssh | --mesh`: Remove a host from the list (`--ssh` forgets the local entry while leaving `azci` installed remotely).
+- `azci mesh ls`: List network members and reachability (`azci mesh status` prints local key, network, and settings).
+- `azci mesh serve [--name NAME] [--port N]`: Run the mesh listener in the foreground instead of as a background service.
+- `azci set port N`: Change the listener UDP port (default `7477`, valid range `1024..=65535`) and update the firewall rule.
+- `azci set disk-max SIZE`: Cap cache and job storage disk usage (e.g., `20G`, `512M`).
+- `azci set relay URL|off`: Configure a custom HTTPS relay URL (`off` by default).
+- `azci set compiled-modules local|signed`: Choose between locally compiled modules or the signed precompiled module list (`signed` by default).
+- `azci update [--apply | --rollback]`: Show node versions; `--apply` installs the latest owner-signed release after hash/size/smoke verification, and `--rollback` restores `azci.prev`.
+- `azci update --publish FILE [--version V] [--target T]`: Sign and publish a release binary from the owner-key host.
 
-`--firewall ask|yes|no` on `network create`, `join`, `set port` and `uninstall` says what happens to the firewall rule: ask once, run the command, or print it.
+Pass `--firewall ask|yes|no` to `network create`, `join`, `set port`, and `uninstall` to prompt before modifying firewall rules, apply automatically, or print the required command instead.
 
 ## Forge nodes
 
-A forge node is a GitHub repository whose runners run one command at a time. azci signs in with the login of `gh` and reads the credential from nowhere else. It counts its own calls.
+A forge node delegates individual commands to GitHub Actions runners via a configured repository. `azci` authenticates solely through the `gh` CLI login and tracks API call budgets.
 
 ```
 azci forge add github:me/ci --name ci
@@ -167,63 +165,63 @@ azci forge wait ci 123456789
 azci forge log ci 123456789
 ```
 
-- `azci forge add github:OWNER/NAME [--name N] [--branch B] [--workflow FILE] [--calls-per-hour N] [--parallel N]`: Add a repository as a node. The defaults are 1000 calls an hour and 4 runs in flight.
-- `azci forge ls`: The forge nodes.
-- `azci forge run NODE REF RUNNER 'CMD' [--artifacts 'GLOBS'] [--codegen] [--lineage NAME]`: Start a command of `remote.yml` on a runner and print the run id.
-- `azci forge status NODE RUN`: One look at a run.
-- `azci forge wait NODE RUN [--poll 60]`: Wait for a run. Exit 0 passed, 1 failed, 2 still running.
-- `azci forge log NODE RUN [LINES]`: The log of a run.
-- `azci forge download NODE RUN DIR`: The files of a run.
-- `azci forge delete NODE run RUN` and `azci forge delete NODE ref BRANCH`: Remove a run or a branch.
-- `azci watch-github RUN --repo OWNER/NAME [--check-every T] [--then-resume]`, or `azci watch-github URL`: Watch one GitHub Actions run as a job. It makes one conditional call every 10 minutes by default, from 1m to 1h.
+- `azci forge add github:OWNER/NAME [--name N] [--branch B] [--workflow FILE] [--calls-per-hour N] [--parallel N]`: Register a repository as a forge node (defaults: `1000` API calls/hour, `4` concurrent runs).
+- `azci forge ls`: List registered forge nodes.
+- `azci forge run NODE REF RUNNER 'CMD' [--artifacts 'GLOBS'] [--codegen] [--lineage NAME]`: Dispatch a command to `remote.yml` on the specified runner and print its run ID.
+- `azci forge status NODE RUN`: Show status for a run.
+- `azci forge wait NODE RUN [--poll 60]`: Wait for completion (exit `0` passed, `1` failed, `2` still running).
+- `azci forge log NODE RUN [LINES]`: Fetch logs for a run.
+- `azci forge download NODE RUN DIR`: Download artifacts from a run.
+- `azci forge delete NODE run RUN` and `azci forge delete NODE ref BRANCH`: Delete a run or remote branch.
+- `azci watch-github RUN --repo OWNER/NAME [--check-every T] [--then-resume]`, or `azci watch-github URL`: Track a GitHub Actions run as a local job using conditional polling (default interval `10m`, clamped between `1m` and `1h`).
 
 ## Cache and tools
 
-The compile cache answers a step that ran before with the same inputs. `suggest` finds the folders worth a cache, such as `node_modules`. `gc` and `purge` delete the oldest entries, or all of them. `sync` copies the entries one machine has and another lacks.
+The compile cache reuses prior build outputs when inputs match. `suggest` recommends cacheable directories such as `node_modules`, `gc` and `purge` evict oldest or all entries, and `sync` replicates missing entries between machines.
 
-A tool is a program of the tool store, built to run in WASM. A patched tool is marked in the list, with the reason. `fetch` puts tools in the local cache. `replicate` copies a store into another one. `AZCI_TOOLS` names a store, and azci then uses that one only.
+Tools in the tool store are WASM-compiled binaries; modified builds note why they were customized. `fetch` populates the local cache, `replicate` mirrors a store, and `AZCI_TOOLS` pins a custom store location.
 
-- `azci cache stats|gc|purge|env|sync|suggest`: Show the compile cache, clean it, and find the folders worth caching.
-- `azci tool ls|fetch|replicate`: List the tools of this machine, get tools, copy a store into another.
+- `azci cache stats|gc|purge|env|sync|suggest`: Inspect, clean, sync, and configure the compile cache.
+- `azci tool ls|fetch|replicate`: List local tools, prefetch from a store, or mirror a store.
 
 ## Secrets
 
-A job gets only the secrets it names. The narrowest scope wins: runner, environment, repository, organization.
+A job receives only the secrets it names. The narrowest scope wins: runner, environment, repository, organization.
 
-- `--secret NAME`: Name a secret, once for each one the job needs.
-- `--repo R` and `--env E`: Add the secrets of that repository or environment.
-- `--store NAME`: Take the secrets from that store, for this run only.
-- `azci secret set NAME [--repo R | --env E | --runner R]`: Keep a secret, with its scope.
-- `azci secret get NAME`, `azci secret ls`, `azci secret rotate NAME`, `azci secret delete NAME --yes`: Read, list, rotate and delete secrets.
-- `azci secret store [use NAME | delete NAME]`: List the stores, pick one, or delete one.
+- `--secret NAME`: Pass a secret into the run (repeatable).
+- `--repo R` and `--env E`: Include secrets scoped to that repository or environment.
+- `--store NAME`: Read secrets from a specific store for one run.
+- `azci secret set NAME [--repo R | --env E | --runner R]`: Store a secret at the given scope.
+- `azci secret get NAME`, `azci secret ls`, `azci secret rotate NAME`, `azci secret delete NAME --yes`: Manage stored secrets.
+- `azci secret store [use NAME | delete NAME]`: List, select, or remove secret stores.
 
-A job on this machine is the runner `local`. A job on a node is the runner with the name of the node.
+Local runs execute under runner scope `local`; remote runs use the target node's name.
 
 ## Agents
 
-A coding agent starts jobs with the same commands. It gets a job code at once, and waits in the background. `azci_run`, `azci_wait`, `azci_logs` and `azci_cancel` take `node`, the same word as `--node`: the machine that runs the job.
+Coding agents launch jobs asynchronously with the same commands, receiving the job code immediately. `azci_run`, `azci_wait`, `azci_logs`, and `azci_cancel` accept a `node` argument matching `--node`.
 
-- `azci mcp`: Serve the tools azci_run, azci_wait, azci_logs, azci_cancel, azci_watch_github and azci_credits to an agent, on stdin and stdout. `claude mcp add azci -- azci mcp` registers it with Claude Code.
-- `azci skill claude [--to FILE]`: Print the skill that tells an agent how to use azci, or write it to a new file.
-- `azci hooks trust SCRIPT`: Let a script of a repository (`.azci/hooks/`) run when a job ends. `azci hooks pending` lists the scripts that wait for your trust, and `azci hooks config` shows the `[agent]` settings of `ci.toml`. A script in `$AZCI_HOME/hooks` (`on-finish`, `on-fail`, `on-lost`) runs when it is there.
+- `azci mcp`: Expose `azci_run`, `azci_wait`, `azci_logs`, `azci_cancel`, `azci_watch_github`, and `azci_credits` over stdio MCP (`claude mcp add azci -- azci mcp` registers it with Claude Code).
+- `azci skill claude [--to FILE]`: Print or write the Claude agent skill instructions.
+- `azci hooks trust SCRIPT`: Approve a repository hook script under `.azci/hooks/` (`azci hooks pending` lists unapproved scripts; `azci hooks config` prints `[agent]` settings in `ci.toml`). Hook scripts in `$AZCI_HOME/hooks` (`on-finish`, `on-fail`, `on-lost`) run automatically if present.
 
 ## Analysis
 
-Every step is measured: wall time, CPU, memory and the longest waits. One HTML file shows a timeline, with a lane for each node and job. The numbers are numbers and ids only, never a command line, a variable or a path. What looks like a secret is dropped. At most 2 KB a second leave a node. Measuring is off with `[metrics] off = true`, or with `AZCI_METRICS=off`.
+Every step records wall time, CPU time, memory usage, and bottleneck waits, exportable as a multi-lane HTML timeline. Telemetry emits numbers and ids only, never a command line, variable, or path, redacts anything resembling a secret, and caps traffic at 2 KB a second per node. Disable metrics via `[metrics] off = true` or `AZCI_METRICS=off`.
 
-A workaround is a documented change that lets an unmodified workflow run in WASM. A run says which ones a step used, and whether the result is the same or approximated. `workaround ls` lists them with what each looks for, and `workaround prove` runs a fixture for each one.
+Workarounds adapt unmodified workflow steps to run under WASM and report whether behavior is exact or approximated. `workaround ls` lists active rules and `workaround prove` verifies each against fixtures.
 
-- `azci report [run] [--html]`: Show what the numbers of a run say, or write one HTML file with a timeline.
-- `azci metrics CODE`: Show the numbered records of a job on this machine.
-- `azci workaround ls|prove`: List the workarounds and what each looks for, or run the proof of each.
-- `azci explain <run>`: Show the workarounds a run used, and what each looks for.
-- `azci bench machine|time|cost`: Measure a machine, time a command, or work out a cost from list prices.
-- `azci trace record|replay|static`: Show which files each step reads and writes, and the schedule if steps started early.
-- `azci regress list|run|tools|baseline`: Run the cases that guard azci against the Wasmer builds you name (`--engine`, `--stock`, `--candidate`). `run` prints one matrix: ok, REGRESSION, DROPPABLE, STILL-NEEDED or SKIP for each case, and exits with 1 on a REGRESSION. `baseline --update --yes` writes a new baseline.
+- `azci report [run] [--html]`: Summarize run metrics or export an HTML timeline.
+- `azci metrics CODE`: Print recorded numeric metrics for a local job.
+- `azci workaround ls|prove`: List available workarounds or run their fixture checks.
+- `azci explain <run>`: Show which workarounds triggered during a run and why.
+- `azci bench machine|time|cost`: Benchmark a node, time a command, or estimate cloud cost from list rates.
+- `azci trace record|replay|static`: Record file reads/writes per step and model speculative scheduling.
+- `azci regress list|run|tools|baseline`: Validate Wasmer builds (`--engine`, `--stock`, `--candidate`); `run` prints `ok`, `REGRESSION`, `DROPPABLE`, `STILL-NEEDED`, or `SKIP` (exiting `1` on regression), and `baseline --update --yes` updates baselines.
 
 ## Credits
 
-Credits pay for Azlin cloud runs and metered storage. They belong to the network of this machine. Runs on your own machines, team machines and external nodes are free. A charged run adds its cost to its result line.
+Credits pay for Azlin cloud runs and metered storage at the network level. Jobs on your own nodes, team nodes, and forge nodes cost no credits. Charged runs print their cost in the result summary.
 
 ```
 azci credits
@@ -231,28 +229,28 @@ azci credits topup 20 --method card
 azci credits limit 20 --project azul
 ```
 
-Every network starts with a monthly limit of 5.00 for the network and 5.00 for each project, switched on. A cloud job takes a hold before it starts: 1.5 times its estimate, within the balance and both limits. The job stops at its hold, and the unused part returns at its end. A job beyond a limit or the balance ends before it starts, with exit code 9 and one line that names the limit and the command that raises it. Metered storage stops taking writes while the balance is empty or a limit is used up; reads go on.
+New networks start with a monthly spending cap of 5.00 for the network and 5.00 per project. Cloud jobs reserve a hold of 1.5x estimated cost (bounded by balance and caps), halt if exhausted, and refund unused balance on completion. Exceeding a cap or balance fails pre-flight with exit code `9` and prints the command to raise the limit. When metered storage hits zero balance or a cap, writes pause while reads continue.
 
-- `azci credits [--project NAME] [--json]`: The balance, the limits and the cost of the latest charged runs.
-- `azci credits topup AMOUNT [--method card|sepa|paypal|usdc] [--wait T]`: Pay into the balance in the browser and wait for the payment, 15 minutes by default.
-- `azci credits limit AMOUNT [--project NAME] [--yes]`: Set the monthly limit of the network, or of one project. `--off` switches it off.
-- `azci credits redeem CODE`: Take the credits of a code from a top-up in the browser.
+- `azci credits [--project NAME] [--json]`: Show balance, limits, and recent charged runs.
+- `azci credits topup AMOUNT [--method card|sepa|paypal|usdc] [--wait T]`: Purchase credits in the browser and wait for confirmation (default `15m`).
+- `azci credits limit AMOUNT [--project NAME] [--yes]`: Set the monthly network or project cap (`--off` disables the limit).
+- `azci credits redeem CODE`: Redeem a credit voucher code from a browser top-up.
 
-An owner device raises a limit or switches it off, after a typed yes. An agent or an app grant only lowers it.
+Raising or disabling a limit requires an owner device and confirmation; agents and app grants can only lower limits.
 
 ## Reference
 
-The variables azci reads:
+Environment variables read by `azci`:
 
-- `AZCI_HOME`: Where the jobs are kept. The files of the node are in `AZCI_HOME/node`, and in `~/.azlin/ci` when it is unset.
-- `AZCI_WASMER`: The wasmer program to use.
-- `AZCI_TOOLS=S`: Take every tool from the store S: a database file, a folder, or the address of a host that serves a folder.
-- `AZCI_AGENT=off|on`: Answer as to a person, or as to an agent.
-- `AZCI_UPDATE_HINT=off`: Leave out the line about nodes that run another azci. Also `[update] hint = false` in `ci.toml`.
-- `AZCI_SERVICE=off`: `install`, `network create` and `join` leave the service to you.
-- `AZCI_LAN=off`: The announcement and the discovery on the local network are off. Also `[lan] off = true` in `ci.toml`.
-- `AZCI_METRICS=off`: Measuring is off.
-- `AZCI_RUSTC_CACHE=off`: The compile cache is off.
-- `AZCI_CREDITS_URL`: The token server for credits. The default is `https://pay.azlin.io`.
+- `AZCI_HOME`: Base directory for jobs; node state lives under `AZCI_HOME/node` (default `~/.azlin/ci`).
+- `AZCI_WASMER`: Path to the `wasmer` binary.
+- `AZCI_TOOLS=S`: Override the tool store (database path, directory, or HTTP store URL).
+- `AZCI_AGENT=off|on`: Force human-readable (`off`) or agent (`on`) output mode.
+- `AZCI_UPDATE_HINT=off`: Suppress node version-skew notices (or `[update] hint = false` in `ci.toml`).
+- `AZCI_SERVICE=off`: Skip service installation during `install`, `network create`, and `join`.
+- `AZCI_LAN=off`: Disable LAN mDNS/UDP discovery and announcements (or `[lan] off = true` in `ci.toml`).
+- `AZCI_METRICS=off`: Disable metric collection and reporting.
+- `AZCI_RUSTC_CACHE=off`: Disable the compile cache.
+- `AZCI_CREDITS_URL`: Override the token server endpoint (default `https://pay.azlin.io`).
 
-Exit codes: `azci wait` ends with the exit code of the job. `azci check` ends with 3 when a job cannot run. A cloud job over a limit or the balance ends with 9.
+Exit codes: `azci wait` propagates the job's exit code; `azci check` exits `3` on blocked jobs; cloud runs blocked by balance or spending caps exit `9`.

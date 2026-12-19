@@ -2,15 +2,15 @@
 
 ## Overview
 
-Storage Server turns servers and disks into an encrypted storage cluster managed from AzCtl. Servers store only unreadable ciphertext.
+Storage Server turns servers and disks into an encrypted storage cluster managed by AzCtl. Servers store unreadable ciphertext only:
 
-- Host files on chosen servers.
-- Sell fixed-size encrypted drives to customers.
-- Build encrypted storage into apps.
+- Host files on designated servers.
+- Sell fixed-quota encrypted drives to customers.
+- Embed encrypted storage into applications.
 
-Two programs work with it. AzCtl runs the cluster: servers, disks, drives and prices. `azdrive` is the command line of a drive on a server: files, database backups, schedules, devices and restores.
+Two binaries operate the stack: AzCtl manages the cluster (servers, disks, drives, pricing), while `azdrive` provides the server CLI for file transfers, database backups, schedules, devices, and restores.
 
-Quick start for a backup host, with a drive link and credentials from AzCtl:
+Quick start on a backup host using a drive link and credentials generated in AzCtl:
 
 ```bash
 azdrive keygen backups
@@ -23,26 +23,26 @@ azdrive ls reports/ --long
 
 <!-- insert:downloads -->
 
-These builds are not signed yet. Check each download against its SHA-256 before use:
+Releases are unsigned. Verify SHA-256 checksums before use:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-On macOS, run `shasum -a 256 -c SHA256SUMS`. Kernel config and ISO source lists are in the table above.
+On macOS, run `shasum -a 256 -c SHA256SUMS`. Kernel configs and ISO package manifests are listed above.
 
 ## Install and set up
 
-**1. Install AzCtl.** AzCtl combines the desktop app and CLI in one standalone executable. On Linux, unpack and run:
+**1. Install AzCtl.** AzCtl packages the desktop UI and CLI into a single standalone binary. On Linux, extract and launch:
 
 ```bash
 tar -xzf AzCtl-linux-x86_64.tar.gz
 ./AzCtl
 ```
 
-On first launch, AzCtl opens a Setup checklist linking to each configuration screen.
+On first launch, AzCtl presents a Setup checklist linking to each configuration screen.
 
-**2. Try it on one computer.** Start a local test cluster with test drives and a billing sandbox, then verify reads and writes in AzCtl or the terminal:
+**2. Try it on one computer.** Spin up a local test cluster with sample drives and a billing sandbox to test reads and writes:
 
 ```bash
 azctl dev up --processes
@@ -52,21 +52,21 @@ azctl dev down --wipe
 
 <!-- insert:figure:local -->
 
-**3. Add a server.** Register the server on the Servers screen (Details, Costs, Register and start, Check and confirm) or in the terminal:
+**3. Add a server.** Register a server via the Servers workflow (Details, Costs, Register and start, Check and confirm) or CLI:
 
 ```bash
 azctl server add --name <name> --dc <datacenter> --profile <profile>
 ```
 
-**4. Boot from the ISO.** Boot the server from the Storage Server ISO via virtual media or rescue mode. Confirm the hardware report in AzCtl to start disk burn-in.
+**4. Boot from the ISO.** Boot the host from the Storage Server ISO via virtual media or rescue mode, then confirm the hardware report in AzCtl to start disk burn-in.
 
 <!-- insert:figure:wizard -->
 
 ## AzCtl
 
-AzCtl gives each task its own screen and matching `azctl <command>`. Paid, destructive, or cluster-wide actions preview first and wait for confirmation. Screenshots use sample data.
+Each AzCtl screen maps directly to an `azctl <command>`. Paid, destructive, or cluster-wide operations preview impact first and wait for confirmation. Screenshots show sample data.
 
-**Overview.** Every server with its state, role, and release.
+**Overview.** Fleet-wide server health, role, and running OS image version.
 
 <!-- insert:figure:overview -->
 
@@ -74,7 +74,7 @@ AzCtl gives each task its own screen and matching `azctl <command>`. Paid, destr
 azctl status
 ```
 
-**Connections.** Active drives, signups, cancellations, devices, and drive pool slots.
+**Connections.** Active drives, signups, cancellations, connected devices, and drive pool slots.
 
 <!-- insert:figure:drives -->
 
@@ -82,7 +82,7 @@ azctl status
 azctl connections
 ```
 
-**Disks.** Drives grouped by server, filtered by alerts, tests, or draining, plus per-file disk lookup.
+**Disks.** Per-server disk status filterable by alerts, tests, or draining state, with per-file disk lookup.
 
 <!-- insert:figure:disks -->
 
@@ -90,7 +90,7 @@ azctl connections
 azctl disks
 ```
 
-Sample output with made-up data:
+Example output (sample data):
 
 ```text
 3 disks, worst first
@@ -100,7 +100,7 @@ n2    sdb   0        2         41 C   30410  0
 n1    sda   0        0         38 C   8760   0
 ```
 
-**Capacity.** Cluster fill against thresholds, with a Plan button to preview expansion.
+**Capacity.** Pool utilization against alert thresholds, plus a Plan preview for cluster expansion.
 
 <!-- insert:figure:capacity -->
 
@@ -108,7 +108,7 @@ n1    sda   0        0         38 C   8760   0
 azctl capacity
 ```
 
-**Health.** End-to-end data reads, redundancy, disk health, and off-site copy checks with per-finding fixes.
+**Health.** End-to-end read integrity, redundancy, SMART health, and off-site replica verification with remediation actions.
 
 <!-- insert:figure:health -->
 
@@ -116,7 +116,7 @@ azctl capacity
 azctl check
 ```
 
-**Servers.** Four-step server setup and change preview showing data moved, duration, and fault tolerance.
+**Servers.** Four-step onboarding and topology-change previews displaying data movement, duration, and fault tolerance.
 
 <!-- insert:figure:preview -->
 
@@ -125,7 +125,7 @@ azctl server list
 azctl map plan
 ```
 
-**Images.** Stateless OS images by architecture, with status, signing key, and approvals.
+**Images.** Stateless OS images by architecture with approval status and signing keys.
 
 <!-- insert:figure:images -->
 
@@ -133,7 +133,7 @@ azctl map plan
 azctl image list
 ```
 
-**Releases.** Canary-first OS updates across one server at a time, with rollback.
+**Releases.** Canary-first rolling OS upgrades across servers with rollback support.
 
 <!-- insert:figure:releases -->
 
@@ -142,11 +142,11 @@ azctl rollout start v1.0.0 --dry-run
 azctl rollout status
 ```
 
-**Runbooks.** Daily and outage checklists docked beside any screen.
+**Runbooks.** Operational and outage checklists docked beside any view.
 
 <!-- insert:figure:runbooks -->
 
-**Prices.** Signed monthly and yearly tiers for new customers.
+**Prices.** Signed monthly and annual drive pricing tiers for new signups.
 
 <!-- insert:figure:prices -->
 
@@ -156,74 +156,74 @@ azctl prices show
 
 ## Commands
 
-AzCtl runs the same commands in the terminal with the same output as the desktop app.
+`azctl` exposes the same actions as the desktop app from the terminal:
 
-- `status`: Fleet blocks, nodes, health, repair, capacity, and releases.
-- `check`: Cluster-wide health verdict and findings. No data leaves servers.
-- `disks`: SMART table for every disk, worst first.
-- `capacity`: Block usage against thresholds and next order date.
+- `status`: Fleet blocks, nodes, health, repair progress, capacity, and releases.
+- `check`: Cluster-wide health verdict and findings without moving data off servers.
+- `disks`: SMART status table across all disks, worst first.
+- `capacity`: Storage utilization against thresholds and projected order dates.
 - `connections`: Active drives, members, devices, and open connections.
-- `selftest`: Timed put, read, and delete check on a test object.
-- `locate object <bucket> <key>`: Exact disks, servers, and datacenters holding an object.
-- `map show`, `map plan`, `map apply`: View cluster map, preview changes, or apply a signed change.
-- `server add`, `server list`: Register a server or list servers and disks.
-- `repair status`: Remaining repair work and time estimate.
-- `rollout start <version>`, `rollout status`, `rollout halt`: Start, monitor, or halt a server-by-server rollout.
-- `image list`: Server images, newest first, with approvals.
-- `prices show`: Active price ladder and signed drafts.
-- `alerts list`: Open alerts with suggested fixes.
-- `dev up`, `dev status`, `dev down`: Local test cluster on one computer.
+- `selftest`: Timed write, read, and delete probe on a synthetic object.
+- `locate object <bucket> <key>`: List exact disks, servers, and datacenters storing an object.
+- `map show`, `map plan`, `map apply`: Inspect the cluster map, preview changes, or apply a signed map.
+- `server add`, `server list`: Register a server or inspect servers and disks.
+- `repair status`: Remaining repair work and estimated completion time.
+- `rollout start <version>`, `rollout status`, `rollout halt`: Manage rolling OS updates across servers.
+- `image list`: List OS images, newest first, with approval metadata.
+- `prices show`: Show live pricing tiers and signed drafts.
+- `alerts list`: List active alerts and recommended fixes.
+- `dev up`, `dev status`, `dev down`: Run or tear down a local single-machine test cluster.
 
-Global options on every command:
+Global flags accepted by every subcommand:
 
-- `--env`: target environment, such as `trial` or `live`.
-- `--dry-run`: preview a paid or destructive command without applying it.
-- `--json`: print JSON instead of text.
+- `--env`: Target environment (such as `trial` or `live`).
+- `--dry-run`: Preview paid or destructive operations without applying changes.
+- `--json`: Output machine-readable JSON.
 
 ## Data protection
 
-Every file splits into 4 data parts and 2 parity parts across six disks (1.5x raw storage). Any 4 parts rebuild it, placed by a signed cluster map.
+Files are erasure-coded into 4 data shards and 2 parity shards across six disks (`1.5x` raw capacity overhead). Any 4 shards reconstruct the object according to a signed cluster map.
 
 <!-- insert:figure:protection -->
 
-- One server with 12 disks: survives any 2 dead disks.
-- Three servers, one datacenter: survives 2 dead disks, or 1 server.
-- Three servers, three datacenters: survives 1 server, 1 datacenter or 2 disks.
-- Three datacenters with two servers each: survives 1 datacenter, or any 2 servers.
+- One server with 12 disks: survives any 2 failed disks.
+- Three servers in one datacenter: survives 2 failed disks or 1 server.
+- Three servers across three datacenters: survives 1 server, 1 datacenter, or 2 disks.
+- Three datacenters with two servers each: survives 1 datacenter or any 2 servers.
 
-There is no two-server layout; the next step after one server is three.
+There is no two-server layout; scaling beyond one server moves to three.
 
-Failed disks rebuild automatically from encrypted data without keys or waiting for a spare. Until rebuild finishes, losing another disk can lose data.
+Failed disks rebuild automatically onto remaining capacity from ciphertext shards without decryption keys or spare waiting. Redundancy is temporarily degraded until rebuild completes.
 
-Clusters can keep an encrypted off-site copy for full-server recovery, with alerts when it falls behind.
+Clusters can optionally maintain an encrypted off-site replica for full-site recovery and alert when replication lags.
 
 ## Security and keys
 
-Azlin apps encrypt files on the device before upload, so servers hold only encrypted data and no keys.
+Client applications encrypt files on-device prior to upload; servers store ciphertext only and hold no keys.
 
-Servers boot only signed images, rolled out one test server first and then one machine at a time.
+Servers boot only signed stateless OS images, rolled out to one canary host first and then one node at a time.
 
-![A device invites a new device with a join code, and a lockdown revokes every other device](/docs-flow/storage/devices.svg)
+![Device provisioning and revocation flow: join codes authorize new devices, and lockdown revokes all other devices, keys, and public links immediately](/docs-flow/storage/devices.svg)
 
-A drive is shared between devices with join codes. The code is a secret: whoever has it joins the drive once. It carries the key of an encrypted drive, sealed for the device that joins.
+Drives authorize additional devices via single-use join codes carrying the drive key sealed specifically for the joining device:
 
-- `azdrive cloud invite [--member NAME] [--out FILE]`: Make a join code for another device.
-- `azdrive cloud join --code-file FILE`: Join a drive with a code. `-` reads it from standard input.
-- `azdrive cloud lockdown --yes`: Revoke every other device, key and public link of the drive at once. This device goes on with new credentials. Every other device must join again.
-- `azdrive cloud lockdown-cancel --code-file FILE`: Cancel a lockdown that was made with the recovery key. The recovery code signs the cancel.
-- `azdrive cloud rotate --yes`: Lock down, then make a new drive key and recovery code. Run `azdrive cloud reencrypt` afterwards.
+- `azdrive cloud invite [--member NAME] [--out FILE]`: Generate a single-use join code for another device.
+- `azdrive cloud join --code-file FILE`: Join a drive using a code file (`-` reads standard input).
+- `azdrive cloud lockdown --yes`: Revoke every other device, key, and public link immediately, rotating local credentials; other devices must rejoin.
+- `azdrive cloud lockdown-cancel --code-file FILE`: Cancel a lockdown using a code signed by the recovery key.
+- `azdrive cloud rotate --yes`: Run lockdown, then generate a new drive key and recovery code; run `azdrive cloud reencrypt` afterward.
 
 ## Backups from the command line
 
-`azdrive` is a standalone server CLI for scripts, cron, CI, and sidecars. It encrypts files and database dumps locally before upload.
+`azdrive` is a standalone CLI for scripts, cron, CI, and sidecars that encrypts files and database dumps on-device before upload.
 
-**Who can read a backup.** A backup host holds only a public key, so it can write backups without reading them. Restoring requires the private key, which is kept off the backup host. If the key is lost, backups cannot be decrypted or recovered.
+**Who can read a backup.** Backup hosts need only a public encryption key so they can upload encrypted backups without decrypting existing ones. Restore requires the secret key kept off backup hosts. Loss of the secret key permanently prevents recovery.
 
-A compromised backup host cannot read old backups, though it can still use its storage credentials. Give it write-only credentials, enable bucket versioning, and prune from another machine.
+Because a compromised backup host retains its storage credentials, configure write-only credentials with bucket versioning enabled and run pruning from a separate trusted machine.
 
-![A database is dumped and sealed on the host, kept on the drive, verified and restored where the secret key lives](/docs-flow/storage/backup.svg)
+![Database backup and restore flow: dumps are sealed with the public key on the host, uploaded to backups/, pruned by retention rules, and verified or restored on the host holding the secret key](/docs-flow/storage/backup.svg)
 
-**1. Create keys and save login on the host.** Generate the key pair on a local computer, keep `backups.key` off servers, and copy `backups.pub` to each backup host. Store the drive link and mode `0600` credentials on the host:
+**1. Create keys and save login on the host.** Generate keys offline, keep `backups.key` off servers, copy `backups.pub` to each backup host, and configure mode `0600` credentials:
 
 ```bash
 azdrive keygen backups
@@ -231,7 +231,7 @@ azdrive login --from-link ./drive.json --credentials ./credentials.json --recipi
 azdrive whoami
 ```
 
-**2. Back up a database.** `azdrive backup db` calls the host's installed dump tool and uploads the stream. Pass passwords via file or tool config (such as `.pgpass`), never on the command line.
+**2. Back up a database.** `azdrive backup db` invokes the installed database dump binary and streams encrypted output. Supply database passwords through `.pgpass` or engine config files rather than CLI flags.
 
 ```bash
 azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4
@@ -240,17 +240,17 @@ azdrive backup verify postgres-shop --secret-file backups.key
 azdrive backup prune postgres-shop --keep-last 1 --dry-run
 ```
 
-`backup verify` runs where `backups.key` lives, checking every chunk's SHA-256 and size. `backup prune` removes only `azdrive` backups; `--dry-run` previews deletions.
+Run `backup verify` on a host holding `backups.key` to check every chunk's size and SHA-256 checksum. `backup prune` only deletes backups created by `azdrive`; use `--dry-run` to preview deletions.
 
-**3. Restore into a new database.** Restores verify every chunk first and refuse to overwrite an existing database (exit status 73) unless `--overwrite-confirm <name>` is passed.
+**3. Restore into a new database.** `restore db` verifies every chunk before loading and refuses to overwrite an existing database (exit code `73`) unless `--overwrite-confirm <name>` is supplied.
 
 ```bash
 azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups.key
 ```
 
-Running it again prints `azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample`.
+Re-running without `--overwrite-confirm` prints `azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample`.
 
-**4. Detect databases and schedule backups.** `azdrive backup detect` prints ready commands for databases found on the host. `azdrive hook install` sets up launchd (macOS), systemd, or cron; add `--yes` to write files.
+**4. Detect databases and schedule backups.** `azdrive backup detect` suggests ready-to-run commands for locally running databases. `azdrive hook install` configures `systemd`, `cron`, or `launchd` jobs (pass `--yes` to write unit/crontab files).
 
 ```bash
 azdrive backup detect
@@ -261,13 +261,13 @@ azdrive hook status
 
 **Supported.**
 
-- PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6, and SQLite are tested in CI. Restore works for PostgreSQL, MySQL, MariaDB, SQLite, and Redis; MongoDB restores via `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Other databases use `azdrive backup command`.
-- systemd, cron, and macOS 15 launchd are tested with real schedulers. Kubernetes, Compose, and `docker run` outputs from `azdrive hook print` are unit-tested templates only.
-- Static Linux binaries (`x86_64` and `aarch64`) ship with server tools. Build from source on macOS.
+- Tested in CI: PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6, and SQLite. Native restore supports PostgreSQL, MySQL, MariaDB, SQLite, and Redis; MongoDB restores via `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Other databases use `azdrive backup command`.
+- Real scheduler integration tests cover `systemd`, `cron`, and macOS 15 `launchd`; `azdrive hook print` output for Kubernetes, Compose, and `docker run` is unit-tested as templates only.
+- Static Linux binaries (`x86_64` and `aarch64`) ship with server tools; build from source on macOS.
 
 ## Files and retention
 
-`azdrive` puts, lists and deletes single objects. Data is sealed on this computer to a public key before it leaves. The secret key that opens it stays with the owner.
+`azdrive` uploads, downloads, lists, and removes individual objects, encrypting data locally to a public key before transmission.
 
 ```bash
 pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
@@ -276,42 +276,42 @@ azdrive ls backups/ --long
 azdrive rm backups/old/ --yes
 ```
 
-- `azdrive put <path|-> <remote>`: Upload a file, or standard input with `-`. `--plain` stores the bytes as they are. `--compress none|deflate` defaults to deflate. `--create-only` fails with code 12 when the object is there.
-- `azdrive get <remote> [<path|->]`: Download and open an object with `--secret-file`. A cut, changed or reordered stream is refused with code 65. `--force` replaces an existing file.
-- `azdrive ls [<prefix>] [--long] [--recursive]`: List objects.
-- `azdrive rm <remote>...`: Delete objects. A name that ends in `/`, or `--recursive`, deletes everything below it and needs `--yes`. A missing object ends with code 66; `--force` goes on.
+- `azdrive put <path|-> <remote>`: Upload a local file or standard input (`-`). `--plain` skips encryption; `--compress none|deflate` defaults to `deflate`; `--create-only` exits `12` if the remote object already exists.
+- `azdrive get <remote> [<path|->]`: Download and decrypt using `--secret-file`. Truncated, modified, or reordered streams fail with exit code `65`; `--force` overwrites an existing local destination.
+- `azdrive ls [<prefix>] [--long] [--recursive]`: List remote objects.
+- `azdrive rm <remote>...`: Delete objects. Trailing `/` or `--recursive` deletes prefixes recursively (requires `--yes`). Missing targets exit `66` unless `--force` is passed.
 
-Names that start with `.azlin/` are refused: the drive keeps its own files there.
+Object keys starting with `.azlin/` are reserved and rejected.
 
-**Keep rules.** `backup db`, `backup command` and `backup prune` take keep rules. `--keep-last N` keeps the newest N. `--keep-daily N`, `--keep-weekly N`, `--keep-monthly N` and `--keep-yearly N` keep the newest backup of each of the last N days, ISO weeks, months or years that has one. The newest backup always stays. At least one rule is needed. Only backup objects of `azdrive` are removed; other files in the folder stay. `--dry-run` shows what would go.
+**Keep rules.** `backup db`, `backup command`, and `backup prune` require at least one retention flag: `--keep-last N`, `--keep-daily N`, `--keep-weekly N`, `--keep-monthly N`, or `--keep-yearly N`. The newest backup is always preserved. Non-backup objects in the prefix are untouched, and `--dry-run` previews deletions.
 
-**On the drive.** Deleted files stay in the trash for 30 days. The history of a plain drive is kept for 14 days. File versions of an encrypted drive are kept for 90 days and do not count toward the quota.
+**On the drive.** Deleted files remain in trash for 30 days. Plain drive history is retained for 14 days; encrypted drive file versions are retained for 90 days without counting against quota.
 
-- `azdrive cloud restore <prefix> --as-of TIME`: Restore the objects under a prefix as they were at a time, in RFC 3339. The request is queued and its id is printed. `azdrive cloud restore-status <id>` shows how far it is.
-- `azdrive cloud gc <prefix> | --azlin [--grace-hours H] [--dry-run]`: Delete the blobs outside every sync index that are older than the grace time, 24 hours by default.
+- `azdrive cloud restore <prefix> --as-of TIME`: Queue point-in-time restoration of a prefix using an RFC 3339 timestamp and print a job ID (`azdrive cloud restore-status <id>` queries progress).
+- `azdrive cloud gc <prefix> | --azlin [--grace-hours H] [--dry-run]`: Remove unreferenced blobs older than `--grace-hours` (default `24`).
 
 ## Integrity checks
 
-`azdrive backup verify` reads a backup to the end and opens every chunk. It compares the size and the SHA-256 with the sealed trailer, and checks that the set and the time in the name match the sealed envelope, so an old backup renamed as a new one is caught. A set name takes the newest backup. It needs the secret key and changes nothing.
+`azdrive backup verify` streams and decrypts every chunk of a backup, validating sizes and SHA-256 digests against the sealed trailer while checking that backup set name and timestamp match the signed envelope to catch renamed or swapped archives. Passing only a set name checks the latest backup read-only using the secret key.
 
 ```bash
 azdrive backup verify postgres-shop --secret-file backups.key
 ```
 
-A failed check ends with exit code 65. Run it on the machine that holds the secret key.
+Verification failures exit with code `65`. Run on the machine storing the secret key.
 
-`azdrive get` checks every chunk the same way while it downloads. On the cluster, `azctl check` gives a health verdict with findings, and `azctl selftest` times a put, a read and a delete of a test object.
+`azdrive get` performs the same per-chunk validation during downloads. For cluster storage verification, `azctl check` reports cluster health findings and `azctl selftest` times an end-to-end write/read/delete probe.
 
 ## Git remote
 
-`git-remote-azlin` lets git clone and fetch the history of a drive. Git starts it for addresses that begin with `azlin::`.
+`git-remote-azlin` provides read-only `git clone` and `git fetch` access to drive history for `azlin::` URLs:
 
 ```bash
 git clone azlin::drive://d_1234 my-index
 git clone azlin::folder:///srv/bucket my-index
 ```
 
-To fetch into a repository you have, add the drive as a remote:
+To fetch history into an existing repository, add the drive as a remote:
 
 ```bash
 git remote add drive azlin::drive://d_1234
@@ -319,14 +319,14 @@ git fetch drive
 git log drive/main
 ```
 
-- `azlin::drive://ID`: A drive of your account. An empty id is the current drive. The helper runs `azdrive cloud git-remote`, so `azdrive` must be on the PATH and signed in.
-- `azlin::folder://PATH`: A bucket in a folder. The drive key comes from the file that `AZLIN_DRIVE_KEY_FILE` names: 64 hexadecimal digits.
+- `azlin::drive://ID`: Access an account drive (an empty ID targets the active drive; invokes `azdrive cloud git-remote`, requiring `azdrive` on `PATH` and signed in).
+- `azlin::folder://PATH`: Access a bucket stored in a directory, reading the 64-hex-digit drive key from `AZLIN_DRIVE_KEY_FILE`.
 
-The remote has one branch, `main`. Fetch brings the objects as one pack. The object format is sha256, and the commit ids are the ones of the drive history. The remote is read-only: git cannot push to it.
+The remote exposes a single read-only `main` branch over SHA-256 git object format matching drive commit history; pushes are rejected.
 
 ## Interface and buckets
 
-Apps and S3 tools use objects, listing, multipart uploads, conditional writes, and presigned downloads. Buckets are created by buying a drive, not via S3 calls.
+Client apps and S3 tools perform object operations, multipart uploads, conditional writes, and presigned downloads. Buckets are provisioned by purchasing drives rather than S3 `CreateBucket` calls.
 
 **Interface.**
 
@@ -335,19 +335,19 @@ Apps and S3 tools use objects, listing, multipart uploads, conditional writes, a
 
 **Keys.**
 
-- S3: Managed server-side keys by default, optional client encryption.
-- Storage Server: Azlin apps encrypt locally first; servers hold no keys.
+- S3: Server-managed encryption by default, optional client keys.
+- Storage Server: Azlin apps encrypt locally before upload; servers hold no keys.
 
 **Servers.**
 
-- S3: Amazon's servers across three Availability Zones in a region.
-- Storage Server: Own servers, placed across six disks by AzCtl rules.
+- S3: Multi-AZ AWS cloud storage within a region.
+- Storage Server: Self-operated servers laid out across six disks by AzCtl rules.
 
 **Bill.**
 
-- S3: Billed for storage, requests, and downloads past free tiers.
-- Storage Server: Fixed drive sizes and prices; no request or download fees.
+- S3: Metered per-GB storage, API requests, and egress beyond free tiers.
+- Storage Server: Fixed drive sizes and tier pricing with zero request or egress charges.
 
 ## Selling storage
 
-Sell fixed-size drives up to the usable disk capacity. AzCtl tracks drives, signups, and cancellations, reserving full space per tier so sold-out sizes show a waiting list.
+Expose fixed-capacity drives up to available cluster capacity. AzCtl tracks active drives, signups, and cancellations, reserving full tier capacity so sold-out sizes display a waitlist.

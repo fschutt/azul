@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="250" viewBox="0 0 900 250" role="img" aria-labelledby="t d">
 <title id="t">How the DNS lines of a domain get in</title>
-<desc id="d">The app reads who keeps the names of the domain and offers one of four ways: Domain Connect, a pasted key of the provider, a checklist, or a zone file. Every way ends with the app reading DNS to check each line.</desc>
+<desc id="d">The app inspects the domain nameservers and configures records via Domain Connect, provider API key, guided checklist, or zone file, then verifies every record against live DNS.</desc>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
 <rect x="235" y="2" width="330" height="246" rx="12" fill="none" stroke="#9C9890" stroke-dasharray="5 4"/>
 <text x="247" y="20" font-family="Georgia, 'Times New Roman', serif" font-size="12" fill="#66645C"></text>
@@ -8,22 +8,22 @@
 <line x1="550" y1="105.0" x2="638" y2="105.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="10" y="90" width="170" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="95.0" y="112.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Your domain</text>
-<text x="95.0" y="130.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">name servers</text>
-<text x="95.0" y="148.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">read by the app</text>
+<text x="95.0" y="130.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">nameservers</text>
+<text x="95.0" y="148.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">inspected</text>
 <rect x="250" y="10" width="300" height="50" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="400.0" y="31.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Domain Connect</text>
 <text x="400.0" y="49.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">approve at the provider</text>
 <rect x="250" y="70" width="300" height="50" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
-<text x="400.0" y="91.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">A key of the provider</text>
+<text x="400.0" y="91.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Provider API key</text>
 <text x="400.0" y="109.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Cloudflare and others</text>
 <rect x="250" y="130" width="300" height="50" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="400.0" y="151.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Checklist</text>
-<text x="400.0" y="169.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">add the lines by hand</text>
+<text x="400.0" y="169.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">guided manual entry</text>
 <rect x="250" y="190" width="300" height="50" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="400.0" y="211.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">I manage my DNS myself</text>
 <text x="400.0" y="229.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">zone file</text>
 <rect x="640" y="90" width="250" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
-<text x="765.0" y="112.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Check</text>
+<text x="765.0" y="112.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Live DNS check</text>
 <text x="765.0" y="130.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Found, Waiting, Missing,</text>
 <text x="765.0" y="148.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="12.5" fill="#66645C">Needs a change</text>
 </svg>
