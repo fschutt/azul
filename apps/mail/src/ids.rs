@@ -10,7 +10,7 @@ use azul::str::String as AzString;
 
 // ==== The main window ====
 
-/// The ribbon (in the mail view; with File open, its tab row over the backstage).
+/// The ribbon (the tab row and the band of the tab; FILE is the selected tab while File's pages are the body).
 pub const RIBBON: AzString = AzString::from_const_str("__azmail_ribbon");
 /// The band of the Home tab: the context, the subject, the bar and the four buttons.
 pub const HOME_BAND: AzString = AzString::from_const_str("__azmail_home_band");
@@ -29,14 +29,12 @@ pub const BAN_BAR: AzString = AzString::from_const_str("__azmail_ban_bar");
 
 // ==== File (the backstage) ====
 
-/// The File tab: the ribbon's tab row over the backstage.
-pub const BACKSTAGE: AzString = AzString::from_const_str("__azmail_backstage");
-/// File > Info.
-pub const PAGE_INFO: AzString = AzString::from_const_str("__azmail_page_info");
-/// File > Print.
-pub const PAGE_PRINT: AzString = AzString::from_const_str("__azmail_page_print");
-/// File > Help.
-pub const PAGE_HELP: AzString = AzString::from_const_str("__azmail_page_help");
+/// One page of the File pages (`ui_backstage::backstage`): `__azmail_backstage-info`, `__azmail_backstage-print`, ...
+#[must_use]
+pub fn backstage_page(name: &str) -> AzString {
+    AzString::from(format!("__azmail_backstage-{}", name.to_lowercase().replace(' ', "-")))
+}
+
 /// Info's "Add Account" button.
 pub const ADD_ACCOUNT: AzString = AzString::from_const_str("__azmail_add_account");
 /// Info's "Account Settings" button.
@@ -57,6 +55,10 @@ pub const PRINT_PREVIEW: AzString = AzString::from_const_str("__azmail_print_pre
 pub const HELP_SHORTCUTS: AzString = AzString::from_const_str("__azmail_help_shortcuts");
 /// Help's "Options" button.
 pub const HELP_OPTIONS: AzString = AzString::from_const_str("__azmail_help_options");
+/// The Options page's button (the page stands beside Help's on a phone).
+pub const OPTIONS_OPEN: AzString = AzString::from_const_str("__azmail_options_open");
+/// The Exit page's button.
+pub const EXIT: AzString = AzString::from_const_str("__azmail_exit");
 /// Help's "About AzMail" button.
 pub const HELP_ABOUT: AzString = AzString::from_const_str("__azmail_help_about");
 /// Info's "New E-mail" button (while there is no account).

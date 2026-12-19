@@ -1,10 +1,10 @@
-//! File: the backstage in the Outlook 2010 look.
+//! File's pages, inside the frame (`azul_appkit::pages_view`): FILE is the selected tab, the strip, the tab pills and the gold line
+//! stay on screen above them, and there is no title bar of their own.
 //!
 //! ```text
-//! File | Home | Send / Receive | Folder | View      (the tab strip stays: File is its first
-//! ---------+---------------------------------------  tab and shows the location, whose `...`
-//!                                                    opened these pages; another tab leaves them)
-//! Info     | Account Information
+//! File | Home | Send / Receive | Folder | View      (the tab strip stays: File is its first tab and
+//! ---------+---------------------------------------  shows the location with the band's search line,
+//! Info     | Account Information                    which narrows the list of the pages)
 //! Print    | (@) ada@example.org  IMAP ... (framed: the account shown)
 //! Help     | [+ Add Account]
 //!          | [Account Settings]  Account Settings - what it changes
@@ -12,9 +12,9 @@
 //! Exit     |                     Mailbox - where the files are
 //! ```
 //!
-//! No back button (`hidden`): as in Outlook 2010, File is a tab - Home, Send / Receive, Folder,
-//! View, File again or Escape lead back to the mail. The pages are made of azlin-appkit's
-//! backstage pieces (`azul_appkit::backstage`):
+//! As in Outlook 2010, File is a tab: Home, Send / Receive, Folder, View or Escape lead back to the mail. A desktop shows the list of
+//! the pages and the selected page; a phone shows every page in one scroll, each under its name. The pages are made of azlin-appkit's
+//! backstage pieces (`azul_appkit::backstage`); each has the id `__azmail_backstage-<name>`:
 //!
 //! - **Info**: every account as a card (a click shows it), Add Account (the wizard), Account
 //!   Settings, Send/Receive and the mailbox; without an account New E-mail too (writing needs
@@ -31,20 +31,19 @@
 use std::path::PathBuf;
 
 use azul::{
-    callbacks::{BackstageOnNavSelectCallbackType, ButtonOnClickCallbackType},
-    css::{CssProperty, CssPropertyWithConditions, LayoutDisplay},
+    callbacks::ButtonOnClickCallbackType,
     error::ResultParsedSvgSvgParseError,
     image::{ImageRef, RawImage},
-    option::{OptionColorU, OptionCssPropertyWithConditionsVec},
+    option::OptionColorU,
     pdf::{ParsedPdf, Pdf},
     prelude::*,
     svg::{ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions},
-    vec::{CssPropertyWithConditionsVec, U8VecRef},
-    widgets::{Backstage, BackstageNavItem},
+    vec::U8VecRef,
 };
 use azul_appkit::{
     backstage::{self as pieces, card, command, command_button, facts, note, section},
     l10n::{self, t, t_args, Arg},
+    pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS},
 };
 
 use crate::{
@@ -55,7 +54,7 @@ use crate::{
     with_app, IoJob, MailApp, SyncState,
 };
 
-/// The backstage's pages: the navigation column's items first, in its order.
+/// The backstage's pages: the list's rows first, in its order.
 pub(crate) const PAGE_INFO: usize = 0;
 pub(crate) const PAGE_PRINT: usize = 1;
 pub(crate) const PAGE_HELP: usize = 2;
@@ -73,8 +72,7 @@ pub(crate) const PAGE_RULES: usize = 8;
 /// File > Info > Spam check.
 pub(crate) const PAGE_SPAM: usize = 9;
 
-/// The navigation column (Outlook 2010: Info, Open, Print, Help, then Options and Exit): keys of
-/// the resources.
+/// The rows of the list (Outlook 2010: Info, Print, Help, then Options and Exit): keys of the resources.
 const NAV: [&str; 5] = [
     "azmail-file-info",
     "azmail-file-print",
@@ -83,7 +81,13 @@ const NAV: [&str; 5] = [
     "azmail-file-exit",
 ];
 
-/// The nav item lit for `page`: Add Account and Account Settings are Info's.
+/// The glyphs of the rows, in their order.
+const ICONS: [&str; 5] = ["info", "print", "help", "settings", "exit_to_app"];
+
+/// The names of the pages in their ids (`__azmail_backstage-info`), in the order of the rows.
+const NAMES: [&str; 5] = ["info", "print", "help", "options", "exit"];
+
+/// The row lit for `page`: Add Account and Account Settings are Info's.
 fn nav_item(page: usize) -> usize {
     match page {
         PAGE_ADD_ACCOUNT | PAGE_SETTINGS | PAGE_MIGRATE | PAGE_RULES | PAGE_SPAM => PAGE_INFO,
@@ -91,89 +95,124 @@ fn nav_item(page: usize) -> usize {
     }
 }
 
-/// A part style that draws nothing (`display: none`): the backstage's back button, and the
-/// ribbon's band while File is open (only its tab row stays).
-pub(crate) fn hidden() -> CssPropertyWithConditionsVec {
-    CssPropertyWithConditionsVec::from_item(CssPropertyWithConditions::simple(
-        CssProperty::display(LayoutDisplay::None),
-    ))
-}
-
 // ==== The File pages ====
 
-/// File's pages: the navigation column and the page, under the tab strip (File lit, its band
-/// hidden: `ui_frame::backstage_frame`). The `...` of the File tab's location opens them.
-pub(crate) fn backstage(s: &MailApp, app: &RefAny, page: usize) -> Dom {
-    let content = match page {
-        // The account editor's pages keep the padding they had in the backstage.
-        PAGE_ADD_ACCOUNT => editor_page(ui_account::wizard_page(s, app)),
-        PAGE_SETTINGS => editor_page(ui_account::settings_page(s, app)),
-        PAGE_MIGRATE => editor_page(ui_migrate::page(s, app)),
-        PAGE_RULES => editor_page(ui_rules::page(s, app)),
-        PAGE_SPAM => editor_page(ui_spam::page(s, app)),
-        PAGE_PRINT => print_page(s, app).with_id(ids::PAGE_PRINT),
-        PAGE_HELP => help_page(s, app).with_id(ids::PAGE_HELP),
-        _ => info_page(s, app).with_id(ids::PAGE_INFO),
-    };
-    let items: Vec<BackstageNavItem> = NAV
+/// What a click on a row of the list tells: the app and the page.
+struct PageRef {
+    app: RefAny,
+    page: usize,
+}
+
+/// File's pages as the body of the frame: the list and the selected page on a desktop, every page under its name on a phone. `page`
+/// is the page shown (`MailApp::backstage`). A desktop builds the selected page only.
+pub(crate) fn backstage(s: &MailApp, app: &RefAny, page: usize, phone: bool) -> Dom {
+    let rows = NAV
         .iter()
         .enumerate()
-        .map(|(i, label)| {
-            let item = BackstageNavItem::create(l10n::label(label));
-            if i == PAGE_OPTIONS {
-                item.with_gap_before()
+        .map(|(row, name)| {
+            let at = Page::create(
+                name,
+                ICONS[row],
+                Dom::create_div(),
+                RefAny::new(PageRef { app: app.clone(), page: row }),
+                on_page_row as ButtonOnClickCallbackType,
+            );
+            if row == PAGE_OPTIONS {
+                at.with_gap_before().with_terms(SETTINGS_TERMS)
             } else {
-                item
+                at
             }
         })
         .collect();
-    let mut backstage = Backstage::create(items)
-        .with_active_item(nav_item(page))
-        .with_content(
-            Dom::create_div()
-                .with_css(
-                    "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
-                     overflow-y: auto;",
-                )
-                .with_child(content),
-        )
-        .with_on_nav_select(app.clone(), on_backstage_nav as BackstageOnNavSelectCallbackType);
-    // Outlook 2010 has no back button: File is the ribbon's first tab, and the other tabs (File
-    // again, Escape) lead back to the mail. No `on_back` either: Escape is the window's
-    // (`ui_main::on_main_key`).
-    backstage.style.back_button_style = OptionCssPropertyWithConditionsVec::Some(hidden());
-    backstage.dom()
+    // the band's search line finds pages by their names and the names of their settings
+    let (mut pages, selected) = found_pages(rows, nav_item(page), s.bar.needle());
+    for (index, shown) in pages.iter_mut().enumerate() {
+        if !phone && index != selected {
+            continue;
+        }
+        if let Some(row) = NAV.iter().position(|name| *name == shown.name) {
+            shown.content = content_of(s, app, row, page);
+        }
+    }
+    pages_view(pages, selected, phone)
 }
 
-/// The wizard's / Account Settings' page in the backstage's content.
+/// The content of the page of row `row`, with its id. The row lit for `page` shows `page` itself (the wizard and Account Settings stand
+/// under Info); the others show their own page.
+fn content_of(s: &MailApp, app: &RefAny, row: usize, page: usize) -> Dom {
+    let content = match page {
+        PAGE_ADD_ACCOUNT if row == PAGE_INFO => editor_page(ui_account::wizard_page(s, app)),
+        PAGE_SETTINGS if row == PAGE_INFO => editor_page(ui_account::settings_page(s, app)),
+        PAGE_MIGRATE if row == PAGE_INFO => editor_page(ui_migrate::page(s, app)),
+        PAGE_RULES if row == PAGE_INFO => editor_page(ui_rules::page(s, app)),
+        PAGE_SPAM if row == PAGE_INFO => editor_page(ui_spam::page(s, app)),
+        _ => match row {
+            PAGE_PRINT => print_page(s, app),
+            PAGE_HELP => help_page(s, app),
+            PAGE_OPTIONS => options_page(app),
+            PAGE_EXIT => exit_page(app),
+            _ => info_page(s, app),
+        },
+    };
+    content.with_id(ids::backstage_page(NAMES[row]))
+}
+
+/// The page's children one under the other, with no title (the list or the phone's heading names the page).
+fn plain(children: Vec<Dom>) -> Dom {
+    azul_appkit::pieces::column("min-width: 0px; color: system:text;", children)
+}
+
+/// The wizard's / Account Settings' page: it fills what the pages view leaves.
 fn editor_page(content: Dom) -> Dom {
     Dom::create_div()
-        .with_css(
-            "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: \
-             20px 32px;",
-        )
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(content)
 }
 
-extern "C" fn on_backstage_nav(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    with_app(&mut data, |s, app| {
+/// File > Options: the button that opens the kit's settings in their window.
+fn options_page(app: &RefAny) -> Dom {
+    plain(vec![command(
+        command_button(
+            "azmail-file-options",
+            "settings",
+            ids::OPTIONS_OPEN,
+            action_ref(app, Action::Options),
+            on_action as ButtonOnClickCallbackType,
+        ),
+        "azmail-file-options",
+        "azmail-help-options-what",
+    )])
+}
+
+/// File > Exit: the button that closes the window (the row of a desktop does it at once).
+fn exit_page(app: &RefAny) -> Dom {
+    plain(vec![command(
+        command_button(
+            "azmail-file-exit",
+            "exit_to_app",
+            ids::EXIT,
+            action_ref(app, Action::Exit),
+            on_action as ButtonOnClickCallbackType,
+        ),
+        "azmail-file-exit",
+        "azmail-exit-what",
+    )])
+}
+
+/// A row of the list clicked: Options opens its window, Exit closes the window, Print makes the PDF, any other row shows its page. Not
+/// while an account is being saved (its typed secret goes to the keyring when the files are written).
+extern "C" fn on_page_row(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, page)) = data.downcast_ref::<PageRef>().map(|r| (r.app.clone(), r.page)) else {
+        return Update::DoNothing;
+    };
+    with_app(&mut app, |s, app| {
         if s.editor.as_ref().is_some_and(|e| e.saving) {
-            // The typed secret goes to the keyring when the files are written: stay.
             return Update::DoNothing;
         }
-        match index {
-            PAGE_OPTIONS => {
-                // Outlook 2010's Options dialog: a window of its own over File, which stays.
-                crate::ui_options::open(s, &mut info, crate::args::APP_CATEGORIES[0]);
-                return Update::RefreshDomAllWindows;
-            }
-            PAGE_EXIT => {
-                if s.composes.is_empty() {
-                    info.close_window();
-                } else {
-                    crate::ui_compose::quit_after_messages(s, &mut info, &app);
-                }
-            }
+        match page {
+            // Outlook 2010's Options dialog: a window of its own over File, which stays
+            PAGE_OPTIONS => return ui_main::run_action_in(s, &mut info, app, Action::Options),
+            PAGE_EXIT => return ui_main::run_action_in(s, &mut info, app, Action::Exit),
             PAGE_PRINT => {
                 s.editor = None;
                 s.backstage = Some(PAGE_PRINT);
@@ -402,7 +441,7 @@ extern "C" fn on_account_card(mut data: RefAny, _info: CallbackInfo) -> Update {
 
 // ==== Help ====
 
-/// File > Help: support and tools on the left, About AzMail on the right (Outlook's Help page).
+/// File > Help: support and tools, then About AzMail (Outlook's Help page).
 fn help_page(s: &MailApp, app: &RefAny) -> Dom {
     let about = crate::args::ABOUT;
     let left = vec![
@@ -465,7 +504,7 @@ fn help_page(s: &MailApp, app: &RefAny) -> Dom {
                 on_action as ButtonOnClickCallbackType,
             )),
     );
-    pieces::columns("azmail-file-help", left, right)
+    plain(left.into_iter().chain(right).collect())
 }
 
 // ==== Print: to a PDF file, with a picture of its first page ====
@@ -641,6 +680,8 @@ pub(crate) fn prepare_print(s: &mut MailApp, info: &mut CallbackInfo, app: &RefA
 
 /// Print: the PDF into `exports/` in the AzMail folder (written on a Thread).
 pub(crate) fn print_now(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
+    // a phone shows the Print page among the others without opening it: the PDF is made now (a no-op while the page made it)
+    prepare_print(s, info, &app);
     let Some(job) = s.print.as_ref().filter(|j| !j.bytes.is_empty()) else {
         s.notice = t("azmail-print-select-first");
         return;
@@ -776,8 +817,8 @@ extern "C" fn on_preview_done(mut app: RefAny, mut payload: RefAny, _info: Callb
     .unwrap_or(Update::DoNothing)
 }
 
-/// File > Print: Print (to a PDF file), the printer and the style on the left, the preview on
-/// the right (Outlook's Print page).
+/// File > Print: Print (to a PDF file), the printer and the style, then the preview (Outlook's Print
+/// page).
 fn print_page(s: &MailApp, app: &RefAny) -> Dom {
     let job = s.print.as_ref();
     let into = t_args(
@@ -845,35 +886,9 @@ fn print_page(s: &MailApp, app: &RefAny) -> Dom {
         Some(job) if job.error.is_empty() => right.push(note("azmail-print-drawing")),
         Some(_) => {}
     }
-    pieces::columns("azmail-file-print", left, right)
+    plain(left.into_iter().chain(right).collect())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A subject becomes a file name of letters, digits and dashes; nothing usable is
-    /// "message".
-    #[test]
-    fn a_subject_becomes_a_safe_pdf_name() {
-        assert_eq!(pdf_name("Re: Garden plan for October"), "Re-Garden-plan-for-October");
-        assert_eq!(pdf_name("  ../../etc/passwd  "), "etc-passwd");
-        assert_eq!(pdf_name("Grüße aus München"), "Gr-e-aus-M-nchen");
-        assert_eq!(pdf_name(""), "message");
-        assert_eq!(pdf_name("???"), "message");
-        assert!(pdf_name(&"x".repeat(200)).len() <= 60);
-    }
-
-    /// The wizard and Account Settings light Info; the other pages light themselves.
-    #[test]
-    fn the_account_pages_light_info() {
-        assert_eq!(nav_item(PAGE_ADD_ACCOUNT), PAGE_INFO);
-        assert_eq!(nav_item(PAGE_SETTINGS), PAGE_INFO);
-        assert_eq!(nav_item(PAGE_MIGRATE), PAGE_INFO);
-        assert_eq!(nav_item(PAGE_RULES), PAGE_INFO);
-        assert_eq!(nav_item(PAGE_SPAM), PAGE_INFO);
-        assert_eq!(nav_item(PAGE_PRINT), PAGE_PRINT);
-        assert_eq!(nav_item(PAGE_HELP), PAGE_HELP);
-        assert_eq!(nav_item(PAGE_EXIT), PAGE_EXIT);
-    }
-}
+#[path = "ui_backstage_test.rs"]
+mod ui_backstage_test;

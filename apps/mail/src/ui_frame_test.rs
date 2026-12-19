@@ -38,3 +38,11 @@ fn the_todo_bar_needs_the_room_for_the_list_and_the_reading_pane_the_mail_and_it
     assert!(!shows_todo(false, 0, false, 2000.0, 480.0), "switched off");
     assert!(!shows_todo(true, 1, false, 2000.0, 480.0), "another module");
 }
+
+#[test]
+fn file_is_the_selected_tab_while_its_pages_are_the_body_and_home_after_them() {
+    assert_eq!(active_tab(true, 3), 0, "the pages are shown: FILE, whatever tab was chosen last");
+    assert_eq!(active_tab(true, 0), 0);
+    assert_eq!(active_tab(false, 0), crate::ui_bar::HOME_TAB, "a FILE left selected is Home again");
+    assert_eq!(active_tab(false, 3), 3);
+}

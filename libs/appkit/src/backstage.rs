@@ -1,6 +1,6 @@
-//! The right side of the File tab (a backstage) in the Outlook 2010 look (feature `azul`): the
-//! pieces an Azlin app's File pages are made of, one copy for every app. The `Backstage`
-//! widget draws the navigation column; these draw what is right of it.
+//! The content of the File pages in the Outlook 2010 look (feature `azul`): the pieces an Azlin app's File pages are
+//! made of, one copy for every app. The pages view (`pages_view`) draws the list of the pages and the padding of the
+//! selected page; these draw what is in it.
 //!
 //! ```text
 //! Account Information                                [page: the big title]
@@ -13,10 +13,9 @@
 //! -------------------------------------------------
 //! ```
 //!
-//! Help and Print are two [`columns`]: the commands on the left, facts or a preview on the
-//! right, each under [`section`] headings. The colours are the system's (`system:text`,
-//! `system:secondary-text`, `system:separator`), so the pages read in the light and the dark
-//! mode alike.
+//! A page with commands, facts or a preview has them one under the other, each group under a [`section`] heading. The
+//! colours are the system's (`system:text`, `system:secondary-text`, `system:separator`), so the pages read in the
+//! light and the dark mode alike.
 
 use azul::{callbacks::ButtonOnClickCallbackType, prelude::*, str::String as AzString};
 
@@ -25,8 +24,8 @@ use crate::{
     pieces::{column, text},
 };
 
-/// The page: its padding, and the text colour of the mode.
-const PAGE: &str = "padding: 20px 32px; color: system:text; min-width: 0px;";
+/// The page: the text colour of the mode. Its padding is the pages view's.
+const PAGE: &str = "color: system:text; min-width: 0px;";
 /// The page's title ("Account Information").
 const TITLE: &str = "font-size: 26px; margin-bottom: 14px;";
 /// A section's heading ("Support", "Printer", "About AzMail") over its rule; under flora
@@ -50,24 +49,6 @@ pub fn page(title: &str, children: Vec<Dom>) -> Dom {
     all.push(text(label(title)).with_css(TITLE));
     all.extend(children);
     column(PAGE, all)
-}
-
-/// A File page of two columns (Help, Print): `left` (the commands) and `right` (facts, a
-/// preview), a rule between them.
-#[must_use]
-pub fn columns(title: &str, left: Vec<Dom>, right: Vec<Dom>) -> Dom {
-    let row = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: flex-start;")
-        .with_child(column(
-            "flex-grow: 1; flex-basis: 0px; min-width: 0px; padding-right: 24px;",
-            left,
-        ))
-        .with_child(column(
-            "flex-grow: 1; flex-basis: 0px; min-width: 0px; padding-left: 24px; border-left: \
-             1px solid system:separator;",
-            right,
-        ));
-    page(title, vec![row])
 }
 
 /// A section's heading over a rule ("Support", "Printer", "About AzMail").

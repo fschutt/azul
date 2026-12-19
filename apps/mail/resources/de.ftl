@@ -453,6 +453,7 @@ azmail-file-print = Drucken
 azmail-file-help = Hilfe
 azmail-file-options = Optionen
 azmail-file-exit = Beenden
+azmail-exit-what = Beendet AzMail. Ein Nachrichtenfenster mit nicht gesendetem Text fragt vor dem Schließen nach.
 azmail-info-no-account = Ein E-Mail-Konto hinzufügen, um E-Mails zu empfangen und zu senden. AzMail speichert jeden Ordner als Dateien auf diesem Computer.
 azmail-info-azlin = Azlin-Laufwerk { $drive } ({ $server }) – { $folders } Ordner, { $unread } ungelesen
 azmail-info-run-server = der Tokenserver dieses Laufs

@@ -1,5 +1,5 @@
 //! The main window's content: the ribbon, the message list, the message, the footer and
-//! File's backstage, in azul's app frame (`ui_frame.rs`).
+//! File's pages, in azul's app frame (`ui_frame.rs`).
 //!
 //! ```text
 //! tab strip (the title bar): File (the location) | Home | Send / Receive | Folder | View
@@ -12,9 +12,9 @@
 //!
 //! The ribbon keeps Outlook 2010's tabs, control kind for control kind (see [`ribbon`]): Home's
 //! New | Delete | Respond | Quick Steps | Move | Tags | Find, Send / Receive, Folder, View. File
-//! is the first tab and shows the LOCATION (`ui_location.rs`); File's old pages (Info, Print,
-//! Help, Options, Exit) are the backstage (`ui_backstage.rs`), which the `...` of the location
-//! opens, and File > Options is a window of its own (`ui_options.rs`).
+//! is the first tab and shows the LOCATION (`ui_location.rs`); File's pages (Info, Print, Help,
+//! Options, Exit, `ui_backstage.rs`) are the body of the frame while FILE is the selected tab, and
+//! File > Options is a window of its own (`ui_options.rs`).
 //!
 //! With no account the window is the same, empty: the message list says "No account yet" and
 //! offers Add Account (the wizard, `ui_account.rs`), and the sidebar shows Local Folders (Drafts,
@@ -22,7 +22,7 @@
 //! `ui_compose.rs`).
 //!
 //! Everything is the toolkit's: `AppFrame` with its `Sidebar`, `Preview` and `ActionSheet`, `Ribbon`,
-//! `Backstage`, `SummaryList`, `ToDoBar`, `StatusBar`, inside a
+//! `SummaryList`, `ToDoBar`, `StatusBar`, inside a
 //! `ShellThemeScope`; the app theme (flat / flora) and the mode (light / dark) are azul's,
 //! switched from the View tab.
 
@@ -39,7 +39,7 @@ use azul::{
     http::{HttpBytesResult, HttpRequestConfig},
     image::{ImageRef, RawImage},
     menu::{Menu, MenuItem, MenuItemIcon, MenuItemState, MenuPopupPosition, StringMenuItem},
-    option::{OptionCssPropertyWithConditionsVec, OptionMenuItemIcon, OptionThreadSendMsg},
+    option::{OptionMenuItemIcon, OptionThreadSendMsg},
     prelude::*,
     shells::ShellEmptyState,
     str::String as AzString,
@@ -50,7 +50,7 @@ use azul::{
         AboutDialog, CheckBoxState, ComboBox, ComboBoxState, SummaryList,
         SummaryListEvent, Modal, ModalState, StandardDialogEvent,
         SummaryListEventKind, SummaryRow,
-        Ribbon, RibbonArrow, RibbonBehavior, RibbonButton, RibbonGallery,
+        Ribbon, RibbonArrow, RibbonButton, RibbonGallery,
         RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
         StatusBarSegment, StatusBarSyncKind,
         SummaryListMark, TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
@@ -221,7 +221,7 @@ const ROOT_FONT_SIZE: f32 = 16.0;
 
 // ==== The window ====
 
-/// The main window's layout: azul's app frame (or File's backstage under the tab strip).
+/// The main window's layout: azul's app frame (File's pages are its body while FILE is the selected tab).
 pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Reading the mode makes a light / dark switch rebuild the window; the layout's language
     // says the words (a switch of it too).
@@ -594,8 +594,10 @@ pub(crate) enum Action {
     /// The View tab's Zoom Out / Zoom In: the reading pane's zoom.
     ZoomOut,
     ZoomIn,
-    /// The location's `...`: File's old pages, the backstage; opened, it leaves it.
+    /// The location's `...`: File's pages, at Info.
     OpenFile,
+    /// File > Exit: closes the window (the message windows ask first).
+    Exit,
     /// The Preview's banner: "Download pictures" for the open message.
     LoadPictures,
     AddAccount,
@@ -1411,9 +1413,20 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             let zoom = zoom_by(s.zoom, steps);
             set_zoom(s, info, zoom);
         }
-        // File is the ribbon's first tab: clicked while open, it leaves (Outlook 2010).
-        Action::OpenFile if s.backstage.is_some() => leave_backstage(s),
-        Action::OpenFile => s.backstage = Some(ui_backstage::PAGE_INFO),
+        // File is the ribbon's first tab, and its `...` shows the first page (not while an account is being saved: its typed secret goes
+        // to the keyring when the files are written).
+        Action::OpenFile if s.editor.as_ref().is_some_and(|e| e.saving) => {}
+        Action::OpenFile => {
+            s.editor = None;
+            s.backstage = Some(ui_backstage::PAGE_INFO);
+        }
+        Action::Exit => {
+            if s.composes.is_empty() {
+                info.close_window();
+            } else {
+                ui_compose::quit_after_messages(s, info, &app);
+            }
+        }
         Action::LoadPictures => load_pictures(s, info, &app),
         Action::AddAccount => ui_account::open_wizard(s, None),
         Action::AccountSettings => ui_account::open_settings(s),
@@ -1598,7 +1611,7 @@ fn open_menu_below(info: &mut CallbackInfo, items: Vec<MenuItem>) {
 
 /// Leaves File for the mail - not while an account is being saved (its typed secret goes to
 /// the keyring when the files are written). With no account the mail window is there too.
-fn leave_backstage(s: &mut MailApp) {
+pub(crate) fn leave_backstage(s: &mut MailApp) {
     let saving = s.editor.as_ref().is_some_and(|e| e.saving);
     if s.backstage.is_some() && !saving {
         s.backstage = None;
@@ -1620,15 +1633,15 @@ fn back(s: &mut MailApp) {
 
 // ==== The ribbon ====
 
-/// The ribbon; with `file_open` only its tab row (File lit, its band hidden), over the
-/// backstage. File is the first tab and shows the LOCATION (`ui_location.rs`); the tab strip is
-/// the window's title bar (`strip`: the room the OS's window controls take).
+/// The ribbon: FILE is the selected tab while File's pages are the body of the frame. File is the first tab and shows the LOCATION
+/// (`ui_location.rs`, with the band's search line while the pages are shown); the tab strip is the window's title bar (`strip`: the room
+/// the OS's window controls take).
 ///
 /// Every tab is Outlook 2010's, control kind for control kind: large buttons (icon over a label
 /// of one or two lines, a menu's ▾ under it), small ones stacked three to a column, Follow Up a
 /// split button, Quick Steps a list gallery, Find a Contact a combo box. What AzMail cannot do
 /// (it receives read-only) says why in the status bar, or is greyed with its reason.
-pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_appkit::shell::Strip) -> Dom {
+pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Strip) -> Dom {
     // The pieces take keys of the resources (appkit's label).
     let button = |icon: &str, text: &str, action: Action| {
         RibbonButton::create(icon, label(text))
@@ -1670,7 +1683,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
     );
     let file = RibbonTab::create(label("azmail-tab-file"))
         .with_icon("folder")
-        .with_location(ui_location::location(s, app));
+        .with_location(ui_location::location(s, app, strip.width));
     let home = RibbonTab::create(label("azmail-tab-home"))
         .with_icon("home")
         .with_group(
@@ -1846,22 +1859,15 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
     // icon squares on a phone and words on a desktop, a button shows its words OR its icon (the label is
     // the name and the tooltip of an icon), the phone's rail keeps clear of the band, the window's ONE
     // chevron folds the band away, and the strip takes the status bar's band round the camera.
-    let mut ribbon = azul_appkit::shell::dress_ribbon(
+    let ribbon = azul_appkit::shell::dress_ribbon(
         Ribbon::create(vec![file, home, send_receive, folder, view])
-            .with_active_tab(if file_open { 0 } else { s.ribbon_tab })
+            .with_active_tab(ui_frame::active_tab(s.backstage.is_some(), s.ribbon_tab))
             .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
             .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills }),
         strip,
     )
-    // the backstage has the strip only: no band to fold; on a desktop and on a phone the chevron at the right end of the tab row folds it
-    .with_content_toggle(!file_open);
-    if file_open {
-        // File is lit and its band is hidden; no double click can bring the band back (the
-        // widget's documented public-field case).
-        ribbon.style.content_style =
-            OptionCssPropertyWithConditionsVec::Some(ui_backstage::hidden());
-        ribbon = ribbon.with_behavior(RibbonBehavior::inert());
-    }
+    // on a desktop and on a phone the chevron at the right end of the tab row folds the band
+    .with_content_toggle(true);
     ribbon.dom_desktop().with_id(ids::RIBBON)
 }
 
@@ -1910,15 +1916,21 @@ extern "C" fn on_quick_step(mut data: RefAny, mut info: CallbackInfo, index: usi
     run_action(&mut data, &mut info, *action)
 }
 
-/// A ribbon tab: shown; with File open it also leaves File (Outlook 2010's tabs).
+/// A ribbon tab: shown. FILE shows File's pages (the page shown last, else Info); any other tab leaves them (Outlook 2010's tabs).
 extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
     with_app(&mut data, |s, _| {
         if s.editor.as_ref().is_some_and(|e| e.saving) {
             return Update::DoNothing;
         }
         s.ribbon_tab = index;
-        s.backstage = None;
-        s.editor = None;
+        if index == 0 {
+            if s.backstage.is_none() {
+                s.backstage = Some(ui_backstage::PAGE_INFO);
+            }
+        } else {
+            s.backstage = None;
+            s.editor = None;
+        }
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)

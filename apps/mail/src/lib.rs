@@ -24,8 +24,9 @@
 //!   Mail / Calendar / Contacts / Tasks), the message list arranged by date, the reading pane
 //!   (the mail on paper, pictures only after "download pictures"), the To-Do bar and the status
 //!   bar (`ui_main.rs`).
-//! - **File** is Outlook 2010's backstage (`ui_backstage.rs`): the ribbon's tab row stays on top,
-//!   no back button; Info (the accounts, Add Account, Account Settings, Send/Receive), Print
+//! - **File** is a tab whose pages are the body of the frame (`ui_backstage.rs`): the strip, the
+//!   tab pills and the gold line stay on top, FILE is the selected tab and the band's search line
+//!   searches the pages; Info (the accounts, Add Account, Account Settings, Send/Receive), Print
 //!   (the open message to a PDF file, with a picture of its first page), Help (shortcuts,
 //!   Options, About), Options, Exit.
 //! - **File > Options** is the kit's settings page in a window of its own, as Outlook 2010's

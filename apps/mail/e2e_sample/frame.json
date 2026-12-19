@@ -245,8 +245,8 @@
     ]
   },
   {
-    "name": "azmail_the_file_tab_is_the_location_and_its_more_button_opens_the_old_file_pages",
-    "description": "File is the first tab and shows the location (the account over the folder's name, big and bold, no pen); the `...` beside it opens File's old pages (the backstage: Info, Print, Help, Options, Exit), another tab leaves them.",
+    "name": "azmail_the_file_tab_shows_the_location_and_the_file_pages_inside_the_frame",
+    "description": "File is the first tab: a click on it shows its pages inside the frame (Info, Print, Help, Options, Exit; the strip, the tab pills and the sidebar stay) and the band holds the location (the account over the folder's name, big and bold, no pen) with the search line of the pages under it; the `...` beside the name shows the first page, another tab leaves the pages.",
     "only_on": [
       "linux",
       "macos",
@@ -301,7 +301,36 @@
         "selector": ".__azul-native-location-more"
       },
       {
+        "op": "assert_exists",
+        "selector": "#__azmail_backstage-info"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azbar_input"
+      },
+      {
         "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Print"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_backstage-print"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmail_backstage-info"
       },
       {
         "op": "click",
@@ -318,7 +347,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azmail_backstage"
+        "selector": "#__azmail_backstage-info"
       },
       {
         "op": "assert_exists",
@@ -339,7 +368,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#__azmail_backstage"
+        "selector": "#__azmail_backstage-info"
       }
     ]
   },

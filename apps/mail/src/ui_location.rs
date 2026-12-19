@@ -1,15 +1,16 @@
 //! The location block at the head of the ribbon's File tab (azul's `LocationBar`): the mailbox
 //! (the account's address, "Local Folders") as the parent line, the shown folder's name big and
 //! bold under it. The old File menu is gone: its pages (Info, Print, Help, Options, Exit) are the
-//! backstage, which the `...` beside the name opens. There is no pen: a folder is renamed in the
-//! server (AzMail receives read-only), so the name is not a field.
+//! body of the frame while FILE is selected, and the `...` beside the name shows the first of them;
+//! the band's search line stands under the location then and searches the pages. There is no pen: a
+//! folder is renamed in the server (AzMail receives read-only), so the name is not a field.
 
 use azul::{
     callbacks::LocationOnEventCallbackType,
     prelude::*,
     widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
 };
-use azul_appkit::l10n::t;
+use azul_appkit::{command_bar::command_bar, l10n::t, pages_view::location_with_search};
 
 use crate::{
     listing,
@@ -76,8 +77,9 @@ pub(crate) fn folder_name(s: &MailApp) -> String {
     place(s).name
 }
 
-/// The location block of the File tab.
-pub(crate) fn location(s: &MailApp, app: &RefAny) -> Dom {
+/// The location block of the File tab. While File's pages are the body, the band's search line stands under it: it searches the names of
+/// the pages and of their settings.
+pub(crate) fn location(s: &MailApp, app: &RefAny, window_width: f32) -> Dom {
     let place = place(s);
     let mut bar = LocationBar::create(place.name.as_str())
         .with_editable(false)
@@ -87,10 +89,14 @@ pub(crate) fn location(s: &MailApp, app: &RefAny) -> Dom {
     if let Some((index, name)) = place.mailbox {
         bar = bar.with_parent(LocationCrumb::create(name.as_str(), index));
     }
-    bar.dom()
+    let block = bar.dom();
+    if s.backstage.is_none() {
+        return block;
+    }
+    location_with_search(block, command_bar::<MailApp>(app, s, window_width))
 }
 
-/// The block's reports: the mailbox's crumb shows that mailbox's Inbox, `...` opens File's pages.
+/// The block's reports: the mailbox's crumb shows that mailbox's Inbox, `...` shows File's first page.
 extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: LocationEvent) -> Update {
     match event.kind {
         LocationEventKind::CrumbClicked => with_app(&mut data, |s, _| {
@@ -101,10 +107,12 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
             }
             s.show_account(mailbox);
             s.module = 0;
+            // the mailbox's mail is the window, not File's pages
+            ui_main::leave_backstage(s);
             Update::RefreshDom
         })
         .unwrap_or(Update::DoNothing),
-        // File's old pages, as the File tab opened them: the backstage
+        // File's pages, at Info
         LocationEventKind::MoreClicked => ui_main::run_action(&mut data, &mut info, Action::OpenFile),
         // no pen: nothing is edited here
         _ => Update::DoNothing,

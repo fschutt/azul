@@ -80,9 +80,9 @@
 //!   Outlook 2010's Options dialog in pieces (the category list, the header
 //!   line, banded sections, rows, OK / Cancel) - for the kit's page and for an
 //!   app that draws its settings itself and links azul its own way (AzMeet).
-//! - `backstage` (feature `azul`): the right side of the File tab in the
+//! - `backstage` (feature `azul`): the content of the File pages in the
 //!   Outlook 2010 look (a page's title, cards, command rows of a button, a
-//!   heading and what it does, two columns, sections, facts).
+//!   heading and what it does, sections, facts).
 //! - `docs_ui` (feature `azul`): the open documents as sidebar rows (sync pie, collaboration icon, the
 //!   "New or open" row) and the decoding of what the sidebar reports about them.
 //! - [`command_bar_rules`]: the rules of the one search and command bar (search by default, a leading `/` switches to commands,

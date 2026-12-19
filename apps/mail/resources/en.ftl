@@ -453,6 +453,7 @@ azmail-file-print = Print
 azmail-file-help = Help
 azmail-file-options = Options
 azmail-file-exit = Exit
+azmail-exit-what = Closes AzMail. A message window with text that is not sent asks before it closes.
 azmail-info-no-account = Add an email account to send and receive mail. AzMail stores every folder as files on this computer.
 azmail-info-azlin = Azlin drive { $drive } ({ $server }) - { $folders } folders, { $unread } unread
 azmail-info-run-server = the token server of this run

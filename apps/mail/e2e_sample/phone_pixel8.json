@@ -465,7 +465,7 @@
   },
   {
     "name": "azmail_phone_pixel8_a_pull_down_on_the_band_goes_to_the_tab_before",
-    "description": "A vertical pull down on the tab's content, not on the pills, moves to the previous tab: from Home to File. The pointer is put on the band first: a headless finger goes to the node under the pointer.",
+    "description": "A vertical pull down on the tab's content, not on the pills, moves to the previous tab: from Home to File, whose pages open inside the frame. The pointer is put on the band first: a headless finger goes to the node under the pointer.",
     "only_on": [
       "linux",
       "macos",
@@ -632,8 +632,8 @@
         "op": "take_screenshot"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azbar_input"
+        "op": "assert_exists",
+        "selector": "#__azmail_backstage-info"
       }
     ]
   },

@@ -30,19 +30,20 @@
 //! - The footer is the notice strip on a desktop: it stands only while there is something to say (a notice, a Send / Receive that
 //!   runs, failed or waits); a phone has none (the sync and the unread mail are the rail's status slot). A phone's quick-action
 //!   sheet (`ui_sheet`) lies over it all.
-//! - File's old pages (Info, Print, Help, Options, Exit) are the backstage: `...` of the location
-//!   opens it under the tab strip ([`backstage_frame`]).
+//! - File's pages (Info, Print, Help, Options, Exit) are the body of the frame while FILE is the selected tab (the tab, or `...` of
+//!   the location, shows them): the sidebar, the strip, the pills and the gold line stay, the band holds the location and the search
+//!   line of the pages, and no Preview or To-Do bar stands beside them ([`pages_body`]).
 
 use azul::{
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
-    widgets::{AppFrame, SidebarState},
+    widgets::SidebarState,
 };
 
 use azul_appkit::{
     command_bar,
     l10n::label,
-    shell::{self, Shell, Strip},
+    shell::{self, Shell},
 };
 
 use crate::{ids, ui_backstage, ui_home, ui_main, ui_preview, ui_sheet, ui_sidebar, MailApp};
@@ -100,16 +101,23 @@ pub(crate) fn follow_form(
     decided
 }
 
-/// The main window's DOM below the body element: the frame of the mail view, or File's backstage
-/// under the tab strip; the About box over either.
+/// The tab that is selected: FILE while its pages are the body of the frame; back in the mail a FILE left selected is Home.
+#[must_use]
+pub(crate) const fn active_tab(pages_shown: bool, ribbon_tab: usize) -> usize {
+    if pages_shown {
+        0
+    } else if ribbon_tab == 0 {
+        crate::ui_bar::HOME_TAB
+    } else {
+        ribbon_tab
+    }
+}
+
+/// The main window's DOM below the body element: the frame, whose body is the mail view or File's pages; the About box over it.
 pub(crate) fn window(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
-    let frame = match s.backstage {
-        Some(page) => backstage_frame(s, app, info, page),
-        None => frame(s, app, info),
-    };
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
-        .with_child(frame);
+        .with_child(frame(s, app, info));
     if s.about_open {
         column.add_child(ui_main::about_dialog(app));
     }
@@ -121,7 +129,7 @@ pub(crate) fn window(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Do
         .dom()
 }
 
-/// The frame of the mail view: the kit's `Shell` lays out the sidebar, the strip the ribbon stands
+/// The frame: the kit's `Shell` lays out the sidebar, the strip the ribbon stands
 /// in (on a phone that draws under its bars: the status bar's band, round the camera) and what the
 /// window keeps clear of (the cutout, the gesture bar, the keyboard), and puts the pieces into the
 /// family's `AppFrame`.
@@ -131,7 +139,13 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     // window's controls.
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
     let shell = Shell::new(info, sidebar, phone);
-    let header = ui_main::ribbon(s, app, false, &shell.strip);
+    let header = ui_main::ribbon(s, app, &shell.strip);
+    // FILE selected: the File pages are the body, under the strip, the pills and the gold line
+    if let Some(page) = s.backstage {
+        let body = pages_body(s, app, page, phone);
+        let framed = shell.frame(header, body, ui_main::status_bar(s, app, phone), None, ui_sheet::sheet(s, app, phone), ids::FRAME);
+        return command_bar::attach_shortcut::<MailApp>(framed, app);
+    }
 
     // the body: the message list (the ban banner over it), and on a desktop the To-Do bar beside it
     let mut messages = Dom::create_div()
@@ -202,28 +216,17 @@ fn todo_row(s: &MailApp, app: &RefAny, main: Dom) -> Dom {
         .with_child(todo)
 }
 
-/// File's backstage: the tab strip stays on top (File lit, its band hidden), the page under it
-/// fills the window. No sidebar: the strip is what the window is moved by. On a phone that draws
-/// under its bars the whole page keeps clear of them.
-fn backstage_frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo, page: usize) -> Dom {
-    let width = info.get_window_width();
-    let insets = azul_appkit::ui::title_insets(info);
-    let strip = Strip {
-        left: insets.left,
-        right: insets.right,
-        width: width.max(1.0),
-        phone: s.phone,
-        content_inset: 0.0,
-        band: None,
-    };
-    let header = ui_main::ribbon(s, app, true, &strip);
-    // the container the office shell gave the backstage: the page fills what the strip leaves
-    let body = Dom::create_div()
-        .with_id(ids::BACKSTAGE)
-        .with_class("__azul-native-office-shell-backstage")
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
-        .with_child(ui_backstage::backstage(s, app, page));
-    shell::clear_of_bars(AppFrame::create(header, body).with_form(s.form).dom(), info)
+/// File's pages as the body of the frame. A phone has no footer: what the last command said is the quiet line over the pages, as over
+/// the list.
+fn pages_body(s: &MailApp, app: &RefAny, page: usize, phone: bool) -> Dom {
+    let pages = ui_backstage::backstage(s, app, page, phone);
+    match phone.then(|| ui_home::notice(s)).flatten() {
+        Some(line) => Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
+            .with_child(line)
+            .with_child(pages),
+        None => pages,
+    }
 }
 
 #[cfg(test)]

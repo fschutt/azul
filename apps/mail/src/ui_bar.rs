@@ -3,7 +3,8 @@
 //! The bar is row 3 of the Home band. Text typed in it searches the folder live, and the list shows
 //! the matches only. A line that starts with "/" is a command of [`mail_commands::COMMANDS`], and
 //! runs through the same code as the ribbon's buttons ([`ui_main::run_action_in`]). Ctrl/Cmd+F
-//! brings the bar forward: the Home tab, with its band unfolded.
+//! brings the bar forward: the Home tab, with its band unfolded. While File's pages are shown the
+//! bar stands in the File tab's band and searches the names of the pages and of their settings.
 
 use azul::{prelude::*, widgets::ListSelection};
 use azul_appkit::command_bar::{BarHost, BarState, Command, Reply, SearchStatus};
@@ -56,7 +57,11 @@ impl BarHost for MailApp {
     }
 
     fn scope(&self) -> &'static str {
-        SCOPE
+        if self.backstage.is_some() {
+            azul_appkit::pages_view::SEARCH_SCOPE
+        } else {
+            SCOPE
+        }
     }
 
     fn phone(&self) -> bool {
@@ -64,6 +69,10 @@ impl BarHost for MailApp {
     }
 
     fn search(&mut self, _info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+        // while File's pages are shown the line narrows their list, which reads the bar's text itself
+        if self.backstage.is_some() {
+            return SearchStatus::default();
+        }
         if self.search != needle {
             self.search = needle.to_string();
             self.first_row = 0;
@@ -74,6 +83,9 @@ impl BarHost for MailApp {
     }
 
     fn step(&mut self, info: &mut CallbackInfo, app: &RefAny, forward: bool) -> SearchStatus {
+        if self.backstage.is_some() {
+            return SearchStatus::default();
+        }
         let total = self.view.len();
         let searching = !self.search.is_empty();
         let current = step_to(self.bar.search_status().current, total, forward);
@@ -95,9 +107,8 @@ impl BarHost for MailApp {
 
     fn reveal(&mut self, info: &mut CallbackInfo, _app: &RefAny) -> bool {
         let mut changed = false;
-        if self.ribbon_tab != HOME_TAB || self.backstage.is_some() {
+        if self.ribbon_tab != HOME_TAB {
             self.ribbon_tab = HOME_TAB;
-            self.backstage = None;
             changed = true;
         }
         let mut state = info.get_current_window_state();
