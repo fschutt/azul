@@ -187,10 +187,13 @@ fn quick_input(s: &MailApp) -> nav::QuickInput {
     }
 }
 
-/// The rail's quick-access buttons: Send / Receive, flag, read, then Compose nearest the thumb.
+/// The rail's quick-access buttons: Send / Receive, flag, read, then Compose nearest the thumb. A phone has Compose in its band's
+/// quadrant (the pencil), and its rail is too short for the navigation and four tools: its rail leaves Compose out.
 fn quick_actions(s: &MailApp) -> Vec<SidebarQuickAction> {
+    let phone = ui_frame::phone_now(s);
     nav::quick_plan(quick_input(s))
         .into_iter()
+        .filter(|plan| !(phone && plan.quick == nav::Quick::Compose))
         .map(|plan| {
             SidebarQuickAction::create(label(plan.label), plan.icon)
                 .with_tag(nav::quick_tag(plan.quick))
