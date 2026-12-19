@@ -23,6 +23,9 @@ test = false
 # sandbox fakes exactly what the registry documents
 azlin-pay-methods = { path = "../../libs/pay-methods" }
 serde_json = "1"
+# the credits routes of the token server, backed by the real ledger and its wire types
+azlin-credits = { path = "../../libs/credits" }
+azlin-contract = { path = "../../libs/contract" }
 hmac = "0.12"
 sha2 = { version = "0.10", features = ["oid"] }
 # EBANX's notifications are signed RSA-SHA1 and its requests RS256 (JWS): the stand-in signs and checks

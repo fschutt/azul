@@ -298,7 +298,8 @@ pub struct Core {
     replays: Vec<Delivery>,
     log: VecDeque<Value>,
     /// The bridge messages a fields page sent (their names only, never their values).
-    bridge: VecDeque<String>,
+    bridge: VecDeque<String>,    /// The token server's credits routes under `/credits`.
+    credits: crate::credits::FakeCredits,
 }
 
 impl Core {
@@ -332,6 +333,7 @@ impl Core {
             replays: Vec::new(),
             log: VecDeque::new(),
             bridge: VecDeque::new(),
+            credits: crate::credits::FakeCredits::default(),
         })
     }
 
@@ -383,6 +385,9 @@ impl Core {
             let mut r = Response::empty(504);
             r.hang_secs = self.switches.hang_secs.clamp(1, MAX_HANG_SECS);
             return r;
+        }
+        if let Some(rest) = req.path.strip_prefix("/credits").filter(|r| r.is_empty() || r.starts_with('/')) {
+            return self.credits.handle(req, rest, &self.base, now);
         }
         let method = req.method.to_ascii_uppercase();
         let owner = self.providers.iter().position(|p| {

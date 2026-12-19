@@ -1803,6 +1803,8 @@ dependencies = [
 name = "azlin-pay-sandbox"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
+ "azlin-credits",
  "azlin-pay-methods",
  "hmac 0.12.1",
  "rsa 0.9.10",
