@@ -1,0 +1,95 @@
+# apps/drive/app.toml: the store and platform metadata of AzDrive (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "drive"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzDrive"   # from code: scripts/demo_apps.toml
+dir = "apps/drive"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.drive"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzDrive (scripts/demo_apps.py:100)
+homepage = "https://drive.azlin.io"   # from code: api.json apps.AzDrive.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Drive"
+de = "Azlin Drive"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Files, folders, cloud drives"
+de = "Dateien und Cloud-Laufwerke"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Browse local folders and encrypted cloud drives in one tabbed window."
+de = "Lokale Ordner und verschlüsselte Cloud-Laufwerke in einem Fenster mit Tabs."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzDrive
+[description]
+en = """
+Azlin Drive shows local folders and encrypted cloud drives in one window with tabs. Large folders open at once, and eight layouts range from extra-large thumbnails to a detailed list, with sorting and grouping.
+
+Search finds file names and the text inside documents, and the preview pane and Quick Look show images, text, PDFs, audio and video. A transfer queue handles copy, move and delete and asks what to do on a conflict.
+
+Connect S3 storage and network drives, or pair any S3 or Azlin drive with a local folder to keep both in sync. Files on Azlin drives are encrypted on your device before they are uploaded, and Touch ID, Face ID or your device password confirms every action that reveals or changes a drive's keys."""
+de = """
+Azlin Drive zeigt lokale Ordner und verschlüsselte Cloud-Laufwerke in einem Fenster mit Tabs. Große Ordner öffnen sich sofort, und acht Ansichten reichen von extragroßen Miniaturen bis zur Detailliste, mit Sortierung und Gruppierung.
+
+Die Suche findet Dateinamen und den Text in Dokumenten, und Vorschaubereich und Schnellansicht zeigen Bilder, Text, PDFs, Audio und Video. Eine Übertragungswarteschlange erledigt Kopieren, Verschieben und Löschen und fragt bei Konflikten nach.
+
+Sie verbinden S3-Speicher und Netzlaufwerke oder koppeln ein S3- oder Azlin-Laufwerk mit einem lokalen Ordner, damit beide synchron bleiben. Dateien auf Azlin-Laufwerken werden auf Ihrem Gerät verschlüsselt, bevor sie hochgeladen werden, und Touch ID, Face ID oder das Gerätepasswort bestätigt jede Aktion, die Schlüssel eines Laufwerks zeigt oder ändert."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "files,file manager,cloud,S3,sync,folders,encrypted,drive,storage"
+de = "Dateien,Dateimanager,Cloud,S3,Synchronisierung,Ordner,verschlüsselt,Laufwerk"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.productivity"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Productivity", "Utilities"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "PRODUCTIVITY"   # new: the Google Play category
+microsoft = "Productivity"   # new: the Microsoft Store category
+freedesktop = ["System", "FileManager"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[permission]]
+kind = "biometric"
+used = true
+used_in = "apps/drive/src/presence.rs:158"   # from code: the first use in the sources
+declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSFaceIDUsageDescription; USE_BIOMETRIC
+purpose = { en = "Face ID or Touch ID confirms actions that reveal or change the keys of a drive.", de = "Face ID oder Touch ID bestätigt Aktionen, die die Schlüssel eines Laufwerks anzeigen oder ändern." }   # new
+
+[[permission]]
+kind = "notifications"
+used = true
+used_in = "apps/drive/src/archive.rs:248"   # from code: the first use in the sources
+declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: POST_NOTIFICATIONS
+purpose = { en = "Messages about your drives, such as a sync problem, a new device or a renewal, appear as notifications.", de = "Meldungen zu Ihren Laufwerken, etwa ein Synchronisierungsproblem, ein neues Gerät oder eine Verlängerung, erscheinen als Benachrichtigungen." }   # new
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["hero-mobile:home", "hero-mobile:drives"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["hero-mobile:home", "hero-mobile:drives"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:connect", "desktop:layouts", "desktop:search", "desktop:tabs"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:connect", "desktop:layouts", "desktop:search", "desktop:tabs"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["hero-mobile:home", "hero-mobile:drives"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:connect", "desktop:layouts", "desktop:search", "desktop:tabs"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:connect", "desktop:layouts", "desktop:search", "desktop:tabs"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:connect", "desktop:layouts", "desktop:search", "desktop:tabs"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:connect", "desktop:layouts", "desktop:search", "desktop:tabs"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:layouts"
+phone = "hero-mobile:drives"

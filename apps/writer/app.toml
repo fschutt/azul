@@ -1,0 +1,134 @@
+# apps/writer/app.toml: the store and platform metadata of AzWriter (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "docs"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzWriter"   # from code: scripts/demo_apps.toml
+dir = "apps/writer"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.docs"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzWriter (scripts/demo_apps.py:100)
+homepage = "https://docs.azlin.io"   # from code: api.json apps.AzWriter.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Docs"
+de = "Azlin Dokumente"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Documents on every device"
+de = "Dokumente auf jedem Gerät"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Write documents in flow or A4 page view. Opens Word files and exports PDF."
+de = "Dokumente im Fluss oder als A4-Seiten schreiben. Öffnet Word, exportiert PDF."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzWriter
+[description]
+en = """
+Azlin Docs is a document editor with two views. Flow view wraps the text to the window while you draft, and Page layout shows A4 sheets with page breaks and page counts for printing.
+
+Headings, lists, check lists, tables, quotes and code blocks come from a styles gallery, and the sidebar holds your open documents and the outline of headings. Documents save automatically as Markdown files on your device.
+
+Open Word and Markdown files, run the spell checker, write comments for reviewers and export to PDF, Markdown or Word."""
+de = """
+Azlin Dokumente ist ein Texteditor mit zwei Ansichten. Die Ansicht Fließtext passt den Text beim Entwerfen an die Fensterbreite an, das Seitenlayout zeigt A4-Seiten mit Seitenumbrüchen und Seitenzahlen für den Druck.
+
+Überschriften, Listen, Checklisten, Tabellen, Zitate und Codeblöcke wählen Sie aus der Formatgalerie, und die Seitenleiste zeigt die geöffneten Dokumente und die Gliederung. Dokumente werden automatisch als Markdown-Dateien auf Ihrem Gerät gespeichert.
+
+Sie öffnen Word- und Markdown-Dateien, prüfen die Rechtschreibung, schreiben Kommentare für Prüfer und exportieren als PDF, Markdown oder Word."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "documents,word processor,markdown,docx,PDF,writing,text editor"
+de = "Dokumente,Textverarbeitung,Markdown,docx,PDF,Schreiben,Texteditor"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.productivity"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Productivity", "Business"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "PRODUCTIVITY"   # new: the Google Play category
+microsoft = "Productivity"   # new: the Microsoft Store category
+freedesktop = ["Office", "WordProcessor"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Markdown document"
+role = "viewer"
+extensions = ["md", "markdown"]
+mime = ["text/markdown"]
+uti = "net.daringfireball.markdown"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Word document"
+role = "viewer"
+extensions = ["docx"]
+mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
+uti = "org.openxmlformats.wordprocessingml.document"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Word 97 document"
+role = "viewer"
+extensions = ["doc", "dot"]
+mime = ["application/msword"]
+uti = "com.microsoft.word.doc"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Word document with macros"
+role = "viewer"
+extensions = ["docm"]
+mime = ["application/vnd.ms-word.document.macroEnabled.12"]
+uti = "org.openxmlformats.wordprocessingml.document.macroenabled"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Word template"
+role = "viewer"
+extensions = ["dotx"]
+mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.template"]
+uti = "org.openxmlformats.wordprocessingml.template"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Word template with macros"
+role = "viewer"
+extensions = ["dotm"]
+mime = ["application/vnd.ms-word.template.macroEnabled.12"]
+uti = "org.openxmlformats.wordprocessingml.template.macroenabled"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "OpenDocument text"
+role = "viewer"
+extensions = ["odt"]
+mime = ["application/vnd.oasis.opendocument.text"]
+uti = "org.oasis-open.opendocument.text"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "OpenDocument text template"
+role = "viewer"
+extensions = ["ott"]
+mime = ["application/vnd.oasis.opendocument.text-template"]
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:document", "mobile:band", "mobile:pages", "mobile:sidebar"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:document", "mobile:band", "mobile:pages", "mobile:sidebar"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:document", "desktop:home", "desktop:pages", "desktop:sidebar"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:document", "desktop:home", "desktop:pages", "desktop:sidebar", "desktop:export"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:document", "mobile:band", "mobile:pages", "mobile:sidebar"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:document", "desktop:home", "desktop:pages", "desktop:sidebar"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:document", "desktop:home", "desktop:pages", "desktop:sidebar"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:document", "desktop:home", "desktop:pages", "desktop:sidebar", "desktop:export"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:document", "desktop:home", "desktop:pages", "desktop:sidebar", "desktop:export"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:document"
+phone = "mobile:document"

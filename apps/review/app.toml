@@ -1,0 +1,109 @@
+# apps/review/app.toml: the store and platform metadata of AzReview (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "review"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzReview"   # from code: scripts/demo_apps.toml
+dir = "apps/review"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.review"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzReview (scripts/demo_apps.py:100)
+homepage = "https://review.azlin.io"   # from code: api.json apps.AzReview.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Review"
+de = "Azlin Review"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Code review with a pen"
+de = "Code-Review mit dem Stift"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Review code with a stylus: read source as pages, sketch and dictate comments."
+de = "Code mit dem Stift prüfen: Quelltext lesen, skizzieren, Kommentare diktieren."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzReview
+[description]
+en = """
+Azlin Review turns a project folder into numbered pages that you annotate with a stylus on a pen tablet. Sketch in the margin, dictate a comment while the pen rests on a line, and let an AI coding agent turn the resolved discussions into a unified patch file. The original source files stay as they are, and the patch is the result.
+
+Record a review as a video with your camera, your voice and your screen to explain the code to its author. The phone app Azlin Review Companion turns your phone into a remote for panning and zooming."""
+de = """
+Azlin Review macht aus einem Projektordner nummerierte Seiten, die Sie mit einem Stift auf dem Zeichentablett kommentieren. Sie skizzieren am Rand, diktieren einen Kommentar, solange der Stift auf einer Zeile ruht, und lassen einen KI-Coding-Agenten aus den geklärten Diskussionen eine Patch-Datei erzeugen. Die Quelldateien bleiben unverändert, der Patch ist das Ergebnis.
+
+Ein Review lässt sich mit Kamera, Stimme und Bildschirm als Video aufnehmen, um dem Autor den Code zu erklären. Die Telefon-App Azlin Review-Begleiter macht Ihr Telefon zur Fernbedienung zum Verschieben und Zoomen."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "code review,pen,stylus,patch,diff,AI agent,annotate,developer"
+de = "Code-Review,Stift,Patch,Diff,KI-Agent,Anmerkungen,Entwickler"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.developer-tools"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Developer Tools", "Productivity"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "TOOLS"   # new: the Google Play category
+microsoft = "Developer tools"   # new: the Microsoft Store category
+freedesktop = ["Development"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[permission]]
+kind = "camera"
+used = true
+used_in = "apps/review/src/recorder_ui.rs:302"   # from code: the first use in the sources
+declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSCameraUsageDescription; CAMERA; Appx capability webcam
+purpose = { en = "Your camera picture appears in the recording window and is recorded with the review when you start a recording.", de = "Ihr Kamerabild erscheint im Aufnahmefenster und wird mit dem Review aufgezeichnet, wenn Sie eine Aufnahme starten." }   # new
+
+[[permission]]
+kind = "microphone"
+used = true
+used_in = "apps/review/src/recorder_ui.rs:359"   # from code: the first use in the sources
+declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSMicrophoneUsageDescription; RECORD_AUDIO; Appx capability microphone
+purpose = { en = "Your voice is recorded for voice clips and for dictating a note while the pen rests on the code.", de = "Ihre Stimme wird für Sprachclips und zum Diktieren einer Notiz aufgenommen, während der Stift auf dem Code ruht." }   # new
+
+[[permission]]
+kind = "speech_recognition"
+used = true
+used_in = "apps/review/src/voice.rs:32"   # from code: the first use in the sources
+declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSSpeechRecognitionUsageDescription; RECORD_AUDIO; Appx capability microphone
+purpose = { en = "What you say while the pen rests on the code is turned into a note.", de = "Was Sie sagen, während der Stift auf dem Code ruht, wird in eine Notiz umgewandelt." }   # new
+
+[[permission]]
+kind = "local_network"
+used = true
+used_in = "apps/review/src/board_view.rs:10"   # from code: the first use in the sources
+declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSLocalNetworkUsageDescription; ACCESS_WIFI_STATE + CHANGE_WIFI_MULTICAST_STATE; Appx capability privateNetworkClientServer
+purpose = { en = "Azlin Review Companion on your phone is found on your Wi-Fi while the phone remote is switched on in the settings.", de = "Azlin Review-Begleiter auf Ihrem Telefon wird in Ihrem WLAN gefunden, solange die Telefon-Fernbedienung in den Einstellungen eingeschaltet ist." }   # new
+
+[[permission]]
+kind = "screen_capture"
+used = true
+used_in = "apps/review/src/recorder_probe.rs:71"   # from code: the first use in the sources
+declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: no manifest entry (the system asks at the first use)
+purpose = { en = "Your screen is recorded with the review when you start a recording.", de = "Ihr Bildschirm wird mit dem Review aufgezeichnet, wenn Sie eine Aufnahme starten." }   # new
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+mac_app_store = ["desktop:code"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+microsoft_store = ["desktop:code"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:code"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:code"
+phone = "companion:mobile:touchpad"

@@ -1,0 +1,75 @@
+# apps/code/app.toml: the store and platform metadata of AzCode (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "code"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzCode"   # from code: scripts/demo_apps.toml
+dir = "apps/code"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.code"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzCode (scripts/demo_apps.py:100)
+homepage = "https://code.azlin.io"   # from code: api.json apps.AzCode.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Code"
+de = "Azlin Code"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Code editor for every device"
+de = "Code-Editor für jedes Gerät"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "A code editor with file tree, tabs, syntax colors, search, git and terminal."
+de = "Ein Code-Editor mit Dateibaum, Tabs, Syntaxfarben, Suche, Git und Terminal."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzCode
+[description]
+en = """
+Azlin Code is a code editor for projects on a desktop and on a phone. A file tree and tabs hold the project, syntax colors and find make the code easy to read, and project-wide search jumps to every match.
+
+Git status, the workflow runs of your repository and run tasks are part of the window, and a built-in terminal works in the project folder. On a phone a row of symbol keys sits above the keyboard, so brackets and operators are one tap away."""
+de = """
+Azlin Code ist ein Code-Editor für Projekte auf dem Desktop und auf dem Telefon. Ein Dateibaum und Tabs halten das Projekt zusammen, Syntaxfarben und Suchen machen den Code gut lesbar, und die Projektsuche springt zu jedem Treffer.
+
+Git-Status, die Workflow-Läufe Ihres Repositorys und Aufgaben zum Ausführen gehören zum Fenster, und ein eingebautes Terminal arbeitet im Projektordner. Auf dem Telefon liegt eine Reihe Symboltasten über der Tastatur, sodass Klammern und Operatoren mit einem Tipp erreichbar sind."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "code editor,IDE,git,terminal,syntax highlighting,developer,programming"
+de = "Code-Editor,IDE,Git,Terminal,Syntaxhervorhebung,Entwickler,Programmieren"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.developer-tools"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Developer Tools", "Productivity"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "TOOLS"   # new: the Google Play category
+microsoft = "Developer tools"   # new: the Microsoft Store category
+freedesktop = ["Development", "TextEditor"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:editor"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:editor"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:editor", "desktop:usages", "desktop:panes", "desktop:problems"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:editor", "desktop:usages", "desktop:panes", "desktop:problems"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:editor"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:editor", "desktop:usages", "desktop:panes", "desktop:problems"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:editor", "desktop:usages", "desktop:panes", "desktop:problems"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:editor", "desktop:usages", "desktop:panes", "desktop:problems"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:editor", "desktop:usages", "desktop:panes", "desktop:problems"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:editor"
+phone = "mobile:editor"

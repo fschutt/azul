@@ -1,0 +1,15 @@
+# libs/forge-ui/app.toml: the store and platform metadata of azlin-forge-ui (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "forge"
+package = "azlin-forge-ui"   # from code: scripts/site_screens.toml
+dir = "libs/forge-ui"   # from code
+ships = false   # the preview window of the Actions page that AzCode shows (scripts/site_screens.toml, the block "forge"): no package, no store listing, its pictures serve /ci
+
+[store.pictures]
+# the two pictures of /ci (hero scenes), not a store slot
+site = ["hero-desktop:actions", "hero-mobile:actions"]

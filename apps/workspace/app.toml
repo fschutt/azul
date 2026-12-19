@@ -1,0 +1,87 @@
+# apps/workspace/app.toml: the store and platform metadata of AzWorkspace (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "workspace"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzWorkspace"   # from code: scripts/demo_apps.toml
+dir = "apps/workspace"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.workspace"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzWorkspace (scripts/demo_apps.py:100)
+homepage = "https://workspace.azlin.io"   # from code: api.json apps.AzWorkspace.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Workspace"
+de = "Azlin Arbeitsbereich"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Apps, servers and domains"
+de = "Apps, Server und Domains"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Set up domains, mail servers and teams, and keep your Azlin apps up to date."
+de = "Domains, Mailserver und Teams einrichten und die Azlin-Apps aktuell halten."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzWorkspace
+[description]
+en = """
+Azlin Workspace is the control center of the Azlin apps. A setup wizard installs the apps you pick into your own user folder, and the Overview shows your servers, domains, mail and updates at a glance.
+
+Register servers with their public keys, follow the DNS checklist of each domain, set up the mail server and its mailboxes step by step, and manage team members, roles, groups and build runners from the same window. Alerts about your servers and updates arrive as notifications.
+
+The Updates page lists every installed app with its version and size and offers Update, Revert and Uninstall on the Stable or the Beta channel."""
+de = """
+Azlin Arbeitsbereich ist die Schaltzentrale der Azlin-Apps. Ein Einrichtungsassistent installiert die gewählten Apps in Ihren Benutzerordner, und die Übersicht zeigt Server, Domains, Mail und Updates auf einen Blick.
+
+Sie registrieren Server mit ihren öffentlichen Schlüsseln, folgen der DNS-Checkliste jeder Domain, richten den Mailserver samt Postfächern Schritt für Schritt ein und verwalten Teammitglieder, Rollen, Gruppen und Build-Runner im selben Fenster. Hinweise zu Servern und Updates erscheinen als Benachrichtigungen.
+
+Die Seite Updates listet jede installierte App mit Version und Größe und bietet Aktualisieren, Zurücksetzen und Deinstallieren auf dem Stable- oder dem Beta-Kanal an."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "workspace,domains,mail server,DNS,team,updates,SSH,runners,install"
+de = "Arbeitsbereich,Domains,Mailserver,DNS,Team,Updates,SSH,Runner,Installation"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.business"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Business", "Utilities"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "BUSINESS"   # new: the Google Play category
+microsoft = "Business"   # new: the Microsoft Store category
+freedesktop = ["System"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[permission]]
+kind = "notifications"
+used = true
+used_in = "apps/workspace/src/ws_monitor.rs:463"   # from code: the first use in the sources
+declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: POST_NOTIFICATIONS
+purpose = { en = "Alerts about your servers and updates appear as notifications.", de = "Hinweise zu Servern und Updates erscheinen als Benachrichtigungen." }   # new
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["hero-mobile:overview", "hero-mobile:runners"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["hero-mobile:overview", "hero-mobile:runners"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:overview", "desktop:servers", "desktop:domains", "desktop:mail"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:overview", "desktop:servers", "desktop:domains", "desktop:mail", "desktop:apps", "desktop:updates"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["hero-mobile:overview", "hero-mobile:runners"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:overview", "desktop:servers", "desktop:domains", "desktop:mail"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:overview", "desktop:servers", "desktop:domains", "desktop:mail"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:overview", "desktop:servers", "desktop:domains", "desktop:mail", "desktop:apps", "desktop:updates"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:overview", "desktop:servers", "desktop:domains", "desktop:mail", "desktop:apps", "desktop:updates"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:overview"
+phone = "hero-mobile:overview"

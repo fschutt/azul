@@ -1,0 +1,83 @@
+# apps/clock/app.toml: the store and platform metadata of AzClock (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "clock"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzClock"   # from code: scripts/demo_apps.toml
+dir = "apps/clock"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.clock"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzClock (scripts/demo_apps.py:100)
+homepage = "https://clock.azlin.io"   # from code: api.json apps.AzClock.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Clock"
+de = "Azlin Uhr"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Alarms, timers, world clock"
+de = "Wecker, Timer, Weltzeituhr"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Alarms, countdown timers, a stopwatch with laps and a world clock in one window."
+de = "Wecker, Timer, Stoppuhr mit Runden und Weltzeituhr in einem Fenster."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzClock
+[description]
+en = """
+Azlin Clock combines repeating alarms, countdown timers, a stopwatch with laps and a world clock. Alarms are scheduled with the system, so they ring at the right time, and they follow time-zone and daylight-saving changes.
+
+Add the cities you care about to see their local times side by side."""
+de = """
+Azlin Uhr vereint wiederkehrende Wecker, Countdown-Timer, eine Stoppuhr mit Rundenzeiten und eine Weltzeituhr. Wecker werden beim System eingeplant, sodass sie zur richtigen Zeit klingeln, und sie folgen Zeitzonen- und Sommerzeitwechseln.
+
+Fügen Sie die Städte hinzu, die Sie interessieren, und sehen Sie deren Ortszeiten nebeneinander."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "clock,alarm,timer,stopwatch,world clock,time zones,countdown"
+de = "Uhr,Wecker,Timer,Stoppuhr,Weltzeituhr,Zeitzonen,Countdown"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.utilities"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Utilities", "Productivity"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "TOOLS"   # new: the Google Play category
+microsoft = "Utilities & tools"   # new: the Microsoft Store category
+freedesktop = ["Utility", "Clock"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[permission]]
+kind = "notifications"
+used = true
+used_in = "apps/clock/src/ui/mod.rs:572"   # from code: the first use in the sources
+declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: POST_NOTIFICATIONS
+purpose = { en = "Alarms and timers ring as notifications at the time you set.", de = "Wecker und Timer melden sich zur eingestellten Zeit als Benachrichtigung." }   # new
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:alarms"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:alarms"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:world"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:world"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:alarms"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:world"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:world"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:world"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:world"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:world"
+phone = "mobile:alarms"

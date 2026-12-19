@@ -1,0 +1,75 @@
+# apps/calculator/app.toml: the store and platform metadata of AzCalculator (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "calculator"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzCalculator"   # from code: scripts/demo_apps.toml
+dir = "apps/calculator"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.calculator"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzCalculator (scripts/demo_apps.py:100)
+homepage = "https://calculator.azlin.io"   # from code: api.json apps.AzCalculator.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Calculator"
+de = "Azlin Rechner"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Five calculators in one"
+de = "Fünf Rechner in einer App"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Standard, scientific, programmer, date and unit calculators with exact math."
+de = "Fünf Rechner: Standard, wissenschaftlich, Programmierer, Datum und Einheiten."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzCalculator
+[description]
+en = """
+Azlin Calculator switches between standard, scientific, programmer, date and conversion calculators. It calculates with exact decimals, so 0.1 + 0.2 shows 0.3.
+
+The programmer view works on bits, the date view adds and subtracts days, months and years, and the conversion view converts units. The layout follows the size of the window, from a compact phone screen to a wide desktop window."""
+de = """
+Azlin Rechner wechselt zwischen Standard-, wissenschaftlichem, Programmierer-, Datums- und Umrechnungsrechner. Er rechnet mit exakten Dezimalzahlen, sodass 0,1 + 0,2 genau 0,3 ergibt.
+
+Die Programmierer-Ansicht arbeitet mit Bits, die Datumsansicht addiert und subtrahiert Tage, Monate und Jahre, und die Umrechnung wandelt Einheiten um. Das Layout folgt der Fenstergröße, vom kompakten Telefonbildschirm bis zum breiten Desktopfenster."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "calculator,scientific,programmer,converter,units,date,math,decimal"
+de = "Rechner,Taschenrechner,wissenschaftlich,Programmierer,Umrechner,Einheiten,Datum"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.utilities"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Utilities", "Productivity"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "TOOLS"   # new: the Google Play category
+microsoft = "Utilities & tools"   # new: the Microsoft Store category
+freedesktop = ["Utility", "Calculator"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:standard"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:standard"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:standard"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:standard"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:standard"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:standard"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:standard"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:standard"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:standard"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:standard"
+phone = "mobile:standard"

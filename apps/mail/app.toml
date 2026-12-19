@@ -1,0 +1,82 @@
+# apps/mail/app.toml: the store and platform metadata of AzMail (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "mail"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzMail"   # from code: scripts/demo_apps.toml
+dir = "apps/mail"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.mail"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzMail (scripts/demo_apps.py:100)
+homepage = "https://mail.azlin.io"   # from code: api.json apps.AzMail.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Mail"
+de = "Azlin Mail"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Fast email on your device"
+de = "E-Mail, schnell und lokal"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "A fast email client that keeps every message as a plain .eml file."
+de = "Ein schneller E-Mail-Client, der jede Nachricht als .eml-Datei speichert."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzMail
+[description]
+en = """
+Azlin Mail syncs your IMAP folders to your device and keeps every message as a standard .eml file. A folder tree with unread counts, a message list grouped by date and a reading pane give you the overview.
+
+HTML mail is cleaned before it is shown, and remote pictures load when you click Download pictures. Write with rich text and attachments, reply, reply to all and forward, and send directly, through your own SMTP server or through your provider. The Outbox retries failed messages and shows the delivery status.
+
+Conversation threads, signatures, mail rules and search across a whole folder help with a busy inbox, and the To-Do bar at the side shares its list with Azlin Tasks."""
+de = """
+Azlin Mail synchronisiert Ihre IMAP-Ordner auf Ihr Gerät und speichert jede Nachricht als Standarddatei (.eml). Ein Ordnerbaum mit Zähler für Ungelesenes, eine nach Datum gruppierte Nachrichtenliste und ein Lesebereich geben den Überblick.
+
+HTML-Mails werden vor der Anzeige bereinigt, und externe Bilder laden erst bei einem Klick auf Bilder herunterladen. Sie schreiben mit Formatierung und Anhängen, antworten, antworten an alle und leiten weiter, und Sie senden direkt, über einen eigenen SMTP-Server oder über Ihren Anbieter. Der Postausgang versucht fehlgeschlagene Nachrichten erneut und zeigt den Zustellstatus.
+
+Unterhaltungsansicht, Signaturen, Mailregeln und die Suche über einen ganzen Ordner helfen bei einem vollen Posteingang, und die Aufgabenleiste am Rand teilt ihre Liste mit Azlin Aufgaben."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "email,mail,IMAP,SMTP,inbox,eml,client,messages"
+de = "E-Mail,Mail,IMAP,SMTP,Posteingang,eml,Client,Nachrichten"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.productivity"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Productivity", "Business"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "COMMUNICATION"   # new: the Google Play category
+microsoft = "Productivity"   # new: the Microsoft Store category
+freedesktop = ["Network", "Email"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[links]   # from code: scripts/demo_apps.toml [app.links]
+schemes = ["mailto"]
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:inbox", "mobile:attachment"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:inbox", "mobile:attachment"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:inbox", "desktop:attachment", "desktop:thread", "desktop:html-mail"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:inbox", "desktop:attachment", "desktop:thread", "desktop:html-mail", "desktop:outbox", "desktop:todo"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:inbox", "mobile:attachment"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:inbox", "desktop:attachment", "desktop:thread", "desktop:html-mail"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:inbox", "desktop:attachment", "desktop:thread", "desktop:html-mail"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:inbox", "desktop:attachment", "desktop:thread", "desktop:html-mail", "desktop:outbox", "desktop:todo"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:inbox", "desktop:attachment", "desktop:thread", "desktop:html-mail", "desktop:outbox", "desktop:todo"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:inbox"
+phone = "mobile:inbox"

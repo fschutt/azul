@@ -1,0 +1,68 @@
+# apps/music/app.toml: the store and platform metadata of AzMusic (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "music"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzMusic"   # from code: scripts/demo_apps.toml
+dir = "apps/music"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.music"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzMusic (scripts/demo_apps.py:100)
+homepage = "https://music.azlin.io"   # from code: api.json apps.AzMusic.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Music"
+de = "Azlin Musik"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Your music folder, played"
+de = "Ihr Musikordner als Bibliothek"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Play your music folder as albums, artists and playlists, with gapless playback."
+de = "Den Musikordner als Alben, Künstler und Playlists abspielen, lückenlos."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzMusic
+[description]
+en = """
+Azlin Music scans your music folder into a library of albums, artists and genres, with playlists stored as files. Browse the cover art, build a play queue on the fly and listen with gapless playback.
+
+The media keys of your keyboard control playback."""
+de = """
+Azlin Musik liest Ihren Musikordner in eine Bibliothek aus Alben, Künstlern und Genres ein, mit Playlists als Dateien. Sie stöbern in den Covern, stellen spontan eine Wiedergabeliste zusammen und hören lückenlos.
+
+Die Medientasten Ihrer Tastatur steuern die Wiedergabe."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "music player,library,albums,playlists,gapless,cover art,audio,artists"
+de = "Musikplayer,Bibliothek,Alben,Playlists,lückenlos,Cover,Audio,Künstler"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.music"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Music", "Entertainment"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "MUSIC_AND_AUDIO"   # new: the Google Play category
+microsoft = "Music"   # new: the Microsoft Store category
+freedesktop = ["AudioVideo", "Audio", "Player"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+mac_app_store = ["desktop:library"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+microsoft_store = ["desktop:library"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:library"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:library"

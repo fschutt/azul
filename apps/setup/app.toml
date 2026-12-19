@@ -1,0 +1,68 @@
+# apps/setup/app.toml: the store and platform metadata of AzSetup (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "setup"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzSetup"   # from code: scripts/demo_apps.toml
+dir = "apps/setup"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.setup"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzSetup (scripts/demo_apps.py:100)
+homepage = "https://setup.azlin.io"   # from code: api.json apps.AzSetup.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Setup"
+de = "Azlin Setup"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "An installer wizard sample"
+de = "Beispiel für einen Installer"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Step through a sample installer: license, folders, components, settings."
+de = "Beispiel-Installer zum Durchklicken: Lizenz, Ordner, Komponenten, Einstellungen."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzSetup
+[description]
+en = """
+Azlin Setup is an interactive sample of a native installation wizard and a Settings dialog with several pages. Step through the license page, the folder choice with a free-space check, the component tree and a simulated installation.
+
+It shows how the standard dialogs of an Azul app look and behave."""
+de = """
+Azlin Setup ist ein interaktives Beispiel für einen nativen Installationsassistenten und einen Einstellungsdialog mit mehreren Seiten. Sie klicken sich durch die Lizenzseite, die Ordnerwahl mit Platzprüfung, den Komponentenbaum und eine simulierte Installation.
+
+Das Beispiel zeigt, wie die Standarddialoge einer Azul-App aussehen und sich verhalten."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "installer,wizard,setup,settings,dialogs,Azul,sample,demo"
+de = "Installer,Assistent,Einrichtung,Einstellungen,Dialoge,Azul,Beispiel,Demo"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.developer-tools"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Developer Tools", "Utilities"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "LIBRARIES_AND_DEMO"   # new: the Google Play category
+microsoft = "Developer tools"   # new: the Microsoft Store category
+freedesktop = ["Development"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+mac_app_store = ["desktop:components"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+microsoft_store = ["desktop:components"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:components"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:components"

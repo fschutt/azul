@@ -1,0 +1,86 @@
+# apps/contacts/app.toml: the store and platform metadata of AzContacts (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "contacts"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzContacts"   # from code: scripts/demo_apps.toml
+dir = "apps/contacts"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.contacts"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzContacts (scripts/demo_apps.py:100)
+homepage = "https://contacts.azlin.io"   # from code: api.json apps.AzContacts.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Contacts"
+de = "Azlin Kontakte"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Your address book"
+de = "Ihr Adressbuch"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "An address book with one vCard file per contact, groups and search."
+de = "Ein Adressbuch mit einer vCard-Datei je Kontakt, Gruppen und Suche."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzContacts
+[description]
+en = """
+Azlin Contacts is an address book that stores one standard vCard file per contact. Browse the alphabetical list with an A to Z jump bar, filter by All contacts, Favorites, Recently added or your own groups, and search as you type, with matching that ignores accents.
+
+Edit names, photos, phone numbers, emails, addresses, company, birthdays and notes. Import vCard 3.0, vCard 4.0 and CSV files after a preview, export vCards, and let Azlin Contacts find duplicates and merge them field by field.
+
+Contact cards and lists print to PDF."""
+de = """
+Azlin Kontakte ist ein Adressbuch, das jeden Kontakt als eigene Standard-vCard-Datei speichert. Sie blättern durch die alphabetische Liste mit A-bis-Z-Sprungleiste, filtern nach Alle Kontakte, Favoriten, Zuletzt hinzugefügt oder eigenen Gruppen und suchen beim Tippen, wobei die Suche Akzente ignoriert.
+
+Namen, Fotos, Telefonnummern, E-Mail-Adressen, Anschriften, Firma, Geburtstage und Notizen lassen sich bearbeiten. vCard 3.0, vCard 4.0 und CSV werden nach einer Vorschau importiert, vCards exportiert, und Azlin Kontakte findet Duplikate und führt sie Feld für Feld zusammen.
+
+Kontaktkarten und Listen lassen sich als PDF drucken."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "contacts,address book,vCard,people,phone numbers,CSV,merge,duplicates"
+de = "Kontakte,Adressbuch,vCard,Personen,Telefonnummern,CSV,Duplikate"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.productivity"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Productivity", "Business"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "PRODUCTIVITY"   # new: the Google Play category
+microsoft = "Productivity"   # new: the Microsoft Store category
+freedesktop = ["Office", "ContactManagement"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "vCard contact file"
+role = "viewer"
+extensions = ["vcf", "vcard"]
+mime = ["text/vcard", "text/x-vcard"]
+uti = "public.vcard"
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:book", "mobile:merge"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:book", "mobile:merge"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:book", "desktop:import", "desktop:merge"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:book", "desktop:import", "desktop:merge"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:book", "mobile:merge"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:book", "desktop:import", "desktop:merge"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:book", "desktop:import", "desktop:merge"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:book", "desktop:import", "desktop:merge"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:book", "desktop:import", "desktop:merge"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:book"
+phone = "mobile:book"

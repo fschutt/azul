@@ -1,0 +1,68 @@
+# apps/builder/app.toml: the store and platform metadata of AzBuilder (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "builder"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzBuilder"   # from code: scripts/demo_apps.toml
+dir = "apps/builder"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.builder"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzBuilder (scripts/demo_apps.py:100)
+homepage = "https://builder.azlin.io"   # from code: api.json apps.AzBuilder.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Builder"
+de = "Azlin Builder"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Build Azul interfaces visually"
+de = "Azul-Oberflächen visuell bauen"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Design Azul interfaces by dragging components, edit CSS live and export code."
+de = "Azul-Oberflächen per Drag and Drop entwerfen, CSS live bearbeiten, Code sichern."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzBuilder
+[description]
+en = """
+Azlin Builder is a visual designer for Azul interfaces. Assemble a UI tree from components by drag and drop, edit the CSS and watch a native preview window update as you type, and save reusable components as templates.
+
+When the layout is ready, export runnable code in Rust, C, C++ or Python. The editor opens in your browser, and the preview window stays on top of your other windows."""
+de = """
+Azlin Builder ist ein visueller Designer für Azul-Oberflächen. Sie setzen einen UI-Baum per Drag and Drop aus Komponenten zusammen, bearbeiten das CSS und sehen ein natives Vorschaufenster beim Tippen mitziehen, und Sie speichern wiederverwendbare Komponenten als Vorlagen.
+
+Ist das Layout fertig, exportieren Sie lauffähigen Code in Rust, C, C++ oder Python. Der Editor öffnet sich im Browser, und das Vorschaufenster bleibt vor Ihren anderen Fenstern."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "GUI builder,UI designer,Azul,Rust,CSS,drag and drop,prototype,code export"
+de = "GUI-Builder,UI-Designer,Azul,Rust,CSS,Drag and Drop,Prototyp,Code-Export"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.developer-tools"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Developer Tools", "Graphics & Design"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "TOOLS"   # new: the Google Play category
+microsoft = "Developer tools"   # new: the Microsoft Store category
+freedesktop = ["Development", "GUIDesigner"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+mac_app_store = ["desktop:canvas"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+microsoft_store = ["desktop:canvas"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:canvas"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:canvas"

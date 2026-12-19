@@ -1,0 +1,149 @@
+# apps/show/app.toml: the store and platform metadata of AzShow (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "present"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzShow"   # from code: scripts/demo_apps.toml
+dir = "apps/show"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.present"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzShow (scripts/demo_apps.py:100)
+homepage = "https://present.azlin.io"   # from code: api.json apps.AzShow.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Present"
+de = "Azlin Präsentationen"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Slides with presenter view"
+de = "Folien mit Referentenansicht"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Slides with notes and a presenter view. Opens and saves PowerPoint files."
+de = "Folien mit Sprechernotizen und Referentenansicht. Öffnet PowerPoint-Dateien."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzShow
+[description]
+en = """
+Azlin Present builds slide decks from text boxes, shapes, pictures, tables and charts. Move, resize, rotate and group objects with snapping guides, pick one of seven layouts and themes in 16:9 or 4:3, and add transitions and animations.
+
+Switch between the normal view, the slide sorter, the outline and the notes page. The full-screen slide show comes with a Presenter View that shows the next slide, your notes and a timer.
+
+Open PowerPoint files, find and replace across slides and notes, and export as PDF or PNG images."""
+de = """
+Azlin Präsentationen baut Folien aus Textfeldern, Formen, Bildern, Tabellen und Diagrammen. Objekte lassen sich mit Einrastlinien verschieben, in der Größe ändern, drehen und gruppieren, dazu kommen sieben Layouts und Designs in 16:9 oder 4:3 sowie Übergänge und Animationen.
+
+Sie wechseln zwischen Normalansicht, Foliensortierung, Gliederung und Notizenseite. Die Bildschirmpräsentation bringt eine Referentenansicht mit, die die nächste Folie, Ihre Notizen und einen Zeitmesser zeigt.
+
+PowerPoint-Dateien werden geöffnet, Folien und Notizen lassen sich durchsuchen und ersetzen, und der Export erzeugt PDF oder PNG-Bilder."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "presentation,slides,powerpoint,pptx,keynote,talk,deck,slideshow"
+de = "Präsentation,Folien,PowerPoint,pptx,Vortrag,Foliensatz,Bildschirmpräsentation"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.productivity"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Productivity", "Business"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "PRODUCTIVITY"   # new: the Google Play category
+microsoft = "Productivity"   # new: the Microsoft Store category
+freedesktop = ["Office", "Presentation"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "AzShow presentation"
+role = "viewer"
+extensions = ["show"]
+mime = ["application/vnd.azul.show"]
+uti = "com.azul.azshow.deck"
+uti_conforms_to = ["public.json"]
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "PowerPoint presentation"
+role = "viewer"
+extensions = ["pptx"]
+mime = ["application/vnd.openxmlformats-officedocument.presentationml.presentation"]
+uti = "org.openxmlformats.presentationml.presentation"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "PowerPoint 97 presentation"
+role = "viewer"
+extensions = ["ppt", "pps", "pot"]
+mime = ["application/vnd.ms-powerpoint"]
+uti = "com.microsoft.powerpoint.ppt"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "PowerPoint presentation with macros"
+role = "viewer"
+extensions = ["pptm"]
+mime = ["application/vnd.ms-powerpoint.presentation.macroEnabled.12"]
+uti = "org.openxmlformats.presentationml.presentation.macroenabled"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "PowerPoint slide show"
+role = "viewer"
+extensions = ["ppsx"]
+mime = ["application/vnd.openxmlformats-officedocument.presentationml.slideshow"]
+uti = "org.openxmlformats.presentationml.slideshow"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "PowerPoint slide show with macros"
+role = "viewer"
+extensions = ["ppsm"]
+mime = ["application/vnd.ms-powerpoint.slideshow.macroEnabled.12"]
+uti = "org.openxmlformats.presentationml.slideshow.macroenabled"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "PowerPoint template"
+role = "viewer"
+extensions = ["potx"]
+mime = ["application/vnd.openxmlformats-officedocument.presentationml.template"]
+uti = "org.openxmlformats.presentationml.template"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "PowerPoint template with macros"
+role = "viewer"
+extensions = ["potm"]
+mime = ["application/vnd.ms-powerpoint.template.macroEnabled.12"]
+uti = "org.openxmlformats.presentationml.template.macroenabled"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "OpenDocument presentation"
+role = "viewer"
+extensions = ["odp"]
+mime = ["application/vnd.oasis.opendocument.presentation"]
+uti = "org.oasis-open.opendocument.presentation"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "OpenDocument presentation template"
+role = "viewer"
+extensions = ["otp"]
+mime = ["application/vnd.oasis.opendocument.presentation-template"]
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:slide", "mobile:notes", "mobile:sorter"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:slide", "mobile:notes", "mobile:sorter"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:title", "desktop:slide", "desktop:notes", "desktop:sorter"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:title", "desktop:slide", "desktop:notes", "desktop:sorter", "desktop:insert"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:slide", "mobile:notes", "mobile:sorter"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:title", "desktop:slide", "desktop:notes", "desktop:sorter"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:title", "desktop:slide", "desktop:notes", "desktop:sorter"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:title", "desktop:slide", "desktop:notes", "desktop:sorter", "desktop:insert"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:title", "desktop:slide", "desktop:notes", "desktop:sorter", "desktop:insert"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:slide"
+phone = "mobile:slide"

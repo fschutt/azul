@@ -1,0 +1,64 @@
+# apps/pdf/app.toml: the store and platform metadata of AzPdf (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "pdf"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzPdf"   # from code: scripts/demo_apps.toml
+dir = "apps/pdf"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.pdf"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzPdf (scripts/demo_apps.py:100)
+homepage = "https://pdf.azlin.io"   # from code: api.json apps.AzPdf.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin PDF"
+de = "Azlin PDF"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Read, fill and sign PDFs"
+de = "PDFs lesen und signieren"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "View PDFs with thumbnails, outline and search, fill in forms and sign."
+de = "PDFs mit Miniaturen, Gliederung und Suche lesen, Formulare ausfüllen, signieren."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzPdf
+[description]
+en = """
+Azlin PDF is a PDF reader with page thumbnails, an outline sidebar, text search and zoom from 25 to 800 percent. Fill in interactive forms, draw your signature and place it on any page, and save the result as a copy next to the original."""
+de = """
+Azlin PDF ist ein PDF-Leser mit Seitenminiaturen, Gliederungsleiste, Textsuche und Zoom von 25 bis 800 Prozent. Sie füllen interaktive Formulare aus, zeichnen Ihre Unterschrift und platzieren sie auf jeder Seite und speichern das Ergebnis als Kopie neben dem Original."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "PDF,reader,viewer,forms,signature,annotate,documents,thumbnails"
+de = "PDF,Leser,Betrachter,Formulare,Unterschrift,Dokumente,Miniaturen"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.productivity"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Productivity", "Business"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "PRODUCTIVITY"   # new: the Google Play category
+microsoft = "Productivity"   # new: the Microsoft Store category
+freedesktop = ["Office", "Viewer"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+mac_app_store = ["desktop:document"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+microsoft_store = ["desktop:document"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:document"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:document"

@@ -1,0 +1,99 @@
+# apps/chat/app.toml: the store and platform metadata of AzChat (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "chat"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzChat"   # from code: scripts/demo_apps.toml
+dir = "apps/chat"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.chat"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzChat (scripts/demo_apps.py:100)
+homepage = "https://chat.azlin.io"   # from code: api.json apps.AzChat.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Chat"
+de = "Azlin Chat"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Private team chat"
+de = "Privater Team-Chat"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "End-to-end encrypted team chat with channels, direct messages and groups."
+de = "Ende-zu-Ende-verschlüsselter Team-Chat: Kanäle, Direktnachrichten, Gruppen."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzChat
+[description]
+en = """
+Azlin Chat is a team messenger with channels, direct messages and group chats, including threads, reactions and mentions. After a short introduction through a meeting server, the devices of a conversation exchange messages directly, and everything is end-to-end encrypted.
+
+Edit or delete your own messages, share small files, search the loaded history and jump to the unread line. Messages from unknown senders wait in a requests list until you accept them, and you can block people or record an abuse report on your device.
+
+A video call opens from any conversation in Azlin Meet. The history is encrypted on your device, with optional encrypted backups in a team drive."""
+de = """
+Azlin Chat ist ein Team-Messenger mit Kanälen, Direktnachrichten und Gruppenchats samt Threads, Reaktionen und Erwähnungen. Nach einer kurzen Vermittlung über einen Meet-Server tauschen die Geräte einer Unterhaltung ihre Nachrichten direkt aus, und alles ist Ende-zu-Ende-verschlüsselt.
+
+Eigene Nachrichten lassen sich bearbeiten und löschen, kleine Dateien teilen, der geladene Verlauf durchsuchen und die Ungelesen-Linie direkt ansteuern. Nachrichten unbekannter Absender warten in einer Anfragenliste, bis Sie sie annehmen, und Sie können Personen blockieren oder eine Meldung lokal auf Ihrem Gerät festhalten.
+
+Aus jeder Unterhaltung öffnet sich ein Videoanruf in Azlin Meet. Der Verlauf ist auf Ihrem Gerät verschlüsselt, optional mit verschlüsselten Sicherungen in einem Team-Laufwerk."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "chat,messenger,team,encrypted,channels,direct messages,groups,threads"
+de = "Chat,Messenger,Team,verschlüsselt,Kanäle,Direktnachrichten,Gruppen,Threads"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.business"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Business", "Social Networking"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "COMMUNICATION"   # new: the Google Play category
+microsoft = "Social"   # new: the Microsoft Store category
+freedesktop = ["Network", "Chat"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[permission]]
+kind = "local_network"
+used = true
+used_in = "apps/chat/src/peer_link.rs:9"   # from code: the first use in the sources
+declared_today = ["android", "ios"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSLocalNetworkUsageDescription; ACCESS_WIFI_STATE + CHANGE_WIFI_MULTICAST_STATE; Appx capability privateNetworkClientServer
+purpose = { en = "The other devices of a conversation are found on your Wi-Fi, so that messages go to them directly.", de = "Die anderen Geräte einer Unterhaltung werden in Ihrem WLAN gefunden, damit Nachrichten direkt dorthin gehen." }   # new
+
+[[permission]]
+kind = "notifications"
+used = true
+used_in = "apps/chat/src/engine.rs:147"   # from code: the first use in the sources
+declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: POST_NOTIFICATIONS
+purpose = { en = "New messages appear as notifications.", de = "Neue Nachrichten erscheinen als Benachrichtigungen." }   # new
+
+[links]   # from code: scripts/demo_apps.toml [app.links]
+schemes = ["azlin"]
+hosts = ["chat"]
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:conversation", "mobile:thread"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:conversation", "mobile:thread"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:conversation", "desktop:thread", "desktop:people", "desktop:storage"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:conversation", "desktop:thread", "desktop:people", "desktop:storage"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:conversation", "mobile:thread"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:conversation", "desktop:thread", "desktop:people", "desktop:storage"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:conversation", "desktop:thread", "desktop:people", "desktop:storage"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:conversation", "desktop:thread", "desktop:people", "desktop:storage"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:conversation", "desktop:thread", "desktop:people", "desktop:storage"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:conversation"
+phone = "mobile:conversation"

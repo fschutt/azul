@@ -1,0 +1,87 @@
+# apps/tasks/app.toml: the store and platform metadata of AzTasks (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "tasks"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzTasks"   # from code: scripts/demo_apps.toml
+dir = "apps/tasks"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.tasks"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzTasks (scripts/demo_apps.py:100)
+homepage = "https://tasks.azlin.io"   # from code: api.json apps.AzTasks.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Tasks"
+de = "Azlin Aufgaben"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "To-dos in plain words"
+de = "Aufgaben in einfachen Worten"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Type a to-do in plain words; date, tag and priority are filled in for you."
+de = "Eine Aufgabe in einfachen Worten tippen; Datum, Tag und Priorität folgen."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzTasks
+[description]
+en = """
+Azlin Tasks turns a sentence such as "Pay rent tomorrow 9am #home !high" into a task with a due time, a tag and a priority. Smart lists for Today, Upcoming, Scheduled, Flagged, All and Completed show their counts, and your own lists, groups and tags sit in the sidebar.
+
+Add subtasks, repeat schedules, reminders, notes and file attachments, and completing a repeating task schedules the next one. Reminders arrive as system notifications that you can snooze.
+
+A month calendar shows the scheduled tasks, and a board with To do, Doing and Done shows the state of a list. Import and export iCalendar to-dos."""
+de = """
+Azlin Aufgaben macht aus einem Satz wie „Miete zahlen morgen 9 Uhr #zuhause !hoch“ eine Aufgabe mit Fälligkeit, Tag und Priorität. Intelligente Listen für Heute, Demnächst, Geplant, Markiert, Alle und Erledigt zeigen ihre Anzahl, und eigene Listen, Gruppen und Tags stehen in der Seitenleiste.
+
+Sie ergänzen Unteraufgaben, Wiederholungen, Erinnerungen, Notizen und Dateianhänge, und mit dem Abhaken einer wiederkehrenden Aufgabe wird die nächste geplant. Erinnerungen kommen als Systembenachrichtigung und lassen sich um zehn Minuten verschieben.
+
+Ein Monatskalender zeigt die geplanten Aufgaben, und ein Board mit Zu erledigen, In Arbeit und Erledigt zeigt den Stand einer Liste. iCalendar-Aufgaben lassen sich importieren und exportieren."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "tasks,to-do,reminders,todo list,planner,GTD,checklist,kanban"
+de = "Aufgaben,To-do,Erinnerungen,Aufgabenliste,Planer,GTD,Checkliste,Kanban"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.productivity"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Productivity", "Business"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "PRODUCTIVITY"   # new: the Google Play category
+microsoft = "Productivity"   # new: the Microsoft Store category
+freedesktop = ["Office", "ProjectManagement"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[permission]]
+kind = "notifications"
+used = true
+used_in = "apps/tasks/src/lib.rs:386"   # from code: the first use in the sources
+declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: POST_NOTIFICATIONS
+purpose = { en = "Reminders for your tasks appear as notifications at the time you set.", de = "Erinnerungen an Ihre Aufgaben erscheinen zur eingestellten Zeit als Benachrichtigungen." }   # new
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:lists", "mobile:board"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:lists", "mobile:board"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:lists", "desktop:board", "desktop:details", "desktop:sentence"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:lists", "desktop:board", "desktop:details", "desktop:sentence"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:lists", "mobile:board"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:lists", "desktop:board", "desktop:details", "desktop:sentence"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:lists", "desktop:board", "desktop:details", "desktop:sentence"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:lists", "desktop:board", "desktop:details", "desktop:sentence"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:lists", "desktop:board", "desktop:details", "desktop:sentence"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:board"
+phone = "mobile:lists"

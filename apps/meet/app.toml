@@ -1,0 +1,115 @@
+# apps/meet/app.toml: the store and platform metadata of AzMeet (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "meet"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzMeet"   # from code: scripts/demo_apps.toml
+dir = "apps/meet"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.meet"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzMeet (scripts/demo_apps.py:100)
+homepage = "https://meet.azlin.io"   # from code: api.json apps.AzMeet.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Meet"
+de = "Azlin Meet"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Encrypted video meetings"
+de = "Verschlüsselte Videotreffen"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Encrypted video meetings with camera, microphone, screen sharing and chat."
+de = "Verschlüsselte Videotreffen mit Kamera, Mikrofon, Bildschirmfreigabe, Chat."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzMeet
+[description]
+en = """
+Azlin Meet runs video meetings and persistent chat rooms with end-to-end encrypted audio, video and chat. People connect directly to each other whenever possible and through encrypted relays otherwise.
+
+Start a meeting at once, schedule one or open a room, and join with an invite link or a room code. A waiting room shows your camera preview, your display name and an audio test before you enter. In the meeting you can mute, turn your camera on, share your screen on a desktop, switch between gallery and speaker view and keep a side panel with the participants, the meeting chat and connection statistics.
+
+On-device transcription, started with the consent of the participants, writes notes after the call."""
+de = """
+Azlin Meet führt Videotreffen und dauerhafte Chaträume mit Ende-zu-Ende-verschlüsseltem Ton, Bild und Chat. Die Teilnehmer verbinden sich möglichst direkt miteinander und sonst über verschlüsselte Relays.
+
+Sie starten ein Treffen sofort, planen eines oder öffnen einen Raum und treten über einen Einladungslink oder einen Raumcode bei. Ein Warteraum zeigt vor dem Betreten Ihre Kameravorschau, Ihren Anzeigenamen und einen Audiotest. Im Treffen schalten Sie stumm, aktivieren die Kamera, geben auf dem Desktop Ihren Bildschirm frei, wechseln zwischen Galerie- und Sprecheransicht und nutzen eine Seitenleiste mit Teilnehmern, Treffen-Chat und Verbindungsstatistik.
+
+Die Transkription auf dem Gerät startet mit Zustimmung der Teilnehmer und schreibt nach dem Gespräch Notizen."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "video call,meeting,chat,encrypted,screen sharing,conference,team,voice"
+de = "Videoanruf,Meeting,Chat,verschlüsselt,Bildschirmfreigabe,Konferenz,Team"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.business"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Business", "Social Networking"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "BUSINESS"   # new: the Google Play category
+microsoft = "Business"   # new: the Microsoft Store category
+freedesktop = ["Network", "VideoConference"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[permission]]
+kind = "camera"
+used = true
+used_in = "apps/meet/src/ui.rs:858"   # from code: the first use in the sources
+declared_today = ["android", "ios"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSCameraUsageDescription; CAMERA; Appx capability webcam
+purpose = { en = "Your camera picture is shown to the other people in the meeting while your camera is on.", de = "Ihr Kamerabild wird den anderen Teilnehmern gezeigt, solange Ihre Kamera eingeschaltet ist." }   # new
+
+[[permission]]
+kind = "microphone"
+used = true
+used_in = "apps/meet/src/ui.rs:1271"   # from code: the first use in the sources
+declared_today = ["android", "ios"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSMicrophoneUsageDescription; RECORD_AUDIO; Appx capability microphone
+purpose = { en = "Your voice is sent to the other people in the meeting while your microphone is on.", de = "Ihre Stimme wird an die anderen Teilnehmer gesendet, solange Ihr Mikrofon eingeschaltet ist." }   # new
+
+[[permission]]
+kind = "local_network"
+used = true
+used_in = "apps/meet/src/call_video.rs:332"   # from code: the first use in the sources
+declared_today = ["android", "ios"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSLocalNetworkUsageDescription; ACCESS_WIFI_STATE + CHANGE_WIFI_MULTICAST_STATE; Appx capability privateNetworkClientServer
+purpose = { en = "The other people of a meeting are found on your Wi-Fi, so that calls connect directly.", de = "Die anderen Teilnehmer eines Meetings werden in Ihrem WLAN gefunden, damit Gespräche direkt verbunden werden." }   # new
+
+[[permission]]
+kind = "screen_capture"
+used = true
+used_in = "apps/meet/src/ui.rs:898"   # from code: the first use in the sources
+declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: no manifest entry (the system asks at the first use)
+purpose = { en = "The screen or window you choose is shown to the other people in the meeting while you share it.", de = "Der gewählte Bildschirm oder das gewählte Fenster wird den anderen Teilnehmern gezeigt, solange Sie ihn freigeben." }   # new
+
+[links]   # from code: scripts/demo_apps.toml [app.links]
+schemes = ["azlin"]
+hosts = ["meet"]
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:start", "mobile:waiting", "mobile:ai"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:start", "mobile:waiting", "mobile:ai"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:start", "desktop:room", "desktop:waiting", "desktop:transcribe"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:start", "desktop:room", "desktop:waiting", "desktop:transcribe", "desktop:notes", "desktop:ai"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:start", "mobile:waiting", "mobile:ai"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:start", "desktop:room", "desktop:waiting", "desktop:transcribe"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:start", "desktop:room", "desktop:waiting", "desktop:transcribe"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:start", "desktop:room", "desktop:waiting", "desktop:transcribe", "desktop:notes", "desktop:ai"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:start", "desktop:room", "desktop:waiting", "desktop:transcribe", "desktop:notes", "desktop:ai"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:room"
+phone = "mobile:start"

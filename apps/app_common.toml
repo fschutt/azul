@@ -1,0 +1,42 @@
+# apps/app_common.toml: what every app.toml shares (doc/app_metadata.md).
+schema = 1
+
+[developer]
+name = "Felix Schütt"   # decided by the owner 2026-12-19: the seller name of every store (a person); the product brand stays Azlin
+website = "https://azlin.io"   # from code: the site
+copyright = "Copyright \u00a9 2026 Felix Sch\u00fctt"   # new: NSHumanReadableCopyright, the About box; the seller is the person the owner named
+privacy_url = ""   # gap: no privacy page exists in doc/site_map.toml; both stores need one before the first upload
+support_url = ""   # gap: no support page exists; both stores need one
+
+[ids]
+scheme = "io.azlin.<slug>"   # new: one id for CFBundleIdentifier, applicationId, the AppStream id, the Flatpak id and the desktop file name
+windows_identity = "Azlin.<Slug>"   # new: Identity Name of the Appx manifest and the winget package id (today apps/workspace/src/model.rs:190, Azlin.<AzName>)
+publisher = ""   # gap: the Appx Publisher is the subject of the signing certificate (or the name the Microsoft Store assigns), the Apple team id and the Play developer id come from the accounts of Felix Schütt
+
+[locales]
+shipped = ["en", "de"]   # from code: doc/l10n/languages.toml (the release ships English and German)
+default = "en"
+
+[android]
+min_sdk = 24   # from code: scripts/demo_apps.toml [android]
+target_sdk = 34   # from code: scripts/demo_apps.toml [android]
+baseline_permissions = ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.VIBRATE"]   # from code: scripts/android/AndroidManifest.xml:24-26; every app keeps them (the engine's fonts, tiles and updates, the haptics)
+conditional_permissions = ["android.permission.USE_BIOMETRIC", "android.permission.POST_NOTIFICATIONS", "android.permission.CHANGE_WIFI_MULTICAST_STATE"]   # today declared for every app (AndroidManifest.xml:27,32,37); new: only when the app lists the kind
+
+[apple]
+min_ios = "16.0"   # from code: scripts/build-ios.sh:71
+min_macos = "11.0"   # from code: scripts/demo_apps.toml header (macos-arm64: macOS 11 and later; macos-intel: 10.12)
+ipad = true   # decided by the owner 2026-12-19: UIDeviceFamily [1, 2]; the Info.plist template has no UIDeviceFamily today (scripts/ios/Info.plist)
+encryption_declaration = "at the first upload"   # open: the encryption question of App Store Connect and Google Play (ITSAppUsesNonExemptEncryption); the apps ship their own end-to-end and post-quantum encryption, so the answer is yes and the paperwork of doc/app_metadata.md follows; it is filled in at the first upload
+
+[limits]
+apple_name = 30
+apple_subtitle = 30
+apple_keywords = 100
+apple_description = 4000
+play_title = 30
+play_short_description = 80
+play_full_description = 4000
+windows_short_name = 13   # the Appx ShortName: the name when it fits, else the name without "Azlin ", else the tile shows no name
+purpose_string = 200   # characters of one purpose string (the system shows it in full)
+sentence_words = 40   # from code: doc/src/docgen/app_copy.rs SENTENCE_MAX_WORDS

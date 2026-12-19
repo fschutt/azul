@@ -1,0 +1,140 @@
+# apps/sheets/app.toml: the store and platform metadata of AzSheets (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "sheets"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzSheets"   # from code: scripts/demo_apps.toml
+dir = "apps/sheets"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.sheets"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzSheets (scripts/demo_apps.py:100)
+homepage = "https://sheets.azlin.io"   # from code: api.json apps.AzSheets.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Sheets"
+de = "Azlin Tabellen"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Spreadsheets with charts"
+de = "Tabellen mit Diagrammen"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Spreadsheets with formulas and charts. Opens and saves Excel .xlsx files."
+de = "Tabellen mit Formeln und Diagrammen. Öffnet und speichert Excel-Dateien (.xlsx)."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzSheets
+[description]
+en = """
+Azlin Sheets is a spreadsheet editor with a formula bar, a name box and workbooks of several sheets. Formulas complete as you type, and an Insert Function picker lists every function.
+
+Format numbers, fonts, fills and borders, mark cells with conditional rules, sort and filter, freeze panes, and find and replace. The status bar shows the sum, the average and the count of your selection, and line, area, column, scatter, pie and donut charts sit beside the data.
+
+Open and save Excel .xlsx workbooks, import and export CSV, and export sheets and charts to PDF."""
+de = """
+Azlin Tabellen ist ein Tabelleneditor mit Formelleiste, Namenfeld und Arbeitsmappen aus mehreren Blättern. Formeln werden beim Tippen vervollständigt, und die Funktionsauswahl listet jede Funktion auf.
+
+Sie formatieren Zahlen, Schriften, Füllungen und Rahmen, markieren Zellen mit bedingten Regeln, sortieren und filtern, fixieren Zeilen und Spalten und suchen und ersetzen. Die Statusleiste zeigt Summe, Mittelwert und Anzahl der Auswahl, und Linien-, Flächen-, Säulen-, Streu-, Kreis- und Ringdiagramme stehen neben den Daten.
+
+Excel-Arbeitsmappen (.xlsx) werden geöffnet und gespeichert, CSV wird importiert und exportiert, und Blätter und Diagramme lassen sich als PDF ausgeben."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "spreadsheet,excel,xlsx,formulas,charts,csv,table,workbook"
+de = "Tabellenkalkulation,Excel,xlsx,Formeln,Diagramme,CSV,Tabelle"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.productivity"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Productivity", "Business"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "PRODUCTIVITY"   # new: the Google Play category
+microsoft = "Productivity"   # new: the Microsoft Store category
+freedesktop = ["Office", "Spreadsheet"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Excel workbook"
+role = "viewer"
+extensions = ["xlsx"]
+mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
+uti = "org.openxmlformats.spreadsheetml.sheet"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Excel 97 workbook"
+role = "viewer"
+extensions = ["xls", "xlt"]
+mime = ["application/vnd.ms-excel"]
+uti = "com.microsoft.excel.xls"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Excel workbook with macros"
+role = "viewer"
+extensions = ["xlsm"]
+mime = ["application/vnd.ms-excel.sheet.macroEnabled.12"]
+uti = "org.openxmlformats.spreadsheetml.sheet.macroenabled"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Excel template"
+role = "viewer"
+extensions = ["xltx"]
+mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.template"]
+uti = "org.openxmlformats.spreadsheetml.template"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Excel template with macros"
+role = "viewer"
+extensions = ["xltm"]
+mime = ["application/vnd.ms-excel.template.macroEnabled.12"]
+uti = "org.openxmlformats.spreadsheetml.template.macroenabled"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "Excel binary workbook"
+role = "viewer"
+extensions = ["xlsb"]
+mime = ["application/vnd.ms-excel.sheet.binary.macroEnabled.12"]
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "OpenDocument spreadsheet"
+role = "viewer"
+extensions = ["ods"]
+mime = ["application/vnd.oasis.opendocument.spreadsheet"]
+uti = "org.oasis-open.opendocument.spreadsheet"
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "OpenDocument spreadsheet template"
+role = "viewer"
+extensions = ["ots"]
+mime = ["application/vnd.oasis.opendocument.spreadsheet-template"]
+
+[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+name = "CSV table"
+role = "viewer"
+extensions = ["csv", "tsv"]
+mime = ["text/csv", "text/tab-separated-values"]
+uti = "public.comma-separated-values-text"
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:workbook", "mobile:chart", "mobile:sidebar"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:workbook", "mobile:chart", "mobile:sidebar"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:workbook", "desktop:home", "desktop:chart", "desktop:sidebar"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:workbook", "desktop:home", "desktop:chart", "desktop:sidebar", "desktop:rules"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:workbook", "mobile:chart", "mobile:sidebar"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:workbook", "desktop:home", "desktop:chart", "desktop:sidebar"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:workbook", "desktop:home", "desktop:chart", "desktop:sidebar"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:workbook", "desktop:home", "desktop:chart", "desktop:sidebar", "desktop:rules"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:workbook", "desktop:home", "desktop:chart", "desktop:sidebar", "desktop:rules"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:workbook"
+phone = "mobile:workbook"

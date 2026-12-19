@@ -1,0 +1,91 @@
+# apps/companion/app.toml: the store and platform metadata of AzCompanion (doc/app_metadata.md).
+# A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
+# Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
+
+schema = 1
+
+[app]
+slug = "companion"   # from code: scripts/site_screens.toml, doc/site_map.toml
+package = "AzCompanion"   # from code: scripts/demo_apps.toml
+dir = "apps/companion"   # from code: scripts/demo_apps.toml
+ships = true
+platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+bundle_id = "io.azlin.companion"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.azreview_companion (scripts/demo_apps.py:100)
+homepage = "https://companion.azlin.io"   # from code: api.json apps.AzCompanion.web
+
+[version]
+marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
+build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+
+# new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
+[name]
+en = "Azlin Review Companion"
+de = "Azlin Review-Begleiter"
+
+# new: the App Store subtitle (at most 30)
+[subtitle]
+en = "Remote for Azlin Review"
+de = "Fernbedienung für Review"
+
+# new: the Play short description (at most 80), the AppStream summary, the .desktop Comment
+[short_description]
+en = "Use your phone as a touchpad and shortcut pad for Azlin Review over your Wi-Fi."
+de = "Das Telefon als Touchpad und Tastenfeld für Azlin Review über das WLAN nutzen."
+
+# new: flow text for the store pages, the AppStream description and the Microsoft Store (at most 4000); the facts come from api.json apps.AzCompanion
+[description]
+en = """
+Azlin Review Companion turns your phone into a wireless touchpad and shortcut pad for Azlin Review on your computer. Pan and zoom the page while the pen stays in your hand, switch between the files of the workspace and press one of four custom buttons that send your prompts to the review agent.
+
+The phone finds Azlin Review on your Wi-Fi. A demo mode lets you try the remote on its own."""
+de = """
+Azlin Review-Begleiter macht Ihr Telefon zum drahtlosen Touchpad und Tastenfeld für Azlin Review auf Ihrem Computer. Sie verschieben und zoomen die Seite, während der Stift in der Hand bleibt, wechseln zwischen den Dateien des Arbeitsbereichs und drücken eine von vier frei belegbaren Tasten, die Ihre Prompts an den Review-Agenten senden.
+
+Das Telefon findet Azlin Review in Ihrem WLAN. Ein Demomodus erlaubt es, die Fernbedienung auch allein auszuprobieren."""
+
+# new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
+[keywords]
+en = "remote,touchpad,review,pen,stylus,companion,pan,zoom"
+de = "Fernbedienung,Touchpad,Review,Stift,Begleiter,Zoom"
+
+# the category of each store
+[category]
+apple_macos = "public.app-category.developer-tools"   # new: LSApplicationCategoryType of the macOS Info.plist
+app_store = ["Developer Tools", "Utilities"]   # new: primary and secondary category in App Store Connect (iOS)
+play = "TOOLS"   # new: the Google Play category
+microsoft = "Developer tools"   # new: the Microsoft Store category
+freedesktop = ["Development"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
+
+[[permission]]
+kind = "local_network"
+used = true
+used_in = "libs/review-link/src/iroh_link.rs:22"   # from code: the first use in the sources
+declared_today = ["android", "ios"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSLocalNetworkUsageDescription; ACCESS_WIFI_STATE + CHANGE_WIFI_MULTICAST_STATE; Appx capability privateNetworkClientServer
+purpose = { en = "Azlin Review is found on your Wi-Fi, so that your phone can serve as its remote control.", de = "Azlin Review wird in Ihrem WLAN gefunden, damit Ihr Telefon als Fernbedienung dienen kann." }   # new
+
+[[permission]]
+kind = "camera"
+used = false   # the sources name no use of it yet; the declaration stays and the use is built (M-14)
+used_in = ""   # from code: the first use in the sources
+declared_today = ["android", "ios"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
+# effect: Info.plist NSCameraUsageDescription; CAMERA; Appx capability webcam
+purpose = { en = "The pairing code that Azlin Review shows on your computer is read with the camera.", de = "Der Kopplungscode, den Azlin Review auf Ihrem Computer zeigt, wird mit der Kamera gelesen." }   # new
+
+# The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
+# "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
+[store.pictures]
+ios_iphone_69 = ["mobile:touchpad"]   # App Store iPhone 6.9 inch, 1320x2868 (or 1290x2796, 1260x2736)
+ios_iphone_65 = ["mobile:touchpad"]   # App Store iPhone 6.5 inch, 1284x2778 (or 1242x2688)
+ios_ipad_13 = ["desktop:touchpad"]   # App Store iPad 13 inch, 2064x2752 (or 2048x2732)
+mac_app_store = ["desktop:touchpad"]   # Mac App Store, 2560x1600 (or 2880x1800, 1440x900, 1280x800)
+play_phone = ["mobile:touchpad"]   # Google Play phone, 1080x2160, long side at most 2x the short side
+play_tablet_7 = ["desktop:touchpad"]   # Google Play 7 inch tablet, 1200x1920
+play_tablet_10 = ["desktop:touchpad"]   # Google Play 10 inch tablet, 1600x2560 or 2560x1600
+microsoft_store = ["desktop:touchpad"]   # Microsoft Store, 2560x1600 (at least 1366x768)
+appstream = ["desktop:touchpad"]   # AppStream (Linux software centers), 1600x1000 (at least 620 px wide)
+
+# The Play feature graphic (1024x500, composed like the heroes of scripts/site_screens.toml): one desktop picture and one phone picture.
+[store.feature]
+desktop = "desktop:touchpad"
+phone = "mobile:touchpad"
