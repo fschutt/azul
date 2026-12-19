@@ -55,9 +55,10 @@ azci_pin_wasixcc() {
 }
 
 # The lines of patched sysroots: the same clang and binaryen, and the sysroots of wasix-libc v2026-10-02.1 with our patches (wasix-libc/patches,
-# built by wasix-libc/build.sh). azlin1 is patches 0001-0010 (store row wasix-sysroot-azlin1), azlin2 adds 0011, time zones (wasix-sysroot-azlin2).
+# built by wasix-libc/build.sh). azlin1 is patches 0001-0010 (store row wasix-sysroot-azlin1), azlin2 adds 0011, time zones (wasix-sysroot-azlin2),
+# azlin3 adds 0012, statvfs and statfs of a pseudo file system (wasix-sysroot-azlin3). A line is pinned by its four AZCI_WASIXCC_<LINE>_* values.
 # The store keeps the five sysroots of a line as one tar (wasix-libc/bundle.py, top folder = the row name), read from the tools store in parts of
-# 1 MiB; its sha256 and then each sysroot's are checked. A row of tools.json takes a line with "wasixcc_pin": "azlin1" or "azlin2"; the other rows keep
+# 1 MiB; its sha256 and then each sysroot's are checked. A row of tools.json takes a line with "wasixcc_pin": "<line>"; the other rows keep
 # the release sysroots above.
 #   azci_pin_wasixcc_line <line> <dir>   (after azci_pin_wasixcc) fills <dir>/sysroot/<name> and exports AZCI_WASIXCC_<LINE>_PREFIX=<dir>/sysroot
 # Programs built with them run on stock Wasmer: the patches add no import.
@@ -80,8 +81,10 @@ sysroot-exnref-ehpic 8850bf1e0643496cfc0447ee40c40612474a1b3bf1376c9fd86c88961fa
 
 azci_pin_wasixcc_line() {
   local line=$1 dir=$2 key blob sha256 size sysroots top tar first last name sha
-  case "$line" in azlin1 | azlin2) ;; *) echo "pin_wasixcc: no line $line (azlin1, azlin2)" >&2; return 2 ;; esac
   key=AZCI_WASIXCC_$(printf %s "$line" | tr a-z A-Z)
+  case "$line" in azlin[0-9]*) ;; *) key= ;; esac
+  sha256=${key}_SHA256
+  [ -n "$key" ] && [ -n "${!sha256:-}" ] || { echo "pin_wasixcc: no line $line is pinned" >&2; return 2; }
   blob=${key}_BLOB sha256=${key}_SHA256 size=${key}_SIZE sysroots=${key}_SYSROOTS
   blob=${!blob} sha256=${!sha256} size=${!size} sysroots=${!sysroots}
   top=wasix-sysroot-$line

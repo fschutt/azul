@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wasix-libc/smoke.sh <bundle.tar> <scratch>: the smoke test of the rows wasix-sysroot-azlin1 and -azlin2. The five sysroots of the file are unpacked as wasixcc
+# wasix-libc/smoke.sh <bundle.tar> <scratch>: the smoke test of the rows wasix-sysroot-<line>. The five sysroots of the file are unpacked as wasixcc
 # keeps them, and wasixcc (from ingest.sh: the pinned clang and binaryen) builds one C program against them twice, with exceptions off and on. Both run
 # under $WASMER with a folder at /w. The program uses what patches 0001, 0002, 0003, 0005 and 0010 add, and the release sysroots fail it.
 set -euo pipefail
@@ -36,7 +36,7 @@ int main(void) {
     CPU_ZERO(&set);
     if (sched_getaffinity(0, sizeof set, &set) != 0 || CPU_COUNT(&set) < 1) { perror("sched_getaffinity"); return 1; } /* 0003 */
     if (gettid() <= 0) { printf("gettid gives %d\n", gettid()); return 1; } /* 0005 */
-    printf("sysroot azlin1 ok: mode %o, %d cpus\n", (unsigned)(st.st_mode & 0777), CPU_COUNT(&set));
+    printf("sysroot ok: mode %o, %d cpus\n", (unsigned)(st.st_mode & 0777), CPU_COUNT(&set));
     return 0;
 }
 C
@@ -50,6 +50,6 @@ for exceptions in no yes; do
   fi
   out=$("$WASMER" run --volume "$dir/w:/w" "$program" < /dev/null 2>&1) || true
   echo "exceptions $exceptions: $out"
-  case "$out" in *"sysroot azlin1 ok"*) passed=$((passed + 1)) ;; esac
+  case "$out" in *"sysroot ok"*) passed=$((passed + 1)) ;; esac
 done
 echo "smoke: $passed of 2 programs ok"

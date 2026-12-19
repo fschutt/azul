@@ -157,10 +157,16 @@ for t in tools["tools"]:
         if one in seen:
             fail(f"tools.json: the row {one} is there twice")
         seen.add(one)
-# the lines of patched sysroots: a row takes them (pin_wasixcc.sh, rows wasix-sysroot-<line>) with "wasixcc_pin": "azlin1" or "azlin2"
+# the lines of patched sysroots: a row takes one (pin_wasixcc.sh, rows wasix-sysroot-<line>) with "wasixcc_pin": "<line>"; each line has a row
+# and its pin in pin_wasixcc.sh
+lines = sorted(t["name"][len("wasix-sysroot-"):] for t in tools["tools"] if isinstance(t.get("sysroot"), dict))
+pinned = (here / "pin_wasixcc.sh").read_text()
+for line in lines:
+    if f"AZCI_WASIXCC_{line.upper()}_SHA256=" not in pinned:
+        fail(f"tools.json wasix-sysroot-{line}: pin_wasixcc.sh has no AZCI_WASIXCC_{line.upper()}_SHA256")
 for t in tools["tools"]:
-    if t.get("wasixcc_pin", "azlin1") not in ("azlin1", "azlin2"):
-        fail(f"tools.json {t['name']}: wasixcc_pin is {t['wasixcc_pin']!r}; the pins are the release one (no key), azlin1 and azlin2")
+    if "wasixcc_pin" in t and t["wasixcc_pin"] not in lines:
+        fail(f"tools.json {t['name']}: wasixcc_pin is {t['wasixcc_pin']!r}; the lines are {', '.join(lines)}")
 # the rows of the programs that this repository builds from its own crates name the license of the crate, as its Cargo.toml has it
 own = [t for t in tools["tools"] if "program" in t or "wasix_program" in t]
 for t in own:

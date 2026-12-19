@@ -134,8 +134,8 @@ if [ "$need_cc" != 0 ]; then
   # its clang, binaryen and sysroots from pinned release assets, not `wasixccenv download-all` (which takes the newest release of each)
   . "$HERE/pin_wasixcc.sh"
   azci_pin_wasixcc "$OUT/wasixcc/toolchain"
-  # a row with "wasixcc_pin": "azlin1" or "azlin2" builds against the sysroots of that line (the store rows wasix-sysroot-<line>); the others keep the
-  # release ones
+  # a row with "wasixcc_pin": "<line>" (azlin1, azlin2, ...) builds against the sysroots of that line (the store rows wasix-sysroot-<line>); the
+  # others keep the release ones
   for line in $(pin_lines "$@"); do azci_pin_wasixcc_line "$line" "$OUT/wasixcc/$line"; done
 fi
 
@@ -244,6 +244,11 @@ def download(url, path, digest):
     return path
 
 
+def sysroot_row(t):
+    """A row of a line of wasix-libc sysroots (wasix-sysroot-<line>): its "sysroot" is a table. (rustc-cross has a "sysroot" note, a string.)"""
+    return isinstance(t.get("sysroot"), dict)
+
+
 def provenance(t):
     """Where the tool comes from and what we changed on it. No patches means the original."""
     if "base" in t:
@@ -252,7 +257,7 @@ def provenance(t):
         git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
         commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
         base = {"repo": "https://github.com/fschutt/azul", "ref": commit if branch == "HEAD" else branch, "commit": commit}
-    elif "sysroot" in t:  # the tag archive of wasix-libc
+    elif sysroot_row(t):  # the tag archive of wasix-libc
         source = t["sysroot"]["source"]
         base = {"repo": source["url"], "ref": source["tag"], "commit": source["commit"]}
     elif "perl_tree" in t:  # the perl release, with perl-cross unpacked over it
@@ -261,7 +266,7 @@ def provenance(t):
     else:  # a release archive, or a ready package, as pinned by its sha256
         base = {"repo": (t.get("source") or t.get("archive") or t)["url"], "ref": t["version"], "commit": None}
     patches = t.get("patches", [])
-    if patches and not ("base" in t or "source" in t or "perl_tree" in t or "sysroot" in t):
+    if patches and not ("base" in t or "source" in t or "perl_tree" in t or sysroot_row(t)):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
     # a file of ours that goes into a package built from an archive has its own list: it is a file of this project, and a patch changes a program of somebody else
     record = {"base": base, "patches": patches}
@@ -761,7 +766,7 @@ for t in spec["tools"]:
             make, smoke = build_perl_tree, smoke_file
         elif "tree" in t:
             make, smoke = build_tree, smoke_file
-        elif "sysroot" in t:
+        elif sysroot_row(t):
             make, smoke = build_sysroot, smoke_sysroot
         elif "manifest" in t:
             make, smoke = build_webc, smoke_file
@@ -770,8 +775,9 @@ for t in spec["tools"]:
         else:
             make, smoke = build_c, smoke_file
         line = t.get("wasixcc_pin")
-        if line not in (None, "azlin1", "azlin2"):
-            raise RuntimeError(f"wasixcc_pin {line!r}: the pins are the release one (no key), azlin1 and azlin2")
+        lines = sorted(r["name"][len("wasix-sysroot-"):] for r in spec["tools"] if sysroot_row(r))
+        if line is not None and line not in lines:
+            raise RuntimeError(f"wasixcc_pin {line!r}: the pins are the release one (no key) and the lines {', '.join(lines)}")
         with sysroots_of(line):
             path = make(t)
         r.update(file=f"files/{path.name}", sha256=sha256(path), size=path.stat().st_size)
