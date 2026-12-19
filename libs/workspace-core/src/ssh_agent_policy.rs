@@ -288,12 +288,20 @@ impl SignLog {
         file.write_all(text.as_bytes())
     }
 
-    /// The newest lines, at most `max`, newest first; lines that do not read are skipped. Reads
-    /// the current file only.
+    /// The newest lines, at most `max`, newest first; lines that do not read are skipped. When the
+    /// current file holds fewer, the rotated one (`<file>.1`) gives the rest.
     #[must_use]
     pub fn newest(&self, max: usize) -> Vec<LogLine> {
-        let Ok(text) = read_capped(&self.path, self.cap) else { return Vec::new() };
-        text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(max).collect()
+        let mut lines = Vec::new();
+        for path in [self.path.clone(), self.rotated()] {
+            if lines.len() >= max {
+                break;
+            }
+            let Ok(text) = read_capped(&path, self.cap) else { continue };
+            let wanted = max - lines.len();
+            lines.extend(text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(wanted));
+        }
+        lines
     }
 }
 
