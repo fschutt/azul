@@ -142,38 +142,40 @@ pub const START_GB: u32 = 50;
 
 // ---- the words -----------------------------------------------------------------------------------------------------------
 
-static WORDS: &[(&str, &str)] = &[
-    ("price-title", "Prices"),
-    ("price-intro", "CI is sold at cost: you pay what the servers cost us. Prices are net, reverse charge for EU businesses."),
-    ("price-unit", "per vCPU-minute"),
-    ("price-basis", "One server a month, shared out at 50% use:"),
-    ("price-drive", "Logs and artifacts stream straight into your team's Drive, so the CI machines stay small and are wiped after every job."),
-    ("est-title", "Estimate your bill"),
-    ("est-builds", "Builds per month"),
-    ("est-minutes", "Minutes per build on GitHub today"),
-    ("est-vcpus", "vCPUs per build"),
-    ("est-gb", "Logs and artifacts, GB per month"),
-    ("est-speed", "Faster with our cache, measured on our repo"),
-    ("est-ours", "WASM CI, with the cache"),
-    ("est-storage", "Drive plan for logs and artifacts"),
-    ("est-others", "The same minutes elsewhere"),
-    ("est-on-request", "on request"),
-    ("est-runs-on", "RunsOn (AWS spot + licence)"),
-    ("est-rates", "List prices of a runner of that size, at 1 EUR = 1.0754 USD."),
-];
+/// The words of the section, in their data file: the English of the keys `pp-ci-<key>`.
+static WORDS_TOML: &str = include_str!("../../../storage_pages/ci_prices.toml");
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WordsFile {
+    word: Vec<Word>,
+}
+
+/// One word of the data file: its key within the section and its English.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Word {
+    pub(crate) key: String,
+    pub(crate) text: String,
+}
+
+/// The words of the data file, in its order. The file is part of the build, so a broken file is a broken build.
+pub(crate) fn words() -> Vec<Word> {
+    toml::from_str::<WordsFile>(WORDS_TOML).unwrap_or_else(|e| panic!("storage_pages/ci_prices.toml: {e}")).word
+}
 
 fn key(what: &str) -> String {
     product_page::page_key(CI_PRODUCT, what)
 }
 
 fn word(what: &str) -> String {
-    let english = WORDS.iter().find(|(k, _)| *k == what).map(|(_, v)| *v).unwrap_or_else(|| panic!("no word `{what}`"));
-    l10n::mirror(&key(what), english)
+    let english = words().into_iter().find(|w| w.key == what).map(|w| w.text).unwrap_or_else(|| panic!("no word `{what}`"));
+    l10n::mirror(&key(what), &english)
 }
 
 /// The words of the section with their keys, for `doc/l10n/en/products.ftl`.
 pub fn mirror_entries() -> Vec<(String, String)> {
-    WORDS.iter().map(|(k, v)| (key(k), v.to_string())).collect()
+    words().into_iter().map(|w| (key(&w.key), w.text)).collect()
 }
 
 /// The size of a plan of /sdk in GB: "500 GB" is 500, "1 TB" is 1000.
