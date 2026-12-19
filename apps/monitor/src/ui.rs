@@ -1,7 +1,7 @@
 //! The window's parts, laid out like the old Windows Task Manager (XP / 7):
 //! the tab row (Processes, Performance, Networking, Users), the Processes
-//! tab (the dense process table over a row with the filter and "End
-//! Process" at the right), the LIVE VIEWS (the table and the three pages -
+//! tab (the dense process table over a row with "End Process" at the left
+//! and the filter at the right), the LIVE VIEWS (the table and the three pages -
 //! each a `VirtualView` a tick re-renders in place), the status bar
 //! ("Processes: N", "CPU Usage: x%", "Physical Memory: y%"), the end-process
 //! question and the settings section.
@@ -15,8 +15,10 @@ use azul::{
     callbacks::{
         ButtonOnClickCallbackType, ModalOnCloseCallbackType, SegmentedOnChangeCallbackType,
         StandardDialogOnEventCallbackType, TabOnClickCallbackType,
-        TextInputOnTextInputCallbackType, WriteBackCallbackType,
+        TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
+        WriteBackCallbackType,
     },
+    dom::VirtualKeyCode,
     option::OptionString,
     prelude::*,
     shells::{ShellEmptyState, ShellThemeAccent, ShellThemeScope},
@@ -25,7 +27,7 @@ use azul::{
     widgets::{
         Button, MessageBox, MessageBoxKind, Modal, ModalState, OnTextInputReturn, Segmented,
         SegmentedState, StandardDialogEvent, StandardDialogEventKind, StatusBar, StatusBarSegment,
-        TabHeader, TabHeaderState, TextInput, TextInputState, TextInputValid,
+        TabHeader, TabHeaderState, TextInputState, TextInputValid,
     },
 };
 use azul_appkit::{
@@ -130,8 +132,8 @@ pub fn tools(s: &Monitor, app: &RefAny) -> Dom {
         )
 }
 
-/// The Processes tab: the table (a live view) over the row with the filter
-/// at the left and "End Process" at the right.
+/// The Processes tab: the table (a live view) over the row with "End Process"
+/// at the left and the filter at the right.
 pub fn process_page(s: &Monitor, app: &RefAny) -> Dom {
     let mut end = Button::create(t("azmonitor-end-process"))
         .with_on_click(app.clone(), on_end_clicked as ButtonOnClickCallbackType);
@@ -144,18 +146,16 @@ pub fn process_page(s: &Monitor, app: &RefAny) -> Dom {
             "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; \
              padding: 6px 8px;",
         )
-        .with_child(
-            TextInput::create()
-                .with_text(s.model.filter())
-                .with_placeholder(t("azmonitor-filter"))
-                .with_accessibility_name(t("azmonitor-filter-processes"))
-                .with_on_text_input(app.clone(), on_filter as TextInputOnTextInputCallbackType)
-                .dom()
-                .with_id(ids::FILTER)
-                .with_css("width: 220px;"),
-        )
-        .with_child(Dom::create_div().with_css("flex-grow: 1;"))
-        .with_child(end.dom().with_id(ids::END_PROCESS));
+        .with_child(end.dom().with_id(ids::END_PROCESS))
+        .with_child(azul_appkit::edit_line::toolbar_search(
+            ids::FILTER.as_str(),
+            s.model.filter(),
+            "azmonitor-filter",
+            "azmonitor-filter-processes",
+            (app.clone(), on_filter as TextInputOnTextInputCallbackType),
+            (app.clone(), on_filter_key as TextInputOnVirtualKeyDownCallbackType),
+            false,
+        ));
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; width: 100%;",
@@ -194,6 +194,29 @@ extern "C" fn on_tab(mut app: RefAny, mut info: CallbackInfo, state: TabHeaderSt
     Update::RefreshDom
 }
 
+/// Filters the processes by `query`: the model filters, the table's live view re-renders in
+/// place and the status bar says how many rows are shown.
+fn apply_filter(app: &mut RefAny, info: &mut CallbackInfo, query: &str) {
+    let labels = {
+        let Some(mut guard) = app.downcast_mut::<Monitor>() else {
+            return;
+        };
+        let s = &mut *guard;
+        s.model.set_filter(query);
+        let shown = s.model.shown_count();
+        // From the first row; the build carries the selection over.
+        s.table.top = 0;
+        println!("AZMON_SHOWN {shown}");
+        status_labels(s)
+    };
+    crate::rerender(info, &[LiveView::Table]);
+    for (marker, label) in labels {
+        if let Some(node) = info.get_node_id_by_marker(marker).into_option() {
+            let _ = StatusBar::update_segment_label(*info, node, label);
+        }
+    }
+}
+
 /// A keystroke in the filter: the model filters, the table's live view
 /// re-renders in place (the field keeps its own text: no rebuild).
 extern "C" fn on_filter(
@@ -202,26 +225,27 @@ extern "C" fn on_filter(
     state: TextInputState,
 ) -> OnTextInputReturn {
     let query = state.get_text().as_str().to_string();
-    let labels = {
-        let Some(mut guard) = app.downcast_mut::<Monitor>() else {
-            return OnTextInputReturn {
-                update: Update::DoNothing,
-                valid: TextInputValid::Yes,
-            };
-        };
-        let s = &mut *guard;
-        s.model.set_filter(&query);
-        let shown = s.model.shown_count();
-        // From the first row; the build carries the selection over.
-        s.table.top = 0;
-        println!("AZMON_SHOWN {shown}");
-        status_labels(s)
-    };
-    crate::rerender(&mut info, &[LiveView::Table]);
-    for (marker, label) in labels {
-        if let Some(node) = info.get_node_id_by_marker(marker).into_option() {
-            let _ = StatusBar::update_segment_label(info, node, label);
-        }
+    apply_filter(&mut app, &mut info, &query);
+    OnTextInputReturn {
+        update: Update::DoNothing,
+        valid: TextInputValid::Yes,
+    }
+}
+
+/// Escape empties the filter: the field is cleared and every process shows again.
+extern "C" fn on_filter_key(
+    mut app: RefAny,
+    mut info: CallbackInfo,
+    _state: TextInputState,
+) -> OnTextInputReturn {
+    let escape = info
+        .get_current_keyboard_state()
+        .current_virtual_keycode
+        .into_option()
+        == Some(VirtualKeyCode::Escape);
+    if escape {
+        apply_filter(&mut app, &mut info, "");
+        azul_appkit::edit_line::clear_field(&mut info, ids::FILTER.as_str());
     }
     OnTextInputReturn {
         update: Update::DoNothing,
