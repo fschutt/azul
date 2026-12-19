@@ -81,13 +81,14 @@ Returning `RefreshDom` from a non-mutating handler is wasteful. Returning `DoNot
 
 ## Event filters
 
-`EventFilter` is the enum you pass to `add_callback`. It has five variants, each scoped to a different fire condition:
+`EventFilter` is the enum you pass to `add_callback`. It has six variants, each scoped to a different fire condition:
 
 - `EventFilter::Hover(HoverEventFilter)`: fires when the cursor is over this node.
-- `EventFilter::Focus(FocusEventFilter)`: fires when this node has keyboard focus. The node needs a tab index.
+- `EventFilter::Focus(FocusEventFilter)`: fires when this node has keyboard focus. The node must be focusable.
 - `EventFilter::Window(WindowEventFilter)`: fires for events anywhere in the focused window.
 - `EventFilter::Component(ComponentEventFilter)`: fires when the node is mounted, unmounted, resized, or updated.
 - `EventFilter::Application(ApplicationEventFilter)`: fires when a device or monitor is plugged in or removed.
+- `EventFilter::External(ExternalEventFilter)`: fires for events from outside the input pipeline, such as media playback state.
 
 The same physical event can match multiple filters. A left mouse-button release while the cursor is inside a button matches `Hover(MouseUp)`, `Hover(LeftMouseUp)`, and, if the button has focus, `Focus(MouseUp)` and `Focus(LeftMouseUp)`. All registered handlers fire.
 
@@ -96,11 +97,12 @@ The same physical event can match multiple filters. A left mouse-button release 
 The element the mouse is currently over. Common variants:
 
 ```rust,ignore
-HoverEventFilter::MouseOver        // mouse moves while over the node
+HoverEventFilter::MouseMove        // mouse moves while over the node
 HoverEventFilter::MouseDown        // any button pressed
 HoverEventFilter::LeftMouseDown    // left only (also Right/Middle)
 HoverEventFilter::MouseUp          // any button released
-HoverEventFilter::LeftMouseUp      // left only; use this for "click"
+HoverEventFilter::LeftMouseUp      // left only (also Right/Middle)
+HoverEventFilter::Click            // press and release on the same node
 HoverEventFilter::DoubleClick      // double-click detected
 HoverEventFilter::MouseEnter       // cursor crossed into the node
 HoverEventFilter::MouseLeave       // cursor crossed out of the node
@@ -108,7 +110,7 @@ HoverEventFilter::Scroll           // wheel / trackpad over the node
 HoverEventFilter::DroppedFile      // a file was dropped on the node
 ```
 
-For "click", use `LeftMouseUp` rather than `MouseDown`. It matches the W3C activation pattern: press, move out, release does not click.
+For "click", use `Click` rather than `MouseDown`. It matches the W3C activation pattern: press, move out, release does not click. Enter and Space on a focused node send `Click` too.
 
 ### FocusEventFilter
 
@@ -121,7 +123,7 @@ let input = Dom::create_div()
     .with_tab_index(TabIndex::Auto);
 ```
 
-`TabIndex::Auto` makes the node focusable in source order. `TabIndex::NoKeyboardFocus` makes it focusable programmatically but skips it in tab navigation. `TabIndex::OverrideInParent(n)` pins the node at slot `n` within its parent's tab order.
+`TabIndex::Auto` makes the node focusable in source order. `TabIndex::NoKeyboardFocus` makes it focusable programmatically but skips it in tab navigation. `TabIndex::OverrideInParent(n)` with `n` of 1 or more puts the node before the `Auto` nodes, in ascending order of `n`.
 
 Common focus filters:
 
@@ -129,11 +131,11 @@ Common focus filters:
 FocusEventFilter::FocusReceived    // node became the focused element
 FocusEventFilter::FocusLost        // focus moved elsewhere
 FocusEventFilter::TextInput        // a unicode character arrived
-FocusEventFilter::VirtualKeyDown   // a non-text key (arrow, F1, ...)
+FocusEventFilter::VirtualKeyDown   // a key went down (letter, arrow, F1, ...)
 FocusEventFilter::VirtualKeyUp
 ```
 
-`FocusEventFilter::TextInput` carries the produced character, respecting the OS keyboard layout (German `ä`, IME composition, etc.). `VirtualKeyDown` carries a layout-independent key code. Use it for shortcuts and games.
+`FocusEventFilter::TextInput` carries the produced character, respecting the OS keyboard layout (German umlauts, IME composition, etc.). `VirtualKeyDown` carries a layout-independent key code. Use it for shortcuts and games.
 
 ### WindowEventFilter
 
@@ -161,11 +163,11 @@ ComponentEventFilter::NodeResized    // layout bounds of this node changed
 ComponentEventFilter::Updated        // a keyed node's content changed
 ```
 
-Reconciliation matches nodes across frames by stable key (`Dom::with_id("id")`) first, then by content hash. Keyed nodes track identity across reorders, so `Updated` only fires when keyed content actually changes.
+Reconciliation matches nodes across frames by stable key (`Dom::with_key("key")`) first, then by content hash. Keyed nodes track identity across reorders, so `Updated` only fires when keyed content actually changes.
 
 ### ApplicationEventFilter
 
-Fires for global hardware changes. Useful only on the root DOM node:
+Fires for global hardware changes. Every node registered with this filter receives the event:
 
 ```rust,ignore
 ApplicationEventFilter::DeviceConnected
@@ -176,9 +178,9 @@ ApplicationEventFilter::MonitorDisconnected
 
 ## Event propagation
 
-For each event the framework computes the path from root to target and calls handlers in three phases (W3C DOM Level 2):
+For each event the framework computes the path from root to target and walks it in three phases (W3C DOM Level 2):
 
-1. **Capture**: root to target. Rare; only nodes with capture-phase handlers are visited.
+1. **Capture**: root to target. Callbacks registered with an `EventFilter` run in the two phases that follow.
 2. **Target**: handlers on the target node itself.
 3. **Bubble**: target to root.
 
@@ -206,7 +208,7 @@ Some events have built-in behaviour that runs after every callback returns, unle
 - `Tab`: move focus to next focusable element.
 - `Shift+Tab`: move focus to previous focusable element.
 - `Enter` / `Space` on focused button: synthetic click on the button.
-- `Escape`: clear focus or close modal.
+- `Escape`: clear focus.
 - `Ctrl+A` in text input: select all.
 - Arrow keys in scroll container: scroll by line.
 
@@ -231,7 +233,7 @@ extern "C" fn on_keydown(_: RefAny, mut info: CallbackInfo) -> Update {
 let kbd: KeyboardState = info.get_current_keyboard_state();
 let mouse: MouseState  = info.get_current_mouse_state();
 let win:  WindowFlags  = info.get_current_window_flags();
-let state: &FullWindowState = info.get_current_window_state();
+let state: FullWindowState = info.get_current_window_state();
 ```
 
 `KeyboardState` carries `pressed_virtual_keycodes` (a vec of currently held keys) and `current_virtual_keycode` (the most recent). `MouseState` carries `cursor_position`, `left_down`, `right_down`, `middle_down`.
@@ -273,7 +275,7 @@ extern "C" fn click(_: RefAny, _: CallbackInfo) -> Update {
 fn main() {
     let data: RefAny = RefAny::new(S);
     Dom::create_div().with_callback(
-        EventFilter::Hover(HoverEventFilter::LeftMouseUp),
+        EventFilter::Hover(HoverEventFilter::Click),
         data,
         click,
     );
@@ -330,7 +332,7 @@ fn main() {
 
 ## Potential Problems
 
-- **Callback never fires.** Check the filter scope. `Hover(LeftMouseUp)` only fires when the cursor is over the node at the moment of release. If the user pressed inside, dragged out, and released outside, no click event fires on either node.
+- **Callback never fires.** Check the filter scope. `Hover(Click)` fires when the press and the release land on the same node. If the user pressed inside, dragged out, and released outside, the pressed node receives `LeftMouseUp` and no `Click` fires on either node.
 - **`Focus(...)` never fires.** The node has no tab index. Add `.with_tab_index(TabIndex::Auto)` so the node can receive focus.
 - **Counter doesn't update.** The callback returned `Update::DoNothing`. Return `Update::RefreshDom` after mutating the model.
 - **Default action still happens after `prevent_default`.** Verify the call is on `CallbackInfo`, not on a stale copy. The change is applied after the callback returns. Calling it twice is harmless.
