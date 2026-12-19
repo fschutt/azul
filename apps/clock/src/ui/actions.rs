@@ -448,6 +448,25 @@ pub extern "C" fn on_city_query(mut data: RefAny, mut info: CallbackInfo, state:
     }
 }
 
+/// Escape in the city search empties the query, as typing it away does: the results go back to the hint.
+pub extern "C" fn on_city_query_key(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
+    let escape = info.get_current_keyboard_state().current_virtual_keycode.into_option() == Some(VirtualKeyCode::Escape);
+    let mut update = Update::DoNothing;
+    if escape {
+        if let Some(mut s) = data.downcast_mut::<ClockApp>() {
+            if s.city_search.is_some() {
+                s.city_search = Some(String::new());
+                update = Update::RefreshDom;
+            }
+        }
+        azul_appkit::edit_line::clear_field(&mut info, crate::ids::CITY_QUERY.as_str());
+    }
+    OnTextInputReturn {
+        update,
+        valid: TextInputValid::Yes,
+    }
+}
+
 /// A switch of the clock's settings (`Action::Setting(key)`).
 pub extern "C" fn on_setting_switch(mut data: RefAny, mut info: CallbackInfo, state: SwitchState) -> Update {
     let Some((mut app, action)) = data

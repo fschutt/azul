@@ -15,7 +15,7 @@
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, MobileShellOnTabCallbackType, SwitchOnToggleCallbackType,
-        TextInputOnTextInputCallbackType, TimePickerOnChangeCallbackType,
+        TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, TimePickerOnChangeCallbackType,
     },
     dom::{AccessibilityInfo, AccessibilityRole},
     menu::{Menu, MenuItem, StringMenuItem},
@@ -782,15 +782,15 @@ fn city_page(query: &str, app: &RefAny) -> Dom {
         .with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; flex-shrink: 0;")
-                .with_child(
-                    TextInput::create_search()
-                        .with_text(query)
-                        .with_placeholder(label("azclock-search-cities"))
-                        .with_accessibility_name(label("azclock-search-cities"))
-                        .with_on_text_input(app.clone(), actions::on_city_query as TextInputOnTextInputCallbackType)
-                        .dom()
-                        .with_id(ids::CITY_QUERY),
-                ),
+                .with_child(azul_appkit::edit_line::toolbar_search(
+                    ids::CITY_QUERY.as_str(),
+                    query,
+                    "azclock-search-cities",
+                    "azclock-search-cities",
+                    (app.clone(), actions::on_city_query as TextInputOnTextInputCallbackType),
+                    (app.clone(), actions::on_city_query_key as TextInputOnVirtualKeyDownCallbackType),
+                    true,
+                )),
         )
         .with_child(results)
 }
