@@ -4,9 +4,11 @@
 //!
 //! - The agent (desktop, macOS and Linux) runs on a job of its own while the window runs. Its
 //!   questions come back as answers of that job and wait in [`AgentUi::asks`]; the sheet's press
-//!   sends the person's answer back. A question nobody answers in [`ASK_SECONDS`] is a no.
+//!   sends the person's answer back. A question waits as long as the key's policy says (60 s by
+//!   default) and then becomes what the policy says (a no by default).
 //! - "Start at login" writes a login item that runs `AzWorkspace agent`: the agent without a window,
-//!   with the keys a program may use alone (automation) and no questions. The window's agent takes
+//!   with the keys the policy holds at login (by default those a program may use alone) and no
+//!   questions: a question is a no, and for a key set to ask in the window AzWorkspace opens. The window's agent takes
 //!   its socket over when it starts, and the one of the login item then ends.
 //! - The keyring is reached only by work a press started.
 
@@ -20,7 +22,7 @@ use azworkspace_core::{
     key_store::{load, KeyStore, MemoryKeyStore},
     limits::Limits,
     ssh::Target,
-    ssh_agent_policy::{Answer, Confirm, KeyPolicy, LogLine, Peer, SignLog},
+    ssh_agent_policy::{Answer, AtLogin, Confirm, KeyPolicy, LogLine, Peer, SignLog, Unanswered, ASK_SECONDS, ASK_SECONDS_MAX, ASK_SECONDS_MIN},
     ssh_keys::KeyRef,
     ssh_move::{self, Backup, MoveFs, Progress, RealFs},
     ssh_password,
@@ -38,8 +40,6 @@ use crate::{
     ws_sshkeys::{SshAct, SshAnswer, SshJob, SshSheet},
 };
 
-/// A question the person does not answer in this time is a no.
-pub(crate) const ASK_SECONDS: u64 = 60;
 /// Lines of the signature log the Keys page shows.
 pub(crate) const LOG_LINES: usize = 12;
 /// Questions kept waiting at most; more are answered no at once.
@@ -201,6 +201,10 @@ pub(crate) enum AgentAct {
     SetConfirm(String, Confirm),
     ToggleAutomation(String),
     ToggleAnyDestination(String),
+    /// The wait of a question for this key, in seconds.
+    SetWait(String, u32),
+    SetUnanswered(String, Unanswered),
+    SetAtLogin(String, AtLogin),
     LoginItem,
     MoveAsk(String),
     MoveContinue(String),
@@ -332,7 +336,19 @@ pub(crate) fn login_item(home: &Path, exe: &Path, macos: bool) -> (PathBuf, Stri
         );
         (home.join("Library/LaunchAgents/io.azlin.workspace.agent.plist"), text)
     } else {
-        let quoted = exe.replace('\\', "\\\\").replace('"', "\\\"");
+        // the Exec rules: \ " ` $ escaped inside the quotes, % doubled; then the file's own \ escape
+        let mut quoted = String::new();
+        for c in exe.chars() {
+            match c {
+                '\\' | '"' | '`' | '$' => {
+                    quoted.push('\\');
+                    quoted.push(c);
+                }
+                '%' => quoted.push_str("%%"),
+                _ => quoted.push(c),
+            }
+        }
+        let quoted = quoted.replace('\\', "\\\\");
         let text = format!("[Desktop Entry]\nType=Application\nName=Azlin Workspace key agent\nExec=\"{quoted}\" agent\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n");
         (home.join(".config/autostart/io.azlin.workspace.agent.desktop"), text)
     }
@@ -382,6 +398,9 @@ pub(crate) fn reduce(ws: &mut Ws, a: AgentAct, out: &mut Vec<Effect>) {
         AgentAct::SetConfirm(fp, confirm) => set_policy(ws, &fp, |p| p.confirm = confirm, out),
         AgentAct::ToggleAutomation(fp) => set_policy(ws, &fp, |p| p.automation = !p.automation, out),
         AgentAct::ToggleAnyDestination(fp) => set_policy(ws, &fp, |p| p.automation_any_destination = !p.automation_any_destination, out),
+        AgentAct::SetWait(fp, seconds) => set_policy(ws, &fp, |p| p.ask_seconds = if seconds == ASK_SECONDS { 0 } else { seconds.clamp(ASK_SECONDS_MIN, ASK_SECONDS_MAX) }, out),
+        AgentAct::SetUnanswered(fp, unanswered) => set_policy(ws, &fp, |p| p.unanswered = unanswered, out),
+        AgentAct::SetAtLogin(fp, at_login) => set_policy(ws, &fp, |p| p.at_login = at_login, out),
         AgentAct::LoginItem => {
             let on = !ws.workspace.ssh.agent_at_login;
             if !sample {
@@ -801,17 +820,17 @@ pub(crate) fn apply(ws: &mut Ws, answer: AgentAnswer) -> Next {
     }
 }
 
-/// `AzWorkspace agent`: the agent without a window, for the login item. It holds the keys a program
-/// may use alone (automation) and asks nothing (a question is a no). It ends when the window's
+/// `AzWorkspace agent`: the agent without a window, for the login item. It holds the keys whose
+/// policy says so ([`KeyPolicy::held_at_login`]) and asks nothing (a question is a no). It ends when the window's
 /// agent takes its socket over. The exit code: 0 done, 1 no keys or no socket.
 #[cfg(unix)]
 pub(crate) fn headless(dir: PathBuf) -> i32 {
     let services = crate::ws::Services::real();
     let ws = Ws::open(dir.clone(), services.clone());
-    let keys: Vec<(KeyRef, KeyPolicy)> = agent_keys(&ws.workspace).into_iter().filter(|(_, p)| p.automation || p.automation_any_destination).collect();
+    let keys: Vec<(KeyRef, KeyPolicy)> = agent_keys(&ws.workspace).into_iter().filter(|(_, p)| p.held_at_login()).collect();
     let Some(home) = home() else { return 1 };
     if keys.is_empty() {
-        eprintln!("[workspace agent] no key may be used without a question: nothing to serve");
+        eprintln!("[workspace agent] no key is held at login: nothing to serve");
         return 1;
     }
     let keyring: Arc<dyn KeyringStore> = services.keyring.clone();
@@ -834,19 +853,19 @@ pub(crate) mod unix {
             mpsc::{channel, Receiver, RecvTimeoutError, Sender},
             Arc, Mutex,
         },
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use azworkspace_core::{
         key_store::KeyStore,
-        ssh_agent_policy::{Answer, Grants, KeyPolicy, SignLog},
+        ssh_agent_policy::{Answer, AtLogin, Grants, KeyPolicy, SignLog},
         ssh_agent_proto::Destination,
         ssh_agent_server::{start, Agent, Asker, KeyVault, Question},
         ssh_keys::{fingerprint, KeyRef},
         words::Words,
     };
 
-    use super::{AgentAnswer, Asked, DestKind, RunningAgent, ASK_SECONDS};
+    use super::{AgentAnswer, Asked, DestKind, RunningAgent};
 
     /// The handle of a running agent.
     pub(crate) struct Control {
@@ -873,15 +892,30 @@ pub(crate) mod unix {
             if !sent {
                 return Answer::Deny;
             }
-            answer.recv_timeout(Duration::from_secs(ASK_SECONDS)).unwrap_or(Answer::Deny)
+            answer.recv_timeout(Duration::from_secs(u64::from(question.wait_seconds))).unwrap_or(question.unanswered)
         }
     }
 
-    /// No window: every question is a no.
-    struct NoAsker;
+    /// No window: every question is a no. For a key set to ask in the window, AzWorkspace opens (at
+    /// most once a minute) so the person can start its agent and try again.
+    struct NoAsker {
+        window_keys: Vec<String>,
+        exe: Option<PathBuf>,
+        opened: Mutex<Option<Instant>>,
+    }
 
     impl Asker for NoAsker {
-        fn ask(&self, _question: &Question) -> Answer {
+        fn ask(&self, question: &Question) -> Answer {
+            if let Some(exe) = &self.exe {
+                if self.window_keys.contains(&question.key) {
+                    if let Ok(mut opened) = self.opened.lock() {
+                        if opened.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+                            *opened = Some(Instant::now());
+                            let _ = std::process::Command::new(exe).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                        }
+                    }
+                }
+            }
             Answer::Deny
         }
     }
@@ -942,7 +976,9 @@ pub(crate) mod unix {
         if vault.is_empty() {
             return 1;
         }
-        let agent = Arc::new(Agent { vault: Arc::new(vault), asker: Arc::new(NoAsker), log: Some(SignLog::new(log)), grants: Mutex::new(Grants::default()), now: Box::new(now) });
+        let window_keys: Vec<String> = keys.iter().filter(|(_, p)| p.at_login == AtLogin::AskInWindow).filter_map(|(k, _)| k.fingerprint.clone()).collect();
+        let asker = NoAsker { window_keys, exe: std::env::current_exe().ok(), opened: Mutex::new(None) };
+        let agent = Arc::new(Agent { vault: Arc::new(vault), asker: Arc::new(asker), log: Some(SignLog::new(log)), grants: Mutex::new(Grants::default()), now: Box::new(now) });
         let running = match start(socket, agent) {
             Ok(running) => running,
             Err(words) => {
