@@ -149,7 +149,8 @@ pub fn state_of(ws: &Workspace) -> PublishState {
 }
 
 /// The key as the text the key store keeps: suite, colon, seeds in base64. No other copy is made.
-fn keys_text(keys: &SigningKeys) -> Secret {
+/// The account key of the login (`account`) is kept in the same text.
+pub(crate) fn keys_text(keys: &SigningKeys) -> Secret {
     let seeds = keys.to_bytes();
     let mut text = String::with_capacity(8 + seeds.len() * 4 / 3);
     let _ = write!(text, "{}:", keys.suite().0);
@@ -157,7 +158,7 @@ fn keys_text(keys: &SigningKeys) -> Secret {
     Secret::from_string(text)
 }
 
-fn keys_of_text(text: &Secret) -> Outcome<SigningKeys> {
+pub(crate) fn keys_of_text(text: &Secret) -> Outcome<SigningKeys> {
     let (suite, seeds) = text.expose().split_once(':').ok_or_else(|| key_failed("key-bad"))?;
     let suite: u16 = suite.parse().map_err(|_| key_failed("key-bad"))?;
     let seeds = zeroize::Zeroizing::new(STANDARD.decode(seeds).map_err(|_| key_failed("key-bad"))?);
