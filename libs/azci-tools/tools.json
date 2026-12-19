@@ -553,6 +553,7 @@
       "version": "5.44.0",
       "needed_by": "perl -c on the Perl binding (rust.yml, bindings_syntax_linux), cpanm of that job, the Perl scripts of dpkg-dev",
       "get": "build",
+      "artifact": "perl-5.44.0-wasix-tree-35686a6dd5a15738.tar.gz sha256 35686a6dd5a15738dbcb0712cfd20e60efb6bfc0045b3cc8e9c1a8d8a933e311 (11944371 bytes; two builds in two paths gave equal bytes, TOOLS-LANG PERLREPRO 2026-12-19)",
       "perl_tree": {"build": "perl-wasix/build.sh", "pack": "perl-wasix/pack.py"},
       "license": {
         "spdx": "Artistic-1.0-Perl OR GPL-1.0-or-later",
