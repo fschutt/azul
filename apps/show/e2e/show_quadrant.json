@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzShow on a Pixel 8: the Home band is the quadrant. It is 106 px tall; no small line stands over the title; the title has 255 px beside the quadrant (412 less the 29 px rail, the 24 px of the two sides and the 104 px of the quadrant); the four buttons stand in a grid of 2 by 2, each cell 48 px (the touch area), the drawn button 40 px in the middle of its cell. One picture.",
+  "description": "AzShow on a Pixel 8: the Home band is the quadrant. It is 106 px tall; line 1 (the slide counter, R-053) stands over the title; the title has the room beside the quadrant (412 less the 48 dp rail of R-025, the two sides and the quadrant: at least 220 px, and wholly left of it); the four buttons stand in a grid of 2 by 2, each cell 48 px (the touch area), the drawn button 40 px in the middle of its cell. One picture.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -50,7 +50,7 @@
     "tolerance": 4.0
    },
    {
-    "op": "assert_not_exists",
+    "op": "assert_exists",
     "selector": "#__azshow_band_context"
    },
    {
@@ -62,10 +62,10 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_title",
+    "selector": "#__azshow_band_thing",
     "property": "width",
-    "expected": 255.0,
-    "tolerance": 12.0
+    "min": 220.0,
+    "left_of": "#__azshow_band_buttons"
    },
    {
     "op": "assert_layout",

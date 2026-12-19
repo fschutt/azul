@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzShow on a Pixel 8: the rail holds the view switch and the notes toggle (a new slide, the next layout, the show and undo are the Home band's quadrant), and holds them at every height of the window. The drawer shows no pie and no invitation to share on a saved deck that is not shared.",
+  "description": "AzShow on a Pixel 8: the rail holds the view switch and the notes toggle (a new slide, the next layout, the show and undo are the Home band's quadrant), and holds them at every height of the window. The drawer shows no invitation to share on a saved deck that is not shared; its row has its one state dot, as every open document's row has (master c9af49216f, \"Sidebar rail, state dots and active icons\").",
   "steps": [
    {
     "op": "set_display_preset",
@@ -178,8 +178,9 @@
     "not_contains": ", Saved"
    },
    {
-    "op": "assert_not_exists",
-    "selector": ".__azul-native-sidebar-row-pie"
+    "op": "assert_node_count",
+    "selector": ".__azul-native-sidebar-row-pie",
+    "expected": 1
    },
    {
     "op": "take_screenshot"

@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzWriter on a Pixel 8 (412 x 915), the sample trip plan: the itinerary table has its handles on a phone too (a grip at the left of every row, resize strips, the plus buttons), and a tap on the plus below the last row (scrolled into view first: the table is below the fold of a phone) adds a fifth row. Its own file: the desktop's scenario adds a column and a row to the same document in the same app, so the phone starts from the sample as it is.",
+    "description": "AzWriter on a Pixel 8 (412 x 915), the sample trip plan: the itinerary table has its handles on a phone too (a grip at the left of every row, resize strips, the plus buttons), and a tap on the plus below the last row adds a fifth row. The band's content is folded first (a phone opens with it over the document, as the site's phone scenes fold it), and the plus is scrolled to the middle of what shows: the table is below the fold of a phone. Its own file: the desktop's scenario adds a column and a row to the same document in the same app, so the phone starts from the sample as it is.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -24,6 +24,20 @@
       {
         "op": "set_theme",
         "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-tab-content-toggle"
       },
       {
         "op": "wait_frame"
@@ -65,7 +79,8 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#__azwriter_doc-4-addrow"
+        "selector": "#__azwriter_doc-4-addrow",
+        "block": "center"
       },
       {
         "op": "wait",

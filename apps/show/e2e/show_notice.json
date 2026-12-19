@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzShow: a press on the sync pie of a document says what the pie means in a notice. A new slide is news: the pie is there for the deck that has changes. The pie is in the sidebar of a desktop, so the window starts as a desktop and becomes a phone. A phone shows the notice as a thin message bar and has no bar otherwise. The bar is there after two seconds. After twenty more the kit's timer has emptied the notice and the bar is gone. A picture with the notice and one without.",
+  "description": "AzShow: the bar's command \"/slide count\" says which slide the person is on in a notice (the sync pie of a document says its state in a tooltip and sets no notice, R-034). The window starts as a desktop and becomes a phone. A window shows the notice as a thin message bar and has no bar otherwise. The bar is there after two seconds. After twenty more the kit's timer has emptied the notice and the bar is gone. A picture with the notice and one without.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -72,7 +72,7 @@
    },
    {
     "op": "text_input",
-    "text": "/new slide"
+    "text": "/slide count"
    },
    {
     "op": "wait_frame"
@@ -104,11 +104,10 @@
    },
    {
     "op": "assert_exists",
-    "selector": ".__azul-native-sidebar-row-pie"
+    "selector": ".__azul-native-statusbar"
    },
    {
-    "op": "click",
-    "selector": ".__azul-native-sidebar-row-pie"
+    "op": "wait_frame"
    },
    {
     "op": "wait_frame"
