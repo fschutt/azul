@@ -135,15 +135,7 @@ to the desktop shell.
 | HTML serialization + image/font collection | Event callbacks (`on_click`) as lifted WASM |
 | Route matching | Reads the hydration payload into shared WASM memory |
 
-The cascade is fully resolved server-side, so only interactive pseudo-states
-ship as CSS. Event callbacks execute client-side against a hydrated `RefAny` in
-shared WASM linear memory; mutations are read back by the loader and applied to
-the DOM.
-
-> **Maturity (WIP).** `on_click` → counter works end-to-end for `hello-world`.
-> Broader event wiring (`mousemove`/`keydown`/…), full DOM diff/patch, and
-> arbitrary hydration payloads are in progress. Complex apps fall back to
-> server-side `POST /az/exec/{node_id}` execution.
+Event callbacks run on the hydrated `RefAny` state in WASM memory, with state mutations synchronized back to the DOM. The loader runs callbacks client-side only. The server also accepts `POST /az/exec/{node_id}` for server-side callback dispatch, but the loader does not fall back to it.
 
 ## Routes
 
