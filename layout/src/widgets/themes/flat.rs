@@ -2598,6 +2598,7 @@ pub(crate) fn list_view_look() -> crate::widgets::list_view::ListViewLook {
         vec![decl::face(LIGHT_RT, LIGHT_RB)],
         vec![decl::face(DARK_RT, DARK_RB)],
     ));
+    header.extend(decl::padding(0, 0, 0, decl::RING_SLOT_PX));
     header.extend(decl::border_bottom(1));
     header.extend(decl::themed_border_bottom_color(LIGHT_BD, DARK_BD));
 
@@ -2641,8 +2642,7 @@ pub(crate) fn list_view_look() -> crate::widgets::list_view::ListViewLook {
     // A row: its ring slot (a transparent hairline the states colour);
     // Outlook's hover blue in a blue rim under the pointer; the fields' blue
     // ring on focus.
-    let mut row = decl::padding(2, 0, 2, 0).to_vec();
-    row.extend(decl::ring_slot());
+    let mut row = decl::ring_slot();
     row.extend(decl::hover_fill(LIGHT_ROW_HOVER, DARK_ROW_HOVER));
     row.extend(decl::hover_border_color(LIGHT_LIST_ROW_HOVER_BORDER, DARK_SOFT));
     row.extend(decl::focus_ring(FIELD_RING, DARK_ACC));
@@ -2670,8 +2670,11 @@ pub(crate) fn list_view_look() -> crate::widgets::list_view::ListViewLook {
     row_selected.extend(decl::focus_ring(FIELD_RING, DARK_ACC));
 
     // A cell: the title's padding and a transparent rule on its right, so it
-    // is as wide as its column's title box (which has its separator).
-    let mut cell = decl::padding(0, 0, 0, 7).to_vec();
+    // is as wide as its column's title box (which has its separator). The
+    // row's vertical padding is the cell's and the cell grows over the row's
+    // ring slot, so it fills the row's full height.
+    let mut cell = decl::padding(3, 0, 3, 7).to_vec();
+    cell.extend(decl::margin(-decl::RING_SLOT_PX, 0, -decl::RING_SLOT_PX, 0));
     cell.extend([decl::font_size(11), ui()]);
     cell.extend(decl::border_right(1));
     cell.extend(decl::themed_border_right_color(

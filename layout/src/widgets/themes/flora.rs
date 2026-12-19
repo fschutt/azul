@@ -10615,6 +10615,7 @@ pub(crate) fn list_view_look() -> crate::widgets::list_view::ListViewLook {
         vec![RAISED_FACE_LIGHT],
         vec![RAISED_FACE_DARK],
     ));
+    header.extend(decl::padding(0, 0, 0, decl::RING_SLOT_PX));
     header.extend(decl::border_bottom(1));
     header.extend(decl::themed_border_bottom_color(LIGHT_BD, DARK_BD));
 
@@ -10647,8 +10648,7 @@ pub(crate) fn list_view_look() -> crate::widgets::list_view::ListViewLook {
 
     // A row: its ring slot (a transparent hairline the focus ring colours);
     // the accent's wash under the pointer; the accent's ring on focus.
-    let mut row = decl::padding(3, 0, 3, 0).to_vec();
-    row.extend(decl::ring_slot());
+    let mut row = decl::ring_slot();
     row.extend(decl::hover_fill(LIST_ROW_HOVER_LIGHT, LIST_ROW_HOVER_DARK));
     row.extend(decl::focus_ring(LIGHT_ACC, DARK_GLOW));
 
@@ -10665,8 +10665,11 @@ pub(crate) fn list_view_look() -> crate::widgets::list_view::ListViewLook {
     row_selected.extend(decl::hover_fill(LIGHT_SOFT, DARK_ACC));
 
     // A cell: the title's padding and a faint ledger rule on its right (as
-    // wide as its column's title box, which has its separator).
-    let mut cell = decl::padding(0, 0, 0, 7).to_vec();
+    // wide as its column's title box, which has its separator). The row's
+    // vertical padding is the cell's, and the cell grows over the row's ring
+    // slot, so the rule runs the row's full height and meets the next row's.
+    let mut cell = decl::padding(4, 0, 4, 7).to_vec();
+    cell.extend(decl::margin(-decl::RING_SLOT_PX, 0, -decl::RING_SLOT_PX, 0));
     cell.extend([decl::font_size(12), ui()]);
     cell.extend(decl::border_right(1));
     cell.extend(decl::themed_border_right_color(LIGHT_SEP2, DARK_SEP2));

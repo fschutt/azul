@@ -1042,11 +1042,14 @@ pub(crate) fn themed_border(
     v
 }
 
-/// A 1px border that is invisible at rest in both modes: the box a
+/// The width in px of the border [`ring_slot`] reserves.
+pub(crate) const RING_SLOT_PX: isize = 1;
+
+/// A border of [`RING_SLOT_PX`] that is invisible at rest in both modes: the box a
 /// [`focus_ring`] colours in, so the ring costs no layout when it appears.
 #[must_use]
 pub(crate) fn ring_slot() -> Vec<CssPropertyWithConditions> {
-    themed_border(Edges::ALL, 1, ColorU::TRANSPARENT, ColorU::TRANSPARENT)
+    themed_border(Edges::ALL, RING_SLOT_PX, ColorU::TRANSPARENT, ColorU::TRANSPARENT)
 }
 
 /// An inset shadow along the top edge (a sunken well), light then dark. In
