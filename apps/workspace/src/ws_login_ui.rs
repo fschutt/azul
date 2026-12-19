@@ -45,9 +45,9 @@ const ART_GROUND: &str = "background: system:under-page-background; color: syste
 /// The ground of the form: the window's.
 const FORM_GROUND: &str = "background: system:window-background; color: system:text;";
 /// The box the figure is fitted into on a desktop, in px.
-const DESKTOP_BOX: (f32, f32) = (360.0, 430.0);
+static DESKTOP_BOX: (f32, f32) = (360.0, 430.0);
 /// The box the figure is fitted into on a phone, in px.
-const PHONE_BOX: (f32, f32) = (280.0, 300.0);
+static PHONE_BOX: (f32, f32) = (280.0, 300.0);
 /// How many times larger than its picture a small figure may be drawn.
 const GROW: f32 = 1.5;
 

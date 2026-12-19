@@ -405,9 +405,9 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
 }
 
 /// The day of the pictures of a first start: 14 April, the lord in the blue robe.
-const LOGIN_DAY_FIRST: (u32, u32) = (4, 14);
+static LOGIN_DAY_FIRST: (u32, u32) = (4, 14);
 /// The day of the pictures of a device that comes back: 19 November, the swineherd.
-const LOGIN_DAY_BACK: (u32, u32) = (11, 19);
+static LOGIN_DAY_BACK: (u32, u32) = (11, 19);
 
 /// The login screen of a first start (`login`), of a device that knows its account (`login-returning`, the key made in
 /// the sample keyring), and of a device whose key belongs to another account (`login-refused`). The date is fixed, so
