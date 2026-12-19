@@ -246,8 +246,48 @@ pub fn for_job(wanted: &Wanted, runner: &str) -> Result<Values, String> {
     if wanted.names.is_empty() && wanted.store.is_none() {
         return Ok(Values::new());
     }
+    // an agent gets a secret only when the person at the terminal types yes
+    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
     // a job's keyring never opens the gate and never shows a dialog
     for_job_in(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
+}
+
+/// The check before a job takes secrets from the keyring: a person starts it, or one types yes
+/// for it. `confirm` shows the question and answers `None` when there is nobody to ask.
+pub fn person_is_here(
+    agent: bool,
+    wanted: &Wanted,
+    confirm: &mut dyn FnMut(&str) -> Option<bool>,
+) -> Result<(), String> {
+    if !agent || (wanted.names.is_empty() && wanted.store.is_none()) {
+        return Ok(());
+    }
+    let names = if wanted.names.is_empty() { "the secrets its tools read".to_string() } else { wanted.names.join(", ") };
+    let question = format!("An agent started this run and asks for {names}. Give them to the job? Type yes:");
+    match confirm(&question) {
+        Some(true) => Ok(()),
+        Some(false) => Err("secrets: the answer was not yes, the job gets none".to_string()),
+        None => Err("secrets: an agent gets secrets only with a person at a terminal who types yes".to_string()),
+    }
+}
+
+/// Asks on the terminal of the user (`/dev/tty`), which a pipe of the agent does not reach.
+fn ask_on_the_terminal(question: &str) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        let tty = fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
+        let mut out = tty.try_clone().ok()?;
+        write!(out, "{question} ").ok()?;
+        out.flush().ok()?;
+        let mut line = String::new();
+        BufReader::new(tty).read_line(&mut line).ok()?;
+        Some(line.trim() == "yes")
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = question;
+        None
+    }
 }
 
 /// [`for_job`] with the folder of the stores and the keyring a job is given.

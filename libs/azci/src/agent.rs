@@ -40,6 +40,22 @@ pub fn caller() -> Caller {
     azlin_agent_kit::from_env(OVERRIDE_VAR)
 }
 
+/// The caller as a check of trust sees it: a marker of an agent counts even when `AZCI_AGENT=off`
+/// is set, so that an agent cannot make itself a person.
+pub fn strict_caller() -> Caller {
+    strict_from(&|name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()))
+}
+
+/// [`strict_caller`] on the variables `var` gives.
+pub fn strict_from(var: &dyn Fn(&str) -> Option<String>) -> Caller {
+    let marked = azlin_agent_kit::detect("", var);
+    if marked.is_agent() {
+        marked
+    } else {
+        azlin_agent_kit::detect(OVERRIDE_VAR, var)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // the files of a session
 

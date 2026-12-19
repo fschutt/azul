@@ -140,3 +140,22 @@ fn a_relay_with_a_cap_stops_at_the_cap_and_says_so_and_reads_the_rest() {
     assert_eq!(fs::read_to_string(&path).unwrap(), lines);
     let _ = fs::remove_file(&path);
 }
+
+#[test]
+fn an_agent_gets_the_secrets_of_a_run_only_when_a_person_types_yes() {
+    let mut wanted = Wanted::default();
+    wanted.names.push("DEPLOY_TOKEN".to_string());
+    let mut never = |_: &str| -> Option<bool> { panic!("nobody is asked") };
+    assert_eq!(person_is_here(false, &wanted, &mut never), Ok(()));
+    assert_eq!(person_is_here(true, &Wanted::default(), &mut never), Ok(()));
+    let mut asked = Vec::new();
+    let mut nobody = |q: &str| {
+        asked.push(q.to_string());
+        None
+    };
+    let refusal = person_is_here(true, &wanted, &mut nobody).unwrap_err();
+    assert!(refusal.contains("person at a terminal"), "{refusal}");
+    assert!(asked[0].contains("DEPLOY_TOKEN") && !asked[0].contains("hunter2"), "{asked:?}");
+    assert!(person_is_here(true, &wanted, &mut |_| Some(false)).is_err());
+    assert_eq!(person_is_here(true, &wanted, &mut |_| Some(true)), Ok(()));
+}

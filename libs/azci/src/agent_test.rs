@@ -334,3 +334,14 @@ fn the_skill_tells_the_limits_of_the_cache_and_the_guard() {
     assert!(skill.contains("one READ of the whole context at least") && skill.contains("--force-keepalive"));
     assert!(skill.contains("--check-every T") && skill.contains("--wake-after T") && skill.contains("--max-resumes N"));
 }
+
+#[test]
+fn a_trust_check_sees_an_agent_even_when_the_override_says_off() {
+    let off = env(&[("CLAUDECODE", "1"), ("AZCI_AGENT", "off")]);
+    assert_eq!(detect(&off), Caller::Person);
+    assert!(strict_from(&off).is_agent());
+    assert!(strict_from(&env(&[("CLAUDE_CODE_SESSION_ID", "s"), ("AZCI_AGENT", "0")])).is_agent());
+    assert!(strict_from(&env(&[("AZCI_AGENT", "on")])).is_agent());
+    assert!(!strict_from(&env(&[("AZCI_AGENT", "off")])).is_agent());
+    assert!(!strict_from(&env(&[])).is_agent());
+}
