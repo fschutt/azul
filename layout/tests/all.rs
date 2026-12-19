@@ -1597,3 +1597,5 @@ mod on_a_screen_the_optical_size_is_drawn_at_the_nearest_step;
 mod a_box_that_scrolls_its_own_text_shows_the_text_it_scrolled_to;
 #[path = "a_widget_hugs_its_content_or_fills_its_parent_as_its_kind_says.rs"]
 mod a_widget_hugs_its_content_or_fills_its_parent_as_its_kind_says;
+#[path = "a_list_cell_runs_the_height_of_its_row_and_stands_under_its_title.rs"]
+mod a_list_cell_runs_the_height_of_its_row_and_stands_under_its_title;

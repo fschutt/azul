@@ -873,6 +873,11 @@ impl ListView {
         let selected_style = stacked(row_style.clone(), &look.row_selected);
         let selected_stripe_style = stacked(stripe_style.clone(), &look.row_selected);
         let cell_style = part(CELL_BASE, &look.cell);
+        // The last column closes the table: its title and its cells carry no
+        // separator on their right.
+        let last_column = self.columns.as_ref().len().saturating_sub(1);
+        let last_column_style = stacked(column_style.clone(), &decl::border_right(0));
+        let last_cell_style = stacked(cell_style.clone(), &decl::border_right(0));
 
         let mut list_classes = vec![Class(AzString::from_const_str(LIST_CLASS_NAME))];
         if let Some(marker) = look.marker {
@@ -967,9 +972,14 @@ impl ListView {
                     row.cells
                         .as_ref()
                         .iter()
-                        .map(|cell| {
+                        .enumerate()
+                        .map(|(cell_index, cell)| {
                             Dom::create_div()
-                                .with_css_props(cell_style.clone())
+                                .with_css_props(if cell_index == last_column {
+                                    last_cell_style.clone()
+                                } else {
+                                    cell_style.clone()
+                                })
                                 .with_ids_and_classes(CELL_CLASS)
                                 .with_child(cell.clone())
                         })
@@ -1042,7 +1052,11 @@ impl ListView {
                             .map(|(col_index, col)| {
                                 let sorted = self.sorted_by.into_option() == Some(col_index);
                                 let mut col_dom = Dom::create_div()
-                                    .with_css_props(column_style.clone())
+                                    .with_css_props(if col_index == last_column {
+                                        last_column_style.clone()
+                                    } else {
+                                        column_style.clone()
+                                    })
                                     .with_ids_and_classes(COLUMN_NAME_CLASS)
                                     .with_child({
                                         crate::widgets::widget_p_with_text(col.clone())
@@ -3048,3 +3062,8 @@ mod theme_tests {
 #[cfg(test)]
 #[path = "list_view_window_test.rs"]
 mod list_view_window_test;
+
+// The rules between the columns and the rows they run through.
+#[cfg(test)]
+#[path = "list_view_test.rs"]
+mod list_view_test;
