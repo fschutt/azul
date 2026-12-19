@@ -24,7 +24,7 @@ fn a_default_row_is_a_rail_button_at_the_top_with_nothing_on_it() {
     assert!(row.in_rail, "azul's own default: a row with an icon is a button of the rail");
     assert_eq!((row.tag, row.depth, row.selected), (0, 0, false));
     assert!(row.icon.is_empty() && row.badge.is_empty() && row.dom_id.is_empty());
-    assert_eq!((row.disclosure, row.mark, row.tint, row.pie), (None, None, None, None));
+    assert_eq!((row.disclosure, row.mark, row.tint, row.pie, row.collab), (None, None, None, None, None));
 }
 
 #[test]
@@ -127,15 +127,6 @@ fn a_sub_page_takes_its_id_from_its_page_and_its_number() {
 }
 
 #[test]
-fn a_pie_is_held_to_a_whole_and_compares_exactly() {
-    assert_eq!(Pie::of(0.5, Tone::Good).permille, 500);
-    assert_eq!(Pie::of(7.0, Tone::Good).permille, 1000);
-    assert_eq!(Pie::of(-1.0, Tone::Good).permille, 0);
-    assert_eq!(Pie::of(f32::NAN, Tone::Good).permille, 0);
-    assert!((Pie::of(0.82, Tone::Busy).fraction() - 0.82).abs() < 0.0005);
-}
-
-#[test]
 fn a_user_with_no_label_and_no_button_is_no_user_area() {
     assert!(User::default().is_empty());
     assert!(!User { label: "k-4f2a".to_string(), ..User::default() }.is_empty());
@@ -145,7 +136,7 @@ fn a_user_with_no_label_and_no_button_is_no_user_area() {
 #[test]
 fn a_status_is_a_badge_or_a_pie() {
     assert_eq!(Status::badge("Unread", "3", Tone::Accent).pie, None);
-    assert_eq!(Status::pie("Sync", 0.82, Tone::Busy).with_text("82 %").pie, Some(820));
+    assert_eq!(Status::pie("Sync", 0.82, Tone::Busy).with_text("82 %").pie, Some(0.82));
 }
 
 #[test]

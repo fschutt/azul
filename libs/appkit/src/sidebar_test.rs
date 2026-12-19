@@ -38,7 +38,8 @@ fn every_fact_of_a_row_reaches_the_widget() {
         in_rail: false,
         mark: Some(false),
         tint: Some((10, 20, 30)),
-        pie: Some(Pie::of(0.5, Tone::Warning)),
+        pie: Some(Pie { fraction: 0.5, tone: Tone::Warning }),
+        collab: Some(false),
         glyph: Some(Glyph { icon: "lock", tip: "Locked".to_string() }),
         accepts_drops: true,
         quiet: true,
@@ -54,7 +55,8 @@ fn every_fact_of_a_row_reaches_the_widget() {
     assert_eq!(built.pie_tone, PieTone::Warning);
     assert_eq!((built.status_icon.as_str(), built.status_tip.as_str()), ("lock", "Locked"));
     assert_eq!((built.accepts_drops, built.quiet), (true, true));
-    assert_eq!(built.collab, SidebarCollab::None, "a document's collaboration icon is the document kit's (docs_ui)");
+    assert_eq!(built.collab, SidebarCollab::Off);
+    assert_eq!(row(&Row { collab: Some(true), ..Row::default() }).collab, SidebarCollab::On);
 }
 
 #[test]

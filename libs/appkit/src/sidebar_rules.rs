@@ -18,7 +18,7 @@ pub use crate::docs::Tone;
 
 /// One row of a sidebar. `Row::default()` is a row at the top level with no icon and no count, as azul's `SidebarRow::create`
 /// makes it: a row with an icon is a button of the rail (`in_rail` is true).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     /// What the app calls the row: handed back in every report about it.
     pub tag: usize,
@@ -46,6 +46,8 @@ pub struct Row {
     pub tint: Option<(u8, u8, u8)>,
     /// The row's own pie (a room's presence, a document's save state).
     pub pie: Option<Pie>,
+    /// `Some(on)`: the row has a collaboration icon, lit or not (a document that is shared).
+    pub collab: Option<bool>,
     /// A glyph at the row's end that says the row's state, with its spoken name.
     pub glyph: Option<Glyph>,
     /// Whether things dragged in the window can be dropped on the row.
@@ -70,6 +72,7 @@ impl Default for Row {
             mark: None,
             tint: None,
             pie: None,
+            collab: None,
             glyph: None,
             accepts_drops: false,
             quiet: false,
@@ -91,31 +94,14 @@ impl Row {
     }
 }
 
-/// A pie in thousandths (so a row compares exactly) with what it means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A row's pie: how full, and what the number means. The fraction is handed to the widget as it is (the widget
+/// draws no pie for a negative one).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pie {
-    /// How full, 0 to 1000.
-    pub permille: u16,
+    /// How full, 0 to 1.
+    pub fraction: f32,
     /// What the number means.
     pub tone: Tone,
-}
-
-impl Pie {
-    /// A pie `fraction` full (held to 0..=1; not a number is empty).
-    #[must_use]
-    pub fn of(fraction: f32, tone: Tone) -> Self {
-        let held = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
-        // 0.0..=1000.0 after the clamp: the cast cannot wrap or lose a sign
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let permille = (held * 1000.0).round() as u16;
-        Self { permille, tone }
-    }
-
-    /// The fraction, 0 to 1.
-    #[must_use]
-    pub fn fraction(self) -> f32 {
-        f32::from(self.permille.min(1000)) / 1000.0
-    }
 }
 
 /// A glyph at a row's end: a Material name and what it says.
@@ -128,7 +114,7 @@ pub struct Glyph {
 }
 
 /// A titled list of rows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Section {
     /// The title over the rows, as shown; empty for none.
     pub title: String,
@@ -225,7 +211,7 @@ impl Tool {
 }
 
 /// One indicator of the status slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     /// What it is ("Sync"), as shown.
     pub label: String,
@@ -235,8 +221,8 @@ pub struct Status {
     pub detail: String,
     /// What it means.
     pub tone: Tone,
-    /// `Some(permille)`: a pie that full. `None`: a badge.
-    pub pie: Option<u16>,
+    /// `Some(fraction)`: a pie that full, 0 to 1. `None`: a badge.
+    pub pie: Option<f32>,
 }
 
 impl Status {
@@ -249,7 +235,7 @@ impl Status {
     /// A pie `fraction` full.
     #[must_use]
     pub fn pie(label: impl Into<String>, fraction: f32, tone: Tone) -> Self {
-        Self { label: label.into(), text: String::new(), detail: String::new(), tone, pie: Some(Pie::of(fraction, tone).permille) }
+        Self { label: label.into(), text: String::new(), detail: String::new(), tone, pie: Some(fraction) }
     }
 
     /// The status with this text.
@@ -288,7 +274,7 @@ impl User {
 }
 
 /// A whole sidebar.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
     /// The sidebar's spoken name: a key of the app's words, or the words.
     pub label: String,
@@ -344,7 +330,7 @@ pub struct Sub {
 }
 
 /// A page of a [`tree`] with its sub pages.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Page {
     /// The page's row: label, icon, id, glyph. Its tag, depth and selection are written by [`tree`].
     pub row: Row,

@@ -13,8 +13,8 @@ use azul::{
     callbacks::{RefAny, SidebarOnEventCallbackType},
     prelude::*,
     widgets::{
-        FormFactor, PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow,
-        SidebarRowMark, SidebarSection, SidebarState, SidebarStatus, SidebarSurface, SidebarToolPlace, SidebarUser,
+        FormFactor, PieTone, Sidebar, SidebarCollab, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState,
+        SidebarRow, SidebarRowMark, SidebarSection, SidebarState, SidebarStatus, SidebarSurface, SidebarToolPlace, SidebarUser,
     },
 };
 
@@ -70,7 +70,10 @@ pub fn row(plan: &Row) -> SidebarRow {
         built = built.with_tint(ColorU::rgb(r, g, b));
     }
     if let Some(pie) = plan.pie {
-        built = built.with_pie(pie.fraction(), pie_tone(pie.tone));
+        built = built.with_pie(pie.fraction, pie_tone(pie.tone));
+    }
+    if let Some(on) = plan.collab {
+        built = built.with_collab(if on { SidebarCollab::On } else { SidebarCollab::Off });
     }
     if let Some(glyph) = &plan.glyph {
         built = built.with_status(glyph.icon, glyph.tip.as_str());
@@ -142,8 +145,8 @@ pub fn tools(plan: &[Tool]) -> Vec<SidebarQuickAction> {
 pub fn status(plan: &Status) -> SidebarStatus {
     let tone: PieTone = pie_tone(plan.tone);
     let mut built = match plan.pie {
-        Some(permille) => {
-            let pie = SidebarStatus::create(plan.label.as_str(), f32::from(permille.min(1000)) / 1000.0, tone);
+        Some(fraction) => {
+            let pie = SidebarStatus::create(plan.label.as_str(), fraction, tone);
             if plan.text.is_empty() {
                 pie
             } else {
