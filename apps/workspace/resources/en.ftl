@@ -3488,6 +3488,8 @@ azworkspace-account-title = Account
 azworkspace-account-note = You stay signed in on this device until you sign out.
 azworkspace-account-sign-out = Sign out
 
+## SSH keys (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)
+
 # SSH keys: the hybrid key, the steps of the hosting companies, the audit of this computer
 azworkspace-ssh-key-type-unknown = The suite { $suite } is no SSH key type of this version.
 azworkspace-ssh-key-test-failed = The sign-in test on { $host } did not answer as it should (code { $code }).
