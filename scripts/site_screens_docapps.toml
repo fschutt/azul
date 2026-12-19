@@ -10,7 +10,7 @@
 #   AzShow     "Harbor Lights Festival": a title slide, a bar chart drawn with shapes, a table, a closing slide
 #
 # Handles the scenes use, all stable:
-#   .__azul-tab-content-toggle                         the chevron at the left end of the tab row: folds and unfolds the band
+#   .__azul-tab-content-toggle                         the chevron at the right end of the tab row: folds and unfolds the band
 #   .__azul-native-sidebar-toggle                      the sidebar, rail or drawer
 #   .__azul-native-sidebar-quick-button:first-child    AzWriter's view switch (the pages and the flow), the first button of the rail's quick group
 #   #__azsheets_formula-row_buttons > div:nth-child(1) the first button of AzSheets' quadrant on a phone: the chart
