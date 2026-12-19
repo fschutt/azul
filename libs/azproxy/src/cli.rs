@@ -68,7 +68,14 @@ pub struct Env {
     pub now: u64,
     /// Reads at most this many bytes of the standard input (`--token -`); none in the tests.
     pub stdin: Option<fn(usize) -> std::io::Result<Vec<u8>>>,
+    /// `--allow-classical-kex` was given: ssh may fall back to a classical key exchange with a server that offers no
+    /// post-quantum one, and the connection that does says so in one line. Off unless the command line says so.
+    pub allow_classical_kex: bool,
 }
+
+/// The flag of every command that reaches a server over ssh: a server that offers no post-quantum key exchange may be
+/// reached with a classical one. The same word as AzWorkspace's (`azworkspace_core::policy::ALLOW_CLASSICAL_FLAG`).
+pub const ALLOW_CLASSICAL_KEX: &str = "--allow-classical-kex";
 
 /// The variables of the environment, as name and value. Kept in memory only; a printout of them shows the names.
 #[derive(Clone, Default)]
@@ -653,7 +660,7 @@ type CertificateOrder<'a> = &'a dyn Fn(acme_owner::Scope<'_>, &acme_owner::Ask<'
 fn order_certificate(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let connect = acme_connect(job.home, job.env.now);
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
-    order_certificate_with(job, target, &|scope, ask, out, err| cert_acme_remote(job.home, scope, ask, &connect, &sleep, out, err), out, err)
+    order_certificate_with(job, target, &|scope, ask, out, err| cert_acme_remote(job.env, job.home, scope, ask, &connect, &sleep, out, err), out, err)
 }
 
 /// The words for a trouble after the file is on the servers: the version is there, the certificate is not ordered, and the line to run.
@@ -815,19 +822,19 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
             let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
             acme_owner::run_local(&home, &proxy, &ask, &connect, &mut rng, &sleep, out, err)
         }
-        CertTarget::Proxy(name) => cert_acme_remote(&home, acme_owner::Scope::Proxy(name), &ask, &connect, &sleep, out, err),
-        CertTarget::Network(name) => cert_acme_remote(&home, acme_owner::Scope::Network(name), &ask, &connect, &sleep, out, err),
+        CertTarget::Proxy(name) => cert_acme_remote(env, &home, acme_owner::Scope::Proxy(name), &ask, &connect, &sleep, out, err),
+        CertTarget::Network(name) => cert_acme_remote(env, &home, acme_owner::Scope::Network(name), &ask, &connect, &sleep, out, err),
     }
 }
 
 #[cfg(feature = "install")]
-fn cert_acme_remote(home: &Home, scope: acme_owner::Scope<'_>, ask: &acme_owner::Ask<'_>, connect: acme_owner::Connect<'_>, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let ssh = CliSsh::default();
+fn cert_acme_remote(env: &Env, home: &Home, scope: acme_owner::Scope<'_>, ask: &acme_owner::Ask<'_>, connect: acme_owner::Connect<'_>, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let ssh = CliSsh::of(env);
     acme_owner::run_remote(&ssh, home, scope, ask, connect, &mut azul_crypto::rng::OsRng, sleep, out, err)
 }
 
 #[cfg(not(feature = "install"))]
-fn cert_acme_remote(_home: &Home, _scope: acme_owner::Scope<'_>, _ask: &acme_owner::Ask<'_>, _connect: acme_owner::Connect<'_>, _sleep: &dyn Fn(u64), _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+fn cert_acme_remote(_env: &Env, _home: &Home, _scope: acme_owner::Scope<'_>, _ask: &acme_owner::Ask<'_>, _connect: acme_owner::Connect<'_>, _sleep: &dyn Fn(u64), _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -910,7 +917,7 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
 #[cfg(feature = "install")]
 fn cert_proxy(name: &str, site: Option<&str>, bytes: &[u8], loaded: &crate::tls::Loaded, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     certs::cert_remote(&ssh, &home, name, site, bytes, loaded, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
@@ -1032,7 +1039,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
     }
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     let json = parsed.has("json");
     // The server leaves its networks first, so no deploy and no proxy list reaches it any more, and the servers that stay get the list
     // without it before it stops. With --json the lines of the networks go to the error output and the object names the networks.
@@ -1078,7 +1085,7 @@ fn remove_command(_parsed: &Parsed, _env: &Env, _ask: &mut dyn FnMut(&str) -> bo
 #[cfg(feature = "install")]
 fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     let binary = parsed.value("binary").map(PathBuf::from);
     let json = parsed.has("json");
     let beside = env.exe_dir.as_deref();
@@ -1124,34 +1131,72 @@ fn help_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
 /// The ssh of this program: the ssh of this computer, which signs in with a key from a file. A server whose key is kept in the
 /// key store of AzWorkspace (the record says `key store:NAME`, see [`crate::sshkey`]) is for that app: here it is a sentence at the
 /// first call, not a failure of `ssh` to find a file that is not there.
+///
+/// The key exchange follows the post-quantum rule of AzWorkspace ([`azworkspace_core::policy::cli_kex`]): ssh offers
+/// `mlkem768x25519-sha256`, then `sntrup761x25519-sha512`, and nothing else; a server that offers neither is refused with what it
+/// offers. With `--allow-classical-kex` ssh offers those first and then its own classical default, and a connection that used a
+/// classical exchange is said in one line on stderr, once for each server.
 #[cfg(feature = "install")]
 #[derive(Default)]
-struct CliSsh(azworkspace_core::ssh::OpenSsh);
+struct CliSsh {
+    ssh: azworkspace_core::ssh::OpenSsh,
+    allow_classical_kex: bool,
+    /// The servers whose classical exchange was said already.
+    said: std::sync::Mutex<Vec<String>>,
+}
 
 #[cfg(feature = "install")]
 impl CliSsh {
+    /// The ssh of a command: the rule of the key exchange comes from the command line ([`Env::allow_classical_kex`]).
+    fn of(env: &Env) -> CliSsh {
+        CliSsh { allow_classical_kex: env.allow_classical_kex, ..CliSsh::default() }
+    }
+
     fn refuse_store_key(target: &azworkspace_core::ssh::Target) -> azworkspace_core::words::Outcome<()> {
         match crate::sshkey::store_name(&target.key_path) {
             Some(_) => Err(azworkspace_core::words::Words::new("azproxy-key-in-store")),
             None => Ok(()),
         }
     }
+
+    /// The ssh of this computer with the key exchanges of the rule, out of the ones it knows (`ssh -Q kex`).
+    fn policy(&self) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::PolicySsh> {
+        let local = self.ssh.supported_kex()?;
+        let kex = azworkspace_core::policy::cli_kex(&local, self.allow_classical_kex)?;
+        Ok(azworkspace_core::ssh::PolicySsh { ssh: self.ssh.clone(), kex })
+    }
+
+    /// The one line for a connection to `host` that used a classical exchange, the first time for that host; none otherwise.
+    fn classical_once(&self, host: &str, kex: Option<&str>) -> Option<String> {
+        let line = azworkspace_core::policy::classical_line(host, kex)?;
+        let mut said = self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if said.iter().any(|h| h == host) {
+            return None;
+        }
+        said.push(host.to_string());
+        Some(line)
+    }
 }
 
 #[cfg(feature = "install")]
 impl azworkspace_core::ssh::SshTransport for CliSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::HostKey> {
-        azworkspace_core::ssh::SshTransport::scan_host_key(&self.0, host, port)
+        azworkspace_core::ssh::SshTransport::scan_host_key(&self.ssh, host, port)
     }
 
     fn run(&self, target: &azworkspace_core::ssh::Target, script: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
         CliSsh::refuse_store_key(target)?;
-        azworkspace_core::ssh::SshTransport::run(&self.0, target, script, timeout)
+        let output = azworkspace_core::ssh::SshTransport::run(&self.policy()?, target, script, timeout)?;
+        if let Some(line) = self.classical_once(&target.host, output.kex.as_deref()) {
+            // the transport has no writer of the command: the line goes where the failures of the command go
+            eprintln!("azproxy: {line}");
+        }
+        Ok(output)
     }
 
     fn copy_file(&self, target: &azworkspace_core::ssh::Target, local: &Path, remote: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<()> {
         CliSsh::refuse_store_key(target)?;
-        azworkspace_core::ssh::SshTransport::copy_file(&self.0, target, local, remote, timeout)
+        azworkspace_core::ssh::SshTransport::copy_file(&self.policy()?, target, local, remote, timeout)
     }
 }
 
@@ -1222,7 +1267,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         args.ssh = located.target;
     }
     let label = args.ssh.clone();
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     let mut report = Vec::new();
     let installed = crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, &mut report, err)?;
     let text = String::from_utf8_lossy(&report).into_owned();
@@ -1403,7 +1448,7 @@ fn connect_proxy(name: &str, site: Option<&str>, place_file: &Path, publisher: O
     // The drive file of a link lands in the folder of the site: the script names it with the site it picks.
     let instance = home.record(name)?.server()?;
     let bundle = prepare(place_file, &connect::server_drive_file(&instance, site)?, env.now, publisher)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     connect::connect_remote(&ssh, &home, name, site, &bundle, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
@@ -1456,7 +1501,7 @@ fn follow_network(network: &str, site: &str, bundle: &connect::Bundle, env: &Env
 #[cfg(feature = "install")]
 fn follow_proxy(name: &str, site: Option<&str>, bundle: &connect::Bundle, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     connect::connect_remote(&ssh, &home, name, site, bundle, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
@@ -1470,7 +1515,7 @@ fn follow_proxy(_name: &str, _site: Option<&str>, _bundle: &connect::Bundle, _en
 #[allow(clippy::too_many_arguments)]
 fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], staged: bool, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     let forwarded: Vec<String> = limit_args.iter().map(|text| (*text).to_string()).collect();
     push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, staged, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
@@ -1707,20 +1752,20 @@ fn send_records_to(out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bo
         return print_report(&report, true, out);
     }
     match &aim.proxy {
-        Some(name) => deliver_records(name, &bundle, restart, home, out, err),
+        Some(name) => deliver_records(name, &bundle, restart, env, home, out, err),
         None => Err(Failure::usage("say which proxy: --proxy NAME or --root DIR")),
     }
 }
 
 #[cfg(feature = "install")]
-fn deliver_records(name: &str, bundle: &str, restart: bool, home: &Home, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let ssh = CliSsh::default();
+fn deliver_records(name: &str, bundle: &str, restart: bool, env: &Env, home: &Home, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let ssh = CliSsh::of(env);
     issue::deliver(&ssh, home, name, bundle, restart, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
 
 #[cfg(not(feature = "install"))]
-fn deliver_records(_name: &str, _bundle: &str, _restart: bool, _home: &Home, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+fn deliver_records(_name: &str, _bundle: &str, _restart: bool, _env: &Env, _home: &Home, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -1791,7 +1836,7 @@ fn site_listing_remote(parsed: &Parsed, env: &Env, site: Option<&str>) -> Result
         (Some(_), Some(_)) => return Err(Failure::usage("site list: give --proxy, --network or --root, only one of them")),
     };
     let home = home_of(env)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     let listing = sitelist::listing(&ssh, &home, &scope, site, env.now)?;
     let (flags, network) = sitelist::scope_words(&home, &scope, &listing);
     Ok((listing, flags, network))
@@ -2158,7 +2203,7 @@ fn control_link_proxy(name: &str, link: Option<&str>, env: &Env, out: &mut dyn W
     // The link is read here first, so that the server is sent a link that is known to be one.
     let endpoint = link.map(|text| pull::check_link(text).map(|found| found.endpoint())).transpose()?;
     let home = home_of(env)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     pull::link_remote(&ssh, &home, name, endpoint.as_deref(), out, err)?;
     Ok(exit::OK)
 }
@@ -2232,7 +2277,7 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
         (None, None) => sitelist::Scope::All,
     };
     let home = home_of(env)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     let listing = sitelist::listing(&ssh, &home, &scope, parsed.value("site"), env.now)?;
     let (flags, shared) = sitelist::scope_words(&home, &scope, &listing);
     let mesh = network.map(|name| crate::mesh::Mesh::new(&home, name, &listing));
@@ -2306,7 +2351,7 @@ fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) 
     let record = home.record(name)?;
     let config = record.server()?.config_flag();
     let (user, host) = split_login(&record.login)?;
-    let ssh = CliSsh::default();
+    let ssh = CliSsh::of(env);
     let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
     let remote = Remote::new(&ssh, target);
     remote.validate()?;
@@ -2327,6 +2372,11 @@ fn status_proxy(_name: &str, _site: Option<&str>, _env: &Env, _out: &mut dyn Wri
 }
 
 fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    // the exception of the key exchange is one flag for every command, wherever it stands on the line
+    if args.iter().any(|arg| arg == ALLOW_CLASSICAL_KEX) {
+        let rest: Vec<String> = args.iter().filter(|arg| *arg != ALLOW_CLASSICAL_KEX).cloned().collect();
+        return dispatch(&rest, &Env { allow_classical_kex: true, ..env.clone() }, out, err);
+    }
     let Some(first) = args.first() else {
         say(out, &help::overview())?;
         return Ok(exit::OK);

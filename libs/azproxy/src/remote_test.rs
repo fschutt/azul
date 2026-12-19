@@ -14,6 +14,13 @@ fn every_key_the_ssh_layer_returns_has_a_sentence_and_an_exit_status() {
     assert_eq!(failure_of(&words("azworkspace-ssh-unreachable")).exit, 75);
     assert_eq!(failure_of(&words("azworkspace-ssh-key-unusable")).exit, 78);
     assert_eq!(failure_of(&words("azworkspace-ssh-failed")).exit, 1);
+    // a server or an ssh without a post-quantum key exchange is a refusal that names the flag for the exception
+    for key in ["azworkspace-ssh-kex-refused", "azworkspace-ssh-local-no-pq-kex"] {
+        let failure = failure_of(&words(key));
+        assert_eq!((failure.code.as_str(), failure.exit), ("ssh-kex", exit::REFUSED), "{key}");
+        assert!(failure.message.contains("--allow-classical-kex"), "{key}: {}", failure.message);
+    }
+    assert!(describe(&words("azworkspace-ssh-kex-refused")).contains("it offers: a, b"));
     assert!(describe(&Words::new("azworkspace-other")).contains("azworkspace-other"));
 }
 

@@ -48,6 +48,7 @@ fn main() {
         resolve: None,
         now: clock::now(),
         stdin: Some(read_stdin),
+        allow_classical_kex: false,
     };
     let (mut out, mut err) = standard_streams();
     let code = cli::run(&args, &env, &mut out, &mut err);

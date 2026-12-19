@@ -554,6 +554,7 @@ pub fn all() -> String {
         text.push_str(&verb_line(command));
     }
     text.push_str("\nOther words: ls is list, rm is remove, upgrade is update, and --server and --node are --proxy.\n");
+    text.push_str("\nKey exchange:\n  ssh to a server offers the post-quantum exchanges mlkem768x25519-sha256, then\n  sntrup761x25519-sha512. --allow-classical-kex, on any verb, adds the classical\n  exchanges of this ssh after them for a server that offers only those, and says\n  so in one line.\n");
     text.push_str("\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
     text.push_str(IN_THIS_VERSION);
     text.push_str("\n\nazproxy help shows the first run. azproxy help VERB tells one verb. azproxy help limits tells the caps.\n");

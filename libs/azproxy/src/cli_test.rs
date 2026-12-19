@@ -10,7 +10,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn env(dir: &TempDir) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false }
 }
 
 fn go(env: &Env, line: &str) -> (i32, String, String) {
@@ -2088,4 +2088,75 @@ fn the_dns_token_comes_on_the_standard_input_and_is_checked_before_anything_is_d
     let (code, _, err) = go(&with, "remove web --token -");
     assert_eq!(code, 64);
     assert!(err.contains("give --yes") && !err.contains("tok-very"), "{err}");
+}
+
+/// A stand-in `ssh` that knows the exchanges `known`, writes the arguments it got to `args.txt` and the exchange it "used" into the log
+/// that `-E` names.
+#[cfg(all(unix, feature = "install"))]
+fn fake_ssh(dir: &TempDir, known: &[&str], used: &str) -> azworkspace_core::ssh::OpenSsh {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.path().join("ssh");
+    let listing: String = known.iter().map(|name| format!("echo {name}\n")).collect();
+    let body = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"-Q\" ]; then\n{listing}exit 0\nfi\necho \"$@\" > '{args}'\nLOG=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-E\" ]; then LOG=\"$2\"; fi; shift; done\n[ -n \"$LOG\" ] && echo 'debug1: kex: algorithm: {used}' > \"$LOG\"\ncat >/dev/null\necho ok\n",
+        args = dir.path().join("args.txt").display()
+    );
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    azworkspace_core::ssh::OpenSsh { ssh: path.display().to_string(), ..azworkspace_core::ssh::OpenSsh::default() }
+}
+
+#[cfg(all(unix, feature = "install"))]
+fn ssh_target(dir: &TempDir) -> azworkspace_core::ssh::Target {
+    std::fs::create_dir_all(dir.path().join("home")).unwrap();
+    azworkspace_core::ssh::Target { host: "box.example".to_string(), port: 22, user: "root".to_string(), key_path: dir.path().join("id"), known_hosts: dir.path().join("home").join("known_hosts") }
+}
+
+#[cfg(all(unix, feature = "install"))]
+#[test]
+fn ssh_offers_the_post_quantum_exchanges_only_and_a_server_without_them_is_refused() {
+    use azworkspace_core::ssh::SshTransport as _;
+    let dir = TempDir::new("azproxy-kex-strict");
+    let ssh = CliSsh { ssh: fake_ssh(&dir, &["curve25519-sha256", "sntrup761x25519-sha512", "mlkem768x25519-sha256"], "mlkem768x25519-sha256"), ..CliSsh::default() };
+    let output = ssh.run(&ssh_target(&dir), "true\n", std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(output.kex.as_deref(), Some("mlkem768x25519-sha256"));
+    let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+    assert!(args.contains("KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512 "), "{args}");
+    assert!(ssh.said.lock().unwrap().is_empty());
+    // an ssh that knows no post-quantum exchange starts no connection without the flag
+    let old = CliSsh { ssh: fake_ssh(&dir, &["curve25519-sha256"], "curve25519-sha256"), ..CliSsh::default() };
+    std::fs::remove_file(dir.path().join("args.txt")).unwrap();
+    let error = old.run(&ssh_target(&dir), "true\n", std::time::Duration::from_secs(10)).unwrap_err();
+    assert_eq!(error.key, "azworkspace-ssh-local-no-pq-kex");
+    assert!(!dir.path().join("args.txt").exists(), "ssh was started");
+}
+
+#[cfg(all(unix, feature = "install"))]
+#[test]
+fn the_flag_lets_ssh_fall_back_to_a_classical_exchange_and_says_so_once_for_each_server() {
+    use azworkspace_core::ssh::SshTransport as _;
+    let dir = TempDir::new("azproxy-kex-classical");
+    let env = Env { allow_classical_kex: true, ..env(&dir) };
+    let ssh = CliSsh { ssh: fake_ssh(&dir, &["curve25519-sha256", "sntrup761x25519-sha512@openssh.com"], "curve25519-sha256"), ..CliSsh::of(&env) };
+    let target = ssh_target(&dir);
+    for _ in 0..2 {
+        let output = ssh.run(&target, "true\n", std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(output.kex.as_deref(), Some("curve25519-sha256"));
+    }
+    let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+    assert!(args.contains("KexAlgorithms=^sntrup761x25519-sha512@openssh.com "), "the post-quantum exchange comes first: {args}");
+    assert_eq!(*ssh.said.lock().unwrap(), vec!["box.example".to_string()], "one line for the server, not one for each command");
+}
+
+#[test]
+fn the_flag_of_the_key_exchange_is_taken_by_every_verb_wherever_it_stands() {
+    let dir = TempDir::new("azproxy-kex-flag");
+    let env = env(&dir);
+    let (plain, _, _) = go(&env, "list");
+    let (code, out, err) = go(&env, "list --allow-classical-kex");
+    assert_eq!(code, plain, "{err}");
+    assert!(!err.contains("unknown flag"), "{err}");
+    assert_eq!(out, go(&env, "list").1);
+    assert_eq!(go(&env, "--allow-classical-kex list").0, plain);
+    assert!(help::all().contains("--allow-classical-kex"));
 }
