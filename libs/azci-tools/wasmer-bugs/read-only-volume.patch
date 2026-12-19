@@ -1,0 +1,326 @@
+wasmer run mapped every --volume directory as writable, so a guest could change the host files of a folder that is only meant to be read (the seeded files of a job). The new virtual_fs::ReadOnlyFileSystem reads as the inner file system does and fails every change with a permission error; MappedDirectory::into_read_only_mount uses it, and the flag --volume-ro [HOST_DIR:]GUEST_DIR mounts a directory that way. --volume works as before. Tests: a_read_only_mapped_directory_reads_the_host_files_and_refuses_changes and read_only_fs.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after bin-mounts-stack.patch.
+
+diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs
+index fbded55..89129f3 100644
+--- a/lib/cli/src/commands/run/mod.rs
++++ b/lib/cli/src/commands/run/mod.rs
+@@ -597,6 +597,7 @@ impl Run {
+             .with_envs(self.wasi.resolved_env_vars()?)
+             .with_mapped_host_commands(self.wasi.build_mapped_commands()?)
+             .with_mapped_directories(mapped_directories)
++            .with_mounted_directories(self.wasi.build_read_only_mounts()?)
+             .with_home_mapped(is_home_mapped)
+             .with_forward_host_env(self.wasi.forward_host_env)
+             .with_capabilities(self.wasi.capabilities());
+diff --git a/lib/cli/src/commands/run/wasi.rs b/lib/cli/src/commands/run/wasi.rs
+index 8c6bda7..a15e945 100644
+--- a/lib/cli/src/commands/run/wasi.rs
++++ b/lib/cli/src/commands/run/wasi.rs
+@@ -76,6 +76,14 @@ pub struct Wasi {
+     )]
+     pub(crate) volumes: Vec<MappedDirectory>,
+ 
++    /// Map a host directory to a location for the Wasm module that the module can read but not change
++    #[clap(
++        long = "volume-ro",
++        name = "[HOST_DIR:]GUEST_DIR_RO",
++        value_parser = parse_volume,
++    )]
++    pub(crate) read_only_volumes: Vec<MappedDirectory>,
++
+     // Legacy option
+     #[clap(long = "dir", group = "wasi", hide = true)]
+     pub(crate) pre_opened_directories: Vec<PathBuf>,
+@@ -560,6 +568,27 @@ impl Wasi {
+         Ok((have_current_dir, mapped_dirs))
+     }
+ 
++    /// The directories of `--volume-ro` as mounts that only read.
++    pub fn build_read_only_mounts(&self) -> Result<Vec<MountedDirectory>, anyhow::Error> {
++        self.read_only_volumes
++            .iter()
++            .map(|MappedDirectory { host, guest }| {
++                let resolved_host = host.canonicalize().with_context(|| {
++                    format!(
++                        "could not canonicalize path for argument '--volume-ro {}:{}'",
++                        host.display(),
++                        guest,
++                    )
++                })?;
++                Ok(MappedDirectory {
++                    host: resolved_host,
++                    guest: guest.clone(),
++                }
++                .into_read_only_mount())
++            })
++            .collect()
++    }
++
+     pub fn build_mapped_commands(&self) -> Result<Vec<MappedCommand>, anyhow::Error> {
+         self.map_commands
+             .iter()
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 8300ca4..2c0b35b 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -42,6 +42,7 @@ pub mod mount_fs;
+ pub mod null_file;
+ pub mod passthru_fs;
+ pub mod random_file;
++pub mod read_only_fs;
+ pub mod special_file;
+ pub mod subtree_fs;
+ pub mod tmp_fs;
+@@ -73,6 +74,7 @@ pub use null_file::*;
+ pub use overlay_fs::OverlayFileSystem;
+ pub use passthru_fs::*;
+ pub use pipe::*;
++pub use read_only_fs::*;
+ pub use special_file::*;
+ pub use static_file::StaticFile;
+ pub use subtree_fs::*;
+diff --git a/lib/virtual-fs/src/read_only_fs.rs b/lib/virtual-fs/src/read_only_fs.rs
+new file mode 100644
+index 0000000..769840b
+--- /dev/null
++++ b/lib/virtual-fs/src/read_only_fs.rs
+@@ -0,0 +1,156 @@
++//! A file system that only reads: whatever the inner file system holds can be listed, read and measured, and every call that would
++//! change it is refused with `PermissionDenied`.
++
++use std::{
++    path::{Path, PathBuf},
++    sync::Arc,
++};
++
++use crate::*;
++
++#[derive(Debug)]
++pub struct ReadOnlyFileSystem {
++    fs: Arc<dyn FileSystem + Send + Sync + 'static>,
++}
++
++impl ReadOnlyFileSystem {
++    /// The file system `fs`, read only.
++    pub fn new(fs: Arc<dyn FileSystem + Send + Sync + 'static>) -> Self {
++        Self { fs }
++    }
++}
++
++impl FileSystem for ReadOnlyFileSystem {
++    fn readlink(&self, path: &Path) -> Result<PathBuf> {
++        self.fs.readlink(path)
++    }
++
++    fn read_dir(&self, path: &Path) -> Result<ReadDir> {
++        self.fs.read_dir(path)
++    }
++
++    fn create_dir(&self, _path: &Path) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn create_symlink(&self, _source: &Path, _target: &Path) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn hard_link(&self, _source: &Path, _target: &Path) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn remove_dir(&self, _path: &Path) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn rename<'a>(&'a self, _from: &'a Path, _to: &'a Path) -> BoxFuture<'a, Result<()>> {
++        Box::pin(async { Err(FsError::PermissionDenied) })
++    }
++
++    fn metadata(&self, path: &Path) -> Result<Metadata> {
++        self.fs.metadata(path)
++    }
++
++    fn symlink_metadata(&self, path: &Path) -> Result<Metadata> {
++        self.fs.symlink_metadata(path)
++    }
++
++    fn remove_file(&self, _path: &Path) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn new_open_options(&self) -> OpenOptions<'_> {
++        OpenOptions::new(self)
++    }
++}
++
++impl FileOpener for ReadOnlyFileSystem {
++    fn open(
++        &self,
++        path: &Path,
++        conf: &OpenOptionsConfig,
++    ) -> Result<Box<dyn VirtualFile + Send + Sync + 'static>> {
++        if conf.write || conf.append || conf.truncate || conf.create || conf.create_new {
++            return Err(FsError::PermissionDenied);
++        }
++        self.fs.new_open_options().options(conf.clone()).open(path)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::{path::Path, sync::Arc};
++
++    use tokio::io::AsyncReadExt;
++
++    use crate::{FileSystem, FsError, ReadOnlyFileSystem, mem_fs};
++
++    #[tokio::test]
++    async fn a_read_only_file_system_reads_and_refuses_every_change() {
++        let inner = mem_fs::FileSystem::default();
++        inner.create_dir(Path::new("/d")).unwrap();
++        {
++            use tokio::io::AsyncWriteExt;
++            let mut file = inner
++                .new_open_options()
++                .create(true)
++                .write(true)
++                .open("/d/f")
++                .unwrap();
++            file.write_all(b"seed").await.unwrap();
++        }
++        let ro = ReadOnlyFileSystem::new(Arc::new(inner.clone()));
++        // reading works
++        assert!(ro.metadata(Path::new("/d/f")).unwrap().is_file());
++        assert_eq!(ro.read_dir(Path::new("/d")).unwrap().count(), 1);
++        let mut text = Vec::new();
++        ro.new_open_options()
++            .read(true)
++            .open("/d/f")
++            .unwrap()
++            .read_to_end(&mut text)
++            .await
++            .unwrap();
++        assert_eq!(text, b"seed");
++        // every change is refused, and the inner file system keeps what it had
++        assert_eq!(
++            ro.create_dir(Path::new("/e")),
++            Err(FsError::PermissionDenied)
++        );
++        assert_eq!(
++            ro.remove_file(Path::new("/d/f")),
++            Err(FsError::PermissionDenied)
++        );
++        assert_eq!(
++            ro.remove_dir(Path::new("/d")),
++            Err(FsError::PermissionDenied)
++        );
++        assert_eq!(
++            ro.rename(Path::new("/d/f"), Path::new("/d/g")).await,
++            Err(FsError::PermissionDenied)
++        );
++        assert_eq!(
++            ro.create_symlink(Path::new("f"), Path::new("/d/l")),
++            Err(FsError::PermissionDenied)
++        );
++        for options in [
++            ro.new_open_options().write(true).open("/d/f"),
++            ro.new_open_options().append(true).open("/d/f"),
++            ro.new_open_options()
++                .truncate(true)
++                .write(true)
++                .open("/d/f"),
++            ro.new_open_options().create(true).read(true).open("/d/new"),
++            ro.new_open_options()
++                .create_new(true)
++                .write(true)
++                .open("/d/new"),
++        ] {
++            assert_eq!(options.err(), Some(FsError::PermissionDenied));
++        }
++        assert!(inner.metadata(Path::new("/d/new")).is_err());
++        assert!(inner.metadata(Path::new("/d/f")).unwrap().is_file());
++    }
++}
+diff --git a/lib/wasix/src/runners/wasi_common.rs b/lib/wasix/src/runners/wasi_common.rs
+index 7eca532..d11bedb 100644
+--- a/lib/wasix/src/runners/wasi_common.rs
++++ b/lib/wasix/src/runners/wasi_common.rs
+@@ -420,6 +420,18 @@ impl From<MappedDirectory> for MountedDirectory {
+     }
+ }
+ 
++impl MappedDirectory {
++    /// The same mapping as a mount that only reads: the guest can list and read the files of the host directory and every call that
++    /// would change it fails with a permission error.
++    pub fn into_read_only_mount(self) -> MountedDirectory {
++        let MountedDirectory { guest, fs } = MountedDirectory::from(self);
++        MountedDirectory {
++            guest,
++            fs: Arc::new(virtual_fs::ReadOnlyFileSystem::new(fs)),
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use std::{
+@@ -436,6 +448,58 @@ mod tests {
+ 
+     use super::*;
+ 
++    #[cfg(feature = "host-fs")]
++    #[tokio::test]
++    async fn a_read_only_mapped_directory_reads_the_host_files_and_refuses_changes() {
++        let host = TempDir::new().unwrap();
++        std::fs::write(host.path().join("seed.txt"), b"seed").unwrap();
++        let mount = MappedDirectory {
++            host: host.path().to_path_buf(),
++            guest: "/seed".to_string(),
++        }
++        .into_read_only_mount();
++        assert_eq!(mount.guest, "/seed");
++        assert!(
++            mount
++                .fs
++                .metadata(std::path::Path::new("/seed.txt"))
++                .unwrap()
++                .is_file()
++        );
++        assert!(
++            mount
++                .fs
++                .new_open_options()
++                .read(true)
++                .open("/seed.txt")
++                .is_ok()
++        );
++        assert_eq!(
++            mount.fs.remove_file(std::path::Path::new("/seed.txt")),
++            Err(FsError::PermissionDenied)
++        );
++        assert_eq!(
++            mount.fs.create_dir(std::path::Path::new("/new")),
++            Err(FsError::PermissionDenied)
++        );
++        assert!(
++            mount
++                .fs
++                .new_open_options()
++                .write(true)
++                .create(true)
++                .open("/other.txt")
++                .is_err()
++        );
++        // the host directory is as it was
++        assert_eq!(
++            std::fs::read(host.path().join("seed.txt")).unwrap(),
++            b"seed"
++        );
++        assert!(!host.path().join("new").exists());
++        assert!(!host.path().join("other.txt").exists());
++    }
++
+     /// See <https://github.com/wasmerio/wasmer/issues/6835>.
+     #[cfg(unix)]
+     #[test]

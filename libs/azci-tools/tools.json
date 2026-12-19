@@ -139,6 +139,30 @@
           "sha384": "0df6e99bfc0e2a57f881fcd2c67254a1158780dc0cd3c924079a2e2af1cf0b4436a20f27a4bb5a3cde0ab9c524fc1d32",
           "upstream": "https://github.com/wasmerio/wasmer/pull/7251",
           "why": "After mv of a directory and rm -r of its old parent, every file of the moved directory failed with Permission denied while it was still on the disk, so composer install broke. The moved directory now takes the target as its parent."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/prestat-stdio-badf.patch",
+          "sha384": "f6b78b8c4a5894b2ee2ec69cecf19d94845f15c47e999714d825967cce2396570b77f54b4578f2f07e288f34c33e9c38",
+          "upstream": null,
+          "why": "fd_prestat_get on stdin, stdout and stderr succeeded, so a program that probes the preopens from descriptor 3 down took them for preopened directories. WASI preview1 wants EBADF for them, and it is answered now."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/dup2-onto-preopen.patch",
+          "sha384": "07140a2c54912c64043f32819db70eeb6ec0edc6411b12e6d17038a1a63cbc2a8c9fe4e08fd24712d59b3db73614eb83",
+          "upstream": null,
+          "why": "dup2 onto a preopen descriptor was refused (ENOTSUP), so libuv's posix_spawn file actions, which park a stdio fd at fd 3, started no child and CMake ran nothing. VIRTUAL_ROOT_FD now lies above MAX_FD; fd 3 can be replaced like any descriptor."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/bin-mounts-stack.patch",
+          "sha384": "4f257d7bc43a3cbf00425a77aef75ee9f21fb6021fc17110855e650c59fce97179d086538c214860953ac8825868cf18",
+          "upstream": null,
+          "why": "With --use bash.webc --use gawk.webc the guest lost /bin/sh: the /bin volume of gawk (and of m4) hid the /bin that held bash's files, and a second /bin mount was dropped. A mount of a folder that has files now stacks over them, so /bin/sh, /bin/gawk and /bin/m4 all resolve."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/read-only-volume.patch",
+          "sha384": "07790b05b8b0d8a84b53b39640d1b2328af643e1229dec47684ae472cb856b6f7726b531e3d033382b2f101ff1af5f48",
+          "upstream": null,
+          "why": "wasmer run mapped every --volume directory as writable. The flag --volume-ro [HOST_DIR:]GUEST_DIR maps a host directory that the guest only reads (the seeded files of a job); every change fails with a permission error."
         }
       ],
       "wasixcc": true,

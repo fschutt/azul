@@ -1,0 +1,354 @@
+A package that maps a volume to /bin (gawk, m4) hid the /bin that already held files (bash's /bin/sh), and a second package with a /bin folder was dropped with AlreadyExists. conditional_union now stacks a mount whose folder has files: an overlay with the current view of the folder on top and the package volume below. The view is the new virtual_fs::SubtreeFileSystem. A test of lib/wasix/src/fs/mod.rs and one of subtree_fs cover it.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after dup2-onto-preopen.patch.
+
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index bcbe00d..8300ca4 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -43,6 +43,7 @@ pub mod null_file;
+ pub mod passthru_fs;
+ pub mod random_file;
+ pub mod special_file;
++pub mod subtree_fs;
+ pub mod tmp_fs;
+ pub mod zero_file;
+ // tty_file -> see wasmer_wasi::tty_file
+@@ -74,6 +75,7 @@ pub use passthru_fs::*;
+ pub use pipe::*;
+ pub use special_file::*;
+ pub use static_file::StaticFile;
++pub use subtree_fs::*;
+ pub use tmp_fs::*;
+ pub use trace_fs::TraceFileSystem;
+ #[cfg(feature = "webc-fs")]
+diff --git a/lib/virtual-fs/src/subtree_fs.rs b/lib/virtual-fs/src/subtree_fs.rs
+new file mode 100644
+index 0000000..9ffd678
+--- /dev/null
++++ b/lib/virtual-fs/src/subtree_fs.rs
+@@ -0,0 +1,169 @@
++//! A view of one folder of a file system as a file system of its own: the path `/` of the view is the folder.
++//!
++//! Stacking a package mount over a folder that already has files needs the files of that folder as a file system: the view holds the
++//! file system and the folder, and every path is joined to the folder before it is handed on.
++
++use std::{
++    path::{Path, PathBuf},
++    sync::Arc,
++};
++
++use crate::*;
++
++#[derive(Debug)]
++pub struct SubtreeFileSystem {
++    fs: Arc<dyn FileSystem + Send + Sync + 'static>,
++    root: PathBuf,
++}
++
++impl SubtreeFileSystem {
++    /// The folder `root` of `fs` as a file system.
++    pub fn new(fs: Arc<dyn FileSystem + Send + Sync + 'static>, root: impl Into<PathBuf>) -> Self {
++        Self {
++            fs,
++            root: root.into(),
++        }
++    }
++
++    /// The path in the inner file system: `/a` of the view is `root/a`; a path that leaves the view by `..` is refused.
++    fn inner(&self, path: &Path) -> Result<PathBuf> {
++        let mut joined = self.root.clone();
++        let mut depth = 0usize;
++        for part in path.components() {
++            match part {
++                std::path::Component::RootDir | std::path::Component::CurDir => {}
++                std::path::Component::ParentDir => {
++                    if depth == 0 {
++                        return Err(FsError::InvalidInput);
++                    }
++                    depth -= 1;
++                    joined.pop();
++                }
++                std::path::Component::Normal(name) => {
++                    depth += 1;
++                    joined.push(name);
++                }
++                std::path::Component::Prefix(_) => return Err(FsError::InvalidInput),
++            }
++        }
++        Ok(joined)
++    }
++}
++
++impl FileSystem for SubtreeFileSystem {
++    fn readlink(&self, path: &Path) -> Result<PathBuf> {
++        self.fs.readlink(&self.inner(path)?)
++    }
++
++    fn read_dir(&self, path: &Path) -> Result<ReadDir> {
++        self.fs.read_dir(&self.inner(path)?)
++    }
++
++    fn create_dir(&self, path: &Path) -> Result<()> {
++        self.fs.create_dir(&self.inner(path)?)
++    }
++
++    fn create_symlink(&self, source: &Path, target: &Path) -> Result<()> {
++        self.fs.create_symlink(source, &self.inner(target)?)
++    }
++
++    fn hard_link(&self, source: &Path, target: &Path) -> Result<()> {
++        self.fs
++            .hard_link(&self.inner(source)?, &self.inner(target)?)
++    }
++
++    fn remove_dir(&self, path: &Path) -> Result<()> {
++        self.fs.remove_dir(&self.inner(path)?)
++    }
++
++    fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> BoxFuture<'a, Result<()>> {
++        Box::pin(async move {
++            let (from, to) = (self.inner(from)?, self.inner(to)?);
++            self.fs.rename(&from, &to).await
++        })
++    }
++
++    fn metadata(&self, path: &Path) -> Result<Metadata> {
++        self.fs.metadata(&self.inner(path)?)
++    }
++
++    fn symlink_metadata(&self, path: &Path) -> Result<Metadata> {
++        self.fs.symlink_metadata(&self.inner(path)?)
++    }
++
++    fn remove_file(&self, path: &Path) -> Result<()> {
++        self.fs.remove_file(&self.inner(path)?)
++    }
++
++    fn new_open_options(&self) -> OpenOptions<'_> {
++        OpenOptions::new(self)
++    }
++}
++
++impl FileOpener for SubtreeFileSystem {
++    fn open(
++        &self,
++        path: &Path,
++        conf: &OpenOptionsConfig,
++    ) -> Result<Box<dyn VirtualFile + Send + Sync + 'static>> {
++        self.fs
++            .new_open_options()
++            .options(conf.clone())
++            .open(self.inner(path)?)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::{path::Path, sync::Arc};
++
++    use crate::{FileSystem, FsError, SubtreeFileSystem, mem_fs};
++
++    #[tokio::test]
++    async fn a_folder_of_a_file_system_is_a_file_system_of_its_own() {
++        let inner = mem_fs::FileSystem::default();
++        inner.create_dir(Path::new("/bin")).unwrap();
++        inner
++            .new_open_options()
++            .create(true)
++            .write(true)
++            .open("/bin/sh")
++            .unwrap();
++        inner
++            .new_open_options()
++            .create(true)
++            .write(true)
++            .open("/other")
++            .unwrap();
++        let view = SubtreeFileSystem::new(Arc::new(inner.clone()), "/bin");
++        assert!(view.metadata(Path::new("/sh")).unwrap().is_file());
++        assert!(view.metadata(Path::new("/")).unwrap().is_dir());
++        assert_eq!(
++            view.metadata(Path::new("/other")).unwrap_err(),
++            FsError::EntryNotFound
++        );
++        // a path cannot climb out of the folder
++        assert_eq!(
++            view.metadata(Path::new("/../other")).unwrap_err(),
++            FsError::InvalidInput
++        );
++        // a file made in the view is made in the folder
++        view.new_open_options()
++            .create(true)
++            .write(true)
++            .open("/new")
++            .unwrap();
++        assert!(inner.metadata(Path::new("/bin/new")).unwrap().is_file());
++        let names: Vec<String> = view
++            .read_dir(Path::new("/"))
++            .unwrap()
++            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
++            .collect();
++        assert!(
++            names.contains(&"sh".to_string())
++                && names.contains(&"new".to_string())
++                && !names.contains(&"other".to_string()),
++            "{names:?}"
++        );
++    }
++}
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 310927c..024615d 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -41,7 +41,7 @@ use futures::{Future, future::BoxFuture};
+ use tracing::{debug, trace};
+ use virtual_fs::{
+     ArcFileSystem, FileSystem, FsError, MountFileSystem, OpenOptions, OverlayFileSystem,
+-    TmpFileSystem, VirtualFile, limiter::DynFsMemoryLimiter,
++    SubtreeFileSystem, TmpFileSystem, VirtualFile, limiter::DynFsMemoryLimiter,
+ };
+ use wasmer_config::package::PackageId;
+ use wasmer_wasix_types::{
+@@ -821,16 +821,61 @@ impl WasiFs {
+         }
+ 
+         for mount in &package_mounts.mounts {
+-            self.root_fs.root().mount_with_source(
+-                &mount.guest_path,
+-                &mount.source_path,
+-                Self::writable_package_mount(mount.fs.clone(), self.root_fs.memory_limiter()),
+-            )?;
++            let package =
++                Self::writable_package_mount(mount.fs.clone(), self.root_fs.memory_limiter());
++            match self.view_of_folder(&mount.guest_path) {
++                // the folder has files already (the `/bin` of another package, or of the root layer): the package stacks below them, so the
++                // files of both stay visible
++                Some(current) => {
++                    let lower: Arc<dyn FileSystem + Send + Sync> =
++                        if mount.source_path == Path::new("/") {
++                            package
++                        } else {
++                            Arc::new(SubtreeFileSystem::new(package, mount.source_path.clone()))
++                        };
++                    let stacked = OverlayFileSystem::new(
++                        ArcFileSystem::new(current),
++                        [ArcFileSystem::new(lower)],
++                    );
++                    self.root_fs
++                        .root()
++                        .set_mount(&mount.guest_path, Arc::new(stacked))?;
++                }
++                None => {
++                    self.root_fs.root().mount_with_source(
++                        &mount.guest_path,
++                        &mount.source_path,
++                        package,
++                    )?;
++                }
++            }
+         }
+ 
+         Ok(())
+     }
+ 
++    /// The folder `path` as the root file system shows it now, as a file system of its own: the deepest mount that holds the folder,
++    /// seen from the folder down. `None` when no file system has a folder there.
++    fn view_of_folder(&self, path: &Path) -> Option<Arc<dyn FileSystem + Send + Sync>> {
++        let wanted: PathBuf = Path::new("/").join(path.strip_prefix("/").unwrap_or(path));
++        let best = self
++            .root_fs
++            .root()
++            .mount_entries()
++            .into_iter()
++            .filter(|entry| wanted.starts_with(&entry.path))
++            .max_by_key(|entry| entry.path.components().count())?;
++        let inside = wanted.strip_prefix(&best.path).ok()?;
++        let view: Arc<dyn FileSystem + Send + Sync> = Arc::new(SubtreeFileSystem::new(
++            best.fs,
++            best.source_path.join(inside),
++        ));
++        view.metadata(Path::new("/"))
++            .ok()
++            .filter(|meta| meta.is_dir())
++            .map(|_| view)
++    }
++
+     /// Created for the builder API. like `new` but with more information
+     pub(crate) fn new_with_preopen(
+         inodes: &WasiInodes,
+@@ -3873,6 +3918,75 @@ mod tests {
+         );
+     }
+ 
++    /// A package whose only mount is a `/bin` folder that holds the one file `name`.
++    fn package_with_bin(id: &str, name: &str) -> BinaryPackage {
++        let bin = TmpFileSystem::new();
++        bin.new_open_options()
++            .create(true)
++            .write(true)
++            .open(Path::new(&format!("/{name}")))
++            .unwrap();
++        BinaryPackage {
++            id: PackageId::new_named(id, "0.1.0".parse().unwrap()),
++            package_ids: vec![],
++            webc_version: webc::Version::V3,
++            when_cached: None,
++            entrypoint_cmd: None,
++            hash: OnceCell::new(),
++            package_mounts: Some(Arc::new(BinaryPackageMounts {
++                root_layer: None,
++                mounts: vec![BinaryPackageMount {
++                    guest_path: PathBuf::from("/bin"),
++                    fs: Arc::new(bin),
++                    source_path: PathBuf::from("/"),
++                }],
++            })),
++            commands: vec![],
++            uses: vec![],
++            additional_host_mapped_directories: vec![],
++        }
++    }
++
++    #[tokio::test]
++    async fn packages_that_mount_bin_stack_and_the_files_of_the_root_and_of_both_stay_visible() {
++        let inodes = WasiInodes::new();
++        let fs_backing =
++            WasiFsRoot::from_filesystem(Arc::new(RootFileSystemBuilder::default().build_tmp()));
++        let wasi_fs = WasiFs::new_init(fs_backing, &inodes, FS_ROOT_INO).unwrap();
++        // the file that the first package (bash) puts into the root layer
++        let _ = wasi_fs.root_fs.create_dir(Path::new("/bin"));
++        wasi_fs
++            .root_fs
++            .new_open_options()
++            .create(true)
++            .write(true)
++            .open(Path::new("/bin/sh"))
++            .unwrap();
++
++        wasi_fs
++            .conditional_union(&package_with_bin("ns/gawk", "gawk"))
++            .await
++            .unwrap();
++        wasi_fs
++            .conditional_union(&package_with_bin("ns/m4", "m4"))
++            .await
++            .unwrap();
++
++        for name in ["sh", "gawk", "m4"] {
++            let found = wasi_fs.root_fs.metadata(&Path::new("/bin").join(name));
++            assert!(found.is_ok_and(|m| m.is_file()), "/bin/{name} is missing");
++        }
++        let names: Vec<String> = wasi_fs
++            .root_fs
++            .read_dir(Path::new("/bin"))
++            .unwrap()
++            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
++            .collect();
++        for name in ["sh", "gawk", "m4"] {
++            assert!(names.iter().any(|n| n == name), "{names:?}");
++        }
++    }
++
+     #[tokio::test]
+     async fn ephemeral_symlink_resolves_without_caching_a_directory_entry() {
+         // An ephemeral symlink must resolve to a `Kind::Symlink` that is NOT cached in

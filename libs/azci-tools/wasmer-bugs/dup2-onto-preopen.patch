@@ -1,0 +1,147 @@
+VIRTUAL_ROOT_FD was 3, the guest's root preopen, so the engine refused dup2 onto any preopen (ENOTSUP) to keep its root lookups working. libuv's posix_spawn file actions park a stdio fd at fd 3, so CMake started no child. VIRTUAL_ROOT_FD now lies above MAX_FD where no guest fd can be; the guest's fd 3 stays the root preopen from create_rootfd and can be replaced like any fd. fdstat reports Kind::Root as a directory. Tests in lib/wasix/tests/preopen_rights.rs.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after prestat-stdio-badf.patch.
+
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 2473fea..310927c 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -38,7 +38,7 @@ use crate::{
+     state::{Stderr, Stdin, Stdout},
+ };
+ use futures::{Future, future::BoxFuture};
+-use tracing::{debug, trace, warn};
++use tracing::{debug, trace};
+ use virtual_fs::{
+     ArcFileSystem, FileSystem, FsError, MountFileSystem, OpenOptions, OverlayFileSystem,
+     TmpFileSystem, VirtualFile, limiter::DynFsMemoryLimiter,
+@@ -114,7 +114,13 @@ impl Future for FlushPoller {
+ /// This is especially important for fuse mounting journals which
+ /// use the same syscalls as a normal WASI application but do not
+ /// run the libc initialization logic
+-pub const VIRTUAL_ROOT_FD: WasiFd = 3;
++///
++/// The value lies above [`MAX_FD`], outside the numbers a guest can
++/// allocate or `dup2` onto, so it always means the root. The guest's own
++/// fd 3 is the root preopen that `create_rootfd` makes; like every other
++/// fd it can be replaced with `dup2` (posix_spawn file actions in libuv
++/// park stdio fds at 3), and the engine's path lookups keep working.
++pub const VIRTUAL_ROOT_FD: WasiFd = WasiFd::MAX - 1;
+ 
+ /// The root inode and stdio inodes are the first inodes in the
+ /// file system tree
+@@ -1976,7 +1982,7 @@ impl WasiFs {
+         Ok(Fdstat {
+             fs_filetype: match deref {
+                 Kind::File { .. } => Filetype::RegularFile,
+-                Kind::Dir { .. } => Filetype::Directory,
++                Kind::Dir { .. } | Kind::Root { .. } => Filetype::Directory,
+                 Kind::Symlink { .. } => Filetype::SymbolicLink,
+                 Kind::Socket { socket } => match &socket.inner.protected.read().unwrap().kind {
+                     InodeSocketKind::TcpStream { .. } => Filetype::SocketStream,
+@@ -2317,14 +2323,6 @@ impl WasiFs {
+                 return Ok(None);
+             }
+ 
+-            if let Some(target_fd) = fd_map.get(dst)
+-                && !target_fd.is_stdio
+-                && target_fd.inode.is_preopened
+-            {
+-                warn!("Refusing dup2({src}, {dst}) because FD {dst} is pre-opened");
+-                return Err(Errno::Notsup);
+-            }
+-
+             let new_fd_entry = Fd {
+                 inner: FdInner {
+                     offset: fd_entry.inner.offset.clone(),
+@@ -3219,6 +3217,35 @@ mod tests {
+         assert_eq!(parent_before.inner.fd_flags, parent_after.inner.fd_flags);
+     }
+ 
++    /// A guest's fd 3 is the root preopen, but the engine finds the root
++    /// through `VIRTUAL_ROOT_FD`, so a dup2 onto fd 3 is allowed and leaves
++    /// path lookups from the root working.
++    #[tokio::test]
++    async fn dup2_onto_the_root_preopen_keeps_the_virtual_root() {
++        let store = Store::default();
++        let env = WasiEnvBuilder::new("test")
++            .engine(store.engine().clone())
++            .build()
++            .unwrap();
++        let fs = &env.state.fs;
++        assert!(VIRTUAL_ROOT_FD > MAX_FD);
++        assert!(fs.get_fd(3).unwrap().inode.is_preopened);
++        assert_eq!(fs.fdstat(3).unwrap().fs_filetype, Filetype::Directory);
++
++        let child = fs.fork();
++        assert!(child.dup2_for_spawn(__WASI_STDIN_FILENO, 3).is_ok());
++        assert!(child.get_fd(3).unwrap().is_stdio);
++        assert_eq!(child.prestat_fd(3).unwrap_err(), Errno::Badf);
++        assert!(child.get_fd(VIRTUAL_ROOT_FD).unwrap().inode.is_preopened);
++        child
++            .get_inode_at_path(&env.state.inodes, VIRTUAL_ROOT_FD, "/", true)
++            .unwrap();
++
++        assert!(fs.dup2_at(__WASI_STDOUT_FILENO, 3).is_ok());
++        assert!(fs.get_fd(3).unwrap().is_stdio);
++        assert!(fs.get_fd_inode(VIRTUAL_ROOT_FD).unwrap().is_preopened);
++    }
++
+     #[tokio::test]
+     async fn spawn_dup2_rejects_a_file_without_an_open_handle() {
+         let store = Store::default();
+diff --git a/lib/wasix/tests/preopen_rights.rs b/lib/wasix/tests/preopen_rights.rs
+index e24993f..3d75402 100644
+--- a/lib/wasix/tests/preopen_rights.rs
++++ b/lib/wasix/tests/preopen_rights.rs
+@@ -27,6 +27,7 @@ const GUEST: &str = r#"
+   (import "wasi_snapshot_preview1" "fd_prestat_get" (func $fd_prestat_get (param i32 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "fd_prestat_dir_name" (func $fd_prestat_dir_name (param i32 i32 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
++  (import "wasi_snapshot_preview1" "fd_renumber" (func $fd_renumber (param i32 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "fd_readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+   (import "wasi_snapshot_preview1" "path_create_directory" (func $path_create_directory (param i32 i32 i32) (result i32)))
+@@ -42,6 +43,7 @@ const GUEST: &str = r#"
+   (export "fd_prestat_get" (func $fd_prestat_get))
+   (export "fd_prestat_dir_name" (func $fd_prestat_dir_name))
+   (export "fd_read" (func $fd_read))
++  (export "fd_renumber" (func $fd_renumber))
+   (export "fd_readdir" (func $fd_readdir))
+   (export "path_open" (func $path_open))
+   (export "path_create_directory" (func $path_create_directory))
+@@ -731,3 +733,35 @@ fn fd_prestat_get_on_stdio_is_badf() {
+         Errno::Success
+     );
+ }
++
++/// fd 3 is the root preopen, and a guest may replace it like any other fd.
++/// libuv's posix_spawn file actions park a stdio fd at fd 3 with dup2, and
++/// CMake started no child while the engine refused that with ENOTSUP. After
++/// the replacement fd 3 is no longer a preopen. Absolute paths still
++/// resolve, because the engine finds the root by a handle no guest can use.
++#[test]
++fn fd_renumber_onto_the_root_preopen() {
++    let mut guest = Guest::new();
++    let input = guest.preopen("input");
++    assert_eq!(
++        guest.call(
++            "fd_renumber",
++            &[Value::I32(0), Value::I32(VIRTUAL_ROOT_FD)]
++        ),
++        Errno::Success
++    );
++    assert_eq!(
++        guest.call(
++            "fd_prestat_get",
++            &[Value::I32(VIRTUAL_ROOT_FD), Value::I32(OUT as i32)]
++        ),
++        Errno::Badf
++    );
++    assert_eq!(
++        guest.path_open(input, "/input/target.txt", Oflags::empty(), Rights::FD_READ),
++        Errno::Success
++    );
++    let fd = guest.opened_fd();
++    assert_eq!(guest.fd_read(fd), Errno::Success);
++    assert_eq!(guest.read_u32(OUT) as usize, TARGET_CONTENTS.len());
++}
