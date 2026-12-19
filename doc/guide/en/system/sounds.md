@@ -32,15 +32,13 @@ default-search-keys:
 
 ## Introduction
 
-An app asks for a sound by what it MEANS, and the platform plays what it itself plays for that:
+Request semantic system sounds with `CallbackInfo::play_system_sound`:
 
 ```rust
 info.play_system_sound(SystemSound::TabChange);
 ```
 
-No audio file is bundled and none is played: a tab change on Android is the click of the "Touch sounds" setting, an error is the system's "invalid key" sound, a notification is the tone the user chose for notifications, and a meaning the platform has no sound for plays nothing and SAYS so. The vocabulary is the one of [haptics](../events/pointer.md) (`play_haptic`), and the two pair: on iOS, where a tab change has no sound by design, the same call is the selection tap.
-
-A callback pays one push for the call. The sound is decided and played at the end of the outermost event pass, or of the timer turn when a timer callback asked for it (a fling's momentum is a timer), so a callback that fires per page of a fling or per frame of a drag costs nothing and does not stack.
+No audio assets are bundled: each platform maps semantic meanings to its own system sound effect (or returns `none:no-system-route`), paired with `play_haptic` from [haptics](../events/pointer.md). Requests coalesce per callback or timer pass and trigger once at the end of the pass.
 
 ## The meanings
 

@@ -30,21 +30,14 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* Copy, cut, and paste of plain text work on every supported platform. Styled-text round-trip and HTML clipboard formats are partially implemented; the public API is stable.
-
-Clipboard access happens from inside callbacks via `CallbackInfo` helper
-methods. When the user presses paste, the platform reads the system clipboard
-first, stages the content, then runs your paste callback so you can inspect or
-override what gets inserted. Copy and cut go the other way: your callback can
-queue a `ClipboardContent`, and the platform commits it to the OS clipboard
-once the callback batch completes.
+Callbacks read and write clipboard data through `CallbackInfo`. During paste events, the platform stages clipboard data before running callbacks; during copy or cut events, callbacks can inspect or replace the queued `ClipboardContent` before it is committed to the OS clipboard.
 
 ```rust,no_run
 use azul::prelude::*;
 
 extern "C" 
 fn on_paste(_data: RefAny, info: CallbackInfo) -> Update {
-    if let Some(content) = info.get_clipboard_content() {
+    if let Some(content) = info.get_clipboard_content().into_option() {
         println!("about to paste: {:?}", content.plain_text.as_str());
     }
     Update::DoNothing
@@ -53,13 +46,17 @@ fn on_paste(_data: RefAny, info: CallbackInfo) -> Update {
 
 ## Data model
 
-`ClipboardContent` is the unit of currency for every clipboard operation. It
-carries plain text plus an ordered list of styled runs.
+`ClipboardContent` carries plain text, styled text runs, optional HTML, file paths, images, links, and concealed flags:
 
 ```rust,ignore
 pub struct ClipboardContent {
     pub plain_text: AzString,
     pub styled_runs: StyledTextRunVec,
+    pub html: OptionString,
+    pub files: StringVec,
+    pub image: OptionClipboardImage,
+    pub link: OptionClipboardLink,
+    pub concealed: bool,
 }
 
 pub struct StyledTextRun {
@@ -72,20 +69,18 @@ pub struct StyledTextRun {
 }
 ```
 
-Today only `plain_text` is written to the OS clipboard. Build the styled runs
-now if you want to be ready for the rich-text path.
+Both `plain_text` and rich clipboard payloads (`styled_runs`, `html`, `image`, `files`) round-trip through the platform clipboard bridge.
 
 ## Reading the clipboard during paste
 
-`CallbackInfo::get_clipboard_content` returns the staged paste content while a
-paste callback is running. Outside of paste it returns `None`.
+`CallbackInfo::get_clipboard_content()` returns `OptionClipboardContent` during a paste event (or use `get_system_clipboard()` to read directly):
 
 ```rust,no_run
 use azul::prelude::*;
 
 extern "C" 
 fn block_long_pastes(_data: RefAny, info: CallbackInfo) -> Update {
-    let Some(content) = info.get_clipboard_content() else {
+    let Some(content) = info.get_clipboard_content().into_option() else {
         return Update::DoNothing;
     };
 
@@ -99,44 +94,29 @@ fn block_long_pastes(_data: RefAny, info: CallbackInfo) -> Update {
 
 ## Overriding what gets copied
 
-`CallbackInfo::set_clipboard_content` queues a `ClipboardContent` for the
-current hit node, so a Copy callback can transform the selected text before
-the OS clipboard receives it.
+`CallbackInfo::set_clipboard_content` queues a `ClipboardContent` replacement for the active copy/cut operation:
 
 ```rust,no_run
 use azul::prelude::*;
 
 extern "C" 
-fn rewrite_copy(_data: RefAny, info: CallbackInfo) -> Update {
+fn rewrite_copy(_data: RefAny, mut info: CallbackInfo) -> Update {
     info.set_clipboard_content(ClipboardContent {
         plain_text: "[copied via my-app]".into(),
         styled_runs: StyledTextRunVec::from_vec(vec![]),
+        ..Default::default()
     });
     Update::DoNothing
 }
 ```
 
-For the cut path, `CallbackInfo::set_cut_content` mirrors the copy helper.
-Both helpers also exist in their explicit-target form,
-`CallbackInfo::set_copy_content(target, content)` and
-`CallbackInfo::set_cut_content(target, content)`, when you need to override
-clipboard content for a node other than the one that fired the callback.
+For explicit target nodes, call `CallbackInfo::set_copy_content(target, content)` or `CallbackInfo::set_cut_content(target, content)`.
 
 ## Inspecting before commit
 
-`CallbackInfo::inspect_copy_changeset(target)` and
-`CallbackInfo::inspect_cut_changeset(target)` peek at whatever has been
-queued so far for a given node, before the platform pushes it to the OS. Use
-them when one callback wants to react to a change another callback already
-queued (for example, to log the final text or to veto the operation by
-overwriting it with empty content).
+`CallbackInfo::inspect_copy_changeset(target)` and `CallbackInfo::inspect_cut_changeset(target)` return the `OptionClipboardContent` currently queued for `target` before it is committed to the OS clipboard.
 
 ## Common pitfalls
 
-- Calling `get_clipboard_content` outside a paste callback returns `None`. The
-  manager only stages content while a paste is in flight.
-- Set methods are queued, not synchronous. The platform writes to the OS
-  clipboard once the callback batch completes. Don't assume the OS clipboard
-  reflects your change inside the same callback.
-- Styled runs are accepted but not yet committed. Only `plain_text` reaches
-  another application today.
+- `get_clipboard_content()` only holds staged paste data while a paste event is active (`get_system_clipboard()` reads the OS clipboard directly).
+- `set_clipboard_content`, `set_copy_content`, and `set_cut_content` queue changes committed after the callback batch finishes, so the OS clipboard updates after the callback returns.
