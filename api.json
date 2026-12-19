@@ -173589,6 +173589,11 @@
                                         "The pane was let go (or a key, a tap on the grip, settled it): `size` is where it stays,",
                                         "the detents already snapped to."
                                     ]
+                                },
+                                "Collapsed": {
+                                    "doc": [
+                                        "The foot row \"Collapse\" of a right pane was clicked: the app closes the pane (as its own cross does)."
+                                    ]
                                 }
                             }
                         ],

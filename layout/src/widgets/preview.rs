@@ -107,6 +107,9 @@ pub const PREVIEW_HELP_CLASS: &str = "__azul-native-preview-help";
 pub const PREVIEW_BANNER_CLASS: &str = "__azul-native-preview-banner";
 /// The popover of a detail or of a banner's details.
 pub const PREVIEW_POPOVER_CLASS: &str = "__azul-native-preview-popover";
+/// The foot row "Collapse >" of a right pane: it mirrors the left sidebar's "< Collapse sidebar" and closes the pane
+/// ([`PreviewEventKind::Collapsed`]).
+pub const PREVIEW_COLLAPSE_CLASS: &str = "__azul-native-preview-collapse";
 
 /// What happened on the Preview.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -117,6 +120,8 @@ pub enum PreviewEventKind {
     /// The pane was let go (or a key, a tap on the grip, settled it): `size` is where it stays,
     /// the detents already snapped to.
     Settled,
+    /// The foot row "Collapse" of a right pane was clicked: the app closes the pane (as its own cross does).
+    Collapsed,
 }
 
 /// One report of the Preview.
@@ -997,6 +1002,48 @@ fn styled(mut dom: Dom, css: &str) -> Dom {
     dom
 }
 
+/// The foot row of a right pane, as the left sidebar's foot row mirrored: 28 px under a hairline, "Collapse" at the left (12 px in), the
+/// chevron at the right end (8 px in). The whole row is one button; a click reports [`PreviewEventKind::Collapsed`]. A bottom pane has no
+/// foot row (its grip and the app's cross close it).
+fn collapse_row(state: &RefAny) -> Dom {
+    let name = AzString::tr("azul-preview-collapse");
+    let words = styled(
+        Dom::create_p_with_text(name.clone()),
+        "flex-grow: 1; min-width: 0px; margin: 0px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;",
+    );
+    let chevron = styled(
+        Dom::create_icon(AzString::from("chevron_right")),
+        "font-size: 16px; width: 16px; text-align: center; flex-shrink: 0; color: system:secondary-text;",
+    );
+    styled(
+        Dom::create_div().with_children(DomVec::from_vec(alloc::vec![words, chevron])),
+        "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; box-sizing: border-box; width: 100%; height: 28px; \
+         padding: 0px 8px 0px 12px; border-top: 1px solid system:separator; cursor: pointer; \
+         :hover { background: rgba(127, 127, 127, 0.14); } :active { background: rgba(127, 127, 127, 0.22); } \
+         :focus-visible { box-shadow: inset 0px 0px 0px 2px #4a8be8; }",
+    )
+    .with_ids_and_classes(classes(&[PREVIEW_COLLAPSE_CLASS]))
+    .with_accessibility_info(AccessibilityInfo::named(name.as_str(), AccessibilityRole::PushButton))
+    .with_tab_index(TabIndex::Auto)
+    .with_callbacks(
+        alloc::vec![
+            // a press on the row is the row's: the drag of the border strip under its left end must not begin
+            cb(EventFilter::Hover(HoverEventFilter::MouseDown), RefAny::new(()), on_button_press),
+            cb(EventFilter::Hover(HoverEventFilter::TouchStart), RefAny::new(()), on_button_press),
+            cb(EventFilter::Hover(HoverEventFilter::Click), state.clone(), on_collapse),
+        ]
+        .into(),
+    )
+}
+
+/// The foot row clicked: the app is told, and it closes the pane.
+extern "C" fn on_collapse(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some(mut st) = data.downcast_mut::<DragState>() else {
+        return Update::DoNothing;
+    };
+    report(&mut st, info, PreviewEventKind::Collapsed)
+}
+
 fn cb(filter: EventFilter, data: RefAny, f: extern "C" fn(RefAny, CallbackInfo) -> Update) -> CoreCallbackData {
     CoreCallbackData {
         event: filter,
@@ -1176,6 +1223,8 @@ fn build(i: Preview) -> Dom {
         );
     }
 
+    // the foot row "Collapse" is offered where an app listens: a click is a report the app answers by closing the pane
+    let listens = matches!(on_event, OptionPreviewOnEvent::Some(_));
     let state = RefAny::new(DragState {
         on_event,
         edge,
@@ -1320,6 +1369,9 @@ fn build(i: Preview) -> Dom {
         pane_kids.extend(strip_grip);
     }
     pane_kids.push(content);
+    if !bottom && listens {
+        pane_kids.push(collapse_row(&state));
+    }
 
     let pane_css = if bottom {
         format!(

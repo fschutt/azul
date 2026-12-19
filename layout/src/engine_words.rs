@@ -72,6 +72,7 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-graph-output", "Output", "Ausgang"),
     ("azul-preview-title", "Preview", "Vorschau"),
     ("azul-preview-resize", "Resize", "Gr\u{00F6}\u{00DF}e \u{00E4}ndern"),
+    ("azul-preview-collapse", "Collapse", "Einklappen"),
     // the data table: a German word is a label, a noun or an infinitive, and needs no pronoun
     ("azul-table-filter", "Filter", "Filter"),
     ("azul-table-filter-of", "Filter {title}", "{title} filtern"),
