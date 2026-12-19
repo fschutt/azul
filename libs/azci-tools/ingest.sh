@@ -270,6 +270,8 @@ def provenance(t):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
     # a file of ours that goes into a package built from an archive has its own list: it is a file of this project, and a patch changes a program of somebody else
     record = {"base": base, "patches": patches}
+    if t.get("crate_patches"):  # crates.io crates of the program's Cargo.lock, patched by build_cargo (patch_crates)
+        record["crate_patches"] = [{k: c.get(k, "") for k in ("crate", "version", "file", "sha384", "upstream", "why")} for c in t["crate_patches"]]
     if t.get("added"):
         record["added"] = [{"file": a["file"], "sha384": a["sha384"], "to": a["to"], "why": a["why"]} for a in t["added"]]
     if "publisher" in t:  # a package of a third party: who published it, which license, which upstream source
@@ -277,9 +279,9 @@ def provenance(t):
     return record
 
 
-def apply_patches(t, folder):
-    """Applies the tool's patches in order. One that no longer fits stops the build."""
-    for p in t.get("patches", []):
+def apply_patches(t, folder, patches=None):
+    """Applies the tool's patches in order (or the given ones). One that no longer fits stops the build."""
+    for p in t.get("patches", []) if patches is None else patches:
         path = REPO / p["file"]
         got = hashlib.sha384(path.read_bytes()).hexdigest()
         if got != p["sha384"]:
@@ -322,10 +324,59 @@ def build_native(t):
     return path
 
 
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def lock_packages(text):
+    """The [[package]] entries of a Cargo.lock, each as a dict of its keys name, version, source and checksum (Python 3.10 has no tomllib)."""
+    return [dict(re.findall(r'^(name|version|source|checksum) = "([^"]*)"$', block, re.M)) for block in text.split("[[package]]")[1:]]
+
+
+def patch_crates(t, src, env):
+    """"crate_patches": [{"crate", "version", "file", "sha384", "upstream", "why"}], one crates.io crate of the program's Cargo.lock per entry, changed by
+    our patch. `cargo fetch --locked` loads every crate of the lock, and cargo checks each against its checksum there. Each patched crate's .crate
+    file is checked against the lock once more, unpacked next to the checkout, patched, and given to cargo as [patch.crates-io] on its command
+    line, so Cargo.toml stays as upstream has it. Returns those cargo arguments. The build after it runs offline."""
+    entries = t.get("crate_patches", [])
+    if not entries:
+        return []
+    p = subprocess.run(["cargo", "fetch", "--locked"], cwd=src, env=env, capture_output=True, timeout=1800)
+    if p.returncode:
+        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+        raise RuntimeError("cargo fetch --locked failed")
+    lock = lock_packages((src / "Cargo.lock").read_text())
+    home = pathlib.Path(env.get("CARGO_HOME") or pathlib.Path.home() / ".cargo")
+    top = src.parent / (t["name"] + "-crates")  # outside the checkout, or cargo takes a crate for a member of its workspace
+    shutil.rmtree(top, ignore_errors=True)
+    top.mkdir(parents=True)
+    args = []
+    for c in entries:
+        name, version = c["crate"], c["version"]
+        locked = [x for x in lock if x.get("name") == name and x.get("version") == version]
+        if len(locked) != 1 or locked[0].get("source") != CRATES_IO or not locked[0].get("checksum"):
+            have = ", ".join(x.get("version", "?") for x in lock if x.get("name") == name) or "none"
+            raise RuntimeError(f"crate_patches {name} {version}: Cargo.lock has no crates.io entry of that version with a checksum (versions in the lock: {have})")
+        crates = sorted(home.glob(f"registry/cache/*/{name}-{version}.crate"))
+        good = [f for f in crates if sha256(f) == locked[0]["checksum"]]
+        if not good:
+            raise RuntimeError(f"crate_patches {name} {version}: no fetched .crate has the lock's sha256 {locked[0]['checksum']} ({len(crates)} found)")
+        prefix = f"{name}-{version}/"
+        with tarfile.open(good[0], "r:gz") as tar:
+            for m in tar.getmembers():
+                parts = pathlib.PurePosixPath(m.name).parts
+                if not (m.isfile() or m.isdir()) or m.name.startswith("/") or ".." in parts or not (m.name + "/").startswith(prefix):
+                    raise RuntimeError(f"crate_patches {name} {version}: the .crate holds {m.name!r}")
+            tar.extractall(top)
+        dest = top / f"{name}-{version}"
+        apply_patches(t, dest, [c])
+        args += ["--config", f"patch.crates-io.{name}.path={json.dumps(str(dest))}"]
+    return args
+
+
 def build_cargo(t):
     """A Rust program for WASIX: the pinned commit, our patches, then plain cargo with the
     WASIX rustc. (cargo wasix would swap crates.io for a registry of older crates.)
-    "cargo": {"args": [cargo arguments], "bin": the program}."""
+    "cargo": {"args": [cargo arguments], "bin": the program}; "crate_patches" (optional): see patch_crates."""
     # outside our repository, or cargo takes the folder for a member of our workspace
     base, src = t["base"], pathlib.Path(os.environ["AZCI_WORK"]) / "cargo" / t["name"]
     if not src.exists():
@@ -353,7 +404,10 @@ def build_cargo(t):
                CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs}')
     env.pop("GH_TOKEN", None)  # the project's build scripts do not get the token
     env.pop("GITHUB_TOKEN", None)
-    p = subprocess.run(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *t["cargo"]["args"]],
+    patched = patch_crates(t, src, env)
+    if patched:
+        env["CARGO_NET_OFFLINE"] = "true"  # every crate was fetched and checked above: the build reads nothing from the network
+    p = subprocess.run(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched, *t["cargo"]["args"]],
                        cwd=src, env=env, capture_output=True, timeout=3600)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)

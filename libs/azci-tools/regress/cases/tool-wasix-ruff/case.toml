@@ -1,0 +1,22 @@
+id = "tool-wasix-ruff"
+title = "the smoke test of tools.json for wasix-ruff 0.17.5 still gives what it expects"
+guards = ["wasix-ruff"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wasix-ruff"]
+network = false
+
+[run]
+setup = "mkdir -p py/pkg; printf 'import os\\nprint(os.sep)\\n' > py/a.py; printf 'x = 1\\n' > py/pkg/b.py"
+command = "\"{wasmer}\" run --env NO_COLOR=1 --volume '{work}:/w' \"$AZCI_TOOL_WASIX_RUFF\" -- check --isolated --no-cache --select E9 /w/py"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["All checks passed!"]
+
+[stock]
+result = "unknown"

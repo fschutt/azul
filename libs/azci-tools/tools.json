@@ -1792,6 +1792,68 @@
         {"file": "libs/azci-tools/wasix-libc/patches/0012-statvfs-statfs-report-a-pseudo-file-system-instead-o.patch", "sha384": "3c155adb97a2b797f0ba866620593faca8b56dc62f591396c590bff7b5344189622cdc37efabec3fba6aac6b663ecac3", "upstream": "https://github.com/fschutt/wasix-libc/pull/12", "why": "statvfs and fstatvfs failed with ENOSYS and statfs/fstatfs were stubs; they now report a pseudo file system as Linux does for proc: block size 4096, NAME_MAX, fsid = st_dev, f_type WASX, all counts 0."}
       ],
       "smoke": {"note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer", "expect": "smoke: 2 of 2 programs ok"}
+    },
+    {
+      "name": "wasix-ruff",
+      "version": "0.17.5",
+      "license": {
+        "spdx": "MIT",
+        "files": "LICENSE of the tag (it also carries the notices of the code that ruff took from other projects)",
+        "sha256": {
+          "LICENSE": "2597d854122b77ddc71971564ca2350a37608575ce324adc5650a2b2051c8f18"
+        }
+      },
+      "needed_by": "Python projects: ruff check and ruff format as CI steps in the engine. Ticket RUFFUV7: check and format of flask 3.1.3 and of ruff's own fixtures give the same output and exit codes as native ruff 0.17.5, except the EXE001/EXE002 lines. Built by ingest.sh (cargo) with the WASIX rustc v2026-09-18.1 (1.97); 0.17.6 needs Rust 1.98",
+      "why": "ruff reports no EXE001/EXE002 on WASIX: it reads the executable bit only under cfg(unix) (ledger L-RUFF-EXE). The engine says isatty is 1 for a pipe until fschutt/wasmer#20 is in it, so ruff writes colour codes into piped output: CI steps set NO_COLOR=1, as the smoke does (ledger L-STDIO-ISATTY).",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/astral-sh/ruff",
+        "ref": "0.17.5",
+        "commit": "c91de8a012cb87efe279b762020a0d28dd75ddb5"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/ruff/patches/0001-wasix-cfg-gates-as-on-unix.patch",
+          "sha384": "f5246c98e9680c80c6a4ba14164939340e8f48030890796dee6a54fed50c35e877c616808fb5211a4038b66853289093",
+          "upstream": "",
+          "why": "ruff's gates for the browser build test target_arch=\"wasm32\" or target_family=\"wasm\", which WASIX also matches: rayon was left out (E0599 par_iter), the cwd was \".\" (paths came out absolute), etcetera was missing and the cache had no permissions value. The gates now also need target_os=\"unknown\"."
+        }
+      ],
+      "crate_patches": [
+        {
+          "crate": "ignore",
+          "version": "0.4.33",
+          "file": "libs/azci-tools/ruff/patches/ignore-0.4.33-entries-on-wasi.patch",
+          "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
+          "upstream": "",
+          "why": "ignore 0.4.33 returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so ruff found no file. The entry takes its type from the read_dir entry or from fs::metadata, as on windows without the stored metadata."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "-p",
+          "ruff",
+          "--bin",
+          "ruff"
+        ],
+        "bin": "ruff"
+      },
+      "smoke": {
+        "flags": [
+          "--env",
+          "NO_COLOR=1"
+        ],
+        "args": [
+          "check",
+          "--isolated",
+          "--no-cache",
+          "--select",
+          "E9",
+          "/src/libs/azci-tools/regress"
+        ],
+        "expect": "All checks passed!",
+        "mount_source": true
+      }
     }
   ]
 }

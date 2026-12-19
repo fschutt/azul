@@ -372,7 +372,7 @@ def provenance(t, label):
         sys.exit(f"{label}: {why}. Nothing was uploaded.")
 
     p = t.get("provenance")
-    if not isinstance(p, dict) or not {"base", "patches"} <= set(p) <= {"base", "patches", "publisher"}:
+    if not isinstance(p, dict) or not {"base", "patches"} <= set(p) <= {"base", "patches", "publisher", "crate_patches"}:
         refuse("no provenance with base and patches (make ingest.json with the current ingest.sh)")
     if "publisher" in p:
         publisher_problem = publisher_refusal(p["publisher"])
@@ -388,7 +388,13 @@ def provenance(t, label):
         refuse("provenance.base needs repo, ref and commit (commit may be null), and an overlay the same three")
     if not isinstance(p["patches"], list):
         refuse("provenance.patches must be a list; an empty one means the original")
-    for patch in p["patches"]:
+    crates = p.get("crate_patches", [])  # a cargo row: crates.io crates of its Cargo.lock that ingest.sh patched (one crate and version each)
+    if not isinstance(crates, list) or "crate_patches" in p and not crates:
+        refuse("provenance.crate_patches must be a non-empty list when it is there")
+    for patch in crates:
+        if not isinstance(patch, dict) or set(patch) != {"crate", "version", "file", "sha384", "upstream", "why"} or not patch["crate"] or not patch["version"]:
+            refuse("a crate patch needs crate, version, file, sha384, upstream and why")
+    for patch in p["patches"] + [{k: v for k, v in c.items() if k not in ("crate", "version")} for c in crates]:
         if not isinstance(patch, dict) or set(patch) != {"file", "sha384", "upstream", "why"}:
             refuse("a patch needs file, sha384, upstream and why")
         if not patch["why"] or "\n" in patch["why"]:

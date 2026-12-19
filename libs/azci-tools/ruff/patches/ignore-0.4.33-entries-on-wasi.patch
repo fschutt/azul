@@ -1,0 +1,46 @@
+--- a/src/walk.rs
++++ b/src/walk.rs
+@@ -371,18 +371,14 @@
+         })
+     }
+ 
+-    // Placeholder implementation to allow compiling on non-standard platforms
+-    // (e.g. wasm32).
++    // Other platforms (WASI, WASIX): the entry needs no inode or metadata.
+     #[cfg(not(any(windows, unix)))]
+     fn from_entry_os(
+         depth: usize,
+         ent: &fs::DirEntry,
+         ty: fs::FileType,
+     ) -> Result<DirEntryRaw, Error> {
+-        Err(Error::Io(io::Error::new(
+-            io::ErrorKind::Other,
+-            "unsupported platform",
+-        )))
++        Ok(DirEntryRaw { path: ent.path(), ty, follow_link: false, depth })
+     }
+ 
+     #[cfg(windows)]
+@@ -421,18 +417,16 @@
+         })
+     }
+ 
+-    // Placeholder implementation to allow compiling on non-standard platforms
+-    // (e.g. wasm32).
++    // Other platforms (WASI, WASIX): the file type comes from the metadata.
+     #[cfg(not(any(windows, unix)))]
+     fn from_path(
+         depth: usize,
+         pb: PathBuf,
+         link: bool,
+     ) -> Result<DirEntryRaw, Error> {
+-        Err(Error::Io(io::Error::new(
+-            io::ErrorKind::Other,
+-            "unsupported platform",
+-        )))
++        let md = fs::metadata(&pb)
++            .map_err(|err| Error::Io(err).with_depth(depth).with_path(&pb))?;
++        Ok(DirEntryRaw { path: pb, ty: md.file_type(), follow_link: link, depth })
+     }
+ }
+ 

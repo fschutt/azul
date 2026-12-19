@@ -1,0 +1,59 @@
+--- a/crates/ruff/src/cache.rs
++++ b/crates/ruff/src/cache.rs
+@@ -48,6 +48,8 @@
+         };
+         #[cfg(windows)]
+         let permissions: u32 = metadata.permissions().readonly().into();
++        #[cfg(not(any(unix, windows)))]
++        let permissions: u32 = metadata.permissions().readonly().into();
+ 
+         Ok(FileCacheKey {
+             file_last_modified: FileTime::from_last_modification_time(&metadata),
+--- a/crates/ruff/src/commands/add_noqa.rs
++++ b/crates/ruff/src/commands/add_noqa.rs
+@@ -3,7 +3,7 @@
+ 
+ use anyhow::Result;
+ use log::{debug, error};
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+ use rayon::prelude::*;
+ 
+ use ruff_linter::SuppressionKind;
+--- a/crates/ruff/src/commands/check.rs
++++ b/crates/ruff/src/commands/check.rs
+@@ -7,7 +7,7 @@
+ use colored::Colorize;
+ use ignore::Error;
+ use log::{debug, warn};
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+ use rayon::prelude::*;
+ use ruff_linter::message::create_panic_diagnostic;
+ use ruff_python_ast::{SourceType, TomlSourceType};
+--- a/crates/ruff_db/Cargo.toml
++++ b/crates/ruff_db/Cargo.toml
+@@ -51,7 +51,7 @@
+ which = { workspace = true, optional = true }
+ zip = { workspace = true }
+ 
+-[target.'cfg(not(target_arch="wasm32"))'.dependencies]
++[target.'cfg(not(all(target_arch="wasm32", target_os="unknown")))'.dependencies]
+ etcetera = { workspace = true, optional = true }
+ 
+ [target.'cfg(target_arch="wasm32")'.dependencies]
+--- a/crates/ruff_linter/src/fs.rs
++++ b/crates/ruff_linter/src/fs.rs
+@@ -7,10 +7,10 @@
+ 
+ /// Return the current working directory.
+ ///
+-/// On WASM this just returns `.`. Otherwise, defer to [`path_absolutize::path_dedot::CWD`].
++/// In the browser (wasm32-unknown-unknown) this just returns `.`. Otherwise, defer to [`path_absolutize::path_dedot::CWD`].
+ pub(crate) fn get_cwd() -> &'static Path {
+     cfg_select! {
+-        target_arch = "wasm32" => Path::new("."),
++        all(target_arch = "wasm32", target_os = "unknown") => Path::new("."),
+         _ => path_absolutize::path_dedot::CWD.as_path(),
+     }
+ }

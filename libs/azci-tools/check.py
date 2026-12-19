@@ -2,7 +2,7 @@
 """check.py: the checks of libs/azci-tools that need no engine and no network. Run it before a landing and after a change of tools.json or patches.json.
     python3 libs/azci-tools/check.py
 Checks: every .sh passes `bash -n`; every .py parses; tools.json and patches.json are JSON; every .toml parses; each patch file of tools.json exists and its
-sha384 equals the one in tools.json; every file that patches.json names under wasmer-bugs/ or experiments/ exists; the cases of tools match tools.json
+sha384 equals the one in tools.json (crate_patches too: one crate and one exact version per entry, cargo rows only); every file that patches.json names under wasmer-bugs/ or experiments/ exists; the cases of tools match tools.json
 (gen_tool_cases.py --check); every row of a package of a third party ("publisher") is complete, names the file that its sha256 pins, and is past the 14-day floor
 of the supply chain (or has an owner's entry in scripts/supply-chain/cooldown-approved.toml); every row name is unique; every `guards` id of a case is a patch of patches.json, a tool or patch of tools.json or a `learnings:` reference
 (an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent). Exit 1 when a check fails."""
@@ -62,6 +62,34 @@ for t in tools["tools"]:
         names.add(p.get("name") or f.stem)
         if p.get("sha384") and hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
             fail(f"tools.json {t['name']}: sha384 of {p['file']} differs")
+# crate_patches (a cargo row): one crates.io crate per entry, at the version of the program's Cargo.lock (ingest checks the lock and the .crate
+# checksum), changed by a patch file known by its sha384.
+for t in tools["tools"]:
+    cp = t.get("crate_patches")
+    if cp is None:
+        continue
+    if "cargo" not in t or not isinstance(cp, list) or not cp:
+        fail(f"tools.json {t['name']}: crate_patches is a non-empty list, and only a row with cargo has it")
+        continue
+    seen = set()
+    for c in cp:
+        if not isinstance(c, dict) or not {"crate", "version", "file", "sha384", "upstream"} <= set(c) <= {"crate", "version", "file", "sha384", "upstream", "why"}:
+            fail(f"tools.json {t['name']}: each crate_patches entry has crate, version, file, sha384, upstream and may have why: {c!r}")
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", str(c["crate"])) or not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", str(c["version"])):
+            fail(f"tools.json {t['name']}: crate_patches {c['crate']!r} {c['version']!r}: one crate name and one exact version")
+        if c["crate"] in seen:
+            fail(f"tools.json {t['name']}: crate_patches has {c['crate']} twice (one entry per crate)")
+        seen.add(c["crate"])
+        f = repo / c["file"]
+        if not f.exists():
+            fail(f"tools.json {t['name']}: crate patch file {c['file']} is missing")
+            continue
+        n += 1
+        patch_paths.append(c["file"])
+        names.add(f.stem)
+        if hashlib.sha384(f.read_bytes()).hexdigest() != c["sha384"]:
+            fail(f"tools.json {t['name']}: sha384 of {c['file']} differs")
 for t in tools["tools"]:
     for a in t.get("added", []):
         f = repo / a["file"]
