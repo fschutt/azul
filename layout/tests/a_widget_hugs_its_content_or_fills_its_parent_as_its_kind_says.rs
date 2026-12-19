@@ -121,3 +121,15 @@ fn a_chip_is_as_wide_as_its_label_and_cross_in_a_block_parent() {
     }
 }
 
+#[test]
+fn a_drop_down_fills_the_content_box_of_a_block_parent() {
+    for look in LOOKS {
+        let stage = stand(look, || {
+            DropDown::new(vec![s("English"), s("German"), s("French")].into()).with_selected(1).dom()
+        });
+        let (x, _, width, _) = stage.root();
+        assert!((x - MARGIN).abs() < 0.5, "{look}: it starts at the parent's left edge");
+        assert!((width - STAGE).abs() < 0.5, "{look}: it is {width} px wide, the parent {STAGE} px");
+    }
+}
+
