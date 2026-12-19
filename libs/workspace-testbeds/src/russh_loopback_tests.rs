@@ -156,7 +156,12 @@ impl TestServer {
     /// `seed` makes the host key (two servers with two seeds show two keys). `kex_only`: the exchanges
     /// the server offers (`None`: everything this build has).
     fn start(seed: u8, authorized: &[String], reply: Reply, kex_only: Option<Vec<kex::Name>>) -> TestServer {
-        let host_key = PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
+        TestServer::start_with_keys(vec![PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]))], authorized, reply, kex_only)
+    }
+
+    /// A server with these host keys; the first one is the key [`TestServer::fingerprint`] names.
+    fn start_with_keys(keys: Vec<PrivateKey>, authorized: &[String], reply: Reply, kex_only: Option<Vec<kex::Name>>) -> TestServer {
+        let host_key = keys[0].clone();
         let log = Arc::new(Mutex::new(Log::default()));
         let behaviour = Behaviour {
             user: "deploy".to_string(),
@@ -170,7 +175,7 @@ impl TestServer {
             None => Preferred::default(),
         };
         let config = server::Config {
-            keys: vec![host_key.clone()],
+            keys,
             auth_rejection_time: Duration::from_millis(1),
             auth_rejection_time_initial: Some(Duration::from_millis(1)),
             preferred,
@@ -418,4 +423,52 @@ fn a_port_nobody_listens_on_is_a_refused_connection() {
     assert_eq!(error.key, "azworkspace-ssh-refused", "{error:?}");
     let scan = f.ssh.scan_host_key("127.0.0.1", closed).unwrap_err();
     assert_eq!(scan.key, "azworkspace-ssh-unreachable");
+}
+
+/// Two `ssh-mldsa44-ed25519` keys as OpenSSH writes them (`ssh-keygen -t mldsa44-ed25519`, OpenSSH 10.6): the test keys of OpenSSH's
+/// `regress/unittests/sshkey/testdata`, not keys of anyone.
+const MLDSA_HOST: &str = include_str!("../../workspace-core/testdata/openssh_mldsa44_ed25519_1");
+const MLDSA_USER: &str = include_str!("../../workspace-core/testdata/openssh_mldsa44_ed25519_2");
+
+fn loopback_target(dir: &TempDir, port: u16) -> Target {
+    Target { host: "127.0.0.1".to_string(), port, user: "deploy".to_string(), key_path: PathBuf::new(), known_hosts: dir.path().join("known_hosts") }
+}
+
+#[test]
+fn a_post_quantum_hybrid_host_key_is_read_pinned_and_checked_and_a_hybrid_user_key_signs_in() {
+    let host = PrivateKey::from_openssh(MLDSA_HOST).unwrap();
+    let user_line = PrivateKey::from_openssh(MLDSA_USER).unwrap().public_key().to_openssh().unwrap();
+    let server = TestServer::start_with_keys(vec![host], std::slice::from_ref(&user_line), Reply::Echo { code: 0 }, None);
+    let ssh = RusshSsh::new(&Secret::new(MLDSA_USER), None, NOW).unwrap();
+    assert!(ssh.public_line().starts_with("ssh-mldsa44-ed25519 "));
+    let dir = TempDir::new("russh-mldsa");
+    let target = loopback_target(&dir, server.port());
+    // a server with only the hybrid key: the client reads it, and the user pins it
+    let HostTrust::New(seen) = check_host_key(&ssh, &target.known_hosts, "127.0.0.1", server.port()).unwrap() else { panic!("a new server was not new") };
+    assert_eq!(seen.algorithm, "ssh-mldsa44-ed25519");
+    assert_eq!(seen.fingerprint, server.fingerprint());
+    assert_eq!(server.sign_ins(), 0);
+    pin(&target.known_hosts, &seen).unwrap();
+    let output = ssh.run(&target, SCRIPT, Duration::from_secs(20)).unwrap();
+    assert_eq!(output.code, 0);
+    assert_eq!(output.kex.as_deref(), Some("mlkem768x25519-sha256"));
+    assert_eq!((server.sign_ins(), server.scripts()), (1, vec![SCRIPT.to_string()]), "the hybrid user key signed in");
+}
+
+#[test]
+fn a_server_with_both_host_keys_shows_the_one_that_was_pinned() {
+    let ed = PrivateKey::from(Ed25519Keypair::from_seed(&[5; 32]));
+    let hybrid = PrivateKey::from_openssh(MLDSA_HOST).unwrap();
+    let pair = generate("loopback").unwrap();
+    let server = TestServer::start_with_keys(vec![ed.clone(), hybrid.clone()], std::slice::from_ref(&pair.public_line), Reply::Echo { code: 0 }, None);
+    let ssh = RusshSsh::new(&Secret::new(&pair.private_pem), None, NOW).unwrap();
+    // read without a pin: the Ed25519 key, the key every OpenSSH of this computer can check as well
+    assert_eq!(ssh.scan_host_key("127.0.0.1", server.port()).unwrap().algorithm, "ssh-ed25519");
+    for (pinned, name) in [(&ed, "ed25519"), (&hybrid, "hybrid")] {
+        let dir = TempDir::new(&format!("russh-both-{name}"));
+        let target = loopback_target(&dir, server.port());
+        fs::write(&target.known_hosts, format!("[127.0.0.1]:{} {}\n", server.port(), pinned.public_key().to_openssh().unwrap())).unwrap();
+        let output = ssh.run(&target, SCRIPT, Duration::from_secs(20)).unwrap_or_else(|e| panic!("pinned {name}: {e:?}"));
+        assert_eq!(output.code, 0, "pinned {name}");
+    }
 }

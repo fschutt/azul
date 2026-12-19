@@ -15724,6 +15724,7 @@ dependencies = [
  "ctutils",
  "ed25519-dalek 3.0.0",
  "ml-dsa",
+ "p384",
  "rand_core 0.10.1",
  "sec1",
  "sha2 0.11.1",

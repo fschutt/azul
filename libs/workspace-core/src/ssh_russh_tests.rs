@@ -10,13 +10,14 @@ use std::{
 
 use azul_storage::testing::TempDir;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use russh::keys::ssh_key::Algorithm;
 
 use crate::{
     limits::Limits,
     policy::{is_strong, peer_rule},
     ssh::{SshTransport, Target},
     ssh_keys::{blob_of_line, generate},
-    ssh_russh::{supported_kex, RusshSsh},
+    ssh_russh::{blob_algorithm, host_key_order, supported_kex, RusshSsh},
     stalwart_plan::Secret,
 };
 
@@ -61,6 +62,40 @@ fn a_rule_of_the_server_adds_its_exchange_after_the_strong_ones() {
     let later = NOW + 91 * 24 * 3600;
     let ssh = RusshSsh::new(&key, Some(&rule), later).unwrap();
     assert!(ssh.kex.names.iter().all(|n| is_strong(n)), "{:?}", ssh.kex);
+}
+
+/// A `ssh-mldsa44-ed25519` key as OpenSSH writes it: the test key of OpenSSH's
+/// `regress/unittests/sshkey/testdata` (as the ssh-key crate ships it), not a key of anyone.
+const MLDSA_PRIVATE: &str = include_str!("../testdata/openssh_mldsa44_ed25519_1");
+const MLDSA_PUBLIC: &str = include_str!("../testdata/openssh_mldsa44_ed25519_1.pub");
+
+#[test]
+fn a_post_quantum_hybrid_key_of_openssh_is_taken_as_the_key_to_sign_in_with() {
+    let ssh = RusshSsh::new(&Secret::new(MLDSA_PRIVATE), None, NOW).unwrap();
+    let line = ssh.public_line();
+    assert!(line.starts_with("ssh-mldsa44-ed25519 "), "{line:.40}");
+    assert_eq!(blob_of_line(&line).unwrap(), blob_of_line(MLDSA_PUBLIC).unwrap());
+    // the public half of the hybrid: ML-DSA-44 (1312 bytes) and Ed25519 (32), under its name
+    assert_eq!(blob_of_line(&line).unwrap().len(), 4 + "ssh-mldsa44-ed25519".len() + 4 + 1344);
+}
+
+#[test]
+fn the_client_asks_for_the_ed25519_host_key_first_unless_a_hybrid_key_is_pinned() {
+    let blob = |name: &str, key_bytes: usize| {
+        let mut blob = Vec::new();
+        for part in [name.as_bytes(), &vec![7u8; key_bytes][..]] {
+            blob.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
+            blob.extend_from_slice(part);
+        }
+        blob
+    };
+    let (ed, hybrid) = (blob("ssh-ed25519", 32), blob("ssh-mldsa44-ed25519", 1344));
+    assert_eq!(blob_algorithm(&hybrid), Some("ssh-mldsa44-ed25519"));
+    assert_eq!(blob_algorithm(&[0, 0, 0, 9, b'x']), None, "a cut blob names nothing");
+    let ed_first = vec![Algorithm::Ed25519, Algorithm::MlDsa44Ed25519];
+    assert_eq!(host_key_order(None), ed_first, "reading a key: the Ed25519 key, or the hybrid when it is the only one");
+    assert_eq!(host_key_order(Some(&[ed.clone()][..])), ed_first);
+    assert_eq!(host_key_order(Some(&[ed, hybrid][..])), vec![Algorithm::MlDsa44Ed25519, Algorithm::Ed25519]);
 }
 
 #[test]

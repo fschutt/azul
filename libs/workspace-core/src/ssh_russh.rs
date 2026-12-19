@@ -7,8 +7,9 @@
 //! - The key is in memory. [`RusshSsh::new`] takes the private key as a [`Secret`] (the app reads it
 //!   from the key store, see [`crate::key_store`]), decodes it once and keeps only the decoded key,
 //!   which zeroes itself when it is dropped. No file is written, no argument or environment variable
-//!   holds it. The transport signs in with Ed25519 keys (the keys the app makes). A key of another
-//!   type, or one with a passphrase, is `azworkspace-ssh-key-unusable`.
+//!   holds it. The transport signs in with Ed25519 keys (the keys the app makes) and with the
+//!   post-quantum hybrid keys `ssh-mldsa44-ed25519` (ML-DSA-44 and Ed25519, OpenSSH 10.6). A key of
+//!   another type, or one with a passphrase, is `azworkspace-ssh-key-unusable`.
 //! - The key exchange is the post-quantum rule of [`choose_kex`]: the client offers the strong
 //!   exchanges this build has first (ML-KEM 768 with X25519, then sntrup761x25519-sha512), and a
 //!   server that offers none of them is refused with a diagnostic that names what it offers. A [`PeerRule`] of the server adds exchanges, as it does
@@ -23,8 +24,11 @@
 //! - Every failure is the words of the OpenSSH transports: the text of the failure is classified by
 //!   [`classify_ssh_failure`], so the page shows one message per cause on every platform.
 //!
-//! Only Ed25519 host keys are read (russh is built without RSA and ECDSA: smaller, and no Marvin
-//! timing channel). Every OpenSSH server has an Ed25519 host key unless its owner removed it.
+//! Ed25519 and `ssh-mldsa44-ed25519` host keys are read (russh is built without RSA and ECDSA:
+//! smaller, and no Marvin timing channel). Every OpenSSH server has an Ed25519 host key unless its
+//! owner removed it. The client asks for Ed25519 first, so a server pinned by that key keeps showing
+//! it; when a key pinned for the server is a `ssh-mldsa44-ed25519` key, the client asks for that one
+//! first ([`host_key_order`]).
 //!
 //! The transport is synchronous, like the seam: each call builds a small single-threaded runtime,
 //! runs the connection on it and drops it. It must not be called from inside another `tokio` runtime.
@@ -149,6 +153,32 @@ fn keep(kept: &mut Vec<u8>, data: &[u8], max: usize, truncated: &mut bool) {
     kept.extend_from_slice(&data[..data.len().min(room)]);
 }
 
+/// The kinds of key the client signs in with: Ed25519, and the post-quantum hybrid of ML-DSA-44 and
+/// Ed25519 (`ssh-mldsa44-ed25519`, draft-ietf-sshm-composite-sigs, OpenSSH 10.6).
+pub static USER_KEYS: [Algorithm; 2] = [Algorithm::Ed25519, Algorithm::MlDsa44Ed25519];
+
+/// The algorithm a key blob names (its first field), as the SSH protocol writes it.
+pub(crate) fn blob_algorithm(blob: &[u8]) -> Option<&str> {
+    let (length, rest) = blob.split_first_chunk::<4>()?;
+    let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+    std::str::from_utf8(rest.get(..length)?).ok()
+}
+
+/// The host key algorithms the client asks the server for, in order. Ed25519 comes first, then the
+/// post-quantum hybrid `ssh-mldsa44-ed25519`: a server that was pinned by its Ed25519 key keeps
+/// showing that key, and a server with only the hybrid key is read as well. When one of the keys
+/// `pinned` for the server is a hybrid key, the hybrid comes first, so the server shows that key.
+#[must_use]
+pub fn host_key_order(pinned: Option<&[Vec<u8>]>) -> Vec<Algorithm> {
+    let hybrid = Algorithm::MlDsa44Ed25519;
+    let pinned_hybrid = pinned.is_some_and(|blobs| blobs.iter().any(|blob| blob_algorithm(blob) == Some(hybrid.as_str())));
+    if pinned_hybrid {
+        vec![hybrid, Algorithm::Ed25519]
+    } else {
+        vec![Algorithm::Ed25519, hybrid]
+    }
+}
+
 /// The key exchanges this build of the client knows (never `none`), as OpenSSH names them.
 #[must_use]
 pub fn supported_kex() -> Vec<String> {
@@ -181,7 +211,8 @@ impl RusshSsh {
     /// # Errors
     ///
     /// `azworkspace-ssh-local-no-pq-kex` when this build knows no strong exchange and no exception
-    /// holds, or `azworkspace-ssh-key-unusable` when `key` is not an Ed25519 key without a passphrase.
+    /// holds, or `azworkspace-ssh-key-unusable` when `key` is not an Ed25519 or `ssh-mldsa44-ed25519`
+    /// key without a passphrase.
     pub fn new(key: &Secret, rule: Option<&PeerRule>, now: u64) -> Outcome<RusshSsh> {
         let kex = choose_kex(&supported_kex(), rule, now)?;
         RusshSsh::with_kex(key, kex)
@@ -195,7 +226,7 @@ impl RusshSsh {
     pub fn with_kex(key: &Secret, kex: KexList) -> Outcome<RusshSsh> {
         let unusable = || Words::new("azworkspace-ssh-key-unusable");
         let decoded = PrivateKey::from_openssh(key.expose().as_bytes()).map_err(|_| unusable())?;
-        if decoded.is_encrypted() || decoded.algorithm() != Algorithm::Ed25519 {
+        if decoded.is_encrypted() || !USER_KEYS.contains(&decoded.algorithm()) {
             return Err(unusable());
         }
         Ok(RusshSsh { key: Arc::new(decoded), kex, limits: Limits::default() })
@@ -208,8 +239,9 @@ impl RusshSsh {
         self.key.public_key().to_openssh().unwrap_or_default()
     }
 
-    /// The client's configuration for one connection.
-    fn config(&self) -> Arc<client::Config> {
+    /// The client's configuration for one connection; `pinned` are the host keys pinned for the
+    /// server (none while only the key is read).
+    fn config(&self, pinned: Option<&[Vec<u8>]>) -> Arc<client::Config> {
         let mut names: Vec<kex::Name> = self
             .kex
             .names
@@ -237,7 +269,7 @@ impl RusshSsh {
         Arc::new(client::Config {
             keepalive_interval: Some(Duration::from_secs(15)),
             keepalive_max: 4,
-            preferred: Preferred { kex: Cow::Owned(names), ..Preferred::DEFAULT },
+            preferred: Preferred { kex: Cow::Owned(names), key: Cow::Owned(host_key_order(pinned)), ..Preferred::DEFAULT },
             ..client::Config::default()
         })
     }
@@ -251,7 +283,8 @@ impl RusshSsh {
     /// Connects, and (when `pinned` is given) signs in.
     async fn open(&self, target: &Target, pinned: Option<Vec<Vec<u8>>>, seen: Arc<Mutex<Seen>>) -> Result<client::Handle<HostCheck>, Fail> {
         let signing_in = pinned.is_some();
-        let connecting = client::connect(self.config(), (target.host.as_str(), target.port), HostCheck { pinned, seen });
+        let config = self.config(pinned.as_deref());
+        let connecting = client::connect(config, (target.host.as_str(), target.port), HostCheck { pinned, seen });
         let mut session = match tokio::time::timeout(Duration::from_secs(CONNECT_SECONDS), connecting).await {
             Err(_) => return Err(Fail("Connection timed out".to_string())),
             Ok(Err(error)) => return Err(fail_of(&error)),
