@@ -176,12 +176,24 @@ pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimi
 /// A usage failure (64) for words that do not fit, a refusal (2) for the first check that the folder fails (the sentence names the file
 /// and the way out), (74) for the disk, (78) for a damaged key file.
 pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let [from, to] = parsed.positionals.as_slice() else {
-        return Err(Failure::usage("package: give the folder and the file to write: azproxy package FOLDER FILE.sdt. Try: azproxy help package"));
+    // A folder without sdt.toml is a repository: the site is detected (package::repo_command), and FILE.sdt may wait.
+    let (from, to) = match parsed.positionals.as_slice() {
+        [from, to] => (from, Some(to)),
+        [from] if Path::new(from).is_dir() && !Path::new(from).join("sdt.toml").exists() => (from, None),
+        _ => return Err(Failure::usage("package: give the folder and the file to write: azproxy package FOLDER FILE.sdt (a folder without sdt.toml: azproxy package REPO --site HOST). Try: azproxy help package")),
     };
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     let home = home_of(env)?;
+    if Path::new(from).is_dir() && !Path::new(from).join("sdt.toml").exists() {
+        return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
+    }
+    let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt")) };
+    for flag in ["overlay", "sql", "secret-ok", "dry-run", "no-history"] {
+        if parsed.has(flag) {
+            return Err(Failure::usage(format!("package: --{flag} goes with a folder that has no sdt.toml (azproxy package REPO --site HOST)")));
+        }
+    }
     if Path::new(from).is_file() {
         return migrate(parsed, env, &home, &limits, (from.as_str(), to.as_str()), out, err);
     }

@@ -1,0 +1,162 @@
+//! What `azproxy package <repo>` says: the report (`.azproxy/report.txt`, and its short form on the terminal), the migration list of
+//! the SQL sites (`.azproxy/relay/migration.md`), and the modes (`.azproxy/relay/mode.toml`). No finding shows a secret's value.
+
+use std::fmt::Write as _;
+
+use super::{
+    phpscan::Class,
+    secrets::Class as SecretClass,
+    Outcome, SqlMode,
+};
+
+/// The counts of the SQL sites by class: literal, from a variable, the DB layer, builder, dynamic.
+#[must_use]
+pub fn site_counts(outcome: &Outcome) -> [usize; 5] {
+    let mut counts = [0; 5];
+    for (_, site) in &outcome.sites {
+        let at = match site.class {
+            Class::Literal { .. } => 0,
+            Class::VarLiteral { .. } => 1,
+            Class::PassThrough { .. } => 2,
+            Class::Builder => 3,
+            Class::Dynamic { .. } => 4,
+        };
+        counts[at] += 1;
+    }
+    counts
+}
+
+/// The whole report.
+#[must_use]
+pub fn text(outcome: &Outcome) -> String {
+    let mut out = String::new();
+    let detection = &outcome.detection;
+    let app = if detection.app_root.is_empty() { "the top folder".to_string() } else { format!("{}/", detection.app_root) };
+    let _ = writeln!(out, "Detected: {} in {app}{}", detection.framework.name(), if detection.docroot.is_empty() { String::new() } else { format!(" (served folder {}/)", detection.docroot) });
+    let counts = site_counts(outcome);
+    let _ = writeln!(
+        out,
+        "PHP files: {}. SQL call sites: {} (written out {}, a variable given one string {}, the DB layer {}, a query builder {}, put together at run time {}).",
+        detection.php_files.len(),
+        outcome.sites.len(),
+        counts[0],
+        counts[1],
+        counts[2],
+        counts[3],
+        counts[4]
+    );
+    let rewritable = counts[0] + counts[1];
+    let needing = outcome.sites.len() - counts[2];
+    if needing > 0 {
+        let _ = writeln!(out, "Rewritten to handles at package time: {rewritable} of {needing} sites ({}%).", rewritable * 100 / needing);
+    }
+    let _ = writeln!(
+        out,
+        "Statements: {} (mode sql = \"{}\": {}).",
+        outcome.planner.entries.len(),
+        outcome.sql.word(),
+        if outcome.sql == SqlMode::Handles { "the build calls them by handle" } else { "the build sends its SQL as it is; the statements are the proposal for the relay" }
+    );
+    if !outcome.refusals.is_empty() {
+        let _ = writeln!(out, "\nRefused ({}); the build folder was not written:", outcome.refusals.len());
+        for refusal in &outcome.refusals {
+            let _ = writeln!(out, "  {}: {}\n    way out: {}", refusal.code, refusal.text, refusal.fix);
+        }
+    }
+    if !outcome.secrets.is_empty() {
+        let _ = writeln!(out, "\nSecrets (place and kind; the values are never shown):");
+        for finding in &outcome.secrets {
+            let class = match (finding.class, finding.acked(&outcome.secret_ok)) {
+                (SecretClass::Live, false) => "LIVE   ",
+                (SecretClass::Live, true) => "marked ",
+                (SecretClass::Public, _) => "public ",
+            };
+            let source = if finding.commit.is_some() { "history" } else { "working tree" };
+            let _ = writeln!(out, "  {class} {} {} ({source})", finding.place(), finding.kind);
+        }
+    }
+    if !detection.facts.is_empty() {
+        let _ = writeln!(out, "\nFacts:");
+        for fact in &detection.facts {
+            let _ = writeln!(out, "  {}: {}", fact.code, fact.text);
+        }
+    }
+    let rules = &outcome.rules;
+    let translated = rules.fronts.len() + rules.pages.len() + rules.redirects.len() + rules.cache.len() + rules.headers.len() + rules.deny.len() + rules.ini.len();
+    if translated + rules.dropped.len() + rules.refused.len() > 0 {
+        let _ = writeln!(out, "\n.htaccess: {translated} rules translated, {} dropped, {} not translated.", rules.dropped.len(), rules.refused.len());
+        for note in &rules.dropped {
+            let _ = writeln!(out, "  dropped {}: {}", note.place, note.text);
+        }
+        for note in &rules.refused {
+            let _ = writeln!(out, "  NOT TRANSLATED {}: {}", note.place, note.text);
+        }
+    }
+    if !outcome.planner.notes.is_empty() {
+        let _ = writeln!(out, "\nSQL sites that were not taken:");
+        for note in &outcome.planner.notes {
+            let _ = writeln!(out, "  {} {}: {}", note.place, note.code, note.text);
+        }
+    }
+    if !outcome.warnings.is_empty() {
+        let _ = writeln!(out, "\nWarnings:");
+        for warning in &outcome.warnings {
+            let _ = writeln!(out, "  {warning}");
+        }
+    }
+    out
+}
+
+/// `migration.md`: every SQL site, what was done, and what is offered for the ones that were not rewritten.
+#[must_use]
+pub fn migration(outcome: &Outcome) -> String {
+    let mut out = String::from("# SQL call sites\n\nWritten by azproxy package. A site that is put together at run time cannot be checked by the relay until it is one\nstatement with ? marks. The offered text is the statement with a ? for each value; a {name} is a table or column name that comes\nfrom the code, which needs a list of the values it may take (one statement each).\n");
+    for (place, site) in &outcome.sites {
+        let _ = write!(out, "\n## {place} `{}`\n\n", site.call);
+        match &site.class {
+            Class::Literal { .. } | Class::VarLiteral { .. } => {
+                let handle = site.sql.as_deref().and_then(|sql| {
+                    let (text, _) = super::rewrite::named_to_marks(sql);
+                    let template = crate::sqlgate::normalize::normalize(&text, Default::default(), Default::default()).ok()?.template;
+                    outcome.planner.entries.iter().find(|entry| entry.template == template).map(|entry| entry.handle.clone())
+                });
+                match handle {
+                    Some(handle) => {
+                        let _ = writeln!(out, "Taken as statement az_{handle}{}.", if outcome.sql == SqlMode::Handles { ", rewritten in the build" } else { "" });
+                    }
+                    None => {
+                        let _ = writeln!(out, "Written out, not taken (see the report).");
+                    }
+                }
+            }
+            Class::PassThrough { var } => {
+                let _ = writeln!(out, "The DB layer: it sends ${var}, which its callers give. Nothing to change here.");
+            }
+            Class::Builder => {
+                let _ = writeln!(out, "A query builder with a table name: the builder writes the SQL at run time. The relay needs its statements: run the site once in record mode (DESIGN 4.0) or list them.");
+            }
+            Class::Dynamic { reason, offer } => {
+                let _ = writeln!(out, "Put together at run time: {reason}.");
+                if let Some(offer) = offer {
+                    let _ = writeln!(out, "\nOffered:\n\n```sql\n{}\n```\n", offer.text.trim());
+                    if !offer.params.is_empty() {
+                        let _ = writeln!(out, "Values, in order: {}", offer.params.join(", "));
+                    }
+                    if !offer.names.is_empty() {
+                        let _ = writeln!(out, "Names from the code: {} (give the values they may take)", offer.names.join(", "));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `mode.toml`: the modes of DESIGN 3A for this build.
+#[must_use]
+pub fn mode_toml(sql: SqlMode) -> String {
+    format!(
+        "# The modes of this build (DESIGN 3A). P1 writes the server mode; the browser and mixed modes come with the relay (P3).\n[mode]\nexecution = \"server\"\nsql = \"{}\"\nsql_encrypt = false\ncolumn_alias = false\n",
+        sql.word()
+    )
+}

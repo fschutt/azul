@@ -14,7 +14,8 @@
 //! `pages` (pack, push, set the mode and roll out, as functions for another program), `acme` (the client of a certificate authority
 //! over ACME), `acme_site` (what a server keeps for it, what it answers to the authority, when it asks) and `acme_serve` (the loop that
 //! asks and renews by itself),
-//! `streams` (the standard streams of the program, not locked),
+//! `streams` (the standard streams of the program, not locked), `package` (`azproxy package` of a repository without sdt.toml:
+//! detection, the secret scan, `.htaccess`, the SQL sites) and `sqlgate` (the normalizer and the allowlist of the SQL relay),
 //! and, with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
 
 #![forbid(unsafe_code)]
@@ -64,6 +65,7 @@ pub mod mesh;
 pub mod migrate;
 pub mod networks;
 pub mod orderer;
+pub mod package;
 pub mod packager;
 pub mod pages;
 pub mod plan;
@@ -84,6 +86,7 @@ pub mod server;
 pub mod site;
 pub mod sitelist;
 pub mod sites;
+pub mod sqlgate;
 pub mod sshkey;
 pub mod status;
 pub mod steer;

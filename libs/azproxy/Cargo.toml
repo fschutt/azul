@@ -43,6 +43,8 @@ azlin-storage = { path = "../storage" }
 azlin-drive-cli = { path = "../../apps/drive-cli", default-features = false }
 # The system keyring through azul, behind a gate that is open for a command the person typed (feature `keyring`).
 azlin-storage-azul = { path = "../storage-azul", optional = true }
+# The private-key finder that the SSH-key audit of AzWorkspace uses too (one detector): the secret scan of `azproxy package`.
+azlin-keyfind = { path = "../keyfind" }
 # The random source behind the roles (the key of the proxy, the stage folder). No primitive is named here.
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 # The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key
