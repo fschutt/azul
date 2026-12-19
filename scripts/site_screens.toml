@@ -143,8 +143,8 @@ key = "export"
 alt = "The Export page of the File tab, with the buttons for PDF and Markdown."
 steps = [
   { op = "click", text = "FILE" },
-  { op = "click", selector = ".__azul-native-location-more" },
-  { op = "click", selector = ".__azul-native-backstage-nav > :nth-child(6)" },
+  # FILE shows its pages inside the frame: the Export row of the list
+  { op = "click", text = "Export" },
 ]
 
 # ---------------------------------------------------------------------------------------------------

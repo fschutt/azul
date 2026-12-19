@@ -58,7 +58,7 @@ use azul::{
     dom::{Dom, LifecycleEvent, VirtualKeyCode},
     font::FontCacheSnapshot,
     option::OptionLifecycleEvent,
-    shells::{DocumentShell, ShellThemeAccent, ShellThemeScope},
+    shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
@@ -186,15 +186,6 @@ pub fn start() {
 
 // ==== The window ====
 
-fn column(children: Vec<Dom>) -> Dom {
-    let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
-    for child in children {
-        column.add_child(child);
-    }
-    column
-}
-
 /// The About box (open while `about_open`).
 fn about_modal(app: &RefAny, st: &AppState) -> Dom {
     let version = azul_appkit::l10n::t_args(
@@ -257,24 +248,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let st = &*guard;
-    let title = st.title();
-    let content = if kit::settings_open(&st.kit) {
-        azul_appkit::shell::clear_of_bars(column(vec![kit::title_row(&title), kit::settings_page(&st.kit, Vec::new())]), &info)
-    } else {
-        match st.screen {
-            Screen::Backstage => azul_appkit::shell::clear_of_bars(
-                DocumentShell::create(Dom::create_div())
-                    .office_shell()
-                    .with_title_row(kit::title_row(&title))
-                    .with_backstage(backstage::backstage(&app, st))
-                    .dom(),
-                &info,
-            ),
-            // The frame: the sidebar, the ribbon (the tabs are the title bar; on a phone they stand in the
-            // status bar's band beside the camera), the text, the status bar.
-            Screen::Editor => ui_frame::editor_frame(st, &app, &info, phone),
-        }
-    };
+    // The frame: the sidebar, the ribbon (the tabs are the title bar; on a phone they stand in the status bar's band beside the camera),
+    // the text. The File and settings pages are its body while FILE is the selected pill (`ui_frame::editor_frame`).
+    let content = ui_frame::editor_frame(st, &app, &info, phone);
     let document_name = st.doc().map_or_else(|| "AzWriter".to_string(), DocumentModel::title);
     let guarded = kit::close_guard(content, &document_name)
         .with_dirty(st.any_dirty())

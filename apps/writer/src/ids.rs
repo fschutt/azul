@@ -24,6 +24,10 @@ pub const EMPTY: AzString = AzString::from_const_str("__azwriter_empty");
 pub const WORDS_PANE: AzString = AzString::from_const_str("__azwriter_words");
 /// The cross of the word count pane.
 pub const WORDS_CLOSE: AzString = AzString::from_const_str("__azwriter_words_close");
+/// The button of the Close page.
+pub const CLOSE_DOCUMENT: AzString = AzString::from_const_str("__azwriter_close_document");
+/// The button of the settings page while the settings are not open (a phone shows every page).
+pub const OPEN_SETTINGS: AzString = AzString::from_const_str("__azwriter_open_settings");
 /// The backstage's list of documents.
 pub const DOC_LIST: AzString = AzString::from_const_str("__azwriter_doc-list");
 /// A row of the document list: `__azwriter_open-<index>`.

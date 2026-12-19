@@ -47,15 +47,20 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
     let shell = Shell::new(info, ui_sidebar::sidebar(st, app, info), phone);
     let header = ribbon::ribbon(app, st, &shell.strip);
     // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
-    let body = pages::document_area(
-        app,
-        st,
-        Area {
-            width: shell.main_width,
-            phone,
-            lift: 0.0,
-        },
-    );
+    // FILE selected: the File and settings pages are the body, under the strip, the pills and the gold line
+    let body = if crate::backstage::shown(st) {
+        crate::backstage::backstage(app, st, phone)
+    } else {
+        pages::document_area(
+            app,
+            st,
+            Area {
+                width: shell.main_width,
+                phone,
+                lift: 0.0,
+            },
+        )
+    };
     // no standing Preview: the text gets all the room, the word count pane opens on demand
     let frame = shell.frame(
         header,

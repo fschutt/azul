@@ -472,7 +472,14 @@ pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip) -> Dom {
         layout_tab(app),
         review_tab(app),
     ];
-    let active = st.ribbon_tab.min(tabs.len() - 1);
+    // FILE is the selected pill while its pages are the body; back in the document a FILE left selected is Home
+    let active = if crate::backstage::shown(st) {
+        0
+    } else if st.ribbon_tab == 0 {
+        crate::app::START_TAB
+    } else {
+        st.ribbon_tab.min(tabs.len() - 1)
+    };
     let ribbon = shell::dress_ribbon(
         Ribbon::create(tabs)
             .with_active_tab(active)

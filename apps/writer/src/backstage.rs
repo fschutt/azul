@@ -1,4 +1,4 @@
-//! File's old pages: the backstage. Info (the shown document: title, words, pages,
+//! The File pages, inside the frame (`azul_appkit::pages_view`): FILE is the selected pill, the strip and the gold line stay. Info (the shown document: title, words, pages,
 //! where its file is; Save, Export, Delete), New (a blank document, an
 //! import), Open (the documents in the data tree, with the blank document and the
 //! import beside them), Save, Export (PDF and Markdown into the data tree's exports), Close.
@@ -6,14 +6,15 @@
 //! location's "Documents" crumb open Open.
 
 use azul::{
-    callbacks::{BackstageOnNavSelectCallbackType, ButtonOnClickCallbackType, CallbackInfo, RefAny, Update},
+    callbacks::{ButtonOnClickCallbackType, RefAny},
     dom::Dom,
     str::String as AzString,
-    widgets::{Backstage, BackstageNavItem, Button, ButtonType},
+    widgets::{Button, ButtonType},
 };
+use azul_appkit::pages_view::{pages_view, Page};
 
 use crate::{
-    app::{command, AppState, BackstagePage, Command, BACKSTAGE_NAV},
+    app::{command, AppState, BackstagePage, Command, Screen},
     commands::on_command,
     ids, storage,
 };
@@ -58,7 +59,7 @@ fn buttons(children: Vec<Dom>) -> Dom {
 
 fn pane(children: Vec<Dom>) -> Dom {
     let mut pane = Dom::create_div().with_css(
-        "display: flex; flex-direction: column; flex-grow: 1; padding: 24px 36px; overflow-y: auto;",
+        "display: flex; flex-direction: column; flex-grow: 1; padding: 0px;",
     );
     for child in children {
         pane.add_child(child);
@@ -195,36 +196,53 @@ fn export_page(app: &RefAny, st: &AppState) -> Dom {
     ])
 }
 
-extern "C" fn on_nav(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let page = BACKSTAGE_NAV.get(index).copied().unwrap_or(BackstagePage::Info);
-    crate::commands::run(&mut data, Command::OpenBackstage(page), &mut info)
+/// Whether the File and settings pages are the body of the frame: the backstage was asked for or the settings are open.
+#[must_use]
+pub fn shown(st: &AppState) -> bool {
+    st.screen == Screen::Backstage || azul_appkit::ui::settings_open(&st.kit)
 }
 
-/// The backstage for the app's state.
-#[must_use]
-pub fn backstage(app: &RefAny, st: &AppState) -> Dom {
-    let content = match st.backstage {
-        BackstagePage::Info | BackstagePage::Close => info_page(app, st),
-        BackstagePage::New => new_page(app),
-        BackstagePage::Open => open_page(app, st),
-        BackstagePage::Save => save_page(app, st),
-        BackstagePage::Export => export_page(app, st),
-    };
-    let nav: Vec<BackstageNavItem> = BACKSTAGE_NAV
-        .iter()
-        .map(|p| {
-            let item = BackstageNavItem::create(s(p.label()));
-            if *p == BackstagePage::Close {
-                item.with_gap_before()
-            } else {
-                item
-            }
-        })
-        .collect();
-    Backstage::create(nav)
-        .with_active_item(st.backstage.index())
-        .with_on_nav_select(app.clone(), on_nav as BackstageOnNavSelectCallbackType)
-        .with_on_back(command(app, Command::CloseBackstage), on_command as ButtonOnClickCallbackType)
-        .with_content(content)
-        .dom()
+/// The page that a click on the Close row runs: the shown document closes.
+fn close_page(app: &RefAny) -> Dom {
+    pane(vec![buttons(vec![button(app, ids::CLOSE_DOCUMENT, "azwriter-close-document", Command::OpenBackstage(BackstagePage::Close))])])
 }
+
+/// The File and settings pages for the app's state, as the body of the frame: Info, New, Open, Save, Export, Settings, then Close.
+#[must_use]
+pub fn backstage(app: &RefAny, st: &AppState, phone: bool) -> Dom {
+    let settings_open = azul_appkit::ui::settings_open(&st.kit);
+    let page = |p: BackstagePage, icon: &str, content: Dom| {
+        Page::create(p.label(), icon, content, command(app, Command::OpenBackstage(p)), on_command as ButtonOnClickCallbackType)
+    };
+    // the settings' own page is built only where it shows: it is the kit's, and it reads the kit's snapshot of the settings
+    let settings = if settings_open {
+        azul_appkit::ui::settings_page(&st.kit, Vec::new())
+    } else {
+        pane(vec![buttons(vec![button(app, ids::OPEN_SETTINGS, "azwriter-settings", Command::Settings)])])
+    };
+    let pages = vec![
+        page(BackstagePage::Info, "info", info_page(app, st)),
+        page(BackstagePage::New, "note_add", new_page(app)),
+        page(BackstagePage::Open, "folder_open", open_page(app, st)),
+        page(BackstagePage::Save, "save", save_page(app, st)),
+        page(BackstagePage::Export, "ios_share", export_page(app, st)),
+        Page::create("azwriter-settings", "settings", settings, command(app, Command::Settings), on_command as ButtonOnClickCallbackType),
+        page(BackstagePage::Close, "close", close_page(app)).with_gap_before(),
+    ];
+    let selected = if settings_open {
+        SETTINGS_ROW
+    } else {
+        match st.backstage {
+            BackstagePage::Close => 0,
+            other => other.index(),
+        }
+    };
+    pages_view(pages, selected, phone)
+}
+
+/// The row of the settings in the list: after Export.
+const SETTINGS_ROW: usize = 5;
+
+#[cfg(test)]
+#[path = "backstage_test.rs"]
+mod backstage_test;

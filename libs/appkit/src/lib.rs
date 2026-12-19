@@ -205,6 +205,8 @@ pub mod list;
 #[cfg(feature = "azul")]
 pub mod notice;
 #[cfg(feature = "azul")]
+pub mod pages_view;
+#[cfg(feature = "azul")]
 pub mod phone;
 #[cfg(feature = "azul")]
 pub mod scrub;

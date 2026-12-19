@@ -402,10 +402,22 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
         }
         Command::RibbonTab(index) => {
             st.ribbon_tab = index;
+            // FILE is the File and settings pages; any other pill is the document again
+            if index == 0 {
+                sync_doc(st, info);
+                if st.screen != Screen::Backstage {
+                    st.screen = Screen::Backstage;
+                    st.backstage = BackstagePage::Info;
+                }
+            } else {
+                st.screen = Screen::Editor;
+                kit::close_settings(&st.kit);
+            }
             Update::RefreshDom
         }
         Command::OpenBackstage(page) => {
             sync_doc(st, info);
+            kit::close_settings(&st.kit);
             st.screen = Screen::Backstage;
             st.backstage = page;
             if page == BackstagePage::Open {
@@ -418,6 +430,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
         }
         Command::CloseBackstage => {
             st.screen = Screen::Editor;
+            kit::close_settings(&st.kit);
             Update::RefreshDom
         }
         Command::NewDocument => {
@@ -538,7 +551,10 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             Update::RefreshDom
         }
         Command::Settings => {
+            // the settings are a page of FILE, inside the frame
+            sync_doc(st, info);
             kit::open_settings(&st.kit, None);
+            st.screen = Screen::Backstage;
             Update::RefreshDom
         }
         Command::FormatMenu => {
