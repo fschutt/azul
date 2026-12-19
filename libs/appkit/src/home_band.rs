@@ -166,6 +166,20 @@ fn indented(line: Dom) -> Dom {
         .with_child(line)
 }
 
+/// The side padding azul's `LocationBar` keeps inside itself (`padding: 8px 16px`, `0.25rem 1rem` compact).
+const LOCATION_BAR_INSET_PX: u32 = 16;
+
+/// `block` (a `LocationBar`) with its first letters on the band's text edge: the icon column and its gap, less the padding the bar
+/// keeps inside itself, so its crumbs and its name start where the search placeholder starts (R-010).
+fn indented_block(block: Dom) -> Dom {
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: column; min-width: 0px; padding-left: {}px; box-sizing: border-box;",
+            (BAND_ICON_COLUMN_PX + BAND_ICON_GAP_PX).saturating_sub(LOCATION_BAR_INSET_PX)
+        ))
+        .with_child(block)
+}
+
 impl HomeBand {
     /// A band with the DOM `id`. `context` says where the person is (small, row 1), `thing` holds what the band is about (big, row 2),
     /// `search` is the bar of row 3.
@@ -237,7 +251,7 @@ impl HomeBand {
                 }
                 rows
             }
-            Top::Block(block) => vec![indented(block)],
+            Top::Block(block) => vec![indented_block(block)],
         };
         // the quadrant is a phone's: a desktop has the same commands as buttons of the tab's groups
         let side = compact.then(|| {
