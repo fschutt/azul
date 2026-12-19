@@ -31,30 +31,28 @@ default-search-keys:
 
 ## Introduction
 
-*WIP.* APIs around `ImageRef`, SVG, and GPU textures are stable enough to use, but some helpers (e.g. PNG/JPEG decoding) live behind feature flags and may move between crates.
+Azul renders pixel buffers, tessellated SVG geometry, and OpenGL textures through `ImageRef` nodes created via `Dom::create_image(image_ref)`:
 
-Azul has three sources of pixel content in a DOM tree:
+- Raster image (`RawImageFormat`): PNG, JPEG, BMP, GIF, TIFF, TGA, PNM, or raw pixel arrays (optional decoders: QOI, farbfeld, DDS, OpenEXR).
+- Vector / SVG: `SvgPath` and `SvgMultiPolygon` tessellation, plus XML `<svg>` parsing (`Svg` / `RawImage::from_svg`).
+- GPU texture: OpenGL `Texture` handles allocated directly or via `ImageRef::callback(...)`.
 
-- Raster image. Backed by a CPU pixel buffer (`RawImageFormat`). PNG, JPEG, BMP, raw bytes.
-- Vector / SVG. Backed by `SvgMultiPolygon` plus tessellation. Icons, charts, diagrams.
-- GPU texture. Backed by a `Texture` produced by callback. OpenGL scenes, custom shaders.
-
-All three end up wrapped in a single `ImageRef` and inserted into the tree via `Dom::create_image(image_ref)`. The framework hashes the handle for caching and uploads the backing data to the renderer the first time it's shown.
+`ImageRef` is content-hashed and reference-counted; cloning reuses the uploaded renderer resource until the last reference drops.
 
 ## ImageRef
 
-`ImageRef` is a reference-counted handle to decoded image data. It's `Send + Sync`. Cloning bumps a refcount; the underlying buffer is freed when the last clone drops. Construct one via:
+`ImageRef` is `Send + Sync` and constructed with:
 
-- `ImageRef::null_image(w, h, format, tag)`. A placeholder of known size.
-- `ImageRef::create_rawimage(raw)`. Wraps a CPU pixel buffer.
-- `ImageRef::gl_texture(texture)` (also `new_gltexture`). Wraps an existing GL texture.
-- `ImageRef::callback(cb, data)`. Defers rendering until layout knows the size.
+- `ImageRef::null_image(width, height, format, tag)`: placeholder slot of known size.
+- `ImageRef::create_rawimage(raw)` (or `ImageRef::raw_image(raw)`): wraps a CPU pixel buffer (`OptionImageRef`).
+- `ImageRef::gl_texture(texture)` (or `ImageRef::create_gltexture(texture)`): wraps an OpenGL `Texture`.
+- `ImageRef::callback(cb, data)`: invokes a `CoreRenderImageCallback` after layout assigns box dimensions.
 
-Inspect with `is_null_image`, `is_raw_image`, `is_gl_texture`, `is_callback`, `is_invalid`, `get_size`, `get_hash`.
+Inspect handles with `is_null_image`, `is_raw_image`, `is_gl_texture`, `is_callback`, `is_invalid`, `get_size`, and `get_hash`.
 
 ## Raster images
 
-Raw pixel data flows through `RawImage`. The pixel layout is `RawImageFormat`: `R8`, `RG8`, `RGB8`, `RGBA8`, `R16`, `RG16`, `RGB16`, `RGBA16`, `BGR8`, `BGRA8`, `RGBF32`, `RGBAF32`. Pick the one that matches the source bytes; the renderer converts to its internal format on upload.
+`RawImage` holds raw pixels with `RawImageFormat`: `R8`, `RG8`, `RGB8`, `RGBA8`, `R16`, `RG16`, `RGB16`, `RGBA16`, `BGR8`, `BGRA8`, `RGBF32`, `RGBAF32`, and NV12 variants (`NV12Rec601Video`, `NV12Rec601Full`, `NV12Rec709Video`, `NV12Rec709Full`).
 
 ```rust,no_run
 use azul::prelude::*;
@@ -70,25 +68,27 @@ let raw = RawImage {
     data_format: RawImageFormat::RGBA8,
     tag: Vec::new().into(),
 };
-let image_ref = ImageRef::create_rawimage(raw).expect("invalid pixel data");
+let image_ref = ImageRef::create_rawimage(raw)
+    .into_option()
+    .expect("invalid pixel data");
 let dom = Dom::create_image(image_ref);
 ```
 
-`RawImageData` is one of `U8`, `U16`, `F32`. Decoded image dimensions are reported by `ImageRef::get_size()`. The size is fixed once the buffer is created. To resize at render time, wrap the image in a styled element and let CSS scale the box (set `width` / `height` via `Dom::with_css` or `Dom::with_css_property`).
+`RawImageData` stores `U8`, `U16`, or `F32` pixel arrays. `ImageRef::get_size()` returns the logical dimensions; scale at layout time via CSS `width` and `height`.
 
-A `null_image` keeps a slot in the cache without uploading data. It's useful as a fallback when an asynchronous loader hasn't finished yet.
+`RawImage::null_image` reserves layout space without uploading pixel bytes while async decoding completes.
 
-`RawImage` also exposes encoders (`encode_png`, `encode_jpeg`, `encode_bmp`, `encode_gif`, `encode_pnm`, `encode_tga`, `encode_tiff`) and two decoders. `RawImage::decode_image_bytes_any` is the synchronous, pure-compute decoder that works on every target. `RawImage::decode_image_bytes` is the request form: it resumes a callback with an `ImageDecodeResult` and, in the browser, hands the work to the hardware decoder - the faster choice for large images. Decoded pixels may differ slightly per backend (premultiplication, ICC handling).
+`RawImage` provides encoders (`encode_png`, `encode_jpeg`, `encode_bmp`, `encode_gif`, `encode_pnm`, `encode_tga`, `encode_tiff`) and two decoders: `RawImage::decode_image_bytes_any` (synchronous cross-platform decode) and `RawImage::decode_image_bytes` (asynchronous decode invoking a `ResumeCallback` with `ImageDecodeResult`, using browser hardware decoding on web targets).
 
 ## SVG
 
-Vector graphics go through tessellation: every closed path is converted to a triangle list, then rendered on the CPU or uploaded to the GPU. Build paths in memory with `SvgPath::create` and combine them via `SvgMultiPolygon::create`. Then call `SvgMultiPolygon::tessellate_fill` or `tessellate_stroke` to produce a `TessellatedSvgNode`.
+Build vector contours in memory with `SvgPath::create` and `SvgMultiPolygon::create`, then call `tessellate_fill` or `tessellate_stroke` to generate a `TessellatedSvgNode`.
 
-See [SVG](images/svg.md) for the full geometry model, stroking options, and how to combine multiple polygons into one draw call.
+See [SVG](images/svg.md) for path construction, stroke options, and batching multiple polygons into one mesh.
 
 ## GPU textures and custom drawing
 
-`ImageRef::callback(...)` defers image production until the layout pass knows the box dimensions. The callback receives a `RenderImageCallbackInfo` with the available GL context and the laid-out bounds, and returns an `ImageRef` (typically wrapping a fresh `Texture`):
+`ImageRef::callback` runs after layout computes box dimensions, passing a `RenderImageCallbackInfo` with `get_bounds()` and `get_gl_context()`:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -109,28 +109,28 @@ fn build_dom(state: RefAny) -> Dom {
 }
 ```
 
-An image callback is not GL-specific: it may return a raw CPU image just as well as a texture, and it is how a paint canvas, a chart or a video frame is drawn. See [Image Callbacks](images/image-callbacks.md) for the general shape - repainting one node with `update_image_callback`, caching by revision, and animating - and [Canvas and GL Textures](images/canvas-gl.md) for the texture allocation, drawing and FXAA flow used by the `opengl` example.
+Render callbacks may return either a GPU `Texture` or a CPU `RawImage` (useful for custom canvases, charts, and video frames). See [Image Callbacks](images/image-callbacks.md) for `update_image_callback` and revision caching, and [Canvas and GL Textures](images/canvas-gl.md) for texture allocation and FXAA.
 
 ## Sizing and aspect ratio
 
-The renderer treats an `ImageRef` like an `<img>` tag: it expands to fill its CSS box. To preserve aspect ratio:
+An `ImageRef` fills its laid-out CSS box:
 
-- `width: 100px; height: 100px`. Stretched to a square.
-- `width: 100px` (height auto). Scaled to keep the source aspect ratio.
-- `flex-grow: 1` (square parent). Fills the parent.
+- `width: 100px; height: 100px`: stretches to exact dimensions.
+- `width: 100px` (`height: auto`): scales proportionally from the source aspect ratio.
+- `flex-grow: 1`: fills available flex space.
 
-Image content is stretched without filtering hints. For icon-quality output you usually want the source resolution to match the on-screen pixel size.
+Match bitmap resolution to the target physical size for crisp icons.
 
 ## Updating an image
 
-`ImageRef` is intern-keyed: passing a clone in two consecutive `Dom`s reuses the same upload. To swap pixels you build a new `ImageRef`. Drop the old clone if you want the GPU memory freed.
+Passing the same `ImageRef` clone across rebuilds reuses the cached GPU upload; construct a new `ImageRef` to replace pixel contents.
 
-From a callback, `change_node_image(dom_id, node_id, image, update_type)` swaps a node's image in place - `UpdateImageType::Content` for the image itself, `UpdateImageType::Background` for its CSS background - with no `layout()` pass. `add_image_to_cache(name, image)` puts an image under a name any later layout pass can reference, which is how a decoder thread hands its result to the UI.
+Inside event callbacks, `change_node_image(dom_id, node_id, image, update_type)` replaces a node's `UpdateImageType::Content` or `UpdateImageType::Background` image in the display list without relayout. `add_image_to_cache(name, image)` stores a named image for subsequent layouts.
 
-For animation, use a render-image callback (`ImageRef::callback`) and a [timer](animations/timers.md) to repaint each frame. See [Image Callbacks](images/image-callbacks.md).
+Drive frame-by-frame redraws using `ImageRef::callback` with a [timer](animations/timers.md); see [Image Callbacks](images/image-callbacks.md).
 
 ## Image masks
 
-`ImageMask` clips drawn content to an image-defined alpha mask. It carries `image: ImageRef`, `rect: LogicalRect` (element-local), and `repeat: bool`, which tiles the mask across the node. Coverage outside the mask is zero, so a mask smaller than its node hides the rest of it. Apply one with `Dom::with_clip_mask`, and change it from a callback with `change_node_image_mask` - masks are a paint-time effect, so changing one never reflows. A node carrying SVG path geometry is clipped to that path instead.
+`ImageMask` clips a node using an `ImageRef` alpha channel within an element-local `rect: LogicalRect` (`repeat: bool` tiles the mask across the box). Attach with `Dom::with_clip_mask` and update in place with `change_node_image_mask`. Nodes carrying SVG path geometry clip to that path.
 
-See [Clip Masks](images/clip-masks.md) for both kinds, including animating a mask and using an image callback as one.
+See [Clip Masks](images/clip-masks.md) for details on tiling, SVG clipping, and animated masks.

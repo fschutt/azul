@@ -31,10 +31,7 @@ big it is - a paint canvas, a chart, a map tile, a video frame.
 
 ## Introduction
 
-This is the same mechanism a GL canvas uses, but it is not GL-specific:
-the callback may return a raw CPU image just as well as a texture, and
-most custom drawing in azul does. [GL Canvas](canvas-gl.md) covers the
-texture-and-FXAA path specifically; this page is the general shape.
+While [GL Canvas](canvas-gl.md) covers GPU `Texture` rendering, `ImageRef::callback` is backend-agnostic: a callback can return either an OpenGL texture or a CPU `RawImage`.
 
 ## The callback
 
@@ -57,58 +54,37 @@ fn canvas(state: RefAny) -> Dom {
 }
 ```
 
-The `RefAny` is the callback's own state, separate from the app model,
-and it is where a canvas keeps its pixel buffer between frames.
+Pass callback-specific buffers in the `RefAny` argument attached to `ImageRef::callback`.
 
-`RenderImageCallbackInfo` is deliberately small. `get_bounds()` is the
-laid-out box - the only reliable source of the size, since CSS decides
-it. `get_callback_node_id()` is the node being rendered.
-`get_gl_context()` is the GL context, present only when a GPU backend
-is running, so a callback that wants to work everywhere needs a CPU
-path too. `log()` is how the callback reports trouble: it runs inside
-the paint pass, where a panic would take the frame with it.
-
-Return an `ImageRef` of *some* size in every path. Returning a
-zero-sized or invalid image makes the node draw nothing with no
-diagnostic; a `null_image` of the right dimensions at least shows the
-node exists.
+`RenderImageCallbackInfo` provides `get_bounds()` (the laid-out dimensions), `get_callback_node_id()`, `get_gl_context()` (`None` when running without OpenGL), and `log(level, message)` for diagnostics during paint. Always return a non-empty `ImageRef` (such as `null_image` at the laid-out size) so errors do not silently collapse to zero-sized output.
 
 ## Making it repaint
 
-The callback is not re-run every frame. It runs when the node is
-mounted, when its size changes, and when you ask:
+Callbacks run when mounted, when their laid-out size changes, or when invalidated explicitly:
 
 ```rust,ignore
 info.update_image_callback(dom_id, node_id);   // this node
 info.update_all_image_callbacks();             // every image callback
 ```
 
-The single-node form is the one to use. The blanket form re-renders
-every image callback in the window, which is right after a device
-change - a GL context loss, a DPI change - and wasteful otherwise.
+Prefer `update_image_callback` for single-node updates; use `update_all_image_callbacks` after display/context changes such as DPI or GL context loss.
 
-`update_image_callback()` takes a `NodeId`, not a `DomNodeId`, and
-node-finding methods return a `NodeHierarchyItemId`, whose raw value is
-offset by one - zero means "no node". Convert deliberately:
+Because `NodeHierarchyItemId::into_raw()` uses `0` for `None` and 1-based indices (`idx + 1`) for nodes, subtract `1` when converting to `NodeId`:
 
 ```rust,ignore
 if let Some(node) = info.get_node_id_by_marker(marker).into_option() {
     let raw = node.node.into_raw();
     if raw != 0 {
-        info.update_image_callback(node.dom, NodeId { inner: raw });
+        info.update_image_callback(node.dom, NodeId { inner: raw - 1 });
     }
 }
 ```
 
-That marker indirection is how a callback on a *different* node - a
-toolbar button, a pointer handler on an overlay - reaches the canvas.
-See [Node Tree & Hit Testing](../events/node-tree.md).
+See [Node Tree & Hit Testing](../events/node-tree.md) for marker lookup.
 
 ## Redrawing only when something changed
 
-A pointer-move handler fires far more often than the canvas needs to be
-rasterised. The pattern the paint example uses is a revision counter in
-the callback's own state:
+Store a revision number and cached `ImageRef` in the callback state to avoid redundant rasterization on frequent `update_image_callback` calls:
 
 ```rust,ignore
 struct CanvasCache {
@@ -118,58 +94,33 @@ struct CanvasCache {
 }
 ```
 
-The render callback compares the model's current revision with
-`rendered_rev`, returns the cached `ImageRef` when they match, and
-rasterises only when they differ. With that in place, calling
-`update_image_callback()` on every pointer move is cheap: most calls
-hit the cache, and the ones that do not had real work to do.
+Return the cached `ImageRef` whenever the model revision matches `rendered_rev`.
 
 ## Animation
 
-For continuous animation, drive the repaint from a
-[timer](../animations/timers.md) that calls `update_image_callback()`
-on each tick, and return `Update::DoNothing` - the node repaints
-without a relayout and without running your `layout()` function.
-
-Return `Update::RefreshDom` only when the *structure* changed. An
-animation that rebuilds the DOM every frame will be smooth on your
-machine and not on anyone else's.
+Trigger `update_image_callback` from a [timer](../animations/timers.md) and return `Update::DoNothing` so only the image node repaints without rebuilding the DOM. Reserve `Update::RefreshDom` for structural DOM changes.
 
 ## Swapping an image without a rebuild
 
-For a node whose image is data rather than a drawing, there is no need
-for a callback at all:
+When replacing existing image data without a render callback, update the display list in place:
 
 ```rust,ignore
 info.change_node_image(dom_id, node_id, new_image, UpdateImageType::Content);
 ```
 
-`UpdateImageType::Content` replaces the node's image content;
-`UpdateImageType::Background` replaces its CSS background image. Both
-write into the current display list and skip `layout()` entirely, which
-makes them the right call for a frame-by-frame swap - a video player
-pushing decoded frames, a sprite animation, a live preview.
+`UpdateImageType::Content` updates the image node content and `UpdateImageType::Background` updates CSS background images without running `layout()`.
 
-The named image cache is the other half of this:
+To pass decoded assets from background tasks into future layouts, update the named image cache:
 
 ```rust,ignore
 info.add_image_to_cache("logo".into(), image_ref);
 info.remove_image_from_cache("logo".into());
 ```
 
-A cached image is addressable by name from any later layout pass, so a
-loader thread can decode an image, put it in the cache, and let the
-next `layout()` reference it without threading an `ImageRef` through
-the model.
-
-`ImageRef` is intern-keyed and reference counted: handing the same
-clone to two consecutive `Dom`s reuses one upload, and the GPU memory
-is freed when the last clone drops. To change pixels you build a new
-`ImageRef` - which is why a swap costs an upload and a redraw through a
-callback does not.
+`ImageRef` shares uploads across clones by content hash and frees memory when the final reference drops.
 
 ## Cross-references
 
-- [GL Canvas](canvas-gl.md) - the GPU texture path in detail.
-- [Clip Masks](clip-masks.md) - masking a node with an image.
-- [Images](../images.md) - `ImageRef` construction and sizing.
+- [GL Canvas](canvas-gl.md): OpenGL texture rendering.
+- [Clip Masks](clip-masks.md): image and SVG masking.
+- [Images](../images.md): `ImageRef` and `RawImage` fundamentals.
