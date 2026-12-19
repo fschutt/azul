@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_desktop_showcase_the_window_has_the_frame_of_the_wireframe",
-    "description": "Desktop 1280 x 800 on the showcase inbox: the sidebar left, the ribbon over the full width, the list, the Preview at the right below the ribbon, no phone parts.",
+    "description": "Desktop 1280 x 800 on the showcase inbox: the sidebar left, the ribbon over the full width, the list, the Preview at the right below the ribbon, the chevron at the right end of the tab row, no phone parts.",
     "only_on": [
       "linux",
       "macos",
@@ -64,7 +64,7 @@
         "selector": "#__azbar_input"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": ".__azul-tab-content-toggle"
       },
       {

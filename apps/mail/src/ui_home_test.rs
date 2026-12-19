@@ -40,10 +40,9 @@ fn the_big_line_is_the_subject_of_the_open_message_else_the_folder() {
 }
 
 #[test]
-fn row_1_names_the_folder_and_the_place_of_the_open_message() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(where_text(Some("ada@example.org"), "Inbox", Some((3, 16))), "Inbox - 3 of 16");
-    assert_eq!(where_text(None, "Inbox", Some((1, 12))), "Inbox - 1 of 12");
+fn row_1_names_the_folder_and_the_place_of_the_open_message_as_the_counter() {
+    assert_eq!(where_text(Some("ada@example.org"), "Inbox", Some((3, 16))), "Inbox 3:16msg");
+    assert_eq!(where_text(None, "Inbox", Some((1, 15))), "Inbox 1:15msg");
     assert_eq!(where_text(Some("ada@example.org"), "Inbox", Some((0, 16))), "ada@example.org", "places count from 1");
     assert_eq!(where_text(Some("ada@example.org"), "Inbox", Some((17, 16))), "ada@example.org", "a place past the end is none");
 }

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! +-----------------------------------+----------+
-//! | ada@example.org / Inbox - 3 of 16 | [Ne][Re] |  row 1: where the person is, small
+//! | Inbox 3:16msg                     | [Ne][Re] |  row 1: where the person is, small
 //! | Offer for Q4                      | [Ar][De] |  row 2: the subject of the open message, big
 //! | (search) Search, or type /        |          |  row 3: the search and command bar (`ui_bar`)
 //! +-----------------------------------+----------+
@@ -22,8 +22,8 @@ use azul::{callbacks::ButtonOnClickCallbackType, prelude::*};
 use azul_appkit::{
     command_bar,
     edit_line::band_button,
+    edit_line_rules::counter,
     home_band::{HomeBand, Row, LEAD_PX},
-    l10n::{t_args, Arg},
 };
 
 use crate::{
@@ -49,17 +49,14 @@ pub(crate) fn big_line(subject: Option<&str>, folder: &str) -> String {
     }
 }
 
-/// Row 1, where the person is. With a message open it says the folder and the message's place in it,
-/// "Inbox - 3 of 16": row 2 is the subject. With none open row 2 is the folder, so row 1 says the
-/// mailbox, "ada@example.org". `position` is the message's place (counted from 1) and the number of
-/// messages.
+/// Row 1, where the person is. With a message open it says the folder and the message's place in it as the
+/// counter of the band, "Inbox 3:16msg" (message 3 of 16): row 2 is the subject. With none open row 2 is the
+/// folder, so row 1 says the mailbox, "ada@example.org". `position` is the message's place (counted from 1)
+/// and the number of messages.
 #[must_use]
 pub(crate) fn where_text(mailbox: Option<&str>, folder: &str, position: Option<(usize, usize)>) -> String {
     match position {
-        Some((at, of)) if at >= 1 && at <= of => t_args(
-            "azmail-home-place",
-            &[("folder", Arg::from(folder)), ("at", Arg::from(at)), ("of", Arg::from(of))],
-        ),
+        Some((at, of)) if at >= 1 && at <= of => format!("{folder} {}", counter(at, of, "msg")),
         _ => mailbox.unwrap_or(folder).to_string(),
     }
 }

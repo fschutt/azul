@@ -50,13 +50,13 @@ fn a_sent_mail_is_named_in_the_windows_language() {
     let _language = set_locale("en-US");
 }
 
-/// Row 1 of the Home band names the place of the open message in the window's language.
+/// Row 1 of the Home band names the place of the open message as the band's counter, the same in every language.
 #[test]
-fn the_place_of_the_open_message_is_named_in_the_windows_language() {
+fn the_place_of_the_open_message_is_the_counter_in_every_language() {
     let _words = crate::l10n::in_english();
-    assert_eq!(crate::ui_home::where_text(None, "Inbox", Some((3, 16))), "Inbox - 3 of 16");
+    assert_eq!(crate::ui_home::where_text(None, "Inbox", Some((3, 16))), "Inbox 3:16msg");
     let _language = set_locale("de-DE");
-    assert_eq!(crate::ui_home::where_text(None, "Posteingang", Some((3, 16))), "Posteingang - 3 von 16");
+    assert_eq!(crate::ui_home::where_text(None, "Posteingang", Some((3, 16))), "Posteingang 3:16msg");
     let _language = set_locale("en-US");
 }
 

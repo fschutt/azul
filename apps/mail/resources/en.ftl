@@ -25,6 +25,7 @@ azmail-group-properties = Properties
 azmail-group-arrangement = Arrangement
 azmail-group-layout = Layout
 azmail-group-message = Message
+azmail-group-zoom = Zoom
 azmail-cmd-new-mail = New Email
 azmail-cmd-new-items = New Items
 azmail-cmd-ignore = Ignore
@@ -72,6 +73,8 @@ azmail-cmd-navigation-pane = Navigation Pane
 azmail-cmd-reading-pane = Reading Pane
 azmail-cmd-todo-bar = To-Do Bar
 azmail-cmd-plain-text = Plain Text
+azmail-cmd-zoom-in = Zoom In
+azmail-cmd-zoom-out = Zoom Out
 azmail-quick-move-to = Move to: ?
 azmail-quick-team = Team Email
 azmail-quick-reply-delete = Reply & Delete
@@ -162,8 +165,6 @@ azmail-progress = Send/Receive: { $status } ({ $percent }%).
 azmail-progress-last = Last Send/Receive: { $text }
 azmail-no-folder = No folder
 azmail-folder-facts = { $folder }: { $items } items, { $unread } unread.
-azmail-filter-applied = Filter applied
-azmail-status-items = Items: { $count }
 azmail-status-unread = Unread: { $count }
 azmail-status-syncing = { $status } ({ $percent }%)
 azmail-status-keys-waiting = Passwords not fetched yet. Press Send / Receive.
@@ -668,10 +669,6 @@ azmail-notice-attachment-saved = Saved { $name }.
 azmail-notice-attachment-not-saved = The attachment was not saved.
 azmail-option-recent-only = Download only recent mail at first (a year, 5000 messages a folder)
 azmail-cmd-load-older = Load older mail
-azmail-status-not-downloaded = { $count ->
-    [one] 1 older message is not downloaded
-   *[other] { $count } older messages are not downloaded
- }
 azmail-notice-nothing-older = All messages in this folder are already downloaded.
 azmail-notice-loaded-older = { $count ->
     [one] 1 older message loaded; { $left } are still on the server.
@@ -713,7 +710,6 @@ azmail-notice-not-copied = Could not copy to { $folder }: { $why }
 azmail-option-threads = Group messages by conversation
 azmail-cmd-conversation = Open conversation
 azmail-list-conversation = { $who } ({ $count })
-azmail-home-place = { $folder } - { $at } of { $of }
 azmail-acct-signature = Signature
 azmail-acct-signature-hint = Under every new message, reply and forward (plain text)
 azmail-option-isp-database = Look up unknown mail servers in Mozilla's provider database (sends the domain name)

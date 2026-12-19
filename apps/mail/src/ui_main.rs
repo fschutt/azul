@@ -1,4 +1,4 @@
-//! The main window's content: the ribbon, the message list, the message, the status bar and
+//! The main window's content: the ribbon, the message list, the message, the footer and
 //! File's backstage, in azul's app frame (`ui_frame.rs`).
 //!
 //! ```text
@@ -7,7 +7,7 @@
 //!  folder trees, the   | (grouped two-line rows;| itself, its details
 //!  module buttons,     |  the search is row 3 of| behind (?) buttons)
 //!  rail: quick access) |  the Home band)        |
-//! status bar: Items, Unread, a notice | All folders are up to date. Connected to ... | zoom
+//! footer: only while there is something to say (a notice, a Send / Receive that runs, failed or waits)
 //! ```
 //!
 //! The ribbon keeps Outlook 2010's tabs, control kind for control kind (see [`ribbon`]): Home's
@@ -22,7 +22,7 @@
 //! `ui_compose.rs`).
 //!
 //! Everything is the toolkit's: `AppFrame` with its `Sidebar`, `Preview` and `ActionSheet`, `Ribbon`,
-//! `Backstage`, `SummaryList`, `ToDoBar`, `StatusBar` (+ `StatusBarSync`), inside a
+//! `Backstage`, `SummaryList`, `ToDoBar`, `StatusBar`, inside a
 //! `ShellThemeScope`; the app theme (flat / flora) and the mode (light / dark) are azul's,
 //! switched from the View tab.
 
@@ -31,7 +31,6 @@ use azul::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, ComboBoxOnSelectCallbackType,
         ModalOnCloseCallbackType, SummaryListOnEventCallbackType,
         ResumeCallbackType, RibbonGalleryOnSelectCallbackType, RibbonOnTabClickCallbackType,
-        SliderOnValueChangeCallbackType,
         StandardDialogOnEventCallbackType, TimerCallbackInfo, TimerCallbackReturn, ToDoBarOnEventCallbackType,
         WriteBackCallbackType,
     },
@@ -53,7 +52,7 @@ use azul::{
         SummaryListEventKind, SummaryRow,
         Ribbon, RibbonArrow, RibbonBehavior, RibbonButton, RibbonGallery,
         RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
-        StatusBar, SliderState, StatusBarSegment, StatusBarSync, StatusBarSyncKind, StatusBarZoom,
+        StatusBarSegment, StatusBarSyncKind,
         SummaryListMark, TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
     },
 };
@@ -100,7 +99,7 @@ pub(crate) const SET_WINDOW_MONTHS: &str = "window_months";
 pub(crate) const SET_WINDOW_MAX: &str = "window_max";
 pub(crate) const SET_ZOOM: &str = "zoom";
 
-/// The reading pane's zoom: the status bar's range in percent, and one click of `-` / `+`.
+/// The reading pane's zoom: its range in percent, and one click of Zoom Out / Zoom In.
 pub(crate) const ZOOM_MIN: f32 = 50.0;
 pub(crate) const ZOOM_MAX: f32 = 200.0;
 const ZOOM_STEP: f32 = 10.0;
@@ -166,7 +165,7 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
     }
 }
 
-/// `zoom` moved by `steps` clicks of the status bar's `-` / `+` (negative: out), inside the
+/// `zoom` moved by `steps` clicks of the View tab's Zoom Out / Zoom In (negative: out), inside the
 /// range.
 fn zoom_by(zoom: f32, steps: f32) -> f32 {
     (zoom + steps * ZOOM_STEP).clamp(ZOOM_MIN, ZOOM_MAX)
@@ -176,15 +175,6 @@ fn zoom_by(zoom: f32, steps: f32) -> f32 {
 fn set_zoom(s: &mut MailApp, info: &mut CallbackInfo, zoom: f32) {
     s.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
     azul_appkit::ui::set_value(&s.kit, info, SET_ZOOM, &format!("{}", s.zoom));
-}
-
-/// The status bar's zoom slider: the zoom it points at, in whole percent.
-extern "C" fn on_zoom_slider(mut data: RefAny, mut info: CallbackInfo, slider: SliderState) -> Update {
-    with_app(&mut data, |s, _| {
-        set_zoom(s, &mut info, slider.value.round());
-        Update::RefreshDom
-    })
-    .unwrap_or(Update::DoNothing)
 }
 
 /// Rows the list renders at once around what is in view (the list is virtualised).
@@ -601,7 +591,7 @@ pub(crate) enum Action {
     ToggleReading,
     ToggleTodo,
     PlainText,
-    /// The status bar's `-` / `+`: the reading pane's zoom.
+    /// The View tab's Zoom Out / Zoom In: the reading pane's zoom.
     ZoomOut,
     ZoomIn,
     /// The location's `...`: File's old pages, the backstage; opened, it leaves it.
@@ -1665,7 +1655,8 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
     };
     let syncing = matches!(s.sync, SyncState::Running { .. });
 
-    // Home: New | Delete | Respond | Quick Steps | Move | Tags | Find.
+    // Home: New | Delete | Respond | Quick Steps | Move | Tags | Find. A collapsed group is drawn with its own glyph: Delete, Respond,
+    // Quick Steps, Move and Find have one each.
     let quick_steps: Vec<RibbonGalleryCell> = QUICK_STEPS
         .iter()
         .map(|(icon, text, _)| RibbonGalleryCell::create(Dom::create_icon(*icon), label(text)))
@@ -1691,6 +1682,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
             // An Azlin account's Junk, Delete and Archive change its drive's folders; an IMAP
             // account's say why they cannot (it receives read-only).
             RibbonGroup::create(label("azmail-group-delete"))
+                .with_icon(AzString::from("delete"))
                 .with_item(small("visibility_off", "azmail-cmd-ignore", Action::Notice(READ_ONLY)))
                 .with_item(small_menu("cleaning_services", "azmail-cmd-clean-up", Action::Notice(READ_ONLY)))
                 .with_item(small_menu("report", "azmail-cmd-junk", Action::Junk))
@@ -1699,6 +1691,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-respond"))
+                .with_icon(AzString::from("reply"))
                 .with_item(big("reply", "azmail-cmd-reply", Action::Reply))
                 .with_item(big("reply_all", "azmail-cmd-reply-all", Action::ReplyAll))
                 .with_item(big("forward", "azmail-cmd-forward", Action::Forward))
@@ -1711,6 +1704,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-quick-steps"))
+                .with_icon(AzString::from("bolt"))
                 .with_item(RibbonItem::Gallery(quick_steps))
                 .with_launcher(
                     action_ref(app, Action::Notice(QUICK_STEPS_FIXED)),
@@ -1719,6 +1713,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-move"))
+                .with_icon(AzString::from("drive_file_move"))
                 .with_item(big_menu("drive_file_move", "azmail-cmd-move", Action::Move))
                 .with_item(big_menu("file_copy", "azmail-cmd-copy-to", Action::CopyMenu))
                 .with_item(big_menu("rule", "azmail-cmd-rules", Action::Notice(READ_ONLY))),
@@ -1731,6 +1726,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-find"))
+                .with_icon(AzString::from("search"))
                 .with_item(RibbonItem::Combo(find_contact(s, app)))
                 .with_item(small("contacts", "azmail-cmd-address-book", Action::AddressBook))
                 .with_item(small_menu("filter_list", "azmail-cmd-filter", Action::FilterMenu)),
@@ -1801,7 +1797,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
                 .with_item(big("unfold_more", "azmail-cmd-conversation", Action::ToggleConversation)),
         );
 
-    // View: Arrangement | Layout | Message.
+    // View: Arrangement | Layout | Message | Zoom.
     let view = RibbonTab::create(label("azmail-tab-view"))
         .with_icon("visibility")
         .with_group(
@@ -1831,6 +1827,11 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         .with_group(
             RibbonGroup::create(label("azmail-group-message"))
                 .with_item(toggle("notes", "azmail-cmd-plain-text", Action::PlainText, s.plain_text)),
+        )
+        .with_group(
+            RibbonGroup::create(label("azmail-group-zoom"))
+                .with_item(small("zoom_in", "azmail-cmd-zoom-in", Action::ZoomIn))
+                .with_item(small("zoom_out", "azmail-cmd-zoom-out", Action::ZoomOut)),
         );
     // The Home tab's band, the same three rows as in the other document apps (`ui_home`). On a phone it
     // is the whole tab, tiny rows instead of the Outlook ribbon; on a desktop the groups follow it.
@@ -1852,8 +1853,8 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
             .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills }),
         strip,
     )
-    // the backstage has the strip only: no band to fold
-    .with_content_toggle(phone && !file_open);
+    // the backstage has the strip only: no band to fold; on a desktop and on a phone the chevron at the right end of the tab row folds it
+    .with_content_toggle(!file_open);
     if file_open {
         // File is lit and its band is hidden; no double click can bring the band back (the
         // widget's documented public-field case).
@@ -1923,52 +1924,47 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
     .unwrap_or(Update::DoNothing)
 }
 
-// ==== The status bar ====
+// ==== The footer ====
 
+/// Whether the sync has something to say in the footer: a Send / Receive that runs, waits for the keychain, was stopped or failed, or
+/// the passwords were not fetched yet (`keys_hint`). One that is idle or finished, and up to date, says nothing.
+#[must_use]
+pub(crate) fn sync_speaks(sync: &SyncState, keys_hint: bool) -> bool {
+    keys_hint
+        || matches!(sync, SyncState::Running { .. } | SyncState::Waiting(_) | SyncState::Stopped(_) | SyncState::Failed(_))
+}
+
+/// The frame's footer: what the app has to say right now (the notice of the last command, the sync while it runs, waits for the
+/// keychain, was stopped or failed; a click on the sync runs Send / Receive). With none of them the window has no bar at its foot:
+/// the counts are line 1 of the Home band and the sidebar's. A phone has no footer: the sync and the unread mail are the rail's
+/// status slot, and the notice is one line over the list.
 pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
-    // A phone has no status bar and no footer: the sync and the unread mail are the rail's status slot.
     if phone {
         return Dom::create_div();
     }
-    let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
     let mut segments = Vec::new();
-    if !s.search.is_empty() || s.scope == 1 {
-        segments.push(StatusBarSegment::create(label("azmail-filter-applied")));
-    }
-    segments.push(StatusBarSegment::create(t_args(
-        "azmail-status-items",
-        &[("count", Arg::from(s.view.len()))],
-    )));
-    if s.not_downloaded > 0 {
-        segments.push(StatusBarSegment::create(t_args(
-            "azmail-status-not-downloaded",
-            &[("count", Arg::from(s.not_downloaded))],
-        )));
-    }
-    if unread > 0 {
-        segments.push(StatusBarSegment::create(t_args(
-            "azmail-status-unread",
-            &[("count", Arg::from(unread))],
-        )));
-    }
     if !s.notice.is_empty() {
         segments.push(StatusBarSegment::create(s.notice.as_str()));
     }
-    let (label, kind) = match keys_waiting_line(s) {
-        Some(hint) => (hint, StatusBarSyncKind::Offline),
-        None => sync_line(&s.sync, s.accounts.is_empty(), || up_to_date(s)),
-    };
-    let bar = StatusBar::create(segments).with_sync(StatusBarSync::create(label, kind).with_on_click(
-        action_ref(app, Action::SendReceive),
-        on_action as ButtonOnClickCallbackType,
-    ));
-    // Outlook's zoom at the right end: the reading pane's, `-` / `+` by ten, the slider over the
-    // buttons' whole range.
-    let zoom = StatusBarZoom::create(s.zoom, ZOOM_MIN, ZOOM_MAX)
-        .with_on_zoom_out(action_ref(app, Action::ZoomOut), on_action as ButtonOnClickCallbackType)
-        .with_on_zoom_in(action_ref(app, Action::ZoomIn), on_action as ButtonOnClickCallbackType)
-        .with_on_slider_change(app.clone(), on_zoom_slider as SliderOnValueChangeCallbackType);
-    bar.with_zoom(zoom).dom()
+    let keys_hint = keys_waiting_line(s);
+    if sync_speaks(&s.sync, keys_hint.is_some()) {
+        let (text, kind) = match keys_hint {
+            Some(hint) => (hint, StatusBarSyncKind::Offline),
+            None => sync_line(&s.sync, s.accounts.is_empty(), || up_to_date(s)),
+        };
+        let icon = match kind {
+            StatusBarSyncKind::Connected => "cloud_done",
+            StatusBarSyncKind::Syncing => "sync",
+            StatusBarSyncKind::Error => "error",
+            StatusBarSyncKind::Offline => "cloud_off",
+        };
+        segments.push(
+            StatusBarSegment::create(text)
+                .with_icon(AzString::from(icon))
+                .with_on_click(action_ref(app, Action::SendReceive), on_action as ButtonOnClickCallbackType),
+        );
+    }
+    azul_appkit::notice::strip(segments)
 }
 
 /// The hint that stands in the sync line while no Send / Receive has asked the keychain for the passwords: the start asks

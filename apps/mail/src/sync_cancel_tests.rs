@@ -78,3 +78,15 @@ fn the_sync_line_says_the_passwords_are_not_fetched_until_the_keychain_was_asked
         "Passwords not fetched yet. Press Send / Receive."
     );
 }
+
+#[test]
+fn the_footer_has_the_sync_only_while_it_has_something_to_say() {
+    use crate::ui_main::sync_speaks;
+    assert!(!sync_speaks(&SyncState::Idle, false), "up to date: no bar at the foot");
+    assert!(!sync_speaks(&SyncState::Done(String::from("done")), false), "a finished run that came to its end");
+    assert!(sync_speaks(&running(3), false), "a run says its step");
+    assert!(sync_speaks(&SyncState::Waiting(String::from("keyring")), false), "a run that waits for the keychain");
+    assert!(sync_speaks(&SyncState::Stopped(String::from("stopped")), false), "a stopped run is no up-to-date one");
+    assert!(sync_speaks(&SyncState::Failed(String::from("no")), false), "a failure says so");
+    assert!(sync_speaks(&SyncState::Idle, true), "the passwords were not fetched yet");
+}

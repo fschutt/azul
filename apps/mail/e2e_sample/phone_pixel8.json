@@ -86,7 +86,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Inbox - 1 of 15"
+        "text": "Inbox 1:15msg"
       },
       {
         "op": "assert_response",

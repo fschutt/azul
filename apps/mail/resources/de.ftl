@@ -25,6 +25,7 @@ azmail-group-properties = Eigenschaften
 azmail-group-arrangement = Anordnung
 azmail-group-layout = Layout
 azmail-group-message = Nachricht
+azmail-group-zoom = Zoom
 azmail-cmd-new-mail = Neue E-Mail
 azmail-cmd-new-items = Neue Elemente
 azmail-cmd-ignore = Ignorieren
@@ -72,6 +73,8 @@ azmail-cmd-navigation-pane = Navigationsbereich
 azmail-cmd-reading-pane = Lesebereich
 azmail-cmd-todo-bar = Aufgabenleiste
 azmail-cmd-plain-text = Nur-Text
+azmail-cmd-zoom-in = Vergrößern
+azmail-cmd-zoom-out = Verkleinern
 azmail-quick-move-to = Verschieben nach: ?
 azmail-quick-team = Team-E-Mail
 azmail-quick-reply-delete = Antworten und löschen
@@ -162,8 +165,6 @@ azmail-progress = Senden/Empfangen: { $status } ({ $percent } %).
 azmail-progress-last = Letztes Senden/Empfangen: { $text }
 azmail-no-folder = Kein Ordner
 azmail-folder-facts = { $folder }: { $items } Elemente, { $unread } ungelesen.
-azmail-filter-applied = Filter angewendet
-azmail-status-items = Elemente: { $count }
 azmail-status-unread = Ungelesen: { $count }
 azmail-status-syncing = { $status } ({ $percent } %)
 azmail-status-keys-waiting = Passwörter noch nicht abgerufen. Drücken Sie Senden/Empfangen.
@@ -668,10 +669,6 @@ azmail-notice-attachment-saved = „{ $name }“ gespeichert.
 azmail-notice-attachment-not-saved = Der Anhang wurde nicht gespeichert.
 azmail-option-recent-only = Zuerst nur neuere Post laden (ein Jahr, 5000 Nachrichten je Ordner)
 azmail-cmd-load-older = Ältere Post laden
-azmail-status-not-downloaded = { $count ->
-    [one] 1 ältere Nachricht ist nicht geladen
-   *[other] { $count } ältere Nachrichten sind nicht geladen
- }
 azmail-notice-nothing-older = Alle Nachrichten dieses Ordners sind bereits heruntergeladen.
 azmail-notice-loaded-older = { $count ->
     [one] 1 ältere Nachricht geladen; { $left } liegen noch auf dem Server.
@@ -713,7 +710,6 @@ azmail-notice-not-copied = Kopieren nach { $folder } ist fehlgeschlagen: { $why 
 azmail-option-threads = Nachrichten nach Unterhaltung gruppieren
 azmail-cmd-conversation = Unterhaltung öffnen
 azmail-list-conversation = { $who } ({ $count })
-azmail-home-place = { $folder } - { $at } von { $of }
 azmail-acct-signature = Signatur
 azmail-acct-signature-hint = Unter jeder neuen Nachricht, Antwort und Weiterleitung (reiner Text)
 azmail-option-isp-database = Unbekannte Domains in Mozillas Anbieter-Datenbank nachschlagen (sendet den Domainnamen)

@@ -134,7 +134,7 @@
   },
   {
     "name": "azmail_a_folder_row_shows_that_folder_and_the_message_in_the_preview",
-    "description": "A row of the sidebar shows its folder (the list, the status bar's count); a click on a message shows it in the Preview, which holds the message and nothing else: its details are behind a (?) button.",
+    "description": "A row of the sidebar shows its folder (the list; the window has no bar at its foot while there is nothing to say); a click on a message shows it in the Preview, which holds the message and nothing else: its details are behind a (?) button.",
     "only_on": [
       "linux",
       "macos",
@@ -178,14 +178,6 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Items: 1"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
         "text": "Garden plan for October"
       },
       {
@@ -204,14 +196,6 @@
       },
       {
         "op": "wait_settled"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Items: 15"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "click",
