@@ -1,0 +1,169 @@
+# Backups
+
+## What it is
+
+Two kinds of backup belong to Storage Server. The first protects your cluster: an encrypted off-site copy of all stored data, and a daily encrypted export of the control database. The second protects your own servers: `azdrive` seals files and database dumps on a server and uploads them to a drive, so that a stolen backup host cannot read old backups.
+
+## How it works
+
+The off-site copy. Each server copies every committed object, which is ciphertext, and its metadata snapshots to a storage server of another provider, a few minutes behind. The target can be any WebDAV server. Once a day the control database is exported, encrypted to your recipients and put in the same copy. A server cannot open an export it made. `azctl check` turns red and an alert goes out when the copy falls behind.
+
+The copy at another provider matters. One provider failing or suspending your account then cannot take both the servers and the copy.
+
+`azdrive`. A backup host holds only a public key and seals every backup before it leaves the computer. Only the private key reads a backup, also one the host made an hour ago. The private key stays on your own computer.
+
+## Set up
+
+1. Make an account for the copy at a provider other than the server's, with a folder for it. The target needs these things:
+   - WebDAV with `PUT`, `GET`, `DELETE`, `MKCOL`, `PROPFIND` and `MOVE`.
+   - Basic authentication over https.
+   - A certificate that the servers trust. A target under another certificate authority needs its root named in the secrets store as `offsite.roots`.
+   - Room for the stored bytes and the exports. A full target answers `507 Insufficient Storage`, and the alert for a late copy follows.
+
+2. Put the target into the secrets store. The password is typed or piped, never put on the command line:
+
+   ```bash
+   azctl secrets set trial/offsite.url https://dav.example.net/azlin/
+   azctl secrets set trial/offsite.user <user>
+   azctl secrets set trial/offsite.password -
+   ```
+
+3. Try the target. The export probes it first and refuses a server it cannot use, with the reason:
+
+   ```bash
+   azctl --env trial backup export --offsite
+   ```
+
+4. Register servers with the target. `server add` writes the target into the server's configuration and refuses to run without one. `--no-offsite` skips the copy for a server on purpose.
+
+5. Schedule a daily export on your computer as well. This writes a launchd agent (macOS) or a systemd user timer:
+
+   ```bash
+   azctl backup schedule
+   ```
+
+## Use it
+
+Look at the copy:
+
+```bash
+azctl offsite status --node s1
+azctl check
+```
+
+`offsite status` shows the lag, what was copied, the last error and the progress of a restore.
+
+Prove that a backup restores. Open an export and check every table of it:
+
+```bash
+azctl backup drill --from turso-trial-2026-12-19.azlb
+```
+
+Run the restore drill before the first customer. It proves both halves, the control database export and the object copy, on a scratch server while the first server stays untouched:
+
+1. Store test files in a drill account and delete one of them again.
+2. Wait until `azctl offsite status` shows a lag of a few seconds and no error.
+3. Run `azctl backup export --offsite` and `azctl backup drill --from <export>`.
+4. Boot a scratch server in place of the first one: `azctl server add --name s1b --replace s1 ...`, then restore the objects:
+
+   ```bash
+   azctl offsite restore --node s1b --wait
+   ```
+
+5. Read the files back and compare them. The deleted file must stay deleted.
+
+Repair one object from the copy when its chunks no longer read:
+
+```bash
+azctl offsite repair --node s1 --bucket <bucket> --key <key> --dry-run
+azctl offsite repair --node s1 --bucket <bucket> --key <key>
+```
+
+Restore a whole server from the copy:
+
+```bash
+azctl offsite restore --node s1b --wait
+```
+
+`--wait` waits until the restore is done and then announces it to the devices of every restored bucket. Without `--wait`, run `azctl offsite announce --node s1b` afterwards. Devices that meet an older state take it as this restore and send again what is missing.
+
+Restore the control database into a fresh environment:
+
+```bash
+azctl backup restore --from <export> --into-env <env>
+```
+
+<!-- scene: backups-restore-drill -->
+
+**Backups of your own servers.**
+
+Make a key pair on your own computer. Copy only the public key to each backup host:
+
+```bash
+azdrive keygen backups
+azdrive login --from-link ./drive.json --credentials ./credentials.json --recipient ./backups.pub
+azdrive whoami
+```
+
+Keep `backups.key` off servers. If the key is lost, nobody can read the backups. Give the host a write-only credential, turn on versions in the bucket, and prune from another computer.
+
+Back up a database. `azdrive backup db` runs the dump tool that is installed on the host and uploads its output. Passwords come from a file (`--password-file`) or from the tool's own config such as `.pgpass`, never from the command line:
+
+```bash
+azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4
+azdrive backup list postgres-shop
+azdrive backup verify postgres-shop --secret-file backups.key
+azdrive backup prune postgres-shop --keep-last 1 --dry-run
+```
+
+`backup verify` runs where `backups.key` lives and checks every chunk. `backup prune` removes only backups that `azdrive` made.
+
+Restore into a new database. The restore reads and checks the backup first. An existing target is refused with exit status 73 unless you add `--overwrite-confirm <name>`:
+
+```bash
+azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups.key
+```
+
+Find the databases on a host and schedule a nightly job:
+
+```bash
+azdrive backup detect
+azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
+sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop
+azdrive hook status
+```
+
+`hook install` uses launchd on macOS, systemd when it runs, and cron otherwise. Without `--yes` it prints the files and commands. For containers, `azdrive hook print` prints a Kubernetes CronJob, a Compose sidecar or a `docker run` line.
+
+Files and streams fit into a pipe:
+
+```bash
+pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
+```
+
+## Reference
+
+- `backup export [--offsite] [--to <url>] [--dir <folder>] [--out <file>]`, `backup schedule`, `backup drill --from <file>`, `backup restore --from <file> --into-env <env> [--force]`.
+- `offsite status --node <n>`, `offsite repair --node <n> --bucket <b> --key <k>`, `offsite restore --node <n> [--wait]`, `offsite announce [--bucket <b> | --node <n>] [--as-of <time>]`.
+- `azdrive`: `keygen`, `login`, `whoami`, `backup db|command|list|verify|prune|detect`, `restore db`, `hook install|status|uninstall|print`, `put`, `get`, `ls`, `rm`.
+- Databases: PostgreSQL, MySQL, MariaDB, MongoDB, Redis and SQLite. Restore works for PostgreSQL, MySQL, MariaDB, SQLite and Redis. A MongoDB backup restores with `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Any other database goes through `azdrive backup command`.
+- Retention: `--keep-last`, `--keep-daily`, `--keep-weekly`, `--keep-monthly`, `--keep-yearly`. The newest backup always stays.
+- Monitoring: `hook status`, a status file for each set, `--prom-dir` for Prometheus metrics, `AZDRIVE_PING_URL` for a ping service.
+- Binaries: static Linux builds for x86-64 and arm64 come with the server tools. On macOS, build from source.
+
+## Limits
+
+- To back up a folder, run `azdrive backup command --set www --kind tar -- tar -C /srv/www -c .`. Scheduling uses launchd, systemd or cron.
+- A compromised backup host can still use its storage credential. Give it write-only rights, and enable versions.
+- `azdrive backup verify` checks every chunk with its SHA-256. Test a restore by restoring into a new database name.
+- `backup restore` into an environment that already holds rows needs `--force`.
+
+## Works with
+
+- [Install the first server](/storage/docs/install): the Setup checklist asks for backups and the restore drill.
+- [Disks and health](/storage/docs/disks-and-health): `check` reports the age of the copy.
+- [AzDrive for servers](/apps/drive/server): the download of `azdrive`.
+
+## More
+
+Back to the [Storage Server documentation](/storage/docs).

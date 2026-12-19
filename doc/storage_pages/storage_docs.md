@@ -8,11 +8,17 @@ Storage Server turns servers and disks into an encrypted storage cluster managed
 - Sell fixed-size encrypted drives to customers.
 - Build encrypted storage into apps.
 
+You work with three parts:
+
+- The Storage Server ISO: the boot image of a storage server. It keeps no state of its own. The disks and the control database hold everything.
+- Azlin Control (AzCtl, `azctl`): the operator app. It opens as a window, and the same program runs every command in a terminal.
+- Azlin apps such as AzDrive: they encrypt files on the user's device and upload them to your servers.
+
 ## Downloads
 
 <!-- insert:downloads -->
 
-These builds are not signed yet. Check each download against its SHA-256 before use:
+Check each download against its SHA-256 before use:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
@@ -29,7 +35,7 @@ tar -xzf AzCtl-linux-x86_64.tar.gz
 ./AzCtl
 ```
 
-On first launch, AzCtl opens a Setup checklist linking to each configuration screen.
+On first launch, AzCtl opens a Setup checklist linking to each configuration screen. The same executable runs one command without a window when the first argument is a command, for example `AzCtl status`.
 
 **2. Try it on one computer.** Start a local test cluster with test drives and a billing sandbox, then verify reads and writes in AzCtl or the terminal:
 
@@ -50,6 +56,20 @@ azctl server add --name <name> --dc <datacenter> --profile <profile>
 **4. Boot from the ISO.** Boot the server from the Storage Server ISO via virtual media or rescue mode. Confirm the hardware report in AzCtl to start disk burn-in.
 
 <!-- insert:figure:wizard -->
+
+Steps 2 to 4 are explained in [Try it on one computer](/storage/docs/try-locally), [Install the first server](/storage/docs/install) and [Add servers](/storage/docs/add-servers).
+
+## Guides
+
+- [Try it on one computer](/storage/docs/try-locally): start a test cluster with test drives, and point AzDrive at it.
+- [Install the first server](/storage/docs/install): the Setup checklist, the boot media, the first boot, the first cluster map.
+- [Add servers](/storage/docs/add-servers): grow the cluster, preview a change, apply it, take a server out.
+- [Disks and health](/storage/docs/disks-and-health): read disk health, run the check, replace a disk, follow repairs, handle alerts.
+- [Updates](/storage/docs/updates): sign a server image, roll it out one server at a time, roll back.
+- [Backups](/storage/docs/backups): the off-site copy, the daily export of the control database, restore, and `azdrive` backups on your own servers.
+- [Selling storage](/storage/docs/selling-storage): prices, drives, connections, the capacity stop and unpaid drives.
+- [Keys and security](/storage/docs/keys-and-security): what stays on user devices, and the keys you keep as operator.
+- [Buckets and the interface](/storage/docs/buckets-and-interface): buckets, access keys and the operations the servers answer.
 
 ## AzCtl
 
@@ -131,7 +151,7 @@ azctl rollout start v1.0.0 --dry-run
 azctl rollout status
 ```
 
-**Runbooks.** Daily and outage checklists docked beside any screen.
+**Runbooks.** Daily and outage checklists docked beside any screen. Start a runbook and its steps stay in a column beside every screen. Tick a step when it is done, use Go to open the screen it names, and Close to end it.
 
 <!-- insert:figure:runbooks -->
 
@@ -142,6 +162,8 @@ azctl rollout status
 ```bash
 azctl prices show
 ```
+
+**Other screens.** Network (name, server and endpoint checks, speed), Alerts, Logs, Customers, Keys and secrets, Finance, Settings and Help. The window has an environment switch: dev is the local test cluster on this computer, trial and live are real servers. On live the window shows LIVE in red wherever an action reaches the servers.
 
 ## Commands
 
@@ -165,9 +187,11 @@ AzCtl runs the same commands in the terminal with the same output as the desktop
 
 Global options on every command:
 
-- `--env`: target environment, such as `trial` or `live`.
-- `--dry-run`: preview a paid or destructive command without applying it.
-- `--json`: print JSON instead of text.
+- `--env`: target environment: `trial` or `live`. Local test commands use their own `dev` environment, and AzCtl also offers `dev` in its environment switch.
+- `--json`: print one JSON document instead of text.
+- `--yes`: answer confirmations with yes, for scripts.
+
+Commands that change something take `--dry-run` to preview the change without applying it. Every command and flag is listed by `azctl --help` and `azctl <command> --help`.
 
 ## Data protection
 
@@ -180,96 +204,51 @@ Every file splits into 4 data parts and 2 parity parts across six disks (1.5x ra
 - Three servers, three datacenters: survives 1 server, 1 datacenter or 2 disks.
 - Three datacenters with two servers each: survives 1 datacenter, or any 2 servers.
 
-There is no two-server layout; the next step after one server is three.
+After one server, the next layout is three servers. Plan the step with `azctl map plan`.
 
-Failed disks rebuild automatically from encrypted data without keys or waiting for a spare. Until rebuild finishes, losing another disk can lose data.
+Failed disks rebuild automatically from encrypted data without keys or waiting for a spare. Until rebuild finishes, losing another disk can lose data. See [Disks and health](/storage/docs/disks-and-health).
 
-Clusters can keep an encrypted off-site copy for full-server recovery, with alerts when it falls behind.
+Clusters keep an encrypted off-site copy for full-server recovery, with alerts when it falls behind. See [Backups](/storage/docs/backups).
 
 ## Security and keys
 
 Azlin apps encrypt files on the device before upload, so servers hold only encrypted data and no keys.
 
-Servers boot only signed images, rolled out one test server first and then one machine at a time.
+Servers boot only signed images, rolled out one test server first and then one machine at a time. A paired phone approves each release image.
+
+See [Keys and security](/storage/docs/keys-and-security) for the keys you keep as operator.
 
 ## Backups from the command line
 
-`azdrive` is a standalone server CLI for scripts, cron, CI, and sidecars. It encrypts files and database dumps locally before upload.
-
-**Who can read a backup.** A backup host holds only a public key, so it can write backups without reading them. Restoring requires the private key, which is kept off the backup host. If the key is lost, backups cannot be decrypted or recovered.
-
-A compromised backup host cannot read old backups, though it can still use its storage credentials. Give it write-only credentials, enable bucket versioning, and prune from another machine (test beds do not verify this, because their S3 mock lacks versioning and access policies).
-
-**1. Create keys and save login on the host.** Generate the key pair on a local computer, keep `backups.key` off servers, and copy `backups.pub` to each backup host. Store the drive link and mode `0600` credentials on the host:
+`azdrive` is a standalone server CLI for scripts, cron, CI, and sidecars. It encrypts files and database dumps locally before upload, and a backup host holds only a public key, so it writes backups without reading them. Restoring needs the private key, which stays off the backup host.
 
 ```bash
 azdrive keygen backups
-azdrive login --from-link ./drive.json --credentials ./credentials.json --recipient ./backups.pub
-azdrive whoami
-```
-
-**2. Back up a database.** `azdrive backup db` calls the host's installed dump tool and uploads the stream. Pass passwords via file or tool config (such as `.pgpass`), never on the command line.
-
-```bash
-azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4
-azdrive backup list postgres-shop
-azdrive backup verify postgres-shop --secret-file backups.key
-azdrive backup prune postgres-shop --keep-last 1 --dry-run
-```
-
-`backup verify` runs where `backups.key` lives, checking every chunk's SHA-256 and size. `backup prune` removes only `azdrive` backups; `--dry-run` previews deletions.
-
-**3. Restore into a new database.** Restores verify every chunk first and refuse to overwrite an existing database (exit status 73) unless `--overwrite-confirm <name>` is passed.
-
-```bash
+azdrive backup db postgres shop --keep-daily 7 --keep-weekly 4
 azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups.key
 ```
 
-Running it again prints `azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample`.
-
-**4. Detect databases and schedule backups.** `azdrive backup detect` prints ready commands for databases found on the host. `azdrive hook install` sets up launchd (macOS), systemd, or cron; add `--yes` to write files.
-
-```bash
-azdrive backup detect
-azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
-sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop
-azdrive hook status
-```
-
-**What works today.**
-
-- PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6, and SQLite are tested in CI. Restore works for PostgreSQL, MySQL, MariaDB, SQLite, and Redis; MongoDB restores via `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Other databases use `azdrive backup command`.
-- systemd, cron, and macOS 15 launchd are tested with real schedulers. Kubernetes, Compose, and `docker run` outputs from `azdrive hook print` are unit-tested templates only.
-- Static Linux binaries (`x86_64` and `aarch64`) ship with server tools. Build from source on macOS; there is no Windows build.
-
-**What is not there yet.** Folder backup and restore, `login --pairing`, `login --device-code`, `link`, WAL/binlog hooks, native ClickHouse/Elasticsearch/etcd engines (use `azdrive backup command`), Windows Task Scheduler, and `backup verify --restore-test` (`backup verify` checks chunks; restore into a new database name to test restores).
-
-**What the tests cover.** Automated tests run against a local `versitygw` S3 server with 5,000-row fixtures rather than live Azlin storage, with no throughput benchmarks quoted here.
+The full workflow, the supported databases, schedules and restore steps are in [Backups](/storage/docs/backups).
 
 ## Interface and buckets
 
-Apps and S3 tools use objects, listing, multipart uploads, conditional writes, and presigned downloads. Buckets are created by buying a drive, not via S3 calls.
+Apps and S3 tools use objects, listing, multipart uploads, conditional writes, and presigned downloads. Buckets are created by buying a drive.
 
-**Interface.**
+- Storage Server operations: put, get, head, delete, copy, list, multipart upload.
+- Keys: Azlin apps encrypt locally first; servers hold no keys.
+- Servers: your own servers, placed across six disks by AzCtl rules.
+- Bill: fixed drive sizes and prices; no request or download fees.
 
-- S3: Versioning, object lock, bucket policies, ACLs, lifecycle rules.
-- Storage Server: Put, get, head, delete, copy, list, multipart upload.
-
-**Keys.**
-
-- S3: Managed server-side keys by default, optional client encryption.
-- Storage Server: Azlin apps encrypt locally first; servers hold no keys.
-
-**Servers.**
-
-- S3: Amazon's servers across three Availability Zones in a region.
-- Storage Server: Own servers, placed across six disks by AzCtl rules.
-
-**Bill.**
-
-- S3: Billed for storage, requests, and downloads past free tiers.
-- Storage Server: Fixed drive sizes and prices; no request or download fees.
+See [Buckets and the interface](/storage/docs/buckets-and-interface).
 
 ## Selling storage
 
-Sell fixed-size drives up to the usable disk capacity. AzCtl tracks drives, signups, and cancellations, reserving full space per tier so sold-out sizes show a waiting list.
+Sell fixed-size drives up to the usable disk capacity. AzCtl tracks drives, signups, and cancellations, reserving full space per tier so sold-out sizes show a waiting list. See [Selling storage](/storage/docs/selling-storage).
+
+## Works with
+
+- [AzDrive](/apps/drive): the app that stores encrypted files on a Storage Server drive.
+- [AzDrive for servers](/apps/drive/server): the `azdrive` program for backups from your own servers.
+- [Azlin Control](/storage/ctl): the download page of AzCtl.
+- [Sync SDK](/sdk/docs): build encrypted storage into your own apps against a drive of your servers.
+- [Azlin CI](/ci/docs): `azci` machines can run beside your servers, with their own docs.
