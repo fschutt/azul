@@ -1,4 +1,4 @@
-//! What the command line says at rest, in place of a status bar: how the place stands - the
+//! What the band says at the end of its crumb line, in place of a status bar: how the place stands - the
 //! items it holds (or the drives, or the pinned folders), the selection and its size, what waits
 //! on the clipboard, the transfer running, or - while a search is open - how far the search got.
 //! The facts are plain data ([`Facts`]) so that the line's words can be read without a window;

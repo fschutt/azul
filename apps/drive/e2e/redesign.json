@@ -1,7 +1,7 @@
 [
   {
     "name": "azdrive_starts_as_the_rail_and_the_toggle_opens_the_source_list",
-    "description": "AzDrive on the sidebar family: the window starts in Home with the sidebar as the icon rail, the location (the parents of the open place over the folder's name) in the File tab, the command line at the foot saying how the folder stands; the toggle at the foot of the rail opens the whole source list. There is no address row any more. The test leaves the source list open: the next ones use its rows.",
+    "description": "AzDrive on the sidebar family: the window starts in Home with the sidebar as the icon rail, the location (the parents of the open place over the folder's name) in the File tab with how the folder stands at the end of its crumb line, no bar at the foot but the git chip where the folder has a repository; the toggle at the foot of the rail opens the whole source list. There is no address row any more. The test leaves the source list open: the next ones use its rows.",
     "only_on": [
       "linux",
       "windows",
@@ -438,7 +438,7 @@
   },
   {
     "name": "azdrive_the_pen_edits_the_location_and_the_list_narrows",
-    "description": "The pen turns the folder's name into a live field: every key narrows the folder's rows to the names that hold the text (the command line counts them), Escape gives the edit up (the name and the whole folder are back), Enter goes to the folder the text names.",
+    "description": "The pen turns the folder's name into a live field: every key narrows the folder's rows to the names that hold the text (the band counts them at the end of its crumb line), Escape gives the edit up (the name and the whole folder are back), Enter goes to the folder the text names.",
     "only_on": [
       "linux",
       "windows",

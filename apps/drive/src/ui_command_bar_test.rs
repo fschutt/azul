@@ -35,3 +35,15 @@ fn the_home_drive_folder_is_what_the_prompt_calls_tilde() {
     // A bucket has no folder: the user's home folder is the fallback.
     assert_eq!(home_of(None, user), Some(PathBuf::from("/home/runner")));
 }
+
+/// The root of the foot holds the window's key handler in every state; with nothing in it, it has no padding, no border and no ground, so
+/// the window ends with its pane.
+#[test]
+fn a_root_with_nothing_in_it_takes_no_room() {
+    let empty = root_css(false);
+    assert_eq!(empty, "display: flex; flex-direction: column; flex-shrink: 0;");
+    for word in ["padding", "border", "background", "min-height"] {
+        assert!(!empty.contains(word), "{word} in {empty}");
+    }
+    assert_eq!(root_css(true), BAR, "with a line, an output or a notice the strip has its border and ground");
+}

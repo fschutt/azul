@@ -1,5 +1,7 @@
-//! The command line at the window's foot (the frame's footer). It holds the git chip of the folder, how the folder stands, the kit's
-//! search and command bar (`azul_appkit::command_bar`) and, above it, the output of the last command.
+//! The command line at the window's foot (the frame's footer). It stands only while the folder has a git repository (its chip), a remote
+//! (the repository's button) or a command has run (the buttons of its output); with none of them the window ends with its pane. Above it
+//! stands the output of the last command and the notice. The kit's search and command bar (`azul_appkit::command_bar`) is in the band of
+//! the File tab, and how the folder stands is at the end of its crumb line.
 //!
 //! The bar searches by default. What is typed is searched for in the open folder and everything below it, while it is typed.
 //! The search view takes the folder's place. Escape ends it.
@@ -70,8 +72,6 @@ use crate::{
 const BAR_ID: &str = "__azdrive_command_bar";
 /// The output's TerminalView.
 const OUTPUT_ID: &str = "__azdrive_command_bar_output";
-/// What the line says of the place (items, selection, transfers).
-const STATUS_ID: &str = "__azdrive_command_bar_status";
 /// The history's file in the data tree.
 const HISTORY_KEY: &str = "drive/command-history.txt";
 /// Lines of output a command keeps.
@@ -95,12 +95,11 @@ const BAR: &str = themed!(
     "border-top: 1px solid #DAD5C8; background: #F4F1EA;",
     "border-top: 1px solid #333333; background: #191919;",
 );
-/// The line's row: the folder's status, the bar, the buttons.
+/// The bar's root while nothing stands in it: a column that takes no room (no padding, no border, no ground).
+const BAR_EMPTY: &str = "display: flex; flex-direction: column; flex-shrink: 0;";
+/// The line's row: the git chip, the repository button, the buttons of the output.
 const LINE_ROW: &str =
     "display: flex; flex-direction: row; align-items: center; padding: 3px 8px; min-height: 22px;";
-/// The line's words about the place: quiet, in one line, before the field.
-const STATUS: &str = "font-size: 12px; opacity: 0.75; margin-right: 10px; white-space: nowrap; \
-                      overflow: hidden; text-overflow: ellipsis; max-width: 40%; flex-shrink: 1;";
 /// The output pane: its head over the TerminalView.
 const OUTPUT: &str = themed!(
     "display: flex; flex-direction: column; flex-shrink: 0;",
@@ -219,16 +218,36 @@ impl CommandBar {
     }
 }
 
+/// Whether the line stands at the foot of the window: the folder has a git repository (its chip), a remote the page can show (its button)
+/// or a command has run (the buttons of its output). With none of them the window ends with its pane.
+pub(crate) fn line_stands(s: &DriveState) -> bool {
+    s.git.repo.is_some() || crate::forge_place::can_open(s) || s.command_bar.run.is_some()
+}
+
+/// The style of the bar's root: the strip with its border and ground while something stands in it, else a column that takes no room.
+fn root_css(has_content: bool) -> &'static str {
+    if has_content {
+        BAR
+    } else {
+        BAR_EMPTY
+    }
+}
+
 /// The height the line takes from the window now (px).
 pub(crate) fn height(s: &DriveState) -> f32 {
     let bar = &s.command_bar;
+    let line = match (line_stands(s), s.phone) {
+        (false, _) => 0.0,
+        (true, true) => LINE_PHONE_PX,
+        (true, false) => LINE_PX,
+    };
     let output = if bar.output_open && bar.run.is_some() {
         OUTPUT_PX + HEAD_PX
     } else {
         0.0
     };
     let notice = if bar.notice.is_some() { NOTICE_PX } else { 0.0 };
-    (if s.phone { LINE_PHONE_PX } else { LINE_PX }) + output + notice
+    line + output + notice
 }
 
 /// Shows `text` over the line.
@@ -745,14 +764,17 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     Update::DoNothing
 }
 
-/// The line at the window's foot: the git chip of the folder, how the place stands ([`crate::ui_status`]) and, while a command has run,
-/// the buttons for its output. The bar of the window is in the band of the File tab ([`crate::ui_location::band`]). The output and a
-/// notice stand over the line.
+/// The foot of the window: the output of a command and a notice over the line, and the line itself - the git chip of the folder, the
+/// button of its repository and, while a command has run, the buttons for its output ([`line_stands`]). How the place stands
+/// ([`crate::ui_status`]) is at the end of the crumb line of the band ([`crate::ui_location::band`]), where the bar of the window is.
+/// The root (it holds the window's key handler) is there in every state; with nothing in it, it takes no room.
 pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
+    let bar = &s.command_bar;
+    let line = line_stands(s);
     let mut root = attach_shortcut::<DriveState>(
         Dom::create_div()
             .with_id(BAR_ID)
-            .with_css(BAR)
+            .with_css(root_css(line || bar.notice.is_some()))
             .with_callback(
                 EventFilter::Window(WindowEventFilter::VirtualKeyDown),
                 app.clone(),
@@ -760,15 +782,23 @@ pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
             ),
         app,
     );
-    let bar = &s.command_bar;
     if let (true, Some(run)) = (bar.output_open, bar.run.as_ref()) {
         root.add_child(output_pane(app, run, tilde_home(s).as_deref()));
     }
     if let Some(notice) = &bar.notice {
         root.add_child(notice_row(app, notice));
     }
+    if line {
+        root.add_child(line_row(s, app));
+    }
+    root
+}
+
+/// The line: the git chip of the folder (its switcher opens above the line), the button of the repository's page and the buttons of the
+/// output of the command that has run.
+fn line_row(s: &DriveState, app: &RefAny) -> Dom {
+    let bar = &s.command_bar;
     let mut row = Dom::create_div().with_css(LINE_ROW);
-    // The git chip of the folder (its switcher opens above the line), and the button of the repository's page.
     if let Some(chip) = ui_git::chip(s, app, TransientAnchor::Top) {
         row.add_child(
             Dom::create_div()
@@ -779,12 +809,6 @@ pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
     if let Some(open) = crate::forge_place::open_button(s, app) {
         row.add_child(open);
     }
-    row.add_child(
-        Dom::create_div()
-            .with_id(STATUS_ID)
-            .with_css(STATUS)
-            .with_child(Dom::create_span_with_text(AzString::from(crate::ui_status::status_line(s)))),
-    );
     if bar.running() {
         row.add_child(bar_button(
             app,
@@ -806,8 +830,7 @@ pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
         ));
     }
     row.add_child(ui_git::info_mark("azdrive-cli-info"));
-    root.add_child(row);
-    root
+    row
 }
 
 /// The box around the TerminalView. It is positioned: the view is absolute and fills the nearest positioned box,

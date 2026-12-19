@@ -11,6 +11,8 @@ use crate::model::ViewLayout;
 
 /// The band of the File tab: the location, four buttons and the bar.
 pub const BAND: AzString = AzString::from_const_str("__azdrive_band");
+/// What the place holds (the items, the selection, its size): at the end of the band's crumb line.
+pub const PLACE_STATUS: AzString = AzString::from_const_str("__azdrive_place_status");
 
 /// The InfoBar over the content (an error, until it is dismissed).
 pub const INFO_BAR: AzString = AzString::from_const_str("__azdrive_info_bar");

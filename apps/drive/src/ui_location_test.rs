@@ -106,3 +106,24 @@ fn a_report_without_text_while_text_was_typed_is_a_click_elsewhere() {
     assert!(!cancel_is_blur("", ""), "nothing was narrowed: nothing to keep");
     assert!(!cancel_is_blur("", "  "));
 }
+
+/// The facts of the place stand at the end of the crumb line, the first line of the block; the name line under it is as it was.
+#[test]
+fn the_facts_of_the_place_stand_at_the_end_of_the_crumb_line() {
+    let mut block = LocationBar::create(AzString::from("Reports"))
+        .with_parent(LocationCrumb::create(AzString::from("This PC"), 0))
+        .dom();
+    let (crumbs_before, lines) = (block.children.as_slice()[0].children.as_slice().len(), block.children.as_slice().len());
+    put_at_crumb_end(&mut block, "11 items \u{b7} 1 of 11 selected");
+    assert_eq!(block.children.as_slice().len(), lines, "no line is added to the block");
+    assert_eq!(block.children.as_slice()[0].children.as_slice().len(), crumbs_before + 1);
+}
+
+/// No words, nothing is put.
+#[test]
+fn no_facts_put_nothing_at_the_crumb_line() {
+    let mut block = LocationBar::create(AzString::from("Reports")).dom();
+    let crumbs_before = block.children.as_slice()[0].children.as_slice().len();
+    put_at_crumb_end(&mut block, "");
+    assert_eq!(block.children.as_slice()[0].children.as_slice().len(), crumbs_before);
+}

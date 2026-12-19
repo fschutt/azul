@@ -75,7 +75,29 @@ pub(crate) fn location(s: &DriveState, app: &RefAny) -> Dom {
     for (tag, (text, _)) in parents.iter().enumerate() {
         bar = bar.with_parent(LocationCrumb::create(AzString::from(text.as_str()), tag));
     }
-    bar.dom()
+    let mut block = bar.dom();
+    put_at_crumb_end(&mut block, &crate::ui_status::status_line(s));
+    block
+}
+
+/// The facts of the place at the end of the crumb line: quiet, in one line, cut with an ellipsis.
+const STATUS_CSS: &str = "font-size: 13px; color: system:secondary-text; margin-left: 12px; white-space: nowrap; overflow: hidden; \
+                          text-overflow: ellipsis; min-width: 0px; flex-shrink: 1;";
+
+/// Puts `text` at the end of the crumb line, the first line of the location `block`. No text puts nothing.
+fn put_at_crumb_end(block: &mut Dom, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let lines: &mut [Dom] = block.children.as_mut();
+    if let Some(crumbs) = lines.first_mut() {
+        crumbs.add_child(
+            Dom::create_div()
+                .with_id(ids::PLACE_STATUS)
+                .with_css(STATUS_CSS)
+                .with_child(Dom::create_span_with_text(AzString::from(text))),
+        );
+    }
 }
 
 /// The band of the File tab: the location (the parents of the open place over the folder's name, the pen, the dots), the four
