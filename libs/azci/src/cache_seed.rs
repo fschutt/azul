@@ -12,7 +12,7 @@
 //! * `npm`: one entry for each tarball of a package-lock.json of version 2 or 3. The key is made of the package name, the version and the
 //!   SHA-512 of its `integrity`.
 //!
-//! `seed` checks every file against its pin, makes the entry, signs it with the node key of this machine and keeps the files and then the
+//! `seed` checks every file against its pin, makes the entry, signs it with the cache signing key of this machine and keeps the files and then the
 //! entry in the cache folder. `materialize` reads the lock files of a project, looks each key up through the stores of a build (this
 //! folder, the nodes of `AZCI_CACHE_PEERS`, the shared cache with the trust judgement of `cache_trust.rs`), checks every file against the
 //! pin again, and writes the hits into the layouts the tools read: a GOPROXY folder, a find-links folder of pip and the content folder of
@@ -687,6 +687,8 @@ pub fn entry_of(pin: &Pin, key: &str, scope: &str, at_s: u64, unit: &str, files:
         bad: false,
         ecosystem: pin.kind.word().to_string(),
         action: "seed".to_string(),
+        // no program ran: the bytes were checked against the hash of the pin, so a seeded entry names the lane pin
+        lane: "pin".to_string(),
     }
 }
 
@@ -829,7 +831,7 @@ fn npm_from_cacache(content: &Path, pin: &Pin) -> Candidate {
 }
 
 /// Makes an entry for every pin of `lock` whose files are in `from` and match the pin, and keeps it through `chain` (signed with the
-/// node key that its trust names, the files first, then the entry). `from` is the download folder of the Go module cache, a folder of
+/// cache signing key that its trust names, the files first, then the entry). `from` is the download folder of the Go module cache, a folder of
 /// wheels and sdists, or a folder of npm tarballs or an npm cache. `at_s` is the time the entries are made.
 pub fn seed(kind: Kind, lock: &str, from: &Path, chain: &ChainStore, scope: &str, at_s: u64) -> Result<SeedReport, String> {
     if !from.is_dir() {
@@ -1113,8 +1115,8 @@ pub fn seed_command(args: &[String]) -> Result<u8, String> {
     let text = String::from_utf8(read_capped(Path::new(lock), MOST_LOCK_BYTES)?).map_err(|_| format!("{lock}: the lock file is no UTF-8 text"))?;
     let signing = cache_trust::sign_key_path(&get).map(|path| cache_trust::load_signing(&path)).transpose()?.flatten();
     match &signing {
-        Some(signing) => crate::say(&format!("seed: the entries are signed with the node key {}", signing.key_id())),
-        None => crate::say("seed: this machine has no node key, so the entries stay unsigned and the pool takes none of them; azci cache pool-key --create makes the key"),
+        Some(signing) => crate::say(&format!("seed: the entries are signed with the cache signing key {}", signing.key_id())),
+        None => crate::say("seed: this machine has no cache signing key, so the entries stay unsigned and the pool takes none of them; azci cache pool-key --create makes the key"),
     }
     let chain = ChainStore::new(LocalStore::open(&config.dir, config.limit_bytes)?, Vec::new(), false).with_trust(Trust::from_get(&get, &config.dir));
     let report = seed(kind, &text, Path::new(from), &chain, &config.scope, crate::clock::now_s())?;

@@ -134,3 +134,19 @@ fn a_node_takes_third_party_jobs_only_when_its_file_says_so() {
     assert_eq!(parse("[jobs]\nthird_party = false\n", "ci.toml").jobs_third_party, Some(false));
     assert_eq!(parse("[jobs]\nthird_party = \"yes\"\n", "ci.toml").jobs_third_party, None);
 }
+
+#[test]
+fn the_lane_of_a_node_is_wasm_or_native_and_nothing_else() {
+    assert_eq!(parse("[cache]\nlane = \"wasm\"\n", "ci.toml").cache_lane.as_deref(), Some("wasm"));
+    assert_eq!(parse("[cache]\nlane = \"native\"\n", "ci.toml").cache_lane.as_deref(), Some("native"));
+    assert_eq!(parse("[cache]\nlane = \"docker\"\n", "ci.toml").cache_lane, None);
+    assert_eq!(parse("[cache]\nlane = \"pin\"\n", "ci.toml").cache_lane, None);
+    assert_eq!(parse("", "ci.toml").cache_lane, None);
+}
+
+#[test]
+fn a_node_believes_its_peers_as_they_are_only_when_its_file_says_owner() {
+    assert_eq!(parse("", "ci.toml").cache_peer_trust, None);
+    assert_eq!(parse("[cache]\npeer_trust = \"owner\"\n", "ci.toml").cache_peer_trust.as_deref(), Some("owner"));
+    assert_eq!(parse("[cache]\npeer_trust = \"all\"\n", "ci.toml").cache_peer_trust, None);
+}

@@ -1031,6 +1031,8 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         bad: false,
         ecosystem: cache::RUST.to_string(),
         action: String::new(),
+        // the lane is the node's own word (ci.toml [cache] lane), never a variable of the job that ran the compile
+        lane: crate::mesh::settings::cache_lane_setting().unwrap_or_default(),
     };
     Ok((entry, blobs))
 }

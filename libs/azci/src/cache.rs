@@ -237,7 +237,18 @@ pub struct Entry {
     pub ecosystem: String,
     /// What the tool did to make them, `compile` where the document names none.
     pub action: String,
+    /// The lane that made the files: `wasm` (the compiler ran in the WASM lane), `native` (a program ran natively, so proc macros and
+    /// build scripts could have touched the output), `pin` (downloaded and checked against the hash of a lock, no program built the bytes),
+    /// or empty where the document names none (an entry of before this word).
+    pub lane: String,
 }
+
+/// The lanes an entry may name.
+pub const LANES: [&str; 3] = ["wasm", "native", "pin"];
+/// The lanes a node may name for the entries it compiles (`pin` is the lane of seeded entries only).
+pub const NODE_LANES: [&str; 2] = ["wasm", "native"];
+/// The longest name of a lane in a document; a longer one is refused before it is compared.
+pub const MOST_LANE_BYTES: usize = 16;
 
 impl Entry {
     pub fn to_json(&self) -> String {
@@ -280,6 +291,9 @@ impl Entry {
         }
         if !self.action.is_empty() {
             value["action"] = json!(self.action);
+        }
+        if !self.lane.is_empty() {
+            value["lane"] = json!(self.lane);
         }
         value.to_string()
     }
@@ -324,6 +338,14 @@ impl Entry {
             Some(name) if valid_ecosystem(&name) => name,
             Some(name) => return Err(format!("the ecosystem {name:?} of an entry is no name")),
         };
+        let lane = match text_of(&value["lane"]) {
+            None => String::new(),
+            Some(name) if name.len() > MOST_LANE_BYTES => {
+                return Err(format!("the lane of an entry is {} bytes (at most {MOST_LANE_BYTES}); it names wasm, native or pin", name.len()));
+            }
+            Some(name) if LANES.contains(&name.as_str()) => name,
+            Some(name) => return Err(format!("the lane {name:?} of an entry is wasm, native or pin")),
+        };
         let signer = match &value["signer"] {
             Value::Null => None,
             s => {
@@ -361,6 +383,7 @@ impl Entry {
             bad: value["bad"].as_bool().unwrap_or(false),
             ecosystem,
             action: short("action")?,
+            lane,
         })
     }
 }
@@ -1179,7 +1202,8 @@ impl ChainStore {
         }
         let there = Timing { laps: &self.laps, entries: "peer_entries", judge: "peer_judge", blobs: "peer_blobs", digest: "peer_digest" };
         for peer in &self.peers {
-            let judge = (!peer.trusted() || (peer.judged_by_pool() && self.trust.pool_is_set())).then_some(&self.trust);
+            // a peer is judged by the pool rules once a pool list is set up, and before that unless the owner trusts the peers
+            let judge = (!peer.trusted() || (peer.judged_by_pool() && (self.trust.pool_is_set() || !self.trust.peers_trusted()))).then_some(&self.trust);
             match Self::fetch_from(peer.as_ref(), key, scope, judge, Some(&there), leave) {
                 Ok(Some(mut found)) => {
                     let wrote = Instant::now();

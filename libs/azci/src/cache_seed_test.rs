@@ -267,6 +267,7 @@ fn go_modules_go_from_the_module_cache_to_the_cache_folder_and_into_a_goproxy_fo
     assert_eq!((report.pins, report.stored, report.absent, report.refused), (1, 1, 0, 0), "{:?}", report.lines);
     let entry = chain.local.read_entries().pop().unwrap();
     assert_eq!((entry.ecosystem.as_str(), entry.crate_name.as_str(), entry.version.as_str(), entry.action.as_str()), ("gomod", "github.com/fatih/camelcase", "v1.0.0", "seed"));
+    assert_eq!(entry.lane, "pin");
     let names: Vec<&str> = entry.outputs.iter().map(|o| o.name.as_str()).collect();
     assert_eq!(names, ["v1.0.0.info", "v1.0.0.mod", "v1.0.0.zip"]);
     // a second seed finds the entry

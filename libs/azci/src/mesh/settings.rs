@@ -61,6 +61,12 @@ pub struct Settings {
     /// `[jobs] third_party`: true lets this node take jobs of repositories that are not the owner's (they run jailed, apart from the
     /// cache signing key). Without it the node refuses them.
     pub jobs_third_party: Option<bool>,
+    /// `[cache] lane`: `wasm` on a node that compiles in the WASM lane only, `native` on one that compiles natively. The entries this
+    /// node makes name it.
+    pub cache_lane: Option<String>,
+    /// `[cache] peer_trust`: `owner` lets the entries of a peer count as they are while no pool list is set up. Else they are judged by
+    /// the pool rules.
+    pub cache_peer_trust: Option<String>,
     /// `[tools] compiled_modules`: `signed` or `local` (see `tools_list`).
     pub tools_modules: Option<ModuleSource>,
     /// `[tools] list_days`: how many days after its issue the modules of a signed list are used.
@@ -116,6 +122,18 @@ pub fn parse(text: &str, name: &str) -> Settings {
         match jobs.get("max_mb").map(toml::Value::as_integer) {
             Some(Some(mb)) if mb > 0 => settings.jobs_max_mb = Some(mb as u64),
             Some(_) => eprintln!("AzCI: {name}: [jobs] max_mb must be a whole number of MiB above 0, ignored"),
+            None => {}
+        }
+    }
+    if let Some(cache) = table.get("cache").and_then(toml::Value::as_table) {
+        match cache.get("lane").map(toml::Value::as_str) {
+            Some(Some(lane)) if crate::cache::NODE_LANES.contains(&lane) => settings.cache_lane = Some(lane.to_string()),
+            Some(_) => eprintln!("AzCI: {name}: [cache] lane is \"wasm\" or \"native\", ignored"),
+            None => {}
+        }
+        match cache.get("peer_trust").map(toml::Value::as_str) {
+            Some(Some("owner")) => settings.cache_peer_trust = Some("owner".to_string()),
+            Some(_) => eprintln!("AzCI: {name}: [cache] peer_trust is \"owner\", ignored"),
             None => {}
         }
     }
@@ -211,6 +229,16 @@ pub fn load(store: &Store) -> Settings {
 /// Whether `[jobs] third_party = true` is in the `ci.toml` of this machine. The file only: no variable of a job or of the environment.
 pub fn third_party_jobs_accepted() -> bool {
     Store::open_default().ok().is_some_and(|store| load(&store).jobs_third_party == Some(true))
+}
+
+/// The lane `[cache] lane` of the `ci.toml` of this machine names; `None` when the file names none.
+pub fn cache_lane_setting() -> Option<String> {
+    Store::open_default().ok().and_then(|store| load(&store).cache_lane)
+}
+
+/// The value `[cache] peer_trust` of the `ci.toml` of this machine names (`owner`); `None` when the file names none.
+pub fn cache_peer_trust_setting() -> Option<String> {
+    Store::open_default().ok().and_then(|store| load(&store).cache_peer_trust)
 }
 
 /// The total size of the disk `dir` is on, in KB (`df -Pk`).

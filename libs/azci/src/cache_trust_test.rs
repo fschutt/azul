@@ -43,6 +43,7 @@ fn unsigned(crate_name: &str, key: &str, data: &[u8]) -> Entry {
         bad: false,
         ecosystem: crate::cache::RUST.to_string(),
         action: String::new(),
+        lane: String::new(),
     }
 }
 
@@ -861,4 +862,99 @@ fn a_trust_with_a_signer_process_gets_its_entries_signed_there_and_holds_no_key_
     let trust = Trust::new(1, None, Err("none".to_string())).with_signer(crate::cache_signer::Remote::new(socket));
     let signed = trust.sign(&w.key, &entry).unwrap();
     check_signature(&signed, &w.key, &keys).unwrap();
+}
+
+fn laned(w: &World, who: usize, lane: &str) -> Entry {
+    let mut entry = unsigned("dep", &w.key, &w.data);
+    entry.lane = lane.to_string();
+    sign_entry(&w.writers[who], &w.key, &entry).unwrap()
+}
+
+#[test]
+fn the_lane_is_part_of_the_signed_text_and_a_changed_lane_breaks_the_signature() {
+    let w = world("lane-signed", 1);
+    let wasm = laned(&w, 0, "wasm");
+    let keys = w.writers[0].verify_keys();
+    check_signature(&wasm, &w.key, &keys).unwrap();
+    let text = String::from_utf8(entry_text(&wasm, &w.key, SUITE.0, w.writers[0].key_id())).unwrap();
+    assert!(text.starts_with("azci-cache-entry 3 suite 3\n") && text.contains("lane 4:wasm\n"), "{text}");
+    let mut moved = wasm.clone();
+    moved.lane = "native".to_string();
+    assert!(check_signature(&moved, &w.key, &keys).is_err());
+    // an entry that names no lane keeps its text of before
+    let plain = w.signed_by(&w.writers[0]);
+    let before = String::from_utf8(entry_text(&plain, &w.key, SUITE.0, w.writers[0].key_id())).unwrap();
+    assert!(before.starts_with("azci-cache-entry 1 suite 3\n") && !before.contains("lane"), "{before}");
+    // the document keeps the lane
+    assert_eq!(Entry::parse(&wasm.to_json()).unwrap().lane, "wasm");
+}
+
+#[test]
+fn a_lane_that_is_too_long_or_unknown_is_refused_in_a_document_with_one_line() {
+    let w = world("lane-parse", 1);
+    let mut value: Value = serde_json::from_str(&unsigned("dep", &w.key, &w.data).to_json()).unwrap();
+    value["lane"] = Value::String("docker".to_string());
+    let why = Entry::parse(&value.to_string()).unwrap_err();
+    assert!(why.contains("wasm, native or pin") && !why.contains('\n'), "{why}");
+    value["lane"] = Value::String("w".repeat(crate::cache::MOST_LANE_BYTES + 1));
+    let why = Entry::parse(&value.to_string()).unwrap_err();
+    assert!(why.contains("at most 16"), "{why}");
+}
+
+#[test]
+fn a_native_entry_stays_out_of_the_pool_and_a_list_that_requires_wasm_refuses_the_rest() {
+    let w = world("lane-pool", 1);
+    let pool = w.pool(&[&w.writers[0]]);
+    let native = w.chain("lane-native", w.internet("lane-native", vec![laned(&w, 0, "native")], false), pool.clone(), 1);
+    let why = native.find(&w.key, POOL_SCOPE).unwrap_err();
+    assert!(why.contains("check lane") && why.contains("native"), "{why}");
+    // a list without the line takes an entry that names no lane and one that names wasm
+    let unnamed = w.chain("lane-unnamed", w.internet("lane-unnamed", vec![w.signed_by(&w.writers[0])], false), pool.clone(), 1);
+    assert!(unnamed.find(&w.key, POOL_SCOPE).unwrap().is_some());
+    // the line `lane required` turns the entry that names no lane away
+    let text = pool_list_text_lane(1, 100, &[w.writers[0].verify_keys()], true).unwrap();
+    assert!(text.contains("\nlane required\n"));
+    let strict = parse_pool_list_text(text.as_bytes(), 0).unwrap();
+    assert!(strict.lane_required);
+    let refused = w.chain("lane-strict", w.internet("lane-strict", vec![w.signed_by(&w.writers[0])], false), strict.clone(), 1);
+    assert!(refused.find(&w.key, POOL_SCOPE).unwrap_err().contains("check lane"));
+    let accepted = w.chain("lane-strict-ok", w.internet("lane-strict-ok", vec![laned(&w, 0, "wasm")], false), strict, 1);
+    assert!(accepted.find(&w.key, POOL_SCOPE).unwrap().is_some());
+    assert!(!parse_pool_list_text(pool_list_text(1, 100, &[w.writers[0].verify_keys()]).unwrap().as_bytes(), 0).unwrap().lane_required);
+}
+
+#[test]
+fn a_pool_that_requires_a_lane_takes_a_pin_entry_and_refuses_a_native_one() {
+    let w = world("lane-pin", 1);
+    let text = pool_list_text_lane(1, 100, &[w.writers[0].verify_keys()], true).unwrap();
+    let strict = parse_pool_list_text(text.as_bytes(), 0).unwrap();
+    assert_eq!(Entry::parse(&laned(&w, 0, "pin").to_json()).unwrap().lane, "pin");
+    let pin = w.chain("lane-pin-ok", w.internet("lane-pin-ok", vec![laned(&w, 0, "pin")], false), strict.clone(), 1);
+    assert!(pin.find(&w.key, POOL_SCOPE).unwrap().is_some());
+    let native = w.chain("lane-pin-native", w.internet("lane-pin-native", vec![laned(&w, 0, "native")], false), strict, 1);
+    assert!(native.find(&w.key, POOL_SCOPE).unwrap_err().contains("check lane"));
+}
+
+#[test]
+fn an_accepted_entry_adds_one_line_to_the_audit_file_and_peers_are_judged_unless_the_owner_says_so() {
+    let w = world("lane-audit", 1);
+    let dir = folder("lane-audit-dir");
+    let file = dir.join("logs").join("cache-audit.log");
+    let pool = w.pool(&[&w.writers[0]]);
+    let keep = folder("lane-audit-store");
+    let local = LocalStore::open(&keep, 1 << 30).unwrap();
+    let internet = w.internet("lane-audit-net", vec![laned(&w, 0, "wasm")], false);
+    let chain = ChainStore::new(local, vec![Box::new(internet)], true).with_trust(Trust::new(1, None, Ok(pool)).with_audit(file.clone()));
+    assert!(chain.find(&w.key, POOL_SCOPE).unwrap().is_some());
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains(&format!("accepted key {} signers {} lane wasm crate dep 1.2.3", w.key, w.writers[0].key_id())), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // peers: judged unless the file of the machine says owner
+    assert!(!Trust::default().with_peer_trust(false).peers_trusted());
+    assert!(Trust::default().with_peer_trust(true).peers_trusted());
 }

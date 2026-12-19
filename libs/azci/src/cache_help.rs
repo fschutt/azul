@@ -152,6 +152,7 @@ pub static COMMANDS: [Command; 22] = [
             flag("--serial", "N", "the number of the list; a higher one replaces a lower one"),
             flag("--issued", "SECONDS", "the time of issue in seconds (default: now)"),
             flag("--host", "NAME", "the host the signer of the next key file runs on; signers of one host count once for the quorum"),
+            flag("--lane-required", "", "readers believe only the entries that name the lane wasm or pin"),
         ],
         examples: &[("The unsigned text of list number 3 for two machines.", "azci cache pool-list text --serial 3 KEYFILE1 KEYFILE2"), ("Check a list and its signature with the release key of this build.", "azci cache pool-list verify POOLLIST POOLLIST.SIG")],
     },

@@ -46,6 +46,7 @@ fn unsigned(name: &str, key: &str, data: &[u8], compile_ms: u64) -> Entry {
         bad: false,
         ecosystem: crate::cache::RUST.to_string(),
         action: String::new(),
+        lane: String::new(),
     }
 }
 
