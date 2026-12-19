@@ -170,7 +170,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets on a desktop (1280 x 800): the Home band (the three rows, then the groups) and the File band are both 106 px tall; the sheets are in the sidebar, so a desktop has no sheet tab strip and no status bar, and it has no column letters or row numbers; the selection carries its address.",
+    "description": "AzSheets on a desktop (1280 x 800): the Home band (the three rows, then the groups: Text and Styles, the chips of the cell styles) and the File band are both 106 px tall; the sheets are in the sidebar, so a desktop has no sheet tab strip and no status bar, and it has no column letters or row numbers; the selection carries its address.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -307,6 +307,10 @@
         "property": "height",
         "expected": 106.0,
         "tolerance": 3.0
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azsheets_style-chips"
       },
       {
         "op": "take_screenshot"

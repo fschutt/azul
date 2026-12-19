@@ -7,7 +7,7 @@ use azul_appkit::command_bar::{BarHost, BarState, Command as BarCommand, Reply, 
 use crate::{ops, page_layout::ViewMode, send, Action, AppState, Command, Pending, Post, START_TAB};
 
 /// The registered commands, in the order a prefix offers them. A command's action is its position in [`ACTIONS`].
-pub(crate) static COMMANDS: [BarCommand; 28] = [
+pub(crate) static COMMANDS: [BarCommand; 35] = [
     BarCommand::new("bold", 0),
     BarCommand::new("italic", 1),
     BarCommand::new("underline", 2),
@@ -36,10 +36,18 @@ pub(crate) static COMMANDS: [BarCommand; 28] = [
     BarCommand::new("conditional formatting", 25).aliases(&["rules"]).keywords(&["highlight"]),
     BarCommand::new("flow", 26).aliases(&["grid"]),
     BarCommand::new("page layout", 27).aliases(&["pages"]).keywords(&["print", "report"]),
+    // what the buttons of the Font, Alignment and Number groups did that the styles and Format Cells do not say at once
+    BarCommand::new("merge", 28).aliases(&["merge and center"]),
+    BarCommand::new("wrap", 29).aliases(&["wrap text"]),
+    BarCommand::new("borders", 30).aliases(&["all borders"]),
+    BarCommand::new("outline", 31).aliases(&["outside borders"]),
+    BarCommand::new("no borders", 32),
+    BarCommand::new("more decimals", 33),
+    BarCommand::new("fewer decimals", 34),
 ];
 
 /// What each command runs, by tag.
-pub(crate) static ACTIONS: [Action; 28] = [
+pub(crate) static ACTIONS: [Action; 35] = [
     Action::Bold,
     Action::Italic,
     Action::Underline,
@@ -68,6 +76,13 @@ pub(crate) static ACTIONS: [Action; 28] = [
     Action::Conditional,
     Action::SetViewMode(ViewMode::Flow),
     Action::SetViewMode(ViewMode::Pages),
+    Action::MergeCenter,
+    Action::Wrap,
+    Action::BordersAll,
+    Action::BordersOutline,
+    Action::BordersNone,
+    Action::DecimalMore,
+    Action::DecimalLess,
 ];
 
 /// The action a command's tag runs.

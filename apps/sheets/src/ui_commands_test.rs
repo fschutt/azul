@@ -31,5 +31,8 @@ fn a_name_finds_the_command() {
     assert_eq!(run("collaboration"), Some(Action::ToggleCollab));
     assert_eq!(run("flow"), Some(Action::SetViewMode(ViewMode::Flow)));
     assert_eq!(run("page layout"), Some(Action::SetViewMode(ViewMode::Pages)));
+    assert_eq!(run("merge"), Some(Action::MergeCenter));
+    assert_eq!(run("no borders"), Some(Action::BordersNone));
+    assert_eq!(run("fewer decimals"), Some(Action::DecimalLess));
     assert_eq!(run("unknown"), None);
 }

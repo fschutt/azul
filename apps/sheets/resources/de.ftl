@@ -374,3 +374,6 @@ azsheets-page-caption = Seite { $n } von { $count }
 azsheets-group-views = Ansichten
 azsheets-flow-layout = Fließtext
 azsheets-page-layout = Seitenlayout
+azsheets-style-money = Währung
+azsheets-all-styles = Alle Formatvorlagen
+azsheets-rules = Regeln

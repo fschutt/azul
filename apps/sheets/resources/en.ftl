@@ -374,3 +374,6 @@ azsheets-page-caption = Page { $n } of { $count }
 azsheets-group-views = Views
 azsheets-flow-layout = Flow
 azsheets-page-layout = Page layout
+azsheets-style-money = Money
+azsheets-all-styles = All styles
+azsheets-rules = Rules

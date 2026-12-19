@@ -33,6 +33,7 @@
 
 pub mod args;
 pub mod books;
+mod cell_styles;
 pub mod chart_data;
 pub mod chart_history;
 pub mod charts;
@@ -65,6 +66,7 @@ mod ui_pages;
 mod ui_pane;
 mod ui_sheet;
 mod ui_sidebar;
+mod ui_styles;
 mod ui_worksheet;
 mod unlock;
 pub mod undo_groups;
@@ -216,6 +218,8 @@ pub enum Panel {
     Chart,
     /// Conditional Formatting: add a rule to the selection, clear, list.
     Conditional,
+    /// All the cell styles, one per row.
+    Styles,
 }
 
 /// What a message to the engine was for.
@@ -590,6 +594,17 @@ impl AppState {
     #[must_use]
     pub fn active(&self) -> CellAddr {
         to_addr(self.sheet, self.view.active)
+    }
+
+    /// How the active cell looks (the plain style while the cell is not in the fetched rows).
+    #[must_use]
+    pub fn active_style(&self) -> CellStyle {
+        let at = self.active();
+        self.cache
+            .cell(at.row, at.column)
+            .and_then(|c| self.cache.snapshot.styles.get(c.style as usize))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The current range, 1-based.
@@ -2065,6 +2080,10 @@ pub enum Action {
     MergeCenter,
     /// The Conditional Formatting panel.
     Conditional,
+    /// Sets the cell style at this index of `cell_styles::NAMES` on the selected cells.
+    ApplyStyle(usize),
+    /// The drawer of all the cell styles.
+    AllStyles,
     /// Shows the workbook as the flow (the grid) or as the pages of the report.
     SetViewMode(page_layout::ViewMode),
     Undo,
@@ -2090,17 +2109,10 @@ pub enum Action {
     AlignMiddle,
     AlignBottom,
     Wrap,
-    FormatGeneral,
-    FormatNumber,
     FormatCurrency,
     FormatPercent,
-    FormatDate,
     DecimalMore,
     DecimalLess,
-    StyleHeading,
-    StyleTotal,
-    StyleGood,
-    StyleBad,
     BordersAll,
     BordersOutline,
     BordersNone,
@@ -2178,36 +2190,16 @@ impl RibbonCommand for Action {
     }
 }
 
-/// A group whose launcher (the corner arrow) opens Format Cells on `tab`,
-/// as Excel's Font, Alignment and Number groups do.
-fn format_group(app: &RefAny, tab: u8, name: &str, items: Vec<RibbonItem>) -> RibbonGroup {
-    group(name, items).with_launcher(action_ref(app, Action::FormatCells(tab)), on_action as ButtonOnClickCallbackType)
-}
-
 /// A ribbon tab named `name` (a key, said in the window's language).
 fn tab(name: &str, groups: Vec<RibbonGroup>) -> RibbonTab {
     RibbonTab::create(label(name)).with_groups(groups)
 }
 
 fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
-    let style = s
-        .cache
-        .cell(s.active().row, s.active().column)
-        .and_then(|c| s.cache.snapshot.styles.get(c.style as usize))
-        .cloned()
-        .unwrap_or_default();
+    let style = s.active_style();
     let (fr, fc) = s.cache.snapshot.frozen;
-    let active = s.active();
-    let merged_here = s
-        .cache
-        .snapshot
-        .merges
-        .iter()
-        .any(|m| m.sheet == s.sheet && m.contains(active.row, active.column));
-    // Excel 2010's HOME: the Font, Alignment, Number and Cells commands are
-    // rows of icon-only buttons (named for assistive technology), so the
-    // whole tab fits a 1280 px window (labelled, Cells and Editing fell off
-    // its right edge and could not be clicked).
+    // HOME: the Text and Cells commands are rows of icon-only buttons (named for assistive technology) and the styles are chips, so the
+    // whole tab fits a 1280 px window (labelled, Cells and Editing fell off its right edge and could not be clicked).
     let home = tab(
         "azsheets-tab-home",
         vec![
@@ -2225,88 +2217,29 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
                     ]),
                 ],
             ),
-            format_group(
-                app,
-                2,
-                "azsheets-font",
-                vec![column(vec![
-                    row(vec![
-                        icon_button(app, "format_bold", "azsheets-bold", Action::Bold, style.bold),
-                        icon_button(app, "format_italic", "azsheets-italic", Action::Italic, style.italic),
-                        icon_button(app, "format_underlined", "azsheets-underline", Action::Underline, style.underline),
-                        icon_button(app, "format_strikethrough", "azsheets-strikethrough", Action::Strike, style.strike),
-                        icon_button(app, "text_increase", "azsheets-grow-font", Action::Grow, false),
-                        icon_button(app, "text_decrease", "azsheets-shrink-font", Action::Shrink, false),
-                    ]),
-                    row(vec![
-                        icon_button(app, "format_color_text", "azsheets-red-text", Action::InkRed, false),
-                        icon_button(app, "format_color_reset", "azsheets-automatic-text-colour", Action::InkAuto, false),
-                        icon_button(app, "format_color_fill", "azsheets-yellow-fill", Action::FillYellow, false),
-                        icon_button(app, "format_paint", "azsheets-green-fill", Action::FillGreen, false),
-                        icon_button(app, "block", "azsheets-no-fill", Action::FillNone, false),
-                    ]),
-                    row(vec![
-                        icon_button(app, "border_all", "azsheets-all-borders", Action::BordersAll, false),
-                        icon_button(app, "border_outer", "azsheets-outside-borders", Action::BordersOutline, false),
-                        icon_button(app, "border_clear", "azsheets-no-borders", Action::BordersNone, false),
-                    ]),
-                ])],
-            ),
-            format_group(
-                app,
-                1,
-                "azsheets-alignment",
-                vec![column(vec![
-                    row(vec![
-                        icon_button(app, "vertical_align_top", "azsheets-align-top", Action::AlignTop, style.v_align == VAlign::Top),
-                        icon_button(app, "vertical_align_center", "azsheets-align-middle", Action::AlignMiddle, style.v_align == VAlign::Center),
-                        icon_button(app, "vertical_align_bottom", "azsheets-align-bottom", Action::AlignBottom, style.v_align == VAlign::Bottom),
-                    ]),
-                    row(vec![
-                        icon_button(app, "format_align_left", "azsheets-align-left", Action::AlignLeft, style.h_align == HAlign::Left),
-                        icon_button(app, "format_align_center", "azsheets-align-center", Action::AlignCenter, style.h_align == HAlign::Center),
-                        icon_button(app, "format_align_right", "azsheets-align-right", Action::AlignRight, style.h_align == HAlign::Right),
-                    ]),
-                    row(vec![
-                        icon_button(app, "wrap_text", "azsheets-wrap-text", Action::Wrap, style.wrap),
-                        icon_button(app, "merge_type", "azsheets-merge-center", Action::MergeCenter, merged_here),
-                    ]),
-                ])],
-            ),
-            format_group(
-                app,
-                0,
-                "azsheets-number",
-                vec![column(vec![
-                    row(vec![
-                        icon_button(app, "notes", "azsheets-general", Action::FormatGeneral, false),
-                        icon_button(app, "pin", "azsheets-number", Action::FormatNumber, false),
-                        icon_button(app, "payments", "azsheets-currency", Action::FormatCurrency, false),
-                    ]),
-                    row(vec![
-                        icon_button(app, "percent", "azsheets-percent", Action::FormatPercent, false),
-                        icon_button(app, "calendar_today", "azsheets-date", Action::FormatDate, false),
-                    ]),
-                    row(vec![
-                        icon_button(app, "add", "azsheets-more-decimals", Action::DecimalMore, false),
-                        icon_button(app, "remove", "azsheets-fewer-decimals", Action::DecimalLess, false),
-                    ]),
-                ])],
-            ),
+            // Bold, Italic and Underline: three small icons
+            group(
+                "azsheets-text",
+                vec![column(vec![row(vec![
+                    icon_button(app, "format_bold", "azsheets-bold", Action::Bold, style.bold),
+                    icon_button(app, "format_italic", "azsheets-italic", Action::Italic, style.italic),
+                    icon_button(app, "format_underlined", "azsheets-underline", Action::Underline, style.underline),
+                ])])],
+            )
+            .with_icon(AzString::from("text_format")),
+            // The cell styles as seven chips and "All styles" (the drawer of every style), the style of the cursor's cell lit; Rules (the
+            // conditional formats) and Format Cells (the dialog with everything a style does not set) stand beside them
             group(
                 "azsheets-styles",
                 vec![
-                    large(app, "rule", "azsheets-conditional-formatting", Action::Conditional),
+                    RibbonItem::Custom(ui_styles::chips(app, cell_styles::lit(&style))),
                     column(vec![
-                        small(app, "title", "azsheets-heading", Action::StyleHeading),
-                        small(app, "functions", "azsheets-total", Action::StyleTotal),
-                    ]),
-                    column(vec![
-                        small(app, "thumb_up", "azsheets-good", Action::StyleGood),
-                        small(app, "thumb_down", "azsheets-bad", Action::StyleBad),
+                        small(app, "rule", "azsheets-rules", Action::Conditional),
+                        small(app, "tune", "azsheets-format-cells", Action::FormatCells(0)),
                     ]),
                 ],
-            ),
+            )
+            .with_icon(AzString::from("style")),
             group(
                 "azsheets-cells",
                 vec![column(vec![
@@ -2531,8 +2464,8 @@ fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: O
 /// - The content of the cell, or what is being typed, big and without a box, with a pencil in front. Beside the rows stand four buttons
 ///   of one size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages (the fourth
 ///   slot, the menu). The quadrant stands over the whole height of the band.
-/// - A search bar for the sheet, a line of italic text with a magnifier in front and, on a desktop, the quick actions of the Font,
-///   Alignment and Number groups at its right end. A line that starts with a slash is a command.
+/// - A search bar for the sheet, a line of italic text with a magnifier in front and, on a desktop, the quick actions of the commands
+///   at its right end. A line that starts with a slash is a command.
 ///
 /// On a phone the band is the whole tab. On a desktop it stands at the left of the groups.
 ///
@@ -2744,6 +2677,7 @@ fn panel_content(s: &AppState, app: &RefAny) -> Option<(&'static str, Dom)> {
     match s.panel {
         Panel::None => None,
         Panel::Conditional => Some(("azsheets-conditional-formatting", conditional_panel::panel(s, app))),
+        Panel::Styles => Some(("azsheets-all-styles", ui_styles::drawer(s, app))),
         Panel::Functions => {
             let mut p = body();
             for category in functions::Category::ALL {
@@ -3398,56 +3332,21 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::AlignMiddle => restyle(info, app, s, vec![StylePatch::VAlign(VAlign::Center)]),
         Action::AlignBottom => restyle(info, app, s, vec![StylePatch::VAlign(VAlign::Bottom)]),
         Action::Wrap => restyle(info, app, s, vec![StylePatch::Wrap(!style.wrap)]),
-        Action::FormatGeneral => restyle(info, app, s, vec![StylePatch::NumberFormat(String::from("general"))]),
-        Action::FormatNumber => restyle(info, app, s, vec![StylePatch::NumberFormat(String::from("#,##0.00"))]),
-        Action::FormatCurrency => {
-            restyle(info, app, s, vec![StylePatch::NumberFormat(String::from("\"$\"#,##0.00"))]);
-        }
-        Action::FormatPercent => restyle(info, app, s, vec![StylePatch::NumberFormat(String::from("0.00%"))]),
-        Action::FormatDate => restyle(info, app, s, vec![StylePatch::NumberFormat(String::from("yyyy-mm-dd"))]),
+        Action::FormatCurrency => restyle(info, app, s, cell_styles::patches(cell_styles::MONEY)),
+        Action::FormatPercent => restyle(info, app, s, cell_styles::patches(cell_styles::PERCENT)),
         Action::DecimalMore => {
             restyle(info, app, s, vec![StylePatch::NumberFormat(model::step_decimals(&style.num_fmt, true))]);
         }
         Action::DecimalLess => {
             restyle(info, app, s, vec![StylePatch::NumberFormat(model::step_decimals(&style.num_fmt, false))]);
         }
-        Action::StyleHeading => restyle(
-            info,
-            app,
-            s,
-            vec![
-                StylePatch::Bold(true),
-                StylePatch::FontSize(15),
-                StylePatch::Borders {
-                    preset: BorderPreset::Bottom,
-                    color: String::from("#4472C4"),
-                },
-            ],
-        ),
-        Action::StyleTotal => restyle(
-            info,
-            app,
-            s,
-            vec![
-                StylePatch::Bold(true),
-                StylePatch::Borders {
-                    preset: BorderPreset::Top,
-                    color: String::from("#000000"),
-                },
-            ],
-        ),
-        Action::StyleGood => restyle(
-            info,
-            app,
-            s,
-            vec![StylePatch::Fill(color("#C6EFCE")), StylePatch::FontColor(color("#006100"))],
-        ),
-        Action::StyleBad => restyle(
-            info,
-            app,
-            s,
-            vec![StylePatch::Fill(color("#FFC7CE")), StylePatch::FontColor(color("#9C0006"))],
-        ),
+        Action::ApplyStyle(index) => {
+            let patches = cell_styles::patches(index);
+            if !patches.is_empty() {
+                restyle(info, app, s, patches);
+            }
+        }
+        Action::AllStyles => s.panel = Panel::Styles,
         Action::BordersAll | Action::BordersOutline | Action::BordersNone => {
             let preset = match action {
                 Action::BordersAll => BorderPreset::All,
