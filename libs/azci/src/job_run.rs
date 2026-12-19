@@ -1724,7 +1724,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let jobserver = std::env::var(crate::sched::JOBSERVER_VARIABLE)
             .ok()
             .and_then(|value| crate::sched::jobserver_for_job(&crate::sched::Config::load(&store.root), Some(&value)));
-        let mut exec = NativeExec::new(std::env::current_dir().map_err(|e| e.to_string())?).with_jobserver(jobserver);
+        let checkout = std::env::current_dir().map_err(|e| e.to_string())?;
+        // whose job it is comes from the node: the origin remote of this checkout and the owners of the node, never the variables of the job
+        let repo = crate::native_policy::repo_of_remote(&checkout);
+        let owners = crate::native_policy::owners_of(&store.root, &crate::native_policy::gh_login);
+        let owner = crate::landlock::owner_of_repo(repo.as_deref(), &owners);
+        let mut exec = NativeExec::new(checkout).with_owner(owner).with_jobserver(jobserver);
         run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
     } else {
         let wasmer = runner::announced(store)?;

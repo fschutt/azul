@@ -70,3 +70,17 @@ fn a_job_under_the_jail_reads_its_work_folder_and_not_the_key_folder() {
     // the process that made the jail is not under it
     assert_eq!(std::fs::read(base.join("sign/cache-sign.key")).unwrap(), b"secret");
 }
+
+#[test]
+fn a_job_belongs_to_the_owner_when_the_owner_part_of_its_repository_is_listed() {
+    let owners = vec!["fschutt".to_string(), "acme".to_string()];
+    assert_eq!(owner_of_repo(Some("fschutt/azul"), &owners), JobOwner::Own);
+    assert_eq!(owner_of_repo(Some("FSchutt/azul"), &owners), JobOwner::Own);
+    assert_eq!(owner_of_repo(Some("acme/widgets"), &owners), JobOwner::Own);
+    assert_eq!(owner_of_repo(Some("mallory/azul"), &owners), JobOwner::ThirdParty);
+    assert_eq!(owner_of_repo(Some("fschutt-evil/azul"), &owners), JobOwner::ThirdParty);
+    // a job without a repository file, a repository without an owner part, and a node without owners
+    assert_eq!(owner_of_repo(None, &owners), JobOwner::ThirdParty);
+    assert_eq!(owner_of_repo(Some("azul"), &owners), JobOwner::ThirdParty);
+    assert_eq!(owner_of_repo(Some("fschutt/azul"), &[]), JobOwner::ThirdParty);
+}

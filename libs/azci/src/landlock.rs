@@ -246,6 +246,17 @@ pub enum JobOwner {
     ThirdParty,
 }
 
+/// Whose job a repository's job is: the owner's when the owner part of `repo` (`owner/name`, as the node read it from the `origin`
+/// remote of the checkout it starts the job in, see `native_policy::repo_of_remote` and `repo_of_job`) is one of `owners`. A job
+/// without a known repository is a third party's.
+pub fn owner_of_repo(repo: Option<&str>, owners: &[String]) -> JobOwner {
+    let owner = repo.and_then(|r| r.split_once('/')).map(|(owner, _)| owner.to_ascii_lowercase());
+    match owner {
+        Some(owner) if owners.iter().any(|o| *o == owner) => JobOwner::Own,
+        _ => JobOwner::ThirdParty,
+    }
+}
+
 /// The jail for the steps of one job. The jobs of the owner run as they did (`Ok(None)`). A third-party job needs a node whose `ci.toml`
 /// takes such jobs (`accepts`, `[jobs] third_party = true`), else it is refused with one line; and it needs a mode that keeps the
 /// cache signing key apart ([`require_isolation`]), else it is refused with the line that names the blocker. In mode A the job runs
