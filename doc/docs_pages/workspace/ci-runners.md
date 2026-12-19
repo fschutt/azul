@@ -7,25 +7,25 @@ A runner is a computer that builds and tests your programs while you do somethin
 A runner sees only what you allow. A secret goes to a runner for one job, and only to a runner that may see it. Only the name of a secret is kept in Workspace; the secret itself stays where you keep it. An agent is a program that sends runs to your runners for you. A new agent waits until an admin confirms it. Only admins and owners of the workspace change runners.
 
 ## Set up
-1. Open Servers and add the computer with the role Runner ([Add a server](/apps/workspace/docs/add-a-server)), or open Runners, tab Runners, and press "Add a runner". The form of a server opens with Runner chosen. Name it `Build runner 1` and give its address.
+1. Open Servers and add the computer with the role Runner ([Add a server](/apps/workspace/docs/add-a-server)), or open Runners, sub-page Runners, and press "Add a runner". The form of a server opens with Runner chosen. Name it `Build runner 1` and give its address.
 2. Put the runner program on it. Under Programs, press Install next to Azlin CI. Four steps run: connect and check the host key, copy the program to the server, set up the user, the folders and the service, check that it answers. The same command in a terminal is shown under "The same in a terminal:" with a Copy button.
 3. A machine on the local network can ask to join. A notification says "A runner wants to join". Open Runners, press Review, and compare the Code and the Fingerprint with the screen of the other computer. Press Accept only when both are the same. Refuse ends the request. "Ask the founder" passes it on when you are not the founder of the mesh.
 4. Open the runner and choose what it may do with the switches: Builds, Tests, "Computers of your team may hand heavy runs to this runner".
-5. Open the tab Secrets and press "Add a secret name". Type only the name, for example `Pages deploy key`. Text that looks like a secret is refused and the field is emptied.
+5. Open the sub-page Secrets and press "Add a secret name". Type only the name, for example `Pages deploy key`. Text that looks like a secret is refused and the field is emptied.
 6. Open the runner again and tick the secrets it may see.
-7. Open the tab Agents, press "Add an agent", name it `Docs agent`, and press Confirm on its row. Then allow it on the runner.
+7. Open the sub-page Agents, press "Add an agent", name it `Docs agent`, and press Confirm on its row. Then allow it on the runner.
 
 <!-- scene: ci-runners-add -->
 
 ## Use it
 Each runner shows its state, what it does, and how many secrets and agents it has: "Builds", "Tests", "2 secrets", "1 agent". Machines in the mesh show "Runs 2 jobs", "Up to date" or "Update to 0.4.1 available" with an Update button, and Remove takes one out. Remove leaves the machine as it is.
 
-Compute tab: Confidential compute lets a participating runner accept encrypted external jobs while idle. Such a job is sealed: its content is hidden from you, and your files and secrets are hidden from it. Press Turn on, tick "I understand what this means" and press Turn on again. The runner can work only while idle. The app records the choice.
+Sub-page Compute: Confidential compute lets a participating runner accept encrypted external jobs while idle. Such a job is sealed: its content is hidden from you, and your files and secrets are hidden from it. Press Turn on, tick "I understand what this means" and press Turn on again. The runner can work only while idle. The app records the choice.
 
-Rename or Remove a secret name on the Secrets tab. Removing takes the name away from every runner; the secret itself stays where it is. The tab Stores lists stores of secrets and what they hold.
+Rename or Remove a secret name on the sub-page Secrets. Removing takes the name away from every runner; the secret itself stays where it is. The sub-page Stores lists stores of secrets and what they hold.
 
 ## Reference
-Tabs: Runners, Secrets, Agents, Compute, Stores.
+Sub-pages: Runners, Secrets, Agents, Compute, Stores.
 Runner tags: Builds, Tests, Compute on.
 Agent states: Confirmed, Waiting for you.
 Terminal lines shown in the app: `azci install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azci requests`, `azci accept NAME`, `azci refuse NAME`, `azci node ask NAME`, `azci list`.
