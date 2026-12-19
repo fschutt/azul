@@ -294,11 +294,11 @@ pub(crate) struct Next {
 }
 
 impl Next {
-    fn nothing() -> Next {
+    pub(crate) fn nothing() -> Next {
         Next::default()
     }
 
-    fn save() -> Next {
+    pub(crate) fn save() -> Next {
         Next { save: true, jobs: Vec::new() }
     }
 }

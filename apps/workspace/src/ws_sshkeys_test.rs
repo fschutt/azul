@@ -103,7 +103,7 @@ fn the_sample_audit_reads_no_file() {
     let Some(crate::ws_actions::Effect::Job(job)) = out.pop() else { panic!("no job") };
     let WsJob::Ssh(job) = *job else { panic!("another job") };
     assert!(matches!(*job, SshJob::Audit { sample: true }));
-    let SshAnswer::Audited(report) = run(*job, &Limits::default()) else { panic!("another answer") };
+    let SshAnswer::Audited(report) = run(*job, &Limits::default(), &mut |_| {}) else { panic!("another answer") };
     assert_eq!(report, sample_audit());
 }
 
