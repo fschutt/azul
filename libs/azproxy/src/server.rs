@@ -125,10 +125,19 @@ impl Stop {
     /// Asks the listener to stop; it does after the connection it is waiting for (this one wakes it).
     pub fn stop(&self) {
         self.flag.store(true, Ordering::SeqCst);
-        let wake = if self.addr.ip().is_unspecified() { SocketAddr::new(if self.addr.is_ipv4() { IpAddr::from([127, 0, 0, 1]) } else { IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]) }, self.addr.port()) } else { self.addr };
-        let _ = TcpStream::connect_timeout(&wake, Duration::from_secs(2));
+        wake(self.addr);
     }
 }
+
+/// Connects to a listener once, so that a thread that waits in its `accept` sees the flag of [`Stop`].
+fn wake(addr: SocketAddr) {
+    let to = if addr.ip().is_unspecified() { SocketAddr::new(if addr.is_ipv4() { IpAddr::from([127, 0, 0, 1]) } else { IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]) }, addr.port()) } else { addr };
+    let _ = TcpStream::connect_timeout(&to, Duration::from_secs(2));
+}
+
+/// The threads that accept the connections of one listener at most (each takes the next connection the system hands out; one thread
+/// alone tops out at a few ten thousand new connections a second).
+pub const MOST_ACCEPTORS: usize = 4;
 
 /// What a listener speaks.
 #[derive(Clone)]
@@ -787,10 +796,24 @@ impl Server {
         });
     }
 
-    /// Answers connections until [`Stop::stop`].
+    /// Answers connections until [`Stop::stop`], with one accepting thread for each CPU up to [`MOST_ACCEPTORS`].
     pub fn run(self) {
-        for stream in self.listener.incoming() {
+        let acceptors = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).clamp(1, MOST_ACCEPTORS);
+        thread::scope(|scope| {
+            for _ in 1..acceptors {
+                let Ok(listener) = self.listener.try_clone() else { break };
+                let server = &self;
+                let _ = thread::Builder::new().name("azproxy-accept".to_string()).spawn_scoped(scope, move || server.accept_from(&listener));
+            }
+            self.accept_from(&self.listener);
+        });
+    }
+
+    /// One accepting thread. The one that sees the flag of [`Stop`] wakes the next before it ends.
+    fn accept_from(&self, listener: &TcpListener) {
+        for stream in listener.incoming() {
             if self.stop.load(Ordering::SeqCst) {
+                wake(self.addr());
                 break;
             }
             let Ok(stream) = stream else {
