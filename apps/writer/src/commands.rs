@@ -517,12 +517,20 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             // the pane of the counts and the spelling: at the right of a desktop, at the bottom of a phone
             st.words_open = st.doc().is_some();
             st.styles_open = false;
+            st.typography_open = false;
             Update::RefreshDom
         }
         Command::StylesPane => {
             // one drawer at a time: the styles take the place of the counts
             st.styles_open = st.doc().is_some();
             st.words_open = false;
+            st.typography_open = false;
+            Update::RefreshDom
+        }
+        Command::TypographyPane => {
+            st.typography_open = st.doc().is_some();
+            st.words_open = false;
+            st.styles_open = false;
             Update::RefreshDom
         }
         Command::Zoom(step) => {

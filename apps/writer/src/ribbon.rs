@@ -217,10 +217,9 @@ extern "C" fn on_tab_click(mut data: RefAny, mut info: CallbackInfo, index: usiz
     crate::commands::run(&mut data, Command::RibbonTab(index), &mut info)
 }
 
-fn home_tab(app: &RefAny, editor: Option<&RichTextEditorState>) -> RibbonTab {
+fn home_tab(app: &RefAny, editor: Option<&RichTextEditorState>, st_typography: crate::ui_typography::Typography) -> RibbonTab {
     let format_on = |f: RichFormat| editor.is_some_and(|e| e.is_current_format(f));
     let kind_on = |k: RichBlockKind| editor.is_some_and(|e| e.is_current_kind(k));
-    let quoted = editor.is_some_and(RichTextEditorState::is_current_quoted);
     let align = editor.map_or(RichAlign::Left, current_align);
 
     // Word 2010's first group: Paste, and Cut and Copy beside it.
@@ -303,8 +302,11 @@ fn home_tab(app: &RefAny, editor: Option<&RichTextEditorState>) -> RibbonTab {
         indent: 0,
         checked: false,
     });
+    // Typography: the lists, the alignments, the line spacing and the drawer of the rare options.
+    let spacing_labels = crate::ui_typography::spacing_labels();
+    let spacing_refs: Vec<&str> = spacing_labels.iter().map(String::as_str).collect();
     let paragraph = group(
-        "azwriter-group-paragraph",
+        "azwriter-group-typography",
         vec![column(vec![
             row(vec![
                 icon_button(
@@ -342,10 +344,23 @@ fn home_tab(app: &RefAny, editor: Option<&RichTextEditorState>) -> RibbonTab {
                     Command::align(RichAlign::Justify),
                     align == RichAlign::Justify,
                 ),
-                icon_button(app, "format_quote", "azwriter-style-quote", Command::Rich(RichTextCommand::ToggleQuote), quoted),
+            ]),
+            // the line spacing of the document and "More": the drawer of the rare options
+            row(vec![
+                RibbonItem::Drop(
+                    DropDown::create(azul_appkit::l10n::labels(&spacing_refs))
+                        .with_selected(st_typography.spacing)
+                        .with_accessibility_name(s("azwriter-line-spacing"))
+                        .with_on_choice_change(
+                            crate::ui_typography::spacing_choice(app),
+                            crate::ui_typography::on_spacing as DropDownOnChoiceChangeCallbackType,
+                        ),
+                ),
+                small(app, "tune", "azwriter-typography-more", Command::TypographyPane),
             ]),
         ])],
-    );
+    )
+    .with_icon(s("format_align_left"));
 
     // The named styles as six chips in two rows of three and "All styles" (the drawer of every style), the caret's style lit; the
     // group collapses to the glyph of a style.
@@ -446,7 +461,7 @@ pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip) -> Dom {
     let home = if strip.phone {
         RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1])
     } else {
-        home_tab(app, editor)
+        home_tab(app, editor, st.typography)
     };
     let tabs = vec![
         file,

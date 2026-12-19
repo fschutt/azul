@@ -48,6 +48,7 @@ mod ui_search;
 mod ui_sheet;
 mod ui_sidebar;
 mod ui_styles;
+mod ui_typography;
 mod ui_words;
 
 use azul::{

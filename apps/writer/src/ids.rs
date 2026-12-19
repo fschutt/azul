@@ -24,6 +24,8 @@ pub const EMPTY: AzString = AzString::from_const_str("__azwriter_empty");
 pub const WORDS_PANE: AzString = AzString::from_const_str("__azwriter_words");
 /// The drawer of all styles.
 pub const STYLES_PANE: AzString = AzString::from_const_str("__azwriter_styles");
+/// The drawer of the typography.
+pub const TYPOGRAPHY_PANE: AzString = AzString::from_const_str("__azwriter_typography");
 /// The chips of the Styles group.
 pub const STYLE_CHIPS: AzString = AzString::from_const_str("__azwriter_style-chips");
 /// The cross of the word count pane.

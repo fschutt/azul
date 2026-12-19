@@ -201,6 +201,12 @@ pub struct AppState {
     pub styles_open: bool,
     /// Where the person left the size of the drawer of all styles, px (0: the widget's default).
     pub styles_size: f32,
+    /// The typography of the document's text (the Typography group and its drawer).
+    pub typography: crate::ui_typography::Typography,
+    /// The drawer of the typography is open.
+    pub typography_open: bool,
+    /// Where the person left the size of that drawer, px (0: the widget's default).
+    pub typography_size: f32,
     /// The jobs of the files that are opening: the status bar says "Opening ..." with the progress of the one in front, and Cancel stops it.
     pub board: Board,
     /// The Word files that are opening, each with its jobs and the first page its document shows meanwhile.
@@ -283,6 +289,9 @@ impl AppState {
             words_size: 0.0,
             styles_open: false,
             styles_size: 0.0,
+            typography: crate::ui_typography::Typography::default(),
+            typography_open: false,
+            typography_size: 0.0,
             board: Board::default(),
             opening: Vec::new(),
             next_opening: 0,
@@ -455,6 +464,8 @@ pub enum Command {
     FormatMenu,
     /// Opens the drawer of all styles (the Styles group's seventh item).
     StylesPane,
+    /// Opens the drawer of the typography (the Typography group's More).
+    TypographyPane,
     /// The zoom by this many percent.
     Zoom(i32),
     View(View),
