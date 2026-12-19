@@ -8,6 +8,17 @@ Storage Server turns servers and disks into an encrypted storage cluster managed
 - Sell fixed-size encrypted drives to customers.
 - Build encrypted storage into apps.
 
+Two programs work with it. AzCtl runs the cluster: servers, disks, drives and prices. `azdrive` is the command line of a drive on a server: files, database backups, schedules, devices and restores.
+
+Quick start for a backup host, with a drive link and credentials from AzCtl:
+
+```bash
+azdrive keygen backups
+azdrive login --from-link ./drive.json --credentials ./credentials.json --recipient ./backups.pub
+azdrive put report.pdf reports/
+azdrive ls reports/ --long
+```
+
 ## Downloads
 
 <!-- insert:downloads -->
@@ -192,13 +203,25 @@ Azlin apps encrypt files on the device before upload, so servers hold only encry
 
 Servers boot only signed images, rolled out one test server first and then one machine at a time.
 
+![A device invites a new device with a join code, and a lockdown revokes every other device](/docs-flow/storage/devices.svg)
+
+A drive is shared between devices with join codes. The code is a secret: whoever has it joins the drive once. It carries the key of an encrypted drive, sealed for the device that joins.
+
+- `azdrive cloud invite [--member NAME] [--out FILE]`: Make a join code for another device.
+- `azdrive cloud join --code-file FILE`: Join a drive with a code. `-` reads it from standard input.
+- `azdrive cloud lockdown --yes`: Revoke every other device, key and public link of the drive at once. This device goes on with new credentials. Every other device must join again.
+- `azdrive cloud lockdown-cancel --code-file FILE`: Cancel a lockdown that was made with the recovery key. The recovery code signs the cancel.
+- `azdrive cloud rotate --yes`: Lock down, then make a new drive key and recovery code. Run `azdrive cloud reencrypt` afterwards.
+
 ## Backups from the command line
 
 `azdrive` is a standalone server CLI for scripts, cron, CI, and sidecars. It encrypts files and database dumps locally before upload.
 
 **Who can read a backup.** A backup host holds only a public key, so it can write backups without reading them. Restoring requires the private key, which is kept off the backup host. If the key is lost, backups cannot be decrypted or recovered.
 
-A compromised backup host cannot read old backups, though it can still use its storage credentials. Give it write-only credentials, enable bucket versioning, and prune from another machine (test beds do not verify this, because their S3 mock lacks versioning and access policies).
+A compromised backup host cannot read old backups, though it can still use its storage credentials. Give it write-only credentials, enable bucket versioning, and prune from another machine.
+
+![A database is dumped and sealed on the host, kept on the drive, verified and restored where the secret key lives](/docs-flow/storage/backup.svg)
 
 **1. Create keys and save login on the host.** Generate the key pair on a local computer, keep `backups.key` off servers, and copy `backups.pub` to each backup host. Store the drive link and mode `0600` credentials on the host:
 
@@ -236,15 +259,62 @@ sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres 
 azdrive hook status
 ```
 
-**What works today.**
+**Supported.**
 
 - PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6, and SQLite are tested in CI. Restore works for PostgreSQL, MySQL, MariaDB, SQLite, and Redis; MongoDB restores via `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Other databases use `azdrive backup command`.
 - systemd, cron, and macOS 15 launchd are tested with real schedulers. Kubernetes, Compose, and `docker run` outputs from `azdrive hook print` are unit-tested templates only.
-- Static Linux binaries (`x86_64` and `aarch64`) ship with server tools. Build from source on macOS; there is no Windows build.
+- Static Linux binaries (`x86_64` and `aarch64`) ship with server tools. Build from source on macOS.
 
-**What is not there yet.** Folder backup and restore, `login --pairing`, `login --device-code`, `link`, WAL/binlog hooks, native ClickHouse/Elasticsearch/etcd engines (use `azdrive backup command`), Windows Task Scheduler, and `backup verify --restore-test` (`backup verify` checks chunks; restore into a new database name to test restores).
+## Files and retention
 
-**What the tests cover.** Automated tests run against a local `versitygw` S3 server with 5,000-row fixtures rather than live Azlin storage, with no throughput benchmarks quoted here.
+`azdrive` puts, lists and deletes single objects. Data is sealed on this computer to a public key before it leaves. The secret key that opens it stays with the owner.
+
+```bash
+pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
+azdrive get backups/mydb/2026-12-09.dump --secret-file backups.key mydb.dump
+azdrive ls backups/ --long
+azdrive rm backups/old/ --yes
+```
+
+- `azdrive put <path|-> <remote>`: Upload a file, or standard input with `-`. `--plain` stores the bytes as they are. `--compress none|deflate` defaults to deflate. `--create-only` fails with code 12 when the object is there.
+- `azdrive get <remote> [<path|->]`: Download and open an object with `--secret-file`. A cut, changed or reordered stream is refused with code 65. `--force` replaces an existing file.
+- `azdrive ls [<prefix>] [--long] [--recursive]`: List objects.
+- `azdrive rm <remote>...`: Delete objects. A name that ends in `/`, or `--recursive`, deletes everything below it and needs `--yes`. A missing object ends with code 66; `--force` goes on.
+
+Names that start with `.azlin/` are refused: the drive keeps its own files there.
+
+**Keep rules.** `backup db`, `backup command` and `backup prune` take keep rules. `--keep-last N` keeps the newest N. `--keep-daily N`, `--keep-weekly N`, `--keep-monthly N` and `--keep-yearly N` keep the newest backup of each of the last N days, ISO weeks, months or years that has one. The newest backup always stays. At least one rule is needed. Only backup objects of `azdrive` are removed; other files in the folder stay. `--dry-run` shows what would go.
+
+**On the drive.** Deleted files stay in the trash for 30 days. The history of a plain drive is kept for 14 days. File versions of an encrypted drive are kept for 90 days and do not count toward the quota.
+
+- `azdrive cloud restore <prefix> --as-of TIME`: Restore the objects under a prefix as they were at a time, in RFC 3339. The request is queued and its id is printed. `azdrive cloud restore-status <id>` shows how far it is.
+- `azdrive cloud gc <prefix> | --azlin [--grace-hours H] [--dry-run]`: Delete the blobs outside every sync index that are older than the grace time, 24 hours by default.
+
+## Integrity checks
+
+`azdrive backup verify` reads a backup to the end and opens every chunk. It compares the size and the SHA-256 with the sealed trailer, and checks that the set and the time in the name match the sealed envelope, so an old backup renamed as a new one is caught. A set name takes the newest backup. It needs the secret key and changes nothing.
+
+```bash
+azdrive backup verify postgres-shop --secret-file backups.key
+```
+
+A failed check ends with exit code 65. Run it on the machine that holds the secret key.
+
+`azdrive get` checks every chunk the same way while it downloads. On the cluster, `azctl check` gives a health verdict with findings, and `azctl selftest` times a put, a read and a delete of a test object.
+
+## Git remote
+
+`git-remote-azlin` lets git clone and fetch the history of a drive. Git starts it for addresses that begin with `azlin::`.
+
+```bash
+git clone azlin::drive://d_1234 my-index
+git clone azlin::folder:///srv/bucket my-index
+```
+
+- `azlin::drive://ID`: A drive of your account. An empty id is the current drive. The helper runs `azdrive cloud git-remote`, so `azdrive` must be on the PATH and signed in.
+- `azlin::folder://PATH`: A bucket in a folder. The drive key comes from the file that `AZLIN_DRIVE_KEY_FILE` names: 64 hexadecimal digits.
+
+The remote has one branch, `main`. Fetch brings the objects as one pack. The object format is sha256, and the commit ids are the ones of the drive history. The remote is read-only: git cannot push to it.
 
 ## Interface and buckets
 
