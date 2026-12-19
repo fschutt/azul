@@ -1,13 +1,14 @@
 //! The tab ribbon (azul's `Ribbon`), the title bar of the window: File, Home and View.
 //!
 //! File, the first tab, is the LOCATION (`ui_location.rs`: the crumb over the name of the shown list;
-//! File's old items behind its `...`). Home holds what is done to tasks: New (task, list, the list's
+//! File's old items behind its `...`); a click on it shows File's pages (`backstage.rs`) as the body of
+//! the frame, with the bar's line under the location. Home holds what is done to tasks: New (task, list, the list's
 //! settings), Manage (complete, flag, delete, clear the old completed ones), Due, Repeat (the
 //! recurring rules as one tap each), Arrange (move up and down, move to a list) and Share (export and
 //! import an iCalendar file). View holds the VIEWS - the layout of the main view (List, Board, Month) -
 //! the SORTING, what to show (completed tasks, the Preview, the To-Do bar, the sidebar) and the
 //! appearance. Nothing the old ribbon had is gone: its Home and View buttons are here, its FILE
-//! (settings, shortcuts, about) is behind the location's `...`.
+//! (settings, shortcuts, about) is File's pages, and behind the location's `...`.
 //!
 //! The words of a button are its label on a desktop and its icon on a phone (text OR an icon, never
 //! both: `RibbonButtonFace`); the label is the icon's name and tooltip. A button that needs a task, a list
@@ -31,10 +32,17 @@ use crate::{
     ids,
     model::SortMode,
     nav::{self, Layout},
-    schedule, ui_location, with_tasks,
-    state::Tasks,
+    schedule,
+    state::{Page, Tasks},
+    ui_location,
     views::{Smart, View},
+    with_tasks,
 };
+
+/// The place of the File tab in the strip.
+pub const FILE_TAB: usize = 0;
+/// The place of the Home tab in the strip: where the band holds the bar.
+pub const HOME_TAB: usize = 1;
 
 /// The ribbon: the tab strip and the active tab's band. `theme` and `dark` are the window's.
 #[allow(clippy::too_many_lines)] // one build: the three tabs, group after group
@@ -64,7 +72,7 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
 
     let file = RibbonTab::create(label("aztasks-tab-file"))
         .with_icon("folder")
-        .with_location(ui_location::location(s, app, now));
+        .with_location(ui_location::location(s, app, now, strip.width));
 
     // ---- Home ----
     let repeat_button = |n: usize| small(Command::Repeat(n), repeat_now == Some(n), no_task);
@@ -185,7 +193,7 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
         );
 
     let ribbon = Ribbon::create(vec![file, home, view])
-        .with_active_tab(s.ribbon_tab.min(2))
+        .with_active_tab(active_tab(s.page.is_some(), s.ribbon_tab))
         .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
         // The tabs are buttons on the leather: a finger's size and ONE ICON each on a phone, text on a desktop.
         .with_tab_style(if strip.phone { TabStyle::TouchPills } else { TabStyle::Pills });
@@ -194,7 +202,33 @@ pub fn ribbon(s: &Tasks, app: &RefAny, strip: &Strip, now: NaiveDateTime, theme:
     dress_ribbon(ribbon, strip).dom_desktop().with_id(ids::RIBBON)
 }
 
-/// A tab was chosen: it shows its band (File's is the location).
-extern "C" fn on_ribbon_tab(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    with_tasks(&mut data, &mut info, |_info, _app, s| s.ribbon_tab = index.min(2))
+/// The tab shown selected: File (the first) while its pages are the body; File left chosen with the pages gone shows Home.
+#[must_use]
+pub fn active_tab(pages: bool, chosen: usize) -> usize {
+    if pages {
+        FILE_TAB
+    } else if chosen == FILE_TAB {
+        HOME_TAB
+    } else {
+        chosen.min(2)
+    }
 }
+
+/// A tab was chosen: File opens its pages (the Settings, unless a page is open), any other tab shows its band over the tasks.
+extern "C" fn on_ribbon_tab(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+    with_tasks(&mut data, &mut info, |_info, _app, s| choose_tab(s, index))
+}
+
+/// The state after tab `index` was chosen.
+pub fn choose_tab(s: &mut Tasks, index: usize) {
+    s.ribbon_tab = index.min(2);
+    if s.ribbon_tab == FILE_TAB {
+        s.page.get_or_insert(Page::Settings);
+    } else {
+        s.page = None;
+    }
+}
+
+#[cfg(test)]
+#[path = "ui_ribbon_test.rs"]
+mod ui_ribbon_test;

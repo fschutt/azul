@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_desktop_file_is_the_location_and_its_old_items_are_behind_the_more_button",
-    "description": "File, the first tab, is the location: the crumb Tasks over the name of the shown list, big and bold. File's old items - New list, Import, Export, Settings, Keyboard shortcuts, About, Close - are behind its `...` (a menu on a desktop); Settings opens the old settings page.",
+    "description": "File, the first tab, is the location: the crumb Tasks over the name of the shown list, big and bold. File's old items - New list, Import, Export, Settings, Keyboard shortcuts, About, Close - are behind its `...` (a menu on a desktop); a click on File shows the File pages (Settings, Keyboard shortcuts, About) inside the frame, the location and the search line in the band above them.",
     "only_on": [
       "linux",
       "windows",
@@ -85,6 +85,10 @@
         "selector": ".__azul-native-location-more"
       },
       {
+        "op": "assert_exists",
+        "selector": "#__aztasks_backstage-settings"
+      },
+      {
         "op": "find_node_by_text",
         "text": "Tasks"
       },
@@ -94,7 +98,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT File tab: the location of the window, the crumb over the name of the shown list"
+        "text": "SHOT File tab: the location of the window, the crumb over the name of the shown list, the File pages under it"
       },
       {
         "op": "take_screenshot"

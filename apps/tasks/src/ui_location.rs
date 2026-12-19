@@ -25,6 +25,7 @@ use azul_appkit::{
     edit_line::band_button,
     home_band::{HomeBand, Row, LEAD_PX},
     l10n::{label, t, t_args, Arg},
+    pages_view,
     ribbon::RibbonCommand,
 };
 use chrono::NaiveDateTime;
@@ -54,8 +55,9 @@ pub fn place(s: &Tasks) -> nav::Place {
     nav::place_of(&root, &group, &name)
 }
 
-/// The location block of the File tab.
-pub fn location(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
+/// The location block of the File tab; while File's pages are the body of the window (`window_width` wide) the bar's line stands under
+/// it and searches them.
+pub fn location(s: &Tasks, app: &RefAny, now: NaiveDateTime, window_width: f32) -> Dom {
     let place = place(s);
     let mut bar = LocationBar::create(place.name.as_str())
         .with_editable(false)
@@ -70,7 +72,12 @@ pub fn location(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
             PreviewDetail::create(label("aztasks-cmd-todo-bar"), chrome::todo_bar(s, app, now)).with_icon("event"),
         );
     }
-    bar.dom()
+    let block = bar.dom();
+    if !crate::backstage::shown(s) {
+        return block;
+    }
+    // while File's pages are the body, the band's line searches the names of the pages and of their settings
+    pages_view::location_with_search(block, command_bar::<Tasks>(app, s, window_width))
 }
 
 /// The title of the band, the one big line: the selected task's title, else the name of the place (a list, Today, a search).

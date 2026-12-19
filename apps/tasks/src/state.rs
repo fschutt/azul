@@ -22,7 +22,7 @@ use crate::{
     views::{self, Section, SectionKind, Smart, View},
 };
 
-/// A FILE (backstage) page.
+/// A FILE page: one of the pages inside the frame while FILE is the selected pill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Settings,
@@ -31,7 +31,7 @@ pub enum Page {
 }
 
 impl Page {
-    /// In the backstage's order.
+    /// In the order of the list of pages.
     pub const ALL: [Page; 3] = [Page::Settings, Page::Shortcuts, Page::About];
 
     /// The page's name: a key of the resources.
@@ -41,6 +41,26 @@ impl Page {
             Page::Settings => "aztasks-cmd-settings",
             Page::Shortcuts => "aztasks-cmd-shortcuts",
             Page::About => "aztasks-page-about",
+        }
+    }
+
+    /// The glyph of the page's row in the list of pages.
+    #[must_use]
+    pub fn icon(self) -> &'static str {
+        match self {
+            Page::Settings => "settings",
+            Page::Shortcuts => "keyboard",
+            Page::About => "info",
+        }
+    }
+
+    /// The word the page's id carries (`ids::backstage_page`).
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Page::Settings => "settings",
+            Page::Shortcuts => "shortcuts",
+            Page::About => "about",
         }
     }
 }

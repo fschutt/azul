@@ -8,7 +8,7 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 2. Today chosen again: the plain list (a board and a month are layouts of one list / of Scheduled)
 
 ## tasks_desktop_file_location
-0. File tab: the location of the window, the crumb over the name of the shown list
+0. File tab: the location of the window, the crumb over the name of the shown list, the File pages under it
 1. The `...` pressed: File's old items are the system's menu on a desktop (a headless host draws none, so the picture shows the window under it)
 
 ## tasks_desktop_first_look
@@ -43,10 +43,11 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 3. Sorted by due date (shown in a list)
 
 ## tasks_desktop_sidebar_lists
-0. Upcoming chosen: the tasks of the next seven days by day, the row lit, the name in the location band
-1. Flagged chosen
-2. A list chosen (Household): its open tasks, then its completed ones folded; the name over the crumb Tasks
-3. Completed chosen: the completed tasks by the day they were done
+0. Upcoming chosen: the tasks of the next seven days by day, the row lit
+1. File chosen: the name of the list in the location band, the File pages under it
+2. Flagged chosen
+3. A list chosen (Household): its open tasks, then its completed ones folded; the name over the crumb Tasks
+4. Completed chosen: the completed tasks by the day they were done
 
 ## tasks_desktop_text_sizes
 0. Text size 1.0
@@ -82,7 +83,7 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 ## tasks_phone_small_and_file_sheet
 0. A 360 x 640 phone: the rail, the list, the Preview's pane
 1. File's `...` on a phone: the old items as the quick-action sheet
-2. The shortcuts page: one column, a back button over the names of the pages
+2. The File pages inside the frame: the strip and the tab pills stay, every page in one scroll under its name
 
 ## tasks_phone_task_sheet
 0. A long press on a task: its quick-action sheet over the frame, the destructive row last and in red

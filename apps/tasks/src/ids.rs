@@ -87,7 +87,8 @@ names! {
     ATTACHMENTS = "attachments";
     ATTACH = "attach";
     DETAIL_DELETE = "detail-delete";
-    // ---- the backstage ----
+    // ---- the FILE pages ----
+    /// The body of the frame while the FILE pages are open (the list of pages and the page).
     BACKSTAGE = "backstage";
     SETTINGS_DEFAULT_LIST = "settings-default-list";
     SETTINGS_WEEK_START = "settings-week-start";
@@ -104,8 +105,6 @@ names! {
     SETTINGS_IMPORT = "settings-import";
     SETTINGS_EXPORT = "settings-export";
     SETTINGS_IO_MESSAGE = "settings-io-message";
-    SHORTCUTS = "shortcuts";
-    ABOUT = "about";
     // ---- the planned month and the board ----
     /// The list header's "List | Month" / "List | Board" switch.
     LAYOUT_SWITCH = "layout-switch";
@@ -190,13 +189,20 @@ pub fn due_quick(n: usize) -> AzString {
     named(&format!("due-quick-{n}"))
 }
 
+/// One of the FILE pages (`state::Page::word`): `__aztasks_backstage-settings`, `__aztasks_backstage-shortcuts`,
+/// `__aztasks_backstage-about`.
+#[must_use]
+pub fn backstage_page(word: &str) -> AzString {
+    named(&format!("backstage-{word}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_name_carries_the_app_prefix() {
-        for name in [SEARCH, TASK_LIST, TASK_ROW_CLASS, DETAIL_TITLE, BULK_DELETE, ABOUT] {
+        for name in [SEARCH, TASK_LIST, TASK_ROW_CLASS, DETAIL_TITLE, BULK_DELETE, BACKSTAGE] {
             assert!(name.as_str().starts_with(PREFIX), "{}", name.as_str());
         }
         assert_eq!(task_row("t1").as_str(), "__aztasks_task-t1");
@@ -205,5 +211,6 @@ mod tests {
         assert!(!is_task_row(TASK_LIST.as_str()), "the list is no task's row");
         assert_eq!(section("day-2026-10-01").as_str(), "__aztasks_section-day-2026-10-01");
         assert_eq!(step(2).as_str(), "__aztasks_step-2");
+        assert_eq!(backstage_page("settings").as_str(), "__aztasks_backstage-settings");
     }
 }

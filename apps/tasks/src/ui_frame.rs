@@ -19,11 +19,13 @@
 //!   quick-access buttons (New task last) at the bottom, the status slot (the save state's pie, the
 //!   overdue badge) and the toggle.
 //! - The tab strip is the title bar (there is no title row): File is the first tab and shows the
-//!   LOCATION (`ui_location`: the crumb over the name of the shown list, `...` for File's old items),
-//!   then Home and View (`ui_ribbon`: the views, the sorting, the sharing, the recurring rules).
+//!   LOCATION (`ui_location`: the crumb over the name of the shown list, `...` for File's old items)
+//!   over the bar's line, then Home and View (`ui_ribbon`: the views, the sorting, the sharing, the recurring
+//!   rules).
 //! - The body is the main view (`list`): the quick-add line and the tasks, each with its check box -
 //!   or the list's board, or the planned month (`layouts`); on a desktop the To-Do bar may stand
-//!   beside it. The PREVIEW (`ui_preview`) shows the task, docked at the right of the list, on a phone
+//!   beside it; with File the selected tab, its pages (`backstage`: Settings, Keyboard shortcuts, About) are the body in
+//!   place of the list. The PREVIEW (`ui_preview`) shows the task, docked at the right of the list, on a phone
 //!   as a bottom pane that follows the task at the TOP EDGE of the list while it scrolls.
 //! - The footer (`ui_status`) shows only while a write is failing. A phone's quick-action sheets (`ui_sheet`) lie over it
 //!   all.
@@ -35,7 +37,7 @@ use azul::prelude::*;
 use azul_appkit::shell::Shell;
 use chrono::NaiveDateTime;
 
-use crate::{chrome, ids, list, state::Tasks, ui_preview, ui_ribbon, ui_sheet, ui_sidebar, ui_status};
+use crate::{backstage, chrome, ids, list, state::Tasks, ui_preview, ui_ribbon, ui_sheet, ui_sidebar, ui_status};
 
 /// The width of a To-Do bar beside the list on a desktop, px.
 pub const TODO_WIDTH: f32 = 252.0;
@@ -71,11 +73,16 @@ pub fn frame(s: &Tasks, app: &RefAny, info: &LayoutCallbackInfo, now: NaiveDateT
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app, now, dark), info);
     let shell = Shell::new(info, sidebar, s.phone);
     let header = ui_ribbon::ribbon(s, app, &shell.strip, now, theme, dark);
+    // File's pages stand in place of the tasks, and the Preview of a task has no task to show beside them.
+    let (main, preview) = match s.page {
+        Some(page) => (backstage::backstage(s, app, page, theme, dark), None),
+        None => (body(s, app, now), ui_preview::preview(s, app, now)),
+    };
     shell.frame(
         header,
-        body(s, app, now),
+        main,
         ui_status::footer(s, now),
-        ui_preview::preview(s, app, now),
+        preview,
         ui_sheet::sheet(s, app, now),
         ids::FRAME,
     )

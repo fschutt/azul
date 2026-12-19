@@ -174,7 +174,8 @@ fn show_tab(mut data: RefAny, mut info: CallbackInfo, args: &str) -> CustomE2eOp
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(0)
         .min(2);
-    guard.ribbon_tab = index;
+    // File is its pages: the tab is chosen the way a click chooses it
+    crate::ui_ribbon::choose_tab(&mut guard, index);
     let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
         .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
     info.add_timer(TimerId::unique(), timer);

@@ -151,13 +151,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let s = &*guard;
     let now = state::now();
 
-    // File's pages (settings, shortcuts, about) replace the frame; the frame is everything else.
-    let content = match s.page {
-        Some(page) => Dom::create_div()
-            .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
-            .with_child(backstage::backstage(s, &app, page, &theme, dark)),
-        None => ui_frame::frame(s, &app, &info, now, &theme, dark),
-    };
+    // The frame; File's pages (settings, shortcuts, about) are its body in place of the tasks while one is open.
+    let content = ui_frame::frame(s, &app, &info, now, &theme, dark);
     let root = Dom::create_div()
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(content);

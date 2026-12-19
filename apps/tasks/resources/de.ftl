@@ -321,7 +321,6 @@ aztasks-attach-select-first = Eine Aufgabe wählen, an die die gezogenen Dateien
 aztasks-smart-lists = Intelligente Listen
 aztasks-help = Hilfe
 aztasks-status-save = Speicherstatus
-aztasks-back = Zurück
 aztasks-close = Schließen
 aztasks-file-sheet = Datei
 aztasks-retry = Erneut versuchen
@@ -352,7 +351,6 @@ aztasks-more-tasks = { $count ->
     [one] 1 weitere Aufgabe wird nicht angezeigt. Die Liste mit einer Suche eingrenzen.
    *[other] { $count } weitere Aufgaben werden nicht angezeigt. Die Liste mit einer Suche eingrenzen.
  }
-aztasks-file-pages = Seiten
 aztasks-share-failed = Teilen fehlgeschlagen: { $why }
 aztasks-bar-repeat = Wiederholen
 aztasks-bar-show = Eine Liste zeigen

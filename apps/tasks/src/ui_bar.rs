@@ -20,11 +20,9 @@ use crate::{
     bar_commands::{self, BAR},
     chrome,
     state::{self, Page, Tasks},
+    ui_ribbon::HOME_TAB,
     views::{Smart, View},
 };
-
-/// The ribbon's Home tab, where the band holds the bar.
-const HOME_TAB: usize = 1;
 
 /// What the bar says of the search: how many tasks the list shows and which of them is selected.
 fn status_of(s: &Tasks) -> SearchStatus {
@@ -51,7 +49,12 @@ impl BarHost for Tasks {
     }
 
     fn scope(&self) -> &'static str {
-        "aztasks-search"
+        // while File's pages are the body the line searches them: their names and the names of their settings
+        if crate::backstage::shown(self) {
+            azul_appkit::pages_view::SEARCH_SCOPE
+        } else {
+            "aztasks-search"
+        }
     }
 
     fn phone(&self) -> bool {
@@ -59,6 +62,10 @@ impl BarHost for Tasks {
     }
 
     fn search(&mut self, _info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+        // while File's pages are the body the line narrows their list, which reads the bar's text itself: no view of the tasks is shown
+        if crate::backstage::shown(self) {
+            return SearchStatus::default();
+        }
         let words = needle.trim();
         self.search = words.to_string();
         if words.is_empty() {
@@ -77,6 +84,10 @@ impl BarHost for Tasks {
     }
 
     fn step(&mut self, _info: &mut CallbackInfo, _app: &RefAny, forward: bool) -> SearchStatus {
+        // the tasks are not in view beside File's pages: there is no result to step to
+        if crate::backstage::shown(self) {
+            return SearchStatus::default();
+        }
         self.step_selection(forward, false);
         status_of(self)
     }
@@ -92,10 +103,9 @@ impl BarHost for Tasks {
         }
     }
 
-    // The bar is the third row of the Home band: the Home tab comes forward and a folded band opens. A settings page, the shortcuts or
-    // About cover the window and give way, and a phone's drawer closes.
+    // The bar is the third row of the Home band: the Home tab comes forward and a folded band opens, and a phone's drawer closes. File's
+    // pages stay where they are: the bar stands in the File tab's band beside them, and searches them.
     fn reveal(&mut self, info: &mut CallbackInfo, _app: &RefAny) -> bool {
-        let page_was_open = self.page.take().is_some();
         let drawer = self.sidebar == SidebarState::Expanded && self.phone;
         if drawer {
             self.sidebar = after_choice(self.sidebar, true);
@@ -108,7 +118,7 @@ impl BarHost for Tasks {
         }
         let on_home = self.ribbon_tab == HOME_TAB;
         self.ribbon_tab = HOME_TAB;
-        page_was_open || drawer || folded || !on_home
+        drawer || folded || !on_home
     }
 
     fn has_shortcuts(&self) -> bool {

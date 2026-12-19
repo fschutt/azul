@@ -321,7 +321,6 @@ aztasks-attach-select-first = Select a task to attach the dropped files to.
 aztasks-smart-lists = Smart lists
 aztasks-help = Help
 aztasks-status-save = Save state
-aztasks-back = Back
 aztasks-close = Close
 aztasks-file-sheet = File
 aztasks-retry = Retry
@@ -352,7 +351,6 @@ aztasks-more-tasks = { $count ->
     [one] 1 more task is not shown. Narrow the list down with a search.
    *[other] { $count } more tasks are not shown. Narrow the list down with a search.
  }
-aztasks-file-pages = Pages
 aztasks-share-failed = Sharing failed: { $why }
 aztasks-bar-repeat = Repeat
 aztasks-bar-show = Show a list

@@ -1,13 +1,15 @@
-//! FILE: the backstage with three pages - Settings (on `ShellSettingsLayout`: General,
-//! Reminders, Appearance, Data), Keyboard shortcuts, About. Element ids for scripts:
-//! `#backstage`, `#settings-default-list`, `#settings-week-start`, `#settings-reminder-time`,
-//! `#settings-sounds`, `#settings-notifications`, `#settings-theme`, `#settings-mode`.
+//! FILE: the pages inside the frame (`azul_appkit::pages_view`), with FILE the selected pill: Settings (on `ShellSettingsLayout`:
+//! General, Reminders, Appearance, Data), Keyboard shortcuts, About. A desktop shows the list of the pages and the one chosen beside
+//! it; a phone shows every page in one scroll, the settings' categories one under the other. Element ids for scripts: `#backstage`
+//! (the body), `#backstage-settings`, `#backstage-shortcuts`, `#backstage-about` (one page each), `#settings-default-list`,
+//! `#settings-week-start`, `#settings-reminder-time`, `#settings-sounds`, `#settings-notifications`, `#settings-theme`,
+//! `#settings-mode`.
 
 use std::path::PathBuf;
 
 use azul::{
     callbacks::{
-        BackstageOnNavSelectCallbackType, ButtonOnClickCallbackType,
+        ButtonOnClickCallbackType,
         DropDownOnChoiceChangeCallbackType, SegmentedOnChangeCallbackType,
         ShellSettingsLayoutOnCategoryCallbackType, ShellSettingsLayoutOnSearchCallbackType,
         SwitchOnToggleCallbackType, TextInputOnTextInputCallbackType,
@@ -21,14 +23,15 @@ use azul::{
     str::String as AzString,
     vec::StringVec,
     widgets::{
-        Backstage, BackstageNavItem, DropDown, OnTextInputReturn, Segmented, SegmentedState,
-        Switch, SwitchState, TextInputState, TextInputValid, TimePicker, TimePickerState,
+        DropDown, OnTextInputReturn, Segmented, SegmentedState, Switch, SwitchState, TextInputState,
+        TextInputValid, TimePicker, TimePickerState,
     },
 };
 use chrono::{NaiveTime, Timelike, Weekday};
 
 use azul_appkit::args::{LanguagePref, ModePref, Theme};
 use azul_appkit::l10n::{label, t, t_args, t_label, Arg};
+use azul_appkit::pages_view::{found_pages, pages_view, Page as PageRow};
 
 use crate::{
     appearance,
@@ -52,8 +55,27 @@ const WEEK_STARTS: [(Weekday, &str); 3] = [
     (Weekday::Sat, "kit-weekday-saturday"),
 ];
 
-const PAGE: &str = "display: flex; flex-direction: column; gap: 10px; padding: 24px 32px; \
-                    flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto;";
+/// A page's own column: the frame's page body gives it its padding and its scroll.
+const PAGE: &str = "display: flex; flex-direction: column; gap: 10px; flex-grow: 1; min-height: 0px; min-width: 0px;";
+/// The box that holds a page: it fills the room the page list leaves.
+const PAGE_BOX: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;";
+/// The titles of the sections of the settings (keys of the resources): with the categories they are the names a search of the pages
+/// finds the Settings page by.
+static SECTION_TITLES: [&str; 13] = [
+    "aztasks-settings-default-list",
+    "aztasks-settings-week-starts",
+    "aztasks-settings-completed",
+    "aztasks-settings-reminder-time",
+    "aztasks-settings-sounds",
+    "aztasks-settings-notifications",
+    "kit-general-theme",
+    "kit-general-mode",
+    "kit-general-language",
+    "aztasks-settings-data-folder",
+    "aztasks-settings-contents-title",
+    "aztasks-settings-import-export",
+    "aztasks-settings-sample",
+];
 const TEXT: &str = "font-size: 0.8125rem;";
 const SOFT: &str = "font-size: 0.75rem; color: system:secondary-text;";
 
@@ -85,72 +107,52 @@ fn section(title: &'static str, content: Dom) -> Part {
     Part { title, content }
 }
 
-/// The FILE pages on `page`; `theme` and `dark` are the window's. A desktop has the backstage (its
-/// navigation column and the page); a phone one column: a back button over the pages' names, the page
-/// under them (the settings' categories one under the other).
-pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -> Dom {
-    if s.phone {
-        return phone_page(s, app, page, theme);
-    }
-    let items: Vec<BackstageNavItem> = Page::ALL
-        .iter()
-        .map(|p| BackstageNavItem::create(label(p.label())))
-        .collect();
-    let content = match page {
-        Page::Settings => settings(s, app, theme, dark),
-        Page::Shortcuts => shortcuts(),
-        Page::About => about(s),
-    };
-    Backstage::create(items)
-        .with_active_item(Page::ALL.iter().position(|p| *p == page).unwrap_or(0))
-        .with_on_nav_select(app.clone(), on_nav as BackstageOnNavSelectCallbackType)
-        .with_on_back(app.clone(), on_back as ButtonOnClickCallbackType)
-        .with_content(content)
-        .dom()
-        .with_id(ids::BACKSTAGE)
+/// Whether the FILE pages are the body of the frame (a page is open): FILE is then the selected pill and the band's line searches
+/// the pages.
+#[must_use]
+pub fn shown(s: &Tasks) -> bool {
+    s.page.is_some()
 }
 
-/// A phone's file page: a back button and the names of the pages in one row, the page under it.
-fn phone_page(s: &Tasks, app: &RefAny, page: Page, theme: &str) -> Dom {
-    let body = match page {
-        Page::Settings => settings_stacked(s, app, theme),
-        Page::Shortcuts => shortcuts(),
-        Page::About => about(s),
-    };
-    let names: Vec<&str> = Page::ALL.iter().map(|p| p.label()).collect();
-    let top = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 8px 12px; flex-shrink: 0;")
-        .with_child(
-            Button::create("")
-                .with_icon("arrow_back")
-                .with_on_click(app.clone(), on_back as ButtonOnClickCallbackType)
-                .dom()
-                .with_accessibility_name(label("aztasks-back")),
-        )
-        .with_child(
-            Segmented::create(strings(&names))
-                .with_selected_index(Page::ALL.iter().position(|p| *p == page).unwrap_or(0))
-                .with_on_change(app.clone(), on_page_segment as SegmentedOnChangeCallbackType)
-                .dom()
-                .with_accessibility_name(label("aztasks-file-pages"))
-                .with_css("flex-grow: 1; min-width: 0px;"),
-        );
-    Dom::create_div()
-        .with_id(ids::BACKSTAGE)
-        .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
-        .with_child(top)
-        .with_child(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;")
-                .with_child(body),
-        )
+/// The FILE pages as the body of the frame, `page` the one chosen; `theme` and `dark` are the window's. A desktop shows the list of the
+/// pages and the page beside it; a phone every page under its name in one scroll (the settings' categories one under the other). While
+/// the band's line holds a word the list shows the pages the word finds, by their names and by the names of their settings.
+pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -> Dom {
+    let rows: Vec<PageRow> = Page::ALL
+        .iter()
+        .map(|&p| {
+            let content = match p {
+                Page::Settings if s.phone => settings_stacked(s, app, theme),
+                Page::Settings => settings(s, app, theme, dark),
+                Page::Shortcuts => shortcuts(),
+                Page::About => about(s),
+            };
+            let content = Dom::create_div().with_id(ids::backstage_page(p.word())).with_css(PAGE_BOX).with_child(content);
+            let row = PageRow::create(
+                p.label(),
+                p.icon(),
+                content,
+                RefAny::new(PageRef { app: app.clone(), page: p }),
+                on_page_row as ButtonOnClickCallbackType,
+            );
+            if p == Page::Settings {
+                let terms: Vec<&str> = CATEGORIES.iter().chain(SECTION_TITLES.iter()).copied().collect();
+                row.with_terms(&terms)
+            } else {
+                row
+            }
+        })
+        .collect();
+    let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
+    let (rows, at) = found_pages(rows, at, s.bar.needle());
+    Dom::create_div().with_id(ids::BACKSTAGE).with_css(PAGE_BOX).with_child(pages_view(rows, at, s.phone))
 }
 
 /// The settings on a phone: every category's sections, each under its title, in one column (the
 /// categories' list of the desktop has no room beside them).
 fn settings_stacked(s: &Tasks, app: &RefAny, theme: &str) -> Dom {
     let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; gap: 10px; padding: 8px 16px 24px 16px;");
+        .with_css("display: flex; flex-direction: column; gap: 10px;");
     for parts in [
         general(s, app),
         reminder_settings(s, app),
@@ -420,10 +422,7 @@ fn import_export(s: &Tasks, app: &RefAny) -> Dom {
 // ==== Shortcuts and About ====
 
 fn shortcuts() -> Dom {
-    let mut page = Dom::create_div()
-        .with_id(ids::SHORTCUTS)
-        .with_css(PAGE)
-        .with_child(Dom::create_h2_with_text(label("aztasks-cmd-shortcuts")).with_css("font-size: 1.25rem;"));
+    let mut page = Dom::create_div().with_css(PAGE);
     let mut rows: Vec<(String, String)> = COMMANDS
         .iter()
         .filter(|c| !c.shortcut().is_empty())
@@ -459,7 +458,6 @@ fn shortcuts() -> Dom {
 fn about(s: &Tasks) -> Dom {
     let (available, why) = &s.os_notifications;
     Dom::create_div()
-        .with_id(ids::ABOUT)
         .with_css(PAGE)
         .with_child(Dom::create_h2_with_text("AzTasks").with_css("font-size: 1.5rem;"))
         .with_child(line(
@@ -484,28 +482,20 @@ fn about(s: &Tasks) -> Dom {
 
 // ==== Callbacks ====
 
-extern "C" fn on_nav(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
-    let Some(mut s) = data.downcast_mut::<Tasks>() else {
-        return Update::DoNothing;
-    };
-    s.page = Page::ALL.get(index).copied();
-    Update::RefreshDom
+/// A row of the list of pages: the page it opens.
+struct PageRef {
+    app: RefAny,
+    page: Page,
 }
 
-/// A phone's names of the pages: the page chosen.
-extern "C" fn on_page_segment(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
-    let Some(mut s) = data.downcast_mut::<Tasks>() else {
+extern "C" fn on_page_row(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some((mut app, page)) = data.downcast_ref::<PageRef>().map(|r| (r.app.clone(), r.page)) else {
         return Update::DoNothing;
     };
-    s.page = Page::ALL.get(state.selected_index).copied();
-    Update::RefreshDom
-}
-
-extern "C" fn on_back(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some(mut s) = data.downcast_mut::<Tasks>() else {
+    let Some(mut s) = app.downcast_mut::<Tasks>() else {
         return Update::DoNothing;
     };
-    s.page = None;
+    s.page = Some(page);
     Update::RefreshDom
 }
 
@@ -686,16 +676,5 @@ extern "C" fn on_sample(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_settings_have_four_categories_and_three_week_starts() {
-        assert_eq!(
-            CATEGORIES,
-            ["aztasks-settings-general", "aztasks-settings-reminders", "aztasks-group-appearance", "aztasks-settings-data"]
-        );
-        assert_eq!(WEEK_STARTS[0].0, Weekday::Mon);
-        assert_eq!(Page::ALL.len(), 3);
-    }
-}
+#[path = "backstage_test.rs"]
+mod backstage_test;

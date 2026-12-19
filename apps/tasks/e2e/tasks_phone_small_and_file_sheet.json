@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_phone_a_small_phone_and_files_old_items_in_the_quick_action_sheet",
-    "description": "A small phone (360 x 640): the frame keeps its places. The `...` of the location opens File's old items as the quick-action sheet; the row Keyboard shortcuts opens the page of the shortcuts in one column.",
+    "description": "A small phone (360 x 640): the frame keeps its places. The `...` of the location opens File's old items as the quick-action sheet; the row Keyboard shortcuts opens the File pages inside the frame, every page in one column under its name.",
     "only_on": [
       "linux",
       "windows",
@@ -165,11 +165,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__aztasks_shortcuts"
+        "selector": "#__aztasks_backstage-shortcuts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aztasks_backstage-settings"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aztasks_ribbon"
       },
       {
         "op": "print",
-        "text": "SHOT The shortcuts page: one column, a back button over the names of the pages"
+        "text": "SHOT The File pages inside the frame: the strip and the tab pills stay, every page in one scroll under its name"
       },
       {
         "op": "take_screenshot"

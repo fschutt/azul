@@ -85,6 +85,13 @@
         "contains": "\"found\":true"
       },
       {
+        "op": "print",
+        "text": "SHOT Upcoming chosen: the tasks of the next seven days by day, the row lit"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
         "op": "click",
         "text": "File"
       },
@@ -110,8 +117,12 @@
         "selector": ".__azul-native-location-name"
       },
       {
+        "op": "assert_exists",
+        "selector": "#__aztasks_backstage-settings"
+      },
+      {
         "op": "print",
-        "text": "SHOT Upcoming chosen: the tasks of the next seven days by day, the row lit, the name in the location band"
+        "text": "SHOT File chosen: the name of the list in the location band, the File pages under it"
       },
       {
         "op": "take_screenshot"
