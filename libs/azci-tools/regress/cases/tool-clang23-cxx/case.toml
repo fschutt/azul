@@ -1,0 +1,23 @@
+id = "tool-clang23-cxx"
+title = "clang23-cxx 23.0.1 compiles C++23 with exceptions inside the engine, and the program throws, catches and prints"
+guards = ["clang23-cxx"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["clang23-cxx"]
+network = false
+
+[run]
+setup = "printf '#include <stdexcept>\\n#include <vector>\\n#include <print>\\nint main() {\\n  try { throw std::runtime_error(\"boom\"); } catch (const std::exception& e) { std::println(\"throw {} {}\", e.what(), 6 * 7); }\\n  std::vector<int> v{1, 2, 3};\\n  try { (void)v.at(7); } catch (const std::out_of_range&) { std::println(\"at out_of_range ok\"); }\\n}\\n' > t.cpp"
+command = "\"{wasmer}\" run --volume \"$AZCI_TOOL_CLANG23_CXX/sysroot:/sysroot\" --volume \"{work}:/w\" --env PWD=/w \"$AZCI_TOOL_CLANG23_CXX/cc.webc\" --entrypoint clang -- @/sysroot/azci-cxx.rsp -std=c++23 -O2 /w/t.cpp -o /w/t.wasm && \"{wasmer}\" run t.wasm"
+timeout = 300
+
+[pass]
+exit = 0
+stdout_has = ["throw boom 42", "at out_of_range ok"]
+
+[stock]
+result = "unknown"
+note = "C++ exceptions use exnref (the default of Wasmer 7.6.0); first proof: ticket CLANG23EH on vps1, 2026-12-19, the same flags passed one by one"

@@ -1433,6 +1433,23 @@
       "imports": "only wasi_snapshot_preview1 (clang 27, lld 25); no host import",
       "engine": "the Wasmer of the row wasmer; no patch beyond the ones of the store engine is needed; the module starts in \"/\" and the start object does chdir(getenv(\"PWD\")), so run it with --env PWD=<work folder> and --volume for the folders",
       "measured": "2026-12-18 on the box (AMD FX-8320) with the engine of the row wasmer (7.6.0, sha384 b0ebb7529ddacb2a...), proof script libs/azci-tools/clang-x86-64/accept.sh (sha256 0087a8725b4e87c0086d7957da2ab19eaa424bf5fb0cb14428b87b7ac93d9c7e; the run of tickets TOOLS-ELF-E3A used the version without the header note and the exit argument, cc90833b...), tickets TOOLS-ELF-E3A and TOOLS-ELF-E3B, both VERDICT ok, the outputs equal in both: clang --version 0.97 s (24 s on the very first start, before the engine cache); hello.c (freestanding, stdint.h and stddef.h from the resource headers) to an object 1.0 s, 1056 bytes sha256 860bafa54da7c8e47ac3a115f6c367661ff23078fc1e4d8c24248bd149d5c146, equal in two runs; link with lld.wasm 0.58 s, 1184 bytes sha256 53f169eb6e7338288c36a45855a92e05528e8acee129d8766cca33a37b4d8b87, equal in two runs, runs natively; link of the same object with wild.wasm 0.24 s, 1464 bytes sha256 71c4a15cd28e4c10badbb2d2d6b63b3c36d4f7942b964b544eb98c906ed97cc6, equal in two runs, runs natively; a 308-line C file at -O2: -march=x86-64 3.5 s (object 14456 bytes bfc1a4f59a884292..., lld link 13584 bytes bb99b33b614fda80..., runs natively) and -march=x86-64-v3 4.1 s (object 17144 bytes ca0d12f8ebc8a12c..., link 16736 bytes f104d4717dc7f73b..., linked and not run: the FX-8320 has no avx2). The build on vps1 (EPYC 9355P, 8 jobs): 1535 objects in 616 s, then 1095 objects and the links in 585 s, VERDICT ok."
+    },
+    {
+      "name": "clang23-cxx",
+      "version": "23.0.1",
+      "needed_by": "C and C++23 inside the engine with exceptions (throw/catch, iostream, std::format, std::print) for WASIX programs: clang 23 of icedcoffee/cc with the exnref-EH sysroot of wasix-libc (TOOLS-LANG, CLANG23EH 2026-12-19)",
+      "get": "build",
+      "inputs": [
+        "https://cdn.wasmer.io/webcimages/f52622355f58a891cf3df2f61238e89ba98e81a875db18cf251520e59435ca5b.webc sha256 f52622355f58a891cf3df2f61238e89ba98e81a875db18cf251520e59435ca5b (registry icedcoffee/cc 23.0.1, 2026-11-06, clang 23.0.0git)",
+        "https://github.com/wasix-org/wasix-libc/releases/download/v2026-10-02.1/sysroot-exnref-eh.tar.gz sha256 c6fe6b4fd3e9576ed760c83a35f8d38e3d5f29e1b4d2df1af9d065d23278021a (GitHub release asset digest, 2026-10-02)"
+      ],
+      "layout": "clang23-cxx/cc.webc, clang23-cxx/sysroot/ (the exnref-EH sysroot), clang23-cxx/sysroot/azci-cxx.rsp = libs/azci-tools/clang23-cxx/azci-cxx.rsp (the compile and link flags of wasixcc 0.4.7), clang23-cxx/NOTICE",
+      "usage": "wasmer run --volume <tool>/sysroot:/sysroot <tool>/cc.webc --entrypoint clang -- @/sysroot/azci-cxx.rsp -std=c++23 -O2 /w/t.cpp -o /w/t.wasm; the program runs with exnref exceptions, which Wasmer 7.6.0 runs by default (legacy EH is refused)",
+      "license": "LLVM, libc++, libc++abi, libunwind: Apache-2.0 WITH LLVM-exception; wasix-libc (wasi-libc, musl): MIT",
+      "smoke": {
+        "note": "hand-written case tool-clang23-cxx: compile throw/catch + std::println in the engine, then run it",
+        "expect": "throw boom 42"
+      }
     }
   ]
 }
