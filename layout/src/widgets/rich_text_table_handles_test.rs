@@ -146,7 +146,7 @@ fn a_read_only_table_has_no_handles() {
 }
 
 #[test]
-fn a_cell_keeps_its_text_as_its_first_child_and_the_handles_follow_it() {
+fn a_cell_keeps_its_text_block_as_its_first_child_and_the_handles_follow_it() {
     let mut doc = doc();
     assert!(doc.set_table_cell(1, 0, 0, "Day"));
     let dom = page(editor_of(doc).0);
@@ -155,7 +155,11 @@ fn a_cell_keeps_its_text_as_its_first_child_and_the_handles_follow_it() {
     let table = cells.iter().find(|n| matches!(n.root.get_node_type(), NodeType::Table)).expect("the table");
     let first = &table.children.as_ref()[0].children.as_ref()[0];
     let children = first.children.as_ref();
-    assert!(matches!(children[0].root.get_node_type(), NodeType::Text(_)), "the text is child 0: the engine's cell paths hold");
+    // child 0 is the text in a block of its own (a cell with handles: the table is as wide as its words, beside the absolute
+    // handles), so the engine's cell paths, which read the cell's place and not the depth under it, hold
+    let text = &children[0];
+    assert!(matches!(text.root.get_node_type(), NodeType::P), "the text's paragraph is child 0");
+    assert!(matches!(text.children.as_ref()[0].root.get_node_type(), NodeType::Text(_)), "the text is in it");
     assert!(children[1..].iter().all(|child| child.root.has_class(rich_html::ISLAND_CLASS)));
     assert_eq!(table.children.as_ref().len(), 3, "the rows are the table's only children");
 }

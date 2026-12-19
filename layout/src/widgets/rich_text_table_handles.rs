@@ -65,6 +65,9 @@ const DRAG_SLOP: f32 = 3.0;
 /// The room an editable table keeps under it, px: the round `+` that adds a row (22 px) stands there, 4 px under the last row, so it
 /// covers no text of the table and none of the block that follows.
 pub(super) const ROOM_BELOW_PX: f32 = 30.0;
+/// The room an editable table keeps at its right for the round `+` that adds a column: the `+` stands 4 px right of the last
+/// column, clear of the header's text (it stood on the border, over the last letters of a narrow column's header).
+pub(super) const ROOM_RIGHT_PX: f32 = 30.0;
 
 /// What a handle does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,7 +219,7 @@ pub(super) fn cell_handles(ctx: &RenderCtx<'_>, block: usize, table: &RichTable,
             columns - 1,
             "Add column",
             TABLE_ADD_COLUMN_CLASS,
-            "right: -11px; top: 50%; margin-top: -11px;",
+            "right: -26px; top: 50%; margin-top: -11px;", // 4 px right of the last column, inside ROOM_RIGHT_PX
             format!("{host}-{block}-addcol"),
             data,
         ));

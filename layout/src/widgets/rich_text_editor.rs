@@ -1571,9 +1571,14 @@ fn finish_block(ctx: &RenderCtx<'_>, index: usize, node: Dom, classes: Vec<Strin
 /// (`table_handles`). The element carries the widths and heights as classes, to be read back from a clone.
 fn table_dom(ctx: &RenderCtx<'_>, index: usize, table: &RichTable, quote_left: f32) -> Dom {
     // an editable table keeps room under it for the round `+` that adds a row: the `+` stands below the last row, clear of its text
-    let below = if ctx.data.is_some() { table_handles::ROOM_BELOW_PX } else { 10.0 };
+    // and room at its right for the `+` that adds a column
+    let (below, right) = if ctx.data.is_some() {
+        (table_handles::ROOM_BELOW_PX, table_handles::ROOM_RIGHT_PX)
+    } else {
+        (10.0, 0.0)
+    };
     let mut node = Dom::create_table_no_a11y().with_css(&format!(
-        "border-collapse: collapse; margin: 6px 0px {below}px {quote_left}px;"
+        "border-collapse: collapse; margin: 6px {right}px {below}px {quote_left}px;"
     ));
     for class in rich_html::table_classes(table) {
         node = node.with_class(AzString::from(class));
@@ -1604,11 +1609,12 @@ fn table_dom(ctx: &RenderCtx<'_>, index: usize, table: &RichTable, quote_left: f
             if !cell.as_str().is_empty() {
                 let text = Dom::create_text_do_not_use_without_block_level_wrapper(cell.clone());
                 // Beside the handles (blocks of their own) the text is a block too: a bare text among block
-                // siblings was not measured, and a table of long words was laid out narrower than its words.
+                // siblings was not measured, and a table of long words was laid out narrower than its words. A paragraph
+                // without margins, not a div: a div that holds only a text says nothing of what it is (the engine's lint).
                 cell_node.add_child(if handles.is_empty() {
                     text
                 } else {
-                    Dom::create_div().with_child(text)
+                    Dom::create_p().with_css("margin: 0px;").with_child(text)
                 });
             }
             for handle in handles {

@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzWriter on a Pixel 8 (412 x 915), the sample trip plan: the itinerary table has its handles on a phone too (a grip at the left of every row, resize strips, the plus buttons), and a tap on the plus below the last row adds a fifth row. Its own file: the desktop's scenario adds a column and a row to the same document in the same app, so the phone starts from the sample as it is.",
+    "description": "AzWriter on a Pixel 8 (412 x 915), the sample trip plan: the itinerary table has its handles on a phone too (a grip at the left of every row, resize strips, the plus buttons), and a tap on the plus below the last row (scrolled into view first: the table is below the fold of a phone) adds a fifth row. Its own file: the desktop's scenario adds a column and a row to the same document in the same app, so the phone starts from the sample as it is.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -62,6 +62,15 @@
       {
         "op": "assert_exists",
         "selector": "#__azwriter_doc-4-addrow"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#__azwriter_doc-4-addrow"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "click",
