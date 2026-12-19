@@ -282,16 +282,15 @@ fn toolbar_items(s: &AppState, data: &RefAny) -> Vec<ToolbarItem> {
         )
         .dom()
         .with_id(ids::ZOOM);
-    let search = TextInput::create_search()
-        .with_text(s.search.query.as_str())
-        .with_placeholder(t("azpdf-find"))
-        .with_accessibility_name(t("azpdf-find"))
-        .with_on_virtual_key_down(
-            data.clone(),
-            crate::on_search_key as TextInputOnVirtualKeyDownCallbackType,
-        )
-        .dom()
-        .with_id(ids::SEARCH_FIELD);
+    let search = azul_appkit::edit_line::toolbar_search(
+        ids::SEARCH_FIELD.as_str(),
+        s.search.query.as_str(),
+        "azpdf-find",
+        "azpdf-find",
+        (data.clone(), on_search_text as TextInputOnTextInputCallbackType),
+        (data.clone(), crate::on_search_key as TextInputOnVirtualKeyDownCallbackType),
+        false,
+    );
 
     let has_form = s.doc.as_ref().is_some_and(|d| !d.fields.is_empty());
     let signed = !s.signatures.is_empty();
@@ -314,7 +313,7 @@ fn toolbar_items(s: &AppState, data: &RefAny) -> Vec<ToolbarItem> {
         ToolbarItem::create_separator(),
         ToolbarItem::create_button(ids::SIGN, t("azpdf-sign"), "draw"),
         ToolbarItem::create_spacer(),
-        ToolbarItem::create_custom(ids::SEARCH_FIELD, t("azpdf-find"), search, 220.0)
+        ToolbarItem::create_custom(ids::SEARCH_FIELD, t("azpdf-find"), search, 280.0)
             .with_never_overflow(true),
         ToolbarItem::create_button(ids::SETTINGS, t("azpdf-settings"), "settings"),
     ];
@@ -327,6 +326,14 @@ fn toolbar_items(s: &AppState, data: &RefAny) -> Vec<ToolbarItem> {
         );
     }
     items
+}
+
+/// Typing in the search field changes nothing: the text is read when Enter is pressed (`on_search_key`).
+extern "C" fn on_search_text(_data: RefAny, _info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
+    OnTextInputReturn {
+        update: Update::DoNothing,
+        valid: TextInputValid::Yes,
+    }
 }
 
 /// A tool was pressed: the tool's `id` names the command.
