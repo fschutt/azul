@@ -110,3 +110,14 @@ fn a_badge_is_as_wide_as_its_text_in_a_block_parent() {
     }
 }
 
+#[test]
+fn a_chip_is_as_wide_as_its_label_and_cross_in_a_block_parent() {
+    for look in LOOKS {
+        let stage = stand(look, || {
+            Chip::with_kind(s("Design"), ChipKind::Primary).with_removable(true).dom()
+        });
+        let (_, _, width, _) = stage.root();
+        assert!(width > 40.0 && width < 160.0, "{look}: a chip of one word is {width} px wide");
+    }
+}
+

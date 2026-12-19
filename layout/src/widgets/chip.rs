@@ -320,9 +320,10 @@ pub(crate) static CHIP_CONTAINER_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
-    // Hug the content rather than stretch across a flex parent's cross axis.
+    // Hug the content, on a flex parent's cross axis and in a block parent alike.
     CssPropertyWithConditions::simple(CssProperty::align_self(LayoutAlignSelf::Start)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    crate::widgets::hug_content(),
 ];
 
 /// Builds the pill container style for a given [`ChipKind`]: the flat pill,
@@ -390,6 +391,9 @@ pub(crate) static CHIP_LABEL_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_text_align(StyleTextAlign::Left)),
     CssPropertyWithConditions::simple(CssProperty::user_select(StyleUserSelect::None)),
 ];
+
+/// The icon of the remove button: the bare `close` glyph every close control has.
+pub(crate) const CHIP_REMOVE_ICON: &str = "close";
 
 /// The "x" remove affordance's base, in every theme: it hugs its glyph, takes
 /// the pointer, and a drag never selects the glyph. [`build`] declares it
@@ -634,7 +638,7 @@ pub(crate) fn build(chip: Chip, look: &ChipLook) -> Dom {
         let state_ref = RefAny::new(chip.chip_state);
 
         // The remove button's name is built from the label before the label
-        // text moves into its `<p>`: "×" is a glyph, not a name.
+        // text moves into its `<p>`: the cross is a glyph, not a name.
         let remove_name = AzString::from(alloc::format!("Remove {}", chip.label.as_str()));
 
         // The label: its base first, then the theme's skin.
@@ -678,7 +682,7 @@ pub(crate) fn build(chip: Chip, look: &ChipLook) -> Dom {
         if chip.removable {
             // The "x": its base first, then the theme's skin.
             let remove_style = crate::widgets::themes::decl::on_base(CHIP_REMOVE_BASE, &look.remove);
-            let remove = crate::widgets::widget_p_with_text(AzString::from_const_str("\u{00D7}"))
+            let remove = Dom::create_icon(AzString::from_const_str(CHIP_REMOVE_ICON))
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(CHIP_REMOVE_CLASS))
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(remove_style))
                 .with_tab_index(TabIndex::Auto)
@@ -2550,10 +2554,9 @@ mod autotest_generated {
 
         let remove = &children[1];
         assert!(remove.root.has_class("__azul-native-chip-remove"));
-        assert_eq!(
-            text_of(remove),
-            Some("\u{00D7}"),
-            "the remove glyph is U+00D7 MULTIPLICATION SIGN, not an ASCII 'x'"
+        assert!(
+            matches!(remove.root.get_node_type(), NodeType::Icon(name) if name.as_str() == CHIP_REMOVE_ICON),
+            "the remove button is the bare close glyph of the icon font, not a letter"
         );
         assert!(
             matches!(remove.root.get_tab_index(), Some(TabIndex::Auto)),
@@ -3155,7 +3158,7 @@ mod autotest_generated {
     // Accessibility of the remove affordance
     // ------------------------------------------------------------------
 
-    /// The remove "×" is its own button, and its glyph is not a name: the
+    /// The remove cross is its own button, and its glyph is not a name: the
     /// button is named after the chip it removes, which only the widget knows.
     #[test]
     fn the_remove_button_is_named_after_the_chip_it_removes() {
