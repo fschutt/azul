@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The File band names the range, the formula and the File pages; the tick and the cross exist and are named while a cell is edited; AutoSum is named on the Home band. The sync pie of the status slot is named Sync and says the state in its text.",
+  "description": "AzSheets on a desktop: the controls the refactor added have an accessible name (the effective names of the accessibility tree). The File band names the range, the formula and the FILE tab; the range and the formula keep their names while a cell is edited (a desktop commits with Enter and cancels with Escape: the tick, the cross and the sum are buttons of a phone's quadrant only). The Home band names its Editing group. The open document's row of the sidebar says the sync state in its name.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -48,11 +48,11 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"File pages\""
+    "contains": "\"name\":\"FILE\""
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Sync, Unsaved changes\""
+    "contains": "\"name\":\"Budget 2027, Unsaved changes\""
    },
    {
     "op": "click",
@@ -95,11 +95,11 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Enter\""
+    "contains": "\"name\":\"Name box\""
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Cancel the edit\""
+    "contains": "\"name\":\"Formula bar\""
    },
    {
     "op": "key_down",
@@ -138,7 +138,7 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"AutoSum\""
+    "contains": "\"name\":\"Editing\""
    }
   ]
  },

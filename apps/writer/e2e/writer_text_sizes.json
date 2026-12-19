@@ -85,7 +85,7 @@
       },
       {
         "op": "assert_layout",
-        "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+        "selector": "#__azwriter_band_buttons > div:nth-child(1) > button",
         "property": "x",
         "expected": 1.0,
         "tolerance": 1.5,
@@ -93,7 +93,7 @@
       },
       {
         "op": "assert_layout",
-        "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+        "selector": "#__azwriter_band_buttons > div:nth-child(1) > button",
         "property": "y",
         "expected": 4.0,
         "tolerance": 1.5,
@@ -101,7 +101,7 @@
       },
       {
         "op": "assert_layout",
-        "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+        "selector": "#__azwriter_band_buttons > div:nth-child(4) > button",
         "property": "x",
         "expected": 1.0,
         "tolerance": 1.5,
@@ -109,7 +109,7 @@
       },
       {
         "op": "assert_layout",
-        "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+        "selector": "#__azwriter_band_buttons > div:nth-child(4) > button",
         "property": "y",
         "expected": 4.0,
         "tolerance": 1.5,

@@ -42,7 +42,7 @@
    },
    {
     "op": "assert_node_count",
-    "selector": "#__azsheets_formula-row_buttons > div",
+    "selector": "#__azsheets_formula-row_buttons > div > button",
     "expected": 4
    },
    {

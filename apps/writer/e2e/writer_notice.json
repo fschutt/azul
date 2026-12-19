@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter: a press on the sync pie of a document says what the pie means in a notice. A typed letter is news: the pie is there for the document that has changes. The pie is in the sidebar of a desktop, so the window starts as a desktop and becomes a phone. A phone shows the notice as a thin message bar and has no bar otherwise. The bar is there after two seconds. After twenty more the kit's timer has emptied the notice and the bar is gone. A picture with the notice and one without.",
+  "description": "AzWriter: a place typed in line 1 of the band that names no place (#Nowhere) says so in a notice (the sync pie of a document says its state in a tooltip and sets no notice). A typed letter is news first. The window starts as a desktop and becomes a phone. A window shows the notice as a thin message bar and has no bar otherwise. The bar is there after two seconds. After twenty more the kit's timer has emptied the notice and the bar is gone. A picture with the notice and one without.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -68,12 +68,55 @@
     "timeout_ms": 3000
    },
    {
-    "op": "assert_exists",
-    "selector": ".__azul-native-sidebar-row-pie"
+    "op": "click",
+    "text": "HOME"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
    },
    {
     "op": "click",
-    "selector": ".__azul-native-sidebar-row-pie"
+    "selector": "#__azwriter_jump"
+   },
+   {
+    "op": "key_down",
+    "key": "a",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "a"
+   },
+   {
+    "op": "text_input",
+    "text": "#Nowhere"
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-statusbar"
    },
    {
     "op": "wait_frame"

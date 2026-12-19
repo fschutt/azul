@@ -82,7 +82,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a desktop (1280 x 800): the Home band (the three rows, then the groups) and the File band are both 106 px tall.",
+  "description": "AzWriter on a desktop (1280 x 800): the Home band (the three rows, then the groups) and the File band are both 106 px tall; with nothing to say the window has no bar at its foot (R-034).",
   "steps": [
    {
     "op": "set_display_preset",
@@ -119,7 +119,7 @@
     "tolerance": 3.0
    },
    {
-    "op": "assert_exists",
+    "op": "assert_not_exists",
     "selector": ".__azul-native-statusbar"
    },
    {

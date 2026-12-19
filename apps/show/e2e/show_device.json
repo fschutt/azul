@@ -212,21 +212,21 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "selector": "#__azshow_band_buttons > div:nth-child(1) > button",
     "property": "width",
     "expected": 40.0,
     "tolerance": 3.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "selector": "#__azshow_band_buttons > div:nth-child(1) > button",
     "property": "height",
     "expected": 40.0,
     "tolerance": 3.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "selector": "#__azshow_band_buttons > div:nth-child(1) > button",
     "property": "x",
     "expected": 4.0,
     "tolerance": 2.0,
@@ -234,7 +234,7 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "selector": "#__azshow_band_buttons > div:nth-child(1) > button",
     "property": "y",
     "expected": 4.0,
     "tolerance": 2.0,
@@ -242,21 +242,21 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "selector": "#__azshow_band_buttons > div:nth-child(4) > button",
     "property": "width",
     "expected": 40.0,
     "tolerance": 3.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "selector": "#__azshow_band_buttons > div:nth-child(4) > button",
     "property": "height",
     "expected": 40.0,
     "tolerance": 3.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "selector": "#__azshow_band_buttons > div:nth-child(4) > button",
     "property": "x",
     "expected": 4.0,
     "tolerance": 2.0,
@@ -264,7 +264,7 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azshow_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "selector": "#__azshow_band_buttons > div:nth-child(4) > button",
     "property": "y",
     "expected": 4.0,
     "tolerance": 2.0,

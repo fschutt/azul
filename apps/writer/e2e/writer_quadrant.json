@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the Home band is the quadrant. It is 106 px tall; no small line stands over the title; the title has 255 px beside the quadrant (412 less the 29 px rail, the 24 px of the two sides and the 104 px of the quadrant); the four buttons stand in a grid of 2 by 2, each cell 48 px (the touch area), the drawn button 40 px in the middle of its cell. One picture.",
+  "description": "AzWriter on a Pixel 8: the Home band is the quadrant. It is 106 px tall; line 1 (the place, 1:2pp 220W) stands over the title; the title has the room beside the quadrant (412 less the 48 dp rail, the two sides and the quadrant: at least 220 px, and wholly left of it); the four buttons stand in a grid of 2 by 2, each cell 48 px (the touch area), the drawn button 40 px in the middle of its cell. One picture.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -50,15 +50,15 @@
     "tolerance": 4.0
    },
    {
-    "op": "assert_not_exists",
+    "op": "assert_exists",
     "selector": "#__azwriter_band_context"
    },
    {
     "op": "assert_layout",
     "selector": "#__azwriter_band_thing",
     "property": "width",
-    "expected": 255.0,
-    "tolerance": 8.0
+    "min": 220.0,
+    "left_of": "#__azwriter_band_buttons"
    },
    {
     "op": "assert_layout",
@@ -196,21 +196,21 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1) > button",
     "property": "width",
     "expected": 40.0,
     "tolerance": 3.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1) > button",
     "property": "height",
     "expected": 40.0,
     "tolerance": 3.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1) > button",
     "property": "x",
     "expected": 4.0,
     "tolerance": 2.0,
@@ -218,7 +218,7 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1) > button",
     "property": "y",
     "expected": 4.0,
     "tolerance": 2.0,
@@ -226,21 +226,21 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4) > button",
     "property": "width",
     "expected": 40.0,
     "tolerance": 3.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4) > button",
     "property": "height",
     "expected": 40.0,
     "tolerance": 3.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4) > button",
     "property": "x",
     "expected": 4.0,
     "tolerance": 2.0,
@@ -248,7 +248,7 @@
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4) > button",
     "property": "y",
     "expected": 4.0,
     "tolerance": 2.0,
@@ -266,7 +266,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8 with a title that is longer than one line: the title wraps to two lines (the second would end in an ellipsis), the band keeps its 106 px and the quadrant its size. The title is the first heading: a tap in the page, Ctrl+Home, End, and the typed words make it long. A picture.",
+  "description": "AzWriter on a Pixel 8 with a title that is longer than one line: line 1 (the place) stands over the title, so the title keeps one line and ends in an ellipsis; the band keeps its 106 px and the quadrant its size. The title is the first heading: a tap in the page, Ctrl+Home, End, and the typed words make it long. A picture.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -339,7 +339,7 @@
     "op": "assert_layout",
     "selector": "#__azwriter_band_thing",
     "property": "height",
-    "expected": 60.0,
+    "expected": 34.0,
     "tolerance": 6.0
    },
    {

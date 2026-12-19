@@ -285,6 +285,10 @@
         "timeout_ms": 3000
       },
       {
+        "op": "assert_exists",
+        "selector": "#__azsheets_style-chips"
+      },
+      {
         "op": "take_screenshot"
       },
       {
@@ -307,10 +311,6 @@
         "property": "height",
         "expected": 106.0,
         "tolerance": 3.0
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azsheets_style-chips"
       },
       {
         "op": "take_screenshot"

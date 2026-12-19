@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the flow fills the width beside the rail (412 less the 48 dp rail, about 358 to 370 px); the rail's view switch (the first of its quick buttons) shows the pages as a read-only preview whose sheet fits the width (12 px less than the flow) and is one page tall (about 520 px); a tap on a sheet goes back to the flow, at the block that was tapped; the switch comes back to the flow too (a phone has no status bar to switch in). Pictures: flow, flow scrolled, preview, the flow after the tap, the flow after the switch.",
+  "description": "AzWriter on a Pixel 8: the flow fills the width beside the rail (412 less the 48 dp rail and the 12 px its scroller keeps for a scrollbar: 352 px); the rail's view switch (the first of its quick buttons) shows the pages as a read-only preview whose sheet fits the width (12 px less than the flow) and is one page tall (about 520 px); a tap on a sheet goes back to the flow, at the block that was tapped; the switch comes back to the flow too (a phone has no status bar to switch in). Pictures: flow, flow scrolled, preview, the flow after the tap, the flow after the switch.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -39,7 +39,7 @@
     "op": "assert_layout",
     "selector": ".__azwriter_sheet",
     "property": "width",
-    "expected": 364.0,
+    "expected": 352.0,
     "tolerance": 6.0
    },
    {

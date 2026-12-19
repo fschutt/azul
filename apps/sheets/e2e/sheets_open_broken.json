@@ -68,7 +68,7 @@
       },
       {
         "op": "assert_response",
-        "contains": "\"name\":\"A sheet of this workbook points to a part that is not in the file"
+        "contains": "\"name\":\"A sheet in this workbook references a missing part"
       },
       {
         "op": "assert_response",
