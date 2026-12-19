@@ -5037,12 +5037,10 @@ pub(crate) fn time_picker_skin() -> crate::widgets::time_picker::TimePickerSkin 
 
     let mut arrow = t::CLICKABLE_BASE.to_vec();
     arrow.extend([
-        P::simple(CssProperty::const_width(LayoutWidth::const_px(40))),
-        P::simple(CssProperty::const_height(LayoutHeight::const_px(16))),
+        P::simple(CssProperty::const_width(LayoutWidth::const_px(t::ARROW_WIDTH_PX))),
+        P::simple(CssProperty::const_height(LayoutHeight::const_px(t::ARROW_HEIGHT_PX))),
         decl::font_size(11),
         P::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
-        P::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(2))),
-        P::simple(CssProperty::const_padding_bottom(LayoutPaddingBottom::const_px(2))),
     ]);
     arrow.extend(decl::radius(3));
     arrow.extend(decl::themed_ink(LIGHT_ICON, DARK_ICON));

@@ -38,7 +38,8 @@ use azul_css::{
         basic::{color::ColorU, PixelValue, StyleFontSize},
         layout::{
             LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
-            LayoutHeight, LayoutMarginLeft, LayoutPaddingBottom, LayoutPaddingLeft,
+            LayoutHeight, LayoutInsetBottom, LayoutMarginLeft, LayoutMinHeight, LayoutMinWidth,
+            LayoutPosition, LayoutRight, LayoutTop, LayoutPaddingBottom, LayoutPaddingLeft,
             LayoutPaddingRight, LayoutPaddingTop, LayoutWidth,
         },
         property::{CssProperty, *},
@@ -110,10 +111,29 @@ fn touch_cell(own: &CssPropertyWithConditionsVec) -> CssPropertyWithConditionsVe
     CssPropertyWithConditionsVec::from_vec(style)
 }
 
-/// A column of spinners holds its arrows: on a phone as wide as they are.
-fn touch_column(own: &CssPropertyWithConditionsVec) -> CssPropertyWithConditionsVec {
+/// The number of a spinner column takes the room the arrows leave, and stands in the middle of it.
+fn number_cell(own: &CssPropertyWithConditionsVec) -> CssPropertyWithConditionsVec {
     let mut style = own.clone().into_library_owned_vec();
-    style.extend(crate::widgets::themes::decl::touch_target_floor());
+    style.push(CssPropertyWithConditions::simple(CssProperty::const_flex_grow(
+        LayoutFlexGrow::const_new(1),
+    )));
+    CssPropertyWithConditionsVec::from_vec(style)
+}
+
+/// A spinner column holds the number and the two arrows beside it: on a phone as wide and as high as a finger needs.
+fn touch_column(own: &CssPropertyWithConditionsVec) -> CssPropertyWithConditionsVec {
+    use azul_css::dynamic_selector::{DynamicSelector, OsCondition};
+    use crate::widgets::themes::decl::{ANDROID_TOUCH_TARGET, IOS_TOUCH_TARGET};
+
+    let mut style = own.clone().into_library_owned_vec();
+    style.extend(crate::widgets::themes::decl::touch_target_floor_across());
+    // The two arrows stand stacked beside the number, each as high as a finger needs.
+    for (os, floor) in [(OsCondition::Android, ANDROID_TOUCH_TARGET), (OsCondition::IOS, IOS_TOUCH_TARGET)] {
+        style.push(CssPropertyWithConditions::with_condition(
+            CssProperty::const_min_height(LayoutMinHeight::const_px(2 * floor)),
+            DynamicSelector::Os(os),
+        ));
+    }
     CssPropertyWithConditionsVec::from_vec(style)
 }
 
@@ -122,7 +142,12 @@ fn touch_column(own: &CssPropertyWithConditionsVec) -> CssPropertyWithConditions
 const UP_ICON: &str = "arrow_drop_up";
 const DOWN_ICON: &str = "arrow_drop_down";
 /// The size of an arrow's glyph: the triangle of the icon is half of it wide.
-const ARROW_ICON_PX: isize = 22;
+const ARROW_ICON_PX: isize = 18;
+/// The hit box of an arrow: as wide as the glyph and half as high as the number's cell, so the two stand
+/// stacked beside the number.
+pub(crate) const ARROW_WIDTH_PX: isize = 16;
+/// See [`ARROW_WIDTH_PX`].
+pub(crate) const ARROW_HEIGHT_PX: isize = 14;
 const SEPARATOR_TEXT: AzString = AzString::from_const_str(":");
 
 /// Callback type invoked when the hour, minute, or AM/PM value changes.
@@ -377,37 +402,38 @@ pub(crate) static CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     )),
 ];
 
-/// One spinner column: up arrow, value, down arrow.
+/// One spinner column: the number, with the two arrows stacked beside it at its right end (each arrow is
+/// positioned against this box, see [`build_spinner_skinned`]), so a picker is one line high.
 pub(crate) static SPINNER_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
-    CssPropertyWithConditions::simple(CssProperty::const_flex_direction(
-        LayoutFlexDirection::Column,
-    )),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
-    CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(40))),
+    CssPropertyWithConditions::simple(CssProperty::const_position(LayoutPosition::Relative)),
+    CssPropertyWithConditions::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(
+        ARROW_WIDTH_PX + 24,
+    ))),
+    CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(
+        2 * ARROW_HEIGHT_PX,
+    ))),
+    CssPropertyWithConditions::simple(CssProperty::const_padding_right(
+        LayoutPaddingRight::const_px(ARROW_WIDTH_PX + 2),
+    )),
 ];
 
 /// Up/down arrow cell: flat's, on [`CLICKABLE_BASE`].
 pub(crate) static ARROW_STYLE: &[CssPropertyWithConditions] = &[
-    // An EXPLICIT hit box. Without it the arrow `<p>` is shrink-to-fit inside an
-    // `align-items: center` column, so its target was the advance of the glyph
-    // itself (~11x17 px) — and it collapsed to ZERO WIDTH whenever the glyph
-    // failed to shape, which is a large part of why the widget felt dead.
-    CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(40))),
-    CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(16))),
+    // An EXPLICIT hit box. Without it the arrow is shrink-to-fit, so its target was the advance of the
+    // glyph itself - and it collapsed to ZERO WIDTH whenever the glyph failed to shape, which is a large
+    // part of why the widget felt dead.
+    CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(ARROW_WIDTH_PX))),
+    CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(ARROW_HEIGHT_PX))),
     CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(11))),
     CssPropertyWithConditions::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
     CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor {
         inner: ARROW_COLOR,
     })),
     sys::DARK_SECONDARY_TEXT,
-    CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        2,
-    ))),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(2),
-    )),
 ];
 
 /// The value display in the middle of a spinner: flat's, on [`READOUT_BASE`].
@@ -806,17 +832,28 @@ fn build_spinner_skinned(
 ) -> Dom {
     use azul_core::dom::{EventFilter, FocusEventFilter, HoverEventFilter};
 
-    let arrow_cell = |icon: &'static str, name: String, cb: usize, refany: RefAny| -> Dom {
-        // The glyph is drawn `ARROW_ICON_PX` high inside the 16 px of the cell: the line of the
-        // cell is as high as the cell, so the triangle in the middle of the glyph is the
-        // middle of the cell.
+    let arrow_cell = |icon: &'static str, up: bool, name: String, cb: usize, refany: RefAny| -> Dom {
+        // The glyph is drawn `ARROW_ICON_PX` high inside the cell: the line of the cell is as
+        // high as the cell, so the triangle in the middle of the glyph is the middle of the cell.
+        // The cell stands at the right end of the column, the up arrow over the down arrow.
         let mut style = touch_cell(&skin.arrow).into_library_owned_vec();
         style.push(CssPropertyWithConditions::simple(CssProperty::const_font_size(
             StyleFontSize::const_px(ARROW_ICON_PX),
         )));
         style.push(CssPropertyWithConditions::simple(CssProperty::line_height(
-            StyleLineHeight::Length(PixelValue::px(16.0)),
+            StyleLineHeight::Length(PixelValue::px(ARROW_HEIGHT_PX as f32)),
         )));
+        style.push(CssPropertyWithConditions::simple(CssProperty::const_position(
+            LayoutPosition::Absolute,
+        )));
+        style.push(CssPropertyWithConditions::simple(CssProperty::const_right(
+            LayoutRight::const_px(0),
+        )));
+        style.push(CssPropertyWithConditions::simple(if up {
+            CssProperty::const_top(LayoutTop::const_px(0))
+        } else {
+            CssProperty::const_bottom(LayoutInsetBottom::const_px(0))
+        }));
         Dom::create_icon(AzString::from_const_str(icon))
             .with_ids_and_classes(IdOrClassVec::from_const_slice(ARROW_CLASS))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
@@ -887,11 +924,11 @@ fn build_spinner_skinned(
         })
         .with_children(
             alloc::vec![
-                arrow_cell(UP_ICON, format!("Increase {unit}"), up_cb, state.clone()),
+                arrow_cell(UP_ICON, true, format!("Increase {unit}"), up_cb, state.clone()),
                 crate::widgets::widget_p_with_text(value)
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(DISPLAY_CLASS))
-                    .with_css_props(skin.display.clone()),
-                arrow_cell(DOWN_ICON, format!("Decrease {unit}"), down_cb, state),
+                    .with_css_props(number_cell(&skin.display)),
+                arrow_cell(DOWN_ICON, false, format!("Decrease {unit}"), down_cb, state),
             ]
             .into(),
         )
@@ -4461,14 +4498,54 @@ mod theme_tests {
             for arrow in tc::find_all(&dom, "__azul-native-time-picker-arrow") {
                 assert_eq!(
                     tc::resolve(arrow, CssPropertyType::Width, false, None),
-                    Some(CssProperty::const_width(LayoutWidth::const_px(40))),
+                    Some(CssProperty::const_width(LayoutWidth::const_px(ARROW_WIDTH_PX))),
                     "{theme:?}"
                 );
                 assert_eq!(
                     tc::resolve(arrow, CssPropertyType::Height, false, None),
-                    Some(CssProperty::const_height(LayoutHeight::const_px(16))),
+                    Some(CssProperty::const_height(LayoutHeight::const_px(ARROW_HEIGHT_PX))),
                     "{theme:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_arrows_stand_stacked_beside_the_number_not_over_and_under_it() {
+        for theme in [UiTheme::Flat, UiTheme::Flora] {
+            let dom = picker(Some(theme));
+            for column in tc::find_all(&dom, "__azul-native-time-picker-spinner") {
+                assert_eq!(
+                    tc::resolve(column, CssPropertyType::FlexDirection, false, None),
+                    Some(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+                    "{theme:?}: the number and its arrows are one row"
+                );
+                assert_eq!(
+                    tc::resolve(column, CssPropertyType::Position, false, None),
+                    Some(CssProperty::const_position(LayoutPosition::Relative)),
+                    "{theme:?}: the arrows are placed against the column"
+                );
+            }
+            let arrows = tc::find_all(&dom, "__azul-native-time-picker-arrow");
+            for (n, arrow) in arrows.iter().enumerate() {
+                assert_eq!(
+                    tc::resolve(arrow, CssPropertyType::Position, false, None),
+                    Some(CssProperty::const_position(LayoutPosition::Absolute)),
+                    "{theme:?}"
+                );
+                assert_eq!(
+                    tc::resolve(arrow, CssPropertyType::Right, false, None),
+                    Some(CssProperty::const_right(LayoutRight::const_px(0))),
+                    "{theme:?}: every arrow is at the right end"
+                );
+                let up_first = n % 2 == 0;
+                let (own, other) = if up_first {
+                    (CssPropertyType::Top, CssPropertyType::Bottom)
+                } else {
+                    (CssPropertyType::Bottom, CssPropertyType::Top)
+                };
+                assert!(tc::resolve(arrow, own, false, None).is_some(), "{theme:?}: arrow {n}");
+                assert!(tc::resolve(arrow, other, false, None).is_none(), "{theme:?}: arrow {n}");
             }
         }
     }
