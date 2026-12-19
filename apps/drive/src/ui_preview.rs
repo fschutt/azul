@@ -31,7 +31,8 @@ use azul::{
 use azul_appkit::l10n::label;
 
 use crate::{
-    actions, follow, ids,
+    actions::{self, Action, Toggle},
+    follow, ids,
     jobs::PreviewContent,
     model::{clamped_preview_size, Settings},
     save_settings, sync_view, ui_panes, ui_view, with_state, DriveState, PreviewState,
@@ -247,10 +248,29 @@ pub(crate) fn keep_size(settings: &mut Settings, bottom: bool, size: f32) {
     }
 }
 
-/// The pane is dragged (its size now), or let go (where it stays).
+/// The View tab's switch that closes the pane now: the preview pane's, else the details pane's (the two share the
+/// pane); `None` while the pane is closed.
+#[must_use]
+pub(crate) fn collapse_toggle(settings: &Settings) -> Option<Toggle> {
+    if settings.preview_pane {
+        Some(Toggle::PreviewPane)
+    } else if settings.details_pane {
+        Some(Toggle::DetailsPane)
+    } else {
+        None
+    }
+}
+
+/// The pane is dragged (its size now), or let go (where it stays), or its foot row "Collapse" is clicked (the pane closes as the
+/// View tab's switch for it does).
 extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
     let bottom = event.dock == PreviewDock::Bottom;
     match event.kind {
+        PreviewEventKind::Collapsed => with_state(&mut data, &mut info, |info, app, s| {
+            if let Some(which) = collapse_toggle(&s.settings) {
+                actions::run_action(info, app, s, Action::Toggle(which));
+            }
+        }),
         PreviewEventKind::Resized => {
             if let Some(mut s) = data.downcast_mut::<DriveState>() {
                 keep_size(&mut s.settings, bottom, event.size);

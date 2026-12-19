@@ -333,11 +333,16 @@ extern "C" fn on_copy_link(mut data: RefAny, mut info: CallbackInfo) -> Update {
     run(&mut data, &mut info, crate::nav::EventAction::CopyLink)
 }
 
-/// The pane's size as a drag reports it: kept for the next build.
+/// The pane's size as a drag reports it: kept for the next build. The foot row "Collapse" hides the pane as the View tab's
+/// Preview switch does.
 extern "C" fn on_preview(mut data: RefAny, _info: CallbackInfo, event: PreviewEvent) -> Update {
     let Some(mut s) = data.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
+    if event.kind == PreviewEventKind::Collapsed {
+        crate::chrome::set_preview(&mut s, false);
+        return Update::RefreshDom;
+    }
     s.preview_size = clamped_preview_size(event.size);
     // while the pane is dragged the widget moves it; a rebuild is for where it settled
     if event.kind == PreviewEventKind::Settled {

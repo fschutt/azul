@@ -275,8 +275,12 @@ fn held_dom(held: &str, app: &RefAny) -> Dom {
         )
 }
 
-/// The pane's size as a drag reports it: kept for the next build.
-extern "C" fn on_preview(mut data: RefAny, _info: CallbackInfo, event: PreviewEvent) -> Update {
+/// The pane's size as a drag reports it: kept for the next build. The foot row "Collapse" switches the reading pane off as
+/// View > Reading Pane > Off does.
+extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
+    if event.kind == PreviewEventKind::Collapsed {
+        return ui_main::run_action(&mut data, &mut info, Action::ShowReading(false));
+    }
     with_app(&mut data, |s, _| {
         s.preview_size = clamped_preview_size(event.size);
         // while the pane is dragged the widget moves it; a rebuild is for where it settled

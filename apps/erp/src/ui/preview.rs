@@ -507,8 +507,12 @@ pub(crate) fn preview(s: &Erp, app: &RefAny) -> Preview {
     preview
 }
 
-/// The pane's size as a drag reports it: kept for the next build.
-extern "C" fn on_preview(mut data: RefAny, _info: CallbackInfo, event: PreviewEvent) -> Update {
+/// The pane's size as a drag reports it: kept for the next build. The foot row "Collapse" switches the pane off as the View tab's
+/// Preview button does (`ribbon::on_cmd`).
+extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
+    if event.kind == PreviewEventKind::Collapsed {
+        return with_erp(&mut data, &mut info, |s, _| s.preview_open = false);
+    }
     let kept = match data.downcast_mut::<Erp>() {
         Some(mut s) => {
             s.preview_size = clamped_size(event.size);

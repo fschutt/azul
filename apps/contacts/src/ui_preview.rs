@@ -258,8 +258,12 @@ fn details(s: &ContactsApp, c: &Contact) -> Vec<PreviewDetail> {
     out
 }
 
-/// The pane's size as a drag reports it: kept for the next build.
+/// The pane's size as a drag reports it: kept for the next build. The foot row "Collapse" closes the pane as the View tab's
+/// Preview button does (the pane is open, so the toggle closes it).
 extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
+    if event.kind == PreviewEventKind::Collapsed {
+        return actions::run(&mut data, &mut info, Action::TogglePreview);
+    }
     // while the pane is dragged the widget moves it; a rebuild is for where it settled
     ui::with_app_if(&mut data, &mut info, |s, _info, _| {
         s.preview_size = clamped_preview_size(event.size);

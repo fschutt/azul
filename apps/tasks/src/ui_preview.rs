@@ -24,6 +24,7 @@ use azul_appkit::l10n::{label, t, t_args, Arg};
 use chrono::NaiveDateTime;
 
 use crate::{
+    chrome::{self, Command},
     detail, ids, listedit,
     nav::{self, DetailKind},
     state::Tasks,
@@ -103,8 +104,14 @@ fn pane(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
     }
 }
 
-/// The pane's size as a drag reports it: kept for the next build.
-extern "C" fn on_preview(mut data: RefAny, _info: CallbackInfo, event: PreviewEvent) -> Update {
+/// The pane's size as a drag reports it: kept for the next build. The foot row "Collapse" closes the pane as the View tab's
+/// Preview switch does (the pane is shown, so the command hides it).
+extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
+    if event.kind == PreviewEventKind::Collapsed {
+        return crate::with_tasks(&mut data, &mut info, |info, app, s| {
+            chrome::run(info, app, s, Command::TogglePreview);
+        });
+    }
     let Some(mut s) = data.downcast_mut::<Tasks>() else {
         return Update::DoNothing;
     };

@@ -102,8 +102,12 @@ fn pane(s: &ChatApp, app: &RefAny, root: &Message) -> Dom {
     )
 }
 
-/// The pane's size as a drag reports it: kept for the next build.
+/// The pane's size as a drag reports it: kept for the next build. The foot row "Collapse" closes the thread as the cross at the end
+/// of the header does.
 extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
+    if event.kind == PreviewEventKind::Collapsed {
+        return actions::run(&mut data, &mut info, Action::CloseThread);
+    }
     // while the pane is dragged the widget moves it; a rebuild is for where it settled
     ui::with_app_if(&mut data, &mut info, |s, _info, _| {
         s.preview_size = clamped_preview_size(event.size);

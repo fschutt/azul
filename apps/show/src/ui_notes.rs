@@ -18,7 +18,7 @@ use azul_appkit::l10n::label;
 
 use crate::{
     app::{command, AppState, Command},
-    commands::on_command,
+    commands::{on_command, run},
     find_ui, ids, pane, views,
 };
 
@@ -84,14 +84,19 @@ pub(crate) fn pane(app: &RefAny, st: &AppState) -> Option<Preview> {
 }
 
 /// The pane's size, as a drag or a key leaves it: kept while it moves (no new page: the widget
-/// follows the pointer by itself) and when it settles on a detent or where it was let go.
-extern "C" fn on_preview(mut data: RefAny, _info: CallbackInfo, event: PreviewEvent) -> Update {
+/// follows the pointer by itself) and when it settles on a detent or where it was let go. The foot row "Collapse" closes the pane
+/// as the cross at the end of its header does.
+extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
+    if event.kind == PreviewEventKind::Collapsed {
+        return run(&mut data, Command::ClosePane, &mut info);
+    }
     let Some(mut st) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
     st.notes_size = pane::kept_size(event.size);
     match event.kind {
-        PreviewEventKind::Resized => Update::DoNothing,
+        // the foot row is answered above, before the state is borrowed
+        PreviewEventKind::Resized | PreviewEventKind::Collapsed => Update::DoNothing,
         PreviewEventKind::Settled => Update::RefreshDom,
     }
 }

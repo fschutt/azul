@@ -47,6 +47,21 @@ fn the_dragged_size_is_kept_for_its_dock_and_capped() {
     assert_eq!(settings.preview_height, PREVIEW_SIZE_MAX);
 }
 
+/// The foot row "Collapse" turns off the pane that shows: the preview pane, else the details pane; with no pane there is nothing
+/// to turn off.
+#[test]
+fn collapse_turns_off_the_pane_that_shows() {
+    let mut settings = Settings::default();
+    settings.preview_pane = true;
+    settings.details_pane = false;
+    assert_eq!(collapse_toggle(&settings), Some(Toggle::PreviewPane));
+    settings.preview_pane = false;
+    settings.details_pane = true;
+    assert_eq!(collapse_toggle(&settings), Some(Toggle::DetailsPane));
+    settings.details_pane = false;
+    assert_eq!(collapse_toggle(&settings), None);
+}
+
 /// A text file whose preview shows only its start says so in the banner (a plain remark), with how big
 /// the file is behind the banner's (?); a file of unknown size says it without the number.
 #[test]

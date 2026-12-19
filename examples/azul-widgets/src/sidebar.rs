@@ -771,11 +771,14 @@ extern "C" fn on_location(mut data: RefAny, _: CallbackInfo, event: LocationEven
     })
 }
 
-/// The Preview's size, as a drag reports it.
+/// The Preview's size, as a drag reports it. The foot row "Collapse" closes the pane as the "Preview" switch of the demo does.
 extern "C" fn on_preview(mut data: RefAny, _: CallbackInfo, event: PreviewEvent) -> Update {
     keep(&mut data, |s| {
         s.sidebar.preview_size = event.size;
         s.sidebar.last = format!("preview {:?} {}", event.kind, event.size.round());
+        if event.kind == PreviewEventKind::Collapsed {
+            s.sidebar.preview_open = false;
+        }
     })
 }
 

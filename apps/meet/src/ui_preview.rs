@@ -161,11 +161,16 @@ fn call_pane(view: &CallView, app: &RefAny, actions: &Actions) -> Dom {
     }
 }
 
-/// The pane's size as a drag reports it: kept for the next build.
+/// The pane's size as a drag reports it: kept for the next build. The foot row "Collapse" hides the pane as the View tab's
+/// Preview switch does (`ui_ribbon::on_toggle_preview`).
 extern "C" fn on_preview(mut data: RefAny, _info: CallbackInfo, event: PreviewEvent) -> Update {
     let Some(mut s) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
+    if event.kind == PreviewEventKind::Collapsed {
+        s.show_preview = false;
+        return Update::RefreshDom;
+    }
     s.preview_size = clamped_preview_size(event.size);
     // while the pane is dragged the widget moves it; a rebuild is for where it settled
     if event.kind == PreviewEventKind::Settled {

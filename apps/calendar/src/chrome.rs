@@ -740,7 +740,7 @@ pub(crate) fn set_navigation(s: &mut CalState, shown: bool) {
 }
 
 /// Shows or hides the Preview, and keeps it so for the next start.
-fn set_preview(s: &mut CalState, shown: bool) {
+pub(crate) fn set_preview(s: &mut CalState, shown: bool) {
     s.show_preview = shown;
     s.save_setting(&settings::line(
         settings::PREVIEW_KEY,
