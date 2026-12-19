@@ -1464,6 +1464,7 @@
       "layout": "clang23-cxx/cc.webc, clang23-cxx/sysroot/ (the exnref-EH sysroot), clang23-cxx/sysroot/azci-cxx.rsp = libs/azci-tools/clang23-cxx/azci-cxx.rsp (the compile and link flags of wasixcc 0.4.7), clang23-cxx/NOTICE",
       "usage": "wasmer run --volume <tool>/sysroot:/sysroot <tool>/cc.webc --entrypoint clang -- @/sysroot/azci-cxx.rsp -std=c++23 -O2 /w/t.cpp -o /w/t.wasm; the program runs with exnref exceptions, which Wasmer 7.6.0 runs by default (legacy EH is refused)",
       "license": "LLVM, libc++, libc++abi, libunwind: Apache-2.0 WITH LLVM-exception; wasix-libc (wasi-libc, musl): MIT",
+      "artifact": "clang23-cxx-23.0.1-wasix.tar.gz sha256 11ffd7b4bc53528a7f93b6fe59981a1d54b9462b19b8ed3b91b58575518ed885 (azci-cxx.rsp sha256 a802eb81bf489f119c16fd89447fc26f759d6b54f5200fcdc8f68b5041dbe487)",
       "smoke": {
         "note": "hand-written case tool-clang23-cxx: compile throw/catch + std::println in the engine, then run it",
         "expect": "throw boom 42"
