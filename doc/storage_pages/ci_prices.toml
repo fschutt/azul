@@ -1,0 +1,71 @@
+# The words of the prices of WASM CI and the estimator on /ci (doc/src/docgen/storage_pages/ci_prices.rs).
+# The English of the keys pp-ci-<key>: `azul-doc l10n sync-mirrors` writes them to doc/l10n/en/products.ftl.
+# The other languages translate the keys in doc/l10n/<lang>/products.ftl.
+
+[[word]]
+key = "price-title"
+text = "Prices"
+
+[[word]]
+key = "price-intro"
+text = "CI is sold at cost: you pay what the servers cost us. Prices are net, reverse charge for EU businesses."
+
+[[word]]
+key = "price-unit"
+text = "per vCPU-minute"
+
+[[word]]
+key = "price-basis"
+text = "One server a month, shared out at 50% use:"
+
+[[word]]
+key = "price-drive"
+text = "Logs and artifacts stream straight into your team's Drive, so the CI machines stay small and are wiped after every job."
+
+[[word]]
+key = "est-title"
+text = "Estimate your bill"
+
+[[word]]
+key = "est-builds"
+text = "Builds per month"
+
+[[word]]
+key = "est-minutes"
+text = "Minutes per build on GitHub today"
+
+[[word]]
+key = "est-vcpus"
+text = "vCPUs per build"
+
+[[word]]
+key = "est-gb"
+text = "Logs and artifacts, GB per month"
+
+[[word]]
+key = "est-speed"
+text = "Faster with our cache, measured on our repo"
+
+[[word]]
+key = "est-ours"
+text = "WASM CI, with the cache"
+
+[[word]]
+key = "est-storage"
+text = "Drive plan for logs and artifacts"
+
+[[word]]
+key = "est-others"
+text = "The same minutes elsewhere"
+
+[[word]]
+key = "est-on-request"
+text = "on request"
+
+[[word]]
+key = "est-runs-on"
+text = "RunsOn (AWS spot + licence)"
+
+[[word]]
+key = "est-rates"
+text = "List prices of a runner of that size, at 1 EUR = 1.0754 USD."

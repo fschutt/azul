@@ -12,7 +12,7 @@ fn the_price_is_the_server_cost_at_the_stated_use_rounded_up() {
          <span data-num=\"43200\" data-d=\"0\">43,200</span> min × 50 %) = \
          <span data-num=\"0.00025\" data-d=\"5\" data-kind=\"eur\">€ 0.00025</span>"
     );
-    let basis = WORDS.iter().find(|(k, _)| *k == "price-basis").unwrap().1;
+    let basis = words().into_iter().find(|w| w.key == "price-basis").unwrap().text;
     assert!(basis.contains(&format!("{UTILISATION_PERCENT}%")), "the sentence names the use the formula takes: {basis}");
 }
 
@@ -103,7 +103,7 @@ fn the_section_goes_under_the_top_band_and_links_the_sheet() {
 
 #[test]
 fn the_words_are_short_and_say_what_it_does() {
-    for (key, text) in WORDS {
+    for super::Word { key, text } in words() {
         assert!(text.split_whitespace().count() <= 25, "{key}: {text}");
         let lower = format!(" {} ", text.to_lowercase());
         for word in [" not ", " never ", " no ", "n't "] {
