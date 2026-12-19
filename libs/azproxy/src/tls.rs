@@ -316,8 +316,15 @@ fn server_for(provider: CryptoProvider, certificates: &Arc<Certificates>) -> Res
     let builder = ServerConfig::builder_with_provider(Arc::new(provider)).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|error| Failure::new(exit::FAILED, "tls-setup", format!("the TLS provider does not take TLS 1.3: {error}")))?;
     let mut config = builder.with_no_client_auth().with_cert_resolver(Arc::clone(certificates) as Arc<dyn ResolvesServerCert>);
     config.alpn_protocols = vec![ALPN.to_vec()];
+    config.session_storage = rustls::server::ServerSessionMemoryCache::new(SESSION_CACHE);
     Ok(Arc::new(config))
 }
+
+/// The sessions that one server config keeps for TLS 1.3 resumption (a new connection gets two tickets; a ticket names a session here, and a
+/// session is resumed for the name of the handshake it was made for only). rustls keeps 256 unless told otherwise, which a site runs past
+/// with about a hundred visitors; an entry is a few hundred bytes, so this is a few MiB for each config at most. A resumed handshake still
+/// does the hybrid key exchange (psk_dhe_ke): it saves the signature and the certificate, not the ML-KEM part.
+pub const SESSION_CACHE: usize = 16_384;
 
 /// A TLS 1.3 server over `certificates`, offering HTTP/1.1 only.
 ///

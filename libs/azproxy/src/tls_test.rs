@@ -250,6 +250,28 @@ fn a_client_that_knows_the_hybrid_group_gets_it() {
     assert_eq!(client.alpn_protocol(), Some(&b"http/1.1"[..]));
 }
 
+/// The ledger row of the trial (H0: a resumed handshake cost about as much as a full one): the server gives tickets and takes them back, for
+/// a hybrid and for a classical client. A resumed handshake still does the key exchange of its group, so it saves the signature only.
+#[test]
+fn a_client_that_comes_back_resumes_its_session() {
+    let pki = pki_of(&["example.test"]);
+    let server = server_config(certificates(&pki), Policy::Hybrid).unwrap();
+    for client in [hybrid_client(&pki), classical_client(&pki)] {
+        let (first, first_server) = handshake(Arc::clone(&client), Arc::clone(&server)).unwrap();
+        assert_eq!(first_server.handshake_kind(), Some(rustls::HandshakeKind::Full));
+        let (again, again_server) = handshake(Arc::clone(&client), Arc::clone(&server)).unwrap();
+        assert_eq!(again.handshake_kind(), Some(rustls::HandshakeKind::Resumed), "the client offered a ticket of the first handshake");
+        assert_eq!(again_server.handshake_kind(), Some(rustls::HandshakeKind::Resumed));
+        assert_eq!(group_of(&again), group_of(&first), "the resumed handshake does the key exchange of the same group");
+    }
+    // Another server (a restart) knows none of the sessions: the same client gets a full handshake, no error.
+    let restarted = server_config(certificates(&pki), Policy::Hybrid).unwrap();
+    let client = hybrid_client(&pki);
+    handshake(Arc::clone(&client), Arc::clone(&server)).unwrap();
+    let (_, other) = handshake(client, restarted).unwrap();
+    assert_eq!(other.handshake_kind(), Some(rustls::HandshakeKind::Full));
+}
+
 #[test]
 fn a_client_with_classical_groups_only_falls_back_to_one() {
     let pki = pki_of(&["example.test"]);
