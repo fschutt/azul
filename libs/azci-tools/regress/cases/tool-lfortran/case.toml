@@ -1,0 +1,23 @@
+id = "tool-lfortran"
+title = "lfortran 0.69.0 compiles Fortran to wasm inside the engine, and the program prints"
+guards = ["lfortran"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["lfortran"]
+network = false
+
+[run]
+setup = "printf 'program hello\\n  print *, \"hello from fortran\", 6 * 7\\nend program hello\\n' > hello.f90"
+command = "\"{wasmer}\" run --volume \"$AZCI_TOOL_LFORTRAN:/lfortran\" --volume \"{work}:/w\" \"$AZCI_TOOL_LFORTRAN/bin/lfortran\" -- --backend=wasm /w/hello.f90 -o /w/hello.wasm && \"{wasmer}\" run hello.wasm"
+timeout = 600
+
+[pass]
+exit = 0
+stdout_has = ["hello from fortran", "42"]
+
+[stock]
+result = "unknown"
+note = "first proof: ticket LFORTRAN run 3 on vps1, 2026-12-19: --version, --show-asr, and two programs through the wasm backend, all in the engine"

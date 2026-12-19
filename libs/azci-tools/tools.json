@@ -1469,6 +1469,25 @@
         "note": "hand-written case tool-clang23-cxx: compile throw/catch + std::println in the engine, then run it",
         "expect": "throw boom 42"
       }
+    },
+    {
+      "name": "lfortran",
+      "version": "0.69.0",
+      "needed_by": "Fortran inside the engine: LFortran 0.69.0 as a WASIX program, its own wasm backend writes WASI programs (TOOLS-LANG, LFORTRAN 2026-12-19)",
+      "get": "build",
+      "inputs": [
+        "https://github.com/lfortran/lfortran/releases/download/v0.69.0/lfortran-0.69.0.tar.gz sha256 d403dd190819f03b53ee2a2d0f1bc39e33a95f220fe43eaaa466ecdb5a2f060d (GitHub release asset digest, 2026-11-10)",
+        "libs/azci-tools/lfortran/patches/0001-wasm32-yystype-size.patch, 0002-wasi-whereami.patch",
+        "wasixcc 0.4.7 with the pinned LLVM 21.1.206, binaryen version_134.a and wasix-libc v2026-10-02.1 sysroots (tools-lang/scripts/pin_wasixcc.block); WASIXCC_WASM_OPT_FLAGS=--fpcast-emu; cmake -DWITH_LLVM=no -DWITH_RUNTIME_LIBRARY=yes"
+      ],
+      "layout": "lfortran/bin/lfortran (wasm), lfortran/LICENSE, lfortran/share/lfortran/runtime-src",
+      "usage": "wasmer run --volume <tool>:/lfortran --volume <dir>:/w <tool>/bin/lfortran -- --backend=wasm /w/x.f90 -o /w/x.wasm, then wasmer run /w/x.wasm; the tree must sit at /lfortran (or set WAI_EXECUTABLE_PATH); no LLVM backend",
+      "license": "BSD-3-Clause",
+      "artifact": "lfortran-0.69.0-wasix-b08174768d2c487a.tar.gz sha256 b08174768d2c487a47782143c0b8a6988fa23b3e174ac599595887bbd464a7d6 (bin/lfortran sha256 abc569573b76b8c07b89d6324d9ffe3a23e41ec8ee8ce533823421cb56ed52f4)",
+      "smoke": {
+        "note": "hand-written case tool-lfortran: compile hello.f90 with the wasm backend in the engine, then run it",
+        "expect": "hello from fortran"
+      }
     }
   ]
 }
