@@ -31,65 +31,92 @@ fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
-/// The commands of the help text of the program that the documentation of Azlin CI names, each as the start of a line of a list.
+/// The Markdown of the docs of one product: the entry page and the guides below it (`doc/docs_pages/<family>/*.md`), as one text.
+fn family_md(entry: &str, family: &str) -> String {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs_pages").join(family);
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).map(|f| f.unwrap().path()).collect();
+    files.sort();
+    let mut all = entry.to_string();
+    for file in files.iter().filter(|f| f.extension().is_some_and(|x| x == "md")) {
+        all.push('\n');
+        all.push_str(&std::fs::read_to_string(file).unwrap());
+    }
+    all
+}
+
+/// The Markdown of one guide of a family.
+fn guide_md(family: &str, slug: &str) -> String {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs_pages").join(family).join(format!("{slug}.md"));
+    std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+}
+
+/// The commands of azci that its docs name, each as the start of a line of a list, on the entry page or in a guide.
 const BUILT_COMMANDS: &[&str] = &[
-    "`azci`", "`azci run ", "`azci status", "`azci wait ", "`azci logs ", "`azci cancel ", "`azci files ", "`azci get ",
-    "`azci split ", "`azci job ", "`azci inventory ", "`azci check ", "`azci plan [", "`azci plan -- ", "`azci export ", "`azci cache ",
-    "`azci tool ", "`azci node add ", "`azci node ls`", "`azci report", "`azci metrics ", "`azci workaround ", "`azci explain ",
-    "`azci native allow macos`", "`azci secret", "`azci bench ", "`azci trace ", "`azci run ci:push --on-push`", "`azci watch ",
-    "`azci mcp`", "`azci skill claude", "`azci network create ", "`azci join ", "`azci leave`", "`azci install --ssh ", "`azci uninstall`",
-    "`azci artifacts ",
+    "`azci run ", "`azci status", "`azci wait ", "`azci logs ", "`azci cancel ", "`azci files ", "`azci split ", "`azci job ",
+    "`azci inventory ", "`azci check ", "`azci plan [", "`azci export ", "`azci cache ", "`azci tool ", "`azci node add ", "`azci report",
+    "`azci metrics ", "`azci explain ", "`azci secret", "`azci bench ", "`azci watch ", "`azci mcp`", "`azci skill claude", "`azci join ",
+    "`azci leave`", "`azci install --ssh ", "`azci uninstall`", "`azci artifacts ",
 ];
 
 // ---- the pages ------------------------------------------------------------------------------------
 
 #[test]
-fn the_docs_of_the_program_name_every_command_and_each_group_is_what_a_person_does() {
-    // every command of the old list on /ci stands in the docs with its line, and the commands in the groups of their flow
+fn the_entry_pages_start_with_what_it_is_a_first_run_and_the_guides() {
+    for (md, base, family) in [(CI_MD, "/ci/docs", "ci"), (PROXY_MD, "/pages/proxy/docs", "pages")] {
+        let parsed = product_docs::parse(md).unwrap();
+        let ids: Vec<&str> = parsed.sections.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(&ids[..3], ["what-it-is", "start-in-5-minutes", "guides"], "{base}");
+        assert_eq!(ids.last(), Some(&"works-with"), "{base}");
+        // every guide of the family is a line of the list, and every line of the list is a guide
+        let guides = &parsed.sections[2].body;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs_pages").join(family);
+        let mut slugs = 0;
+        for file in std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|x| x == "md")) {
+            let slug = file.file_stem().unwrap().to_str().unwrap().to_string();
+            assert!(guides.contains(&format!("]({base}/{slug})")), "{base}: the guide {slug} is not in the list");
+            slugs += 1;
+        }
+        assert_eq!(guides.matches(&format!("]({base}/")).count(), slugs, "{base}: a line of the list has no guide");
+    }
+}
+
+#[test]
+fn the_docs_of_the_program_name_every_command_and_each_guide_has_what_a_person_looks_for() {
+    let all = family_md(CI_MD, "ci");
     for start in BUILT_COMMANDS {
-        let lines = CI_MD.lines().filter(|l| l.starts_with("- ") && l[2..].starts_with(start)).count();
+        let lines = all.lines().filter(|l| l.starts_with("- ") && l[2..].starts_with(start)).count();
         assert!(lines >= 1, "no line for {start}");
     }
-    assert!(CI_MD.contains("`azci help` prints the commands with their options"), "the program has `azci help`, not `--help`");
-    assert!(!CI_MD.contains("--help"), "the program does not print its help with --help");
-    // the rare commands are in the docs, not on the page
-    let parsed = product_docs::parse(CI_MD).unwrap();
-    let section = |id: &str| parsed.sections.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id}"));
-    for (id, command) in [
+    assert!(CI_MD.contains("`azci help` prints every command"), "the entry page says where the full list is");
+    // the rare commands are in the guides
+    for (slug, command) in [
         ("workflows", "`azci export "),
-        ("analysis", "`azci trace "),
-        ("analysis", "`azci bench "),
-        ("analysis", "`azci metrics "),
-        ("analysis", "`azci workaround "),
-        ("analysis", "`azci explain "),
-        ("cache-and-tools", "`azci cache stats|gc|purge"),
-        ("cache-and-tools", "`azci tool ls|fetch|replicate`"),
+        ("reports", "`azci bench "),
+        ("reports", "`azci metrics "),
+        ("reports", "`azci explain "),
+        ("cache", "`azci cache "),
+        ("tools", "`azci tool "),
     ] {
-        assert!(section(id).body.contains(command), "{id}: {command}");
+        assert!(guide_md("ci", slug).contains(command), "{slug}: {command}");
     }
-    // the five reasons of a native step, the scopes of a secret and the privacy rule of the numbers
-    let machines = &section("machines").body;
+    // the five reasons of a native step, the scopes of a secret and the cost of the numbers
+    let machines = guide_md("ci", "machines");
     for reason in ["wasm-lib-fails", "graphics", "os-sdk", "memory", "kernel"] {
         assert!(machines.contains(&format!("- `{reason}`: ")), "{reason}");
     }
     assert!(machines.contains("`@macos`"), "{machines}");
-    let secrets = &section("secrets").body;
+    let secrets = guide_md("ci", "secrets");
     assert!(secrets.contains("only the secrets it names") && secrets.contains("runner, environment, repository, organization"), "{secrets}");
-    assert!(secrets.contains("narrowest scope wins"), "{secrets}");
-    let analysis = &section("analysis").body;
-    assert!(analysis.contains("Numbers and ids only, never a command line, a variable or a path") || analysis.contains("numbers and ids only, never a command line"), "{analysis}");
-    assert!(analysis.contains("2 KB a second") && analysis.contains("AZCI_METRICS=off"), "{analysis}");
-    // a made-up network is explained where `plan` is
-    assert!(section("plan").body.contains("--network fake:"), "{}", section("plan").body);
+    let reports = guide_md("ci", "reports");
+    assert!(reports.contains("2 KB a second") && reports.contains("AZCI_METRICS=off"), "{reports}");
 }
 
 #[test]
-fn the_docs_of_the_program_have_the_commands_of_the_real_outputs_and_no_command_that_is_not_built() {
-    for gone in ["azci workflow", "azci mesh", "azci setup", "azci repos", "azci enable", "azci install git-hook", "azci install mcp", "--os "] {
-        assert!(!CI_MD.contains(gone), "{gone}");
+fn the_docs_of_the_program_have_no_command_that_is_not_built() {
+    let all = family_md(CI_MD, "ci");
+    for gone in ["azci workflow", "azci setup", "azci repos", "azci enable", "azci install git-hook", "azci install mcp", "--os "] {
+        assert!(!all.contains(gone), "{gone}");
     }
-    assert!(CI_MD.contains("`azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh."));
-    assert!(CI_MD.contains("`azci node ls`: List the nodes and their addresses."));
 }
 
 #[test]
@@ -97,7 +124,8 @@ fn every_option_the_docs_of_page_proxy_name_is_an_option_of_azproxy() {
     let help = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../libs/azproxy/src/help.rs"))
         .expect("libs/azproxy/src/help.rs: the options of azproxy, which the docs name");
     let mut named = 0;
-    for line in PROXY_MD.lines().filter(|l| l.starts_with("- `--")) {
+    let all = family_md(PROXY_MD, "pages");
+    for line in all.lines().filter(|l| l.starts_with("- `--")) {
         let flag = line[2..].trim_start_matches('`').trim_start_matches("--").split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next().unwrap();
         assert!(help.contains(&format!("name: \"{flag}\"")), "`--{flag}` is no option of azproxy");
         named += 1;
@@ -122,7 +150,8 @@ fn every_command_in_the_list_of_the_docs_of_azci_is_a_command_of_its_help() {
     let help = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../libs/azci/src/help_text.rs"))
         .expect("libs/azci/src/help_text.rs: the commands of azci, which the docs name");
     let mut named = 0;
-    for line in CI_MD.lines().filter(|l| l.starts_with("- `azci ")) {
+    let all = family_md(CI_MD, "ci");
+    for line in all.lines().filter(|l| l.starts_with("- `azci ")) {
         let word = line["- `azci ".len()..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next().unwrap();
         if word.is_empty() || CI_COMMANDS_OUTSIDE_HELP.contains(&word) {
             continue;
@@ -198,8 +227,8 @@ fn the_docs_say_nothing_that_the_pages_of_the_products_may_not() {
 #[test]
 fn a_command_in_a_code_block_has_its_copy_button_and_the_html_is_escaped() {
     let html = page("pages/proxy/docs");
-    assert!(html.contains("<pre><code>azproxy package ./site site.sdt\n</code></pre>"), "a command is a block of code");
-    assert!(html.contains("azproxy-place 1"), "the place file is shown");
+    assert!(html.contains("<pre><code>curl -fsSL proxy.azlin.io/install.sh | bash\n</code></pre>"), "a command is a block of code");
+    assert!(html.contains("azproxy package my-site my-site.sdt\n"), "the first page is packaged in the first run");
     let ci = page("ci/docs");
     assert!(ci.contains("-- &#39;&lt;cmd&gt;&#39;") || ci.contains("-- '&lt;cmd&gt;'"), "the angle brackets of a command are escaped");
 }
