@@ -1,9 +1,9 @@
-//! The two buy buttons under the prices on /sdk ("Buy storage", "Buy CI credits") and the marks of the payment methods
-//! under them.
+//! The buy button of a price list ("Buy storage" under the prices on /sdk, "Buy CI credits" under the prices on /ci) and the
+//! marks of the payment methods beside it.
 //!
 //! A button links to a Stripe Payment Link, a checkout page that Stripe hosts: the site holds no key and no server code. The
-//! links are in `doc/payment_links.toml`. A button whose link is empty leads to the page that says how to pay: the payment
-//! section of the docs of the SDK, or the prices of CI.
+//! links are in `doc/payment_links.toml`. While the link of a price list is empty the page shows the prices only: no button
+//! and no mark of a payment method, because nothing is sold there yet. A link that is set brings both.
 
 use serde_derive::Deserialize;
 
@@ -41,14 +41,7 @@ pub const SEPA: &str = "SEPA";
 
 const BUY_STORAGE: &str = "Buy storage";
 const BUY_CI: &str = "Buy CI credits";
-const BUY_CI_PRICES: &str = "Prices on the CI page";
 const PAY_METHODS: &str = "Accepted payment methods";
-
-/// The address of the prices of CI.
-pub const CI_PRICES_HREF: &str = "/ci#prices";
-
-/// Where the button `Buy storage` leads while `doc/payment_links.toml` has no link for it: the payment section of the docs.
-pub const STORAGE_PAY_HREF: &str = "/sdk/docs#payment";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,7 +88,6 @@ pub fn mirror_entries() -> Vec<(String, String)> {
     [
         ("buy-storage", BUY_STORAGE),
         ("buy-ci", BUY_CI),
-        ("buy-ci-prices", BUY_CI_PRICES),
         ("pay-methods", PAY_METHODS),
     ]
     .iter()
@@ -103,41 +95,53 @@ pub fn mirror_entries() -> Vec<(String, String)> {
     .collect()
 }
 
-/// One buy button: a link to the Payment Link, or to `fallback` (a page of the site) when the link is empty.
-fn button_html(link: &str, fallback: &str, label_key: &str, label: &str, primary: bool) -> String {
-    let label = l10n::mirror(&key(label_key), label);
-    let kind = if primary { "btn-primary" } else { "btn-secondary" };
-    if link.is_empty() {
-        format!("<a class=\"btn {kind} sdk-buy-btn\" href=\"{}\">{label}</a>", esc(fallback))
-    } else {
-        format!("<a class=\"btn {kind} sdk-buy-btn\" href=\"{}\" rel=\"noopener\">{label}</a>", esc(link))
-    }
-}
-
-/// The block under the price box: the two buttons, the link to the prices of CI, and the row of marks.
-pub fn buy_html(links: &Links) -> String {
+/// The marks of the payment methods, as the items of a list.
+fn marks_html() -> String {
     let mut marks = String::new();
     for &(file, name, width) in MARKS {
         let (class, width, height) = match FRAMED.iter().find(|(f, _)| *f == file) {
-            Some(&(_, framed)) => (" class=\"sdk-pay-framed\"", framed, 32),
-            None => ("", width, 24),
+            Some(&(_, framed)) => (" class=\"sdk-pay-framed\"", framed * FRAMED_HEIGHT / 32, FRAMED_HEIGHT),
+            None => ("", width * MARK_HEIGHT / 24, MARK_HEIGHT),
         };
         marks.push_str(&format!(
             "<li{class}><img src=\"/{MARK_DIR}/{file}\" alt=\"{name}\" width=\"{width}\" height=\"{height}\"></li>"
         ));
     }
     marks.push_str(&format!("<li class=\"sdk-pay-word\">{SEPA}</li>"));
+    marks
+}
+
+/// The height of a mark on its chip, and of a mark that brings its own frame, in px.
+pub const MARK_HEIGHT: u32 = 14;
+pub const FRAMED_HEIGHT: u32 = 20;
+
+/// The small box under a price list: the buy button and the marks of the payment methods. Empty while `link` is empty.
+fn buy_box_html(link: &str, label_key: &str, label: &str) -> String {
+    if link.is_empty() {
+        return String::new();
+    }
     format!(
-        "<div class=\"sdk-buy\">\n\
-         <div class=\"sdk-buy-row\">{storage}</div>\n\
-         <div class=\"sdk-buy-row\">{ci}<a class=\"sdk-buy-more\" href=\"{CI_PRICES_HREF}\">{more}</a></div>\n\
-         <div class=\"sdk-pay\" role=\"group\" aria-label=\"{methods}\"><ul class=\"sdk-pay-marks\" data-i18n-en>{marks}</ul></div>\n\
-         </div>\n",
-        storage = button_html(&links.storage, STORAGE_PAY_HREF, "buy-storage", BUY_STORAGE, true),
-        ci = button_html(&links.ci_credits, CI_PRICES_HREF, "buy-ci", BUY_CI, false),
-        more = l10n::mirror(&key("buy-ci-prices"), BUY_CI_PRICES),
+        "<aside class=\"sdk-price-box sdk-buy\" aria-label=\"{methods}\">\n\
+         <div class=\"sdk-price-section sdk-buy-row\">\
+         <a class=\"btn btn-primary sdk-buy-btn\" href=\"{href}\" rel=\"noopener\">{label}</a>\
+         <ul class=\"sdk-pay-marks\" data-i18n-en>{marks}</ul>\
+         </div>\n\
+         </aside>\n",
+        href = esc(link),
+        label = l10n::mirror(&key(label_key), label),
         methods = l10n::mirror(&key("pay-methods"), PAY_METHODS),
+        marks = marks_html(),
     )
+}
+
+/// The box under the prices of /sdk: `Buy storage`.
+pub fn storage_buy_html(links: &Links) -> String {
+    buy_box_html(&links.storage, "buy-storage", BUY_STORAGE)
+}
+
+/// The box under the prices of /ci: `Buy CI credits`.
+pub fn ci_buy_html(links: &Links) -> String {
+    buy_box_html(&links.ci_credits, "buy-ci", BUY_CI)
 }
 
 /// Copies the marks to `<site>/pay/`.

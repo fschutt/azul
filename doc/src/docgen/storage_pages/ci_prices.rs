@@ -13,7 +13,10 @@ use crate::l10n;
 /// The id of WASM CI in the site map.
 pub const CI_PRODUCT: &str = "ci";
 
-/// The anchor of the section: /sdk links to `/ci#prices`.
+/// The name of the product in the head of the card of the prices, as the site map has it.
+const PRODUCT_NAME: &str = "WASM CI";
+
+/// The anchor of the section.
 pub const ANCHOR: &str = "prices";
 
 // ---- the cost basis ------------------------------------------------------------------------------------------------------
@@ -269,7 +272,40 @@ fn row_html(label_html: &str, out_id: &str) -> String {
     format!("<tr><th scope=\"row\">{label_html}</th><td><output id=\"{out_id}\" translate=\"no\"></output></td></tr>\n")
 }
 
-/// The section: the price, its formula, the line about the Drive, then the estimator.
+/// The card of the prices: the price of a runner of each of [`SIZES`] a minute, in two columns, in the box of the plans of
+/// /sdk. Under the cells stand the price of one vCPU-minute and the formula it comes from.
+pub fn price_card_html() -> String {
+    let mut cells = String::new();
+    for size in SIZES {
+        cells.push_str(&format!(
+            "<div class=\"sdk-price-tier\"><span class=\"sdk-price-cap\" translate=\"no\">{size} vCPU</span>\
+             <span class=\"sdk-price-mo\" translate=\"no\">{}</span></div>\n",
+            eur_html(EUR_PER_VCPU_MINUTE * f64::from(size), 4),
+        ));
+    }
+    format!(
+        "<aside class=\"sdk-price-box ci-price-box\" aria-labelledby=\"ci-prices-title\">\n\
+         <div class=\"sdk-price-head\">\
+         <span class=\"sdk-price-host\">{name}</span>\
+         <span class=\"sdk-price-meta\">{per_min}</span>\
+         </div>\n\
+         <div class=\"sdk-price-section\">\
+         <div class=\"sdk-price-grid\">\n{cells}</div>\n\
+         <p class=\"sdk-price-note ci-price-main\"><span class=\"ci-price-num\" translate=\"no\">{price}</span> {unit}</p>\
+         <p class=\"sdk-price-note ci-price-basis\">{basis} <code>{formula}</code></p>\
+         </div>\n\
+         </aside>\n",
+        name = l10n::mirror(&format!("nav-product-{CI_PRODUCT}"), PRODUCT_NAME),
+        per_min = word("price-per-min"),
+        unit = word("price-unit"),
+        basis = word("price-basis"),
+        formula = formula(),
+        price = eur_html(EUR_PER_VCPU_MINUTE, 5),
+    )
+}
+
+/// The section: the card of the prices with the box of the buy button, the line about the Drive, then the estimator: its
+/// inputs in one row, a short block of results, and the other forges folded away.
 pub fn section_html() -> String {
     let mut others = String::new();
     for (i, forge) in FORGES.iter().enumerate() {
@@ -281,24 +317,26 @@ pub fn section_html() -> String {
          <div class=\"container\">\n\
          <h2 id=\"ci-prices-title\">{title}</h2>\n\
          <p class=\"ci-price-lead\">{intro}</p>\n\
-         <p class=\"ci-price-main\"><span class=\"ci-price-num\" translate=\"no\">{price}</span> {unit}</p>\n\
-         <p class=\"ci-price-basis\">{basis} <code>{formula}</code></p>\n\
+         <div class=\"ci-price-cols\">\n\
+         <div class=\"ci-price-col\">\n{card}{buy}\
          <p class=\"ci-price-drive\">{drive}</p>\n\
+         </div>\n\
          <div class=\"ci-est\" id=\"ci-est\">\n\
          <h3>{est_title}</h3>\n\
          <div class=\"ci-est-inputs\">\n{inputs}</div>\n\
          <table class=\"ci-est-out\">\n<tbody>\n{speed}{ours}{storage}</tbody>\n</table>\n\
-         <table class=\"ci-est-out ci-est-others\">\n<caption>{others_title}</caption>\n<tbody>\n{others}</tbody>\n</table>\n\
+         <details class=\"ci-est-more\">\n<summary>{others_title}</summary>\n\
+         <table class=\"ci-est-out ci-est-others\">\n<tbody>\n{others}</tbody>\n</table>\n\
          <p class=\"ci-est-note\">{rates}</p>\n\
+         </details>\n\
          <span id=\"ci-est-request\" hidden>{on_request}</span>\n\
+         </div>\n\
          </div>\n</div>\n</section>\n\
          <script>\n{numbers}{script}</script>\n",
         title = word("price-title"),
         intro = word("price-intro"),
-        unit = word("price-unit"),
-        basis = word("price-basis"),
-        formula = formula(),
-        price = eur_html(EUR_PER_VCPU_MINUTE, 5),
+        card = price_card_html(),
+        buy = super::pay::links().map(|links| super::pay::ci_buy_html(&links)).unwrap_or_default(),
         drive = word("price-drive"),
         est_title = word("est-title"),
         inputs = [

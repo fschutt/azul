@@ -27,7 +27,7 @@ hero_terminal = [
 ]
 
 [[page.button]]
-label = "Download Azlin CI"
+label = "Download"
 href = "/ci/ctl"
 
 [[page.button]]
@@ -112,7 +112,7 @@ intro = "Put static files or a client-side WebAssembly app in AzDrive to go live
 hero_diagram = "sharedot_mesh"
 
 [[page.button]]
-label = "Download Page Proxy"
+label = "Download"
 href = "/pages/proxy"
 
 [[page.button]]

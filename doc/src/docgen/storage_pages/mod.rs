@@ -91,6 +91,9 @@ const SDK_PRICE_UNIT: &str = "€ / mo";
 /// The name of the section of the use cases, for a reader of a screen.
 const SDK_USE_CASES_LABEL: &str = "Use cases";
 
+/// The heading of the prices on the Storage Server page.
+const SERVER_PRICES_TITLE: &str = "Prices";
+
 /// The words of the button of the Sync SDK page that leads to its docs page.
 const SDK_DOCS_BUTTON: &str = "Documentation";
 
@@ -118,6 +121,7 @@ pub fn mirror_entries() -> Vec<(String, String)> {
         }
         out.push((product_page::page_key(SERVER_PRODUCT, "btn-2"), ISO_RELEASES_LABEL.to_string()));
         out.push((product_page::page_key(SERVER_PRODUCT, "downloads"), downloads::DOWNLOADS_LABEL.to_string()));
+        out.push((product_page::page_key(SERVER_PRODUCT, "prices"), SERVER_PRICES_TITLE.to_string()));
         for (index, feature) in content.showcase_features(&|_| String::new()).iter().enumerate() {
             product_page::feature_entries(&product_page::feature_key(SERVER_PRODUCT, index), feature, &mut out);
         }
@@ -247,10 +251,10 @@ pub fn sdk_page_with(
     sdk_page_full(product, snippets, installation, None, None, features, examples)
 }
 
-/// The right column of the top band of `/sdk`: the box of the prices, and under it the buy buttons with the marks of the
-/// payment methods (`pay`).
+/// The right column of the top band of `/sdk`: the box of the prices, and under it the small box with the buy button and the
+/// marks of the payment methods (`pay`), once storage is sold through a link.
 pub fn sdk_pricing_column_html(links: &pay::Links) -> String {
-    format!("<div class=\"sdk-price-col\">\n{}{}</div>\n", sdk_pricing_box_html(), pay::buy_html(links))
+    format!("<div class=\"sdk-price-col\">\n{}{}</div>\n", sdk_pricing_box_html(), pay::storage_buy_html(links))
 }
 
 /// The box of the prices on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
@@ -345,7 +349,7 @@ pub fn sdk_page_full(
     ))
 }
 
-/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download Azlin Control`,
+/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download`,
 /// which leads to the page of the tool, and `ISO Releases`) and, beside them, the hero picture (AzCtl on a desktop, AzDrive on a phone).
 fn server_hero_html(product: &Product, content: &server::Content, releases_path: &str) -> String {
     let tool_path = super::tool_pages::path_of(&product.id).unwrap_or_default();
@@ -365,6 +369,19 @@ fn server_hero_html(product: &Product, content: &server::Content, releases_path:
     )
 }
 
+/// The prices of `storage.azlin.io` on the Storage Server page: the box of the plans of `/sdk`, under a heading.
+pub fn server_prices_html() -> String {
+    format!(
+        "<section class=\"pf-section storage-prices\" id=\"prices\" aria-labelledby=\"storage-prices-title\">\n\
+         <div class=\"container\">\n\
+         <h2 id=\"storage-prices-title\">{title}</h2>\n\
+         {plans}\
+         </div>\n</section>\n",
+        title = l10n::mirror(&product_page::page_key(SERVER_PRODUCT, "prices"), SERVER_PRICES_TITLE),
+        plans = sdk_pricing_box_html(),
+    )
+}
+
 /// The page of the Storage Server: the title with a few sentences and the download buttons, then
 /// the showcase of AzCtl. `releases_path` is the address of the releases page.
 pub fn server_page(product: &Product, content: &server::Content, releases_path: &str) -> String {
@@ -372,10 +389,11 @@ pub fn server_page(product: &Product, content: &server::Content, releases_path: 
         example_block::commands_output_column_html(commands, output)
     });
     let main = format!(
-        "{hero}{blocks}\n{closing}",
+        "{hero}{blocks}\n{prices}<script>\n{NUMBERS_SCRIPT}</script>\n{closing}",
         hero = server_hero_html(product, content, releases_path),
         closing = product_page::closing_band_slot(&product.id),
         blocks = product_page::feature_sections_html(&features, "AzCtl"),
+        prices = server_prices_html(),
     );
     product_page::shell_with_head_html(
         &product_page::page_title_html(product),

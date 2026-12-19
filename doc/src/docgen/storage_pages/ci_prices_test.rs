@@ -111,3 +111,17 @@ fn the_words_are_short_and_say_what_it_does() {
         }
     }
 }
+
+#[test]
+fn the_prices_are_a_card_of_two_columns_and_the_other_forges_are_folded_away() {
+    let card = price_card_html();
+    assert_eq!(card.matches("<div class=\"sdk-price-tier\">").count(), SIZES.len(), "{card}");
+    assert!(card.contains("16 vCPU") && card.contains("data-num=\"0.004\" data-d=\"4\""), "a runner of 16 vCPUs a minute: {card}");
+    assert!(card.contains("<div class=\"sdk-price-grid\">"), "the grid of the plans of /sdk: {card}");
+    let html = section_html();
+    let details = html.find("<details class=\"ci-est-more\">").expect("the other forges are folded away");
+    assert!(html.find("id=\"ci-est-ours\"").unwrap() < details && details < html.find("id=\"ci-est-f0\"").unwrap(), "{html}");
+    assert!(!html[details..].contains("<details open"), "{html}");
+    // nothing is sold on the page while the link of the credits is empty
+    assert!(!html.contains("Buy CI credits") && !html.contains("sdk-pay-marks"), "{html}");
+}

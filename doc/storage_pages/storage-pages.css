@@ -174,45 +174,35 @@
     }
 }
 
-/* ---- Under the prices on /sdk: the two buy buttons and the marks of the payment methods ---- */
+/* ---- Under a price list (/sdk, /ci): the small box with the buy button and the marks of the payment methods.
+   It is a box of the price list (`.sdk-price-box`), so it has its frame and its width. ---- */
 .sdk-buy {
-    margin-top: 14px;
-    display: grid;
-    gap: 8px;
+    margin-top: 10px;
 }
 
 .sdk-buy-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 14px;
-}
-
-.sdk-buy-btn {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 8px;
-}
-
-.sdk-buy-more {
-    font-size: 14px;
+    gap: 8px 14px;
 }
 
 .sdk-pay-marks {
     list-style: none;
-    margin: 4px 0 0;
+    margin: 0;
     padding: 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    align-items: center;
+    gap: 4px;
 }
 
 /* Each mark on a light chip of one height: the marks keep their own colours in the dark theme too. */
 .sdk-pay-marks li {
     display: flex;
     align-items: center;
-    height: 32px;
-    padding: 0 6px;
+    height: 20px;
+    padding: 0 4px;
     background: #fff;
     border: 1px solid var(--fl-sep);
     border-radius: var(--fl-r);
@@ -220,8 +210,9 @@
 
 .sdk-pay-marks img {
     display: block;
-    height: 24px;
+    height: 14px;
     width: auto;
+    max-width: none;
 }
 
 /* Apple Pay and Google Pay bring their own frame: the mark is the chip. */
@@ -232,27 +223,45 @@
 }
 
 .sdk-pay-marks li.sdk-pay-framed img {
-    height: 32px;
+    height: 20px;
 }
 
 .sdk-pay-word {
     font-family: Arial, Helvetica, sans-serif;
-    font-size: 14px;
+    font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.04em;
     color: #10298e;
 }
 
-/* ---- /ci: the prices and the estimator, the first section under the top band ---- */
+/* ---- /storage: the plans of storage.azlin.io under the showcase ---- */
+.storage-prices .sdk-price-box {
+    margin: 16px 0 0;
+}
+
+/* ---- /ci: the prices and the estimator, the first section under the top band.
+   Two columns: the card of the prices, and the estimator beside it. One column on a narrow window. ---- */
 .ci-prices .ci-price-lead,
 .ci-prices .ci-price-drive {
     font-style: italic;
     max-width: 46em;
 }
 
-.ci-price-main {
-    font-size: 20px;
-    margin: 12px 0 4px;
+.ci-price-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    gap: 20px 28px;
+    align-items: start;
+    margin-top: 16px;
+}
+
+.ci-price-col .sdk-price-box {
+    margin: 0;
+}
+
+.ci-price-col .ci-price-drive {
+    margin: 12px 0 0;
+    font-size: 15px;
 }
 
 .ci-price-num {
@@ -264,8 +273,9 @@
     display: block;
     width: fit-content;
     max-width: 100%;
-    margin-top: 6px;
+    margin-top: 4px;
     font-family: var(--font-mono);
+    font-size: 12px;
     background: var(--fl-code-bg);
     color: var(--fl-code-fg);
     padding: 2px 6px;
@@ -274,8 +284,7 @@
 }
 
 .ci-est {
-    margin-top: 24px;
-    padding: 16px 18px;
+    padding: 12px 16px 14px;
     background-color: var(--fl-sur);
     background-image: var(--fl-grain);
     border: 1px solid var(--fl-gold-b);
@@ -284,25 +293,28 @@
 }
 
 .ci-est h3 {
-    margin-top: 0;
+    margin: 0 0 10px;
 }
 
+/* The four inputs in one row: each label over its field, the labels at one baseline. */
 .ci-est-inputs {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px 14px;
+    gap: 8px 10px;
+    align-items: end;
 }
 
 .ci-est-in {
     display: grid;
-    gap: 4px;
-    font-size: 14px;
+    gap: 3px;
+    font-size: 13px;
+    line-height: 1.25;
 }
 
 .ci-est-in input {
     font-family: var(--font-mono);
-    font-size: 15px;
-    padding: 6px 8px;
+    font-size: 14px;
+    padding: 4px 6px;
     background: var(--fl-fld);
     color: var(--fl-ink);
     border: 1px solid var(--fl-sep);
@@ -313,21 +325,15 @@
 
 .ci-est-out {
     width: 100%;
-    margin-top: 14px;
+    margin-top: 12px;
     border-collapse: collapse;
-    font-size: 15px;
-}
-
-.ci-est-out caption {
-    text-align: left;
-    font-weight: 700;
-    padding-bottom: 4px;
+    font-size: 14px;
 }
 
 .ci-est-out th {
     text-align: left;
     font-weight: 400;
-    padding: 4px 8px 4px 0;
+    padding: 3px 8px 3px 0;
     border-top: 1px solid var(--fl-sep);
 }
 
@@ -335,21 +341,36 @@
     text-align: right;
     font-family: var(--font-mono);
     white-space: nowrap;
-    padding: 4px 0;
+    padding: 3px 0;
     border-top: 1px solid var(--fl-sep);
 }
 
+/* The other forges: folded away under one line. */
+.ci-est-more {
+    margin-top: 10px;
+    font-size: 14px;
+}
+
+.ci-est-more summary {
+    cursor: pointer;
+    font-weight: 700;
+}
+
+.ci-est-more .ci-est-out {
+    margin-top: 6px;
+}
+
 .ci-est-note {
-    margin: 10px 0 0;
+    margin: 8px 0 0;
     font-size: 13px;
     color: var(--fl-soft1);
 }
 
-@media (max-width: 768px) {
-    .ci-est-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 900px) {
+    .ci-price-cols { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 480px) {
     .ci-est { padding: 12px 14px; }
-    .ci-est-inputs { grid-template-columns: minmax(0, 1fr); }
+    .ci-est-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
