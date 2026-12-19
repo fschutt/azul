@@ -131,3 +131,17 @@ fn the_tab_bar_gets_the_two_formats_after_the_languages() {
     assert_eq!(ids, ["xml", "json"]);
     assert!(languages.iter().all(|l| l.dom));
 }
+
+#[test]
+fn the_waveform_sample_has_a_thin_bar_for_every_few_pixels_of_its_stage() {
+    // The bars share the width of the waveform equally, so a sample of five peaks is five blocks
+    // as wide as a card; a recording's peaks are as many as the bars its picture fits.
+    let xml = include_str!("../../../widgets/waveform.xml");
+    let peaks = xml
+        .split("name=\"peaks\" value=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the waveform sample has a peaks field");
+    let bars = peaks.split('|').count();
+    assert!(bars >= 40, "the sample has {bars} peaks, so its bars are wider than a thumb");
+}
