@@ -296,19 +296,18 @@ fn with_a_click_callback_every_pill_is_a_tab_stop_candidate_and_takes_the_click_
 fn in_the_pixel_8_band_the_header_is_the_band_and_covers_the_gap_of_the_camera() {
     let band = band_of(DisplayPreset::Pixel8, 360.0, 720.0);
     let dom = touch_header(6, 0).with_status_bar(band).dom();
-    // The leather of the two lanes beside the camera, the row, the two fades of each lane, and one cover
-    // for the one gap (the camera and its margins).
-    assert_eq!(dom.children.as_ref().len(), 2 + 1 + 2 * 2 + 1);
+    // One leather under the whole row (the camera too), the row, the two fades at the row's ends, and one
+    // cover of the same leather for the one gap (the camera and its margins).
+    assert_eq!(dom.children.as_ref().len(), 1 + 1 + 2 + 1);
     assert_eq!(pills_of(strip_of(&dom)).len(), 6);
 }
 
 #[test]
-fn every_lane_ends_in_a_fade_and_the_first_and_last_pill_stand_outside_of_it() {
-    // A pill that slides out of a lane fades out at the lane's edge ...
+fn the_row_ends_in_a_fade_and_the_first_and_last_pill_stand_outside_of_it() {
+    // A pill that slides out of the row fades out at the row's two ends; beside a camera the leather cover hides it ...
     for preset in [DisplayPreset::Pixel8, DisplayPreset::DoubleHole] {
         let band = band_of(preset, 360.0, 720.0);
-        let lanes = band.lane_spans().len();
-        assert_eq!(super::lane_fades(Some(&band), 48.0, 0.0).len(), 2 * lanes, "{preset:?}: two fades per lane");
+        assert_eq!(super::lane_fades(Some(&band), 48.0, 0.0).len(), 2, "{preset:?}: a fade at each end of the row");
         // ... and at rest the first and the last pill stand beyond the fade, so it dims nothing.
         let scroll = super::StripScrollData::for_band(Some(&band), Vec::new());
         let first_lane_left = band.lane_spans().first().map_or(0.0, |lane| lane.0);

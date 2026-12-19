@@ -2394,14 +2394,20 @@ pub(crate) fn strip_resized_callbacks(data: StripScrollData) -> azul_core::callb
     .into()
 }
 
-/// A cover over a gap of the status bar's band: the window's background, over the pills, so
-/// that a pill sliding into the gap is hidden by it and never drawn under the camera.
-fn gap_cover(rect: &azul_core::geom::LogicalRect) -> Dom {
-    Dom::create_div().with_css(&format!(
-        "position: absolute; left: {}px; top: 0px; width: {}px; height: {}px; \
-         background: system:window-background;",
-        rect.origin.x, rect.size.width, rect.size.height
-    ))
+/// A cover over a gap of the status bar's band: the leather of the strip, over the pills, so
+/// that a pill sliding into the gap is hidden by it and never drawn under the camera, and the
+/// leather runs on under the camera with no flat block (the owner's rule for a phone's strip).
+fn gap_cover(look: &TabHeaderLook, how: LaneStyle, rect: &azul_core::geom::LogicalRect) -> Dom {
+    let mut cover = leather_lane(look, Some((rect.origin.x, rect.origin.x + rect.size.width)), how);
+    let css = format!(
+        "position: absolute; left: {}px; top: 0px; width: {}px; height: {}px; {}",
+        rect.origin.x,
+        rect.size.width,
+        rect.size.height,
+        if look.header_css.is_empty() { "" } else { FLAT_STRIP_CSS }
+    );
+    cover.root.set_css(&css);
+    cover
 }
 
 /// `AfterMount` of the marker in the selected pill: scroll the strip so that the pill is whole
@@ -2569,18 +2575,17 @@ fn leather_lane(look: &TabHeaderLook, span: Option<(f32, f32)>, how: LaneStyle) 
     lane
 }
 
-/// The leather under a tab row: one stretch per lane of `band`, the whole row without a band.
+/// The leather under a tab row: one stretch over the whole row, under the cutouts of a status
+/// bar's band too, so that its shading runs on with no seam at a lane's edge and no flat block
+/// stands beside the camera. The lanes keep their pills apart; the covers over the gaps
+/// ([`gap_cover`]) are the same leather.
 fn leather_under(
     look: &TabHeaderLook,
     band: Option<&crate::widgets::tab_strip::StatusBarBand>,
     how: LaneStyle,
 ) -> Vec<Dom> {
-    match band.map(crate::widgets::tab_strip::StatusBarBand::lane_spans) {
-        Some(lanes) if !lanes.is_empty() => {
-            lanes.into_iter().map(|lane| leather_lane(look, Some(lane), how)).collect()
-        }
-        _ => vec![leather_lane(look, None, how)],
-    }
+    let _ = band;
+    vec![leather_lane(look, None, how)]
 }
 
 /// The width of the fade at the end of a lane: the room the first pill keeps from the lane's edge
@@ -2656,15 +2661,22 @@ pub(crate) fn lane_fades_sized(
         node
     };
     match band.map(crate::widgets::tab_strip::StatusBarBand::lane_spans) {
-        Some(lanes) if !lanes.is_empty() => lanes
-            .into_iter()
-            .enumerate()
-            .flat_map(|(i, (left, right))| {
-                // The first lane's left end is the chevron's: its fade starts after it.
-                let left = if i == 0 { left + first_left_room } else { left };
-                [fade(true, Some(left)), fade(false, Some((right - fade_px).max(left)))]
-            })
-            .collect(),
+        Some(lanes) if !lanes.is_empty() => {
+            // Only the two ends of the row fade: beside a camera the cover is the same leather and hides a pill that
+            // slides under it, and a fade there would be a flat stripe on the leather.
+            let last = lanes.len() - 1;
+            lanes
+                .into_iter()
+                .enumerate()
+                .flat_map(|(i, (left, right))| {
+                    // The first lane's left end is the chevron's: its fade starts after it.
+                    let left = if i == 0 { left + first_left_room } else { left };
+                    let start = (i == 0).then(|| fade(true, Some(left)));
+                    let end = (i == last).then(|| fade(false, Some((right - fade_px).max(left))));
+                    start.into_iter().chain(end)
+                })
+                .collect()
+        }
         _ => vec![fade(true, Some(first_left_room)), fade(false, None)],
     }
 }
@@ -2900,7 +2912,7 @@ impl TabHeader {
             // The window's background under the band (where the cutouts are, the leather has a gap)
             // and over the pills there.
             header_css.push_str(" background: system:window-background;");
-            children.extend(tab_strip::cover_rects(band).iter().map(gap_cover));
+            children.extend(tab_strip::cover_rects(band).iter().map(|r| gap_cover(&look, LaneStyle::FLAT_RULED, r)));
         }
         Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_const_slice(TOUCH_HEADER_CLASSES))
@@ -3085,7 +3097,7 @@ pub(crate) fn touch_header(
         let left = band.lane_spans().first().map_or(0.0, |lane| lane.0);
         children.extend(chevron_over_leather(&look, left, chevron, LaneStyle::FLAT_OPEN));
     }
-    children.extend(crate::widgets::tab_strip::cover_rects(band).iter().map(gap_cover));
+    children.extend(crate::widgets::tab_strip::cover_rects(band).iter().map(|r| gap_cover(&look, LaneStyle::FLAT_OPEN, r)));
     Dom::create_div()
         .with_css(&format!(
             "position: relative; box-sizing: border-box; width: 100%; min-height: {row}px; \
