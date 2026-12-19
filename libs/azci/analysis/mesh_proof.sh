@@ -102,7 +102,9 @@ note "smoke: the joiner shows: $(grep -e 'code:' -e 'fingerprint:' "$SM/mac.log"
 note "smoke: node requests --json: $(box node requests --json | head -c 300)"
 sleep 2
 note "smoke: not accepted by itself: joined so far $(grep -c '^Joined' "$SM/mac.log")"
-box node accept mac > "$SM/accept.txt" 2>&1
+# the code is the 6 digits that the joiner shows
+CODE_MAC=$(sed -n 's/^ *code: *//p' "$SM/mac.log" | head -1 | tr -d ' ')
+box node accept mac "$CODE_MAC" > "$SM/accept.txt" 2>&1
 note "smoke: node accept exit $?: $(head -1 "$SM/accept.txt"); last line: $(tail -1 "$SM/accept.txt")"
 for _ in $(seq 1 40); do grep -q '^Joined' "$SM/mac.log" 2>/dev/null && break; sleep 0.5; done
 note "smoke: join: $(grep '^Joined' "$SM/mac.log" | head -1)"
@@ -134,7 +136,9 @@ ann() { AZCI_MESH_HOME="$SM/ann-mesh" AZCI_HOME="$SM/ann-azci" "$W/azci" "$@"; }
 ann join --json --name ann --box "$ID" --at "127.0.0.1:$PORT" > "$SM/ann.out" 2> "$SM/ann.err" &
 ANN=$!
 for _ in $(seq 1 60); do box node requests 2>/dev/null | grep -q 'ann' && break; sleep 0.5; done
-box node accept ann --json 2>&1 | jchk "accept" 'd["v"]==1 and d["ok"] is True and d["decision"]=="accept"'
+for _ in $(seq 1 40); do grep -q 'code:' "$SM/ann.err" 2>/dev/null && break; sleep 0.5; done
+CODE_ANN=$(sed -n 's/^ *code: *//p' "$SM/ann.err" | head -1 | tr -d ' ')
+box node accept ann "$CODE_ANN" --json 2>&1 | jchk "accept" 'd["v"]==1 and d["ok"] is True and d["decision"]=="accept"'
 for _ in $(seq 1 40); do [ -s "$SM/ann.out" ] && break; sleep 0.5; done
 jchk "join" 'd["v"]==1 and d["ok"] is True and d["name"]=="ann" and d["founder"]=="box" and len(d["members"])==3' < "$SM/ann.out"
 note "smoke: join --json stdout lines: $(wc -l < "$SM/ann.out" | tr -d ' '), stderr says: $(head -2 "$SM/ann.err" | tr '\n' '|' | cut -c1-120)"
