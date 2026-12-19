@@ -268,3 +268,47 @@ fn the_cost_of_a_charged_run_reads_from_its_job_folder() {
     assert_eq!(cost_text(&dir), None);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Posts to the sandbox as a browser or a dev switch would.
+fn post(url: &str, body: &str) -> u16 {
+    let headers = [("content-type", "application/json".to_string())];
+    let call = crate::https::Call { method: "POST", url, headers: &headers, body: Some(body.as_bytes()), seconds: 10, most: 1 << 20, redirects: 0 };
+    crate::https::send(&call).map(|r| r.status).unwrap_or(0)
+}
+
+#[test]
+fn the_whole_command_runs_against_the_sandbox_over_http() {
+    let running = azlin_pay_sandbox::start(azlin_pay_sandbox::Config { port: 0, ..Default::default() }).expect("the sandbox starts");
+    let base = format!("{}/credits", running.base_url());
+    let lines = RefCell::new(Vec::<String>::new());
+    let run_line = |line: &str, agent: bool| -> Result<u8, String> {
+        let args = parse(&words(line))?;
+        let now_s = || crate::clock::now_ms() / 1000;
+        // the person pays on the page while the command waits
+        let sleep = |_: Duration| {
+            let url = lines.borrow().iter().rev().find_map(|l| l.strip_prefix("Pay in the browser: ").map(str::to_string));
+            if let Some(url) = url {
+                assert_eq!(post(&url, ""), 200);
+            }
+        };
+        let mut confirm = |_: &str| None;
+        let mut say = |l: &str| lines.borrow_mut().push(l.to_string());
+        let mut ctx = Ctx { http: &Real, signer: Some(&Key), account: "net1".into(), base: base.clone(), agent, now_s: &now_s, sleep: &sleep, confirm: &mut confirm, say: &mut say };
+        run(&args, &mut ctx)
+    };
+    assert_eq!(run_line("topup 20 --method card", false), Ok(0));
+    assert!(lines.borrow().last().is_some_and(|l| l.starts_with("Balance 20.00 USD, held 0.00, available 20.00")), "{:?}", lines.borrow());
+    // an agent is refused a raise; the owner device raises
+    assert_eq!(run_line("limit 20", true), Ok(2));
+    assert_eq!(post(&format!("{base}/_dev/owner"), r#"{"device":"d1"}"#), 200);
+    assert_eq!(run_line("limit 20 --yes", false), Ok(0));
+    // a cloud run is charged, and the status shows its cost
+    assert_eq!(post(&format!("{base}/_dev/charge"), r#"{"account":"net1","project":"azul","job":"abc-defg-hij","cost_micros":12300}"#), 200);
+    lines.borrow_mut().clear();
+    assert_eq!(run_line("", false), Ok(0));
+    let shown = lines.borrow().clone();
+    assert_eq!(shown[0], "Balance 19.9877 USD, held 0.00, available 19.9877");
+    assert!(shown.iter().any(|l| l.ends_with("of 20.00 USD (account)")), "{shown:?}");
+    assert!(shown.iter().any(|l| l.ends_with("job abc-defg-hij (azul): cost 0.0123 USD")), "{shown:?}");
+    running.stop();
+}

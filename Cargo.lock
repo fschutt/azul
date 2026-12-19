@@ -901,6 +901,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-password-core",
+ "azlin-pay-sandbox",
  "azlin-readcode",
  "azlin-secrets",
  "azlin-start-mode",
