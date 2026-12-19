@@ -4,19 +4,22 @@
 format = 1
 
 [case.tool-clang23-cxx]
-seconds = 12.2
+seconds = 9.1
 tolerance = 1.0
 machine = "x86_64, 8 cpus, Linux-6.8.0-155-generic-x86_64-with-glibc2.39"
 recorded = "2026-12-19"
+hash = "35b943bdd70f4ce8020d0a73aec532d00383b6b3fdd3e5c4437061290a0192f5"
 
 [case.tool-lfortran]
-seconds = 5.1
+seconds = 3.8
 tolerance = 1.0
 machine = "x86_64, 8 cpus, Linux-6.8.0-155-generic-x86_64-with-glibc2.39"
 recorded = "2026-12-19"
+hash = "1589f80ef3f75c719672d5d420925fd14b3250f4d1a81cc4650cc941bf94bdbb"
 
 [case.tool-ninja]
 seconds = 0.5
 tolerance = 1.0
 machine = "x86_64, 8 cpus, Linux-6.8.0-155-generic-x86_64-with-glibc2.39"
 recorded = "2026-12-19"
+hash = "562af686d10cdcdd89190382f8e40367e0fdb93e1ee4a726b3ca7226d5e8bdd0"
