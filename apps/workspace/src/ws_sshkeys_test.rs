@@ -146,3 +146,27 @@ fn the_audit_card_shows_each_key_and_each_finding() {
         assert!(has_id(&dom, &format!("workspace-audit-finding-{i}")));
     }
 }
+
+#[test]
+fn a_long_key_is_shown_short_until_asked_and_copied_whole() {
+    let short = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo azlin-workspace";
+    assert_eq!(shown_key(short, false), short);
+    let body: String = std::iter::repeat("AbCd").take(450).collect();
+    let long = format!("ssh-mldsa44-ed25519 {body}End1234567890xyz workspace-key");
+    let shown = shown_key(&long, false);
+    assert!(shown.starts_with("ssh-mldsa44-ed25519 AbCdAbCd") && shown.ends_with("\u{2026}End1234567890xyz workspace-key") && shown.chars().count() < SHORT_KEY_CHARS, "{shown}");
+    assert_eq!(shown_key(&long, true), long);
+    // the toggle shows it whole and back; the list of whole keys is capped
+    let mut ws = window();
+    let mut out = Vec::new();
+    reduce(&mut ws, SshAct::WholeKey(long.clone()), &mut out);
+    assert_eq!(ws.ssh_ui.whole_keys, vec![long.clone()]);
+    reduce(&mut ws, SshAct::WholeKey(long.clone()), &mut out);
+    assert!(ws.ssh_ui.whole_keys.is_empty());
+    for i in 0..20 {
+        reduce(&mut ws, SshAct::WholeKey(format!("{long}{i}")), &mut out);
+    }
+    assert_eq!(ws.ssh_ui.whole_keys.len(), 8);
+    assert!(out.is_empty(), "the toggle starts no work");
+}
+

@@ -561,6 +561,21 @@ fn add_case(ws: &mut Ws, domain: &str, found: usize) {
     discover(ws, domain);
 }
 
+/// The server of the SSH scenes (SCENES.md, add-a-server-key): mail1 at Hetzner, 203.0.113.10,
+/// signed in as root.
+fn mail1(ws: &mut Ws) {
+    if let Some(server) = ws.workspace.servers.first_mut() {
+        server.name = "mail1".to_string();
+        server.host = "203.0.113.10".to_string();
+        server.ipv4 = Some("203.0.113.10".to_string());
+    }
+}
+
+/// The key of the SSH scenes, as the app made it.
+fn workspace_key() -> KeyRef {
+    KeyRef { label: "workspace-key".to_string(), path: "keys/workspace-key.key".to_string(), ..made_key() }
+}
+
 /// A key the app made, for the pages that show one.
 /// The scenes of the key agent and the move into the keyring: a sample, nothing runs and no key
 /// file is read (the keys are made in memory).
@@ -575,12 +590,13 @@ fn ssh_agent_scene(ws: &mut Ws, name: &str) {
     use crate::ws_sshkeys::SshSheet;
 
     reset(ws, admin_model::sample());
-    let kept = KeyRef { path: String::new(), key_id: Some("5a3p1e".to_string()), ..made_key() };
+    mail1(ws);
+    let kept = KeyRef { path: String::new(), key_id: Some("5a3p1e".to_string()), ..workspace_key() };
+    let mail1_host_key = ws.workspace.servers.first().and_then(|s| s.host_key.clone()).unwrap_or_default();
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(kept.clone());
-        server.host_key = Some("SHA256:hOsTkEyOfThEmAiLsErVeRsAmPlE0123456789ab".to_string());
     }
-    let laptop = azworkspace_core::ssh_keys::generate_as("you@laptop", azworkspace_core::ssh_keys::strongest_for("OpenSSH_9.9p2")).ok();
+    let laptop = azworkspace_core::ssh_keys::generate_as("anna@laptop", azworkspace_core::ssh_keys::strongest_for("OpenSSH_9.9p2")).ok();
     let moved_key = KeyRef {
         label: "id_ed25519".to_string(),
         path: String::new(),
@@ -590,8 +606,8 @@ fn ssh_agent_scene(ws: &mut Ws, name: &str) {
         key_id: Some("1a2b3c".to_string()),
         generated: false,
     };
-    let done = Progress { kept: true, backup: Some(Backup::Paper), passed: vec!["build".to_string()], no_host: false, config_written: true, deleted: false };
-    ws.workspace.ssh.moved = vec![MovedKey { key: moved_key.clone(), file: "~/.ssh/id_ed25519".to_string(), hosts: vec!["build".to_string()], moved_at: 1_700_000_000, progress: done.clone() }];
+    let done = Progress { kept: true, backup: Some(Backup::Paper), passed: vec!["mail1".to_string()], no_host: false, config_written: true, deleted: false };
+    ws.workspace.ssh.moved = vec![MovedKey { key: moved_key.clone(), file: "~/.ssh/id_ed25519".to_string(), hosts: vec!["mail1".to_string()], moved_at: 1_700_000_000, progress: done.clone() }];
     ws.ssh_ui.audit = Some(crate::ws_sshkeys::sample_audit());
     ws.open_section(Section::Servers);
     ws.tab = 2;
@@ -607,7 +623,7 @@ fn ssh_agent_scene(ws: &mut Ws, name: &str) {
         .map(|i| LogLine {
             time: azul_appkit::update::unix_now().saturating_sub(60 * (i + 1)),
             key: kept.fingerprint.clone().unwrap_or_default(),
-            dest: "SHA256:hOsTkEyOfThEmAiLsErVeRsAmPlE0123456789ab".to_string(),
+            dest: mail1_host_key.clone(),
             name: "root".to_string(),
             peer: peer.clone(),
             verdict: if i == 2 { Verdict::Deny } else { Verdict::Allow },
@@ -619,7 +635,7 @@ fn ssh_agent_scene(ws: &mut Ws, name: &str) {
             let (reply, _answer) = std::sync::mpsc::channel();
             ws.ssh_ui.agent.asks = vec![Asked {
                 key: kept.fingerprint.clone().unwrap_or_default(),
-                comment: "mail-server".to_string(),
+                comment: "workspace-key".to_string(),
                 dest: ws.workspace.servers.first().map(|s| s.name.clone()).unwrap_or_default(),
                 dest_kind: DestKind::Host,
                 user: "root".to_string(),
@@ -633,12 +649,12 @@ fn ssh_agent_scene(ws: &mut Ws, name: &str) {
             let paper = laptop.as_ref().and_then(|p| azworkspace_core::ssh_move::paper_code(&p.private_pem)).map(|p| p.to_string());
             ws.ssh_ui.agent.moving = Some(MoveUi {
                 path: "~/.ssh/id_ed25519".to_string(),
-                hosts: vec!["build".to_string()],
+                hosts: vec!["mail1".to_string()],
                 step: if backup { MoveStep::Backup } else { MoveStep::Delete },
                 key: Some(moved_key),
                 paper: if backup { paper } else { None },
                 pick: backup.then_some(BackupPick::Paper),
-                tests: if backup { Vec::new() } else { vec![("build".to_string(), None)] },
+                tests: if backup { Vec::new() } else { vec![("mail1".to_string(), None)] },
                 progress: if backup { Progress { kept: true, ..Progress::default() } } else { done },
             });
             Some(AgentSheet::Move)
@@ -807,18 +823,19 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Servers);
             crate::ws_actions::open_server_form(ws);
-            ws.drafts.server_name = "Build server".to_string();
-            ws.drafts.server_host = "203.0.113.9".to_string();
-            ws.pending_key = Some(made_key());
-            ws.ssh_ui.provider = Some("worldstream".to_string());
+            ws.drafts.server_name = "mail1".to_string();
+            ws.drafts.server_host = "203.0.113.10".to_string();
+            ws.pending_key = Some(workspace_key());
+            ws.ssh_ui.provider = Some("hetzner".to_string());
         }
         "ssh-upgraded" | "ssh-remove-classical" => {
             reset(ws, admin_model::sample());
+            mail1(ws);
             if let Some(server) = ws.workspace.servers.first_mut() {
                 // the hybrid key is made in memory for the picture: no key store, no file
                 if let Ok(pair) = azworkspace_core::ssh_keys::generate_as("azlin-workspace", azworkspace_core::ssh_keys::strongest_for("OpenSSH_10.6p1")) {
                     let hybrid = KeyRef {
-                        label: "mail-server-pq".to_string(),
+                        label: "workspace-key-pq".to_string(),
                         path: String::new(),
                         algorithm: "ssh-mldsa44-ed25519".to_string(),
                         public_line: Some(pair.public_line),
@@ -829,7 +846,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
                     server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&hybrid, "OpenSSH_10.6p1"));
                     server.key = Some(hybrid);
                 }
-                server.classical_key = Some(made_key());
+                server.classical_key = Some(workspace_key());
                 server.openssh = "OpenSSH_10.6p1".to_string();
             }
             ws.open_section(Section::Servers);
@@ -841,10 +858,11 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "ssh-audit" => {
             reset(ws, admin_model::sample());
+            mail1(ws);
             if let Some(server) = ws.workspace.servers.first_mut() {
-                server.key = Some(made_key());
+                server.key = Some(workspace_key());
                 server.openssh = "OpenSSH_9.6p1".to_string();
-                server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&made_key(), "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"));
+                server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&workspace_key(), "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"));
             }
             ws.open_section(Section::Servers);
             ws.tab = 2;
