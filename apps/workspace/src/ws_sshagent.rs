@@ -37,7 +37,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
-    ws_sshkeys::{SshAct, SshAnswer, SshJob, SshSheet},
+    ws_sshkeys::{SshAct, SshJob, SshSheet},
 };
 
 /// Lines of the signature log the Keys page shows.
