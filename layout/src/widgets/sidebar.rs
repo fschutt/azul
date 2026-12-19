@@ -57,6 +57,14 @@
 //!   popover a desktop has, on a phone too) with the app's own content or a title and a line.
 //! - A HELP row, a HEADER slot above the rows (an account, a "New" button), a `label` the
 //!   screen reader names the landmark by.
+//! - The USER AREA ([`SidebarUser`]) in the foot, under the help row and above the status slot:
+//!   who is signed in as a label (a name, a short key id), then the settings and "Sign out" as
+//!   icon buttons (`UserSettingsClicked`, `UserSignOutClicked`). A desktop's rail shows one
+//!   account button that opens the sidebar; a phone's rail leaves it to the drawer.
+//!
+//! Every part is optional and each has its fixed place, top to bottom: the window controls' band,
+//! the header slot, the sections, the tools zone, the help row, the user area, the status slot,
+//! the toggle.
 //!
 //! # What it reports
 //!
@@ -81,7 +89,7 @@
 //! ([`SidebarSurface::Inherit`]) where the app paints one surface under everything.
 //!
 //! Key types: [`Sidebar`], [`SidebarSection`], [`SidebarRow`], [`SidebarQuickAction`],
-//! [`SidebarStatus`], [`SidebarEvent`], [`SidebarOnEvent`], [`SidebarState`], [`SidebarSurface`].
+//! [`SidebarStatus`], [`SidebarUser`], [`SidebarEvent`], [`SidebarOnEvent`], [`SidebarState`], [`SidebarSurface`].
 
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write as _;
@@ -184,6 +192,12 @@ pub const SIDEBAR_STATUS_BADGE_CLASS: &str = "__azul-native-sidebar-status-badge
 pub const SIDEBAR_POPOVER_CLASS: &str = "__azul-native-sidebar-popover";
 /// The help button.
 pub const SIDEBAR_HELP_CLASS: &str = "__azul-native-sidebar-help";
+/// The user area of the foot, and the rail's account button.
+pub const SIDEBAR_USER_CLASS: &str = "__azul-native-sidebar-user";
+/// The settings button of the user area.
+pub const SIDEBAR_USER_SETTINGS_CLASS: &str = "__azul-native-sidebar-user-settings";
+/// The sign-out button of the user area.
+pub const SIDEBAR_USER_SIGN_OUT_CLASS: &str = "__azul-native-sidebar-user-sign-out";
 /// The toggle between the rail and the expanded sidebar.
 pub const SIDEBAR_TOGGLE_CLASS: &str = "__azul-native-sidebar-toggle";
 /// The handle's grab pill.
@@ -1083,6 +1097,107 @@ impl SidebarQuickAction {
 }
 
 // ---------------------------------------------------------------------------
+// The user area
+// ---------------------------------------------------------------------------
+
+/// The user area in the sidebar's foot: who is signed in, the account's settings and "Sign out".
+///
+/// The label is a LABEL (a name, a short key id), never a sentence.
+/// The settings and the sign-out are icon buttons: their words are the tooltip and the accessible name.
+/// A part with empty words is left out. A user area with nothing in it is not drawn.
+/// The collapsed rail of a desktop shows one account button, which opens the sidebar.
+#[derive(Debug, Clone, PartialEq)]
+#[repr(C)]
+pub struct SidebarUser {
+    /// Who is signed in: a name or a short key id ("4e0c fcb4 e5f0").
+    pub label: AzString,
+    /// The icon in front of the label and of the rail's button, a Material name; empty is `account_circle`.
+    pub icon: AzString,
+    /// What the settings button is called (its tooltip and its accessible name); empty for no settings button.
+    pub settings: AzString,
+    /// What the sign-out button is called (its tooltip and its accessible name); empty for no sign-out button.
+    pub sign_out: AzString,
+}
+
+impl SidebarUser {
+    /// A user area that says `label`: no settings button and no sign-out button yet.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SidebarUser` instance ready for configuration or use.
+    #[must_use]
+    pub const fn create(label: AzString) -> Self {
+        Self {
+            label,
+            icon: AzString::from_const_str(""),
+            settings: AzString::from_const_str(""),
+            sign_out: AzString::from_const_str(""),
+        }
+    }
+
+    /// The icon in front of the label and of the rail's button, a Material name.
+    pub fn set_icon(&mut self, icon: AzString) {
+        self.icon = icon;
+    }
+
+    /// [`Self::set_icon`] for the builder chain.
+    #[must_use]
+    pub fn with_icon(mut self, icon: AzString) -> Self {
+        self.set_icon(icon);
+        self
+    }
+
+    /// A settings button named `name` (its tooltip and its accessible name).
+    pub fn set_settings(&mut self, name: AzString) {
+        self.settings = name;
+    }
+
+    /// [`Self::set_settings`] for the builder chain.
+    #[must_use]
+    pub fn with_settings(mut self, name: AzString) -> Self {
+        self.set_settings(name);
+        self
+    }
+
+    /// A sign-out button named `name` (its tooltip and its accessible name).
+    pub fn set_sign_out(&mut self, name: AzString) {
+        self.sign_out = name;
+    }
+
+    /// [`Self::set_sign_out`] for the builder chain.
+    #[must_use]
+    pub fn with_sign_out(mut self, name: AzString) -> Self {
+        self.set_sign_out(name);
+        self
+    }
+
+    /// Whether there is nothing to draw: no label and no button.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.label.as_str().is_empty() && self.settings.as_str().is_empty() && self.sign_out.as_str().is_empty()
+    }
+
+    /// The icon of the user area: the app's, or `account_circle`.
+    fn icon_name(&self) -> &str {
+        if self.icon.as_str().is_empty() {
+            "account_circle"
+        } else {
+            self.icon.as_str()
+        }
+    }
+}
+
+impl Default for SidebarUser {
+    fn default() -> Self {
+        Self::create(AzString::from_const_str(""))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The report
 // ---------------------------------------------------------------------------
 
@@ -1126,6 +1241,10 @@ pub enum SidebarEventKind {
     /// `expand` says whether the group should be open now.
     /// The app keeps the answer and hands it back in [`Sidebar::closed_groups`].
     ToolGroupToggled,
+    /// The settings button of the user area ([`SidebarUser::settings`]): the app opens the account's settings.
+    UserSettingsClicked,
+    /// The sign-out button of the user area ([`SidebarUser::sign_out`]): the app signs the account out.
+    UserSignOutClicked,
 }
 
 /// One report of the sidebar.
@@ -1211,6 +1330,8 @@ pub struct Sidebar {
     /// The DOM id of the sidebar's root (`#id` in a selector, an e2e script finds it by it); empty
     /// for none.
     pub dom_id: AzString,
+    /// The user area in the foot: who is signed in, the settings and "Sign out". Empty for none.
+    pub user: SidebarUser,
     /// Widget theme this sidebar is pinned to, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The state the app keeps and rebuilds with.
@@ -1256,6 +1377,7 @@ impl Sidebar {
             label: AzString::from_const_str(DEFAULT_LABEL),
             help: AzString::from_const_str(""),
             dom_id: AzString::from_const_str(""),
+            user: SidebarUser::create(AzString::from_const_str("")),
             theme: OptionUiTheme::None,
             state: SidebarState::Rail,
             surface: SidebarSurface::Theme,
@@ -1415,6 +1537,18 @@ impl Sidebar {
     #[must_use]
     pub fn with_help(mut self, label: AzString) -> Self {
         self.set_help(label);
+        self
+    }
+
+    /// The user area in the foot: who is signed in, the settings and "Sign out".
+    pub fn set_user(&mut self, user: SidebarUser) {
+        self.user = user;
+    }
+
+    /// [`Self::set_user`] for the builder chain.
+    #[must_use]
+    pub fn with_user(mut self, user: SidebarUser) -> Self {
+        self.set_user(user);
         self
     }
 
@@ -2998,6 +3132,76 @@ fn foot_row(ctx: &Ctx, icon_name: &str, name: AzString, class: &'static str, ev:
     on(node, EventFilter::Hover(HoverEventFilter::Click), ctx.part(ev), on_part_click)
 }
 
+/// One icon button of the user area (settings, sign out): its words are its tooltip and its accessible name.
+fn user_button(ctx: &Ctx, icon_name: &str, name: &AzString, class: &'static str, kind: SidebarEventKind) -> Dom {
+    let css = format!(
+        "display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: {s}px; height: {s}px; \
+         border-radius: 6px; cursor: pointer; :hover {{ background: {h}; }} :active {{ background: {h}; }} \
+         :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
+        s = ctx.row_h(),
+        h = ctx.look.hover
+    );
+    let node = styled(Dom::create_div().with_child(icon(icon_name, ctx.u(16.0), ctx.look.quiet)), &css)
+        .with_ids_and_classes(classes(class, &[]))
+        .with_accessibility_info(AccessibilityInfo::named(name.clone(), AccessibilityRole::PushButton))
+        .with_tab_index(TabIndex::Auto);
+    let mut list =
+        alloc::vec![callback(EventFilter::Hover(HoverEventFilter::Click), ctx.part(event(kind, ctx.state)), on_part_click)];
+    list.extend(tip_callbacks(name, false));
+    on_all(node, list)
+}
+
+/// The user area of the expanded sidebar's foot: the account's icon and its label, then the settings and the sign-out as
+/// icon buttons at the row's end. The label is text and no button; a button is an icon and no text.
+fn user_row(ctx: &Ctx, user: &SidebarUser) -> Dom {
+    let css = format!(
+        "display: flex; flex-direction: row; align-items: center; gap: {g}px; box-sizing: border-box; \
+         flex-shrink: 0; min-height: {h}px; margin: 1px {m}px; padding: 0px 0px 0px {p}px; width: calc(100% - {w}px);",
+        g = if ctx.phone { 12.0 } else { 8.0 },
+        h = ctx.row_h(),
+        m = ctx.row_margin(),
+        p = ctx.row_pad(),
+        w = 2.0 * ctx.row_margin()
+    );
+    let mut children: Vec<Dom> = alloc::vec![
+        icon(user.icon_name(), ctx.u(18.0), ctx.look.quiet),
+        styled(
+            widget_p_with_text(user.label.clone()),
+            "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;",
+        ),
+    ];
+    if !user.settings.as_str().is_empty() {
+        children.push(user_button(
+            ctx,
+            "settings",
+            &user.settings,
+            SIDEBAR_USER_SETTINGS_CLASS,
+            SidebarEventKind::UserSettingsClicked,
+        ));
+    }
+    if !user.sign_out.as_str().is_empty() {
+        children.push(user_button(
+            ctx,
+            "logout",
+            &user.sign_out,
+            SIDEBAR_USER_SIGN_OUT_CLASS,
+            SidebarEventKind::UserSignOutClicked,
+        ));
+    }
+    styled(Dom::create_div().with_children(DomVec::from_vec(children)), &css)
+        .with_ids_and_classes(classes(SIDEBAR_USER_CLASS, &[]))
+        .with_accessibility_info(AccessibilityInfo::named(user.label.clone(), AccessibilityRole::Grouping))
+}
+
+/// The name of the rail's account button: the account's label, or the words of its first button.
+fn user_name(user: &SidebarUser) -> AzString {
+    [&user.label, &user.settings, &user.sign_out]
+        .into_iter()
+        .find(|words| !words.as_str().is_empty())
+        .cloned()
+        .unwrap_or_else(|| AzString::from_const_str(""))
+}
+
 /// The width declarations of an expanded desktop sidebar whose width the app did not choose: [`EXPANDED_WIDTH_DEFAULT_REM`] rem, never
 /// less than its width in px at the default text size and never more than [`EXPANDED_WIDTH_MAX_PERCENT`] of the frame (the page keeps
 /// its room at a large text size; in a frame so narrow that the share is less than the minimum, the minimum wins).
@@ -3095,6 +3299,7 @@ fn build(sb: Sidebar) -> Dom {
         label,
         help,
         dom_id,
+        user,
         theme,
         state,
         surface,
@@ -3307,6 +3512,17 @@ fn build(sb: Sidebar) -> Dom {
                 event(SidebarEventKind::HelpClicked, state),
             ));
         }
+        // The account button of a desktop's rail opens the sidebar, where the user area has its label and its buttons;
+        // a phone's rail leaves it out as it leaves help out: the drawer has the room.
+        if !user.is_empty() && !phone {
+            foot.push(rail_foot_button(
+                &ctx,
+                user.icon_name(),
+                user_name(&user),
+                SIDEBAR_USER_CLASS,
+                event(SidebarEventKind::StateChanged, SidebarState::Expanded),
+            ));
+        }
         for status in &statuses {
             foot.push(status_dom(&ctx, status, false, theme));
         }
@@ -3413,7 +3629,7 @@ fn build(sb: Sidebar) -> Dom {
         kids.push(tools_zone(&ctx, &zone, closed_groups));
     }
 
-    // ---- the foot: help, the status indicators, the toggle ----
+    // ---- the foot: help, the user area, the status indicators, the toggle ----
     let mut foot: Vec<Dom> = Vec::new();
     if !help.as_str().is_empty() {
         foot.push(foot_row(
@@ -3423,6 +3639,9 @@ fn build(sb: Sidebar) -> Dom {
             SIDEBAR_HELP_CLASS,
             event(SidebarEventKind::HelpClicked, state),
         ));
+    }
+    if !user.is_empty() {
+        foot.push(user_row(&ctx, &user));
     }
     for status in &statuses {
         foot.push(status_dom(&ctx, status, true, theme));
@@ -3471,3 +3690,7 @@ mod sidebar_row_extras_test;
 #[cfg(test)]
 #[path = "sidebar_handlers_test.rs"]
 mod sidebar_handlers_test;
+
+#[cfg(test)]
+#[path = "sidebar_user_test.rs"]
+mod sidebar_user_test;

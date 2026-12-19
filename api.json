@@ -170270,6 +170270,12 @@
                                         "for none."
                                     ]
                                 },
+                                "user": {
+                                    "type": "SidebarUser",
+                                    "doc": [
+                                        "The user area in the foot: who is signed in, the settings and \"Sign out\". Empty for none."
+                                    ]
+                                },
                                 "theme": {
                                     "type": "OptionUiTheme",
                                     "doc": [
@@ -170679,6 +170685,20 @@
                                 ],
                                 "fn_body": "object.set_theme(theme)"
                             },
+                            "set_user": {
+                                "doc": [
+                                    "The user area in the foot: who is signed in, the settings and \"Sign out\"."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "user": "SidebarUser"
+                                    }
+                                ],
+                                "fn_body": "object.set_user(user)"
+                            },
                             "set_window_controls": {
                                 "doc": [
                                     "Reserves top-left space of `left` by `height` logical pixels for OS window controls",
@@ -171046,6 +171066,23 @@
                                     "type": "Sidebar"
                                 },
                                 "fn_body": "object.with_theme(theme)"
+                            },
+                            "with_user": {
+                                "doc": [
+                                    "[`Self::set_user`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "user": "SidebarUser"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "Sidebar"
+                                },
+                                "fn_body": "object.with_user(user)"
                             },
                             "with_window_controls": {
                                 "doc": [
@@ -172704,6 +172741,170 @@
                         ],
                         "repr": "C"
                     },
+                    "SidebarUser": {
+                        "doc": [
+                            "The user area in the sidebar's foot: who is signed in, the account's settings and \"Sign out\".",
+                            "",
+                            "The label is a LABEL (a name, a short key id), never a sentence.",
+                            "The settings and the sign-out are icon buttons: their words are the tooltip and the accessible name.",
+                            "A part with empty words is left out. A user area with nothing in it is not drawn.",
+                            "The collapsed rail of a desktop shows one account button, which opens the sidebar."
+                        ],
+                        "external": "azul_layout::widgets::sidebar::SidebarUser",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "label": {
+                                    "type": "String",
+                                    "doc": [
+                                        "Who is signed in: a name or a short key id (\"4e0c fcb4 e5f0\")."
+                                    ]
+                                },
+                                "icon": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The icon in front of the label and of the rail's button, a Material name; empty is `account_circle`."
+                                    ]
+                                },
+                                "settings": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What the settings button is called (its tooltip and its accessible name); empty for no settings button."
+                                    ]
+                                },
+                                "sign_out": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What the sign-out button is called (its tooltip and its accessible name); empty for no sign-out button."
+                                    ]
+                                }
+                            }
+                        ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "A user area that says `label`: no settings button and no sign-out button yet."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "label": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "label": [
+                                        "Visible display label string (for example `\"Submit\"`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "SidebarUser",
+                                    "doc": [
+                                        "A newly constructed `SidebarUser` instance ready for configuration or use."
+                                    ]
+                                },
+                                "fn_body": "azul_layout::widgets::sidebar::SidebarUser::create(label)"
+                            }
+                        },
+                        "functions": {
+                            "set_icon": {
+                                "doc": [
+                                    "The icon in front of the label and of the rail's button, a Material name."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "icon": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_icon(icon)"
+                            },
+                            "set_settings": {
+                                "doc": [
+                                    "A settings button named `name` (its tooltip and its accessible name)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_settings(name)"
+                            },
+                            "set_sign_out": {
+                                "doc": [
+                                    "A sign-out button named `name` (its tooltip and its accessible name)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_sign_out(name)"
+                            },
+                            "with_icon": {
+                                "doc": [
+                                    "[`Self::set_icon`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "icon": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarUser"
+                                },
+                                "fn_body": "object.with_icon(icon)"
+                            },
+                            "with_settings": {
+                                "doc": [
+                                    "[`Self::set_settings`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarUser"
+                                },
+                                "fn_body": "object.with_settings(name)"
+                            },
+                            "with_sign_out": {
+                                "doc": [
+                                    "[`Self::set_sign_out`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarUser"
+                                },
+                                "fn_body": "object.with_sign_out(name)"
+                            }
+                        },
+                        "repr": "C"
+                    },
                     "SidebarToolPlace": {
                         "doc": [
                             "Where a tool shows."
@@ -173904,6 +174105,16 @@
                                         "`index` is the group's place among the groups of the tools zone, counted from 0, and `tag` is the tag of its first tool.",
                                         "`expand` says whether the group should be open now.",
                                         "The app keeps the answer and hands it back in [`Sidebar::closed_groups`]."
+                                    ]
+                                },
+                                "UserSettingsClicked": {
+                                    "doc": [
+                                        "The settings button of the user area ([`SidebarUser::settings`]): the app opens the account's settings."
+                                    ]
+                                },
+                                "UserSignOutClicked": {
+                                    "doc": [
+                                        "The sign-out button of the user area ([`SidebarUser::sign_out`]): the app signs the account out."
                                     ]
                                 }
                             }
