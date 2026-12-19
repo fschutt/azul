@@ -66,9 +66,9 @@ fn create_then_log_in_through_the_work_writes_the_file_once() {
     let mut st = LoginUi::at_start(dir.path(), false);
     let again = run(job(Doing::LogIn, st.file.clone(), store, &dir), &Limits::default());
     let cmds = apply(&mut st, again);
-    assert_eq!(st.account().map(|a| a.key_id.clone()), Some(account.key_id));
-    assert!(cmds.is_empty(), "no sentence says who signed in: {cmds:?}");
-    assert_eq!(st.account_label(), Some(account::short_id(&account.key_id)), "the label for the place that names the user");
+    assert_eq!(st.account().map(|a| a.key_id.clone()), Some(account.key_id.clone()));
+    assert!(cmds.is_empty(), "no sentence says who signed in");
+    assert_eq!(st.account_label(), Some(azworkspace_core::account::short_id(&account.key_id)), "the label for the place that names the user");
     assert_eq!(required().account_label(), None, "nobody signed in: no label");
 }
 
