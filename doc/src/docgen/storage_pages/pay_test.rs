@@ -33,8 +33,8 @@ fn an_empty_link_gives_a_greyed_out_button_and_a_set_link_a_real_one() {
     let links = Links { storage: "https://buy.stripe.com/test_s".into(), ci_credits: "https://buy.stripe.com/test_c".into() };
     let html = buy_html(&links);
     assert!(!html.contains("sdk-buy-off") && !html.contains("coming soon"), "{html}");
-    assert!(html.contains("href=\"https://buy.stripe.com/test_s\">Buy storage</a>"), "{html}");
-    assert!(html.contains("href=\"https://buy.stripe.com/test_c\">Buy CI credits</a>"), "{html}");
+    assert!(html.contains("href=\"https://buy.stripe.com/test_s\" rel=\"noopener\">Buy storage</a>"), "{html}");
+    assert!(html.contains("href=\"https://buy.stripe.com/test_c\" rel=\"noopener\">Buy CI credits</a>"), "{html}");
 }
 
 #[test]

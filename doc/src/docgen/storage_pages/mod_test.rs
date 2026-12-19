@@ -349,18 +349,22 @@ fn no_program_on_the_sdk_page_has_a_try_block_or_names_the_ui_library() {
     assert!(bad.is_empty(), "{} programs\n{}", bad.len(), bad.join("\n"));
 }
 
+/// The least page of CI: a head, the top band and one block.
+const CI_PAGE: &str = "<html><head></head><body><section class=\"hero\">\n<h1>CI</h1></section>\n<p>rest</p></body></html>";
+
 #[test]
 fn the_two_pages_replace_or_join_the_pages() {
     let map = SiteMap::embedded();
     let old = vec![
         ("sdk".to_string(), "old sdk page".to_string()),
-        ("ci".to_string(), "the ci page".to_string()),
+        ("ci".to_string(), CI_PAGE.to_string()),
     ];
     let out = extend(old, &map, &installation()).unwrap();
     let get = |p: &str| out.iter().find(|(path, _)| path == p).map(|(_, h)| h.as_str());
-    // the page of the sdk is replaced, the page of ci stays as it was, the storage pages join
+    // the page of the sdk is replaced, the page of ci gets its prices under the top band, the storage pages join
     assert_ne!(get("sdk"), Some("old sdk page"));
-    assert_eq!(get("ci"), Some("the ci page"));
+    let ci = get("ci").unwrap();
+    assert!(ci.contains("<h1>CI</h1>") && ci.contains("id=\"prices\"") && ci.contains(">rest<"), "{ci}");
     for joined in ["storage", "storage/releases", "storage/docs", "sdk/docs"] {
         assert!(get(joined).is_some(), "{joined} joins the pages");
     }
