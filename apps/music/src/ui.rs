@@ -25,10 +25,11 @@ use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CallbackType, SeekBarOnSeekCallbackType,
         SliderOnValueChangeCallbackType, TextInputOnTextInputCallbackType,
+        TextInputOnVirtualKeyDownCallbackType,
     },
     css::{ApplicationEventFilter, DarkLightMode},
     dialog::{FileDialog, FileOpenResult},
-    dom::TabIndex,
+    dom::{TabIndex, VirtualKeyCode},
     menu::{Menu, MenuItem, StringMenuItem},
     option::OptionString,
     prelude::*,
@@ -299,19 +300,18 @@ fn toolbar(s: &Music, app: &RefAny, look: &Look) -> Dom {
     let chrome = kit::tabs_in_titlebar();
     let back = (!s.back.is_empty()).then(|| (app.clone(), on_back as CallbackType));
     let forward = (!s.forward.is_empty()).then(|| (app.clone(), on_forward as CallbackType));
-    let search = TextInput::create_search()
-        .with_text(s.query.as_str())
-        .with_placeholder(label("azmusic-search"))
-        .with_accessibility_name(label("azmusic-search-library"))
-        // The flat field in every theme: flora writes a field's value in Garamond, and the
-        // player's hand is a sans.
-        .with_theme(UiTheme::Flat)
-        .with_on_text_input(app.clone(), on_search as TextInputOnTextInputCallbackType)
-        .dom()
-        .with_id(ids::SEARCH)
-        // The one text in the player a user may select (`HAND` says none), and a control of the
-        // title bar.
-        .with_css(format!("{NO_DRAG} user-select: text;"));
+    // The one text in the player a user may select (`HAND` says none), and a control of the title
+    // bar.
+    let search = azul_appkit::edit_line::toolbar_search(
+        ids::SEARCH.as_str(),
+        s.query.as_str(),
+        "azmusic-search",
+        "azmusic-search-library",
+        (app.clone(), on_search as TextInputOnTextInputCallbackType),
+        (app.clone(), on_search_key as TextInputOnVirtualKeyDownCallbackType),
+        false,
+    )
+    .with_css(format!("{NO_DRAG} user-select: text;"));
     let status = if s.status.is_empty() {
         s.with_library(|library| page::count(library.tracks.len(), "song"))
     } else {
@@ -344,19 +344,18 @@ fn toolbar(s: &Music, app: &RefAny, look: &Look) -> Dom {
             ids::FORWARD,
             forward,
         ))
-        .with_child(
-            Dom::create_div()
-                .with_css("width: 240px; flex-shrink: 0; margin-left: 14px;")
-                .with_child(search),
-        )
         .with_child(Dom::create_div().with_css("flex-grow: 1;"))
         .with_child(
             text(
                 &status,
-                &format!("max-width: 50%; font-size: 11px; color: {};", look.muted),
+                &format!(
+                    "max-width: 40%; margin-right: 14px; font-size: 11px; color: {};",
+                    look.muted
+                ),
             )
             .with_id(ids::STATUS),
         )
+        .with_child(search)
 }
 
 // ==== The sidebar ====
@@ -1603,6 +1602,21 @@ extern "C" fn on_forward(mut data: RefAny, _info: CallbackInfo) -> Update {
     }
 }
 
+/// Sets the text of the search: the results page while it holds text, back where it was when emptied.
+fn apply_query(s: &mut Music, query: &str) {
+    s.query = query.to_string();
+    if query.trim().is_empty() {
+        if s.view == View::Search && !app::go_back(s) {
+            app::go(s, View::RecentlyAdded, false);
+        }
+    } else if s.view != View::Search {
+        app::go(s, View::Search, true);
+    } else {
+        s.selected = None;
+        s.hover = Hover::None;
+    }
+}
+
 /// The search field: the results page while it holds text, back where it was when emptied.
 extern "C" fn on_search(
     mut data: RefAny,
@@ -1612,23 +1626,38 @@ extern "C" fn on_search(
     let query = state.get_text().as_str().to_string();
     let update = match data.downcast_mut::<Music>() {
         Some(mut s) => {
-            s.query = query.clone();
-            if query.trim().is_empty() {
-                if s.view == View::Search && !app::go_back(&mut s) {
-                    app::go(&mut s, View::RecentlyAdded, false);
-                }
-            } else if s.view != View::Search {
-                app::go(&mut s, View::Search, true);
-            } else {
-                s.selected = None;
-                s.hover = Hover::None;
-            }
+            apply_query(&mut s, &query);
             let found = s.with_library(|library| library.search(&query).len());
             println!("AZMUSIC_SEARCH {found}");
             Update::RefreshDom
         }
         None => Update::DoNothing,
     };
+    OnTextInputReturn {
+        update,
+        valid: TextInputValid::Yes,
+    }
+}
+
+/// Escape empties the search, as deleting its text does.
+extern "C" fn on_search_key(
+    mut data: RefAny,
+    mut info: CallbackInfo,
+    _state: TextInputState,
+) -> OnTextInputReturn {
+    let escape = info
+        .get_current_keyboard_state()
+        .current_virtual_keycode
+        .into_option()
+        == Some(VirtualKeyCode::Escape);
+    let mut update = Update::DoNothing;
+    if escape {
+        if let Some(mut s) = data.downcast_mut::<Music>() {
+            apply_query(&mut s, "");
+            update = Update::RefreshDom;
+        }
+        azul_appkit::edit_line::clear_field(&mut info, ids::SEARCH.as_str());
+    }
     OnTextInputReturn {
         update,
         valid: TextInputValid::Yes,
