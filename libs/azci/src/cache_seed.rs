@@ -1161,6 +1161,68 @@ pub fn before_step(project: &Path, out: &Path) -> (Vec<(String, String)>, Vec<St
     }
 }
 
+/// Where a guest sees the seeded files of its run.
+pub const GUEST_SEED: &str = "/seed";
+
+/// A new folder for the seeded files of one run below `root` (made if it is missing): its name holds the process and the time, and a
+/// folder that exists already is refused, so no run uses the folder of another.
+pub fn run_folder(root: &Path) -> Result<PathBuf, String> {
+    crate::private::make_folder(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let folder = root.join(format!("{}-{nanos}", std::process::id()));
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    fs::canonicalize(&folder).map_err(|e| format!("{}: {e}", folder.display()))
+}
+
+/// Takes the write bits from every file and folder below `folder` (files 0444, folders 0555; links stay as they are). A guest that
+/// runs as the user of the node can still change the mode, so this is the guard until the engine mounts a volume read-only.
+pub fn make_read_only(folder: &Path) -> Result<(), String> {
+    set_modes(folder, 0o444, 0o555)
+}
+
+/// Removes a folder made by [`run_folder`] with everything below it, unread: the modes are restored first. A path that is not below
+/// `root` is refused.
+pub fn remove_run_folder(root: &Path, folder: &Path) -> Result<(), String> {
+    if folder == root || !folder.starts_with(root) {
+        return Err(format!("{}: not a folder of a run below {}", folder.display(), root.display()));
+    }
+    set_modes(folder, 0o600, 0o700)?;
+    fs::remove_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))
+}
+
+#[cfg(unix)]
+fn set_modes(at: &Path, file: u32, folder: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::symlink_metadata(at).map_err(|e| format!("{}: {e}", at.display()))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        // the folder must be open to be listed, and closed (or opened) last
+        fs::set_permissions(at, fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", at.display()))?;
+        for item in fs::read_dir(at).map_err(|e| format!("{}: {e}", at.display()))? {
+            set_modes(&item.map_err(|e| format!("{}: {e}", at.display()))?.path(), file, folder)?;
+        }
+        fs::set_permissions(at, fs::Permissions::from_mode(folder)).map_err(|e| format!("{}: {e}", at.display()))
+    } else {
+        fs::set_permissions(at, fs::Permissions::from_mode(file)).map_err(|e| format!("{}: {e}", at.display()))
+    }
+}
+
+#[cfg(not(unix))]
+fn set_modes(_at: &Path, _file: u32, _folder: u32) -> Result<(), String> {
+    Ok(())
+}
+
+/// The variables of a host run as the guest sees them: the folder of the seeded files is [`GUEST_SEED`] there.
+pub fn for_guest(folder: &Path, env: &[(String, String)]) -> Vec<(String, String)> {
+    let host = folder.display().to_string();
+    env.iter().map(|(name, value)| (name.clone(), value.replace(&host, GUEST_SEED))).collect()
+}
+
 /// `azci cache materialize --dir PROJECT --out DIR [--cache-dir DIR]`: the counts and the skipped items go to standard error, the
 /// environment lines to standard output, so that `>> "$GITHUB_ENV"` takes them as they are.
 pub fn materialize_command(args: &[String]) -> Result<u8, String> {

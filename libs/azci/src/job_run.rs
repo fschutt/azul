@@ -402,6 +402,8 @@ pub trait Exec {
     fn begin(&mut self, _total: usize) {}
     /// A step has ended (also one that was left out): whoever follows the job may be told.
     fn progress(&mut self, _report: &StepReport) {}
+    /// The seeded files of this run are in `folder` of the host: a guest gets it at `/seed` for the steps that follow.
+    fn seeded(&mut self, _folder: &Path) {}
 }
 
 /// The limit of a step as the text of a report.
@@ -453,6 +455,10 @@ pub struct GuestExec<'a> {
 impl Exec for GuestExec<'_> {
     fn place(&self) -> Place {
         Place::Guest
+    }
+
+    fn seeded(&mut self, folder: &Path) {
+        self.like.seed = Some(folder.to_path_buf());
     }
 
     fn work(&self) -> PathBuf {
@@ -933,8 +939,8 @@ pub struct Options {
     pub dircache: Option<PathBuf>,
     /// Every restore of the directory cache is a miss.
     pub no_cache: bool,
-    /// The folder the files of the seed cache are written to before the first program step of a native job (the lock files of the job
-    /// pick them); without it nothing is written.
+    /// The folder below which each run makes a folder of its own for the files of the seed cache, written before the first program
+    /// step of a job (the lock files of the job pick them); without it nothing is written.
     pub seed_out: Option<PathBuf>,
     /// What each restore step of the step cache said ahead of the first step: the place of the step in the plan and the line.
     pub restored: Vec<(usize, String)>,
@@ -1077,6 +1083,8 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
     let mut saves: Vec<(String, Vec<String>, usize)> = Vec::new();
     // the variables that point the tools of the steps to the seeded files, found before the first step that runs a program
     let mut seeded: Option<Vec<(String, String)>> = None;
+    // the folder of this run below `options.seed_out`; it is removed unread when the steps are done
+    let mut seed_folder: Option<PathBuf> = None;
     exec.begin(plan.steps.len());
     for planned in &plan.steps {
         let halted = stopped.clone();
@@ -1182,8 +1190,8 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                     }
                     (too_big, _) => {
                         let mut seed_note = String::new();
-                        if let (Some(out), Place::Native, false, None) = (&options.seed_out, place, options.no_cache, &seeded) {
-                            let (found, lines) = crate::cache_seed::before_step(&work, out);
+                        if let (Some(root), false, None) = (&options.seed_out, options.no_cache, &seeded) {
+                            let (found, lines) = seed_before_step(exec, root, &work, place, &mut seed_folder);
                             for text in &lines {
                                 crate::say(text);
                             }
@@ -1230,6 +1238,11 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
             }
         }
     }
+    if let (Some(root), Some(folder)) = (&options.seed_out, &seed_folder) {
+        if let Err(why) = crate::cache_seed::remove_run_folder(root, folder) {
+            crate::say(&format!("seed: the folder of this run stays: {why}"));
+        }
+    }
     let blockers = blockers_of(&steps, plan, found, job, &lanes);
     Report {
         job: job.id.clone(),
@@ -1240,6 +1253,27 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
         unresolved: plan.unresolved.clone(),
         wall_ms: began.elapsed().as_millis() as u64,
         caches,
+    }
+}
+
+/// The seeded files for the steps of a job: a folder of this run, the files the lock files of `work` pick, and for a guest the folder
+/// set read-only and its variables in the paths of the guest. A failure is a line and no variables.
+fn seed_before_step(exec: &mut dyn Exec, root: &Path, work: &Path, place: Place, made: &mut Option<PathBuf>) -> (Vec<(String, String)>, Vec<String>) {
+    let folder = match crate::cache_seed::run_folder(root) {
+        Ok(folder) => folder,
+        Err(why) => return (Vec::new(), vec![format!("seed: skipped: {why}")]),
+    };
+    *made = Some(folder.clone());
+    let (found, lines) = crate::cache_seed::before_step(work, &folder);
+    if place == Place::Native || found.is_empty() {
+        return (found, lines);
+    }
+    match crate::cache_seed::make_read_only(&folder) {
+        Ok(()) => {
+            exec.seeded(&folder);
+            (crate::cache_seed::for_guest(&folder, &found), lines)
+        }
+        Err(why) => (Vec::new(), vec![format!("seed: skipped: {why}")]),
     }
 }
 
@@ -1746,12 +1780,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let mut exec = NativeExec::new(checkout).with_owner(owner).with_jobserver(jobserver);
-        // the files of the seed cache that the lock files of the job pick are written to a folder of this run, and the folder goes with it
-        let seed_out = store.root.join("seed-out").join(std::process::id().to_string());
-        options.seed_out = Some(seed_out.clone());
-        let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted);
-        let _ = fs::remove_dir_all(&seed_out);
-        report?
+        options.seed_out = Some(store.root.join("seed-out"));
+        run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
     } else {
         let wasmer = runner::announced(store)?;
         for (package, step) in packages_wanted(&plan, &like.packages) {
@@ -1770,6 +1800,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
         let mut exec = GuestExec { store, workspace, like, last: None };
+        options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
         exec.workspace.finish(!report.failed());
         report

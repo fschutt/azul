@@ -105,6 +105,9 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     for (name, value) in variables {
         args.extend(["--env".to_string(), format!("{name}={value}")]);
     }
+    if let Some(seed) = &spec.seed {
+        args.extend(["--volume".to_string(), format!("{}:{}", seed.display(), crate::cache_seed::GUEST_SEED)]);
+    }
     if let Some(work) = work {
         args.extend([
             "--volume".to_string(),

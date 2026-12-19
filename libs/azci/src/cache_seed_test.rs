@@ -485,3 +485,80 @@ fn before_a_step_an_out_folder_that_cannot_be_made_is_one_line_and_no_variables(
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("seed: skipped: "), "{lines:?}");
 }
+
+#[test]
+fn each_run_gets_a_folder_of_its_own_and_an_existing_folder_is_never_taken() {
+    let dir = folder("run-folder");
+    let root = dir.join("seed-out");
+    let (a, b) = (run_folder(&root).unwrap(), run_folder(&root).unwrap());
+    assert_ne!(a, b);
+    assert!(a.is_dir() && b.is_dir() && a.starts_with(fs::canonicalize(&root).unwrap()));
+    assert_eq!(fs::read_dir(&a).unwrap().count(), 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    // a folder that is there already is refused by the way it is made
+    assert!(fs::DirBuilder::new().create(&a).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_folder_of_a_guest_is_read_only_and_goes_unread_with_its_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("read-only");
+    let root = dir.join("seed-out");
+    let run = run_folder(&root).unwrap();
+    put(&run.join("gomod/x/@v/v1.zip"), b"zip");
+    make_read_only(&run).unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&run), mode(&run.join("gomod/x/@v")), mode(&run.join("gomod/x/@v/v1.zip"))), (0o555, 0o555, 0o444));
+    // removed with its files, below the root only
+    remove_run_folder(&root, &run).unwrap();
+    assert!(!run.exists());
+    assert!(remove_run_folder(&root, &root).is_err());
+    assert!(remove_run_folder(&root, &dir).is_err());
+}
+
+#[test]
+fn the_variables_of_a_guest_name_the_folder_at_seed() {
+    let run = Path::new("/store/seed-out/7-9");
+    let env = vec![("GOPROXY".to_string(), "file:///store/seed-out/7-9/gomod,https://proxy.golang.org,direct".to_string())];
+    assert_eq!(for_guest(run, &env), [("GOPROXY".to_string(), "file:///seed/gomod,https://proxy.golang.org,direct".to_string())]);
+}
+
+#[test]
+fn a_file_of_the_cache_that_differs_from_its_hash_is_refused_and_nothing_of_it_is_written() {
+    let dir = folder("pin-before-mount");
+    let download = go_download(&dir);
+    let cache_dir = dir.join("cache");
+    let chain = chain_in(&cache_dir);
+    assert_eq!(seed(Kind::GoMod, CAMELCASE_SUM, &download, &chain, "pool", 7).unwrap().stored, 1);
+    // another file takes the place of the zip in the cache folder
+    let mut changed = 0;
+    let mut stack = vec![cache_dir.clone()];
+    while let Some(at) = stack.pop() {
+        for item in fs::read_dir(&at).unwrap().flatten() {
+            let path = item.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if fs::read(&path).is_ok_and(|bytes| bytes == CAMELCASE_ZIP) {
+                fs::write(&path, b"other bytes").unwrap();
+                changed += 1;
+            }
+        }
+    }
+    if changed == 0 {
+        eprintln!("skipped: the store keeps the files in another form than the bytes of the zip");
+        return;
+    }
+    let project = dir.join("project");
+    put(&project.join("go.sum"), CAMELCASE_SUM.as_bytes());
+    let out = dir.join("out");
+    let report = materialize(&project, &out, "pool", &|_kind: Kind| Ok(chain_in(&cache_dir))).unwrap();
+    assert_eq!(report.tallies["gomod"].written, 0, "{:?}", report.lines);
+    assert_eq!(report.tallies["gomod"].refused + report.tallies["gomod"].misses, 1, "{:?}", report.lines);
+    assert!(!out.join("gomod/github.com/fatih/camelcase/@v/v1.0.0.zip").exists());
+    assert!(report.env.is_empty());
+}

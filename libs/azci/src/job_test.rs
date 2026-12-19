@@ -36,6 +36,7 @@ fn spec_keeps_a_command_of_several_lines() {
             digest: format!("sha384:{}", "a".repeat(96)),
             package: true,
         }],
+        seed: None,
     };
     assert_eq!(Spec::parse(&spec.to_text()), spec);
     let plain = Spec { command: "use=x".to_string(), ..Spec::default() };

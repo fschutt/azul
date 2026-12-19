@@ -272,6 +272,9 @@ pub struct Spec {
     pub variables: Vec<(String, String)>,
     /// Tools of the tool store (`--tool`).
     pub tools: Vec<Used>,
+    /// A folder of the host that the guest sees at `/seed` (the seeded files of this run). It stays on this node: the text of a spec
+    /// leaves it out.
+    pub seed: Option<PathBuf>,
 }
 
 impl Spec {
