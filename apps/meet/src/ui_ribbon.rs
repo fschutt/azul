@@ -188,8 +188,8 @@ pub(crate) fn ribbon(view: &CallView, app: &RefAny, actions: &Actions, strip: &u
         .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Both })
         // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
         .with_content_inset(strip.content_inset)
-        // the window's ONE chevron at the left end of a phone's tab row folds the band away
-        .with_content_toggle(phone)
+        // the window's ONE chevron folds the band away
+        .with_content_toggle(true)
         .with_available_width(strip.width)
         .dom_desktop()
         .with_id(ids::RIBBON)
