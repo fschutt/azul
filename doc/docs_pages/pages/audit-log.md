@@ -1,0 +1,52 @@
+# A log that can be checked
+
+## What it is
+
+Every write and every refusal of a page goes into a log. AzWorkspace shows it. The log says if someone changed it.
+
+## How it works
+
+Each line is chained to the line before it. The header of the screen says `chain intact up to N` when the chain is whole. Verify checks the chain again. A line has a time, the statement, the decision (`allowed` or `refused`), the reason and the number of rows.
+
+## Set up
+
+1. In AzWorkspace open the page and choose Audit.
+2. Read the lines. Choose Verify to check the chain.
+3. Choose Export JSON or Export CSV to keep a copy.
+
+```text
+Audit                          shop     chain intact up to 4,212
+
+  time    statement     decision   reason            rows
+  14:02   add_order     allowed                      1
+  14:03   drop_orders   refused    not on the list   0
+
+  [ Verify ]   [ Export JSON ]   [ Export CSV ]
+```
+
+<!-- scene: pages-audit-log -->
+
+## Use it
+
+- Find out why a visitor saw an error: look for a `refused` line at that time.
+- Hand the export to an auditor. The chain tells them whether the log was changed.
+
+## Reference
+
+- Columns: time, statement, decision, reason, rows.
+- Decisions: `allowed`, `refused`. Reason example: `not on the list`.
+- Buttons: Verify, Export JSON, Export CSV.
+
+## Limits
+
+- The log holds writes and refusals.
+
+## Works with
+
+- [A database for a page](/pages/proxy/docs/database): the statements that are logged.
+- [Who may visit](/pages/proxy/docs/access): sign-in decisions.
+- [AzWorkspace](/pages/proxy/docs/workspace): the Audit screen.
+
+## More
+
+Back to the [Page Proxy documentation](/pages/proxy/docs).
