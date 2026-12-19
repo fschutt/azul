@@ -11,7 +11,7 @@ A page is a `.sdt` file that you copied into the folder `~/.azlin/pages`. A page
 - Link: the page is served from its share link. It has no machine and no address of its own.
 - Proxy: your own servers serve the page under your address. They keep the files in memory, ready to send.
 
-The section has three tabs: Pages, Pages VMs and Share links. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
+The section has three sub-pages, each a row in the sidebar: Pages, Pages VMs and Share links. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
 
 The page says what the servers hold from the last look. Check now asks the servers again. Every call to the servers is followed by a look, so the page shows what the servers hold and not what the window hoped for.
 
@@ -23,7 +23,7 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 3. For a Link page, open the page, choose Share link, and paste the whole link. The key after the `#` is kept in the key store of this device. The page shows only the end of the key.
 
-4. For a Proxy page, add a Pages VM on the Pages VMs tab, the way you added the mail server. Then open the page, choose Set the address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS lines for it, with a Copy the lines button. Put them in the DNS of your domain.
+4. For a Proxy page, add a Pages VM on the sub-page Pages VMs, the way you added the mail server. Then open the page, choose Set the address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS lines for it, with a Copy the lines button. Put them in the DNS of your domain.
 
 5. Put a version on the servers: open the page and choose Deploy. Choose A folder or A .sdt file and type the path. The first version goes live right away. For a later version choose Keep it back until I roll it out, and the servers hold the version while visitors keep the live one.
 

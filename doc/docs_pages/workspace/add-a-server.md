@@ -7,7 +7,7 @@ A server is a small computer that is always on and that Workspace looks after ov
 An SSH key is like a house key that fits only your server. Workspace makes the pair, shows you the public half to give to the server, and keeps the other half on this computer. The first time it connects, the server shows a code, its host key. You compare that code with the one in your server company's dashboard and confirm it. Workspace remembers the code. When it changes, Workspace stops and warns you.
 
 ## Set up
-1. Open Servers, tab Servers, and press "Add a server". On a phone the form opens as a bottom sheet.
+1. Open Servers, sub-page Servers, and press "Add a server". On a phone the form opens as a bottom sheet.
 2. Fill in Name, for example `mail1`, Its address, for example `203.0.113.10`, User name, for example `root`, and Port, `22` by default.
 3. Under "What is it for?" pick Mail, Web pages or Runner.
 4. Choose the key. "Make a key for me" makes a new pair. "Use my own key" opens a field for the private key; it stays on this computer, outside the workspace file. A key with a passphrase, a PuTTY key and a public key are refused with a sentence that says what to do.
@@ -20,7 +20,7 @@ An SSH key is like a house key that fits only your server. Workspace makes the p
 ## Use it
 Open a server in the list to see "What is set up" and "How it is": the mail program, the service, the open ports, the certificate and the free disk. Check now refreshes it. Each finding is Fine, Needs a look or Needs a change, with the button that fixes it, for example "Restart it" or "Open the doors".
 
-The tabs next to Servers:
+The sub-pages of Servers, in the sidebar:
 - Versions shows the installed and the newest version of the mail program, the sync program, the operating system with its waiting updates and the command to copy, and the certificate. "What changed" opens the release notes.
 - Keys lists the keys Workspace keeps: the public half to copy, and the code of each server.
 - Activity lists what was done, newest first.

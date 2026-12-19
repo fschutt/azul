@@ -13,8 +13,8 @@ Membership goes up: a person in a group inside is also in the groups above. Righ
 A control that you may not press is shown dim with the reason, for example "Your role does not allow this here."
 
 ## Set up
-1. Add the people. Under Mail, tab Mailboxes, press "Add a person", type Name `Dora Weiss` and the address before the @, and press Add. The people then appear under People, tab People, each with a role, groups and the state of the mailbox.
-2. Open the tab Groups and press "New group". Choose the Kind, type the Name, for example `Engineering`, and press "Make the group".
+1. Add the people. Under Mail, sub-page Mailboxes, press "Add a person", type Name `Dora Weiss` and the address before the @, and press Add. The people then appear under People, sub-page People, each with a role, groups and the state of the mailbox.
+2. Open the sub-page Groups and press "New group". Choose the Kind, type the Name, for example `Engineering`, and press "Make the group".
 3. Open Engineering and press "Add group inside". Make a team `Docs team`, then a project `Release 2.0`.
 4. Open `Docs team` and press "Add person". Search by name or address, pick Dora, choose the Role in the group (Member, Admin or Owner) and Until: No end day, 7 days, 30 days, 90 days or A year. Press "Add person". Naming an admin or an owner needs an owner of the group.
 5. A project has an end day. Pick it with the buttons: In 30 days, In 90 days, In a year, or No end day. The member's own end day shows as "until 10 Mar".
@@ -32,7 +32,7 @@ Archive hides a group and Restore brings it back. An empty group can be deleted.
 
 To remove a person press "Remove this person". The sheet lists every effect before anything happens: stop the sign-ins, take the person out of their groups, give groups they alone own to another owner, change the keys of those groups. The files and mail of the person stay where they are. The person can be invited again.
 
-The tab Permissions is read only. It lists what each workspace role may do, what each role in a group may do, and four notes.
+The sub-page Permissions is read only. It lists what each workspace role may do, what each role in a group may do, and four notes.
 
 ## Reference
 Workspace roles: Owner, Administrator, Member, Guest.

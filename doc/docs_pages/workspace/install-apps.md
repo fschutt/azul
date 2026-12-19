@@ -18,25 +18,25 @@ Every app is fetched from its update source and checked against its signature be
 <!-- scene: install-apps-wizard -->
 
 ## Use it
-Open Updates, tab Apps. Each row shows App, Installed, Available, Channel, Size and Last updated.
+Open Updates, sub-page Apps. Each row shows App, Installed, Available, Channel, Size and Last updated.
 - Press "Check for updates" to look now.
 - Press Update on one row, or "Update all (3)" for every app that has an update.
 - Press "Revert to 1.4.2" to go back one version. That version is skipped from now on and a newer one is offered again.
 - Press Uninstall and confirm. The app and its previous version are removed. Your documents and settings stay where they are.
 
-Open the tab Channel to switch between Stable and Beta, to choose the install folder and to read the signature check. Every release must be signed by Azlin's update key.
+Open the sub-page Channel to switch between Stable and Beta, to choose the install folder and to read the signature check. Every release must be signed by Azlin's update key.
 
 An app installed by a package manager shows "Update through <manager>" with the command to copy. An app installed for every user of the computer is shown as read only.
 
 ## Reference
 Buttons: Check for updates, Update all, Update, Revert to, Uninstall, Copy.
 Channels: Stable, Beta.
-Settings on the Channel tab: Channel for every app and for each app, Install folder, Update source, Signature check, Rollout group, Background updates.
+Settings on the sub-page Channel: Channel for every app and for each app, Install folder, Update source, Signature check, Rollout group, Background updates.
 Rollout group: a number from 1 to 100 per computer. A release reaches the groups in stages.
-The settings are kept in a file whose path the Channel tab shows.
+The settings are kept in a file whose path the sub-page Channel shows.
 
 ## Limits
-Updates need an update source, a web address that starts with https://. The Channel tab shows "none" until one is set. A build without the update signing key shows "Updates are not available in this build".
+Updates need an update source, a web address that starts with https://. The sub-page Channel shows "none" until one is set. A build without the update signing key shows "Updates are not available in this build".
 The install folder must be one you can write to.
 
 ## Works with

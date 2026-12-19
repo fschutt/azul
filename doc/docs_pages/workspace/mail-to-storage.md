@@ -7,8 +7,8 @@ Mail to your storage keeps a safe copy of the mail of every mailbox in your stor
 Mail stays on your server. When storage is linked, the copy program on the server uploads each message. A message is deleted from the server only after the storage has it and the wait you chose has passed. A mail app that talks to the server over IMAP then sees only what is still on the server. Your mail stays in the storage.
 
 ## Set up
-1. Open Settings, tab Storage. "Where is your storage?" asks for the Storage server, with `storage.azlin.io` as the default, and an optional Team drive ID. The answer is saved on this computer only.
-2. Open Mail, tab Sync. With no storage the page says "Your mail stays on your server only. If the server is lost, the mail is lost." Press "Add storage".
+1. Open Settings, sub-page Storage. "Where is your storage?" asks for the Storage server, with `storage.azlin.io` as the default, and an optional Team drive ID. The answer is saved on this computer only.
+2. Open Mail, sub-page Sync. With no storage the page says "Your mail stays on your server only. If the server is lost, the mail is lost." Press "Add storage".
 3. The page "Copy to your drive" asks for three things: Bucket, for example `mail-drops`, Region, `auto` by default, and the public key of the drive. You can paste the text of `drop.json` in the key field. Optionally add the Folder of the drive on this computer. Press Save.
 4. Press "Set up the copy". The steps install the programs that move your mail, write the names of your domain, link the server to your drive and start the two services, then write the rules for the sync. Each step says how it is undone.
 5. The page shows when the copy runs: per mailbox the counts of copied, checked, deleted and kept messages and the last lines of the log. "Copy the log" puts it on the clipboard.
@@ -23,7 +23,7 @@ The first time the copy program finds mail that was on the server before the cop
 Press "Run the steps again" to repeat the setup, Change to edit the inputs and Remove to forget them. The server keeps what it has.
 
 ## Reference
-Tab: Mail, Sync. Settings: Settings, Storage.
+Sub-page: Mail, Sync. Settings: Settings, Storage.
 Inputs: Bucket, Region, public key of the drive, Folder of the drive on this computer.
 Waits: No wait, 1 hour, 24 hours, 7 days, 30 days.
 Buttons: Add storage, Set up the copy, Run the steps again, Change, Remove, Stop deleting, Go on deleting, Copy the log.

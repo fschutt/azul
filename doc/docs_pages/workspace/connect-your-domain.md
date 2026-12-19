@@ -15,7 +15,7 @@ Every line has a state: Found, Waiting, Missing, Optional, Needs a change. Works
 ## Set up
 1. Open Domains and press "Add a domain". Type the part after the @ of your mail address, `example.com`, and press Add.
 2. If you have no domain yet, press "Get a domain": type a name and Azlin asks the registry first. A free name can be bought at Cloudflare or Epik with your own key; the price is shown and you confirm before anything is bought. Otherwise the page checks a few names and opens the seller's page.
-3. Open the domain, tab Names. The card says "Names kept at Namecheap" or the provider that was found, with the table of lines: Name, Type, Should be, State.
+3. Open the domain, sub-page Names. The card says "Names kept at Namecheap" or the provider that was found, with the table of lines: Name, Type, Should be, State.
 4. Add the lines the way the page offers:
    - "Continue to <provider>": a window shows the provider's own page. Log in, press Approve, then press "I added them". "Open in my browser instead" opens it outside the app.
    - At Cloudflare: make a key at My Profile, API Tokens, Create token, with the template "Edit zone DNS" for only this domain. Paste it in "Key from Cloudflare", press "Check the key", then "Add the lines". The result reads for example "7 lines added, 1 was already right".

@@ -1,13 +1,13 @@
 # Send mail reliably
 
 ## What it is
-A mail server that can receive mail needs one more thing to send it: an open outgoing port 25, or a relay that sends for it. The Sending tab of Mail checks the port, helps you ask your server company to open it, and switches a domain to a relay.
+A mail server that can receive mail needs one more thing to send it: an open outgoing port 25, or a relay that sends for it. The sub-page Sending of Mail checks the port, helps you ask your server company to open it, and switches a domain to a relay.
 
 ## How it works
 Most providers close outgoing port 25 on a new server to stop spam, and open it when you ask. Azlin connects to your server and tests port 25 against a few big mail hosts without sending mail. The answer is one of: open, shut, could not tell, server not reached. A relay is a company that sends your mail from its own addresses. It sees every message, it costs money and it has its own signup.
 
 ## Set up
-Open Mail, tab Sending.
+Open Mail, sub-page Sending.
 1. Press Check now. The page asks "Can this server send mail?". If port 25 is open, the page says the server can send mail and there is nothing more to do.
 2. If it is shut, the page says the server can receive mail but cannot send yet. Under "Where does your server run?" pick your provider, for example Linode or Hetzner.
 3. The page shows what the provider asks for, the ticket text in English, and the link to the provider's support page. Fill Server purpose, Your first and last name and Messages a day, for example `200`.
