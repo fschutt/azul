@@ -96,7 +96,7 @@ Merge duplicates opens the merge screen at the first of the three pairs of possi
 3. Merged: one contact fewer, the status line names the one that stayed
 4. Not a duplicate: the pair is dismissed for good
 
-## contacts_desktop_status_line_links_to_the_duplicates
+## contacts_desktop_a_notice_comes_after_copy_vcard
 
 The footer exists only while there is something to say: with the 300 sample contacts and their possible duplicates no bar stands at the foot (the count is in the list's heading and the duplicates are the rail's badge); Copy vCard says whose card is on the clipboard and the bar stands with those words.
 
