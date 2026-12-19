@@ -192,10 +192,12 @@ fn open_the_way(root: &Path, version_dir: &Path, group: u32) -> Result<(), Strin
 struct Done {
     lines: Vec<String>,
     starting: bool,
+    /// The version that is ready and live in the runner after this look, when the picture asks for one.
+    live_ready: Option<u64>,
 }
 
 fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
-    let mut done = Done { lines: Vec::new(), starting: false };
+    let mut done = Done { lines: Vec::new(), starting: false, live_ready: None };
     let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(done) };
     let (running, live) = known(link, &host)?;
     let group = names_of(store.proxy_root()).and_then(|names| bridge::group_id(&names.user()));
@@ -211,9 +213,12 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
             }
             Some("draining" | "failed") => continue,
             Some("ready") => {
-                if *mode == AppMode::Live && live != Some(version) {
-                    link.switch(&host, version).map_err(|note| format!("app runner: {note}"))?;
-                    done.lines.push(format!("app: version {version} of {host} is live in the runner"));
+                if *mode == AppMode::Live {
+                    if live != Some(version) {
+                        link.switch(&host, version).map_err(|note| format!("app runner: {note}"))?;
+                        done.lines.push(format!("app: version {version} of {host} is live in the runner"));
+                    }
+                    done.live_ready = Some(version);
                 }
                 continue;
             }
@@ -246,7 +251,7 @@ fn stop_unshown(link: &Link, host: &str, running: &[(u64, String)], shown: &BTre
 /// A site whose live version has no app (it was one with an app before): the versions that the runner still has for it are stopped. A
 /// proxy that has no runner socket, or a site that was never there, has no work here.
 fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
-    let mut done = Done { lines: Vec::new(), starting: false };
+    let mut done = Done { lines: Vec::new(), starting: false, live_ready: None };
     let Some(host) = shared.get().and_then(|live| host_of(&live)) else { return Ok(done) };
     let socket = socket_for(store.proxy_root());
     if fs::metadata(&socket).is_err() {
@@ -263,11 +268,14 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
 pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &mut dyn FnMut(&str)) -> bool {
     let list = wanted(shared, now);
     let result = if list.is_empty() { release(store, shared) } else { pass(store, &Link::new(socket_for(store.proxy_root())), &list) };
-    match result {
+    let starting = match result {
         Ok(done) => {
             last.clear();
             for line in done.lines {
                 log(&line);
+            }
+            if let Some(version) = done.live_ready {
+                warm(store, shared, version, now);
             }
             done.starting
         }
@@ -278,7 +286,95 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             }
             false
         }
+    };
+    for note in shared.app_cache.take_notes() {
+        log(&note);
     }
+    starting
+}
+
+/// The headers that the proxy adds to a page that it may keep: the ones every answer of the site has, and HSTS over https.
+fn kept_headers(site: &Site, secure: bool) -> Vec<(String, String)> {
+    let mut added: Vec<(String, String)> = site.always().to_vec();
+    if secure {
+        added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
+    }
+    added
+}
+
+/// How long the proxy waits for one answer of the app of `site`.
+fn wait_of(site: &Site) -> Duration {
+    site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(Duration::from_secs(65), |run| Duration::from_secs(run.limits.request_seconds.saturating_add(5)))
+}
+
+/// After `version` went live for everybody in the runner (no share is on): fetches each path of `[app_cache] warm` once, one after the
+/// other, in a thread of its own, as a visitor without cookies asks for it, so that the first visitor finds the page kept. The rollout does
+/// not wait for it, and a path that fails is named in its one line of the log ([`appcache::Cache::take_notes`]). The fetch stops when
+/// another version goes live. The key has the scheme of the visitors: https for a site that has a certificate.
+fn warm(store: &Store, shared: &Shared, version: u64, now: u64) {
+    if shared.picture().split.is_some() {
+        return;
+    }
+    shared.app_cache.live(version);
+    let Some(site) = shared.get().filter(|live| live.version == version) else { return };
+    let Some(rule) = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|rule| !rule.warm.is_empty()).cloned() else { return };
+    let Some(host) = host_of(&site) else { return };
+    if !shared.app_cache.claim_warm(version) {
+        return;
+    }
+    let cache = Arc::clone(&shared.app_cache);
+    let socket = socket_for(store.proxy_root());
+    let secure = store.bundle_file().is_file();
+    let started = Instant::now();
+    let failed_spawn = format!("app cache: version {version} of {host}: no thread for the warm paths");
+    let spawned = std::thread::Builder::new().name("app-cache-warm".to_string()).spawn({
+        let cache = Arc::clone(&cache);
+        move || {
+            let note = warm_paths(&cache, &socket, &site, &host, &rule, secure, &|| now.saturating_add(started.elapsed().as_secs()));
+            cache.warm_done(note);
+        }
+    });
+    if spawned.is_err() {
+        cache.warm_done(failed_spawn);
+    }
+}
+
+/// Fetches the `warm` paths of `rule` for the live version `site`, one at a time; returns the line for the log.
+fn warm_paths(cache: &appcache::Cache, socket: &Path, site: &Site, host: &str, rule: &azlin_sdt::sitemeta_run::AppCache, secure: bool, clock: &dyn Fn() -> u64) -> String {
+    let version = site.version;
+    let added = kept_headers(site, secure);
+    let cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
+    let (mut kept, mut failed) = (0usize, Vec::new());
+    for path in rule.warm.iter().take(azlin_sdt::sitemeta_run::MAX_WARM) {
+        if !cache.is_live(version) {
+            failed.push(format!("stopped before {path}: another version is live"));
+            break;
+        }
+        let head = format!("GET {path} HTTP/1.1\r\nHost: {host}");
+        let (Ok(request), Ok(probe)) = (raw::read_request(&mut Cursor::new(format!("{head}\r\n\r\n")), head.len().saturating_add(4)), http::parse(head.as_bytes())) else {
+            failed.push(format!("{path} is no request"));
+            continue;
+        };
+        if !for_the_app(site, &probe, true, || false) {
+            failed.push(format!("{path} is no page of the app"));
+            continue;
+        }
+        let Some(key) = appcache::key(rule, &request, version, secure) else {
+            failed.push(format!("{path} is never kept (bypass)"));
+            continue;
+        };
+        let passed = Passed { site: host, version: None, peer: IpAddr::V4(Ipv4Addr::LOCALHOST), https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None };
+        let mut keep = appcache::Keep::new(None, cap);
+        let relayed = bridge::relay(&Link::new(socket.to_path_buf()), &request, &mut io::empty(), &mut keep, &passed);
+        if relayed.status == 200 && !relayed.refused && !keep.over && cache.store_live(rule, &key, keep.copy, clock()) {
+            kept += 1;
+        } else {
+            failed.push(format!("{path} answered {} and was not kept", relayed.status));
+        }
+    }
+    let total = rule.warm.len().min(azlin_sdt::sitemeta_run::MAX_WARM);
+    let tail = if failed.is_empty() { String::new() } else { format!("; {}", failed.join("; ")) };
+    format!("app cache: version {version} of {host}: kept {kept} of {total} warm paths{tail}")
 }
 
 /// A request that goes to an app.
@@ -325,15 +421,24 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     // keeps it, ends before its blank line).
     let probe = http::parse(format!("GET {} HTTP/1.1\r\nHost: {host}", request.target).as_bytes()).ok()?;
     let file_method = matches!(request.method.as_str(), "GET" | "HEAD");
-    match live.route(&probe.path, probe.query.as_deref()) {
-        // A path of preview_only goes to the app for a visitor who holds a preview link that is still on; everybody else gets the 403.
-        FileRoute::Denied(_) if live.preview_only(&probe.path) && rollout::holds_preview(&shared, request.header("Cookie"), now) => {}
-        FileRoute::Denied(_) | FileRoute::Redirect { .. } => return None,
-        FileRoute::File { .. } if file_method && meta.routes.statics.iter().any(|route| route.from == Source::Tree && probe.path.starts_with(&route.prefix)) => return None,
-        _ => {}
+    if !for_the_app(&live, &probe, file_method, || rollout::holds_preview(&shared, request.header("Cookie"), now)) {
+        return None;
     }
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
     Some(Claim { shared, socket, request, probe })
+}
+
+/// Whether `probe` goes to the app of `live`: no path that is denied or redirected, and for a `GET` or `HEAD` (`file_method`) no file that
+/// the proxy gives itself (`[[routes.static]]` from the tree). A path of `preview_only` goes to the app for a visitor who holds a preview
+/// link that is still on (`preview`); everybody else gets the 403.
+fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: impl FnOnce() -> bool) -> bool {
+    let Some(meta) = live.meta.as_ref() else { return false };
+    match live.route(&probe.path, probe.query.as_deref()) {
+        FileRoute::Denied(_) => live.preview_only(&probe.path) && preview(),
+        FileRoute::Redirect { .. } => false,
+        FileRoute::File { .. } if file_method && meta.routes.statics.iter().any(|route| route.from == Source::Tree && probe.path.starts_with(&route.prefix)) => false,
+        _ => true,
+    }
 }
 
 /// The wire seen from the two sides of the relay, one after the other: the reader and the writer both borrow it for the length of one call.
@@ -460,11 +565,8 @@ fn refresh_in_background(claim: &Claim, site: &Site, host: &str, rule: azlin_sdt
     let socket = claim.socket.clone();
     let host = host.to_string();
     let version = (live != Some(site.version)).then_some(site.version);
-    let wait = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(Duration::from_secs(65), |run| Duration::from_secs(run.limits.request_seconds.saturating_add(5)));
-    let mut added: Vec<(String, String)> = site.always().to_vec();
-    if secure {
-        added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
-    }
+    let wait = wait_of(site);
+    let added = kept_headers(site, secure);
     let kept_key = key.clone();
     let spawned = std::thread::Builder::new().name("app-cache-refresh".to_string()).spawn(move || {
         let passed = Passed { site: &host, version, peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), https: secure, body_cap: 0, wait, add_headers: &added, error_page: None };

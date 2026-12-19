@@ -90,7 +90,9 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   it sets no cookie, is not `private`, `no-store` or `no-cache` and fits in `max_entry_kb`. The next visitors get it from memory with
   an `Age` header for `ttl`; for `stale_while_revalidate` after it they get it while one request in the background asks the app for a
   new one. A `POST`, `PUT` or `DELETE` that the app answers under 400 drops every page of the site, and so does a new version. The
-  keys ignore the query keys of `ignore_query`; a site keeps at most `max_mb` and `max_variants_per_path` keys of one path.
+  keys ignore the query keys of `ignore_query`; a site keeps at most `max_mb` and `max_variants_per_path` keys of one path. Right
+  after a version is live for everybody, the proxy fetches each path of `warm` (at most 32) once, one at a time, as a visitor without
+  cookies, so the first visitor gets the page kept; a path that fails is named in one line of the log, and the rollout does not wait.
 * `[routes] preview_only` of a site of the kind wasix: paths that go to the app only for a browser that holds an active preview link
   (the cookie `azp-preview`); every other visitor gets 403, as for `deny`. The WordPress template names its installer there, so the
   owner installs the first version through `azproxy preview` and nobody else can.

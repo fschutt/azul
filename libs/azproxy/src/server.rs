@@ -56,13 +56,13 @@ pub struct Shared {
     previous: RwLock<Option<Arc<Site>>>,
     picture: RwLock<Arc<Picture>>,
     /// The answers of the app of the site that the proxy keeps (`[app_cache]`).
-    pub app_cache: crate::appcache::Cache,
+    pub app_cache: Arc<crate::appcache::Cache>,
 }
 
 impl Shared {
     #[must_use]
     pub fn new(site: Option<Site>) -> Shared {
-        Shared { site: RwLock::new(site.map(Arc::new)), previous: RwLock::new(None), picture: RwLock::new(Arc::new(Picture::default())), app_cache: crate::appcache::Cache::default() }
+        Shared { site: RwLock::new(site.map(Arc::new)), previous: RwLock::new(None), picture: RwLock::new(Arc::new(Picture::default())), app_cache: Arc::default() }
     }
 
     #[must_use]

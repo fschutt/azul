@@ -153,6 +153,7 @@ ignore_query = ["utm_*", "fbclid", "gclid", "msclkid", "mc_*", "_ga"]
 bypass = ["/wp-admin/*", "/wp-login.php", "/wp-comments-post.php", "/wp-json/*"]
 bypass_query = ["s", "preview", "preview_id", "preview_nonce", "replytocom", "customize_changeset_uuid"]
 allow_cookies = ["azp-bucket", "_ga*", "_gid", "_gat*", "_fbp", "_gcl_*"]
+warm = ["/", "/?p=1"]
 [health]
 path = "/azrun-health.php"
 expect = [200]
@@ -231,6 +232,7 @@ fn the_wordpress_example_of_the_design_is_read_in_full() {
     let cache = meta.app_cache.as_ref().unwrap();
     assert_eq!((cache.ttl, cache.stale_while_revalidate, cache.stale_if_error), (60, 600, 3600), "C8");
     assert_eq!(cache.allow_cookies.len(), 6);
+    assert_eq!(cache.warm, ["/", "/?p=1"]);
     assert_eq!(meta.health.as_ref().unwrap().path, "/azrun-health.php", "C7");
     assert_eq!(meta.deploy, Deploy { percent: Some(100), preview: true, first: First::Staged }, "C5 and C11");
     assert_eq!(meta.optimize.variants, [Variant::Gzip], "C13");
@@ -501,6 +503,19 @@ fn the_app_cache_never_shows_a_login_to_another_visitor() {
     }
     refused(&wp("\"_ga\"]", "\"_g*a\"]"), "sdt-toml-value", "prefix (name*) or a suffix (*name)");
     refused(&wp("bypass = [\"/wp-admin/*\"", "bypass = [\"/wp-*/admin\""), "sdt-toml-value", "star in the middle");
+}
+
+#[test]
+fn the_warm_paths_are_paths_and_at_most_32() {
+    let wp = |to: &str| WORDPRESS_EXAMPLE.replace("warm = [\"/\", \"/?p=1\"]", to);
+    assert!(ok(&wp("")).app_cache.unwrap().warm.is_empty(), "warm is optional");
+    for bad in ["warm = [\"about\"]", "warm = [\"/a b\"]", "warm = [\"/#top\"]", "warm = [\"https://x.example/\"]", "warm = [\"/\u{e4}\"]"] {
+        refused(&wp(bad), "sdt-toml-value", "a path that starts with /");
+    }
+    let most: Vec<String> = (0..32).map(|n| format!("\"/{n}\"")).collect();
+    assert_eq!(ok(&wp(&format!("warm = [{}]", most.join(", ")))).app_cache.unwrap().warm.len(), 32);
+    let over: Vec<String> = (0..33).map(|n| format!("\"/{n}\"")).collect();
+    refused(&wp(&format!("warm = [{}]", over.join(", "))), "sdt-toml-value", "33 items and the most is 32");
 }
 
 #[test]

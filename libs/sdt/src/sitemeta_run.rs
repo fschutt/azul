@@ -115,7 +115,13 @@ pub struct AppCache {
     pub bypass: Vec<String>,
     pub bypass_query: Vec<String>,
     pub allow_cookies: Vec<String>,
+    /// The paths (with their query, if any) that the proxy fetches once, as a visitor without cookies, right after a version goes live
+    /// for everybody, so that the first visitor finds the page kept. At most [`MAX_WARM`].
+    pub warm: Vec<String>,
 }
+
+/// The most paths of `[app_cache] warm`.
+pub const MAX_WARM: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rate {
@@ -182,7 +188,7 @@ pub(crate) static HEALTH_KEYS: [(&str, &str); 5] = [
     ("interval_seconds", "interval_seconds = 30"),
     ("fail_after", "fail_after = 3"),
 ];
-pub(crate) static APP_CACHE_KEYS: [(&str, &str); 10] = [
+pub(crate) static APP_CACHE_KEYS: [(&str, &str); 11] = [
     ("ttl", "ttl = \"60s\""),
     ("stale_while_revalidate", "stale_while_revalidate = \"10m\""),
     ("stale_if_error", "stale_if_error = \"1h\""),
@@ -193,6 +199,7 @@ pub(crate) static APP_CACHE_KEYS: [(&str, &str); 10] = [
     ("bypass", "bypass = [\"/wp-admin/*\"]"),
     ("bypass_query", "bypass_query = [\"s\"]"),
     ("allow_cookies", "allow_cookies = [\"_ga*\"]"),
+    ("warm", "warm = [\"/\"]"),
 ];
 pub(crate) static LIMIT_KEYS: [(&str, &str); 5] = [
     ("match", "match = \"/wp-login.php\""),
@@ -576,6 +583,12 @@ pub(crate) fn parse_app_cache(rd: &Rd<'_>) -> Result<AppCache> {
     let bypass_query = list("bypass_query", 64)?;
     let allow_cookies = list("allow_cookies", 64)?;
     let bypass = list("bypass", 256)?;
+    let warm = list("warm", MAX_WARM)?;
+    for path in &warm {
+        if !path.starts_with('/') || path.contains(['#', ' ', '\\']) || !path.is_ascii() {
+            return Err(rd.fail("sdt-toml-value", "warm", format!("{path:?} is a path that starts with / (with a query if the page needs one), in ASCII, without spaces and without #")));
+        }
+    }
     glob_ok(rd, "ignore_query", &ignore_query)?;
     glob_ok(rd, "bypass_query", &bypass_query)?;
     glob_ok(rd, "allow_cookies", &allow_cookies)?;
@@ -598,6 +611,7 @@ pub(crate) fn parse_app_cache(rd: &Rd<'_>) -> Result<AppCache> {
         bypass,
         bypass_query,
         allow_cookies,
+        warm,
     })
 }
 

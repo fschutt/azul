@@ -439,6 +439,62 @@ fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
     handle.join().unwrap();
 }
 
+/// `[app_cache] warm`: when a version is live for everybody in the runner, the proxy fetches each warm path once as a visitor without
+/// cookies, so the first visitor after the rollout gets the kept page and the app is not asked again. A path that is no page of the app is
+/// named in the one line of the log, and the next look does not fetch again.
+#[test]
+fn a_warm_path_is_kept_before_the_first_visitor_asks_for_it() {
+    let dir = TempDir::new("app");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\nignore_query = [\"utm_*\"]\nwarm = [\"/page/home\", \"/static/a.css\", \"/xmlrpc.php\", \"/page/two?b=2&utm_source=x&a=1\"]\n", wasix_text());
+    let site = version_of(&dir, 1, &text);
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
+    let shared = Arc::new(Shared::new(Some(site)));
+    let store = store_of(&dir);
+    let now = 1_800_000_000;
+    let mut last = String::new();
+    let mut said: Vec<String> = Vec::new();
+    sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
+    let mut pages = Vec::new();
+    for _ in 0..100 {
+        pages = fake.seen().into_iter().filter(|line| line.starts_with("GET /page")).collect();
+        if pages.len() == 2 && shared.app_cache.size().0 == 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(pages, ["GET /page/home cookie=-", "GET /page/two?b=2&utm_source=x&a=1 cookie=-"], "one fetch for each page of the app, without cookies");
+    for _ in 0..100 {
+        sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
+        if said.iter().any(|line| line.starts_with("app cache:")) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let note: Vec<&String> = said.iter().filter(|line| line.starts_with("app cache:")).collect();
+    assert_eq!(note.len(), 1, "{said:?}");
+    assert_eq!(note[0], &format!("app cache: version 1 of {HOST}: kept 2 of 4 warm paths; /static/a.css is no page of the app; /xmlrpc.php is no page of the app"));
+    sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(fake.seen().iter().filter(|line| line.starts_with("GET /page")).count(), 2, "a version is warmed once");
+
+    // The first visitor after the rollout gets the kept page, with the query in another order and an ignored key, and the app is not asked.
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::clone(&shared));
+    let clock: Clock = Arc::new(move || now + 5);
+    let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let home = talk(addr, &format!("GET /page/home HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+    assert!(home.starts_with("HTTP/1.1 200") && home.contains("\r\nAge: ") && home.contains("\r\n\r\npage "), "{home}");
+    let two = talk(addr, &format!("GET /page/two?a=1&b=2 HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+    assert!(two.starts_with("HTTP/1.1 200") && two.contains("\r\nAge: "), "{two}");
+    assert_eq!(fake.seen().iter().filter(|line| line.starts_with("GET /page")).count(), 2, "{:?}", fake.seen());
+    stop.stop();
+    handle.join().unwrap();
+}
+
 /// `[routes] preview_only`: the installer of an app answers a browser that holds an active preview link, and gives 403 to everybody else,
 /// to a link whose grant has ended too.
 #[test]

@@ -136,7 +136,18 @@ struct Inner {
     order: VecDeque<String>,
     bytes: usize,
     refreshing: HashSet<String>,
+    /// The version that is live for everybody, as the loop of the site said last ([`Cache::live`]).
+    live: Option<u64>,
+    /// The last version whose `warm` paths were fetched (or are being fetched).
+    warmed: Option<u64>,
+    /// Whether a fetch of the `warm` paths runs now: one at a time.
+    warming: bool,
+    /// What the fetches of the `warm` paths found, for the log of the loop of the site ([`Cache::take_notes`]).
+    notes: Vec<String>,
 }
+
+/// The most notes of the warm fetches that wait for the log; more are dropped.
+const MOST_NOTES: usize = 8;
 
 impl Inner {
     fn clear(&mut self) -> usize {
@@ -199,13 +210,18 @@ impl Cache {
         Look::Miss
     }
 
-    /// Keeps the answer `bytes` for `key` when it may be kept ([`storable`]) and fits. Returns whether it was kept.
+    /// Keeps the answer `bytes` for `key` when it may be kept ([`storable`]) and fits. Returns whether it was kept. Only a look changes the
+    /// version of the pages: a page of another version than the last look's (a refresh or a warm fetch that ended after a switch) is not kept,
+    /// so it cannot drop the pages of the version that visitors get now.
     pub fn store(&self, rule: &Rule, key: &Key, bytes: Vec<u8>, now: u64) -> bool {
         let mut inner = self.lock();
         inner.refreshing.remove(&key.text);
         let entry_cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
         let total_cap = usize::try_from(rule.max_mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
         if bytes.len() > entry_cap || bytes.len() > total_cap || !storable(&bytes) {
+            return false;
+        }
+        if inner.version.is_some_and(|version| version != key.version) {
             return false;
         }
         inner.for_version(key.version);
@@ -240,6 +256,55 @@ impl Cache {
     pub fn size(&self) -> (usize, usize) {
         let inner = self.lock();
         (inner.entries.len(), inner.bytes)
+    }
+
+    /// The loop of the site says that `version` is live for everybody now (the runner has switched to it and no share is on).
+    pub fn live(&self, version: u64) {
+        self.lock().live = Some(version);
+    }
+
+    /// Whether `version` is the one that [`Cache::live`] named last.
+    #[must_use]
+    pub fn is_live(&self, version: u64) -> bool {
+        self.lock().live == Some(version)
+    }
+
+    /// [`Cache::store`] for a warm fetch: the page of the version that is live for everybody is kept, and the pages of an older version are
+    /// dropped (no visitor has asked for the new one yet, so no look has switched the version). A page of any other version is not kept.
+    pub fn store_live(&self, rule: &Rule, key: &Key, bytes: Vec<u8>, now: u64) -> bool {
+        {
+            let mut inner = self.lock();
+            if inner.live != Some(key.version) {
+                return false;
+            }
+            inner.for_version(key.version);
+        }
+        self.store(rule, key, bytes, now)
+    }
+
+    /// Whether the `warm` paths of `version` are to be fetched now: once for each version, and never while a fetch of them runs.
+    pub fn claim_warm(&self, version: u64) -> bool {
+        let mut inner = self.lock();
+        if inner.warming || inner.warmed == Some(version) {
+            return false;
+        }
+        inner.warmed = Some(version);
+        inner.warming = true;
+        true
+    }
+
+    /// The fetch of the `warm` paths ended; `note` is its line for the log.
+    pub fn warm_done(&self, note: String) {
+        let mut inner = self.lock();
+        inner.warming = false;
+        if inner.notes.len() < MOST_NOTES {
+            inner.notes.push(note);
+        }
+    }
+
+    /// The lines of the warm fetches that ended since the last call.
+    pub fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut self.lock().notes)
     }
 }
 

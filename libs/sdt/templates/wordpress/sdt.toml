@@ -176,7 +176,9 @@ timeout_seconds = 300
 
 # The proxy keeps answers of the app for visitors who are not logged in. A POST, PUT or DELETE that the app accepts (a post is saved, a
 # comment is written) drops them all, and so does a new version; a change that no request makes (a post that cron publishes) shows after ttl.
+# warm: right after a version is live for everybody, the proxy asks for these pages once, so the first visitor gets them kept.
 [app_cache]
+warm = ["/"]
 ttl = "60s"
 stale_while_revalidate = "10m"
 stale_if_error = "1h"

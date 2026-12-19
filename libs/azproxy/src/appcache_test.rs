@@ -14,6 +14,7 @@ fn rule() -> Rule {
         bypass: vec!["/wp-admin/*".to_string(), "/wp-login.php".to_string()],
         bypass_query: vec!["s".to_string(), "preview".to_string()],
         allow_cookies: vec!["azp-bucket".to_string(), "_ga*".to_string()],
+        warm: Vec::new(),
     }
 }
 
@@ -114,6 +115,42 @@ fn a_new_version_and_a_purge_drop_every_page() {
     let new = key(&rule, &request("GET /a HTTP/1.1\nHost: h\n"), 8, true).unwrap();
     assert_eq!(cache.look(&rule, &new, 1001), Look::Miss);
     assert_eq!(cache.size().0, 0, "a look for version 8 dropped the pages of version 7");
+}
+
+#[test]
+fn a_late_page_of_another_version_does_not_drop_the_pages_of_the_live_one() {
+    let cache = Cache::default();
+    let rule = rule();
+    let at = |version: u64| key(&rule, &request("GET /a HTTP/1.1\nHost: h\n"), version, true).unwrap();
+    assert_eq!(cache.look(&rule, &at(8), 1000), Look::Miss);
+    assert!(cache.store(&rule, &at(8), page("eight"), 1000));
+    assert!(!cache.store(&rule, &at(7), page("seven"), 1001), "a refresh of version 7 that ended after the switch");
+    assert!(!cache.store_live(&rule, &at(7), page("seven"), 1001), "no version is named live yet");
+    assert_eq!(cache.size().0, 1);
+    // A warm fetch keeps the page of the version that the loop names live, before any visitor has asked for it.
+    cache.live(9);
+    assert!(cache.is_live(9) && !cache.is_live(8));
+    assert!(!cache.store_live(&rule, &at(8), page("eight"), 1002));
+    assert!(cache.store_live(&rule, &at(9), page("nine"), 1002));
+    assert!(matches!(cache.look(&rule, &at(9), 1003), Look::Fresh { age: 1, .. }));
+    assert_eq!(cache.size().0, 1, "the pages of version 8 went with the switch");
+}
+
+#[test]
+fn the_warm_paths_of_a_version_are_fetched_once_and_one_fetch_at_a_time() {
+    let cache = Cache::default();
+    assert!(cache.claim_warm(3));
+    assert!(!cache.claim_warm(4), "a fetch runs");
+    cache.warm_done("one".to_string());
+    assert!(!cache.claim_warm(3), "version 3 was fetched");
+    assert!(cache.claim_warm(4));
+    for n in 0..20 {
+        cache.warm_done(format!("note {n}"));
+    }
+    let notes = cache.take_notes();
+    assert_eq!(notes.len(), MOST_NOTES, "the notes are capped");
+    assert_eq!(notes[0], "one");
+    assert!(cache.take_notes().is_empty());
 }
 
 #[test]
