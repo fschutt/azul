@@ -68,12 +68,31 @@ pub(crate) const fn shows(reading_pane: bool, module: usize, has_mailbox: bool) 
     reading_pane && module == 0 && has_mailbox
 }
 
-/// The Preview of the window now; `None` where it has none (the body is the whole window).
+/// Whether the window has a Preview now ([`shows`] for the app's state).
+#[must_use]
+pub(crate) fn is_shown(s: &MailApp) -> bool {
+    shows(s.show_reading, s.module, !s.accounts.is_empty() || s.shows_local())
+}
+
+/// The Preview of the window now, for the frame's own slot (the frame puts its body beside it); `None` where it has none (the body is
+/// the whole window).
 pub(crate) fn preview(s: &MailApp, app: &RefAny) -> Option<Preview> {
-    if !shows(s.show_reading, s.module, !s.accounts.is_empty() || s.shows_local()) {
-        return None;
+    is_shown(s).then(|| built(s, app, Dom::create_div()))
+}
+
+/// The Preview of the window now with `body` beside it, as one DOM: the body as it is where the window has no Preview. For a window
+/// whose frame slot is not the Preview's (the To-Do bar is the column right of it).
+pub(crate) fn docked(s: &MailApp, app: &RefAny, body: Dom) -> Dom {
+    if is_shown(s) {
+        built(s, app, body).dom()
+    } else {
+        body
     }
-    let mut preview = Preview::create(Dom::create_div(), pane(s))
+}
+
+/// The Preview with `body` beside it.
+fn built(s: &MailApp, app: &RefAny, body: Dom) -> Preview {
+    let mut preview = Preview::create(body, pane(s))
         .with_title(title(s).as_str())
         .with_size(reading_size(s.preview_size, s.form == azul::widgets::FormFactor::Phone))
         .with_form(s.form)
@@ -105,7 +124,7 @@ pub(crate) fn preview(s: &MailApp, app: &RefAny) -> Option<Preview> {
             );
         }
     }
-    Some(preview)
+    preview
 }
 
 /// The Preview's title: the open message's subject, else "Message".

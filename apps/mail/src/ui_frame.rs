@@ -10,7 +10,7 @@
 //! |bar | date groups)         | itself     |      |i+------------------------+
 //! |    |                      | (?) banner |      |l| Preview (bottom pane)  |
 //! |    +----------------------+------------+      +-+------------------------+
-//! |    | status bar: items, unread, sync   |      | (no footer)              |
+//! |    | footer: only with something to say|      | (no footer)              |
 //! +----+-----------------------------------+      +--------------------------+
 //! ```
 //!
@@ -25,8 +25,11 @@
 //!   banner), docked at the right of the list, on a phone as a bottom pane that follows the
 //!   message at the TOP EDGE of the list while it scrolls.
 //! - The search is row 3 of the Home band (`ui_home`), on a phone and on a desktop.
-//! - The footer is the status bar on a desktop; a phone has none (the sync and the unread mail are
-//!   the rail's status slot). A phone's quick-action sheet (`ui_sheet`) lies over it all.
+//! - The columns of a desktop, from the left: the sidebar, the message list, the reading pane, the To-Do bar (when the list keeps
+//!   [`LIST_MIN`] and the reading pane [`READING_MIN`] beside it).
+//! - The footer is the notice strip on a desktop: it stands only while there is something to say (a notice, a Send / Receive that
+//!   runs, failed or waits); a phone has none (the sync and the unread mail are the rail's status slot). A phone's quick-action
+//!   sheet (`ui_sheet`) lies over it all.
 //! - File's old pages (Info, Print, Help, Options, Exit) are the backstage: `...` of the location
 //!   opens it under the tab strip ([`backstage_frame`]).
 
@@ -140,24 +143,9 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
         messages.add_child(chips);
     }
     messages.add_child(ui_main::message_list(s, app));
-    let mut list = Dom::create_div()
+    let list = Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px;")
         .with_child(messages);
-    let reading_width = if ui_preview::shows(s.show_reading, s.module, !s.accounts.is_empty() || s.shows_local()) {
-        ui_preview::reading_size(s.preview_size, phone)
-    } else {
-        0.0
-    };
-    if shows_todo(s.show_todo, s.module, phone, shell.main_width, reading_width) {
-        list.add_child(
-            Dom::create_div()
-                .with_css(format!(
-                    "display: flex; flex-direction: column; flex-shrink: 0; width: {TODO_WIDTH}px; min-height: 0px; \
-                     border-left: 1px solid system:separator;"
-                ))
-                .with_child(ui_main::todo_bar(s, app)),
-        );
-    }
     let mut body = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;");
     if let Some(bar) = ui_main::ban_bar(s) {
@@ -169,16 +157,49 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     }
     body.add_child(list);
 
+    // The columns of a desktop, from the left: the message list, the reading pane, the To-Do bar. The frame's own Preview slot
+    // is a pane at the right edge of the body, so while the To-Do bar stands the reading pane is docked inside the body, beside
+    // the list, and the To-Do bar is the last column of the row.
+    let reading_shows = ui_preview::is_shown(s);
+    let reading_width = if reading_shows { ui_preview::reading_size(s.preview_size, phone) } else { 0.0 };
+    let (body, preview) = if shows_todo(s.show_todo, s.module, phone, shell.main_width, reading_width) {
+        let main = if reading_shows { ui_preview::docked(s, app, body) } else { body };
+        (todo_row(s, app, main), None)
+    } else {
+        (body, ui_preview::preview(s, app))
+    };
+
     let framed = shell.frame(
         header,
         body,
         ui_main::status_bar(s, app, phone),
-        ui_preview::preview(s, app),
+        preview,
         ui_sheet::sheet(s, app, phone),
         ids::FRAME,
     );
     // Ctrl/Cmd+F brings the bar of the Home band forward
     command_bar::attach_shortcut::<MailApp>(framed, app)
+}
+
+/// The row of a desktop's body while the To-Do bar stands: `main` (the list, and the reading pane docked beside it) takes the room, the
+/// To-Do bar is the column at the right edge, [`TODO_WIDTH`] wide, with a line at its left.
+fn todo_row(s: &MailApp, app: &RefAny, main: Dom) -> Dom {
+    let main = Dom::create_div()
+        .with_css(
+            "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-height: 0px; \
+             min-width: 0px; overflow: hidden; position: relative;",
+        )
+        .with_child(main);
+    let todo = Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: column; flex-shrink: 0; width: {TODO_WIDTH}px; min-height: 0px; \
+             border-left: 1px solid system:separator;"
+        ))
+        .with_child(ui_main::todo_bar(s, app));
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px;")
+        .with_child(main)
+        .with_child(todo)
 }
 
 /// File's backstage: the tab strip stays on top (File lit, its band hidden), the page under it
