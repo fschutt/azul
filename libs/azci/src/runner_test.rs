@@ -268,12 +268,14 @@ fn a_process_that_ended_is_waited_for_by_the_process_that_started_it() {
 }
 
 #[test]
-fn a_job_with_seeded_files_gets_the_folder_at_seed_and_a_job_without_gets_no_volume_of_the_kind() {
+fn a_job_with_seeded_files_gets_the_folder_at_seed_read_only_and_a_job_without_gets_no_volume_of_the_kind() {
     let plain = wasmer_args(None, &Spec::default(), None);
     assert!(flag_values(&plain, "--volume").is_empty());
+    assert!(flag_values(&plain, "--volume-ro").is_empty());
     let spec = Spec { seed: Some(PathBuf::from("/store/seed-out/1-2")), ..Spec::default() };
     let args = wasmer_args(Some(Path::new("/job/work")), &spec, None);
-    assert_eq!(flag_values(&args, "--volume"), ["/store/seed-out/1-2:/seed", "/job/work:/work"]);
+    assert_eq!(flag_values(&args, "--volume-ro"), ["/store/seed-out/1-2:/seed"]);
+    assert_eq!(flag_values(&args, "--volume"), ["/job/work:/work"]);
     // the text of a spec leaves the folder of the host out
     assert!(!spec.to_text().contains("seed-out"));
 }

@@ -106,7 +106,8 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
         args.extend(["--env".to_string(), format!("{name}={value}")]);
     }
     if let Some(seed) = &spec.seed {
-        args.extend(["--volume".to_string(), format!("{}:{}", seed.display(), crate::cache_seed::GUEST_SEED)]);
+        // read-only for the guest: the engine of the pin refuses writes below the mount (--volume-ro)
+        args.extend(["--volume-ro".to_string(), format!("{}:{}", seed.display(), crate::cache_seed::GUEST_SEED)]);
     }
     if let Some(work) = work {
         args.extend([
