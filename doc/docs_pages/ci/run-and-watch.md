@@ -1,0 +1,133 @@
+# Run and watch
+
+## What it is
+
+`azci run` starts a command as a job and prints its code. With the code you wait for the result, read the log, list the files the job wrote and copy them out. A service can run every new commit of a remote for you.
+
+## How it works
+
+A job runs `bash -c <cmd>` in a copy of the files git tracks, at `/work`, offline. It finds `CI`, `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_ENV` and `GITHUB_OUTPUT` as on GitHub. The code, like `abc-defg-hij`, is printed alone on stdout; everything else goes to stderr.
+
+A job runs on this machine, or on a machine of your network with `--node NAME`. The code of a job on a node works with `status`, `wait`, `logs`, `cancel`, `files` and `get` the same way.
+
+## Set up
+
+1. Install azci, see [Install](/ci/docs/install).
+2. Change into a git repository. The job gets a copy of the files git tracks.
+
+## Use it
+
+Start a command and keep the code:
+
+```bash
+CODE=$(azci run -- 'make test')
+azci wait $CODE
+```
+
+```
+job h86-vbn3-664: passed, 12 s
+```
+
+Show the log until the job ends, and exit with its exit code:
+
+```bash
+azci run --attach -- 'cargo test'
+```
+
+Run a short job and print the answer in one call:
+
+```bash
+azci run --and-wait --timeout 5m -- 'cargo test'
+```
+
+Read the log, follow it, or read the tail:
+
+```bash
+azci logs h86-vbn3-664 -f
+azci logs h86-vbn3-664 --tail 50
+azci logs h86-vbn3-664 --since 10m --timestamps
+```
+
+A failed job comes with its failed step, its exit code, the last 20 lines of its log and the command for the whole log.
+
+Copy a file the job wrote:
+
+```bash
+azci files h86-vbn3-664
+azci get h86-vbn3-664 target/report.txt ./report.txt
+```
+
+Run one command per line of a file as parallel jobs, four at a time, or over two machines:
+
+```bash
+azci split steps.txt -j 4
+azci split steps.txt --node a --node b -j 2
+```
+
+What the steps write comes back into one local job. A step line can name what it sends and what comes back in front of its command: `@send=dist,app.entitlements` or `@send=all`, and `@back=target/release/app` or `@back=all`.
+
+Run every new commit as it arrives:
+
+```bash
+azci run ci:push --on-push
+```
+
+The first run installs a service of your user (a systemd unit, a launchd agent or a scheduled task) and says in one line how to remove it. It asks the remote with `git ls-remote` every 60 seconds. A new commit of a branch runs `ci:push`, a new commit of a pull request runs `ci:pr`, and a run of the same ref that is still going is stopped. The commits that exist when the service starts are left alone. Remove it with:
+
+```bash
+azci uninstall --watcher
+```
+
+Pull requests of the repository owner and of your own account run. `--accept alice,bob` adds accounts, and `--accept any` runs the pull requests of every account.
+
+Watch changes as one short line each:
+
+```bash
+azci watch
+azci watch CODE --hook ./on-end.sh
+```
+
+<!-- scene: run-wait-logs -->
+
+## Reference
+
+`azci run` options:
+
+- `--attach`: show the log until the job ends, exit with its exit code.
+- `--and-wait`: wait up to 2 minutes (or `--timeout T`, such as `90s`, `30m`, `2h`) and print the answer of `wait`.
+- `--node NAME`: run on that machine. `-n NAME` or `--network NAME`: the network the job runs in; `ci.azlin.io` is the hosted network.
+- `--use PKG`, `--tool NAME`, `--engine E`: packages, tools and engine of the job.
+- `--secret NAME`, `--repo R`, `--env E`, `--store NAME`: secrets, see [Secrets](/ci/docs/secrets).
+- `--logs-to PLACE`, `--artifacts-to PLACE`: send the logs and the files of a run to a folder or a drive, see [Drive integration](/ci/docs/drive-integration).
+- `--out DIR`: with `--node`, copy the files the job wrote into DIR.
+- `--json`: the answer as JSON.
+- `--job-timeout T`: stop the job after T; it counts as failed.
+- `--on-finish A`, `--on-fail A`, `--on-any A`, `--on-check A`: what azci does when the job ends: `resume`, `notify` or `exec:SCRIPT`. `--check-every T` sets how often azci looks (10m by default, 0 turns it off). `--max-resumes N` caps the wakes of one job (3 by default).
+- `--on-push`, `--remote NAME`, `--every SECONDS`, `--once`, `--accept ACCOUNTS`: the service that runs new commits.
+
+`azci wait CODE [CODE ...]`: `--timeout T`, `--any`, `--all` (default), `--json`. Exit codes: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
+
+`azci logs CODE`: `-f` or `--follow`, `--tail N`, `--since T` (`90s`, `30m`, `2h`, `1d`), `--timestamps` (UTC, to the second).
+
+`azci status [CODE]`: the jobs that run and the newest ten, or one job or one CI run. `azci status --node NAME` shows a machine of the network.
+
+`azci cancel CODE`: stops a job, or a CI run and the jobs it started.
+
+`azci watch [CODE]`: `--json`, `--timeout T` (exit 10 when it ends first), `--hook COMMAND`, `--allow cancel`. The hook reads one JSON object on stdin and may answer with `{"say": "a line", "cancel": [codes]}`. Exit 0 when the jobs passed, 1 when one failed, 130 for a cancelled run.
+
+## Limits
+
+- Logs stream to this machine by default. A failed run keeps its logs, up to 1 GB for each place. Files over 100 MB in all stay on their node until they are asked for.
+- The watcher service runs at most 2 runs at once. A commit that finds both places taken runs at a later look.
+- A look asks `gh` for the author of at most 10 new pull request heads.
+- A job runs offline. Put what it needs into the files git tracks, or into tools, see [Tools](/ci/docs/tools).
+
+## Works with
+
+- [Workflows](/ci/docs/workflows): `azci run ci:push` runs the CI files of your repository.
+- [Machines](/ci/docs/machines): `--node` and `split --node`.
+- [Agents](/ci/docs/agents): the same commands for a coding agent.
+
+## More
+
+Back to the [WASM CI documentation](/ci/docs).

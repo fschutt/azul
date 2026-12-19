@@ -1,0 +1,82 @@
+# Secrets
+
+## What it is
+
+A job gets only the secrets it names. You store secrets with `azci secret`, and name them with `--secret NAME` when you run a job. The job sees each one as an environment variable.
+
+## How it works
+
+A secret has a scope: a runner, an environment, a repository or the organization. When two scopes hold the same name, the narrowest wins: runner, environment, repository, organization. A job on this machine is the runner `local`. A job on a node is the runner with the name of the node.
+
+With `--store NAME`, the secrets come from that store for this run only. A tool also gets the variables it reads from that store, such as `GH_TOKEN` for `gh`.
+
+## Set up
+
+1. Store a secret. The value is read from standard input:
+
+```bash
+azci secret set GH_TOKEN --repo me/ci
+```
+
+2. Check the names:
+
+```bash
+azci secret ls
+```
+
+3. Hand it to a job:
+
+```bash
+azci run --secret GH_TOKEN -- 'gh run list'
+```
+
+## Use it
+
+Add the secrets of a repository or an environment:
+
+```bash
+azci run --secret GH_TOKEN --repo me/ci --env release -- 'gh run list'
+```
+
+Replace a value with a new random one, or exchange it:
+
+```bash
+azci secret rotate GH_TOKEN
+azci secret exchange GH_TOKEN
+```
+
+`exchange` reads the new value from stdin and writes the old one to stdout.
+
+Connect another store and make it the active one:
+
+```bash
+azci secret set --store libsql URL TOKEN --name team
+azci secret store use team
+```
+
+Copy the secrets into a new AzPasswordManager vault:
+
+```bash
+azci secret to-password-manager
+```
+
+## Reference
+
+- `azci secret set NAME [--repo R | --env E | --runner R]`: with none of them, the secret belongs to the organization.
+- `azci secret get NAME`: shows a secret, after checking that you are here.
+- `azci secret ls`, `azci secret rotate NAME`, `azci secret exchange NAME`, `azci secret delete NAME [--yes]`.
+- `azci secret store`: the stores; `*` marks the active one. `store use NAME`, `store delete NAME` (forgets the store and its token; its secrets stay).
+- `azci secret set --store libsql|vault|azlin ... --name N`: connect a store. `-` as the token reads it from standard input.
+- On `run` and `split`: `--secret NAME`, `--repo R`, `--env E`, `--store NAME`.
+
+## Limits
+
+- `azci job` leaves a job that names a secret where it is, and the message says which rule.
+
+## Works with
+
+- [Agents](/ci/docs/agents): an agent starts jobs with the same flags.
+
+## More
+
+Back to the [WASM CI documentation](/ci/docs).

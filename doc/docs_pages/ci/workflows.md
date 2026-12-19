@@ -1,0 +1,114 @@
+# Workflows
+
+## What it is
+
+`azci` reads your GitHub workflow files and runs their jobs on your machines. `azci check` tells you first which jobs can run, `azci plan` tells you where each one would go, and `azci run ci:push` runs them. The workflow files stay as they are.
+
+## How it works
+
+`ci:push` stands for every file of `.github/workflows` that a push to this branch starts, read by its `on:` and its branch filters. `ci:pr`, `ci:schedule`, `ci:dispatch` and the other events a file names work the same.
+
+Every job whose `needs` are done starts at the same time, up to the free slots. Each is a job of its own with its own code, and what a job uploads goes to the jobs that need it. The whole run has a code too: `status`, `watch` and `cancel` take it.
+
+A job that passed on the node with the same workflow, the same files, tools and engine starts once. The line says `unchanged since run CODE`. A job that publishes or deploys always runs.
+
+A job goes to the node that holds a directory cache for it, else to the node that ran it last, else to any free node.
+
+A job is skipped, and the summary at the end says why, when it publishes, reads what only GitHub has, needs a tool the store lacks, or needs a machine of another system.
+
+## Set up
+
+1. Install azci, see [Install](/ci/docs/install).
+2. In your repository, find out what can run:
+
+```bash
+azci check
+```
+
+3. Read the verdicts. Each job gets one:
+   ready for the WASM lane, needs a tool the store does not have, needs a native node, GitHub-only, or cannot be told from the file alone. Every blocker names its step, the exact command or `uses:` action, why it blocks and what fixes it.
+4. Run the files of a push:
+
+```bash
+azci run ci:push
+```
+
+## Use it
+
+Check one file, or the files of a pull request:
+
+```bash
+azci check .github/workflows/ci.yml
+azci check ci:pr
+```
+
+Judge a file for a manual run with an input:
+
+```bash
+azci check .github/workflows/ci.yml --event workflow_dispatch --input run_mode=deploy
+```
+
+A job or step whose `if` is false for that run is left out, and the report says how many.
+
+Show where each job would go, and why:
+
+```bash
+azci plan .github/workflows/ci.yml --explain
+```
+
+With an empty network, `plan` shows what this machine alone can do. A command can be planned too:
+
+```bash
+azci plan --seconds 120 -- 'cargo test'
+```
+
+See the plan of a push without running it:
+
+```bash
+azci run ci:push --dry --json
+```
+
+Run the steps of one job:
+
+```bash
+azci job .github/workflows/ci.yml test
+azci job .github/workflows/ci.yml test --assume build=./build-out
+```
+
+The jobs it waits for are assumed done, and a step that publishes is skipped. `--keep-going` runs the later steps after a failure.
+
+See what a workflow uses, or write its jobs as scripts:
+
+```bash
+azci inventory .github/workflows/ci.yml
+azci export .github/workflows/ci.yml --dir scripts --job test
+```
+
+<!-- scene: check-then-run -->
+
+## Reference
+
+- `azci check [FILE.yml | ci:EVENT]`: `--json`, `--plan`, `--event NAME`, `--input NAME=VALUE`, `--manifest FILE`, `--no-called`, `--bust-cache NAMES`. Exit 0, or 3 when a job fits none of the nodes.
+- `azci plan [FILE.yml]`: `--steps`, `--explain`, `--json`, `--all`, `--network none|fake:FILE.toml`, `--costs FILE`, `--like JOB`, `--seconds N`, `--event`, `--input`. A made-up network is a file of `[[node]]` entries with `name`, `count`, `os`, `arch`, `cores`, `memory_gb`, `speed`, `link_mbps`, `tier`, `native`, `tools`, `pool`, `start_delay_s`, `queue_delay_s` and `same_os`.
+- `azci run ci:EVENT | FILE.yml`: `--ref REF`, `--parallel N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
+- `azci job FILE.yml JOB`: `--assume JOB=DIR`, `--collect DIR`, `--native`, `--forge NODE`, `--keep-going`, `--cell VALUE`, `--unknown run|skip`, `--json`.
+- `azci inventory FILE.yml`: jobs, longest chain, programs, actions.
+- `azci export FILE.yml --dir D --job ID`: scripts of the Linux cells, and `D/steps.txt` with a line for each job.
+
+Exit codes of `azci run ci:push`: 0 when every job passed, 1 when a job failed, 3 when a job is left unrun.
+
+## Limits
+
+- A job that names a secret, a step that publishes, or assumed files over 20 MiB stay where they are when `azci job` runs, and the message says which rule.
+- A step that needs a native machine goes to one that allows it, see [Machines](/ci/docs/machines).
+- `check` reads a filter on changed files as matching.
+
+## Works with
+
+- [Run and watch](/ci/docs/run-and-watch): the commands for a single job.
+- [Cache](/ci/docs/cache): unchanged jobs and directory caches.
+- [Tools](/ci/docs/tools): a tool the store lacks shows up at the end of the check.
+
+## More
+
+Back to the [WASM CI documentation](/ci/docs).
