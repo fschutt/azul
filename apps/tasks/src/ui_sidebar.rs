@@ -11,16 +11,14 @@
 
 use azul::{
     callbacks::SidebarOnEventCallbackType,
-    css::ColorU,
     prelude::*,
-    widgets::{
-        Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
-        SidebarState, SidebarSurface,
-    },
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface},
 };
 use azul_appkit::{
     form::after_choice,
-    l10n::{label, t},
+    l10n::t,
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Tool, ToolState, User},
 };
 use chrono::NaiveDateTime;
 
@@ -109,65 +107,58 @@ pub fn sections_of(s: &Tasks, now: NaiveDateTime, dark: bool) -> Vec<nav::NavSec
     })
 }
 
-/// The sidebar of the window now.
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
 pub fn sidebar(s: &Tasks, app: &RefAny, now: NaiveDateTime, dark: bool) -> Sidebar {
-    let sections: Vec<SidebarSection> = sections_of(s, now, dark).iter().map(section).collect();
-    let mut sidebar = Sidebar::create()
-        .with_sections(sections)
-        .with_quick_access(quick_actions(s))
-        .with_help(label("aztasks-help"))
-        .with_label(label("aztasks-lists"))
-        .with_state(s.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(s.form)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
+    let plan = Plan {
+        label: "aztasks-lists".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections: sections_of(s, now, dark).iter().map(section).collect(),
+        tools: tools(s),
+        // the save pie of a failed write holds a popover (a `Dom`), which a plan's status cannot say: the statuses are added below
+        statuses: Vec::new(),
+        help: "aztasks-help".to_string(),
+        user: User::default(),
+    };
+    let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
+    let mut sidebar = kit_sidebar::build(&plan, &place, app, on_sidebar as SidebarOnEventCallbackType);
     for status in ui_status::statuses(s, app, now) {
         sidebar = sidebar.with_status(status);
     }
     sidebar
 }
 
-/// A section of the plan as a section of the sidebar.
-fn section(plan: &nav::NavSection) -> SidebarSection {
-    SidebarSection::create(plan.title.as_str())
-        .with_rows(plan.rows.iter().map(sidebar_row).collect::<Vec<_>>())
-        .with_collapsible(plan.open)
+/// A section of the app's plan as a section of the sidebar's.
+fn section(plan: &nav::NavSection) -> Section {
+    Section::folding(plan.title.as_str(), plan.rows.iter().map(row).collect(), plan.open)
 }
 
-/// A row of the plan as a row of the sidebar.
-fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
-    let mut built = SidebarRow::create(row.label.as_str())
-        .with_tag(row.tag)
-        .with_depth(row.depth)
-        .with_selected(row.selected)
-        .with_in_rail(row.in_rail)
+/// A row of the app's plan as a row of the sidebar's.
+fn row(row: &nav::NavRow) -> Row {
+    // the last row of the lists is a command at the foot of them, not a list: its label is in the ink of the icons
+    let new_list = nav::target_of(row.tag) == Some(NavTarget::NewList);
+    Row {
+        tag: row.tag,
+        depth: row.depth,
+        label: row.label.clone(),
+        icon: row.icon,
+        badge: row.badge.clone(),
+        dom_id: if new_list { ids::NEW_LIST.as_str().to_string() } else { String::new() },
+        disclosure: row.disclosure,
+        selected: row.selected,
+        in_rail: row.in_rail,
+        tint: row.tint,
         // a list, a tag and the smart lists that date, flag or complete take tasks dropped on them (`nav::drop_effect`)
-        .with_accepts_drops(nav::accepts_drops(row.tag));
-    if !row.icon.is_empty() {
-        built = built.with_icon(row.icon);
+        accepts_drops: nav::accepts_drops(row.tag),
+        quiet: new_list,
+        ..Row::default()
     }
-    if !row.badge.is_empty() {
-        built = built.with_badge(row.badge.as_str());
-    }
-    if let Some(open) = row.disclosure {
-        built = built.with_disclosure(open);
-    }
-    if let Some((r, g, b)) = row.tint {
-        built = built.with_tint(ColorU::rgb(r, g, b));
-    }
-    if nav::target_of(row.tag) == Some(NavTarget::NewList) {
-        // a command at the foot of the lists, not a list: its label is in the ink of the icons
-        built = built.with_dom_id(ids::NEW_LIST).with_quiet(true);
-    }
-    built
 }
 
 // ---- the quick-access buttons ----
 
 /// The rail's buttons: search, flag, complete and, last, nearest the thumb, New task. Flag and Complete
 /// act on the selected task and wait while none is selected.
-fn quick_actions(s: &Tasks) -> Vec<SidebarQuickAction> {
+fn tools(s: &Tasks) -> Vec<Tool> {
     let one = s.selected_task();
     let plan = nav::quick_plan(nav::QuickInput {
         selected: one.is_some(),
@@ -176,14 +167,12 @@ fn quick_actions(s: &Tasks) -> Vec<SidebarQuickAction> {
     });
     plan.into_iter()
         .map(|button| {
-            SidebarQuickAction::create(label(button.label), button.icon)
-                .with_tag(nav::quick_tag(button.quick))
-                .with_state(match button.state {
-                    QuickState::Plain => SidebarQuickState::Plain,
-                    QuickState::Off => SidebarQuickState::Off,
-                    QuickState::On => SidebarQuickState::On,
-                    QuickState::Disabled => SidebarQuickState::Disabled,
-                })
+            Tool::plain(nav::quick_tag(button.quick), button.label, button.icon).in_state(match button.state {
+                QuickState::Plain => ToolState::Plain,
+                QuickState::Off => ToolState::Off,
+                QuickState::On => ToolState::On,
+                QuickState::Disabled => ToolState::Disabled,
+            })
         })
         .collect()
 }
@@ -286,7 +275,9 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
             | SidebarEventKind::RowMenuRequested
             | SidebarEventKind::RowStatusClicked
             | SidebarEventKind::RowCollabToggled
-            | SidebarEventKind::ToolGroupToggled => {}
+            | SidebarEventKind::ToolGroupToggled
+            | SidebarEventKind::UserSettingsClicked
+            | SidebarEventKind::UserSignOutClicked => {}
         }
     })
 }
