@@ -27,7 +27,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 OUT="${AZCI_OUT:-$REPO/azci-out}"
 mkdir -p "$OUT/files" "$OUT/tmp"
-# cargo-wasix and wasixccenv ask the GitHub API for their toolchains; a token avoids its rate limit.
+# cargo-wasix asks the GitHub API for its toolchain; a token avoids its rate limit. (wasixcc's toolchain comes from pin_wasixcc.sh.)
 if [ -n "${GH_TOKEN:-}" ]; then export GITHUB_TOKEN="${GITHUB_TOKEN:-$GH_TOKEN}"; fi
 
 pin() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));
@@ -127,7 +127,9 @@ if [ "$need_cc" != 0 ]; then
   tar -xzf "$OUT/wasixcc/wasixcc.tar.gz" -C "$OUT/wasixcc/dl"
   "$(find "$OUT/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$OUT/wasixcc/bin"
   PATH="$OUT/wasixcc/bin:$PATH"
-  wasixccenv download-all
+  # its clang, binaryen and sysroots from pinned release assets, not `wasixccenv download-all` (which takes the newest release of each)
+  . "$HERE/pin_wasixcc.sh"
+  azci_pin_wasixcc "$OUT/wasixcc/toolchain"
 fi
 
 WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
@@ -475,11 +477,16 @@ def build_perl_tree(t):
         print("\n".join([l for l in text.splitlines() if re.search(r"error|undefined", l)][:90]) + "\n----\n" + text[-2500:], flush=True)
         raise RuntimeError("perl build failed")
     wasm = next(l.split(" ", 2)[2] for l in reversed(text.splitlines()) if l.startswith("build.sh: output "))
-    tree = pathlib.Path(wasm).parent.parent
+    return pack_tree(t, work, pathlib.Path(wasm).parent.parent, "perl", adds)
+
+
+def pack_tree(t, work, tree, top, adds=()):
+    """An installed tree as a package: perl-wasix/pack.py packs it twice (the two archives must be the same bytes), the tree with our wasmer.toml
+    ("manifest") becomes files/<name>-<version>.webc, and the archive itself files/<name>-<version>-tree.tar.gz (the folder <top> inside)."""
     archives = []
     for i in (1, 2):
-        out = work / f"perl-tree-{i}.tar.gz"
-        r = subprocess.run(["python3", "-I", str(HERE / "perl-wasix" / "pack.py"), "--tree", str(tree), "--top", "perl", "--out", str(out), *adds],
+        out = work / f"{t['name']}-tree-{i}.tar.gz"
+        r = subprocess.run(["python3", "-I", str(HERE / "perl-wasix" / "pack.py"), "--tree", str(tree), "--top", top, "--out", str(out), *adds],
                            capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError(f"pack.py failed: {r.stdout[-800:]}{r.stderr[-800:]}")
@@ -503,11 +510,8 @@ def build_perl_tree(t):
     return path
 
 
-def build_c(t):
-    """A C program from its pinned source release, built with wasixcc. The shell lines of
-    "build" run in its source folder; "deps" are unpacked next to it."""
-    work = pathlib.Path(os.environ["AZCI_WORK"]) / "c" / t["name"]
-    work.mkdir(parents=True, exist_ok=True)
+def unpack_sources(t, work):
+    """The pinned "source" archive and the "deps" next to it, unpacked in work; returns their folders, the source first."""
     folders = []
     for s in [t["source"], *t.get("deps", [])]:
         archive = download(s["url"], work / s["url"].rsplit("/", 1)[1], s["sha256"])
@@ -515,15 +519,49 @@ def build_c(t):
             top = next(n for n in tar.getnames() if n.strip("./"))  # the folder the archive unpacks to
             tar.extractall(work, filter="data")
         folders.append(work / top.lstrip("./").split("/")[0])
-    apply_patches(t, folders[0])
-    env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib", AZCI_TOOLS_DIR=str(HERE))
+    return folders
+
+
+def run_build_lines(t, folder, env):
+    """The shell lines of "build", in the source folder; the first that fails stops the build with its error lines."""
     for line in t["build"]:
-        p = subprocess.run(["bash", "-ec", line], cwd=folders[0], env=env, capture_output=True, timeout=1500)
+        p = subprocess.run(["bash", "-ec", line], cwd=folder, env=env, capture_output=True, timeout=1500)
         if p.returncode:
             text = (p.stdout + p.stderr).decode("utf-8", "replace")
             errors = [l for l in text.splitlines() if re.search(r"error|undefined", l) and "warning" not in l]
             print("\n".join(errors[:90]) + "\n----\n" + text[-2000:], flush=True)
             raise RuntimeError(f"build line failed: {line}")
+
+
+def build_tree(t):
+    """A C program with files it reads at run time (a tree, e.g. bin/ and share/), from its pinned source release, built with wasixcc.
+    The shell lines of "build" run in its source folder ("deps" are unpacked next to it) and install the tree into $AZCI_STAGE;
+    "tree": {"top": the folder name in the package and the tree archive}. The tree with our wasmer.toml ("manifest") becomes the package."""
+    work = pathlib.Path(os.environ["AZCI_WORK"]) / "tree" / t["name"]
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    folders = unpack_sources(t, work)
+    apply_patches(t, folders[0])
+    stage = work / "stage"
+    stage.mkdir()
+    env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib", AZCI_TOOLS_DIR=str(HERE), AZCI_STAGE=str(stage),
+               AZCI_JOBS=str(os.cpu_count() or 2))
+    run_build_lines(t, folders[0], env)
+    if not any(stage.iterdir()):
+        raise RuntimeError(f"the build lines left $AZCI_STAGE ({stage}) empty")
+    return pack_tree(t, work, stage, t["tree"]["top"])
+
+
+def build_c(t):
+    """A C program from its pinned source release, built with wasixcc. The shell lines of
+    "build" run in its source folder; "deps" are unpacked next to it."""
+    work = pathlib.Path(os.environ["AZCI_WORK"]) / "c" / t["name"]
+    work.mkdir(parents=True, exist_ok=True)
+    folders = unpack_sources(t, work)
+    apply_patches(t, folders[0])
+    env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib", AZCI_TOOLS_DIR=str(HERE))
+    run_build_lines(t, folders[0], env)
     path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
     shutil.copyfile(folders[0] / t["binary"], path)
     return path
@@ -633,6 +671,8 @@ for t in spec["tools"]:
             make, smoke = build_native, smoke_native
         elif "perl_tree" in t:
             make, smoke = build_perl_tree, smoke_file
+        elif "tree" in t:
+            make, smoke = build_tree, smoke_file
         elif "manifest" in t:
             make, smoke = build_webc, smoke_file
         elif "crate" in t:

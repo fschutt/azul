@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# bison-wasix/build.sh: GNU bison as a WASIX program, run by ingest.sh (row "bison-wasix", kind "tree") in the unpacked bison release.
+# Installs the tree (bin/bison, share/bison with its m4 skeletons, COPYING) into $AZCI_STAGE; the package mounts it at /bison.
+# In the engine bison needs m4 by name (M4=m4, with an m4 package next to it) and BISON_PKGDATADIR=/bison/share/bison; the row's manifest sets both.
+# Needs: wasixcc on PATH with its pinned toolchain (ingest.sh), a host m4 and make. Ticket BISONWASM5 built the same way; its output on
+# PostgreSQL 18.7 gram.y equals native bison 3.8.2.
+set -euo pipefail
+: "${AZCI_STAGE:?}"
+command -v m4 >/dev/null || { echo "bison-wasix: configure needs a host m4" >&2; exit 2; }
+export WASIXCC_WASM_EXCEPTIONS=no      # no -fPIC, no exception sysroot: a plain C program
+export WASIXCC_AUTOCONF_WORKAROUNDS=yes # without it every function test of configure fails in wasm-opt and gnulib replaces sigaction
+CC=wasixcc AR=wasixar RANLIB=wasixranlib M4="$(command -v m4)" ./configure --host=wasm32-wasmer-wasi --build="$(build-aux/config.guess)" \
+  --prefix=/bison --disable-nls --disable-yacc
+make -j"${AZCI_JOBS:-2}"
+make install DESTDIR="$PWD/_dest"
+cp -R _dest/bison/. "$AZCI_STAGE/"
+cp COPYING "$AZCI_STAGE/COPYING"
+head -c 4 "$AZCI_STAGE/bin/bison" | od -An -c | grep -q 'a   s   m' || { echo "bison-wasix: bin/bison is not a wasm module" >&2; exit 1; }
+echo "bison-wasix/build.sh: output $AZCI_STAGE/bin/bison"

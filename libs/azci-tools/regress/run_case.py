@@ -140,10 +140,15 @@ def fetch_tool(name, tools_dir):
             env = next(dl.rglob("wasixccenv"))
             bin_dir.mkdir(exist_ok=True)
             subprocess.run([str(env), "install-executables", str(bin_dir)], check=True, capture_output=True)
-            e = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
-            r = subprocess.run([str(bin_dir / "wasixccenv"), "download-all"], env=e, capture_output=True, text=True)
+        # its clang, binaryen and sysroots from the pinned release assets of pin_wasixcc.sh (the same as ingest.sh), not `wasixccenv download-all`;
+        # the WASIXCC_* locations go into this process's environment, which every case and setup-wasix.sh inherit
+        tc = tools_dir / "wasixcc-toolchain"
+        if not (tc / "sysroot" / "sysroot" / "lib" / "wasm32-wasi" / "crt1.o").exists():
+            r = subprocess.run(["bash", "-c", '. "$1/pins.sh" && . "$1/pin_wasixcc.sh" && azci_pin_wasixcc "$2"', "pin", str(ROOT.parent), str(tc)],
+                               capture_output=True, text=True)
             if r.returncode:
-                raise Skip("wasixccenv download-all failed: " + (r.stderr or r.stdout).strip().splitlines()[-1][:160])
+                raise Skip("pin_wasixcc failed: " + ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:160])
+        os.environ.update(WASIXCC_LLVM_LOCATION=str(tc / "llvm"), WASIXCC_BINARYEN_LOCATION=str(tc / "binaryen"), WASIXCC_SYSROOT_PREFIX=str(tc / "sysroot"))
         return bin_dir
     if name == "wasix-toolchain":
         if os_name() != "linux" or arch() not in ("x86_64", "aarch64"):
