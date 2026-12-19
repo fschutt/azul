@@ -1,0 +1,21 @@
+id = "tool-wasix-coreutils"
+title = "the smoke test of tools.json for wasix-coreutils 9.12 still gives what it expects"
+guards = ["wasix-coreutils"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wasix-coreutils"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_COREUTILS\" --entrypoint ls -- -1 /coreutils/bin"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["sha256sum"]
+
+[stock]
+result = "unknown"
