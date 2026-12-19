@@ -103,6 +103,7 @@ pub struct EditLine {
     weight: u32,
     pencil: bool,
     note: Option<String>,
+    measure: Option<Measure>,
     autofocus: bool,
     on_text: Option<(RefAny, TextInputOnTextInputCallbackType)>,
     on_key: Option<(RefAny, TextInputOnVirtualKeyDownCallbackType)>,
@@ -124,6 +125,7 @@ impl EditLine {
             weight: 600,
             pencil: true,
             note: None,
+            measure: None,
             autofocus: false,
             on_text: None,
             on_key: None,
@@ -188,6 +190,14 @@ impl EditLine {
         self
     }
 
+    /// A measure behind the text, one space after it, in the size of the line (`220W` behind `1:1pp`). The field then takes the width of
+    /// its text, not the rest of the line.
+    #[must_use]
+    pub fn with_measure(mut self, measure: Measure) -> Self {
+        self.measure = Some(measure);
+        self
+    }
+
     /// The owner hears every change of the text.
     #[must_use]
     pub fn with_on_text(mut self, data: RefAny, callback: TextInputOnTextInputCallbackType) -> Self {
@@ -230,10 +240,12 @@ impl EditLine {
         if let Some((data, callback)) = self.on_focus_lost {
             input = input.with_on_focus_lost(data, callback);
         }
+        // a line with a measure behind its text: the field is as wide as its text, so the measure follows it after one space
+        let grow = if self.measure.is_some() { "flex-grow: 0; flex-shrink: 1;" } else { "flex-grow: 1;" };
         let mut field = input
             .dom()
             .with_id(AzString::from(self.id.as_str()))
-            .with_css("flex-grow: 1; min-width: 0px;");
+            .with_css(format!("{grow} min-width: 0px;"));
         if self.autofocus {
             field = field.with_attribute(AttributeType::Autofocus);
         }
@@ -258,11 +270,64 @@ impl EditLine {
             );
         }
         line.add_child(field);
+        if let Some(measure) = self.measure {
+            line.add_child(measure.dom(m.font_px));
+        }
         if let Some(note) = &self.note {
             line.add_child(Dom::create_p_with_text(AzString::from(note.as_str())).with_css(note_css(m.font_px)));
         }
         line
     }
+}
+
+/// A measure behind the text of a line, `220W` behind `1:1pp`: a few words in the secondary ink, in the size of the line. Its text node
+/// carries a marker, so the owner rewrites it in place while the person types (`CallbackInfo::change_node_text`); a click opens what the
+/// owner has to say about it (the word count).
+pub struct Measure {
+    text: String,
+    marker: String,
+    name: String,
+    on_click: Option<(RefAny, ButtonOnClickCallbackType)>,
+}
+
+impl Measure {
+    /// A measure showing `text`, with `marker` on its text node, named `name` for a screen reader (a key of the resources or words).
+    #[must_use]
+    pub fn create(text: &str, marker: &str, name: &str) -> Self {
+        Self { text: text.to_string(), marker: marker.to_string(), name: name.to_string(), on_click: None }
+    }
+
+    /// A click runs `callback` with `data`.
+    #[must_use]
+    pub fn with_on_click(mut self, data: RefAny, callback: ButtonOnClickCallbackType) -> Self {
+        self.on_click = Some((data, callback));
+        self
+    }
+
+    /// The measure as DOM, for a line whose text is `text_px` tall.
+    fn dom(self, text_px: u32) -> Dom {
+        let words = Dom::create_p()
+            .with_css("margin: 0px; padding: 0px; white-space: nowrap;")
+            .with_child(
+                Dom::create_text_do_not_use_without_block_level_wrapper(AzString::from(self.text.as_str()))
+                    .with_marker(OptionString::Some(AzString::from(self.marker.as_str()))),
+            );
+        let css = measure_css(text_px);
+        match self.on_click {
+            Some((data, callback)) => plain_key(&css, label(&self.name), data, callback, vec![words]),
+            None => Dom::create_div().with_css(css).with_child(words),
+        }
+    }
+}
+
+/// The style of a measure: one space after the text it follows, the line's size, the secondary ink, never cut.
+#[must_use]
+pub(crate) fn measure_css(text_px: u32) -> String {
+    format!(
+        "flex-grow: 0; flex-shrink: 0; margin: 0px 0px 0px {}px; padding: 0px; background: transparent; border: none; \
+         font-size: {text_px}px; color: system:secondary-text; white-space: nowrap;",
+        (text_px / 4).max(3)
+    )
 }
 
 /// The style of the note at the end of a line: the secondary ink, a little smaller than the line's text, one line cut with an ellipsis,

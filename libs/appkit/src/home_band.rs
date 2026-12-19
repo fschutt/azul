@@ -24,7 +24,7 @@ use azul::{
 };
 
 use crate::{
-    edit_line::{button_grid, headline, home_band, where_line, wrapped_headline, EditLine},
+    edit_line::{button_grid, headline, home_band, where_line, wrapped_headline, EditLine, Measure},
     edit_line_rules::{band_has_pencils, band_is_compact, grid_cells, title_lines, EditLineSize, BAND_ICON_COLUMN_PX, BAND_ICON_GAP_PX, HEADING_WEIGHT},
     form::touch_platform,
 };
@@ -54,6 +54,7 @@ pub struct Binding {
     on_focus_lost: Option<(RefAny, TextInputOnFocusLostCallbackType)>,
     pencil: bool,
     note: String,
+    measure: Option<Measure>,
 }
 
 impl Binding {
@@ -69,6 +70,7 @@ impl Binding {
             on_focus_lost: None,
             pencil: true,
             note: String::new(),
+            measure: None,
         }
     }
 
@@ -76,6 +78,13 @@ impl Binding {
     #[must_use]
     pub fn with_note(mut self, text: &str) -> Self {
         self.note = text.to_string();
+        self
+    }
+
+    /// A measure behind the text, one space after it (`220W` behind `1:1pp`): see [`Measure`].
+    #[must_use]
+    pub fn with_measure(mut self, measure: Measure) -> Self {
+        self.measure = Some(measure);
         self
     }
 
@@ -116,6 +125,9 @@ impl Binding {
             .with_weight(weight)
             .with_pencil(self.pencil && pencils)
             .with_note(&self.note);
+        if let Some(measure) = self.measure {
+            line = line.with_measure(measure);
+        }
         if let Some((data, callback)) = self.on_text {
             line = line.with_on_text(data, callback);
         }
