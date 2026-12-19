@@ -432,6 +432,9 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
         }
     } else if let ([(job, state)], true) = (outcome.ended.as_slice(), outcome.running.is_empty()) {
         out.push_str(&format!("job {}: {}", job.code, state.describe()));
+        if let Some(cost) = crate::credits::cost_text(&job.dir) {
+            out.push_str(&format!(", {cost}"));
+        }
     } else {
         let ids = outcome.ended.iter().map(|(j, _)| j.code.to_string()).collect::<Vec<_>>().join(" ");
         out.push_str(&format!("jobs {ids}: {}", count_words(&outcome.ended)));

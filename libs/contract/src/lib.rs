@@ -57,6 +57,7 @@ mod renewal;
 mod sca;
 mod time;
 
+pub mod credits;
 pub mod dbtokens;
 pub mod links;
 pub mod native;

@@ -1056,6 +1056,46 @@ pub static COMMANDS: &[Cmd] = &[
         ],
     },
     Cmd {
+        name: "credits",
+        group: Group::Rare,
+        tops: &[
+            ("azci credits", "the balance, the spend limits and the cost of the latest charged runs of this network"),
+            ("azci credits topup AMOUNT", "pay AMOUNT into the balance in the browser and wait for the payment"),
+            ("azci credits limit AMOUNT", "set the monthly spend limit of the network, or of one project with --project"),
+        ],
+        sentence: "Shows and changes the prepaid credits of the network of this machine, which pay for Azlin cloud runs and metered storage.",
+        usages: &[
+            "azci credits --project NAME --json",
+            "azci credits topup AMOUNT --method METHOD --wait T",
+            "azci credits limit AMOUNT --project NAME --yes",
+            "azci credits limit --off --project NAME",
+            "azci credits redeem CODE",
+        ],
+        examples: &[
+            ("the balance and the limits", "azci credits"),
+            ("pay 20 into the balance by card", "azci credits topup 20 --method card"),
+            ("a limit of 20 a month for the project azul", "azci credits limit 20 --project azul"),
+            ("take the credits of a code from a top-up in the browser", "azci credits redeem AZK2-7f3k-9q2m"),
+        ],
+        flags: &[
+            ("--project", "NAME", "one project of the network (a repository); the limit of the network covers all of them"),
+            ("--method", "METHOD", "card, sepa, paypal or usdc; the payment page offers the others"),
+            ("--wait", "T", "how long a top-up waits for the payment (15m by default)"),
+            ("--yes", "", "confirm a raise in a script"),
+            ("--off", "", "switch the limit off (an owner device)"),
+            ("--url", "URL", "the token server (AZCI_CREDITS_URL, else https://pay.azlin.io)"),
+            JSON,
+        ],
+        notes: &[
+            "Every network starts with a limit of 5.00 a month for the network and 5.00 for each project, switched on.",
+            "A cloud job takes a hold before it starts: 1.5 times its estimate, within the balance and both limits. The job stops at its hold, and the unused part returns at its end.",
+            "A job beyond a limit or the balance ends before it starts, with exit code 9 and one line that names the limit and the command that raises it.",
+            "An owner device raises a limit or switches it off, after a typed yes; an agent or an app grant lowers it.",
+            "Runs on own, team and external nodes are free; a charged run adds its cost to its result line.",
+            "Metered storage stops taking writes while the balance is empty or a limit is used up; reads go on.",
+        ],
+    },
+    Cmd {
         name: "bench",
         group: Group::Cache,
         tops: &[

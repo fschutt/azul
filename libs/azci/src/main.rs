@@ -11,6 +11,7 @@ mod apt;
 mod agent;
 mod agentcfg;
 mod cgroup;
+mod credits;
 mod jobhook;
 mod ledger;
 mod kvm;
@@ -328,6 +329,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
+        "credits" => return credits::command(rest),
         "forge" => return forge::command(&store, rest),
         "bench" => return bench::command(&store, rest),
         "metrics" => metrics_cmd::metrics(&store, rest)?,

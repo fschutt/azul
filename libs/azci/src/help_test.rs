@@ -99,6 +99,7 @@ fn reads_as_a_command(line: &str, parsers: bool) -> Result<(), String> {
         "wait" => crate::follow::parse_wait(rest).map(|_| ()),
         "watch" => crate::follow::parse_watch(rest).map(|_| ()),
         "logs" => crate::logs::parse(rest).map(|_| ()),
+        "credits" => crate::credits::parse(rest).map(|_| ()),
         _ => Ok(()),
     };
     read.map_err(|why| format!("{line}: {why}"))

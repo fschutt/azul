@@ -896,6 +896,8 @@ dependencies = [
  "aegis",
  "azlin-agent-kit",
  "azlin-compress",
+ "azlin-contract",
+ "azlin-credits",
  "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-password-core",
