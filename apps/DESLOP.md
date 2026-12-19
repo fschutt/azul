@@ -83,6 +83,9 @@ what comes later.
 - A confirmation of something that cannot be taken back says so, and nothing else:
   "Deletes the secret and all its versions. This can't be undone."
 - A name that someone else gave stays as they wrote it (a provider's "Add New Record").
+- The rows of the guide on the Overview of AzWorkspace stay as the owner worded them: "Set up
+  your first key", and the same for a server, a domain, a mailbox, a team and a page. They are
+  the one place where "your" is right.
 
 ## 7. Sentences
 
