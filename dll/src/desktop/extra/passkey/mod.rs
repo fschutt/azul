@@ -62,19 +62,11 @@ pub fn get(options: PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) 
     }
 }
 
-/// `Passkey::cancel`: a platform request still running resumes with `Abort`; a mocked one has
-/// ended already.
+/// `Passkey::cancel`: a platform request still running leaves the request queue and resumes with
+/// `Abort` (its poll is dropped, which closes the sheet); a mocked one has ended already.
 #[must_use]
 pub fn cancel(request: RequestId) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        apple::cancel(request)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = request;
-        false
-    }
+    request::cancel(request)
 }
 
 /// The capabilities a scenario's mock answers with.
@@ -97,11 +89,7 @@ fn platform_capabilities() -> PasskeyCapabilities {
 #[cfg(target_os = "macos")]
 fn platform_create(options: &PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     match apple::create(options) {
-        Ok(started) => {
-            let id = request::defer(data, on_result, started.poll);
-            apple::bind(started.key, id);
-            id
-        }
+        Ok(started) => request::defer_cancellable(data, on_result, started.poll, started.on_cancel),
         Err((status, why)) => request::complete(data, on_result, PasskeyRegistration::ended(status, &why)),
     }
 }
@@ -109,11 +97,7 @@ fn platform_create(options: &PasskeyCreateOptions, data: RefAny, on_result: Resu
 #[cfg(target_os = "macos")]
 fn platform_get(options: &PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     match apple::get(options) {
-        Ok(started) => {
-            let id = request::defer(data, on_result, started.poll);
-            apple::bind(started.key, id);
-            id
-        }
+        Ok(started) => request::defer_cancellable(data, on_result, started.poll, started.on_cancel),
         Err((status, why)) => request::complete(data, on_result, PasskeyAssertion::ended(status, &why)),
     }
 }

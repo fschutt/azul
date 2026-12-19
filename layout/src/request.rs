@@ -79,6 +79,9 @@ impl core::fmt::Debug for CompletedRequest {
 /// once the platform has answered, `None` while the request is still open.
 pub type PollFn = Box<dyn FnMut() -> Option<RefAny> + Send>;
 
+/// Makes the result a request resumes with when it is cancelled ([`cancel`]).
+pub type CancelFn = Box<dyn FnOnce() -> RefAny + Send>;
+
 /// A request the platform answers asynchronously (a mobile file picker whose
 /// delegate fires later).
 pub struct PendingRequest {
@@ -86,6 +89,8 @@ pub struct PendingRequest {
     pub data: RefAny,
     pub callback: ResumeCallback,
     pub poll: PollFn,
+    /// What [`cancel`] resumes the request with; `None`: it cannot be cancelled.
+    pub on_cancel: Option<CancelFn>,
 }
 
 impl core::fmt::Debug for PendingRequest {
@@ -266,11 +271,65 @@ pub fn defer(data: RefAny, on_result: ResumeCallback, poll: PollFn) -> RequestId
             data,
             callback: on_result,
             poll,
+            on_cancel: None,
         });
     });
     #[cfg(not(feature = "std"))]
     drop((data, on_result, poll));
     request_id
+}
+
+/// [`defer`], and the request can be cancelled ([`cancel`]): it then resumes with what
+/// `on_cancel` makes. The owner of `poll` closes what it opened when the poll is dropped.
+#[must_use]
+pub fn defer_cancellable(data: RefAny, on_result: ResumeCallback, poll: PollFn, on_cancel: CancelFn) -> RequestId {
+    let request_id = RequestId::unique();
+    #[cfg(feature = "std")]
+    queue::with_queue(|q| {
+        q.pending.push(PendingRequest {
+            request_id,
+            data,
+            callback: on_result,
+            poll,
+            on_cancel: Some(on_cancel),
+        });
+    });
+    #[cfg(not(feature = "std"))]
+    drop((data, on_result, poll, on_cancel));
+    request_id
+}
+
+/// Cancels the pending request `request_id` that was deferred with [`defer_cancellable`]. It
+/// leaves the queue, its poll is dropped (outside the queue's lock, so the owner may close a sheet
+/// whose delegate answers at once), and it resumes on the next pump with its `on_cancel` result.
+///
+/// Returns `false` when no such request is pending: it has completed, was never cancellable, or
+/// the id is unknown.
+pub fn cancel(request_id: RequestId) -> bool {
+    #[cfg(feature = "std")]
+    {
+        let taken = queue::with_queue(|q| {
+            let at = q
+                .pending
+                .iter()
+                .position(|p| p.request_id == request_id && p.on_cancel.is_some())?;
+            Some(q.pending.remove(at))
+        });
+        let Some(PendingRequest { request_id, data, callback, poll, on_cancel }) = taken else {
+            return false;
+        };
+        drop(poll);
+        let result = on_cancel.map_or_else(|| RefAny::new(()), |make| make());
+        queue::with_queue(|q| {
+            q.completed.push(CompletedRequest { request_id, data, callback, result });
+        });
+        true
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = request_id;
+        false
+    }
 }
 
 /// Drains every completed request, polling the pending ones first. Returns
@@ -1376,3 +1435,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "std"))]
+#[path = "request_cancel_test.rs"]
+mod cancel_tests;
