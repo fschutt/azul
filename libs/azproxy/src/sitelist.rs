@@ -779,8 +779,12 @@ impl Listing {
                 closing.push(format!("Visitors can still load {}.", still.join("; ")));
             }
         }
-        if !hurt.is_empty() {
-            closing.push(format!("{} {} a look.", hurt.join(", "), if hurt.len() == 1 { "needs" } else { "need" }));
+        for proxy in &self.proxies {
+            if let Ok(sites) = &proxy.sites {
+                if sites.iter().any(needs_a_look) {
+                    closing.push(look_sentence(&proxy.proxy, sites));
+                }
+            }
         }
         if !disagree.is_empty() {
             closing.push(format!("The servers do not agree about {}.", disagree.iter().map(|host| host.as_str()).collect::<Vec<_>>().join(", ")));
@@ -857,7 +861,26 @@ impl Listing {
 
 /// Whether a row says something is wrong: a part that cannot be read, or a certificate near its end (or ended).
 fn needs_a_look(info: &SiteInfo) -> bool {
-    info.problem.is_some() || info.certificate.as_ref().is_some_and(|one| one.state != "none" && (one.ended || one.failing || (one.renewal.is_none() && one.days_left <= CERT_WARN_DAYS)))
+    look_reason(info).is_some()
+}
+
+/// What is wrong with a row ([`needs_a_look`]): the part that cannot be read, or the words of the certificate.
+fn look_reason(info: &SiteInfo) -> Option<String> {
+    if let Some(problem) = &info.problem {
+        return Some(problem.clone());
+    }
+    info.certificate.as_ref().filter(|one| one.state != "none" && (one.ended || one.failing || (one.renewal.is_none() && one.days_left <= CERT_WARN_DAYS))).map(CertificateInfo::words)
+}
+
+/// The most sites that the sentence of a server that needs a look names; the rest are counted.
+const MOST_REASONS: usize = 3;
+
+/// `web1 needs a look: pages.example.org certificate 12 days: renew it.` for the sites of one server that need a look.
+fn look_sentence(server: &str, sites: &[SiteInfo]) -> String {
+    let reasons: Vec<String> = sites.iter().filter_map(|info| look_reason(info).map(|reason| format!("{} {}", info.host, cut(&reason, 100)))).collect();
+    let more = reasons.len().saturating_sub(MOST_REASONS);
+    let tail = if more > 0 { format!("; {more} more") } else { String::new() };
+    format!("{server} needs a look: {}{tail}.", reasons.into_iter().take(MOST_REASONS).collect::<Vec<_>>().join("; "))
 }
 
 /// The first `max` characters of `text`, with `...` when it was longer.

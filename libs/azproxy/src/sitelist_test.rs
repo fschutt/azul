@@ -242,9 +242,22 @@ fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands()
     let mut near = web1.clone();
     near.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 12, ended: false, renewal: None, failing: false });
     assert_eq!(
-        Listing { proxies: vec![proxy("web1", vec![near])] }.status_text(None, ""),
-        "1 server, 1 site\n  web1   web1.example.org   PROBLEM  pages.example.org v3\nweb1 needs a look.\nNext: azproxy status --long web1\n"
+        Listing { proxies: vec![proxy("web1", vec![near.clone()])] }.status_text(None, ""),
+        "1 server, 1 site\n  web1   web1.example.org   PROBLEM  pages.example.org v3\nweb1 needs a look: pages.example.org certificate 12 days: renew it.\nNext: azproxy status --long web1\n"
     );
+    // The sentence names each site that needs a look and why, at most three; a site without a live version is no cause by itself.
+    let mut damaged = info("b.example.org", Some(1));
+    damaged.problem = Some("the plan file is damaged: line 2".to_string());
+    let idle = info("localhost", None);
+    let mut many = vec![near.clone(), damaged, idle];
+    for host in ["c.example.org", "d.example.org"] {
+        let mut one = near.clone();
+        one.host = host.to_string();
+        many.push(one);
+    }
+    let text = Listing { proxies: vec![proxy("web1", many)] }.status_text(None, "");
+    assert!(text.contains("\nweb1 needs a look: pages.example.org certificate 12 days: renew it; b.example.org the plan file is damaged: line 2; c.example.org certificate 12 days: renew it; 1 more.\n"), "{text}");
+    assert!(!text.contains("localhost certificate") && !text.contains("localhost no"), "{text}");
     let nothing = Listing { proxies: Vec::new() };
     assert_eq!(nothing.status_text(None, ""), "0 servers, 0 sites\nNext: azproxy install --ssh USER@HOST\n");
     let empty = Listing { proxies: vec![proxy("web1", Vec::new())] };
