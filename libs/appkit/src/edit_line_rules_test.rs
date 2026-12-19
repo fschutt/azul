@@ -144,3 +144,10 @@ fn the_gold_cross_of_the_quadrant_is_16_dp_across() {
     assert_eq!(CROSS_ARM_PX / 2, 8, "half an arm from the centre to the end of each line");
     assert_eq!(CROSS_GOLD, "rgba(217, 184, 102, 0.8)", "the gold stays");
 }
+
+#[test]
+fn the_counter_is_place_colon_count_and_unit_and_a_measure_follows_it() {
+    assert_eq!(counter(1, 1, "pp"), "1:1pp");
+    assert_eq!(counter(2, 5, "pp"), "2:5pp");
+    assert_eq!(measure(220, "W"), "220W");
+}

@@ -14,6 +14,7 @@
 //!
 //! The clock is the window's own (`TimerCallbackInfo::frame_start`), so a scenario moves it with `tick_ms` and needs no sleep.
 
+use azul::widgets::{StatusBar, StatusBarSegment};
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn},
     option::OptionDuration,
@@ -74,5 +75,16 @@ extern "C" fn look<S: NoticeHost>(mut data: RefAny, info: TimerCallbackInfo) -> 
             TimerCallbackReturn::continue_and_refresh_dom()
         }
         Verdict::Nothing | Verdict::Keep => TimerCallbackReturn::continue_unchanged(),
+    }
+}
+
+/// The footer of a window: a strip with what the app has to say right now (a job that runs, a notice). With no segment it is an empty
+/// node, so the window has no bar at its foot (R-034).
+#[must_use]
+pub fn strip(segments: Vec<StatusBarSegment>) -> Dom {
+    if segments.is_empty() {
+        Dom::create_div()
+    } else {
+        StatusBar::create(segments).dom()
     }
 }

@@ -219,6 +219,19 @@ pub const CROSS_GOLD: &str = "rgba(217, 184, 102, 0.8)";
 pub const LABEL_CSS: &str = "display: block; flex-grow: 0; position: relative; overflow-x: auto; overflow-y: hidden; \
                              scrollbar-width: none; white-space: pre;";
 
+/// The navigation counter of line 1 of the band: where the person is, of how many, with the unit behind it and no spaces (`2:5pp` is
+/// page 2 of 5). `current` counts from 1 (R-036).
+#[must_use]
+pub fn counter(current: usize, total: usize, unit: &str) -> String {
+    format!("{current}:{total}{unit}")
+}
+
+/// A measure that follows the counter after one space (`220W` is 220 words).
+#[must_use]
+pub fn measure(count: usize, unit: &str) -> String {
+    format!("{count}{unit}")
+}
+
 #[cfg(test)]
 #[path = "edit_line_rules_test.rs"]
 mod edit_line_rules_test;
