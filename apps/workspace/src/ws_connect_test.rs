@@ -138,6 +138,7 @@ fn open_sheet(ws: &Ws) -> ConnectSheet {
 
 #[test]
 fn the_card_has_the_button_and_it_opens_the_host_of_the_page() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, _, _) = shop();
     let card = crate::ws_pages_ui::page_card(&ws.workspace, &ws.deploy_ui, &crate::screen::Stage::new("").facts(), &RefAny::new(()), &page);
     assert!(has_id(&card, "workspace-page-connect"));
@@ -154,6 +155,7 @@ fn the_card_has_the_button_and_it_opens_the_host_of_the_page() {
 
 #[test]
 fn a_member_who_may_not_change_the_pages_gets_no_sheet() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, _, _) = shop();
     ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
     go(&mut ws, ConnectAct::Open { page });
@@ -163,6 +165,7 @@ fn a_member_who_may_not_change_the_pages_gets_no_sheet() {
 
 #[test]
 fn every_row_is_green_on_the_way_of_a_zone_token() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, cf, fake) = shop();
     fill(&mut ws, &page, TOKEN);
     let (_, dom) = show(&ws, &open_sheet(&ws));
@@ -185,6 +188,7 @@ fn every_row_is_green_on_the_way_of_a_zone_token() {
 
 #[test]
 fn a_token_that_is_not_active_is_red_with_a_new_token() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, _, _) = shop();
     fill(&mut ws, &page, "token-that-was-rolled");
     go(&mut ws, ConnectAct::Start);
@@ -197,6 +201,7 @@ fn a_token_that_is_not_active_is_red_with_a_new_token() {
 
 #[test]
 fn a_token_of_another_zone_is_red_on_the_token_row() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, _, _) = shop();
     fill(&mut ws, &page, "token-of-another-zone");
     go(&mut ws, ConnectAct::Start);
@@ -205,6 +210,7 @@ fn a_token_of_another_zone_is_red_on_the_token_row() {
 
 #[test]
 fn a_token_without_dns_edit_is_red_on_the_token_row_and_nothing_is_written() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, cf, _) = shop();
     fill(&mut ws, &page, "token-without-dns-edit");
     go(&mut ws, ConnectAct::Start);
@@ -221,6 +227,7 @@ fn a_token_without_dns_edit_is_red_on_the_token_row_and_nothing_is_written() {
 
 #[test]
 fn records_in_the_way_go_after_replace() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, cf, _) = shop();
     cf.sim.put_record(&cf.zone, "A", CASE_SHOP_HOST, "203.0.113.80", None, None);
     fill(&mut ws, &page, TOKEN);
@@ -237,6 +244,7 @@ fn records_in_the_way_go_after_replace() {
 
 #[test]
 fn dns_that_does_not_answer_yet_is_asked_again_by_the_timer() {
+    let _words = crate::l10n::in_english();
     let cf = cloudflare();
     let fake = FakeConnect::new();
     let dns = SwitchDns::answering(&[]);
@@ -257,6 +265,7 @@ fn dns_that_does_not_answer_yet_is_asked_again_by_the_timer() {
 
 #[test]
 fn an_orange_cloud_is_red_on_the_resolves_row() {
+    let _words = crate::l10n::in_english();
     let cf = cloudflare();
     let (mut ws, page) = shop_with(&cf, SwitchDns::answering(&["104.16.10.20"]), &FakeConnect::new());
     fill(&mut ws, &page, TOKEN);
@@ -267,6 +276,7 @@ fn an_orange_cloud_is_red_on_the_resolves_row() {
 
 #[test]
 fn a_failed_http_proof_falls_back_to_the_dns_proof_with_the_token_in_memory() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, _, fake) = shop();
     fake.fail_http_proof();
     fill(&mut ws, &page, TOKEN);
@@ -280,6 +290,7 @@ fn a_failed_http_proof_falls_back_to_the_dns_proof_with_the_token_in_memory() {
 
 #[test]
 fn a_registration_that_fails_once_is_green_after_try_again() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, _, fake) = shop();
     fake.fail_register_once();
     fill(&mut ws, &page, TOKEN);
@@ -294,6 +305,7 @@ fn a_registration_that_fails_once_is_green_after_try_again() {
 
 #[test]
 fn the_records_by_hand_are_shown_and_dns_decides() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, cf, _) = shop();
     fill(&mut ws, &page, "");
     go(&mut ws, ConnectAct::Way(Way::Manual));
@@ -309,6 +321,7 @@ fn the_records_by_hand_are_shown_and_dns_decides() {
 
 #[test]
 fn every_sheet_has_a_name_and_a_title() {
+    let _words = crate::l10n::in_english();
     let (ws, page, _, _) = shop();
     for (which, name_of, title) in [
         (ConnectSheet::Domain { page: page.clone() }, "page-connect-domain", "azworkspace-pageconnect-title-domain"),
@@ -343,6 +356,7 @@ fn closed_shop() -> (Ws, String, Arc<CountingKeyring>) {
 
 #[test]
 fn the_keychain_is_untouched_until_the_flow_runs_and_the_token_is_kept_for_its_zone() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, counting) = closed_shop();
     assert_eq!(counting.operations(), 0, "the start reads nothing");
     fill(&mut ws, &page, TOKEN);
@@ -362,6 +376,7 @@ fn the_keychain_is_untouched_until_the_flow_runs_and_the_token_is_kept_for_its_z
 
 #[test]
 fn the_timer_never_reaches_the_keychain() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, counting) = closed_shop();
     let dns = SwitchDns::answering(&[]);
     ws.services.connect_dns = dns.clone();
@@ -375,6 +390,7 @@ fn the_timer_never_reaches_the_keychain() {
 
 #[test]
 fn a_provider_key_is_pasted_saved_and_kept_in_the_keychain() {
+    let _words = crate::l10n::in_english();
     let cf = cloudflare();
     let dns = StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["hydrogen.ns.hetzner.com", "oxygen.ns.hetzner.com"]).with(CASE_SHOP_HOST, Kind::A, &SHOP_ADDRESSES);
     let (mut ws, page) = shop_with(&cf, Arc::new(dns), &FakeConnect::new());
@@ -406,6 +422,7 @@ fn a_provider_key_is_pasted_saved_and_kept_in_the_keychain() {
 
 #[test]
 fn a_pasted_key_of_several_parts_fills_the_fields_in_order() {
+    let _words = crate::l10n::in_english();
     let fields = pasted_fields(ProviderId::Porkbun, "pk1_abc\nsk1_def").expect("two parts");
     assert_eq!(fields, [("api_key", "pk1_abc"), ("secret_key", "sk1_def")]);
     assert!(pasted_fields(ProviderId::Hetzner, "one two").is_err(), "more parts than fields");
@@ -414,6 +431,7 @@ fn a_pasted_key_of_several_parts_fills_the_fields_in_order() {
 
 #[test]
 fn a_site_the_network_serves_is_skipped_and_the_row_says_so() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, _, fake) = shop();
     fake.serve_already(CASE_SHOP_HOST);
     fill(&mut ws, &page, TOKEN);
@@ -428,6 +446,7 @@ fn a_site_the_network_serves_is_skipped_and_the_row_says_so() {
 
 #[test]
 fn the_page_takes_the_connected_host_as_its_address() {
+    let _words = crate::l10n::in_english();
     let cf = cloudflare();
     let www = "www.example.com";
     let dns = StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["anna.ns.cloudflare.com", "bob.ns.cloudflare.com"]).with(www, Kind::A, &SHOP_ADDRESSES);
@@ -449,6 +468,7 @@ fn the_page_takes_the_connected_host_as_its_address() {
 
 #[test]
 fn without_an_owner_key_registered_stops_and_the_imported_key_lets_it_go_on() {
+    let _words = crate::l10n::in_english();
     let (mut ws, page, _, fake) = shop();
     fake.lose_owner_key();
     fill(&mut ws, &page, TOKEN);
