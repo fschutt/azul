@@ -72,8 +72,8 @@ fn every_suite_with_a_kem_names_the_aead_of_the_registry() {
 }
 
 #[test]
-fn the_suites_are_eleven_and_the_readme_table_names_each_of_them() {
-    assert_eq!(SUITES.len(), 11);
+fn the_suites_are_thirteen_and_the_readme_table_names_each_of_them() {
+    assert_eq!(SUITES.len(), 13);
     let readme = include_str!("../README.md");
     for s in SUITES.iter().filter(|s| !s.compat) {
         assert!(readme.contains(&format!("| {} | {} |", s.id.0, s.name)), "{} is not in the table of the README", s.name);

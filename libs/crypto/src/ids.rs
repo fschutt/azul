@@ -58,6 +58,9 @@ pub const ML_DSA_65: AlgId = AlgId(2);
 pub const ML_DSA_87: AlgId = AlgId(3);
 /// SLH-DSA-SHAKE-256s (FIPS 205; for root keys).
 pub const SLH_DSA_SHAKE_256S: AlgId = AlgId(4);
+/// ML-DSA-44 (FIPS 204, the smallest set). Only inside the SSH hybrid `ssh-mldsa44-ed25519`, the
+/// strongest user and host key a released OpenSSH takes (10.6); never in a suite of our own.
+pub const ML_DSA_44: AlgId = AlgId(5);
 
 // Key encapsulation (and Diffie-Hellman, as the classical half of a hybrid).
 /// X25519.
