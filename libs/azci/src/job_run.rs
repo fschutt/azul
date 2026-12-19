@@ -933,6 +933,9 @@ pub struct Options {
     pub dircache: Option<PathBuf>,
     /// Every restore of the directory cache is a miss.
     pub no_cache: bool,
+    /// The folder the files of the seed cache are written to before the first program step of a native job (the lock files of the job
+    /// pick them); without it nothing is written.
+    pub seed_out: Option<PathBuf>,
     /// What each restore step of the step cache said ahead of the first step: the place of the step in the plan and the line.
     pub restored: Vec<(usize, String)>,
 }
@@ -1072,6 +1075,8 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
     let mut caches: Vec<CacheNote> = Vec::new();
     // the saves that wait for the end of the job: the key, the paths and the place in `caches`
     let mut saves: Vec<(String, Vec<String>, usize)> = Vec::new();
+    // the variables that point the tools of the steps to the seeded files, found before the first step that runs a program
+    let mut seeded: Option<Vec<(String, String)>> = None;
     exec.begin(plan.steps.len());
     for planned in &plan.steps {
         let halted = stopped.clone();
@@ -1176,7 +1181,20 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                         }
                     }
                     (too_big, _) => {
-                        run_script(exec, plan, planned, &mut report, script, interpreter, env, dir.as_deref(), limit_s);
+                        let mut seed_note = String::new();
+                        if let (Some(out), Place::Native, false, None) = (&options.seed_out, place, options.no_cache, &seeded) {
+                            let (found, lines) = crate::cache_seed::before_step(&work, out);
+                            for text in &lines {
+                                crate::say(text);
+                            }
+                            seed_note = lines.join("; ");
+                            seeded = Some(found);
+                        }
+                        let merged: Vec<(String, String)> = env.iter().cloned().chain(seeded.iter().flatten().cloned()).collect();
+                        run_script(exec, plan, planned, &mut report, script, interpreter, &merged, dir.as_deref(), limit_s);
+                        if !seed_note.is_empty() {
+                            report.reason = if report.reason.is_empty() { seed_note } else { format!("{}; {seed_note}", report.reason) };
+                        }
                         if let Some(sentence) = too_big {
                             let said = format!("{sentence}; --keep-going runs it in this guest");
                             report.reason = if report.reason.is_empty() { said } else { format!("{}; {said}", report.reason) };
@@ -1728,7 +1746,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let mut exec = NativeExec::new(checkout).with_owner(owner).with_jobserver(jobserver);
-        run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
+        // the files of the seed cache that the lock files of the job pick are written to a folder of this run, and the folder goes with it
+        let seed_out = store.root.join("seed-out").join(std::process::id().to_string());
+        options.seed_out = Some(seed_out.clone());
+        let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted);
+        let _ = fs::remove_dir_all(&seed_out);
+        report?
     } else {
         let wasmer = runner::announced(store)?;
         for (package, step) in packages_wanted(&plan, &like.packages) {

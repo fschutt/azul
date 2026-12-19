@@ -466,3 +466,22 @@ fn materialize_counts_misses_and_reads_only_the_lock_files_with_pins() {
     let found: Vec<Kind> = lock_files(&project).into_iter().map(|(kind, _)| kind).collect();
     assert_eq!(found, [Kind::GoMod, Kind::Pip]);
 }
+
+#[test]
+fn before_a_step_a_project_without_lock_files_writes_nothing_and_says_nothing() {
+    let dir = folder("before-none");
+    let (env, lines) = before_step(&dir, &dir.join("out"));
+    assert!(env.is_empty() && lines.is_empty());
+    assert!(!dir.join("out").exists());
+}
+
+#[test]
+fn before_a_step_an_out_folder_that_cannot_be_made_is_one_line_and_no_variables() {
+    let dir = folder("before-bad-out");
+    put(&dir.join("go.sum"), CAMELCASE_SUM.as_bytes());
+    put(&dir.join("blocker"), b"a file");
+    let (env, lines) = before_step(&dir, &dir.join("blocker").join("out"));
+    assert!(env.is_empty());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("seed: skipped: "), "{lines:?}");
+}

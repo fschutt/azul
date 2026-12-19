@@ -1136,6 +1136,31 @@ pub fn seed_command(args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
+/// What a job runner does before the first step that runs a program: the files of the lock files of `project` that the cache holds are
+/// written below `out`, and the variables the tool needs to find them come back as (name, value). The lines say what happened. A
+/// failure is a line and an empty list: the step runs, and the tool fetches what it needs.
+pub fn before_step(project: &Path, out: &Path) -> (Vec<(String, String)>, Vec<String>) {
+    if lock_files(project).is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let prepared = crate::private::make_folder(out).map_err(|e| format!("{}: {e}", out.display())).and_then(|()| fs::canonicalize(out).map_err(|e| format!("{}: {e}", out.display())));
+    let result = prepared.and_then(|out| {
+        let config = Config::from_env()?;
+        materialize(project, &out, &config.scope, &|kind: Kind| config.chain_for(kind.word()))
+    });
+    match result {
+        Ok(report) => {
+            let mut lines: Vec<String> = report.lines.iter().map(|l| format!("seed: {l}")).collect();
+            for (word, tally) in &report.tallies {
+                lines.push(format!("seed {word}: {} pins, {} written, {} misses, {} refused", tally.pins, tally.written, tally.misses, tally.refused));
+            }
+            let env = report.env.iter().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            (env, lines)
+        }
+        Err(why) => (Vec::new(), vec![format!("seed: skipped: {why}")]),
+    }
+}
+
 /// `azci cache materialize --dir PROJECT --out DIR [--cache-dir DIR]`: the counts and the skipped items go to standard error, the
 /// environment lines to standard output, so that `>> "$GITHUB_ENV"` takes them as they are.
 pub fn materialize_command(args: &[String]) -> Result<u8, String> {
