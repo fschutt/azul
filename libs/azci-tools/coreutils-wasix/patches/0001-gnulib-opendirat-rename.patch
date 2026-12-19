@@ -1,0 +1,48 @@
+gnulib in coreutils 9.12: opendirat (int, char const *, int, int *) is renamed gl_opendirat. The wasix-libc sysroot declares
+DIR *opendirat (int, const char *) in <dirent.h> (__header_dirent.h), so lib/opendirat.c failed with 'conflicting types' and libcoreutils.a
+was never built (COREUTILS: 0 of 108 commands). Uses: lib/opendirat.[ch], lib/fts.c, lib/backupfile.c.
+
+--- a/lib/backupfile.c
++++ b/lib/backupfile.c
+@@ -223,7 +223,7 @@
+       char *base = buf + base_offset;
+       memcpy (tmp, base, sizeof ".");
+       strcpy (base, ".");
+-      dirp = opendirat (dir_fd, buf, 0, pnew_fd);
++      dirp = gl_opendirat (dir_fd, buf, 0, pnew_fd);
+       if (!dirp && errno == ENOMEM)
+         result = BACKUP_NOMEM;
+       memcpy (base, tmp, sizeof ".");
+--- a/lib/fts.c
++++ b/lib/fts.c
+@@ -1206,7 +1206,7 @@
+   while (0)
+ 
+ #define fts_opendir(file, Pdir_fd)                              \
+-        opendirat((! ISSET(FTS_NOCHDIR) && ISSET(FTS_CWDFD)     \
++        gl_opendirat((! ISSET(FTS_NOCHDIR) && ISSET(FTS_CWDFD)     \
+                    ? sp->fts_cwd_fd : AT_FDCWD),                \
+                   file,                                         \
+                   (((ISSET(FTS_PHYSICAL)                        \
+--- a/lib/opendirat.c
++++ b/lib/opendirat.c
+@@ -37,7 +37,7 @@
+    On success, *PNEW_FD is at least 3, so this is a "safer" function.  */
+ 
+ DIR *
+-opendirat (int dir_fd, char const *dir, int extra_flags, int *pnew_fd)
++gl_opendirat (int dir_fd, char const *dir, int extra_flags, int *pnew_fd)
+ {
+   int open_flags = (O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOCTTY
+                     | O_NONBLOCK | extra_flags);
+--- a/lib/opendirat.h
++++ b/lib/opendirat.h
+@@ -27,7 +27,7 @@
+ #endif
+ 
+ 
+-DIR *opendirat (int, char const *, int, int *)
++DIR *gl_opendirat (int, char const *, int, int *)
+   _GL_ATTRIBUTE_MALLOC _GL_ATTRIBUTE_DEALLOC (closedir, 1);
+ 
+ 

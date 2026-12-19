@@ -1,0 +1,22 @@
+--- a/src/ls.c
++++ b/src/ls.c
+@@ -3471,7 +3471,7 @@
+         }
+ 
+       f->stat_ok = true;
+-      f->filetype = type = d_type_filetype[IFTODT (f->stat.st_mode)];
++      f->filetype = type = d_type_filetype[IFTODT (f->stat.st_mode & S_IFMT)];
+     }
+ 
+   if (type == directory && command_line_arg && !immediate_dirs)
+--- a/lib/file-has-acl.c
++++ b/lib/file-has-acl.c
+@@ -976,7 +976,7 @@
+ int
+ file_has_acl (char const *name, struct stat const *sb)
+ {
+-  int flags = IFTODT (sb->st_mode);
++  int flags = IFTODT (sb->st_mode & S_IFMT);
+   if (!S_ISDIR (sb->st_mode))
+     flags |= _GL_DT_NOTDIR;
+   struct aclinfo ai;

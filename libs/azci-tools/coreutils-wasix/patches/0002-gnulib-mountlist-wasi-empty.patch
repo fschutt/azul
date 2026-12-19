@@ -1,0 +1,14 @@
+--- a/lib/mountlist.c
++++ b/lib/mountlist.c
+@@ -1244,9 +1244,10 @@
+   }
+ #endif
+ 
+-#if MOUNTED_NOT_PORTED
++#if MOUNTED_NOT_PORTED && !defined __wasi__
+ # error "Please port gnulib mountlist.c to your platform!"
+ #endif
++/* WASIX has no mount table: the list stays empty (df finds no file system).  */
+ 
+   *mtail = NULL;
+   return mount_list;
