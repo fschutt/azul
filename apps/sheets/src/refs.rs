@@ -1,7 +1,9 @@
 //! Cell references in formula text: F4's cycling of the reference at the
 //! caret (`A1` -> `$A$1` -> `A$1` -> `$A1` -> `A1`, as Excel does) and the
 //! reference a click on the grid inserts while a formula is being typed
-//! (point mode). Pure text; no azul, no engine.
+//! (point mode), and the references a formula lists for the card under the band. Pure text; no azul.
+
+use crate::engine::{LAST_COLUMN, LAST_ROW};
 
 /// The reference under (or just before) the caret `cursor` (in characters)
 /// of the formula `text`, cycled one step through Excel's four anchorings;
@@ -151,6 +153,61 @@ fn references(chars: &[char]) -> Vec<RefSpan> {
     }
     out
 }
+
+/// One reference of a formula, as the card under the band shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reference {
+    /// The characters of the formula it covers: `start..end`.
+    pub start: usize,
+    pub end: usize,
+    /// How it is written without the anchors and in capitals: "B3" or "B3:B12".
+    pub address: String,
+    /// The top left and the bottom right cell, 1-based (row, column); the same cell for a reference to one cell.
+    pub first: (i32, i32),
+    pub last: (i32, i32),
+    /// A sheet name stands in front of it (`Sheet2!C3`): its cells are not the ones of the sheet the formula is on.
+    pub other_sheet: bool,
+}
+
+/// The number of the column the capitals `letters` name (A is 1, AA is 27).
+fn column_number(letters: &str) -> Option<i32> {
+    letters.chars().try_fold(0_i32, |n, c| {
+        let digit = i32::try_from(c.to_ascii_uppercase() as u32).ok()? - i32::from(b'A') + 1;
+        n.checked_mul(26)?.checked_add(digit)
+    })
+}
+
+/// Every reference of the formula `text`, left to right: what it covers in the text and which cells it names. A reference that is outside
+/// the sheet's rows and columns is left out. Empty for a text that is no formula.
+#[must_use]
+pub fn formula_references(text: &str) -> Vec<Reference> {
+    let chars: Vec<char> = text.chars().collect();
+    references(&chars)
+        .into_iter()
+        .filter_map(|span| {
+            let cell = |part: &CellRef| -> Option<(i32, i32)> {
+                let row = part.row.parse::<i32>().ok().filter(|r| (1..=LAST_ROW).contains(r))?;
+                let column = column_number(&part.column).filter(|c| (1..=LAST_COLUMN).contains(c))?;
+                Some((row, column))
+            };
+            let a = cell(&span.parts[0])?;
+            let b = span.parts.get(1).map_or(Some(a), cell)?;
+            let address: Vec<String> = span.parts.iter().map(|p| format!("{}{}", p.column.to_ascii_uppercase(), p.row)).collect();
+            Some(Reference {
+                start: span.start,
+                end: span.end,
+                address: address.join(":"),
+                first: (a.0.min(b.0), a.1.min(b.1)),
+                last: (a.0.max(b.0), a.1.max(b.1)),
+                other_sheet: span.start > 0 && chars[span.start - 1] == '!',
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "refs_test.rs"]
+mod refs_test;
 
 #[cfg(test)]
 mod tests {

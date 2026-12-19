@@ -22,6 +22,8 @@ pub const SIDE_PANEL: AzString = AzString::from_const_str("__azsheets_side-panel
 pub const STYLE_CHIPS: AzString = AzString::from_const_str("__azsheets_style-chips");
 /// The code field of the rule drawer.
 pub const RULE_CODE: AzString = AzString::from_const_str("__azsheets_rule-code");
+/// The card under the band while a formula is edited.
+pub const FORMULA_CARD: AzString = AzString::from_const_str("__azsheets_formula-card");
 /// The Find field.
 pub const FIND: AzString = AzString::from_const_str("__azsheets_find");
 /// One page of the File pages (`backstage_page`): `__azsheets_backstage-info`, `__azsheets_backstage-save-as`, ...

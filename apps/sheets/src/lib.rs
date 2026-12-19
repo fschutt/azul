@@ -58,6 +58,7 @@ pub mod page_layout;
 pub mod refs;
 pub mod sample;
 pub mod storage;
+mod ui_band;
 mod ui_chart;
 mod ui_commands;
 mod ui_frame;
@@ -140,6 +141,8 @@ use crate::{
 const CHROME_HEIGHT: f32 = 120.0;
 /// The suggestions the formula bar offers at most.
 const SUGGESTIONS: usize = 6;
+/// The height of the row of suggestions, px: the card of a formula stands under it.
+const SUGGESTIONS_ROW_PX: u32 = 32;
 
 // ==== The app's facts (azlin-appkit) ====
 
@@ -2478,7 +2481,7 @@ fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: O
 /// The function catalogue is the rail's button, and the sum is the rail's too; both are here for a mouse as well.
 fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let at = s.active();
-    let range = s.name_box.clone().unwrap_or_else(|| range_text(s.current_area()));
+    let range = s.name_box.clone().unwrap_or_else(|| ui_band::name_of(s));
     let editing = s.view.edit_mode != CellGridEditMode::None;
     let formula = if editing {
         s.view.edit_text.as_str().to_string()
@@ -2568,9 +2571,15 @@ fn suggestions(s: &AppState, app: &RefAny) -> Option<Dom> {
 fn workbook_body(s: &AppState, app: &RefAny) -> Dom {
     let mut document = Dom::create_div()
         .with_id(ids::WORKBOOK)
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
-    if let Some(row) = suggestions(s, app) {
+        .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
+    let completing = suggestions(s, app);
+    // the card of the formula stands over the grid, under the row of the functions the typed letters name
+    let card_top = if completing.is_some() { SUGGESTIONS_ROW_PX } else { 0 };
+    if let Some(row) = completing {
         document.add_child(row);
+    }
+    if let Some(card) = ui_band::card(s, card_top) {
+        document.add_child(card);
     }
     if let Some(row) = rename_row(s, app) {
         document.add_child(row);
@@ -3872,7 +3881,13 @@ pub(crate) extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, 
     let update = with_app(&mut app, &mut info, |info, app, s| match (which, key) {
         (Field::NameBox, Some(VirtualKeyCode::Return)) => {
             let sheets = s.cache.snapshot.sheets.clone();
-            match parse_reference(&text, &sheets, s.sheet) {
+            let names = s.cache.snapshot.names.clone();
+            // what line 1 said before it was typed in: giving it back is no new name
+            let shown = ui_band::name_of(s);
+            let typed = text.trim().to_string();
+            // an address, a range or a defined name goes there; any other word that can be a name is the name of the selection
+            let target = parse_reference(&text, &sheets, s.sheet).or_else(|| ui_band::named_target(&names, &sheets, s.sheet, &text));
+            match target {
                 Some((sheet, range)) => {
                     let switched = sheet != s.sheet;
                     go_to(s, sheet, range);
@@ -3882,23 +3897,28 @@ pub(crate) extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, 
                         fetch_if_needed(info, app, s);
                     }
                 }
-                None if is_name(text.trim()) => {
+                None if typed == shown => {}
+                None if is_name(&typed) => {
                     let area = s.current_area();
                     let sheet_name = sheets.get(s.sheet as usize).map(|x| x.name.clone()).unwrap_or_default();
                     let formula = name_formula(&sheet_name, area);
+                    // the name the selection has goes: the new one is its name
+                    if let Some(old) = ui_band::defined_name_of(&names, &sheets, area) {
+                        run(info, app, s, Command::DeleteName { name: old.name.clone(), scope: old.scope });
+                    }
                     run(
                         info,
                         app,
                         s,
                         Command::DefineName {
-                            name: text.trim().to_string(),
+                            name: typed.clone(),
                             scope: None,
                             formula,
                         },
                     );
                     s.message = t_args(
                         "azsheets-name-defined",
-                        &[("name", Arg::from(text.trim())), ("area", Arg::from(a1_area(area)))],
+                        &[("name", Arg::from(typed.as_str())), ("area", Arg::from(a1_area(area)))],
                     );
                 }
                 None => s.message = t_args("azsheets-not-a-reference", &[("text", Arg::from(text.as_str()))]),
