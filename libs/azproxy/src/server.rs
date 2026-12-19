@@ -163,6 +163,8 @@ pub struct Server {
     /// The refused connections whose rest of a request is still being read and thrown away.
     draining: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
+    /// The threads that answer the connections ([`crate::pool`]).
+    pool: Arc<crate::pool::Pool>,
     /// The self-check of the page for a host that no site here serves ([`crate::unknown`]).
     host_check: Arc<crate::unknown::HostCheck>,
 }
@@ -714,7 +716,7 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), host_check: Arc::default() })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), pool: crate::pool::Pool::new("azproxy-connection", Duration::from_secs(crate::pool::IDLE_SECONDS)), host_check: Arc::default() })
     }
 
     /// Names the addresses of the balancers in front of this listener (`proxy-from`). A connection from one of them starts with a
@@ -823,11 +825,11 @@ impl Server {
                 _ => None,
             };
             let (mode, sites, limits, clock, check) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock), Arc::clone(&self.host_check));
-            let _ = thread::Builder::new().name("azproxy-connection".to_string()).spawn(move || {
+            let _ = self.pool.run(Box::new(move || {
                 let _slot = slot;
                 let _own = own;
                 answer(stream, &mode, &sites, &limits, &clock, behind.as_ref(), &check);
-            });
+            }));
         }
     }
 }
