@@ -1,0 +1,22 @@
+OCaml 5.5.2 for WASIX (wasixcc 0.4.7, wasm EH): setjmp for exceptions.
+
+The bytecode runtime raises OCaml exceptions from C with siglongjmp to a
+sigsetjmp buffer.  Wasm setjmp/longjmp is lowered by LLVM only for calls
+to setjmp itself; the libc's sigsetjmp is a function, so its setjmp frame
+has returned before the jump, and the first exception ended the program
+("Uncaught exception ... at __wasm_longjmp, siglongjmp", OCAML run 6).
+Under __wasi__ the runtime takes the existing non-POSIX branch:
+setjmp/longjmp with a jmp_buf.  Signal masks are not saved, as on that
+branch on other systems.
+
+--- a/runtime/caml/fail.h
++++ b/runtime/caml/fail.h
+@@ -42,7 +42,7 @@
+ #define ASSERT_FAILURE_EXN 10   /* "Assert_failure" */
+ #define UNDEFINED_RECURSIVE_MODULE_EXN 11 /* "Undefined_recursive_module" */
+ 
+-#ifdef POSIX_SIGNALS
++#if defined(POSIX_SIGNALS) && !defined(__wasi__)
+ struct longjmp_buffer {
+   sigjmp_buf buf;
+ };
