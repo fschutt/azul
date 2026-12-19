@@ -264,7 +264,7 @@ extern "C" fn on_grouping(mut data: RefAny, mut info: CallbackInfo, state: Segme
     with_app(&mut app, &mut info, |_, _, s| apply(s, chart, Change::ByRows(by_rows)))
 }
 
-/// A button of the types row: the icon of a chart type, tinted and lit while it is the chart's type.
+/// A button of the types row: the icon of a chart type, in the accent color while it is the chart's type.
 fn type_button(app: &RefAny, spec: &ChartSpec, index: usize, phone: bool) -> Dom {
     let (_, key, icon) = KINDS[index];
     let on = spec.kind_index() == index;
@@ -274,7 +274,6 @@ fn type_button(app: &RefAny, spec: &ChartSpec, index: usize, phone: bool) -> Dom
     } else {
         "flex: 1 1 28px; min-width: 22px; max-width: 34px; min-height: 34px; margin: 0px;"
     };
-    let tint = if on { " background: rgba(43, 87, 154, 0.22);" } else { "" };
     bare_icon_button(
         icon,
         label(key),
@@ -283,7 +282,7 @@ fn type_button(app: &RefAny, spec: &ChartSpec, index: usize, phone: bool) -> Dom
         Some(on),
         None,
         20,
-        &format!("{size}{tint}"),
+        size,
     )
 }
 
