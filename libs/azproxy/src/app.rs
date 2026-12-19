@@ -293,9 +293,10 @@ pub struct Claim {
 
 /// Whether the request in `head` is for the app of a site: the site is the one the host (or, over TLS, the name of the handshake) names,
 /// it has an app, and the path is no file that the proxy gives itself (`[[routes.static]]` from the tree, or a path that is denied or
-/// redirected). `None` for everything else, which the proxy answers as it always did.
+/// redirected; a path of `preview_only` is one for a visitor with a preview link only). `None` for everything else, which the proxy
+/// answers as it always did.
 #[must_use]
-pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>) -> Option<Claim> {
+pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>, now: u64) -> Option<Claim> {
     if matches!(mode, Mode::Redirect { .. }) {
         return None;
     }
@@ -325,6 +326,8 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     let probe = http::parse(format!("GET {} HTTP/1.1\r\nHost: {host}", request.target).as_bytes()).ok()?;
     let file_method = matches!(request.method.as_str(), "GET" | "HEAD");
     match live.route(&probe.path, probe.query.as_deref()) {
+        // A path of preview_only goes to the app for a visitor who holds a preview link that is still on; everybody else gets the 403.
+        FileRoute::Denied(_) if live.preview_only(&probe.path) && rollout::holds_preview(&shared, request.header("Cookie"), now) => {}
         FileRoute::Denied(_) | FileRoute::Redirect { .. } => return None,
         FileRoute::File { .. } if file_method && meta.routes.statics.iter().any(|route| route.from == Source::Tree && probe.path.starts_with(&route.prefix)) => return None,
         _ => {}

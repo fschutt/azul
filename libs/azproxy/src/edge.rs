@@ -52,6 +52,7 @@ struct Rewriting {
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
     deny: Vec<Pattern>,
+    preview_only: Vec<Pattern>,
     redirects: Vec<Redirecting>,
     rewrites: Vec<Rewriting>,
     headers: Vec<(Pattern, Vec<(String, String)>)>,
@@ -101,7 +102,9 @@ impl Rules {
             always.extend(ISOLATION_HEADERS.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())));
         }
         Rules {
-            deny: meta.routes.deny.iter().filter_map(|text| Pattern::parse(text).ok()).collect(),
+            // A path of preview_only is denied as well; a visitor with a preview link passes it on to the app ([`Rules::preview_only`]).
+            deny: meta.routes.deny.iter().chain(&meta.routes.preview_only).filter_map(|text| Pattern::parse(text).ok()).collect(),
+            preview_only: meta.routes.preview_only.iter().filter_map(|text| Pattern::parse(text).ok()).collect(),
             redirects: meta.redirects.iter().filter_map(|rule| Some(Redirecting { from: Pattern::parse(&rule.from).ok()?, to: rule.to.clone(), status: rule.status })).filter(|rule| clean_value(&rule.to)).collect(),
             rewrites: meta.rewrites.iter().filter_map(|rule| Some(Rewriting { from: Pattern::parse(&rule.from).ok()?, to: rule.to.clone(), only_if_missing: rule.only_if_missing })).collect(),
             headers: meta
@@ -114,6 +117,12 @@ impl Rules {
             always,
             error_403: meta.routes.error_403.as_deref().map(page),
         }
+    }
+
+    /// Whether the path is one that only a visitor with a preview link reaches.
+    #[must_use]
+    pub fn preview_only(&self, path: &str) -> bool {
+        self.preview_only.iter().any(|pattern| pattern.matches(path).is_some())
     }
 
     /// Whether the path is one that the version refuses to give.

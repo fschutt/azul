@@ -587,6 +587,12 @@ impl Site {
         self.rules.as_ref().map_or(&[], |rules| rules.always())
     }
 
+    /// Whether `request_path` is one of `[routes] preview_only`: denied unless the visitor holds a preview link.
+    #[must_use]
+    pub fn preview_only(&self, request_path: &str) -> bool {
+        self.rules.as_ref().is_some_and(|rules| rules.preview_only(request_path))
+    }
+
     #[must_use]
     pub fn files(&self) -> &[SiteFile] {
         &self.files

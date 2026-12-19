@@ -119,6 +119,9 @@ pub struct Routes {
     pub error_500: Option<String>,
     pub error_503: Option<String>,
     pub deny: Vec<String>,
+    /// Paths that only a visitor with a preview link reaches (the installer of an app before its first version is live); every other
+    /// visitor gets 403, as for `deny`.
+    pub preview_only: Vec<String>,
     pub statics: Vec<StaticRoute>,
 }
 
@@ -252,13 +255,14 @@ static ROOT_KEYS: [(&str, &str); 19] = [
 static FILES_KEY: (&str, &str) = ("files", "[files] (written by azproxy package)");
 static SITE_KEYS: [(&str, &str); 3] = [("name", "name = \"Example Docs\""), ("hosts", "hosts = [\"docs.example.org\"]"), ("kind", "kind = \"static\"")];
 static PACKAGE_KEYS: [(&str, &str); 3] = [("root", "root = \"dist\""), ("exclude", "exclude = [\"*.map\"]"), ("allow", "allow = [\"/.env.example\"]")];
-static ROUTES_KEYS: [(&str, &str); 7] = [
+static ROUTES_KEYS: [(&str, &str); 8] = [
     ("index", "index = [\"index.html\"]"),
     ("not_found", "not_found = \"/404.html\""),
     ("error_403", "error_403 = \"/403.html\""),
     ("error_500", "error_500 = \"/500.html\""),
     ("error_503", "error_503 = \"/503.html\""),
     ("deny", "deny = [\"/.git*\"]"),
+    ("preview_only", "preview_only = [\"/wp-admin/install.php\"]"),
     ("static", "static = [{ prefix = \"/assets/\", from = \"tree\" }]"),
 ];
 static STATIC_KEYS: [(&str, &str); 2] = [("prefix", "prefix = \"/assets/\""), ("from", "from = \"mount:uploads\"")];
@@ -394,7 +398,7 @@ fn parse_package(root: &Rd<'_>) -> Result<Package> {
 }
 
 fn parse_routes(root: &Rd<'_>) -> Result<Routes> {
-    let defaults = Routes { index: vec!["index.html".to_string()], not_found: "/404.html".to_string(), error_403: None, error_500: None, error_503: None, deny: Vec::new(), statics: Vec::new() };
+    let defaults = Routes { index: vec!["index.html".to_string()], not_found: "/404.html".to_string(), error_403: None, error_500: None, error_503: None, deny: Vec::new(), preview_only: Vec::new(), statics: Vec::new() };
     let Some(rd) = root.table_opt("routes", &ROUTES_KEYS)? else { return Ok(defaults) };
     let index = match rd.strs_opt("index", 8, 255)? {
         None => defaults.index,
@@ -415,6 +419,10 @@ fn parse_routes(root: &Rd<'_>) -> Result<Routes> {
     let deny = rd.strs_opt("deny", 256, 2048)?.unwrap_or_default();
     for pattern in &deny {
         pattern_of(&rd, "deny", pattern)?;
+    }
+    let preview_only = rd.strs_opt("preview_only", 64, 2048)?.unwrap_or_default();
+    for pattern in &preview_only {
+        pattern_of(&rd, "preview_only", pattern)?;
     }
     let mut statics = Vec::new();
     if let Some(value) = rd.table.get("static") {
@@ -448,7 +456,7 @@ fn parse_routes(root: &Rd<'_>) -> Result<Routes> {
             }
         }
     }
-    Ok(Routes { index, not_found, error_403: page("error_403")?, error_500: page("error_500")?, error_503: page("error_503")?, deny, statics })
+    Ok(Routes { index, not_found, error_403: page("error_403")?, error_500: page("error_500")?, error_503: page("error_503")?, deny, preview_only, statics })
 }
 
 fn parse_redirects(root: &Rd<'_>) -> Result<Vec<Redirect>> {
@@ -831,8 +839,8 @@ fn check_kind(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
             if meta.routes.statics.iter().any(|route| route.from != Source::Tree) {
                 return Err(root.fail("sdt-toml-kind", "routes", format!("kind = \"{word}\" has no folder that keeps its files: from = \"mount:NAME\" is for kind = \"wasix\"")));
             }
-            if !meta.routes.deny.is_empty() {
-                return Err(root.fail("sdt-toml-kind", "routes", format!("deny is for kind = \"wasix\"; a {word} site lists what to leave out in [package] exclude")));
+            if !meta.routes.deny.is_empty() || !meta.routes.preview_only.is_empty() {
+                return Err(root.fail("sdt-toml-kind", "routes", format!("deny and preview_only are for kind = \"wasix\"; a {word} site lists what to leave out in [package] exclude")));
             }
             if kind == Kind::Static && meta.client.is_some() {
                 return Err(refuse("client", "remove it, or set kind = \"client-run\""));

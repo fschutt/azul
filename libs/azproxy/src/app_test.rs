@@ -438,3 +438,43 @@ fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
     stop.stop();
     handle.join().unwrap();
 }
+
+/// `[routes] preview_only`: the installer of an app answers a browser that holds an active preview link, and gives 403 to everybody else,
+/// to a link whose grant has ended too.
+#[test]
+fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
+    let dir = TempDir::new("app");
+    let text = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "deny = [\"/xmlrpc.php\"]\npreview_only = [\"/wp-admin/install.php\"]");
+    let site = Arc::new(version_of(&dir, 1, &text));
+    assert!(site.preview_only("/wp-admin/install.php") && !site.preview_only("/wp-admin/"));
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let shared = Arc::new(Shared::new(None));
+    shared.set_arc(Arc::clone(&site));
+    let until = 1_800_000_100;
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until, site: Arc::clone(&site) }], ..crate::rollout::Picture::default() });
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::clone(&shared));
+    let time = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
+    let clock_time = Arc::clone(&time);
+    let clock: Clock = Arc::new(move || clock_time.load(std::sync::atomic::Ordering::SeqCst));
+    let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let get = |extra: &str| talk(addr, &format!("GET /wp-admin/install.php HTTP/1.1\r\nHost: {HOST}\r\n{extra}Connection: close\r\n\r\n"));
+
+    let stranger = get("");
+    assert!(stranger.starts_with("HTTP/1.1 403"), "{stranger}");
+    assert!(get("Cookie: azp-preview=tok2\r\n").starts_with("HTTP/1.1 403"), "a token of no grant");
+    assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+    let owner = get("Cookie: azp-preview=tok1\r\n");
+    assert!(owner.starts_with("HTTP/1.1 200") && owner.ends_with("app says hi"), "{owner}");
+    assert_eq!(fake.seen().len(), 1);
+    assert!(fake.seen()[0].starts_with("GET /wp-admin/install.php "), "{:?}", fake.seen());
+    time.store(until, std::sync::atomic::Ordering::SeqCst);
+    assert!(get("Cookie: azp-preview=tok1\r\n").starts_with("HTTP/1.1 403"), "a grant that has ended opens nothing");
+    assert_eq!(fake.seen().len(), 1);
+
+    stop.stop();
+    handle.join().unwrap();
+}

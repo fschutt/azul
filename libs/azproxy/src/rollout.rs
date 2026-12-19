@@ -167,6 +167,15 @@ fn find_grant<'a>(host: &str, active: &[&'a Preview], token: &str) -> Option<&'a
     found
 }
 
+/// Whether the `Cookie` header `cookie` holds the token of a preview grant of the site that is still on at `now`.
+#[must_use]
+pub fn holds_preview(shared: &Shared, cookie: Option<&str>, now: u64) -> bool {
+    let Some(token) = cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)) else { return false };
+    let picture = shared.picture();
+    let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now).collect();
+    find_grant(&picture.host, &active, token).is_some()
+}
+
 /// Which version answers this request, and what goes with the answer.
 #[must_use]
 pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> Chosen {

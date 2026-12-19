@@ -18,10 +18,11 @@ root = "app"
 exclude = ["wp-content/uploads/*", "wp-content/database/*", "wp-content/cache/*", "*.log", "*.sqlite", "*.sqlite-journal"]
 
 [routes]
-# A path that is no file runs index.php; azrun-router.php does that, so the proxy sends every path to the app unchanged. The job wp-install
-# installs the site, so the installer page of WordPress is closed.
+# A path that is no file runs index.php; azrun-router.php does that, so the proxy sends every path to the app unchanged. The installer page
+# of WordPress answers only a browser that holds the preview link of the site (azproxy preview); every other visitor gets 403.
 error_503 = "/azrun-503.html"
-deny = ["/wp-config.php", "/wp-cron.php", "/xmlrpc.php", "/readme.html", "/license.txt", "/azrun-*", "/wp-admin/install.php", "/wp-admin/includes/*", "/wp-content/database/*", "/.git*", "/.ht*", "/.env*", "*.sqlite"]
+preview_only = ["/wp-admin/install.php"]
+deny = ["/wp-config.php", "/wp-cron.php", "/xmlrpc.php", "/readme.html", "/license.txt", "/azrun-*", "/wp-admin/includes/*", "/wp-content/database/*", "/.git*", "/.ht*", "/.env*", "*.sqlite"]
 
 # Files that the proxy answers itself, from the files of the version or from a folder that stays.
 [[routes.static]]
@@ -155,14 +156,6 @@ persist = "cache"
 quota_mb = 256
 preview = "empty"
 
-# Installs WordPress on the first version of the site, before that version goes live. The admin gets a name and a password that the job
-# makes, and both go into /data/backup/admin-login.txt. A site that is installed ends the job at once.
-[[run.job]]
-name = "wp-install"
-command = ["php", "-c", "/app/azrun.ini", "/app/azrun-install.php"]
-when = "before-switch"
-timeout_seconds = 300
-
 [[run.job]]
 name = "wp-cron"
 command = ["php", "-c", "/app/azrun.ini", "/app/wp-cron.php"]
@@ -203,8 +196,8 @@ interval_seconds = 30
 fail_after = 3
 
 [deploy]
-# The first version is reachable through a preview link only, until you move it to 100 percent. The job wp-install installs the site
-# before that version goes live, so no visitor reaches the installer of WordPress.
+# The first version is reachable through a preview link only, until you move it to 100 percent. Open the link of azproxy preview, install
+# WordPress on its own page (/wp-admin/install.php), then run azproxy deploy --percent 100.
 first = "staged"
 preview = true
 percent = 100

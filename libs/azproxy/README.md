@@ -91,6 +91,9 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   an `Age` header for `ttl`; for `stale_while_revalidate` after it they get it while one request in the background asks the app for a
   new one. A `POST`, `PUT` or `DELETE` that the app answers under 400 drops every page of the site, and so does a new version. The
   keys ignore the query keys of `ignore_query`; a site keeps at most `max_mb` and `max_variants_per_path` keys of one path.
+* `[routes] preview_only` of a site of the kind wasix: paths that go to the app only for a browser that holds an active preview link
+  (the cookie `azp-preview`); every other visitor gets 403, as for `deny`. The WordPress template names its installer there, so the
+  owner installs the first version through `azproxy preview` and nobody else can.
 * Visitors: the proxy answers at most `connections` requests at the same moment (1024 by default; the unit lets it open 65536
   files). One address (an IPv6 address by its /64) has no cap of its own by default, because offices and mobile carriers share one
   address; a lower `per-address` caps each address. The 503 for one request more names the setting. Behind a balancer, the setting

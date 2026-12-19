@@ -565,7 +565,7 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
     };
     // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
     if let Ok(head) = &head {
-        if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref()) {
+        if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), now) {
             crate::app::serve(&claim, head, rest, &mut wire, address, mode.is_tls(), limits.read_seconds, now);
             wire.finish();
             return;

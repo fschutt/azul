@@ -145,7 +145,6 @@ pub static TEMPLATES: [Template; 12] = [
             TemplateFile { path: "app/azrun-503.html", text: include_str!("../templates/wordpress/app/azrun-503.html") },
             TemplateFile { path: "app/azrun-backup.php", text: include_str!("../templates/wordpress/app/azrun-backup.php") },
             TemplateFile { path: "app/azrun-admin.php", text: include_str!("../templates/wordpress/app/azrun-admin.php") },
-            TemplateFile { path: "app/azrun-install.php", text: include_str!("../templates/wordpress/app/azrun-install.php") },
         ],
         next: &[
             "Next: write the host of your site in @DIR@/sdt.toml",

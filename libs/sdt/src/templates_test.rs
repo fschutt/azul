@@ -93,15 +93,15 @@ fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carri
 }
 
 #[test]
-fn the_wordpress_template_installs_the_site_in_a_job_before_the_first_version_is_live() {
+fn the_wordpress_template_opens_its_installer_to_the_preview_link_only() {
     let wordpress = find("wordpress").unwrap();
     let toml = wordpress.files.iter().find(|file| file.path == "sdt.toml").unwrap().text;
-    let job = toml.split("[[run.job]]").find(|part| part.contains("name = \"wp-install\"")).expect("the job wp-install");
-    assert!(job.contains("/app/azrun-install.php") && job.contains("when = \"before-switch\""), "{job}");
-    assert!(toml.contains("\"/wp-admin/install.php\""), "the installer page of WordPress is denied");
-    let script = wordpress.files.iter().find(|file| file.path == "app/azrun-install.php").unwrap().text;
-    assert!(script.contains("PHP_SAPI !== 'cli'") && script.contains("random_bytes") && script.contains("pre_wp_mail"));
-    assert!(!script.contains("echo $password") && !script.contains("echo $text"), "the script prints no secret");
+    assert!(toml.contains("preview_only = [\"/wp-admin/install.php\"]"), "the installer page of WordPress answers a preview link only");
+    assert!(!toml.contains("wp-install") && wordpress.files.iter().all(|file| file.path != "app/azrun-install.php"), "WordPress installs on its own page");
+    assert!(toml.contains("first = \"staged\"") && toml.contains("preview = true"), "the first version is reached through the preview link");
+    let meta = author(&toml.replace("@NAME@", "Blog").replace("@HOST@", "blog.example.org")).unwrap();
+    assert_eq!(meta.routes.preview_only, vec!["/wp-admin/install.php".to_string()]);
+    assert!(!meta.routes.deny.iter().any(|pattern| pattern == "/wp-admin/install.php"));
 }
 
 #[test]
