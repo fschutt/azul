@@ -62,7 +62,8 @@
 }
 /* The frame takes the ground of its look (inline), so the stage is one surface. */
 .wg-shot { display: none; }
-.wg-shot img { display: block; max-width: none; height: auto; }
+/* A picture is as wide as its widget needs and no wider than its card: a narrow card shows it smaller, never cut off. */
+.wg-shot img { display: block; max-width: 100%; height: auto; }
 
 /* The look on show: the style of the page, crossed with the color mode of the site. */
 .wg-sections[data-style="flora"] .wg-shot[data-look="flora-light"],

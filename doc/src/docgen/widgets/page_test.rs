@@ -299,3 +299,17 @@ fn the_id_of_a_card_depends_on_the_class_and_not_on_the_place_in_the_page() {
     }
 }
 
+
+#[test]
+fn a_picture_is_never_wider_than_its_card() {
+    // The pictures are bitmaps of a fixed size: in a card narrower than the widget's stage, a picture that keeps its size runs past
+    // the card's edge (a progress bar without its end, a path field without its button).
+    let css = include_str!("../../../templates/docs-widgets.css");
+    let rule = css
+        .lines()
+        .find(|line| line.starts_with(".wg-shot img"))
+        .expect("the CSS has a rule for the pictures");
+    assert!(rule.contains("max-width: 100%"), "{rule}");
+    assert!(!rule.contains("max-width: none"), "{rule}");
+    assert!(rule.contains("height: auto"), "a smaller picture keeps its proportions: {rule}");
+}
