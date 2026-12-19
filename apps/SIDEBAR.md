@@ -79,9 +79,22 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
 A special need of one app goes into the shared model as a field or a module, never into a
 fork. `Row::default()` is the widget's default row, so a plan that says nothing changes nothing.
 
+A plan is plain data, so it holds no finished widget. An app adds those to the `Sidebar` that
+`build` returns:
+
+| Added after `build` | Apps |
+| --- | --- |
+| A header `Dom` (`with_header`) | AzCalendar (date navigator), AzERP (filter box), AzDrive (cash orders) |
+| A status with its own popover (`with_status`) | AzTasks (save pie), AzDrive (`ui_pies`) |
+| Buttons another module builds (`with_quick_access`, `with_quick_action`) | AzNotes (the flow editor's), AzDrive (`ui_quick`) |
+| A width (`with_expanded_width`, `with_frame_width`) | AzCalendar, AzDrive |
+| The window controls band (`frame::sidebar_in_window`) | all thirteen |
+| The rail's budget on a short phone (`rail_budget::fit`) | AzWriter, AzSheets, AzShow |
+
 ## What each app's sidebar holds
 
-Thirteen apps render through the widget. The catalogue is what the plan had to cover.
+Thirteen apps build their sidebar from a `Plan` with `build`. The catalogue is what the plan
+had to cover.
 
 | App | Sections and rows | Tools | Status slot | Other |
 | --- | --- | --- | --- | --- |
@@ -93,7 +106,7 @@ Thirteen apps render through the widget. The catalogue is what the plan had to c
 | AzMeet | Rooms and people with presence pies and tooltips | with state | Link and battery pies | Help opens the settings |
 | AzNotes | Notebook tree, tags, pages | yes | Save pie | Row toggled, menu, long press |
 | AzTasks | Smart lists, lists, tags; tints; a quiet "New list" row | with state | | Rows accept drops |
-| AzWriter, AzSheets, AzShow | Open documents (`docs_ui::documents_section`), then outline, sheets or slides | Formatting, in groups, with swatches | Save state on the document's row | Tools zone and rail |
+| AzWriter, AzSheets, AzShow | Open documents (`docs_ui::documents_plan`), then outline, sheets or slides | Formatting, in groups, with swatches | Save state on the document's row | Tools zone and rail |
 | AzDrive | Favorites, locations, cloud; a lazy tree | yes | Pies from `ui_pies` | Row menus, drops |
 | AzERP | Module groups | | Sync pie, overdue badge | Header slot: filter box and sign out |
 
