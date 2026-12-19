@@ -5048,25 +5048,40 @@ fn resolve_node_target(
     // Text content: what the node shows (typed text included). An equal text first, a text that contains it second. A no-break
     // space reads as a space (a large ribbon label keeps its words together with them: "Storage\u{a0}and backup").
     if let Some(txt) = text {
-        let shown: Vec<Option<String>> = shown_texts(callback_info.get_layout_window(), dom_id)
-            .into_iter()
-            .map(|t| t.map(|t| as_read(&t)))
-            .collect();
-        let (wanted, txt) = (as_read(txt.trim()), as_read(txt));
-        let found = shown
-            .iter()
-            .position(|t| t.as_deref().is_some_and(|t| t.trim() == wanted))
-            .or_else(|| {
-                (!hints.text_exact)
-                    .then(|| shown.iter().position(|t| t.as_deref().is_some_and(|t| t.contains(txt.as_str()))))
-                    .flatten()
-            });
-        if let Some(i) = found {
+        if let Some(i) = node_with_text(callback_info.get_layout_window(), dom_id, txt, hints.text_exact) {
             return Some(NodeId::new(i));
         }
     }
 
     None
+}
+
+/// The node that shows `txt`: an equal text first, then (unless `exact`) a text that contains it. A no-break space reads as a
+/// space ([`as_read`]). The one rule for every op that names its target by text: the click's place and the node it scrolls into
+/// view are the same node.
+#[cfg(feature = "std")]
+fn node_with_text(
+    layout_window: &crate::window::LayoutWindow,
+    dom_id: azul_core::dom::DomId,
+    txt: &str,
+    exact: bool,
+) -> Option<usize> {
+    text_position(&shown_texts(layout_window, dom_id), txt, exact)
+}
+
+/// The index in `shown` (what each node shows, by node) of the text `txt` names, by the rule of [`node_with_text`].
+#[must_use]
+pub(crate) fn text_position(shown: &[Option<String>], txt: &str, exact: bool) -> Option<usize> {
+    let shown: Vec<Option<String>> = shown.iter().map(|t| t.as_deref().map(as_read)).collect();
+    let (wanted, txt) = (as_read(txt.trim()), as_read(txt));
+    shown
+        .iter()
+        .position(|t| t.as_deref().is_some_and(|t| t.trim() == wanted))
+        .or_else(|| {
+            (!exact)
+                .then(|| shown.iter().position(|t| t.as_deref().is_some_and(|t| t.contains(txt.as_str()))))
+                .flatten()
+        })
 }
 
 /// The default place of `mouse_down` / `mouse_up`: none, which is where the pointer is ([`place_or_pointer`]).
@@ -9568,26 +9583,19 @@ fn resolve_click_position(
     }
 
     if let Some(txt) = text {
+        // The node `reveal_click_target` scrolls to ([`node_with_text`]): a raw `contains` here missed a large ribbon label,
+        // whose words are joined by no-break spaces ("Storage and backup", site_chat_desktop, SHOTS11).
         let hierarchy = styled_dom.node_hierarchy.as_container();
-        for i in 0..node_data.len() {
-            let azul_core::dom::NodeType::Text(t) = node_data[NodeId::new(i)].get_node_type()
-            else {
-                continue;
-            };
-            if !t.as_str().contains(txt.as_str()) {
-                continue;
+        // Text nodes, and the inline boxes around them (a label's
+        // `<span>`), often have no bounds of their own: the target is
+        // the text or its nearest ancestor that has.
+        let mut at = node_with_text(layout_window, dom_id, txt, false);
+        while let Some(n) = at {
+            if let Some(pos) = centre(n) {
+                return Some(pos);
             }
-            // Text nodes, and the inline boxes around them (a label's
-            // `<span>`), often have no bounds of their own: the target is
-            // the text or its nearest ancestor that has.
-            let mut at = Some(i);
-            while let Some(n) = at {
-                if let Some(pos) = centre(n) {
-                    return Some(pos);
-                }
-                let parent = hierarchy[NodeId::new(n)].parent;
-                at = (parent > 0).then(|| parent - 1);
-            }
+            let parent = hierarchy[NodeId::new(n)].parent;
+            at = (parent > 0).then(|| parent - 1);
         }
     }
     None
