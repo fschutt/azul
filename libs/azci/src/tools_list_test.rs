@@ -284,7 +284,7 @@ fn a_list_past_the_days_of_the_setting_keeps_its_tools_and_leaves_its_modules_to
 }
 
 #[test]
-fn an_unverified_list_leaves_the_tools_on_their_pins_and_gives_every_module_a_local_compile() {
+fn an_unverified_list_gives_every_module_a_local_compile_and_leaves_the_tools_to_the_opt_out() {
     let release = Signing::generate().unwrap();
     // an empty folder
     let held = folder("none");
@@ -292,13 +292,16 @@ fn an_unverified_list_leaves_the_tools_on_their_pins_and_gives_every_module_a_lo
     let guard = Guard::kept(&cache, Ok(release.verify_keys()), 200, 30);
     assert!(guard.list().is_none());
     assert_eq!(guard.modules_off().unwrap(), "the signed list of the tool store is absent from this machine");
-    assert!(guard.tool(&tool_row("anything", D1, Value::Null)).is_ok());
+    assert!(guard.tool(&tool_row("anything", D1, Value::Null)).is_err(), "the default needs a signed list for a tool of the store");
+    let loose = || Rules { list_days: 30, tool_days: None, require: false };
+    let opted_out = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, loose());
+    assert!(opted_out.tool(&tool_row("anything", D1, Value::Null)).is_ok());
     // files of another key
     let other = Signing::generate().unwrap();
     keep_signed(&cache, &other, &list(7, 100)).unwrap();
     let guard = Guard::kept(&cache, Ok(release.verify_keys()), 200, 30);
     assert!(guard.modules_off().unwrap().starts_with("the kept list is refused: the tools list is"));
-    assert!(guard.tool(&tool_row("anything", D1, Value::Null)).is_ok());
+    assert!(Guard::kept_by(&cache, Ok(release.verify_keys()), 200, loose()).tool(&tool_row("anything", D1, Value::Null)).is_ok());
     // a build that holds another key
     let guard = Guard::kept(&cache, Err("this build holds another key".to_string()), 200, 30);
     assert!(guard.modules_off().unwrap().contains("this build holds another key"));
