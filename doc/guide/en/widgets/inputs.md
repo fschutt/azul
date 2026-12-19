@@ -33,8 +33,6 @@ default-search-keys:
 
 ## Overview
 
-*WIP.* Text input is functional with cursor, placeholder, and focus callbacks; the widget surface described here is stable.
-
 `TextInput` and `NumberInput` are the two ways to collect typed user input. Both
 render as a single-line box, both raise the same lifecycle events, and
 `NumberInput` is implemented as a thin wrapper that adds numeric validation on
@@ -47,10 +45,12 @@ the widget value:
 
 ```rust,ignore
 pub struct TextInput {
-    pub text_input_state: TextInputStateWrapper,
-    pub placeholder_style: CssPropertyWithConditionsVec,
-    pub container_style:   CssPropertyWithConditionsVec,
-    pub label_style:       CssPropertyWithConditionsVec,
+    pub text_input_state:   TextInputStateWrapper,
+    pub container_style:    OptionCssPropertyWithConditionsVec,
+    pub label_style:        OptionCssPropertyWithConditionsVec,
+    pub accessibility_name: OptionString,
+    pub name:               OptionString,
+    pub theme:              OptionUiTheme,
 }
 
 pub struct TextInputState {
@@ -59,6 +59,9 @@ pub struct TextInputState {
     pub max_len:     usize,
     pub selection:   OptionTextInputSelection,
     pub cursor_pos:  usize,
+    pub pattern:     OptionString,
+    pub validity:    ValidityState,
+    pub kind:        TextInputKind,
 }
 ```
 
@@ -79,6 +82,10 @@ let dom = TextInput::create()
 
 `create()` returns a `TextInput` with platform defaults. `with_text` replaces
 the buffer; `set_text` is its mutable counterpart.
+
+`create_email`, `create_url`, `create_tel`, `create_password` and
+`create_search` build the matching kind of field, like the `type` attribute of
+an HTML input. `with_pattern` sets a pattern that the whole value must match.
 
 ### Three callbacks
 
@@ -115,8 +122,9 @@ let dom = TextInput::create()
 
 By default, the framework writes the new character into the buffer before
 `on_focus_lost` and `on_virtual_key_down` fire. Set
-`update_text_input_before_calling_focus_lost_fn = false` if your callback needs
-to compare against the old buffer.
+`update_text_input_before_calling_focus_lost_fn` or
+`update_text_input_before_calling_vk_down_fn` on the `TextInputStateWrapper` to
+`false` if your callback needs to compare against the old buffer.
 
 ### Cursor and selection
 
@@ -125,12 +133,12 @@ which is either `All` or a `FromTo` range carrying `dir_from` and `dir_to`.
 
 ### Styling
 
-The default style is a white box with a thin border that turns blue on focus.
-Three slots accept CSS replacements.
+The default style comes from the active theme. Two slots accept CSS
+replacements.
 
 - `container_style` targets the outer wrapper (border, padding, background).
-- `label_style` targets the actual text node.
-- `placeholder_style` targets the placeholder text shown when empty.
+  Set it with `with_container_style`.
+- `label_style` targets the text node. Set it with `with_label_style`.
 
 ## NumberInput
 
@@ -157,16 +165,17 @@ pub struct NumberInputState {
 `previous` is set to the prior `number` whenever a successful edit commits, so
 the value-change callback can compute deltas without storing its own history.
 
-> **Default min:** the constructor leaves `min` at `0.0`. Set it to a negative
-> value if your input must accept negative numbers.
+`min` and `max` default to the full `f32` range. Set them on
+`number_input_state.inner` to restrict the input. A typed value outside the
+range is clamped to it.
 
 ### Callbacks
 
 `NumberInput` exposes its own value-change and focus-lost hooks, plus the
 underlying `TextInput`'s text-input and virtual-key-down hooks.
 
-- `with_on_value_change(data, fn)` fires after a typed string parses
-  successfully as `f32` and lies within `[min, max]`.
+- `with_on_value_change(data, fn)` fires after the typed text parses as `f32`.
+  The value is clamped to `[min, max]` first.
 - `with_on_focus_lost(data, fn)` fires when the input loses focus, regardless
   of validity.
 - `with_on_text_input(data, fn)` is forwarded to the underlying `TextInput`.
@@ -190,15 +199,20 @@ let dom = NumberInput::create(50.0)
     .dom();
 ```
 
-Invalid input is rejected by the underlying `TextInput`'s `on_text_input`
-callback returning `TextInputValid::No`, so the buffer never enters an
-unparseable state.
+Text that cannot become a number is rejected: the `on_text_input` callback of
+the underlying `TextInput` returns `TextInputValid::No`. The start of a number,
+such as `-` or `.`, stays in the field until the number is complete. A comma is
+read as a decimal point.
 
 ## Picking between them
 
 - For free-form text, names, or search, use `TextInput`.
 - For numbers with a known range, use `NumberInput`.
-- For typed URLs, emails, or regex-validated input, use `TextInput` with a
-  custom `on_text_input` returning `TextInputValid::No` for invalid characters.
-- For a date or time, build one out of three `NumberInput`s; there's no
-  date/time widget yet.
+- For URLs, e-mail addresses, phone numbers, passwords or search, use the
+  matching `TextInput::create_*` constructor.
+- For input that must match a pattern, use `TextInput::with_pattern`, or a
+  custom `on_text_input` that returns `TextInputValid::No` for invalid
+  characters.
+- For a date or time, use [`DatePicker`](https://azul.rs/ui/widgets/#w-DatePicker),
+  [`TimePicker`](https://azul.rs/ui/widgets/#w-TimePicker) or
+  [`DateTimeLocalPicker`](https://azul.rs/ui/widgets/#w-DateTimeLocalPicker).
