@@ -228,12 +228,16 @@ impl VmProvider for DigitalOcean<'_> {
         Ok(offers)
     }
 
+    fn takes_user_data(&self) -> bool {
+        true
+    }
+
     fn create(&self, request: &CreateRequest) -> Created {
         let (key, key_text, ours) = match self.register_key(request) {
             KeyStep::Ready { id, id_text, ours } => (id, id_text, ours),
             KeyStep::Stop(words) => return Created::Refused(words),
         };
-        let body = json!({
+        let mut body = json!({
             "name": request.name,
             "region": request.region,
             "size": request.size,
@@ -244,6 +248,9 @@ impl VmProvider for DigitalOcean<'_> {
             "backups": false,
             "tags": [APP_TAG],
         });
+        if let Some(data) = &request.user_data {
+            body["user_data"] = json!(data.expose());
+        }
         // the one billed call: it is sent once and never again
         let sent = self.api.send(Method::Post, "/droplets", &[], Some(&body), &[]);
         match self.api.create_step(sent, failure, created_server) {

@@ -491,8 +491,18 @@ fn the_server_that_was_made_is_added_with_the_apps_own_key_and_the_install_start
     let key = server.key.expect("the key of the app");
     assert!(key.path.is_empty() && key.generated && key.store_name().is_some(), "the key is one of the app's own and lives in the key store, in no file: {}", key.path);
     assert_eq!(ws.server_open.as_deref(), Some(server.id.as_str()));
-    // the host key is read and the user confirms it, as for a server added by hand
-    assert!(matches!(ws.sheet, Sheet::HostKey { .. }), "the sheet that asks for the host key of the new server is open");
+    // the host key came with the order: the first connection pins it without a question, and the
+    // first session replaces it with one the server made, which is the only key pinned then
+    assert!(matches!(ws.sheet, Sheet::None), "no sheet asks for the host key of an ordered server");
+    let order_key = intent.host_key.clone().expect("the order carried a host key");
+    let order_fingerprint = azworkspace_core::ssh_keys::fingerprint_of_line(&order_key).expect("a key");
+    let now = ws.workspace.server(&server.id).expect("the server").clone();
+    assert!(!now.host_key_from_order);
+    let pinned = now.host_key.expect("a pinned host key");
+    assert_ne!(pinned, order_fingerprint, "the key the provider saw is not the pinned one");
+    assert_eq!(now.host_key_record.map(|r| r.sha256), Some(pinned.clone()));
+    let known = azworkspace_core::ssh::pinned_fingerprints(&ws.known_hosts(), &server.host, server.port);
+    assert_eq!(known, vec![pinned]);
     // the key made for the order is spent: a restart does not find it again
     assert!(ws.vm.key.is_none());
     assert!(!ws.dir.join(crate::ws_vm_jobs::PENDING_FILE).exists());
@@ -543,7 +553,8 @@ fn after_a_restart_the_key_is_found_again_and_the_set_up_button_adds_the_server(
     press(&mut ws, Act::Vm(VmAct::SetUp(seq)));
     assert_eq!(ws.workspace.servers.len(), before + 1);
     assert!(server_of(&ws, &intent).is_some());
-    assert!(matches!(ws.sheet, Sheet::HostKey { .. }));
+    assert!(intent.host_key.is_some(), "the journal kept the order's host key over the restart");
+    assert!(matches!(ws.sheet, Sheet::None));
     assert_eq!(made(&ws), 1);
 }
 

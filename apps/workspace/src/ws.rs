@@ -136,7 +136,7 @@ impl Services {
         let buy_world = crate::ws_buy_fakes::BuyWorld::new();
         let keyring: Arc<dyn KeyringStore> = Arc::new(ws_fakes::SampleKeyring::default());
         Services {
-            ssh: Arc::new(ws_fakes::SampleSsh::default()),
+            ssh: Arc::new(ws_fakes::SampleSsh::with_world(world.clone())),
             reach: Arc::new(ws_fakes::SampleReach(true)),
             http: Arc::new(ws_fakes::SampleHttp::with_worlds(world.clone(), buy_world.clone())),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),

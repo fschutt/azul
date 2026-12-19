@@ -112,6 +112,10 @@ impl VmProvider for Fake {
         })
     }
 
+    fn takes_user_data(&self) -> bool {
+        true
+    }
+
     fn create(&self, request: &CreateRequest) -> Created {
         self.with(|s| {
             s.creates.push(request.clone());
@@ -333,6 +337,7 @@ fn a_crash_between_the_intent_and_the_answer_is_resumed_from_the_journal() {
         ipv4: None,
         ipv6: None,
         rdns: RdnsState::Open,
+        host_key: None,
     });
     store.put(&serde_json::to_vec(&file).unwrap());
     let journal = VmJournal::new(&store);
@@ -644,6 +649,7 @@ fn an_order_with_no_server_has_nothing_to_delete() {
         ipv4: None,
         ipv6: None,
         rdns: RdnsState::Open,
+        host_key: None,
     };
     assert_eq!(DeleteOrder::from_intent(&intent).unwrap_err().key, "azworkspace-vm-delete-no-server");
 }
@@ -694,6 +700,7 @@ fn the_journal_keeps_its_size_and_never_drops_an_order_that_may_cost_money() {
             ipv4: None,
             ipv6: None,
             rdns: RdnsState::Open,
+            host_key: None,
         });
     }
     store.put(&serde_json::to_vec(&file).unwrap());
@@ -703,4 +710,22 @@ fn the_journal_keeps_its_size_and_never_drops_an_order_that_may_cost_money() {
     let after = journal.read().unwrap();
     assert!(after.intents.len() <= MAX_JOURNAL_ORDERS + 1);
     assert!(after.intents.iter().any(|i| i.seq == 1 && i.state == VmState::Ready), "the running server stays");
+}
+
+#[test]
+fn the_order_carries_its_host_key_and_the_journal_keeps_only_the_public_half() {
+    let fake = Fake::new();
+    let store = MemoryJournal::new();
+    let journal = VmJournal::new(&store);
+    let orderer = Orderer::new(&fake, OrderSettings::default());
+    assert!(matches!(orderer.place(confirmed(&fake, "3.79"), &key(), &journal, NOW), Placed::Accepted(1)));
+    let sent = fake.creates();
+    let data = sent[0].user_data.as_ref().expect("the order carries user data").expose().to_string();
+    assert!(data.starts_with("#cloud-config\n") && data.contains("BEGIN OPENSSH PRIVATE KEY"));
+    let public = journal.intent(1).unwrap().host_key.expect("the journal keeps the public line");
+    assert!(public.starts_with("ssh-ed25519 ") && data.ends_with(&format!("ed25519_public: {public}\n")));
+    // the journal, its file and the request as a log shows it hold no private key
+    let file = String::from_utf8(store.load().unwrap().unwrap()).unwrap();
+    assert!(file.contains(&public) && !file.contains("PRIVATE") && !file.contains("cloud-config"));
+    assert!(!format!("{:?}", sent[0]).contains("PRIVATE"));
 }

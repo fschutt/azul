@@ -214,6 +214,9 @@ pub struct CreateRequest {
     pub image: ImageWish,
     /// The public key, one line (`ssh-ed25519 AAAA... comment`). Never a password.
     pub ssh_public_key: String,
+    /// The cloud-config of the order ([`super::cloud_init`]): the host key the first connection
+    /// has to show. A secret. `None` for a provider that takes no user data.
+    pub user_data: Option<crate::stalwart_plan::Secret>,
 }
 
 /// Where a server is in its life, as the provider says it, in the words the app needs.

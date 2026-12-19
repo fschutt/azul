@@ -32,6 +32,7 @@ use azworkspace_core::{
     page_link::SharePart,
     rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
+    vm::cloud_init,
     ssh_keys::{self, KeyRef},
     stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
     stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
@@ -85,6 +86,12 @@ pub(crate) enum WsJob {
     ScanHostKey { server: String, host: String, port: u16, known_hosts: PathBuf, services: Services },
     /// Remember the key the user confirmed.
     PinHostKey { server: String, known_hosts: PathBuf, key: HostKey },
+    /// The first connection to a server the app ordered: it has to show the host key of the
+    /// order (`expected`, a public line), which is pinned then without a question.
+    FirstContact { server: String, host: String, port: u16, known_hosts: PathBuf, expected: String, services: Services },
+    /// The first session of a server the app ordered: the server makes its own host key in place
+    /// of the order's, which the provider has seen.
+    RotateHostKey { server: String, target: Target, services: Services },
     /// Look at the server: system, space, ports.
     HostCheck { server: String, target: Target, services: Services },
     /// Put the mail program on the server: what is not there yet is done, what is there is left.
@@ -166,6 +173,8 @@ impl WsJob {
             WsJob::MakeKey { .. } => "make-key",
             WsJob::ScanHostKey { .. } => "scan-host-key",
             WsJob::PinHostKey { .. } => "pin-host-key",
+            WsJob::FirstContact { .. } => "first-contact",
+            WsJob::RotateHostKey { .. } => "rotate-host-key",
             WsJob::HostCheck { .. } => "host-check",
             WsJob::Install { .. } => "install",
             WsJob::Health { .. } => "health",
@@ -233,6 +242,8 @@ pub(crate) enum WsResult {
     KeyReady(Result<KeyRef, Words>),
     HostScanned { server: String, result: Result<HostTrust, Words> },
     HostPinned { server: String, fingerprint: String, result: Result<(), Words> },
+    /// The server of an order made its own host key: the new key, pinned.
+    HostRotated { server: String, result: Result<HostKey, Words> },
     HostChecked { server: String, result: Result<HostCheck, Words>, at: u64 },
     /// The look at the running server ended.
     Healthy { server: String, result: Result<Box<Health>, Words>, at: u64 },
@@ -625,6 +636,14 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = ssh::pin(&known_hosts, &key);
             WsResult::HostPinned { server, fingerprint: key.fingerprint, result }
         }
+        WsJob::FirstContact { server, host, port, known_hosts, expected, services } => {
+            let result = cloud_init::first_contact(services.ssh.as_ref(), &known_hosts, &host, port, &expected);
+            WsResult::HostScanned { server, result }
+        }
+        WsJob::RotateHostKey { server, target, services } => {
+            let result = cloud_init::rotate(services.ssh.as_ref(), &target, limits, &std::thread::sleep);
+            WsResult::HostRotated { server, result }
+        }
         WsJob::HostCheck { server, target, services } => {
             let result = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits);
             WsResult::HostChecked { server, result, at: now() }
@@ -848,6 +867,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             Next::nothing()
         }
         WsResult::HostScanned { server, result } => host_scanned(ws, &server, result),
+        WsResult::HostRotated { server, result } => host_rotated(ws, &server, result),
         WsResult::HostPinned { server, fingerprint, result } => match result {
             Ok(()) => {
                 ws.sheet = Sheet::None;
@@ -859,7 +879,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                 if let Some(entry) = ws.workspace.server_mut(&server) {
                     entry.host_key = Some(fingerprint);
                 }
-                next.jobs.extend(host_check_job(ws, &server));
+                next.jobs.extend(rotate_or_check_job(ws, &server));
                 next
             }
             Err(words) => {
@@ -1086,7 +1106,7 @@ fn host_scanned(ws: &mut Ws, server: &str, result: Result<HostTrust, Words>) -> 
             if let Some(entry) = ws.workspace.server_mut(server) {
                 entry.host_key = Some(fingerprint);
             }
-            next.jobs.extend(host_check_job(ws, server));
+            next.jobs.extend(rotate_or_check_job(ws, server));
             next
         }
         Err(words) => {
@@ -1100,6 +1120,42 @@ fn host_scanned(ws: &mut Ws, server: &str, result: Result<HostTrust, Words>) -> 
 }
 
 /// The job that looks at `server`, when it has a key to sign in with.
+/// The server's own host key in place of the order's, then the look at the server: the first
+/// session of a server the app ordered. Any other server goes on to the look at once.
+fn rotate_or_check_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    let from_order = ws.workspace.server(server).is_some_and(|s| s.host_key_from_order);
+    match host_check_job(ws, server)? {
+        WsJob::HostCheck { server, target, services } if from_order => Some(WsJob::RotateHostKey { server, target, services }),
+        job => Some(job),
+    }
+}
+
+/// The server of an order made its own host key: it is the pinned one now, and the look at the
+/// server follows. When it did not, the order's key stays pinned, the server says so, and the
+/// next session tries again.
+fn host_rotated(ws: &mut Ws, server: &str, result: Result<HostKey, Words>) -> Next {
+    let mut next = Next::save();
+    match result {
+        Ok(key) => {
+            if let Err(words) = ws.workspace.pin_host_key(server, &key) {
+                ws.notice = Some(words);
+                return next;
+            }
+            if let Some(entry) = ws.workspace.server_mut(server) {
+                entry.host_key_from_order = false;
+            }
+        }
+        Err(words) => {
+            if let Some(entry) = ws.workspace.server_mut(server) {
+                entry.checks = vec![Check::new("host-key", Level::Warn, words.clone())];
+            }
+            ws.notice = Some(words);
+        }
+    }
+    next.jobs.extend(host_check_job(ws, server));
+    next
+}
+
 pub(crate) fn host_check_job(ws: &Ws, server: &str) -> Option<WsJob> {
     let entry = ws.workspace.server(server)?;
     let key = entry.key.as_ref()?;

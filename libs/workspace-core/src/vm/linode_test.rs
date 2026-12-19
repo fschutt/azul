@@ -21,7 +21,7 @@ fn client(stub: &Stub) -> Linode<'_> {
 }
 
 fn request() -> CreateRequest {
-    CreateRequest { name: "azlin-a1b2c3".to_string(), region: "de-fra-2".to_string(), size: "g6-nanode-1".to_string(), image: ImageWish::Debian12, ssh_public_key: KEY.to_string() }
+    CreateRequest { name: "azlin-a1b2c3".to_string(), region: "de-fra-2".to_string(), size: "g6-nanode-1".to_string(), image: ImageWish::Debian12, ssh_public_key: KEY.to_string(), user_data: None }
 }
 
 fn linode(status: &str) -> Value {
@@ -260,4 +260,18 @@ fn the_token_is_in_the_authorization_header_and_nowhere_else() {
         assert!(!format!("{call:?}").contains(TOKEN));
     }
     assert!(!format!("{words:?}").contains(TOKEN));
+}
+
+#[test]
+fn linode_takes_no_user_data_so_its_first_connection_asks_for_the_fingerprint() {
+    let stub = Stub::new(|call| match (call.method, path_of(call).as_str()) {
+        (Method::Post, "/v4/linode/instances") => reply(200, &linode("provisioning")),
+        _ => empty(404),
+    });
+    let provider = client(&stub);
+    assert!(!provider.takes_user_data());
+    let request = CreateRequest { user_data: Some(Secret::new("#cloud-config\n")), ..request() };
+    assert!(matches!(provider.create(&request), Created::Accepted { .. }));
+    let order = body_of(&stub.calls()[0]);
+    assert!(order.get("user_data").is_none() && order.get("metadata").is_none(), "{order}");
 }

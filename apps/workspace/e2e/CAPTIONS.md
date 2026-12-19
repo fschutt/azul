@@ -729,7 +729,7 @@ Get a server, the last tab of the Servers section, on a desktop window (1280 x 8
 8. The provider raised the price after the list was read: nothing was ordered, the confirmation shows the new price, and it needs a new press
 9. The provider took the order: Azlin only looks, it does not order again, and there is no button that could
 10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
-11. The server is ready and among your servers with the key Azlin made; its host key is shown and you confirm it, as for a server added by hand
+11. The server is ready and among your servers with the key Azlin made; its host key came with the order, so nothing is asked
 
 ## workspace_desktop_vm_stock_and_lost
 
@@ -815,7 +815,7 @@ Get a server, the last tab of the Servers section, on the phone's layout (Pixel 
 8. The provider raised the price after the list was read: nothing was ordered, the confirmation shows the new price, and it needs a new press
 9. The provider took the order: Azlin only looks, it does not order again, and there is no button that could
 10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
-11. The server is ready and among your servers with the key Azlin made; its host key is shown and you confirm it, as for a server added by hand
+11. The server is ready and among your servers with the key Azlin made; its host key came with the order, so nothing is asked
 
 ## workspace_phone_vm_stock_and_lost
 

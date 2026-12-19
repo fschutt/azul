@@ -16,7 +16,7 @@ fn bench() -> Bench {
 }
 
 fn request() -> CreateRequest {
-    CreateRequest { name: "azlin-abc123".to_string(), region: "ams".to_string(), size: "vc2-1c-1gb".to_string(), image: ImageWish::Debian12, ssh_public_key: key_line() }
+    CreateRequest { name: "azlin-abc123".to_string(), region: "ams".to_string(), size: "vc2-1c-1gb".to_string(), image: ImageWish::Debian12, ssh_public_key: key_line(), user_data: None }
 }
 
 #[test]

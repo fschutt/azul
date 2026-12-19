@@ -6,8 +6,9 @@
 //! |---|---|
 //! | [`model`] | providers, places, sizes, prices, offers and what a server looks like |
 //! | [`api`] | the web side the providers share: the token header, caps, the list of failures |
+//! | [`cloud_init`] | the host key an order carries as cloud-init user data, pinned before the first connection and replaced in the first session |
 //! | [`provider`] | [`provider::VmProvider`]: what the app asks of a provider, as one trait |
-//! | [`hetzner`], [`vultr`], [`digitalocean`], [`linode`] | the four providers with a programming interface |
+//! | [`hetzner`], [`vultr`], [`digitalocean`], [`linode`] | the four providers with a programming interface; Linode gets no cloud-init user data (its metadata service is in some regions only), so its first connection asks for the fingerprint |
 //! | [`order`] | the billed actions: confirmation, caps, journal, receipt, one open order, delete |
 //! | [`token`] | the token in the keyring, and the sentence that says which permission to give it |
 //! | [`facts`] | what the picker says in plain words before ordering: port 25, reverse name, IPv4, taxes |
@@ -24,6 +25,7 @@
 //! [`order::Orderer`].
 
 pub mod api;
+pub mod cloud_init;
 pub mod digitalocean;
 pub mod facts;
 pub mod guided;

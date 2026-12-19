@@ -408,8 +408,9 @@ fn order(ws: &mut Ws, shown: Shown, out: &mut Vec<Effect>) {
 /// The jobs that put a server of an order, or an address pasted, among the servers of the
 /// workspace with the key made for it. They are the ones a hand-added server starts: the key the
 /// server shows is read and the user confirms it. `None` (with the words in the notice) when the
-/// server cannot be added.
-fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef) -> Option<Vec<WsJob>> {
+/// server cannot be added. A server whose order carried a host key (`host_key`, the public line)
+/// has to show that key and is not asked about; the first session then replaces it.
+fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef, host_key: Option<String>) -> Option<Vec<WsJob>> {
     let new = NewServer { name: name.to_string(), host: host.to_string(), port: SSH_PORT, user: "root".to_string(), roles: vec![role] };
     match ws.workspace.add_server(new, &ws.limits) {
         Ok(added) => {
@@ -417,6 +418,7 @@ fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef
             let services = ws.services.clone();
             let entry = ws.workspace.server_mut(&added.id)?;
             entry.key = Some(key);
+            entry.host_key_from_order = host_key.is_some();
             let (host, port) = (entry.host.clone(), entry.port);
             ws.server_open = Some(added.id.clone());
             if role == ServerRole::Runner {
@@ -424,7 +426,11 @@ fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef
             }
             ws.notice = Some(Words::new("azworkspace-vmp-server-added").arg("name", name));
             ws.vm.key = None;
-            Some(vec![WsJob::ScanHostKey { server: added.id, host, port, known_hosts, services }, follow_up(Job::ForgetKey { dir: ws.dir.clone() })])
+            let first = match host_key {
+                Some(expected) => WsJob::FirstContact { server: added.id, host, port, known_hosts, expected, services },
+                None => WsJob::ScanHostKey { server: added.id, host, port, known_hosts, services },
+            };
+            Some(vec![first, follow_up(Job::ForgetKey { dir: ws.dir.clone() })])
         }
         Err(words) => {
             ws.notice = Some(words);
@@ -444,7 +450,7 @@ fn set_up(ws: &mut Ws, seq: u64, out: &mut Vec<Effect>) {
         ws.notice = Some(Words::new("azworkspace-vmp-no-key"));
         return;
     };
-    if let Some(jobs) = add_server(ws, &intent.name, &address, pending.role, pending.key) {
+    if let Some(jobs) = add_server(ws, &intent.name, &address, pending.role, pending.key, intent.host_key.clone()) {
         out.push(Effect::Save);
         for job in jobs {
             work(ws, "azworkspace-busy-server", job, out);
@@ -497,7 +503,7 @@ fn paste_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     };
     let city = guided::region(&ws.vm.region).map_or("", |region| region.city);
     let name = format!("BuyVM {city}").trim().to_string();
-    if let Some(jobs) = add_server(ws, &name, &address.to_string(), server_role(ws.vm.role), pending.key) {
+    if let Some(jobs) = add_server(ws, &name, &address.to_string(), server_role(ws.vm.role), pending.key, None) {
         ws.drafts.vm_address.clear();
         out.push(Effect::Save);
         for job in jobs {
@@ -740,7 +746,7 @@ fn followed_answer(ws: &mut Ws, seq: u64, followed: Followed, next: &mut Next) {
             let Some(intent) = ws.vm.made.iter().find(|intent| intent.seq == seq).cloned() else { return };
             match (intent.ipv4.clone(), ws.vm.key.clone()) {
                 (Some(address), Some(pending)) => {
-                    if let Some(jobs) = add_server(ws, &intent.name, &address, pending.role, pending.key) {
+                    if let Some(jobs) = add_server(ws, &intent.name, &address, pending.role, pending.key, intent.host_key.clone()) {
                         next.save = true;
                         next.jobs.extend(jobs);
                         if !ssh_up {

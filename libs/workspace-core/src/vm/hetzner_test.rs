@@ -20,7 +20,7 @@ fn client(stub: &Stub) -> Hetzner<'_> {
 }
 
 fn request() -> CreateRequest {
-    CreateRequest { name: "azlin-a1b2c3".to_string(), region: "fsn1".to_string(), size: "cpx12".to_string(), image: ImageWish::Debian12, ssh_public_key: KEY.to_string() }
+    CreateRequest { name: "azlin-a1b2c3".to_string(), region: "fsn1".to_string(), size: "cpx12".to_string(), image: ImageWish::Debian12, ssh_public_key: KEY.to_string(), user_data: None }
 }
 
 fn server_json(id: u64, status: &str) -> Value {
@@ -378,4 +378,18 @@ fn the_real_service_is_https_only_and_a_local_stack_may_use_the_loopback() {
     assert!(stub.calls().is_empty(), "nothing left this computer");
     let local = Hetzner::new(&stub, Secret::new(TOKEN), Endpoint::local("http://127.0.0.1:9000/v1"), Limits::default());
     assert!(local.verify_token().is_ok());
+}
+
+#[test]
+fn an_order_with_a_host_key_sends_the_cloud_config_as_it_is() {
+    let stub = Stub::new(|call| match (call.method, path_of(call).as_str()) {
+        (Method::Post, "/v1/ssh_keys") => reply(201, &json!({ "ssh_key": { "id": 4711, "name": "azlin-a1b2c3" } })),
+        (Method::Post, "/v1/servers") => reply(201, &json!({ "server": server_json(42, "initializing"), "action": { "id": 1, "status": "running" }, "root_password": null })),
+        _ => empty(404),
+    });
+    let provider = client(&stub);
+    assert!(provider.takes_user_data());
+    let request = CreateRequest { user_data: Some(Secret::new("#cloud-config\nssh_deletekeys: true\n")), ..request() };
+    assert!(matches!(provider.create(&request), Created::Accepted { .. }));
+    assert_eq!(body_of(&stub.calls()[1])["user_data"], json!("#cloud-config\nssh_deletekeys: true\n"));
 }

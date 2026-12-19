@@ -21,7 +21,7 @@ fn client(stub: &Stub) -> DigitalOcean<'_> {
 }
 
 fn request() -> CreateRequest {
-    CreateRequest { name: "azlin-a1b2c3".to_string(), region: "fra1".to_string(), size: "s-1vcpu-1gb".to_string(), image: ImageWish::Debian12, ssh_public_key: KEY.to_string() }
+    CreateRequest { name: "azlin-a1b2c3".to_string(), region: "fra1".to_string(), size: "s-1vcpu-1gb".to_string(), image: ImageWish::Debian12, ssh_public_key: KEY.to_string(), user_data: None }
 }
 
 fn droplet(status: &str, public: Option<&str>) -> Value {
@@ -288,4 +288,14 @@ fn the_token_is_in_the_authorization_header_and_nowhere_else() {
         assert!(!format!("{call:?}").contains(TOKEN));
     }
     assert!(!format!("{words:?}").contains(TOKEN));
+}
+
+#[test]
+fn an_order_with_a_host_key_sends_the_cloud_config_as_it_is() {
+    let stub = order_site(|| reply(202, &json!({ "droplet": droplet("new", None), "links": { "actions": [{ "id": 1, "rel": "create" }] } })));
+    let provider = client(&stub);
+    assert!(provider.takes_user_data());
+    let request = CreateRequest { user_data: Some(Secret::new("#cloud-config\nssh_deletekeys: true\n")), ..request() };
+    assert!(matches!(provider.create(&request), Created::Accepted { .. }));
+    assert_eq!(body_of(&stub.calls()[1])["user_data"], json!("#cloud-config\nssh_deletekeys: true\n"));
 }

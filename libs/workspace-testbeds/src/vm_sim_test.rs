@@ -671,6 +671,7 @@ fn a_created_answer_is_what_the_provider_says_and_is_not_trusted_for_more() {
             size: default_choice(dialect).1.to_string(),
             image: ImageWish::Debian12,
             ssh_public_key: key_line(),
+            user_data: None,
         };
         let Created::Accepted { server, .. } = provider.create(&request) else { panic!("{dialect:?}: accepted") };
         assert_eq!(server.name, "azlin-abc123");

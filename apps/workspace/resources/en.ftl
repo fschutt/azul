@@ -243,6 +243,7 @@ azworkspace-ssh-key-putty = This is a PuTTY key. Save it as an OpenSSH key first
 azworkspace-ssh-key-too-big = The key is longer than { $max } bytes. A key is much shorter.
 azworkspace-ssh-key-unreadable = The key file { $path } could not be read.
 azworkspace-ssh-key-write-failed = The key could not be saved in { $folder }.
+azworkspace-ssh-host-rotate-failed = The server kept the host key of the order. Azlin tries again at the next connection.
 azworkspace-ssh-random-failed = Could not generate random bytes for a key.
 azworkspace-ssh-host-invalid = Enter a valid server hostname or IP address.
 azworkspace-ssh-user-invalid = Enter a valid server username.

@@ -127,15 +127,16 @@ fn open_order_of(ws: &Ws) -> bool {
 }
 
 #[test]
-fn the_ready_scene_has_the_server_among_the_servers_and_the_host_key_to_confirm() {
+fn the_ready_scene_has_the_server_among_the_servers_with_its_host_key_and_no_question() {
     let mut ws = window();
     scene(&mut ws, "order-ready").expect("a scene");
     let state = state(&ws);
     assert_eq!(state["order_made"], 1);
     assert!(!open_order_of(&ws));
-    assert!(matches!(ws.sheet, Sheet::HostKey { .. }));
+    assert!(matches!(ws.sheet, Sheet::None), "the host key came with the order: nothing is asked");
     let intent = ws.vm.made[0].clone();
-    assert!(crate::ws_vm_picker::server_of(&ws, &intent).is_some());
+    let server = crate::ws_vm_picker::server_of(&ws, &intent).expect("the server");
+    assert!(server.host_key.is_some() && !server.host_key_from_order, "the first session replaced the order's host key");
 }
 
 #[test]

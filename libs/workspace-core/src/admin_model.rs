@@ -205,6 +205,10 @@ pub struct Server {
     /// The OpenSSH version the last look read on the server (`OpenSSH_9.6p1`); empty: not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub openssh: String,
+    /// The server was ordered with a host key the app made ([`crate::vm::cloud_init`]): the
+    /// provider has seen it, so the first session replaces it with a key the server makes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_key_from_order: bool,
 }
 
 /// What the user gives to add a server.
@@ -646,6 +650,7 @@ impl Workspace {
             programs: Vec::new(),
             classical_key: None,
             openssh: String::new(),
+            host_key_from_order: false,
         });
         Ok(Added { id, notes })
     }

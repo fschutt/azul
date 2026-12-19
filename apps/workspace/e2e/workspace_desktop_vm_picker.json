@@ -850,7 +850,7 @@
       {
         "op": "assert_response",
         "path": "result.sheet",
-        "equals": "host-key"
+        "equals": "none"
       },
       {
         "op": "assert_response",
@@ -859,7 +859,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The server is ready and among your servers with the key Azlin made; its host key is shown and you confirm it, as for a server added by hand"
+        "text": "SHOT The server is ready and among your servers with the key Azlin made; its host key came with the order, so nothing is asked"
       },
       {
         "op": "take_screenshot"

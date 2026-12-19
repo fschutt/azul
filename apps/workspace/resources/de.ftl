@@ -243,6 +243,7 @@ azworkspace-ssh-key-putty = Das ist ein PuTTY-Schlüssel. Erst als OpenSSH-Schl�
 azworkspace-ssh-key-too-big = Der Schlüssel ist länger als { $max } Bytes. Ein Schlüssel ist viel kürzer.
 azworkspace-ssh-key-unreadable = Die Schlüsseldatei { $path } ließ sich nicht lesen.
 azworkspace-ssh-key-write-failed = Der Schlüssel ließ sich nicht in { $folder } speichern.
+azworkspace-ssh-host-rotate-failed = Der Server hat den Host-Schlüssel der Bestellung behalten. Azlin versucht es bei der nächsten Verbindung erneut.
 azworkspace-ssh-random-failed = Dieses System konnte keine Zufallszahlen für einen Schlüssel erzeugen.
 azworkspace-ssh-host-invalid = Das ist keine gültige Serveradresse.
 azworkspace-ssh-user-invalid = Das ist kein gültiger Benutzername.

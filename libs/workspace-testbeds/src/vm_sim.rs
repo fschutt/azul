@@ -31,6 +31,7 @@
 use std::sync::{Arc, Mutex};
 
 use azul_storage::transport::{HttpCall, HttpReply, Method};
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::net::{json_reply, query_value, Site};
@@ -150,6 +151,9 @@ pub struct SimServer {
     pub tags: Vec<String>,
     /// The create call asked for a password, which the app never does.
     pub password_asked: bool,
+    /// The public line of the host key the create call's cloud-config gave the server
+    /// (`ed25519_public`), as cloud-init would install it. `None`: no user data.
+    pub host_key: Option<String>,
 }
 
 /// One server the simulator billed.
@@ -205,6 +209,14 @@ struct NewServer<'a> {
     key_ids: Vec<String>,
     tags: Vec<String>,
     password_asked: bool,
+    /// The user data of the call, as text (Vultr's base64 already read).
+    user_data: Option<String>,
+}
+
+/// The `ed25519_public` line of a cloud-config: the host key cloud-init would give the server.
+#[must_use]
+pub fn cloud_config_host_key(user_data: &str) -> Option<String> {
+    user_data.lines().find_map(|line| line.strip_prefix("  ed25519_public: ")).map(|key| key.trim().to_string())
 }
 
 struct State {
@@ -390,7 +402,7 @@ impl VmSim {
                     None => (String::new(), String::new()),
                 }
             };
-            match s.make_server(NewServer { name, size_id: &size, place_id: &place, image: "debian-12", key_ids: Vec::new(), tags: Vec::new(), password_asked: false }) {
+            match s.make_server(NewServer { name, size_id: &size, place_id: &place, image: "debian-12", key_ids: Vec::new(), tags: Vec::new(), password_asked: false, user_data: None }) {
                 Ok(at) => s.servers[at].id.clone(),
                 Err(_) => String::new(),
             }
@@ -522,7 +534,7 @@ impl State {
 
     /// Makes a server and bills it, or says why not.
     fn make_server(&mut self, new: NewServer<'_>) -> Result<usize, Trouble> {
-        let NewServer { name, size_id, place_id, image, key_ids, tags, password_asked } = new;
+        let NewServer { name, size_id, place_id, image, key_ids, tags, password_asked, user_data } = new;
         let Some(size) = self.size_of(size_id).cloned() else { return Err(Trouble::Invalid(format!("unknown size {size_id}"))) };
         if self.place_of(place_id).is_none() {
             return Err(Trouble::Invalid(format!("unknown location {place_id}")));
@@ -567,6 +579,7 @@ impl State {
             rdns: None,
             tags,
             password_asked,
+            host_key: user_data.as_deref().and_then(cloud_config_host_key),
         });
         self.ledger.push(Charge { name: name.to_string(), size: size_id.to_string(), place: place_id.to_string(), monthly: size.monthly.clone(), currency: self.dialect.currency().to_string(), ended: false });
         Ok(self.servers.len() - 1)
@@ -739,7 +752,7 @@ impl State {
                     return self.fail(&Trouble::Invalid(format!("image {image} not found")));
                 }
                 let tags = Vec::new();
-                match self.make_server(NewServer { name: &name, size_id: body["server_type"].as_str().unwrap_or_default(), place_id: body["location"].as_str().unwrap_or_default(), image, key_ids: keys.clone(), tags, password_asked: false }) {
+                match self.make_server(NewServer { name: &name, size_id: body["server_type"].as_str().unwrap_or_default(), place_id: body["location"].as_str().unwrap_or_default(), image, key_ids: keys.clone(), tags, password_asked: false, user_data: body["user_data"].as_str().map(str::to_string) }) {
                     Ok(at) => {
                         let server = self.render(at, false);
                         let root_password = if keys.is_empty() { json!("generated-password") } else { Value::Null };
@@ -834,7 +847,9 @@ impl State {
                 };
                 let keys: Vec<String> = body["sshkey_id"].as_array().into_iter().flatten().filter_map(text_of).collect();
                 let password_asked = body.get("password").is_some();
-                match self.make_server(NewServer { name: body["label"].as_str().unwrap_or_default(), size_id: body["plan"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: keys, tags: Vec::new(), password_asked }) {
+                // Vultr takes the user data in base64
+                let user_data = body["user_data"].as_str().and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok()).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                match self.make_server(NewServer { name: body["label"].as_str().unwrap_or_default(), size_id: body["plan"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: keys, tags: Vec::new(), password_asked, user_data }) {
                     Ok(at) => json_reply(202, &json!({ "instance": self.render(at, false) })),
                     Err(kind) => self.fail(&kind),
                 }
@@ -910,7 +925,7 @@ impl State {
                 let tags: Vec<String> = body["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();
                 // the sim keeps the system by the one name every dialect shares
                 let image = if image == "debian-12-x64" { "debian-12" } else { "ubuntu-24.04" };
-                match self.make_server(NewServer { name: body["name"].as_str().unwrap_or_default(), size_id: body["size"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: keys, tags, password_asked: false }) {
+                match self.make_server(NewServer { name: body["name"].as_str().unwrap_or_default(), size_id: body["size"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: keys, tags, password_asked: false, user_data: body["user_data"].as_str().map(str::to_string) }) {
                     Ok(at) => json_reply(202, &json!({ "droplet": self.render(at, false), "links": { "actions": [{ "id": 1, "rel": "create" }] } })),
                     Err(kind) => self.fail(&kind),
                 }
@@ -978,7 +993,7 @@ impl State {
                 }
                 // a Linode takes the key inside the call and has no list of keys: the server keeps the lines
                 let lines: Vec<String> = keys.iter().filter_map(Value::as_str).map(str::to_string).collect();
-                match self.make_server(NewServer { name: body["label"].as_str().unwrap_or_default(), size_id: body["type"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: lines, tags: body["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(), password_asked }) {
+                match self.make_server(NewServer { name: body["label"].as_str().unwrap_or_default(), size_id: body["type"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: lines, tags: body["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(), password_asked, user_data: None }) {
                     Ok(at) => json_reply(200, &self.render(at, false)),
                     Err(kind) => self.fail(&kind),
                 }

@@ -22,7 +22,7 @@ fn client(stub: &Stub) -> Vultr<'_> {
 }
 
 fn request() -> CreateRequest {
-    CreateRequest { name: "azlin-a1b2c3".to_string(), region: "ams".to_string(), size: "vc2-1c-1gb".to_string(), image: ImageWish::Debian12, ssh_public_key: KEY.to_string() }
+    CreateRequest { name: "azlin-a1b2c3".to_string(), region: "ams".to_string(), size: "vc2-1c-1gb".to_string(), image: ImageWish::Debian12, ssh_public_key: KEY.to_string(), user_data: None }
 }
 
 fn instance(status: &str, power: &str, server: &str, ip: &str) -> Value {
@@ -274,4 +274,16 @@ fn the_plan_of_two_and_a_half_dollars_has_no_ipv4_address_and_is_marked_so() {
     let offers = client(&stub).catalog().unwrap();
     assert_eq!(offers.len(), 1);
     assert!(!offers[0].ipv4_included);
+}
+
+#[test]
+fn an_order_with_a_host_key_sends_the_cloud_config_in_base64() {
+    use base64::Engine as _;
+    let stub = order_site(|| reply(202, &json!({ "instance": instance("pending", "running", "none", "0.0.0.0") })));
+    let provider = client(&stub);
+    assert!(provider.takes_user_data());
+    let request = CreateRequest { user_data: Some(Secret::new("#cloud-config\nssh_deletekeys: true\n")), ..request() };
+    assert!(matches!(provider.create(&request), Created::Accepted { .. }));
+    let sent = body_of(&stub.calls()[2])["user_data"].as_str().unwrap().to_string();
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(sent).unwrap(), "#cloud-config\nssh_deletekeys: true\n".as_bytes());
 }

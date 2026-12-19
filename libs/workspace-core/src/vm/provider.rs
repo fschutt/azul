@@ -46,6 +46,12 @@ pub trait VmProvider: Send + Sync {
     /// engine calls it, once.
     fn create(&self, request: &CreateRequest) -> Created;
 
+    /// Whether [`VmProvider::create`] sends [`CreateRequest::user_data`] to the server. When not,
+    /// the order carries no host key and the first connection asks for the fingerprint.
+    fn takes_user_data(&self) -> bool {
+        false
+    }
+
     /// The server with this id. `None` when the provider knows none.
     ///
     /// # Errors

@@ -319,6 +319,10 @@ pub struct VmIntent {
     pub ipv4: Option<String>,
     pub ipv6: Option<String>,
     pub rdns: RdnsState,
+    /// The public line of the host key the order carried ([`super::cloud_init`]): the first
+    /// connection has to show it. `None`: the provider took no user data, the user confirms the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<String>,
 }
 
 /// What stays after an order: what was made, where, at what price.
@@ -419,7 +423,7 @@ impl<'a> VmJournal<'a> {
     /// # Errors
     ///
     /// The journal cannot be read or saved: nothing may be ordered then.
-    fn begin(&self, request: &CreateRequest, provider: ProviderId, price: Money, currency: &str, now: i64) -> Outcome<u64> {
+    fn begin(&self, request: &CreateRequest, host_key: Option<&str>, provider: ProviderId, price: Money, currency: &str, now: i64) -> Outcome<u64> {
         let mut file = self.read()?;
         let seq = file.intents.iter().map(|i| i.seq).max().unwrap_or(0) + 1;
         file.intents.push(VmIntent {
@@ -438,6 +442,7 @@ impl<'a> VmJournal<'a> {
             ipv4: None,
             ipv6: None,
             rdns: RdnsState::Open,
+            host_key: host_key.map(str::to_string),
         });
         self.write(&mut file)?;
         Ok(seq)
@@ -648,9 +653,26 @@ impl<'a> Orderer<'a> {
             Ok(hex) => format!("{NAME_PREFIX}{hex}"),
             Err(words) => return Placed::Refused(words),
         };
-        let request = CreateRequest { name, region: offer.region.id.clone(), size: offer.size.id.clone(), image: order.image, ssh_public_key: key.to_string() };
+        // the host key of the server, made here and sent with the order; its public half goes into
+        // the journal before the call
+        let seed = if self.provider.takes_user_data() {
+            match super::cloud_init::host_key_seed() {
+                Ok(seed) => Some(seed),
+                Err(words) => return Placed::Refused(words),
+            }
+        } else {
+            None
+        };
+        let request = CreateRequest {
+            name,
+            region: offer.region.id.clone(),
+            size: offer.size.id.clone(),
+            image: order.image,
+            ssh_public_key: key.to_string(),
+            user_data: seed.as_ref().map(|s| s.user_data().clone()),
+        };
         // the intent first: when it cannot be saved, nothing is sent
-        let seq = match journal.begin(&request, offer.provider, offer.price.monthly, &offer.price.currency, now) {
+        let seq = match journal.begin(&request, seed.as_ref().map(super::cloud_init::HostKeySeed::public_line), offer.provider, offer.price.monthly, &offer.price.currency, now) {
             Ok(seq) => seq,
             Err(words) => return Placed::Refused(words),
         };

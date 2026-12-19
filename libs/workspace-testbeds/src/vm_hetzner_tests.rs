@@ -91,7 +91,7 @@ fn the_reverse_name_is_one_action_on_the_server() {
 fn a_size_that_is_gone_at_the_call_is_the_documented_412_with_its_code() {
     let bench = bench();
     bench.sim.set_stock("cx23", "fsn1", false);
-    let request = CreateRequest { name: "azlin-abc123".to_string(), region: "fsn1".to_string(), size: "cx23".to_string(), image: ImageWish::Debian12, ssh_public_key: key_line() };
+    let request = CreateRequest { name: "azlin-abc123".to_string(), region: "fsn1".to_string(), size: "cx23".to_string(), image: ImageWish::Debian12, ssh_public_key: key_line(), user_data: None };
     let Created::Refused(words) = bench.provider().create(&request) else { panic!("refused") };
     assert_eq!(words.key, "azworkspace-vm-err-unavailable");
     assert_eq!((words.get("status"), words.get("code")), (Some("412"), Some("resource_unavailable")));

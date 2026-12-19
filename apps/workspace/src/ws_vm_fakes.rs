@@ -88,6 +88,12 @@ impl VmWorld {
         }
     }
 
+    /// The host key the order's cloud-config gave the server at `host`, at any of the four
+    /// simulators. `None`: no such server, or its order carried no user data.
+    pub(crate) fn host_key_at(&self, host: &str) -> Option<String> {
+        [&self.hetzner, &self.vultr, &self.digitalocean, &self.linode].into_iter().find_map(|sim| sim.servers().into_iter().find(|s| s.ipv4 == host).and_then(|s| s.host_key))
+    }
+
     /// The shop of BuyVM.
     pub(crate) fn shop(&self) -> &BuyVmSim {
         &self.buyvm

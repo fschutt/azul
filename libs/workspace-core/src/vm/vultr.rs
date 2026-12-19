@@ -14,6 +14,7 @@
 //! - an error is `{"error":"text","status":401}`.
 
 use azul_storage::transport::{HttpReply, Method, Transport};
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::{
@@ -207,6 +208,10 @@ impl VmProvider for Vultr<'_> {
         Ok(offers)
     }
 
+    fn takes_user_data(&self) -> bool {
+        true
+    }
+
     fn create(&self, request: &CreateRequest) -> Created {
         // everything that can be asked is asked before anything is made
         let os_id = match self.os_id(request.image) {
@@ -217,7 +222,7 @@ impl VmProvider for Vultr<'_> {
             KeyStep::Ready { id, ours } => (id, ours),
             KeyStep::Stop(words) => return Created::Refused(words),
         };
-        let body = json!({
+        let mut body = json!({
             "region": request.region,
             "plan": request.size,
             "os_id": os_id,
@@ -227,6 +232,10 @@ impl VmProvider for Vultr<'_> {
             "enable_ipv6": true,
             "backups": "disabled",
         });
+        if let Some(data) = &request.user_data {
+            // Vultr takes the user data in base64
+            body["user_data"] = json!(base64::engine::general_purpose::STANDARD.encode(data.expose()));
+        }
         // the one billed call: it is sent once and never again
         let sent = self.api.send(Method::Post, "/instances", &[], Some(&body), &[]);
         match self.api.create_step(sent, failure, created_server) {
