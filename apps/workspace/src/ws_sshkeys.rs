@@ -1,0 +1,236 @@
+//! SSH keys in the window: where to put a new key at a hosting company, the move of a server to the
+//! hybrid post-quantum key, the removal of its old Ed25519 line behind a confirmation, and the
+//! audit of the keys of this computer.
+//!
+//! The keyring is touched only by work a press started: the key upgrade follows the look at a
+//! server (which the person started by adding or checking it), the removal needs its own press, and
+//! the audit reads files only (no keyring). A sample run reads no file of the computer: its audit is
+//! [`sample_audit`].
+
+use std::{path::PathBuf, sync::Arc};
+
+use azul_storage::keyring::KeyringStore;
+use azworkspace_core::{
+    checks::{Check, Level},
+    key_store::{KeyStore, MemoryKeyStore},
+    limits::Limits,
+    ssh::{SshTransport, Target},
+    ssh_audit::{self, AuditFix, AuditInput, AuditLimits, AuditReport, AuditedKey, Finding, RealFs},
+    ssh_keys::{is_post_quantum, openssh_takes_hybrid, KeyRef},
+    ssh_upgrade,
+    words::{Outcome, Words},
+};
+
+use crate::{
+    ws::{Services, Sheet, Ws},
+    ws_actions::{work, Effect},
+    ws_jobs::{target_of, Next, WsJob},
+    ws_keystore::KeyringKeys,
+};
+
+/// What the window holds of the SSH keys.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SshUi {
+    /// The hosting company whose steps the form shows.
+    pub(crate) provider: Option<String>,
+    /// What the last audit of this computer found.
+    pub(crate) audit: Option<AuditReport>,
+    /// The servers whose key is being moved to the hybrid now.
+    pub(crate) upgrading: Vec<String>,
+}
+
+/// The presses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SshAct {
+    /// The steps of this hosting company (`None`: no company chosen).
+    PickProvider(Option<String>),
+    /// "Check this computer's keys".
+    Audit,
+    /// "Remove the Ed25519 key from the server": the question first.
+    AskRemoveClassical(String),
+    /// "Remove it": the person confirmed.
+    RemoveClassical(String),
+}
+
+/// The sheets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SshSheet {
+    /// "Remove the Ed25519 key from <server>?"
+    RemoveClassical { server: String },
+}
+
+/// The name of a sheet in the state of the scenarios.
+pub(crate) fn name(sheet: &SshSheet) -> &'static str {
+    match sheet {
+        SshSheet::RemoveClassical { .. } => "ssh-remove-classical",
+    }
+}
+
+/// The work of a press, on a worker.
+#[derive(Clone)]
+pub(crate) enum SshJob {
+    /// Reads `~/.ssh`, its config and the agent (`sample`: reads nothing, answers [`sample_audit`]).
+    Audit { sample: bool },
+    /// Moves `server` from `current` to a hybrid key.
+    Upgrade { server: String, target: Target, current: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
+    /// Takes the line of `old` off `server`, signed in with `keep`, then forgets `old`.
+    RemoveClassical { server: String, target: Target, old: KeyRef, keep: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
+}
+
+/// What the work came to.
+#[derive(Clone, Debug)]
+pub(crate) enum SshAnswer {
+    Audited(AuditReport),
+    Upgraded { server: String, result: Result<KeyRef, Words> },
+    Removed { server: String, result: Result<(), Words> },
+}
+
+/// The home folder of the person: `HOME`, or `USERPROFILE` on Windows.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
+fn key_store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
+    match keyring {
+        Some(keyring) => Box::new(KeyringKeys::new(keyring)),
+        None => Box::new(MemoryKeyStore::new()),
+    }
+}
+
+/// Runs the work.
+pub(crate) fn run(job: SshJob, limits: &Limits) -> SshAnswer {
+    match job {
+        SshJob::Audit { sample: true } => SshAnswer::Audited(sample_audit()),
+        SshJob::Audit { sample: false } => {
+            let Some(home) = home_dir() else { return SshAnswer::Audited(AuditReport::default()) };
+            let caps = AuditLimits::default();
+            let input = AuditInput { ssh_dir: home.join(".ssh"), home, agent_lines: ssh_audit::agent_lines(caps.agent_keys), now: azul_appkit::update::unix_now() };
+            SshAnswer::Audited(ssh_audit::audit(&RealFs, &input, &caps))
+        }
+        SshJob::Upgrade { server, target, current, services, keyring } => {
+            let store = key_store(keyring);
+            let connect = |key: &KeyRef| -> Outcome<Arc<dyn SshTransport>> { Ok(services.for_key(Some(key)).ssh) };
+            let result = ssh_upgrade::upgrade_to_hybrid(services.ssh.as_ref(), &target, &current, store.as_ref(), &connect, limits);
+            SshAnswer::Upgraded { server, result }
+        }
+        SshJob::RemoveClassical { server, target, old, keep, services, keyring } => {
+            let result = ssh_upgrade::remove_line(services.ssh.as_ref(), &target, &old, &keep, limits).and_then(|()| match old.store_name() {
+                Some(name) => key_store(keyring).remove(&name),
+                None => Ok(()),
+            });
+            SshAnswer::Removed { server, result }
+        }
+    }
+}
+
+/// A press.
+pub(crate) fn reduce(ws: &mut Ws, act: SshAct, out: &mut Vec<Effect>) {
+    match act {
+        SshAct::PickProvider(provider) => ws.ssh_ui.provider = provider,
+        SshAct::Audit => {
+            let sample = ws.services.sample_dns.is_some();
+            work(ws, "azworkspace-busy-audit", WsJob::Ssh(Box::new(SshJob::Audit { sample })), out);
+        }
+        SshAct::AskRemoveClassical(server) => ws.sheet = Sheet::Ssh(SshSheet::RemoveClassical { server }),
+        SshAct::RemoveClassical(server) => {
+            ws.sheet = Sheet::None;
+            let Some(entry) = ws.workspace.server(&server) else { return };
+            let (Some(old), Some(keep)) = (entry.classical_key.clone(), entry.key.clone()) else { return };
+            let Some(target) = target_of(ws, &server) else { return };
+            let job = SshJob::RemoveClassical { server: server.clone(), target, old, keep, services: ws.services_for(&server), keyring: ws.services.keyring_for_jobs() };
+            work(ws, "azworkspace-busy-key", WsJob::Ssh(Box::new(job)), out);
+        }
+    }
+}
+
+/// The line of the sign-in key of a server after a look, and the move to the hybrid key when the
+/// server takes it and the key is one the app made (a key the person brought stays theirs).
+pub(crate) fn after_look(ws: &mut Ws, server: &str, openssh: &str) -> Option<WsJob> {
+    let entry = ws.workspace.server_mut(server)?;
+    entry.openssh = openssh.to_string();
+    let key = entry.key.clone()?;
+    entry.checks.retain(|c| !c.id.starts_with("auth-key"));
+    entry.checks.push(ssh_upgrade::auth_check(&key, openssh));
+    let movable = openssh_takes_hybrid(openssh) && key.generated && key.store_name().is_some() && !is_post_quantum(&key.algorithm);
+    if !movable || ws.ssh_ui.upgrading.iter().any(|s| s == server) {
+        return None;
+    }
+    let target = target_of(ws, server)?;
+    ws.ssh_ui.upgrading.push(server.to_string());
+    Some(WsJob::Ssh(Box::new(SshJob::Upgrade { server: server.to_string(), target, current: key, services: ws.services_for(server), keyring: ws.services.keyring_for_jobs() })))
+}
+
+/// An answer.
+pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
+    match answer {
+        SshAnswer::Audited(report) => {
+            ws.ssh_ui.audit = Some(report);
+            Next::default()
+        }
+        SshAnswer::Upgraded { server, result } => {
+            ws.ssh_ui.upgrading.retain(|s| *s != server);
+            let Some(entry) = ws.workspace.server_mut(&server) else { return Next::default() };
+            entry.checks.retain(|c| !c.id.starts_with("auth-key"));
+            match result {
+                Ok(new) => {
+                    entry.checks.push(ssh_upgrade::auth_check(&new, &entry.openssh));
+                    entry.classical_key = entry.key.replace(new);
+                    let name = entry.name.clone();
+                    ws.notice = Some(Words::new("azworkspace-ssh-upgraded").arg("server", &name));
+                }
+                Err(words) => entry.checks.push(Check::new("auth-key-classical", Level::Warn, words)),
+            }
+            Next { save: true, jobs: Vec::new() }
+        }
+        SshAnswer::Removed { server, result } => {
+            match result {
+                Ok(()) => {
+                    if let Some(entry) = ws.workspace.server_mut(&server) {
+                        entry.classical_key = None;
+                    }
+                    ws.notice = Some(Words::new("azworkspace-ssh-classical-removed"));
+                }
+                Err(words) => ws.notice = Some(words),
+            }
+            Next { save: true, jobs: Vec::new() }
+        }
+    }
+}
+
+/// The audit of the sample run: a computer with one key of each kind of trouble, made up here (no
+/// file is read, no key exists).
+#[must_use]
+pub(crate) fn sample_audit() -> AuditReport {
+    let key = |path: &str, algorithm: &str, bits: Option<u32>, encrypted: bool, mode: u32, hosts: &[&str]| AuditedKey {
+        path: path.to_string(),
+        algorithm: algorithm.to_string(),
+        bits,
+        fingerprint: Some(format!("SHA256:{}", "sAmPLe".repeat(7).chars().take(43).collect::<String>())),
+        encrypted: Some(encrypted),
+        mode: Some(mode),
+        modified: 1_700_000_000,
+        hosts: hosts.iter().map(|h| (*h).to_string()).collect(),
+        in_agent: false,
+    };
+    let finding = |path: &str, level: Level, words: Words, fix: AuditFix| Finding { path: path.to_string(), level, words, fix };
+    let ed = "~/.ssh/id_ed25519";
+    let rsa = "~/.ssh/work_rsa";
+    let dsa = "~/.ssh/old_dsa";
+    AuditReport {
+        keys: vec![key(ed, "ssh-ed25519", None, false, 0o600, &["*"]), key(rsa, "ssh-rsa", Some(2048), false, 0o644, &["vps"]), key(dsa, "ssh-dss", Some(1024), true, 0o600, &[])],
+        findings: vec![
+            finding(dsa, Level::Fail, Words::new("azworkspace-audit-dsa").arg("key", dsa).arg("type", "ssh-dss").arg("bits", 1024), AuditFix::Replace),
+            finding(rsa, Level::Fail, Words::new("azworkspace-audit-file-mode").arg("key", rsa).arg("mode", "644"), AuditFix::FixMode),
+            finding(rsa, Level::Warn, Words::new("azworkspace-audit-rsa-short").arg("key", rsa).arg("type", "ssh-rsa").arg("bits", 2048), AuditFix::Replace),
+            finding(ed, Level::Warn, Words::new("azworkspace-audit-unencrypted").arg("key", ed), AuditFix::MoveToKeyring),
+            finding("~/.ssh/config", Level::Warn, Words::new("azworkspace-audit-option").arg("option", "stricthostkeychecking").arg("value", "no").arg("host", "*"), AuditFix::LimitOption),
+            finding(ed, Level::Ok, Words::new("azworkspace-audit-pq-possible").arg("key", ed).arg("type", "ssh-ed25519").arg("bits", 0), AuditFix::Note),
+        ],
+        configs: vec!["~/.ssh/config".to_string()],
+        truncated: false,
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_sshkeys_test.rs"]
+mod ws_sshkeys_test;

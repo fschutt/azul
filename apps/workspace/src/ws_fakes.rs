@@ -442,7 +442,7 @@ impl SampleSsh {
 }
 
 /// What the look at the host prints on the sample server: a Debian machine with an x86-64 CPU, reached as root.
-const SAMPLE_PROBE: &str = "KERNEL=Linux\nARCH=x86_64\nOS=Debian GNU/Linux 12\nRAM_KB=2035000\nDISK_KB=31457280\nIPV4=203.0.113.7\nPRIVILEGE=root\nSYSTEMD=1\nPACKAGES=apt-get\nLISTEN=0.0.0.0:22 users:((\"sshd\",pid=1,fd=3))\nINSTALLED=\nSERVICE=inactive\n";
+const SAMPLE_PROBE: &str = "KERNEL=Linux\nARCH=x86_64\nOS=Debian GNU/Linux 12\nRAM_KB=2035000\nDISK_KB=31457280\nIPV4=203.0.113.7\nPRIVILEGE=root\nSYSTEMD=1\nPACKAGES=apt-get\nLISTEN=0.0.0.0:22 users:((\"sshd\",pid=1,fd=3))\nINSTALLED=\nSERVICE=inactive\nOPENSSH=OpenSSH_9.2p1\n";
 
 impl SshTransport for SampleSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
@@ -508,6 +508,16 @@ impl SshTransport for SampleSsh {
         }
         if script.contains("AZLIN_SYNC_RULES") {
             return said("AZ-STATE=changed\n".to_string());
+        }
+        if script.contains("AZ-SIGNED-IN=1") {
+            // the sign-in test of a new key
+            return said("AZ-SIGNED-IN=1\n".to_string());
+        }
+        if script.contains("AZ-KEY=keep-missing") {
+            return said("AZ-KEY=removed\n".to_string());
+        }
+        if script.contains("AZ-KEY=added") {
+            return said("AZ-KEY=added\n".to_string());
         }
         if script.contains(" hold --mailbox ") || script.contains(" release --mailbox ") {
             let address = script.split("--mailbox '").nth(1).and_then(|rest| rest.split('\'').next()).unwrap_or_default().to_string();
