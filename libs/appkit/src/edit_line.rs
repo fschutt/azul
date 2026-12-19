@@ -397,14 +397,16 @@ pub fn home_band(id: &str, rows: Vec<Dom>, side: Option<Dom>, search: Dom) -> Do
         .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px;")
         .with_child(texts)
         .with_child(third);
+    // the column, then the quadrant when there is one (`with_children` sets the children, it does not append)
+    let mut parts = vec![column];
+    parts.extend(side);
     Dom::create_div()
         .with_id(AzString::from(id))
         .with_css(format!(
             "display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px; padding: 0px {BAND_SIDE_PX}px; \
              box-sizing: border-box;"
         ))
-        .with_child(column)
-        .with_children(DomVec::from_vec(side.into_iter().collect::<Vec<Dom>>()))
+        .with_children(DomVec::from_vec(parts))
 }
 
 /// An icon button with no face of its own: the glyph in `glyph_px`, no frame, no fill and no underline at rest (the tile of a category under
