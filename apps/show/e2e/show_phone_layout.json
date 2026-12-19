@@ -93,7 +93,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow on a desktop (1280 x 800): the thumbnails are a column of 184 px beside the slide; the Home and File bands are 106 px tall.",
+    "description": "AzShow on a desktop (1280 x 800): the thumbnails are a column of 184 px beside the slide; the Home and File bands are 106 px tall, and the window has no bar at its foot while the app has nothing to say.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -123,7 +123,7 @@
         "timeout_ms": 3000
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": ".__azul-native-statusbar"
       },
       {

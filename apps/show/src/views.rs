@@ -1,14 +1,14 @@
 //! The editor's views: the slide canvas under the selection adorner, the column (or grid) of
 //! slide thumbnails beside it, the slide sorter, the outline and the notes page, the notes field,
-//! the status bar - and the callbacks of their widgets.
+//! the footer strip - and the callbacks of their widgets.
 
 use std::collections::HashMap;
 
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CallbackInfo, NumberInputOnValueChangeCallbackType, RefAny,
-        SelectionAdornerOnEventCallbackType, StatusBarOnViewSelectCallbackType, TextAreaOnFocusLostCallbackType,
-        TextAreaOnTextInputCallbackType, TextInputOnFocusLostCallbackType, ThumbnailStripOnEventCallbackType, Update,
+        SelectionAdornerOnEventCallbackType, TextAreaOnFocusLostCallbackType, TextAreaOnTextInputCallbackType,
+        TextInputOnFocusLostCallbackType, ThumbnailStripOnEventCallbackType, Update,
     },
     css::{EventFilter, FocusEventFilter},
     dom::{Dom, DomId, VirtualKeyCode},
@@ -19,9 +19,8 @@ use azul::{
     svg::{CssPath, CssPathSelector},
     widgets::{
         AdornerFrame, AdornerItem, Button, ButtonType, NumberInput, NumberInputState, OnTextInputReturn, RichTextEditorState,
-        SelectionAdorner, SelectionAdornerEvent, SelectionAdornerEventKind, SliderState, StatusBar, StatusBarSegment,
-        StatusBarView, StatusBarViewSwitcher, StatusBarZoom, TextArea, TextAreaState, TextInputState,
-        TextInputValid, ThumbnailItem, ThumbnailStrip, ThumbnailStripEvent, ThumbnailStripEventKind,
+        SelectionAdorner, SelectionAdornerEvent, SelectionAdornerEventKind, StatusBarSegment, TextArea, TextAreaState,
+        TextInputState, TextInputValid, ThumbnailItem, ThumbnailStrip, ThumbnailStripEvent, ThumbnailStripEventKind,
         ThumbnailStripLayout,
     },
 };
@@ -938,54 +937,12 @@ pub fn size_position(app: &RefAny, ed: &Editor) -> Option<Dom> {
 
 // ==== The status bar ====
 
-extern "C" fn on_view_select(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let view = View::ALL.get(index).copied().unwrap_or(View::Normal);
-    commands::run(&mut data, Command::View(view), &mut info)
-}
-
-extern "C" fn on_zoom_slider(mut data: RefAny, _info: CallbackInfo, slider: SliderState) -> Update {
-    let Some(mut st) = data.downcast_mut::<AppState>() else {
-        return Update::DoNothing;
-    };
-    // a value that is no number leaves the zoom as it is
-    if slider.value.is_finite() {
-        st.zoom = Some(slider.value.round().clamp(crate::app::ZOOM_MIN, crate::app::ZOOM_MAX));
-    }
-    Update::RefreshDom
-}
-
-/// The status bar: slide n of m, the language, the notes toggle, the message, the view buttons
-/// and the zoom. A phone shows the slide, a write on its way and the message and nothing to
-/// press: the view keys, the notes toggle and the zoom's keys and slider are 20 px controls, none
-/// of them a finger's (the ribbon and the rail have the same things at a finger's size).
+/// The frame's footer: what the app has to say right now (a deck that is being saved, a job that runs with its Cancel, a message). With
+/// none of them the window has no bar at its foot: the slide counter is line 1 of the band, the views, the notes and the zoom are the
+/// sidebar's.
 #[must_use]
-pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32, phone: bool, main_width: f32) -> Dom {
-    let slide_label = st.editor().map_or_else(
-        || t("azshow-status-no-deck"),
-        |e| {
-            let n = [("n", Arg::from((e.current + 1).to_string())), ("count", Arg::from(e.deck.slides.len().to_string()))];
-            t_args("azshow-status-slide", &n)
-        },
-    );
-    // A phone has no status bar to keep up: where the person is stands in the File band. What the app has to say (a message, a job that
-    // runs) is still said, in a bar that exists only while there is something to say.
-    if phone {
-        // the line of a job that runs (with Cancel) and the message
-        let mut segments = crate::opening::job_segments(app, st);
-        if !st.message.is_empty() {
-            segments.push(StatusBarSegment::create(s(&st.message)));
-        }
-        return if segments.is_empty() { Dom::create_div() } else { StatusBar::create(segments).dom() };
-    }
-    let mut segments = vec![StatusBarSegment::create(s(&slide_label))];
-    if pane::status_shows_language(main_width) {
-        segments.push(StatusBarSegment::create(s("azshow-status-language")));
-    }
-    segments.push(
-        StatusBarSegment::create(s(if st.pane_holds_notes() { "azshow-status-notes" } else { "azshow-status-notes-hidden" }))
-            .with_icon(s("notes"))
-            .with_on_click(command(app, Command::ToggleNotes), on_command as ButtonOnClickCallbackType),
-    );
+pub fn status_bar(app: &RefAny, st: &AppState) -> Dom {
+    let mut segments = Vec::new();
     if st.is_saving() {
         segments.push(StatusBarSegment::create(s("azshow-status-saving")).with_icon(s("cloud_upload")));
     }
@@ -993,21 +950,7 @@ pub fn status_bar(app: &RefAny, st: &AppState, zoom_percent: f32, phone: bool, m
     if !st.message.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.message)));
     }
-    let views: Vec<StatusBarView> = View::ALL.iter().map(|v| StatusBarView { icon: s(v.icon()) }).collect();
-    // The slider spans the buttons' whole range: a fixed 10..190 window
-    // snapped a 400 % zoom back on the first drag (DEDUP_OFFICE D28).
-    let zoom = StatusBarZoom::create(zoom_percent, crate::app::ZOOM_MIN, crate::app::ZOOM_MAX)
-        .with_on_zoom_out(command(app, Command::Zoom(-10)), on_command as ButtonOnClickCallbackType)
-        .with_on_zoom_in(command(app, Command::Zoom(10)), on_command as ButtonOnClickCallbackType)
-        .with_on_slider_change(app.clone(), on_zoom_slider);
-    StatusBar::create(segments)
-        .with_views(
-            StatusBarViewSwitcher::create(views)
-                .with_active_view(st.view.index())
-                .with_on_select(app.clone(), on_view_select as StatusBarOnViewSelectCallbackType),
-        )
-        .with_zoom(zoom)
-        .dom()
+    azul_appkit::notice::strip(segments)
 }
 
 #[cfg(test)]
@@ -1029,3 +972,7 @@ mod tests {
 #[cfg(test)]
 #[path = "views_menu_test.rs"]
 mod views_menu_test;
+
+#[cfg(test)]
+#[path = "views_test.rs"]
+mod views_test;
