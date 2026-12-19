@@ -119,6 +119,19 @@ pub fn columns() -> Vec<DataTableColumn> {
         .collect()
 }
 
+/// The table's columns at `width`: the last one (the description, the longest text) takes the
+/// room the others leave, less the vertical scroll bar's, so the table spans its pane. A user's
+/// resizing (the view's widths) wins over it as over every column's width.
+#[must_use]
+pub fn columns_at(width: f32) -> Vec<DataTableColumn> {
+    let mut cols = columns();
+    let others: f32 = cols.iter().rev().skip(1).map(|c| c.width).sum();
+    if let Some(last) = cols.last_mut() {
+        last.width = last.width.max(width.max(MIN_WIDTH) - SCROLLBAR_PX - others);
+    }
+    cols
+}
+
 /// What the table shows of `row` in `column`: the text and the number a
 /// number column sorts by.
 #[must_use]
@@ -438,7 +451,7 @@ pub extern "C" fn cell(mut app: RefAny, at: DataTableCellRef) -> DataTableCell {
 /// table's live view; the cells come from the app's model).
 #[must_use]
 pub fn table(app: &RefAny, view: DataTableView, rows: u32, width: f32, height: f32) -> DataTable {
-    DataTable::create(columns(), rows)
+    DataTable::create(columns_at(width), rows)
         .with_id(ids::TABLE)
         .with_accessibility_name(azul_appkit::l10n::t("azmonitor-tab-processes"))
         .with_view(view)
@@ -844,3 +857,7 @@ mod tests {
         assert_eq!(rows_in_view(&v, 100, 800.0, height), 11);
     }
 }
+
+#[cfg(test)]
+#[path = "table_test.rs"]
+mod table_test;
