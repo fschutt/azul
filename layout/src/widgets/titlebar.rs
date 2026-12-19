@@ -1251,6 +1251,20 @@ fn title_spacer() -> Dom {
 /// loads from.
 pub(crate) const CONTROL_GLYPH_PX: isize = 16;
 
+/// The built-in glyphs of the window controls (Material Icons names): a dash on the middle line, an outlined square, two
+/// overlapping squares. One family, one stroke weight, one size: Material's `maximize` is a bar along the top of its box and
+/// its `minimize` a short bar along the foot, so the two read as two different dashes; `restore` is a clock.
+pub(crate) const BUILTIN_MINIMIZE: &str = "remove";
+/// See [`BUILTIN_MINIMIZE`].
+pub(crate) const BUILTIN_MAXIMIZE: &str = "crop_square";
+/// See [`BUILTIN_MINIMIZE`].
+pub(crate) const BUILTIN_RESTORE: &str = "filter_none";
+
+/// The width of one window control drawn by a theme with built-in glyphs: the platform's control area shared by the three
+/// controls, so that the controls take exactly the room the window keeps free for them (a strip's inset,
+/// [`TabsInTitlebar`]); a theme changes the paint, never the platform's metrics.
+pub(crate) const CONTROL_CELL_PX: f32 = DEFAULT_BUTTON_AREA_WIDTH / 3.0;
+
 /// The private dataset of the maximize control's icon view.
 ///
 /// PRIVATE on purpose. The window frame is a window fact, not a widget input:
@@ -1537,7 +1551,7 @@ fn button_container_painted(
                 .with_ids_and_classes(classes)
                 .with_css_props(control_style(&look.button))
                 .with_child(Dom::create_icon(if look.builtin_glyphs {
-                    "minimize"
+                    BUILTIN_MINIMIZE
                 } else {
                     "system:window-minimize,minimize"
                 }))
@@ -1568,8 +1582,8 @@ fn button_container_painted(
                 .with_css_props(control_style(&look.button))
                 .with_child(if look.builtin_glyphs {
                     maximize_icon_view(
-                        AzString::from_const_str("maximize"),
-                        AzString::from_const_str("restore"),
+                        AzString::from_const_str(BUILTIN_MAXIMIZE),
+                        AzString::from_const_str(BUILTIN_RESTORE),
                         look.maximize_glyph.clone(),
                     )
                 } else {
@@ -3824,7 +3838,7 @@ mod autotest_generated {
     }
 
     #[test]
-    fn under_flora_the_three_controls_are_the_builtin_glyphs_in_cells_of_46_by_32() {
+    fn under_flora_the_three_controls_are_the_builtin_glyphs_and_fill_the_platforms_control_area() {
         use azul_core::window::WindowFrame;
         use azul_css::props::{
             layout::{LayoutHeight, LayoutWidth},
@@ -3841,7 +3855,7 @@ mod autotest_generated {
             node.root.style.iter_inline_properties().filter_map(|(p, _)| pick(p)).last()
         };
         for (node, id, glyph) in [
-            (&kids[0], "csd-button-minimize", "minimize"),
+            (&kids[0], "csd-button-minimize", super::BUILTIN_MINIMIZE),
             (&kids[2], "csd-button-close", "close"),
         ] {
             assert_eq!(ids(node), vec![id]);
@@ -3862,15 +3876,15 @@ mod autotest_generated {
                 },
                 _ => None,
             });
-            assert_eq!((width, height), (Some(46.0), Some(32.0)), "every control is a cell of 46 x 32");
+            assert_eq!((width, height), (Some(super::CONTROL_CELL_PX), Some(32.0)), "every control is a third of the control area");
         }
         assert_eq!(
             super::glyph_drawn_by_view(&kids[1].children.as_ref()[0], WindowFrame::Normal).as_deref(),
-            Some("maximize")
+            Some(super::BUILTIN_MAXIMIZE)
         );
         assert_eq!(
             super::glyph_drawn_by_view(&kids[1].children.as_ref()[0], WindowFrame::Maximized).as_deref(),
-            Some("restore")
+            Some(super::BUILTIN_RESTORE)
         );
     }
 
