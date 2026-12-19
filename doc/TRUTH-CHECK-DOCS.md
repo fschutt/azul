@@ -12,3 +12,7 @@ The input of the pre-deploy truth check. One line each: page | section | what co
 - /pages/proxy/docs | In AzWorkspace (Two versions online) | automatic rollback when the new version fails more often.
 - /pages/proxy/docs | In AzWorkspace (Pages kept in memory) | the pinned-in-memory list and the room kept free for surges.
 - /pages/proxy/docs | Who may visit | the six sign-in modes, `azl.signIn()`, tokens, and mode "the site's own users" (/_azl/auth/site, password_verify rewrite).
+- /sdk/docs | Spaces and devices (roles) | `grant`, `revoke` and `open_log` (Unsupported in v1, not in api.txt); roles manager/editor/viewer/uploader; SSO and group sync; new keys on member removal.
+- /sdk/docs | Versions | `versions`, `restore_version`, `restore_as_of` answer Unsupported in v1.
+- /sdk/docs | Sharing | `create_link`, `links`, `revoke_link` answer Unsupported in v1; the link options (audience, password, expiry and limits, rights, watermark, notify, open log) in AzDrive/AzWorkspace; libs/linkkit and libs/linkpass are placeholders.
+- /sdk/docs | Spaces and devices | `invite`, `lockdown`, `lockdown_cancel` answer Unsupported on the folder backend; `SyncClient.connect` to a host name answers Unsupported.

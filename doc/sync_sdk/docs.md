@@ -59,6 +59,8 @@ A space is a named store with its own keys. One account holds many spaces.
 - `lockdown()`: Refuse every other device until the lockdown is cancelled. `lockdown_cancel(recovery_code)` ends it with the recovery code.
 - `info()`: The account, with `locked_down`.
 
+Each space has its own members, groups and quota, managed with audit and retention in AzWorkspace. A member has one of four roles: manager, editor, viewer or uploader. `grant` gives a person, a group or a single app a role in a space, and `revoke` takes it back. A removed member is blocked from future reads and writes: the space gets new keys. Single sign-on and group sync come from your identity provider, through AzWorkspace. `open_log` reads the audit log of a space.
+
 ## Sync folders
 
 `add_sync_folder(local_path, path, mode)` ties a folder on the device to a path in the space. `add_sync_folder_with` takes a `StorageSyncConfig` too. `estimate` says what a first pass would move and moves nothing.
@@ -107,6 +109,34 @@ Two-way sync never overwrites a conflict. A file changed on both sides is held u
 - `answer_burst()`: Confirm that a burst of changes is your own.
 
 The state of the folder is `NeedsAttention` while there is a conflict, a question, a file that cannot sync, or an error.
+
+## Versions
+
+Every change keeps a version, for as long as the plan keeps them, so one file or a whole folder can be restored.
+
+- `versions(path)`: The versions of a file, newest first, each with its `version_id`.
+- `restore_version(path, version_id)`: Make that version the current one.
+- `restore_as_of(path, time)`: Restore a file or a folder as it was at a time, in Unix seconds.
+
+A restore is a new change: the version it replaces stays in the history.
+
+## Sharing
+
+A share link puts the key after `#` in the address, so servers never see it.
+
+- `create_link(path, access)`: Make a link to a file or a folder. `access` is `ReadOnly` or `ReadWrite`. It returns the id, the address, the access and the end of the link.
+- `links()`: The links of the space.
+- `revoke_link(id)`: End a link at once.
+
+A link has options, each set in AzDrive or AzWorkspace:
+
+- Who may open it: anyone, signed-in users, members of the space, members of named groups, or named people. A link can also wait for approval.
+- A password, checked without the server learning it.
+- When it starts and ends, an end after the first open, an end after a time without use, one use only, a number of downloads, a number of bytes and a number of devices.
+- Download, or preview only. Upload, edit, comment and share again can be allowed one by one, and a watermark added.
+- A note to the owner on each open, and a log of who opened it.
+
+Each setting says whether the keys, the server or the viewing app enforces it.
 
 ## API
 
