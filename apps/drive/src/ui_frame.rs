@@ -62,7 +62,6 @@ pub(crate) fn frame(s: &DriveState, app: &RefAny, look: &Look) -> Dom {
         width: (look.window.0 - s.sidebar_px() + sidebar.phone_content_inset()).max(1.0),
         // A phone's rail stands under the whole ribbon: the ribbon spans the window.
         inset: 0.0,
-        phone: s.phone,
     };
     let header = ui_ribbon::ribbon(s, app, &strip);
     let body = ui_view::content(s, app, s.content_size(look.window));
