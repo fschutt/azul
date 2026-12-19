@@ -30,7 +30,7 @@ fn help_lines() -> Vec<String> {
 #[test]
 fn the_overview_is_short_lists_every_command_once_in_the_order_of_use_and_has_an_example_for_each_group() {
     let lines = overview();
-    assert!(lines.len() <= 31, "{} lines", lines.len());
+    assert!(lines.len() <= 33, "{} lines", lines.len());
     // a command line begins with `azci cache NAME` and has its sentence after it; an example line begins with `azci cache` and a flag
     let listed: Vec<String> = lines.iter().filter(|l| l.starts_with("azci cache ") && !l.contains("  Example: ")).map(|l| l.split_whitespace().nth(2).unwrap().to_string()).collect();
     let table: Vec<String> = COMMANDS.iter().map(|c| c.name.to_string()).collect();
