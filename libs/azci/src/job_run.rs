@@ -499,6 +499,16 @@ impl NativeExec {
     }
 }
 
+/// `--native` runs the steps in this folder, which only a CI runner may do. The runner says so in the environment of this
+/// process (`var` reads it); the variables of a job are not asked.
+fn native_gate(var: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    if var("GITHUB_ACTIONS").is_some_and(|v| v == "true") {
+        Ok(())
+    } else {
+        Err("--native runs the steps on this machine in this folder: only on a CI runner (GITHUB_ACTIONS=true)".to_string())
+    }
+}
+
 /// The variables that hand the host's pool to a native step: cargo reads `CARGO_MAKEFLAGS`, make and the `cc` crate `MAKEFLAGS`.
 pub(crate) fn jobserver_env(auth: &str) -> [(String, String); 2] {
     let flags = format!("-j --jobserver-auth={auth}");
@@ -1651,8 +1661,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
     }
     let (Some(file), Some(job_name)) = (file, job_name) else { return Err(USAGE.to_string()) };
-    if native && std::env::var("GITHUB_ACTIONS").map_or(true, |v| v != "true") {
-        return Err("--native runs the steps on this machine in this folder: only on a CI runner (GITHUB_ACTIONS=true)".to_string());
+    if native {
+        native_gate(&|name| std::env::var(name).ok())?;
     }
     let root = runner::checkout_root()?;
     options.dircache = crate::nodehome::node_dir().ok().map(|dir| dir.join("dircache"));

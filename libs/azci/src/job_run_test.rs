@@ -1108,3 +1108,16 @@ fn a_machine_that_lacks_a_rustup_default_runs_cargo_in_a_native_step() {
     let said = String::from_utf8_lossy(&output.stderr).to_string();
     assert!(output.status.success(), "the step env left out {left:?}; cargo said: {said}");
 }
+
+#[test]
+fn native_runs_only_where_the_environment_of_the_process_says_ci_runner() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string());
+    assert_eq!(native_gate(&env(&[("GITHUB_ACTIONS", "true")])), Ok(()));
+    for pairs in [&[][..], &[("GITHUB_ACTIONS", "false")], &[("GITHUB_ACTIONS", "")], &[("GITHUB_REPOSITORY", "octocat/hello")]] {
+        assert!(native_gate(&env(pairs)).unwrap_err().contains("only on a CI runner"), "{pairs:?}");
+    }
+    // a job variable GITHUB_ACTIONS=true is not in the environment of the process: the gate takes no job
+    let job = crate::job::Spec { variables: vec![("GITHUB_ACTIONS".to_string(), "true".to_string())], ..crate::job::Spec::default() };
+    assert!(job.variables.iter().any(|(k, v)| k == "GITHUB_ACTIONS" && v == "true"));
+    assert!(native_gate(&env(&[])).is_err());
+}

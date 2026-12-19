@@ -924,28 +924,32 @@ fn a_job_with_a_native_command_runs_the_program_of_the_list_and_a_program_off_th
     let store = Store::open_at(base.join("store")).unwrap();
     crate::native::command(&store, &strings(&["allow", "linux", "echo"])).unwrap();
     fs::write(store.root.join("ci.toml"), "[native]\nowners = [\"octocat\"]\n").unwrap();
-    let job = store.create(&of_octocat("@linux echo from the list".to_string())).unwrap();
+    let job = noted_as(&store, "@linux echo from the list", Some("octocat/hello"));
     crate::runner::note_origin(&job, "ssh").unwrap();
     assert_eq!(supervise(&store, &job, &[]), (Status::Passed, Some(0), None));
     let log = fs::read_to_string(job.log_path()).unwrap();
     assert!(log.contains("from the list\n") && log.contains("asked by ssh"), "{log}");
     assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=ssh"));
-    let other = store.create(&of_octocat("@linux true".to_string())).unwrap();
+    let other = noted_as(&store, "@linux true", Some("octocat/hello"));
     assert_eq!(supervise(&store, &other, &[]), (Status::Failed, Some(127), None));
     let log = fs::read_to_string(other.log_path()).unwrap();
     assert!(log.contains("On the node, run: azci native allow linux true"), "{log}");
-    let shell = store.create(&of_octocat("@linux echo $HOME".to_string())).unwrap();
+    let shell = noted_as(&store, "@linux echo $HOME", Some("octocat/hello"));
     assert_eq!(supervise(&store, &shell, &[]), (Status::Failed, Some(127), None));
     assert!(fs::read_to_string(shell.log_path()).unwrap().contains("starts a feature of a shell"));
     // a job with an unrecorded origin gets the word unrecorded in its audit line
-    let nameless = store.create(&of_octocat("@linux echo again".to_string())).unwrap();
+    let nameless = noted_as(&store, "@linux echo again", Some("octocat/hello"));
     assert_eq!(supervise(&store, &nameless, &[]).0, Status::Passed);
     assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=unrecorded"));
 }
 
-/// A job of a repository of the owner octocat.
-fn of_octocat(command: String) -> crate::job::Spec {
-    crate::job::Spec { command, variables: vec![("GITHUB_REPOSITORY".to_string(), "octocat/hello".to_string())], ..crate::job::Spec::default() }
+/// A job that the node noted as one of the repository `repo`, the way `runner::note_repo` does for a job of its own checkout.
+fn noted_as(store: &Store, command: &str, repo: Option<&str>) -> Job {
+    let job = store.create(&crate::job::Spec { command: command.to_string(), ..crate::job::Spec::default() }).unwrap();
+    if let Some(repo) = repo {
+        fs::write(job.dir.join(crate::native_policy::REPO_FILE), repo).unwrap();
+    }
+    job
 }
 
 #[cfg(target_os = "linux")]
@@ -955,20 +959,21 @@ fn a_native_step_of_a_repository_that_no_owner_has_fails_the_job_with_the_one_li
     let store = Store::open_at(base.join("store")).unwrap();
     crate::native::command(&store, &strings(&["allow", "linux", "echo"])).unwrap();
     fs::write(store.root.join("ci.toml"), "[native]\nowners = [\"octocat\"]\n").unwrap();
-    let foreign = crate::job::Spec {
-        command: "@linux echo ran".to_string(),
-        variables: vec![("GITHUB_REPOSITORY".to_string(), "mallory/fork".to_string())],
-        ..crate::job::Spec::default()
-    };
-    let job = store.create(&foreign).unwrap();
+    let job = noted_as(&store, "@linux echo ran", Some("mallory/fork"));
     assert_eq!(supervise(&store, &job, &[]), (Status::Failed, Some(127), None));
     let log = fs::read_to_string(job.log_path()).unwrap();
     assert!(log.contains("AzCI: native steps run for the repositories of the owners of this node (octocat); mallory/fork runs in the WASM lane"), "{log}");
     assert!(!log.contains("ran\n"), "{log}");
-    let nameless = store.create(&crate::job::Spec { command: "@linux echo ran".to_string(), ..crate::job::Spec::default() }).unwrap();
-    assert_eq!(supervise(&store, &nameless, &[]), (Status::Failed, Some(127), None));
-    assert!(fs::read_to_string(nameless.log_path()).unwrap().contains("a job of an unknown repository"));
-    let own = store.create(&of_octocat("@linux echo ran".to_string())).unwrap();
+    // the variables of the job are the sender's words: a repository there decides nothing
+    let spoofed = crate::job::Spec {
+        command: "@linux echo ran".to_string(),
+        variables: vec![("GITHUB_REPOSITORY".to_string(), "octocat/hello".to_string())],
+        ..crate::job::Spec::default()
+    };
+    let spoofed = store.create(&spoofed).unwrap();
+    assert_eq!(supervise(&store, &spoofed, &[]), (Status::Failed, Some(127), None));
+    assert!(fs::read_to_string(spoofed.log_path()).unwrap().contains("a job of an unknown repository"));
+    let own = noted_as(&store, "@linux echo ran", Some("octocat/hello"));
     assert_eq!(supervise(&store, &own, &[]).0, Status::Passed);
 }
 

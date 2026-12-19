@@ -673,6 +673,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
         None => {
             let job = runner::prepare(store, &run.spec, copy)?;
             runner::note_origin(&job, "local")?;
+            runner::note_repo(&job, &checkout)?;
             job
         }
         Some(member) => remote::prepare(store, member, &run.spec, run.out.as_deref(), &checkout)?,
@@ -1227,7 +1228,7 @@ impl split::Jobs for Detached<'_> {
         let spec = Spec { command: command.to_string(), ..self.like.clone() };
         // the splitter starts the steps in the order of the file, one call for each
         self.started += 1;
-        let code = runner::start_from(self.store, &spec, &self.secrets, "local", |work| {
+        let code = runner::start_in(self.store, &spec, &self.secrets, "local", Some(&self.checkout), |work| {
             runner::copy_checkout(&self.checkout, work)
         })
         .map(|job| job.code)?;

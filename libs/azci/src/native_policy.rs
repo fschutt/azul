@@ -71,9 +71,24 @@ pub fn gh_login() -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The repository (`owner/name`) a job comes from, from the variables of its spec.
-pub fn repo_of_variables(variables: &[(String, String)]) -> Option<&str> {
-    variables.iter().find(|(name, _)| name == "GITHUB_REPOSITORY").map(|(_, value)| value.as_str())
+/// The file of a job folder that holds its repository. Only code of this node writes it, from the checkout the node started the
+/// job in ([`repo_of_remote`]); a job that arrives from another machine has none.
+pub static REPO_FILE: &str = "repo";
+
+/// The repository (`owner/name`) that the `origin` remote of a checkout names. The variables of a job and the environment are not read.
+pub fn repo_of_remote(checkout: &Path) -> Option<String> {
+    let out = Command::new("git").arg("-C").arg(checkout).args(["remote", "get-url", "origin"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    crate::github::repository(String::from_utf8_lossy(&out.stdout).trim())
+}
+
+/// The repository that this node noted for the job in `dir`, if it did.
+pub fn repo_of_job(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join(REPO_FILE)).ok()?;
+    let repo = text.trim();
+    (!repo.is_empty() && repo.len() <= 140).then(|| repo.to_string())
 }
 
 /// Whether a native step may run for `repo`: the repository belongs to one of the owners, or this node has a locked lane. The

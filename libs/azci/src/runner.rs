@@ -290,10 +290,35 @@ pub fn start_from(
     origin: &str,
     fill: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Job, String> {
+    start_in(store, spec, secrets, origin, None, fill)
+}
+
+/// [`start_from`] for a job that this node starts from its own `checkout`: the node reads the repository of the job from the
+/// `origin` remote of that checkout, before the job starts. A job without a checkout has no repository on record.
+pub fn start_in(
+    store: &Store,
+    spec: &Spec,
+    secrets: &[u8],
+    origin: &str,
+    checkout: Option<&Path>,
+    fill: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Job, String> {
     let job = prepare(store, spec, fill)?;
     note_origin(&job, origin)?;
+    if let Some(checkout) = checkout {
+        note_repo(&job, checkout)?;
+    }
     launch(store, &job, secrets)?;
     Ok(job)
+}
+
+/// Notes the repository of a job, as the `origin` remote of the checkout of this node names it. What the job says about itself
+/// (its variables) is not read for this.
+pub fn note_repo(job: &Job, checkout: &Path) -> Result<(), String> {
+    match crate::native_policy::repo_of_remote(checkout) {
+        Some(repo) => crate::private::write(&job.dir.join(crate::native_policy::REPO_FILE), &repo).map_err(|e| failed(job, format!("noting the repository of the job: {e}"))),
+        None => Ok(()),
+    }
 }
 
 /// Notes who asked for a job, before its supervisor starts.
