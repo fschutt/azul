@@ -1,0 +1,91 @@
+# Sites that run an app
+
+## What it is
+
+Most sites are static files. A site of the kind `wasix` runs an app, such as WordPress, PHP or Laravel, on the app runner of the proxy. The app runs in a sandbox with the loopback network and no other. The proxy answers the files of the site itself, sends every other request to the app, and keeps answers of the app for visitors who are not logged in.
+
+## How it works
+
+The proxy and the app runner are two services on the server. `azproxy install --runner` puts the runner on the server after the proxy. The runner is the service `azrun` with a user of its own. A proxy with a runner takes sites of the kind `wasix`. A proxy without one refuses them and names the flag.
+
+The `sdt.toml` of the site names the program (`[run]`), the folders that stay when a new version is served (`[[run.mount]]`), the health check, the jobs that run on a timer (`[[run.job]]`), and the cache of answers (`[app_cache]`). A version of the site is the files of the app. The database, the uploads and the backups stay on the proxy and are not part of a version.
+
+The first version of a WordPress site is kept back with `first = "staged"`. You install WordPress through a preview link, and then give the version to everybody.
+
+## Set up
+
+1. Install the proxy with the runner. `--runner-files` names the folder with `azrun-<triple>` and `wasmer-<triple>` for the server, and a folder `tools` with the packages that the site names. The default is the folder of this program:
+
+```bash
+azproxy install --server pages --public --runner --runner-files ~/azrun-files
+```
+
+2. Write the folder of the template:
+
+```bash
+azproxy template init wordpress my-blog
+```
+
+The answer ends in `Next:` lines. They name the two downloads, WordPress and the SQLite plugin, with their sha256 checksums. Download both, check the checksums, and unpack them into `my-blog/app`.
+
+3. Write your host into `my-blog/sdt.toml`, and package and deploy the folder. The version is on the servers and no visitor sees it:
+
+```bash
+azproxy package my-blog my-blog.sdt
+azproxy deploy my-blog.sdt --proxy pages
+```
+
+4. Make a preview link, open it in a browser, and install WordPress on its page `/wp-admin/install.php`:
+
+```bash
+azproxy preview --proxy pages
+```
+
+5. Give the version to everybody:
+
+```bash
+azproxy deploy --percent 100
+```
+
+6. Ask for the certificate, as [Connect your domain](/pages/proxy/docs/connect-your-domain) shows.
+
+<!-- scene: pages-wordpress-first-install -->
+
+## Use it
+
+Update the site: package the folder again and deploy it. The database and the uploads stay. One version of a WordPress site runs at a time, because two versions would write to one database file. The proxy takes a snapshot of the database before it switches versions.
+
+## Reference
+
+The keys of `sdt.toml` for an app, as the WordPress template sets them:
+
+- `[site] kind = "wasix"`.
+- `[package] root`, `exclude`: the folder of the app and the files that stay on the proxy.
+- `[routes] deny`: paths that answer 403. `preview_only`: paths that only a browser with an active preview link reaches; every other visitor gets 403. `static`: prefixes that the proxy answers itself, `from = "tree"` (the files of the version) or `from = "mount:NAME"` (a folder that stays).
+- `[[limit]]`: rate limits per address and per site.
+- `[run]`: `runtime` (tool, version, sha256), `command`, `port`, `workdir`, `network`, `overlap`, `secrets`.
+- `[run.limits]`: `memory_mb`, `request_seconds`, `body_mb`, `concurrency`, `queue`, `queue_seconds`, `start_seconds`, `drain_seconds`.
+- `[run.env]`: environment variables of the app. `${HOST}` is the host of the site and `${secret:NAME}` a secret.
+- `[[run.mount]]`: `guest`, `from` or `persist`, `quota_mb`, `exclusive`, `preview` (`copy`, `ro` or `empty`).
+- `[[run.job]]`: `name`, `command`, `every` or `when`, `timeout_seconds`.
+- `[health]`: `path`, `expect`, `wait_seconds`, `interval_seconds`, `fail_after`.
+- `[app_cache]`: `warm`, `ttl`, `stale_while_revalidate`, `stale_if_error`, `max_entry_kb`, `max_mb`, `max_variants_per_path`, `ignore_query`, `bypass`, `bypass_query`, `allow_cookies`.
+
+What the cache of answers keeps: an answer 200 to a `GET` of a visitor who is not logged in (no `Authorization`, only the cookies of `allow_cookies`, no path of `bypass`) that sets no cookie, is not `private`, `no-store` or `no-cache`, and fits in `max_entry_kb`. The next visitors get it from memory with an `Age` header for `ttl`. A `POST`, `PUT` or `DELETE` that the app answers under 400 drops every kept page of the site, and so does a new version. After a version is live for everybody, the proxy fetches each path of `warm` (at most 32) once.
+
+## Limits
+
+- The runner and the servers run Linux.
+- A WordPress site holds about 450 MiB of memory before the app runs a line. The template sets `memory_mb = 1024` and `concurrency = 1`.
+- A template of the kind `wasix` is written with `azproxy template init`. AzDrive offers the static and client-run templates.
+- `kind = "handler"` is reserved. The values are `static`, `wasix` and `client-run`.
+
+## Works with
+
+- [Start a site from a template](/pages/proxy/docs/templates): the `php`, `wordpress` and `laravel` templates.
+- [Update and roll back](/pages/proxy/docs/update-and-rollback): preview links and shares.
+- [Who may visit](/pages/proxy/docs/access): denied paths and rate limits.
+
+## More
+
+Back to the [Page Proxy documentation](/pages/proxy/docs).
