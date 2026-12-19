@@ -258,6 +258,26 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
 }
 
 #[test]
+fn package_of_a_folder_without_sdt_toml_detects_the_site() {
+    let dir = TempDir::new("azproxy-cli-repo");
+    let env = env(&dir);
+    let repo = dir.path().join("old-site");
+    std::fs::create_dir_all(repo.join("css")).unwrap();
+    std::fs::write(repo.join("index.php"), "<? echo $db->query('SELECT 1'); ?>\n").unwrap();
+    std::fs::write(repo.join("css/site.css"), "a{}").unwrap();
+    assert_eq!(go(&env, &format!("package {}", repo.display())).0, 64, "a repository needs --site");
+    let (code, out, err) = go(&env, &format!("package {} --site old.example.test --dry-run", repo.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Detected: PHP files without a framework"), "{out}");
+    assert!(repo.join(".azproxy/report.txt").is_file() && repo.join(".azproxy/build/sdt.toml").is_file());
+    assert!(Home::new(env.home.clone().unwrap()).dir().join("sqlkeys/old.example.test.key").is_file());
+    let file = dir.path().join("old.sdt");
+    let (code, out, err) = go(&env, &format!("package {} {} --site old.example.test", repo.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("packaged ") && file.is_file(), "{out}");
+}
+
+#[test]
 fn package_with_valid_days_signs_an_end_into_the_file_and_without_it_names_none() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
