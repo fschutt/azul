@@ -10635,6 +10635,7 @@
                 "docs": [
                     "## Guides",
                     "",
+                    "- [First steps](/apps/workspace/docs/first-steps): The start page with its Set up list, the dashboard and the sidebar.",
                     "- [First start](/apps/workspace/docs/first-start): Sign in, answer the 13 pages of the first setup and get a working mail address.",
                     "- [Install and update the Azlin apps](/apps/workspace/docs/install-apps): Pick apps, channel and folder, then update, revert or uninstall.",
                     "- [Add a server](/apps/workspace/docs/add-a-server): Add a server with an SSH key, confirm its code, read its health and upgrade the mail server.",
