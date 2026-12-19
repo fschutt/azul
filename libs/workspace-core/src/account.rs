@@ -67,6 +67,10 @@ pub struct AccountFile {
     pub public: PublicKeyFile,
     /// When the account was made, in seconds since 1970.
     pub created: u64,
+    /// The account's key sealed to each passkey that opens it (the web build, where there is no keyring). Empty
+    /// on a computer and a phone, and then not written: the file stays as layout version 1 wrote it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passkeys: Vec<crate::account_passkey::PasskeyWrap>,
 }
 
 impl AccountFile {
@@ -249,7 +253,7 @@ fn prove(keys: &SigningKeys, file: &AccountFile, policy: &Policy, rng: &mut dyn 
 }
 
 fn file_of(keys: &SigningKeys, created: u64) -> AccountFile {
-    AccountFile { header: Header::plain(Kind::File, ACCOUNT_FILE_FMT), public: PublicKeyFile::of(&keys.verify_keys()), created }
+    AccountFile { header: Header::plain(Kind::File, ACCOUNT_FILE_FMT), public: PublicKeyFile::of(&keys.verify_keys()), created, passkeys: Vec::new() }
 }
 
 fn account_of(file: AccountFile, made: bool) -> Account {

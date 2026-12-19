@@ -40,6 +40,7 @@
 //! | [`test_mail`] | the test mail of the set-up: one mail sent to the new mailbox and read back, as a check line |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`account`] | the account of the login: one signing key pair of the default suite, the private half in the key store, the public half in `account.json` |
+//! | [`account_passkey`] | the account's key sealed to a passkey's PRF output: the key store of the web build |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
 //! | [`providers`] | other providers' DNS with a pasted key (Porkbun, Gandi, Hetzner, GoDaddy, ...): the one frame, the key in the key store, the writer |
 //! | [`move_dns`] | "Let Cloudflare look after your DNS": make the zone, find and copy the old lines, the DNSSEC block, the wait for the name servers, the check |
@@ -89,6 +90,7 @@
 //! saved data.
 
 pub mod account;
+pub mod account_passkey;
 pub mod admin_model;
 pub mod advanced;
 pub mod checks;
