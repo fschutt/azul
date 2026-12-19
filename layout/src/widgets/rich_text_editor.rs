@@ -1598,12 +1598,18 @@ fn table_dom(ctx: &RenderCtx<'_>, index: usize, table: &RichTable, quote_left: f
                  @media (max-width: 600px) {{ padding: 4px 4px; }}",
                 if header { " font-weight: bold;" } else { "" }
             ));
+            let handles = table_handles::cell_handles(ctx, index, table, r, c);
             if !cell.as_str().is_empty() {
-                cell_node.add_child(Dom::create_text_do_not_use_without_block_level_wrapper(
-                    cell.clone(),
-                ));
+                let text = Dom::create_text_do_not_use_without_block_level_wrapper(cell.clone());
+                // Beside the handles (blocks of their own) the text is a block too: a bare text among block
+                // siblings was not measured, and a table of long words was laid out narrower than its words.
+                cell_node.add_child(if handles.is_empty() {
+                    text
+                } else {
+                    Dom::create_div().with_child(text)
+                });
             }
-            for handle in table_handles::cell_handles(ctx, index, table, r, c) {
+            for handle in handles {
                 cell_node.add_child(handle);
             }
             tr.add_child(cell_node);
