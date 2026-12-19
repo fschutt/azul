@@ -1,0 +1,19 @@
+login-art.png: the art panel of the login screen (src/ws_login_ui.rs).
+
+The picture is the portrait of St. Jean-Marie Vianney, the Cure of Ars. The
+painting is in the public domain:
+https://commons.wikimedia.org/wiki/File:Jean-Marie_Vianney.png
+
+The black-and-white cut (assets/vianney-bust.png, sha256 8d1d59b6...) and the
+hand-traced outline of head and shoulders (assets/vianney-bust-outline.png,
+sha256 a5b2d7f7...) come from the Vianney Content Blocker project by Felix
+Schuett, MIT license, commit 00d3727.
+
+The outline becomes the alpha channel of the cut. The same recipe is in that
+project's tools/make-break-image.py, here at 480 px wide:
+
+  magick vianney-bust.png -colorspace Gray \
+    ( vianney-bust-outline.png -colorspace Gray -threshold 50% ) \
+    -alpha off -compose CopyOpacity -composite -filter Lanczos -resize 480x \
+    -type TrueColorAlpha -colors 12 -define png:compression-level=9 \
+    -define png:exclude-chunk=all login-art.png

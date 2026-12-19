@@ -26,7 +26,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<MeshAct> {
     let mut pre = Pre::of(ws);
     pre.now = now;
-    pre.calm = ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open;
+    pre.calm = ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open && !ws.login.shown();
     let f = facts!(ws, pre, ws.view() == View::Runners);
     ws_mesh::due(&ws.mesh_ui, &ws.workspace, &f)
 }

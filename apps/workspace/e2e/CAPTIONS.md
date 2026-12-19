@@ -1029,3 +1029,21 @@ The groups file on the phone's layout (Pixel 8, 412 x 915, flora). The Groups ta
 
 1. The card on the Groups tab: the folder of the drive, Write the groups, Read the groups, and one line about the key
 2. The sheet of a file that is newer: what it holds, the id of the key from the folder to compare, the red warning that the groups here are replaced, the red button and Cancel
+
+## workspace_desktop_login
+
+The login screen on a desktop window (1280 x 800, flora). The form is on the left. The art panel on the right shows the portrait of St. Jean-Marie Vianney (public domain) over the blue of the Azlin site. The account is a key on the device: Create new account makes it and Log in opens it. The pictures are made from invented data, with a key made in the sample keyring.
+
+1. The first start: Create new account leads, Log in beside it
+2. A device that knows its account: Log in leads and the account is named
+3. The key on the device belongs to another account: the reason under the buttons
+4. The same in dark mode
+
+## workspace_phone_login
+
+The login screen on the phone's layout (Pixel 8, 412 x 915, flora). The art is a band above the form.
+
+1. The first start: Create new account leads, Log in beside it
+2. A device that knows its account: Log in leads and the account is named
+3. The key on the device belongs to another account: the reason under the buttons
+4. The same in dark mode

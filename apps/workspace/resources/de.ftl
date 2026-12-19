@@ -3457,3 +3457,27 @@ azworkspace-mesh-line-silent = Ein Runner antwortet seit { $minutes } Minuten ni
 azworkspace-mesh-notify-setting = Mitteilen, wenn ein Runner beitreten möchte
 azworkspace-notify-title = Benachrichtigungen
 azworkspace-notify-note = Eine Benachrichtigung nennt nur den Rechner. Jede Anfrage steht auch auf der Seite Runner.
+
+## Anmeldung
+azworkspace-login-title = Bei Ihrem Arbeitsbereich anmelden
+azworkspace-login-lead-new = Ihr Konto ist ein Schlüssel auf diesem Gerät. Ein Klick erstellt ihn und meldet Sie an.
+azworkspace-login-lead-back = Willkommen zurück. Melden Sie sich mit dem Schlüssel auf diesem Gerät an.
+azworkspace-login-account = Konto { $id }
+azworkspace-login-create = Neues Konto erstellen
+azworkspace-login-log-in = Anmelden
+azworkspace-login-passkey = Mit einem Passkey anmelden
+azworkspace-login-where-keyring = Der Schlüssel bleibt im Schlüsselbund dieses Computers.
+azworkspace-login-where-keystore = Der Schlüssel bleibt im Schlüsselspeicher dieses Telefons.
+azworkspace-login-where-passkey = Ihr Browser fragt nach Ihrem Passkey.
+azworkspace-login-working-create = Ihr Schlüssel wird erstellt. Ihr System fragt Sie eventuell um Erlaubnis.
+azworkspace-login-working-log-in = Ihr Schlüssel wird geöffnet. Ihr System fragt Sie eventuell um Erlaubnis.
+azworkspace-login-signed-in = Angemeldet als { $id }.
+azworkspace-login-exists = Dieses Gerät hat bereits ein Konto. Melden Sie sich damit an.
+azworkspace-login-no-key = Auf diesem Gerät liegt noch kein Kontoschlüssel. Erstellen Sie ein neues Konto.
+azworkspace-login-other-key = Der Schlüssel auf diesem Gerät gehört zu einem anderen Konto.
+azworkspace-login-failed = Der Schlüssel ließ sich nicht verwenden ({ $why }).
+azworkspace-login-file-newer = { $path } stammt aus einer neueren Version von Azlin Workspace. Aktualisieren Sie die App, um sich anzumelden.
+azworkspace-login-save-failed = Die Kontodatei in { $path } ließ sich nicht schreiben.
+azworkspace-login-art-quote = Ihr Arbeitsbereich, Ihr Schlüssel.
+azworkspace-login-art-label = Porträt des heiligen Jean-Marie Vianney
+azworkspace-busy-login = Anmeldung läuft

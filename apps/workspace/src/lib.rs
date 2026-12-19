@@ -73,6 +73,7 @@ mod ws_groups_ui;
 mod ws_graphs;
 mod ws_host;
 mod ws_host_deploy;
+mod ws_host_login;
 mod ws_host_mesh;
 mod ws_host_networks;
 mod ws_host_pages;
@@ -81,6 +82,8 @@ mod ws_host_runners;
 mod ws_jobs;
 mod ws_keystore;
 mod ws_lines;
+mod ws_login;
+mod ws_login_ui;
 mod ws_look;
 mod ws_mail;
 mod ws_mail_fakes;
@@ -436,6 +439,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         let phone = guard.ws.form.resolved() == FormFactor::Phone;
         guard.ws.set_phone(phone);
         guard.ws.width = info.get_window_width();
+        // the art of the login screen is decoded once, when the screen is first shown
+        if guard.ws.login.shown() && !guard.ws.login_art_tried {
+            guard.ws.login_art_tried = true;
+            guard.ws.login_art = ws_login_ui::decode_art();
+        }
     }
     let Some(guard) = data.downcast_ref::<Manager>() else {
         return Dom::create_body();

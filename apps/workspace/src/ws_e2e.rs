@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 252] = [
+pub(crate) static SCENES: [&str; 255] = [
     "overview",
     "servers",
     "server-detail",
@@ -295,6 +295,9 @@ pub(crate) static SCENES: [&str; 252] = [
     "net-sheet-install-failed",
     "net-runners",
     "net-sheet-request",
+    "login",
+    "login-returning",
+    "login-refused",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -384,6 +387,23 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.outbox.clear();
     ws.onboarding_open = false;
     ws.unreadable = None;
+    // a scene is signed in, unless it is a scene of the login screen
+    ws.login = crate::ws_login::LoginUi::default();
+}
+
+/// The login screen of a first start (`login`), of a device that knows its account (`login-returning`, the key made in
+/// the sample keyring), and of a device whose key belongs to another account (`login-refused`).
+fn login_scene(ws: &mut Ws, name: &str) {
+    use crate::ws_login::{LoginAct, LoginUi, Step};
+    reset(ws, Workspace::default());
+    if name != "login" {
+        press(ws, Act::Login(LoginAct::Create));
+        ws.notice = None;
+    }
+    let file = ws.login.file.clone();
+    let step = if name == "login-refused" { Step::Refused(Words::new("azworkspace-login-other-key")) } else { Step::Idle };
+    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false) };
+    ws.login_art_tried = false;
 }
 
 /// Asks who looks after the names of `domain`, as a worker does, and keeps the answer.
@@ -924,6 +944,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.sheet = Sheet::None;
             ws.workspace.onboarding.stopped = true;
         }
+        "login" | "login-returning" | "login-refused" => login_scene(ws, name),
         "empty" => {
             reset(ws, Workspace::default());
             ws.workspace.onboarding.finished = true;
@@ -980,6 +1001,8 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "view": format!("{:?}", ws.view()).to_ascii_lowercase(),
         "sheet": sheet_name(&ws.sheet),
         "onboarding_open": ws.onboarding_open,
+        "login": ws.login.shown(),
+        "signed_in": ws.login.account().is_some(),
         "page": onboarding.page.number(),
         "stopped": onboarding.stopped,
         "finished": onboarding.finished,
