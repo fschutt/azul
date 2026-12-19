@@ -9,13 +9,12 @@
 use azul::{
     callbacks::SidebarOnEventCallbackType,
     prelude::*,
-    widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
-        SidebarStatus, SidebarSurface,
-    },
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface},
 };
 use azul_appkit::{
-    l10n::{label, t, t_args, Arg},
+    l10n::{t, t_args, Arg},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Status, Tone, Tool, User},
     ui as kit,
 };
 
@@ -26,78 +25,66 @@ use crate::{
     ui::{self, ChatApp, Facts},
 };
 
-/// The sidebar of the window now.
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
 pub(crate) fn sidebar(s: &ChatApp, app: &RefAny, facts: &Facts) -> Sidebar {
+    let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan(s, facts), &place, app, on_sidebar as SidebarOnEventCallbackType)
+}
+
+/// What the sidebar holds.
+fn plan(s: &ChatApp, facts: &Facts) -> Plan {
     let words = nav::Words {
         requests: t("azchat-section-requests"),
         channels: t("azchat-section-channels"),
         direct: t("azchat-section-direct"),
     };
-    let plan = nav::plan(&nav::NavInput {
+    let sections = nav::plan(&nav::NavInput {
         words: &words,
         requests: &facts.requests,
         channels: &facts.channels,
         direct: &facts.direct,
         selected: s.current.as_deref(),
         open: s.nav_open,
-    });
-    let sections: Vec<SidebarSection> = plan
-        .iter()
-        .map(|section| {
-            SidebarSection::create(section.title.as_str())
-                .with_rows(section.rows.iter().map(sidebar_row).collect::<Vec<_>>())
-                .with_collapsible(section.open)
-        })
-        .collect();
-    let mut sidebar = Sidebar::create()
-        .with_sections(sections)
-        .with_quick_access(quick_actions())
-        .with_help(label("azchat-help"))
-        .with_label(label("azchat-conversations"))
-        .with_state(s.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(s.form)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    for status in statuses(s, facts) {
-        sidebar = sidebar.with_status(status);
+    })
+    .iter()
+    .map(|section| Section::folding(section.title.as_str(), section.rows.iter().map(row).collect(), section.open))
+    .collect();
+    Plan {
+        label: "azchat-conversations".to_string(),
+        dom_id: ids::SIDEBAR,
+        sections,
+        tools: tools(),
+        statuses: statuses(s, facts),
+        help: "azchat-help".to_string(),
+        user: User::default(),
     }
-    sidebar
 }
 
-/// A row of the plan as a row of the sidebar.
-fn sidebar_row(row: &NavRow) -> SidebarRow {
-    let mut built = SidebarRow::create(row.label.as_str())
-        .with_icon(row.icon)
-        .with_tag(row.tag)
-        .with_selected(row.selected)
-        .with_in_rail(row.in_rail);
-    if !row.badge.is_empty() {
-        built = built.with_badge(row.badge.as_str());
-    }
-    built
+/// A row of the app's plan as a row of the sidebar's.
+fn row(row: &NavRow) -> Row {
+    Row { tag: row.tag, label: row.label.clone(), icon: row.icon, badge: row.badge.clone(), selected: row.selected, in_rail: row.in_rail, ..Row::default() }
 }
 
 // ---- the status slot ----
 
 /// What the status slot holds: the backup to the team drive, when one is signed in (a tap says how many segments wait).
-fn statuses(s: &ChatApp, facts: &Facts) -> Vec<SidebarStatus> {
+fn statuses(s: &ChatApp, facts: &Facts) -> Vec<Status> {
     let mut out = Vec::new();
     if s.backup.signed_in && s.backup.on {
         let (text, tone, detail) = if s.backup.waiting > 0 {
             (
                 s.backup.waiting.to_string(),
-                PieTone::Warning,
+                Tone::Warning,
                 t_args("azchat-backup-waiting", &[("count", Arg::from(s.backup.waiting))]),
             )
         } else {
-            (t("azchat-status-backup-ok"), PieTone::Accent, t("azchat-backup-up-to-date"))
+            (t("azchat-status-backup-ok"), Tone::Accent, t("azchat-backup-up-to-date"))
         };
-        out.push(SidebarStatus::badge(t("azchat-status-backup-label"), text, tone).with_detail(detail));
+        out.push(Status::badge(t("azchat-status-backup-label"), text, tone).with_detail(detail));
     }
-    if facts.unread > 0 && s.sidebar != azul::widgets::SidebarState::Expanded {
+    if facts.unread > 0 && s.sidebar != SidebarState::Expanded {
         out.push(
-            SidebarStatus::badge(t("azchat-status-unread-label"), facts.unread.min(99).to_string(), PieTone::Accent)
+            Status::badge(t("azchat-status-unread-label"), facts.unread.min(99).to_string(), Tone::Accent)
                 .with_detail(t_args("azchat-status-unread", &[("count", Arg::from(facts.unread))])),
         );
     }
@@ -107,11 +94,8 @@ fn statuses(s: &ChatApp, facts: &Facts) -> Vec<SidebarStatus> {
 // ---- the quick-access buttons ----
 
 /// The rail's quick-access buttons: join by link, then the new conversation nearest the thumb.
-fn quick_actions() -> Vec<SidebarQuickAction> {
-    nav::quick_plan()
-        .into_iter()
-        .map(|plan| SidebarQuickAction::create(label(plan.label), plan.icon).with_tag(nav::quick_tag(plan.quick)).with_state(SidebarQuickState::Plain))
-        .collect()
+fn tools() -> Vec<Tool> {
+    nav::quick_plan().into_iter().map(|plan| Tool::plain(nav::quick_tag(plan.quick), plan.label, plan.icon)).collect()
 }
 
 /// What a quick-access button runs.
