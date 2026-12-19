@@ -1,0 +1,10 @@
+first-start | First start | Sign in, answer the 13 pages of the first setup and get a working mail address
+install-apps | Install and update the Azlin apps | Pick apps, channel and folder, then update, revert or uninstall
+add-a-server | Add a server | Add a server with an SSH key, confirm its code, read its health and upgrade the mail server
+connect-your-domain | Connect your domain | Add the DNS lines for mail, let Cloudflare keep the DNS, get the certificate
+set-up-mail | Set up mail | Install the mail server, make mailboxes and read the health of mail
+send-mail-reliably | Send mail reliably | Open port 25 with your server company or send through a relay
+people-and-groups | People and groups | Roles, departments, teams, projects, group rules and removing a person
+ci-runners | CI runners | Add runner machines, secret names, agents and confidential compute
+publish-a-page | Publish a page | Serve a page from your own Pages VMs or a share link, with versions and rollback
+mail-to-storage | Mail to your storage | Copy mail to your team drive and choose what happens to the server copy
