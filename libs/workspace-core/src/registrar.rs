@@ -229,17 +229,17 @@ pub struct Price {
 /// What the check says about one name, in the five states the page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// "You can buy it."
+    /// "Available"
     CanBuy,
     /// "Premium: a high price." Not sold in the app unless the premium switch is on.
     Premium,
-    /// "Taken."
+    /// "Taken"
     Taken,
     /// "Cloudflare cannot sell this ending through its API. Open their page."
     NotViaApi,
     /// Cloudflare does not sell this ending at all.
     NotSupported,
-    /// "Not allowed."
+    /// "Not allowed"
     NotAllowed,
     /// Anything the answer said that this version does not know (cut to 40 characters). Shown as
     /// "Cannot tell"; never bought.

@@ -109,7 +109,7 @@ pub(crate) struct NavInput<'a> {
     /// The section titles (resolved by the caller).
     pub rooms_title: String,
     pub people_title: String,
-    /// What the rooms' section says while there is no room ("None yet.").
+    /// What the rooms' section says while there is no room ("None yet").
     pub no_rooms: String,
 }
 

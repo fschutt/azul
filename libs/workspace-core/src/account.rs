@@ -1,10 +1,10 @@
 //! The account of the person who uses the workspace: one signing key pair, no password, no e-mail.
 //!
-//! "Create new account" makes the key pair under the suite the policy writes first
+//! "Create Account" makes the key pair under the suite the policy writes first
 //! ([`sig::default_suite`], suite 3 today: two signatures that must both hold, one of them
 //! post-quantum), puts the private half into the key store (the keyring of a computer, the keystore of
 //! a phone) under [`ACCOUNT_KEY_NAME`], reads it back, and proves it by signing a fresh challenge that
-//! the public half verifies. "Log in" reads the key, checks that it is the key of the account this
+//! the public half verifies. "Sign in" reads the key, checks that it is the key of the account this
 //! device knows, and proves it the same way. No call names an algorithm: a later suite changes the
 //! number in the stored text and nothing here.
 //!
@@ -101,7 +101,7 @@ pub struct Account {
     pub suite: u16,
     /// The file of the account, as it is (or is to be) on the disk.
     pub file: AccountFile,
-    /// The key was made now ("Create new account"), not read.
+    /// The key was made now ("Create Account"), not read.
     pub made: bool,
 }
 
@@ -112,7 +112,7 @@ pub fn short_id(key_id: &str) -> String {
     digits.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
 }
 
-/// How "Log in" reaches the key on this platform.
+/// How "Sign in" reaches the key on this platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     /// The keyring of a computer (the macOS Keychain, the Windows Credential Manager, the Secret Service).
@@ -149,7 +149,7 @@ pub fn path_in(dir: &Path) -> PathBuf {
 
 /// The account file of `dir`: `None` when there is none. A file that cannot be read is put aside as
 /// `account.json.broken` (never deleted), and the window starts as if there were none; the key in the
-/// key store is untouched, so "Log in" still finds it and writes the file again.
+/// key store is untouched, so "Sign in" still finds it and writes the file again.
 ///
 /// # Errors
 ///
@@ -260,7 +260,7 @@ fn account_of(file: AccountFile, made: bool) -> Account {
     Account { key_id: file.public.key_id.clone(), suite: file.public.suite, file, made }
 }
 
-/// "Create new account": a new key pair in the key store, read back and proven. The caller writes the
+/// "Create Account": a new key pair in the key store, read back and proven. The caller writes the
 /// file of the returned account.
 ///
 /// # Errors
@@ -285,7 +285,7 @@ pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64
     Ok(account_of(file, true))
 }
 
-/// "Log in": the key of the store, checked against the account file this device knows (when there is
+/// "Sign in": the key of the store, checked against the account file this device knows (when there is
 /// one) and proven. Without a file the key is the account, and the returned file is written again.
 ///
 /// # Errors
