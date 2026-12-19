@@ -1,0 +1,21 @@
+id = "tool-wasix-bison"
+title = "the smoke test of tools.json for wasix-bison 3.8.2 still gives what it expects"
+guards = ["wasix-bison"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wasix-bison"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_BISON\" --entrypoint bison -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["bison (GNU Bison) 3.8.2"]
+
+[stock]
+result = "unknown"

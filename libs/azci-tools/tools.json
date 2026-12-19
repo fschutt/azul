@@ -1489,6 +1489,51 @@
         "note": "hand-written case tool-lfortran: compile hello.f90 with the wasm backend in the engine, then run it",
         "expect": "hello from fortran"
       }
+    },
+    {
+      "name": "wasix-bison",
+      "version": "3.8.2",
+      "license": "GPL-3.0-or-later",
+      "needed_by": "PostgreSQL and other C builds in the engine that generate their parsers (gram.y); ticket BISONWASM5: the output on PostgreSQL 18.7 gram.y equals native bison 3.8.2. Built by libs/azci-tools/bison-wasix/build.sh into a tree (bin/bison, share/bison) that the package mounts at /bison; bison runs m4 by name, so a job adds the m4 package",
+      "get": "build",
+      "source": {"url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz", "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"},
+      "build": ["bash \"$AZCI_TOOLS_DIR/bison-wasix/build.sh\""],
+      "tree": {"top": "bison"},
+      "manifest": [
+        "[package]",
+        "name = \"azci/bison\"",
+        "version = \"3.8.2\"",
+        "description = \"GNU bison 3.8.2 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7; it runs m4 by name (add an m4 package)\"",
+        "",
+        "[fs]",
+        "\"/bison\" = \"bison\"",
+        "",
+        "[[module]]",
+        "name = \"bison\"",
+        "source = \"bison/bin/bison\"",
+        "",
+        "[[command]]",
+        "name = \"bison\"",
+        "module = \"bison\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "env = [\"BISON_PKGDATADIR=/bison/share/bison\", \"M4=m4\"]"
+      ],
+      "commands": ["bison"],
+      "smoke": {"entrypoint": "bison", "args": ["--version"], "expect": "bison (GNU Bison) 3.8.2"}
+    },
+    {
+      "name": "wasix-flex",
+      "version": "2.6.4",
+      "license": "BSD-3-Clause-flex",
+      "needed_by": "PostgreSQL and other C builds in the engine that generate their scanners (scan.l); ticket FLEXWASM4: the output on PostgreSQL 18.7 scan.l equals native flex 2.6.4. Built by libs/azci-tools/flex-wasix/build.sh; the bison release is a dependency only for its newer config.sub. flex runs m4 by name: a job sets M4=m4 and adds the m4 package",
+      "get": "build",
+      "source": {"url": "https://github.com/westes/flex/releases/download/v2.6.4/flex-2.6.4.tar.gz", "sha256": "e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995"},
+      "deps": [{"url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz", "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"}],
+      "build": ["bash \"$AZCI_TOOLS_DIR/flex-wasix/build.sh\""],
+      "binary": "_dest/flex/bin/flex",
+      "smoke": {"args": ["--version"], "expect": "flex 2.6.4"}
     }
   ]
 }

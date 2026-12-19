@@ -1,0 +1,21 @@
+id = "tool-wasix-flex"
+title = "the smoke test of tools.json for wasix-flex 2.6.4 still gives what it expects"
+guards = ["wasix-flex"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wasix-flex"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_FLEX\" -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["flex 2.6.4"]
+
+[stock]
+result = "unknown"
