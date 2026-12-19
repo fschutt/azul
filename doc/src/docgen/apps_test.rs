@@ -340,9 +340,9 @@ fn cards(text: &dyn Fn(&str) -> String) -> String {
     front_cards_html(&site_map(), Path::new("/nonexistent"), "0.2.0", text, &|_| None)
 }
 
-/// The heading of a card: the name and the Beta marker of the product.
+/// The heading of a card: the name. No product of the site map is in beta, so no card has the Beta marker.
 fn heading(name: &str) -> String {
-    format!("<h3>{name} <span class=\"pill\">Beta</span></h3>")
+    format!("<h3>{name}</h3>")
 }
 
 #[test]
@@ -1093,7 +1093,7 @@ fn the_web_link_is_there_only_when_the_entry_names_the_web_version() {
 fn the_name_and_the_address_follow_the_one_entry() {
     let map = suite_map(suite_entry("Hub", "hub", None));
     let html = suite_section(&map, Some(&suite_copy(true)));
-    assert!(html.contains("<h2 class=\"suite-title\">Hub <span"), "{html}");
+    assert!(html.contains("<h2 class=\"suite-title\">Hub</h2>"), "{html}");
     assert!(!html.contains("/apps/workspace") && !html.contains("Azlin Workspace"), "{html}");
     let m = manifest();
     let page = app_html(&map, app(&m, "AzWorkspace"), "0.2.0", &[], Some(&suite_copy(true)));
@@ -1242,7 +1242,7 @@ fn the_card_of_a_front_page_app_that_is_not_linked_has_its_name_and_no_buttons()
     let on = cards(&with_link("AzDrive", true));
     assert!(on.contains("href=\"/apps/drive\">Download</a>") && on.contains("class=\"app-web\""), "{on}");
     let off = cards(&with_link("AzDrive", false));
-    assert!(off.contains("<h3>Drive <span class=\"pill\">Beta</span></h3>"), "the card stays: {off}");
+    assert!(off.contains("<h3>Drive</h3>"), "the card stays: {off}");
     assert!(!off.contains("href=\"/apps/drive\"") && !off.contains("https://azdrive.azlin.io"), "{off}");
     // the cards of the other apps keep their buttons
     assert!(off.contains("href=\"/apps/mail\">Download</a>"), "{off}");

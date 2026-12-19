@@ -109,7 +109,7 @@ fn show_email_true_adds_the_form_for_the_blog_after_the_text() {
 #[test]
 fn show_email_with_a_product_uses_that_product() {
     let map = SiteMap::embedded();
-    let product = map.products.iter().find(|p| p.beta).expect("a beta product").id.clone();
+    let product = map.products.first().expect("a product").id.clone();
     let html = page(&format!("---\nshow-email: {product}\n---\n# T\n\nText.\n"));
     assert!(html.contains(&format!("name=\"product\" value=\"{product}\"")));
     assert!(html.contains(notify::PRIVACY_PRODUCT));

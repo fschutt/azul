@@ -4,7 +4,8 @@
 # Make one per product in the Stripe Dashboard (Payment Links, "New"), copy its address and paste it below.
 # Paste the TEST-MODE links first (https://buy.stripe.com/test_...), the live links once checkout works.
 #
-# An empty link shows its button greyed out, with "coming soon". A link must start with https://buy.stripe.com/.
+# While a link is empty its button leads to the page that says how to pay (/sdk/docs#payment, /ci#prices).
+# A link must start with https://buy.stripe.com/. Both links are set before a release (the truth check).
 
 [links]
 # "Buy storage": the storage plans of storage.azlin.io.

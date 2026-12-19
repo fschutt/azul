@@ -500,14 +500,13 @@ pub fn suite_section_html(
     suite_section_with(suite, app, &screens_of(screens, &suite.slug), version, copy)
 }
 
-/// The name of the app of the suite as the head of its section: plain text and the Beta marker. The head of a
+/// The name of the app of the suite as the head of its section: plain text. The head of a
 /// block of the front page is never a link. The button of the block leads to the page of the app, as the
 /// buttons of the cards do ([`app_buttons_html`]).
 fn suite_title_html(suite: &FrontApp) -> String {
     format!(
-        "<h2 class=\"suite-title\">{name} <span class=\"pill\">{beta}</span></h2>\n",
+        "<h2 class=\"suite-title\">{name}</h2>\n",
         name = l10n::mirror(&app_copy::name_key(&suite.slug), &suite.name),
-        beta = l10n::en("apps-beta"),
     )
 }
 

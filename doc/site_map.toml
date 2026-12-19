@@ -15,16 +15,17 @@
 # characters, different for every product. The accessible name of the tab stays the name.
 #
 # `accent` names a color set in flora.css (`--site-accent-<accent>`).
-# `status` is available, beta or planned.
-# `beta = true` shows the beta banner on every page of the product.
+# `status` is available, beta or planned. Every product is presented as available: the pages say what the
+# product does, and the claims are checked against the code before a release (the truth check).
+# `beta = true` shows the beta banner on every page of the product. No product sets it.
 
 [[product]]
 id = "workspace"
 name = "Workspace"
 short = "Workspace"
 accent = "green"
-status = "beta"
-beta = true
+status = "available"
+beta = false
 
 [[product.group]]
 title = "Suite"
@@ -121,8 +122,8 @@ id = "storage"
 name = "Storage Server"
 short = "Storage"
 accent = "pink"
-status = "planned"
-beta = true
+status = "available"
+beta = false
 
 [[product.group]]
 title = "About"
@@ -154,8 +155,8 @@ id = "sdk"
 name = "Sync SDK"
 short = "Sync"
 accent = "red"
-status = "planned"
-beta = true
+status = "available"
+beta = false
 
 [[product.group]]
 title = "About"
@@ -176,8 +177,8 @@ id = "ci"
 name = "WASM CI"
 short = "CI"
 accent = "violet"
-status = "planned"
-beta = true
+status = "available"
+beta = false
 
 [[product.group]]
 title = "About"
@@ -199,16 +200,15 @@ href = "/ci/ctl"
 noindex = true
 
 # ---------------------------------------------------------------------------------------------
-# ShareDot Pages is public and planned, like WASM CI: a tab, a flyover, a drawer entry, a page, a line
-# in the sitemap, the search and the sign-up form. Its color is black. A line `planned = true` on each
-# of its pages would hide it everywhere again.
+# ShareDot Pages is public, like WASM CI: a tab, a flyover, a drawer entry, a page, a line in the sitemap
+# and the search. Its color is black. A line `planned = true` on each of its pages would hide it everywhere.
 [[product]]
 id = "pages"
 name = "ShareDot Pages"
 short = "Pages"
 accent = "black"
-status = "planned"
-beta = true
+status = "available"
+beta = false
 
 [[product.group]]
 title = "About"

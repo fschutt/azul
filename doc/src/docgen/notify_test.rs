@@ -171,18 +171,16 @@ fn only_a_page_with_a_banner_gets_the_popover() {
 }
 
 #[test]
-fn the_navigation_adds_the_popover_to_the_pages_of_a_beta_product_only() {
+fn no_product_is_in_beta_so_no_navigation_carries_the_popover() {
+    // The banner and its popover are for a product with `beta = true` (site_nav_test.rs holds them with a map of its own).
+    // The site presents every product as available, so no page of it has the banner or the form.
     let map = super::super::apps::site_map();
-    let beta = map.products.iter().find(|p| p.beta).expect("a beta product");
-    let page = beta.pages().next().expect("a page").id.clone();
-    let html = crate::docgen::azlin_nav(&page);
-    assert!(html.contains(&format!("data-notify=\"{}\"", beta.id)), "no button");
-    assert_eq!(html.matches("id=\"notify-pop\"").count(), 1, "one popover");
-    assert!(html.contains("href=\"/notify.css\"") && html.contains("src=\"/notify.js\""), "no assets");
-    let free = map.products.iter().find(|p| !p.beta).expect("a product that is not in beta");
-    let page = free.pages().next().expect("a page").id.clone();
-    let html = crate::docgen::azlin_nav(&page);
-    assert!(!html.contains("notify"), "a page without a banner carries no form");
+    for product in &map.products {
+        assert!(!product.beta, "{} is in beta", product.id);
+        let page = product.pages().next().expect("a page").id.clone();
+        let html = crate::docgen::azlin_nav(&page);
+        assert!(!html.contains("notify"), "{}: a page without a banner carries no form", product.id);
+    }
 }
 
 #[test]
@@ -211,7 +209,7 @@ fn the_inline_form_fixes_its_product_and_cannot_be_broken_out_of() {
 }
 
 #[test]
-fn the_form_page_lists_the_products_that_are_not_available_and_not_hidden() {
+fn the_form_page_lists_the_products_that_are_not_hidden() {
     let site = map();
     let html = form_html(Placement::Page, &config("", ""), &site);
     assert!(html.contains("<select id=\"notify-page-form-product\" name=\"product\" required>"));
@@ -219,7 +217,7 @@ fn the_form_page_lists_the_products_that_are_not_available_and_not_hidden() {
         let option = format!("<option value=\"{}\">", product.id);
         assert_eq!(
             html.contains(&option),
-            product.beta && product.is_public(),
+            product.is_public(),
             "{}",
             product.id
         );
