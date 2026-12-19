@@ -8161,11 +8161,13 @@ pub(crate) fn titlebar_look(
         v
     };
 
-    // A control: the engine's own glyph at 16 px, centred in a cell of 46 x 32 px, in the text's colour at rest and
-    // the accent under the pointer.
+    // A control: the engine's own glyph at 16 px, centred in a cell of the platform's control width (its control area over
+    // three) and 32 px high, in the text's colour at rest and the accent under the pointer.
     let cell = || {
         let mut v = vec![
-            P::simple(CssProperty::const_width(LayoutWidth::const_px(46))),
+            P::simple(CssProperty::width(LayoutWidth::Px(PixelValue::px(
+                crate::widgets::titlebar::CONTROL_CELL_PX,
+            )))),
             P::simple(CssProperty::const_height(LayoutHeight::const_px(32))),
             decl::font_size(crate::widgets::titlebar::CONTROL_GLYPH_PX),
             P::simple(decl::ink(TEXT)),
@@ -10268,7 +10270,13 @@ pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
     grid.extend(decl::themed_ink(LIGHT_INK, DARK_INK));
     grid.extend(decl::themed_fill(GRID_PAPER_LIGHT, GRID_PAPER_DARK));
 
+    // Calmet UI, the app face of the grid, has old-style figures only: numbers are set in flora's hand, whose figures
+    // are lining and tabular.
+    let figures = alloc::vec![CssPropertyWithConditions::simple(CssProperty::const_font_family(
+        StyleFontFamilyVec::from_const_slice(CAPS_FAMILIES)
+    ))];
     let mut header = alloc::vec![decl::font_size(11)];
+    header.extend(figures.iter().cloned());
     header.extend(decl::themed_fill(LIGHT_STRIP, DARK_STRIP));
     header.extend(decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1));
     header.extend(decl::border_right(1));
@@ -10322,6 +10330,7 @@ pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
         editor,
         caret: decl::themed_fill(LIGHT_INK, DARK_INK).to_vec(),
         marker: Some(super::style_kit::FLORA_CLASS),
+        figures,
     }
 }
 

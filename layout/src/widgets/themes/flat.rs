@@ -6523,6 +6523,7 @@ pub(crate) fn cell_grid_look() -> crate::widgets::cell_grid::CellGridLook {
         editor,
         caret: decl::themed_fill(LIGHT_INK, DARK_INK).to_vec(),
         marker: None,
+        figures: Vec::new(),
     }
 }
 

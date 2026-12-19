@@ -2223,6 +2223,10 @@ pub(crate) struct CellGridLook {
     pub caret: Vec<CssPropertyWithConditions>,
     /// The theme's marker class on the grid, if it has one.
     pub marker: Option<&'static str>,
+    /// Added to a cell that holds a number and to the column letters and row numbers: a face with lining, tabular figures,
+    /// where the grid's face has old-style figures only (flora's Calmet UI: its "1" reads "ı"). Figures in a grid stand on
+    /// the line and under each other.
+    pub figures: Vec<CssPropertyWithConditions>,
 }
 
 /// The grid: a column of rows that takes its pane, clips what does not fit,
@@ -2241,6 +2245,7 @@ pub(crate) static CELL_GRID_BASE: &[CssPropertyWithConditions] = &[
     simple(CssProperty::user_select(StyleUserSelect::None)),
     // the figures of a column stand under each other: every digit has the width of the others
     simple(CssProperty::const_font_variant_numeric(StyleFontVariantNumeric {
+        lining_nums: true,
         tabular_nums: true,
         ..StyleFontVariantNumeric::NORMAL
     })),
@@ -2615,6 +2620,9 @@ fn cell_style_props(
         },
     };
     v.push(simple(CssProperty::const_justify_content(justify)));
+    if kind == CellGridCellKind::Number {
+        v.extend(look.figures.iter().cloned());
+    }
     v.push(simple(CssProperty::const_align_items(match style.vertical_align {
         CellGridVerticalAlign::Bottom => LayoutAlignItems::End,
         CellGridVerticalAlign::Center => LayoutAlignItems::Center,
