@@ -29,6 +29,7 @@ fn the_quadrant_is_a_phones_and_a_desktop_band_has_none() {
 fn a_band_holds_its_lines_and_its_search_beside_the_quadrant_on_every_form() {
     // The children of the band are its text column and, on a phone, the quadrant: setting the quadrant as the only child left a desktop band
     // empty and a phone's band without its lines and its search.
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     for phone in [false, true] {
         let dom = HomeBand::create(
             "b",

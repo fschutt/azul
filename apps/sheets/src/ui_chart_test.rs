@@ -63,6 +63,7 @@ fn state_with_table() -> AppState {
 
 #[test]
 fn the_view_offers_every_type_of_the_chart_widget_once_in_the_order_of_the_records_names() {
+    let _words = crate::l10n::in_english();
     let kinds: Vec<ChartKind> = KINDS.iter().map(|(kind, _, _)| *kind).collect();
     for (i, a) in kinds.iter().enumerate() {
         assert!(!kinds[i + 1..].contains(a), "{a:?} is offered twice");
@@ -81,6 +82,7 @@ fn the_view_offers_every_type_of_the_chart_widget_once_in_the_order_of_the_recor
 
 #[test]
 fn a_new_chart_is_anchored_at_the_selected_cell_and_draws_the_block_of_cells_around_it() {
+    let _words = crate::l10n::in_english();
     let mut s = state_with_table();
     let id = open_or_add(&mut s).expect("room for a chart");
     let spec = charts::find(&s.charts, id).unwrap();
@@ -93,6 +95,7 @@ fn a_new_chart_is_anchored_at_the_selected_cell_and_draws_the_block_of_cells_aro
 
 #[test]
 fn a_selected_range_is_what_the_new_chart_draws() {
+    let _words = crate::l10n::in_english();
     let mut s = state_with_table();
     s.view.ranges = azul::vec::CellGridRangeVec::from_vec(vec![crate::to_range(CellArea::spanning(0, 2, 1, 3, 2))]);
     let id = open_or_add(&mut s).unwrap();
@@ -102,6 +105,7 @@ fn a_selected_range_is_what_the_new_chart_draws() {
 
 #[test]
 fn each_control_changes_the_chart_it_belongs_to_and_the_workbook_has_unwritten_changes() {
+    let _words = crate::l10n::in_english();
     let mut s = state_with_table();
     let id = open_or_add(&mut s).unwrap();
     s.doc.dirty = false;
@@ -124,6 +128,7 @@ fn each_control_changes_the_chart_it_belongs_to_and_the_workbook_has_unwritten_c
 
 #[test]
 fn the_cross_closes_the_view_and_keeps_the_chart_and_delete_takes_it_away() {
+    let _words = crate::l10n::in_english();
     let mut s = state_with_table();
     let id = open_or_add(&mut s).unwrap();
     s.chart_open = Some(id);
@@ -148,7 +153,7 @@ fn the_body_draws_the_chart_then_only_the_options_of_this_chart() {
     let id = open_or_add(&mut s).unwrap();
     s.chart_open = Some(id);
     let said = text_of(&body(&s, &RefAny::new(())).expect("the body of the open chart"));
-    for word in ["Colors", "Series", "Legend", "Gridlines", "Delete chart"] {
+    for word in ["Colors", "Series", "Legend", "Gridlines", "Delete"] {
         assert!(said.iter().any(|t| t == word), "{word} is not in {said:?}");
     }
     for gone in ["Type", "Insert", "Export as PDF"] {
@@ -198,6 +203,7 @@ fn a_phones_chart_takes_the_width_of_the_window_and_a_desktops_the_width_of_its_
 
 #[test]
 fn the_first_colour_scheme_is_the_charts_own_and_the_others_have_their_own_swatch() {
+    let _words = crate::l10n::in_english();
     let first = swatch_of(0);
     for index in 1..PALETTES {
         assert_ne!(swatch_of(index), first, "scheme {index}");
@@ -207,6 +213,7 @@ fn the_first_colour_scheme_is_the_charts_own_and_the_others_have_their_own_swatc
 
 #[test]
 fn a_change_of_a_control_and_a_new_chart_are_steps_of_undo_and_the_engine_is_not_asked() {
+    let _words = crate::l10n::in_english();
     let mut s = state_with_table();
     let id = open_or_add(&mut s).unwrap();
     apply(&mut s, id, Change::Kind(5));
@@ -221,6 +228,7 @@ fn a_change_of_a_control_and_a_new_chart_are_steps_of_undo_and_the_engine_is_not
 
 #[test]
 fn the_open_chart_takes_a_new_selection_of_numbers_and_a_single_cell_changes_nothing() {
+    let _words = crate::l10n::in_english();
     let mut s = state_with_table();
     let id = open_or_add(&mut s).expect("a chart at the active cell");
     crate::show_chart(&mut s, id);
@@ -269,6 +277,7 @@ fn the_title_stands_over_the_chart_and_in_the_view_as_a_line_to_edit() {
 
 #[test]
 fn the_drawers_collapse_row_closes_the_chart_as_its_cross_does_and_any_other_panel_too() {
+    let _words = crate::l10n::in_english();
     let mut s = state_with_table();
     let id = open_or_add(&mut s).unwrap();
     crate::show_chart(&mut s, id);

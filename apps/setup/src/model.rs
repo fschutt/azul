@@ -420,7 +420,7 @@ mod model_tests {
         assert!(c.tick(10));
         assert_eq!(c.percent(), 100.0);
         assert_eq!(c.done_bytes, 30 * MB);
-        assert_eq!(c.current, "/opt/AzOffice/azslides/part-01.bin");
+        assert_eq!(c.current, "/opt/AzOffice/azshow/part-01.bin");
         assert_eq!(c.log.len(), 5, "the folder, then four files");
         assert!(
             Copier::plan("/x", &[]).tick(1),
