@@ -6,6 +6,9 @@
 # WASIXCC_* settings of the caller are kept. The defaults WASIXCC_WASM_EXCEPTIONS=no (the sysroot declares fork() when exceptions are off) and
 # WASIXCC_WASM_OPT_FLAGS=--fpcast-emu (perl calls functions through pointers of another type) are set as in libs/azci-tools/bash-wasix/build.sh.
 set -euo pipefail
+# Reproducible (main 2026-12-19, store tarballs are write-once): SOURCE_DATE_EPOCH fixes __DATE__/__TIME__ (perl -V "Compiled at"), Configure gets
+# fixed cf_time/cf_by/myhostname/myuname/osvers, and no build path goes into Config (the forced header is named without its folder).
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1764633600}"
 export WASIXCC_WASM_EXCEPTIONS="${WASIXCC_WASM_EXCEPTIONS:-no}"
 export WASIXCC_WASM_OPT_FLAGS="${WASIXCC_WASM_OPT_FLAGS:---fpcast-emu}"
 CC="${CC:-wasixcc}"
@@ -16,6 +19,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -f configure ] && [ -f cnf/configure ] && [ -f perl.c ] || { echo "build.sh: run it in the perl source folder with perl-cross unpacked over it" >&2; exit 2; }
 # perl-cross reads cnf/hints/<osname>; its option --hint names the file "hint" in version 1.6.5, so the osname is set instead
 cp "$HERE/hints-wasi" cnf/hints/wasi
+# the forced header sits in the source root (found from the working directory, and through -I of the core headers for extensions)
+# and is installed with the core headers, so Config names it without a build path
+cp "$HERE/azci-wasi.h" azci-wasi.h
+CF_TIME="$(LC_ALL=C date -u -d "@$SOURCE_DATE_EPOCH" '+%a %b %e %H:%M:%S UTC %Y')"
 # The link of perl names its export option -Wl,-E; wasixcc passes it to wasm-ld as the separate word -E, which takes the next word, perlmain.o, as its value.
 # The long name has the same meaning and one word.
 sed -i.orig 's/^perl\$x: LDFLAGS += -Wl,-E$/perl$x: LDFLAGS += -Wl,--export-dynamic/' Makefile
@@ -63,7 +70,9 @@ t0=$(date +%s)
 # the compile and link tests of configure run the compiler a thousand times; the link step of wasixcc skips wasm-opt for them
 READELF="$HERE/readelf-wasm" OBJDUMP="$(command -v objdump)" WASIXCC_RUN_WASM_OPT=no ./configure --target=wasm32-unknown-wasi --targetarch=wasm32-unknown-wasi --prefix="$PREFIX" \
   --cc="$CC" --ar=wasixar --ranlib=wasixranlib -Dosname=wasi --no-dynaloader -Duse64bitint \
-  "-Dccflags=-D_GNU_SOURCE -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -DNO_ENV_ARRAY_IN_MAIN -DNO_LOCALE -include $HERE/azci-wasi.h" "-Doptimize=-O2 -fwrapv -fno-strict-aliasing" "-Dcccdlflags=-Wno-unused-function" > configure.out 2>&1 || { tail -n 40 configure.out >&2; echo "build.sh: configure failed" >&2; exit 3; }
+  "-Dcf_time=$CF_TIME" -Dcf_by=azci -Dcf_email=azci@localhost -Dperladmin=azci@localhost -Dmyhostname=localhost -Dmydomain=.localdomain \
+  -Dmyuname=wasi -Dosvers=wasix \
+  "-Dccflags=-D_GNU_SOURCE -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -DNO_ENV_ARRAY_IN_MAIN -DNO_LOCALE -include azci-wasi.h" "-Doptimize=-O2 -fwrapv -fno-strict-aliasing" "-Dcccdlflags=-Wno-unused-function" > configure.out 2>&1 || { tail -n 40 configure.out >&2; echo "build.sh: configure failed" >&2; exit 3; }
 echo "build.sh: configured in $(( $(date +%s) - t0 )) s"
 [ -z "${AZCI_CONFIGURE_ONLY:-}" ] || { echo "build.sh: AZCI_CONFIGURE_ONLY set, stop after configure"; exit 0; }
 t0=$(date +%s)
@@ -93,6 +102,10 @@ t0=$(date +%s)
 [ -z "$(ls -A "$STAGE" 2>/dev/null)" ] || { echo "build.sh: $STAGE holds files, name an empty folder" >&2; exit 2; }
 mkdir -p "$STAGE"
 make DESTDIR="$STAGE" install > install.out 2>&1 || { tail -n 40 install.out >&2; echo "build.sh: install failed" >&2; exit 5; }
+CORE_DIR="$(find "$STAGE" -type f -name perl.h -path '*/CORE/*' | head -n 1)"
+[ -n "$CORE_DIR" ] && cp azci-wasi.h "$(dirname "$CORE_DIR")/azci-wasi.h" || { echo "build.sh: no CORE/perl.h in the install for azci-wasi.h" >&2; exit 5; }
+BP="$(grep -rl --exclude='*.a' -F "$PWD" "$STAGE" 2>/dev/null | head -n 5 || true)"
+[ -z "$BP" ] || echo "build.sh: WARNING the build path $PWD is in: $BP"
 echo "build.sh: installed in $(( $(date +%s) - t0 )) s"
 OUT="$(find "$STAGE" -type f -name 'perl*' -path '*/bin/*' | sort | head -n 1)"
 [ -n "$OUT" ] && [ -s "$OUT" ] || { echo "build.sh: the install holds no perl program under bin/" >&2; exit 6; }
