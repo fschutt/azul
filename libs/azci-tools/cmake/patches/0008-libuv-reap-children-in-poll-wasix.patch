@@ -1,0 +1,29 @@
+CMake 4.5.1 for WASIX (wasixcc, wasm EH, sysroot-exnref-eh): child exit.
+
+After 0007 a child of CMake started, but execute_process waited forever,
+with no CPU used.  libuv learns of a child's exit only through SIGCHLD; if
+that signal does not wake the parent blocked in poll(), the exit is never
+seen.  Under __wasi__,
+uv__io_poll reaps children with waitpid(WNOHANG) on each call and waits at
+most 20 ms while a child runs.  Applies after 0007.
+
+--- a/Utilities/cmlibuv/src/unix/posix-poll.c
++++ b/Utilities/cmlibuv/src/unix/posix-poll.c
+@@ -148,6 +148,17 @@
+   int user_timeout;
+   int reset_timeout;
+ 
++#if defined(__wasi__)
++  /* WASIX: a child's exit does not reliably wake a parent that waits in
++   * poll() through SIGCHLD, so the exit was never seen.  While children
++   * run, reap them here with waitpid(WNOHANG) and wait at most 20 ms. */
++  if (!uv__queue_empty(&loop->process_handles)) {
++    uv__wait_children(loop);
++    if (timeout < 0 || timeout > 20)
++      timeout = 20;
++  }
++#endif
++
+   if (loop->nfds == 0) {
+     assert(uv__queue_empty(&loop->watcher_queue));
+     return;
