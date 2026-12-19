@@ -246,11 +246,25 @@ pub(crate) mod remote_push {
                 let _ = writeln!(out, "Next: azproxy status --proxy {name}{}", served.as_ref().map_or_else(String::new, |host| format!(" --site {host}")));
                 Ok(())
             }
-            2 => Err(Failure::new(exit::REFUSED, "refused", super::refused_words(&note, name, site))),
+            2 => Err(Failure::new(exit::REFUSED, super::refusal_code(&note), super::refused_words(&note, name, site))),
             other => Err(Failure::new(exit::FAILED, "push", format!("the proxy could not take the file (status {other}): {note}"))),
         }
     }
 }
+
+/// The code of a refusal of the proxy: `no-runner` for a file of kind wasix on a proxy without the app runner (a server of a network
+/// may have none: `install --network` passes such a site by), `refused` for every other.
+#[must_use]
+pub fn refusal_code(note: &str) -> &'static str {
+    if note.ends_with("(sdt-kind-wasix)") {
+        NO_RUNNER
+    } else {
+        "refused"
+    }
+}
+
+/// The code of a file of kind wasix that a proxy without the app runner refused.
+pub static NO_RUNNER: &str = "no-runner";
 
 /// The words of a file the proxy `name` refused. A file of another publisher than the one the site is pinned to names the command that
 /// frees the site: the pin goes with the site.

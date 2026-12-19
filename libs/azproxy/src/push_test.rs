@@ -617,6 +617,12 @@ fn a_push_that_is_refused_leaves_the_mode_of_the_site_as_it_was_and_one_that_is_
 }
 
 #[test]
+fn a_wasix_file_on_a_proxy_without_the_runner_has_a_code_of_its_own() {
+    assert_eq!(refusal_code("kind wasix needs the app runner, and this proxy has none (there is no socket at /run/azrun/azrun.sock): put it on the server with azproxy install --runner (sdt-kind-wasix)"), NO_RUNNER);
+    assert_eq!(refusal_code("the file is too big (sdt-reject-files)"), "refused");
+}
+
+#[test]
 fn a_file_of_another_publisher_names_the_command_that_frees_the_site() {
     let note = "the file is signed by the publisher 8c04 and this site is pinned to 1525 (sdt-reject-signer)";
     let words = refused_words(note, "vps1", Some("static.example.org"));

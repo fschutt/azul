@@ -1410,7 +1410,9 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             Err(failure) => {
                 let _ = err.write_all(&quiet);
                 say(out, &format!("{}: not brought to {new}: {}\n", step.host(), failure.message))?;
-                if status == exit::OK {
+                // A server without the app runner takes no wasix site: a member of the network may be such a server, so that
+                // line is no failure of the install.
+                if status == exit::OK && failure.code != crate::push::NO_RUNNER {
                     status = failure.exit;
                 }
             }
