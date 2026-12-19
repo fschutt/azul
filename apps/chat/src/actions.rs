@@ -86,8 +86,6 @@ pub(crate) enum Action {
     BackupRestore,
     /// The list shows more of the older messages.
     LoadEarlier,
-    /// The first conversation after the open one that has unread messages.
-    NextUnread,
     /// The composer's Attach: a file is picked and sent inside a message when it is small enough.
     Attach,
     /// A name of the mention list is put in the draft.
@@ -341,7 +339,6 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
             }
         }
         Action::LoadEarlier => s.visible = (s.visible + ui::PAGE_ROWS).min(limits::MAX_LISTED),
-        Action::NextUnread => next_unread(s),
         Action::Attach => open_attach_dialog(s, _app),
         Action::PickMention(i) => pick_mention(s, info, i),
     }
@@ -683,18 +680,6 @@ pub(crate) fn conversation_of_tag(s: &ChatApp, tag: usize) -> Option<String> {
         Group::Direct => f.direct,
     };
     rows.get(i).map(|r| r.id.clone())
-}
-
-/// The first conversation after the open one with something unread that is not muted (the status bar's "N unread").
-fn next_unread(s: &mut ChatApp) {
-    let facts = ui::Facts::of(s);
-    let rows: Vec<&crate::nav::SpaceRow> = facts.requests.iter().chain(facts.channels.iter()).chain(facts.direct.iter()).collect();
-    let after = s.current.as_ref().and_then(|c| rows.iter().position(|r| &r.id == c)).map_or(0, |i| i + 1);
-    let pick = rows.iter().cycle().skip(after).take(rows.len()).find(|r| r.unread > 0 && !r.muted).map(|r| r.id.clone());
-    if let Some(id) = pick {
-        s.mark_read();
-        s.open(&id);
-    }
 }
 
 /// A name of the mention list replaces the partial name typed after the last `@`.

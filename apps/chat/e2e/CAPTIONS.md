@@ -33,9 +33,9 @@ A click on a message's text chooses it: the toolbar stands under it (reply, reac
 
 ## chat_desktop_first_look
 
-AzChat on a desktop (1280 x 800, flora) with the sample team: the sidebar lists the conversations in three sections (Requests, Channels, Direct messages) with their unread badges; the ribbon runs over the main view with Home open; the main view is #general: day headings, runs of one writer under one name line, the line of new messages over the first unread one, reactions, a thread line, a file, a call card, the toolbar-free list, the composer at the foot; the status line counts the unread messages and says where the chats are kept.
+AzChat on a desktop (1280 x 800, flora) with the sample team: the sidebar lists the conversations in three sections (Requests, Channels, Direct messages) with their unread badges; the ribbon runs over the main view with Home open; the main view is #general: day headings, runs of one writer under one name line, the line of new messages over the first unread one, reactions, a thread line, a file, a call card, the toolbar-free list, the composer at the foot; no bar stands under the composer while there is no notice.
 
-1. Desktop, light, flora: the sidebar with its three sections, the ribbon on Home, #general with its runs, reactions, thread line, file and call card, the composer and the status line
+1. Desktop, light, flora: the sidebar with its three sections, the ribbon on Home, #general with its runs, reactions, thread line, file and call card, the composer, and no bar at the foot
 2. The same window in dark
 3. The flat theme
 
@@ -99,7 +99,7 @@ The ribbon's three tabs, each a band as tall as the others: File is the LOCATION
 
 ## chat_desktop_where_the_chats_are_kept
 
-The status line says where the chats are kept; a click on it opens the storage screen: sealed on this device, the team drive signed in or not. Without a drive the chat works the same.
+The Storage and backup button of the Home tab opens the storage screen, which says where the chats are kept: sealed on this device, the team drive signed in or not. Without a drive the chat works the same.
 
 1. Storage and backup: the chats are sealed on this device, no team drive is signed in, the chat works without
 2. A team drive is set up and no key yet: start a new backup, or use the key of another device

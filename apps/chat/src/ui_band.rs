@@ -12,14 +12,17 @@
 //! the groups of the Home tab follow the band. On a phone the band is the whole tab.
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, LocationOnEventCallbackType, TextInputOnTextInputCallbackType},
+    callbacks::{
+        ButtonOnClickCallbackType, LocationOnEventCallbackType, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
+    },
+    dom::VirtualKeyCode,
     prelude::*,
-    widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind, OnTextInputReturn, TextInput, TextInputState, TextInputValid},
+    widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind, OnTextInputReturn, TextInputState, TextInputValid},
 };
 use azul_appkit::{
     edit_line::band_button,
     home_band::{HomeBand, Row, LEAD_PX},
-    l10n::{label, t, t_args, Arg},
+    l10n::{t, t_args, Arg},
 };
 use azul_chat_core::space::{SpaceKind, SpaceState};
 
@@ -108,16 +111,29 @@ pub(crate) fn band(s: &ChatApp, app: &RefAny, phone: bool) -> Dom {
     }
 }
 
-/// The search bar of the band's third row.
+/// The search bar of the band's third row: the kit's search line, the same as in every app.
 fn search_field(s: &ChatApp, app: &RefAny) -> Dom {
-    TextInput::create_search()
-        .with_text(s.query.as_str())
-        .with_placeholder(label("azchat-search-placeholder"))
-        .with_accessibility_name(label("azchat-search-placeholder"))
-        .with_on_text_input(app.clone(), on_search_text as TextInputOnTextInputCallbackType)
-        .dom()
-        .with_css("flex-grow: 1; min-width: 0px;")
-        .with_id(ids::SEARCH)
+    azul_appkit::edit_line::search_line(
+        ids::SEARCH.as_str(),
+        s.query.as_str(),
+        "azchat-search-placeholder",
+        "azchat-search-placeholder",
+        (app.clone(), on_search_text as TextInputOnTextInputCallbackType),
+        (app.clone(), on_search_key as TextInputOnVirtualKeyDownCallbackType),
+    )
+}
+
+/// Escape empties the search: the query and the text the field keeps.
+extern "C" fn on_search_key(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
+    let escape = info.get_current_keyboard_state().current_virtual_keycode.into_option() == Some(VirtualKeyCode::Escape);
+    if !escape {
+        return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes };
+    }
+    if let Some(mut s) = data.downcast_mut::<ChatApp>() {
+        s.query.clear();
+    }
+    azul_appkit::edit_line::clear_field(&mut info, ids::SEARCH.as_str());
+    OnTextInputReturn { update: Update::RefreshDom, valid: TextInputValid::Yes }
 }
 
 /// The search field was typed in: the messages that match are listed under it while the text stays.

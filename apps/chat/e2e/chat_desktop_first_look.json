@@ -1,7 +1,7 @@
 [
   {
     "name": "azchat_desktop_the_sidebar_lists_the_conversations_and_the_pane_shows_general",
-    "description": "AzChat on a desktop (1280 x 800, flora) with the sample team: the sidebar lists the conversations in three sections (Requests, Channels, Direct messages) with their unread badges; the ribbon runs over the main view with Home open; the main view is #general: day headings, runs of one writer under one name line, the line of new messages over the first unread one, reactions, a thread line, a file, a call card, the toolbar-free list, the composer at the foot; the status line counts the unread messages and says where the chats are kept.",
+    "description": "AzChat on a desktop (1280 x 800, flora) with the sample team: the sidebar lists the conversations in three sections (Requests, Channels, Direct messages) with their unread badges; the ribbon runs over the main view with Home open; the main view is #general: day headings, runs of one writer under one name line, the line of new messages over the first unread one, reactions, a thread line, a file, a call card, the toolbar-free list, the composer at the foot; no bar stands under the composer while there is no notice.",
     "only_on": [
       "linux",
       "windows",
@@ -64,7 +64,7 @@
         "selector": "#__azchat_ribbon"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#__azchat_status"
       },
       {
@@ -223,7 +223,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Desktop, light, flora: the sidebar with its three sections, the ribbon on Home, #general with its runs, reactions, thread line, file and call card, the composer and the status line"
+        "text": "SHOT Desktop, light, flora: the sidebar with its three sections, the ribbon on Home, #general with its runs, reactions, thread line, file and call card, the composer, and no bar at the foot"
       },
       {
         "op": "take_screenshot"

@@ -1,7 +1,7 @@
 [
   {
     "name": "azchat_desktop_the_storage_screen_says_where_the_chats_are_kept",
-    "description": "The status line says where the chats are kept; a click on it opens the storage screen: sealed on this device, the team drive signed in or not. Without a drive the chat works the same.",
+    "description": "The Storage and backup button of the Home tab opens the storage screen, which says where the chats are kept: sealed on this device, the team drive signed in or not. Without a drive the chat works the same.",
     "only_on": [
       "linux",
       "windows",
@@ -57,7 +57,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "On this device only"
+        "text": "Storage and backup"
       },
       {
         "op": "assert_response",
@@ -65,7 +65,7 @@
       },
       {
         "op": "click",
-        "text": "On this device only"
+        "text": "Storage and backup"
       },
       {
         "op": "wait_frame"

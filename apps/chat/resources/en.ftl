@@ -212,10 +212,6 @@ azchat-status-unread = { $count ->
     [one] 1 unread message
    *[other] { $count } unread messages
  }
-azchat-status-direct = { $count ->
-    [one] Directly connected to 1 device
-   *[other] Directly connected to { $count } devices
- }
 
 ## Settings and shortcuts
 
