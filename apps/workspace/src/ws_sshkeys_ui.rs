@@ -98,12 +98,12 @@ pub(crate) fn audit_card(ws: &Ws, app: &RefAny) -> Dom {
     let mut rows = vec![heading(&t("azworkspace-audit-title")), muted(&t("azworkspace-audit-note"))];
     rows.push(controls(vec![button(app, "azworkspace-audit-run", "workspace-audit-run", act(SshAct::Audit))]));
     if let Some(report) = &ws.ssh_ui.audit {
-        rows.extend(report_rows(report));
+        rows.extend(report_rows(app, report));
     }
     card("workspace-audit", rows)
 }
 
-fn report_rows(report: &AuditReport) -> Vec<Dom> {
+fn report_rows(app: &RefAny, report: &AuditReport) -> Vec<Dom> {
     let mut rows = Vec::new();
     if report.keys.is_empty() {
         rows.push(plain(&t("azworkspace-audit-none")));
@@ -116,7 +116,7 @@ fn report_rows(report: &AuditReport) -> Vec<Dom> {
     }
     for (i, finding) in report.findings.iter().enumerate() {
         let text = format!("{} {}", ws_look::say(&finding.words), t(fix_words(finding.fix)));
-        rows.push(line_row(&format!("workspace-audit-finding-{i}"), finding.level, "", &text, Vec::new()));
+        rows.push(line_row(&format!("workspace-audit-finding-{i}"), finding.level, "", &text, crate::ws_sshagent_ui::finding_buttons(app, report, finding, i)));
     }
     if report.truncated {
         rows.push(muted(&t("azworkspace-audit-truncated")));
@@ -155,5 +155,6 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &SshSheet) -> (&'static str, D
             .with_id("workspace-classical-remove");
             ("azworkspace-ssh-classical-title", body)
         }
+        SshSheet::Agent(sheet) => crate::ws_sshagent_ui::sheet(ws, app, sheet),
     }
 }

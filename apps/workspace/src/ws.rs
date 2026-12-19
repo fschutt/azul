@@ -230,6 +230,8 @@ pub(crate) enum Field {
     Networks(crate::ws_networks::NetworkField),
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
     Runners(crate::ws_runners::RunnerField),
+    /// A text of the SSH keys (a passphrase, a password: in memory only, cleared when used).
+    Ssh(crate::ws_sshagent::SshField),
 }
 
 /// The drafts, one per field.
@@ -305,7 +307,7 @@ impl Drafts {
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
-            Field::Runners(_) => "",
+            Field::Runners(_) | Field::Ssh(_) => "",
             // the texts of the pages are kept by their screen (`Ws::draft`)
             Field::Pages(_) => "",
         }
@@ -353,7 +355,7 @@ impl Drafts {
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
-            Field::Runners(_) => return,
+            Field::Runners(_) | Field::Ssh(_) => return,
             // the texts of the pages are kept by their screen (`Ws::keep_draft`)
             Field::Pages(_) => return,
         };

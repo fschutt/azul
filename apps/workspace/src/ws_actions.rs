@@ -961,6 +961,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
         Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
         Field::Networks(_) => Some(Act::Networks(crate::ws_networks::NetworksAct::Enter)),
+        Field::Ssh(field) => crate::ws_sshagent_ui::enter(*field),
         _ => None,
     };
     match act {

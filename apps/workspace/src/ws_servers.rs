@@ -229,10 +229,15 @@ fn keys(ws: &Ws, app: &RefAny) -> Dom {
             rows.push(controls(vec![button(app, "azworkspace-key-copy", &format!("workspace-key-copy-{}", server.id), Act::CopyText(public.clone()))]));
         }
         rows.extend(crate::ws_sshkeys_ui::classical_rows(app, server));
+        rows.extend(crate::ws_sshagent_ui::server_rows(app, server));
         children.push(card(&format!("workspace-key-{}", server.id), rows));
     }
     // a phone has no folder of SSH keys to look at
     if !ws.phone {
+        if cfg!(unix) {
+            children.push(crate::ws_sshagent_ui::agent_card(ws, app));
+        }
+        children.extend(crate::ws_sshagent_ui::moved_card(ws, app));
         children.push(crate::ws_sshkeys_ui::audit_card(ws, app));
     }
     frame_page("workspace-page-keys", children)
