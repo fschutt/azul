@@ -667,6 +667,8 @@ pub struct Trust {
     /// `AZCI_POOL_QUORUM` when it is set; else the default of [`Trust::quorum_for`].
     quorum: Option<usize>,
     node_key: Option<PathBuf>,
+    /// The signer process that signs instead of this one (`AZCI_CACHE_SIGNER_SOCKET`), when one is set up.
+    signer: Option<crate::cache_signer::Remote>,
     pool: PoolSource,
 }
 
@@ -680,7 +682,7 @@ enum PoolSource {
 impl Default for Trust {
     /// No signing, and no pool: whatever an untrusted store answers is refused.
     fn default() -> Trust {
-        Trust { quorum: Some(1), node_key: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())) }
+        Trust { quorum: Some(1), node_key: None, signer: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())) }
     }
 }
 
@@ -711,6 +713,7 @@ impl Trust {
         Trust {
             quorum: quorum_from(get("AZCI_POOL_QUORUM").as_deref()),
             node_key: sign_key_path(get),
+            signer: crate::cache_signer::socket_path(get).map(crate::cache_signer::Remote::new),
             pool: PoolSource::File { path, epoch_file: dir.join("pool-epoch") },
         }
     }
@@ -718,7 +721,14 @@ impl Trust {
     /// For tests: signing from `node_key` (if the file is there), the pool as given.
     #[cfg(test)]
     pub fn new(quorum: usize, node_key: Option<PathBuf>, pool: Result<Pool, String>) -> Trust {
-        Trust { quorum: Some(quorum.clamp(1, MOST_QUORUM)), node_key, pool: PoolSource::Fixed(pool) }
+        Trust { quorum: Some(quorum.clamp(1, MOST_QUORUM)), node_key, signer: None, pool: PoolSource::Fixed(pool) }
+    }
+
+    /// This trust with a signer process that signs instead of a key file.
+    #[must_use]
+    pub fn with_signer(mut self, remote: crate::cache_signer::Remote) -> Trust {
+        self.signer = Some(remote);
+        self
     }
 
     /// The quorum of the environment; 1 when it is not set (see [`Trust::quorum_for`] for the quorum a pool list gets).
@@ -756,6 +766,9 @@ impl Trust {
     /// The entry signed with this machine's key; the entry itself when there is no key file. A key file that cannot be read
     /// is an error.
     pub fn sign(&self, key: &str, entry: &Entry) -> Result<Entry, String> {
+        if let Some(remote) = &self.signer {
+            return remote.sign_entry(key, entry);
+        }
         let Some(path) = &self.node_key else { return Ok(entry.clone()) };
         // the process that holds the signing key is not dumpable: a job of the same user cannot read its memory
         crate::landlock::keep_memory_private();

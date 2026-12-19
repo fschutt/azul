@@ -833,3 +833,32 @@ fn the_cache_signing_key_has_a_file_and_a_folder_of_its_own_apart_from_node_key(
     let signed = trust.sign(&w.key, &unsigned("dep", &w.key, &w.data)).unwrap();
     assert_eq!(signed.signer.as_ref().unwrap().key_id, made.key_id());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_trust_with_a_signer_process_gets_its_entries_signed_there_and_holds_no_key_file() {
+    let base = folder("signer-trust");
+    let socket = base.join("run").join("signer.sock");
+    if socket.as_os_str().len() > 100 {
+        eprintln!("skipped: the path of a unix socket is limited to about 104 bytes and {} is longer", socket.display());
+        return;
+    }
+    let signing = Signing::generate().unwrap();
+    let keys = signing.verify_keys();
+    let served = socket.clone();
+    std::thread::spawn(move || {
+        let _ = crate::cache_signer::serve(&served, &signing);
+    });
+    for _ in 0..200 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let w = world("signer-trust", 0);
+    let entry = unsigned("dep", &w.key, &w.data);
+    // no key file anywhere: the entry is signed by the process behind the socket
+    let trust = Trust::new(1, None, Err("none".to_string())).with_signer(crate::cache_signer::Remote::new(socket));
+    let signed = trust.sign(&w.key, &entry).unwrap();
+    check_signature(&signed, &w.key, &keys).unwrap();
+}

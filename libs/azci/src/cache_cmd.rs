@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cache::{self, LocalStore, RemoteStore, SshTransport},
-    cache_goprog, cache_helper, cache_help, cache_http, cache_meta, cache_pull, cache_step, cache_store, cache_trust,
+    cache_goprog, cache_helper, cache_help, cache_http, cache_meta, cache_pull, cache_signer, cache_step, cache_store, cache_trust,
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -427,6 +427,13 @@ fn pool_line(config: &Config) -> String {
 /// apart from the `node.key` of the mesh); no other command makes it.
 fn pool_key(args: &[String]) -> Result<u8, String> {
     let path = cache_trust::sign_key_path(&|name| std::env::var(name).ok()).ok_or("no folder for the key: set AZCI_HOME")?;
+    if args.iter().any(|a| a == "--serve") {
+        let at = args.iter().position(|a| a == "--socket").and_then(|i| args.get(i + 1)).ok_or("--serve needs --socket PATH")?;
+        let signing = cache_trust::load_signing(&path)?.ok_or_else(|| format!("no key at {}: azci cache pool-key --create makes one", path.display()))?;
+        say(&format!("signer {} on {at}", signing.key_id()));
+        cache_signer::serve(Path::new(at), &signing)?;
+        return Ok(0);
+    }
     let signing = match cache_trust::load_signing(&path)? {
         Some(signing) => signing,
         None if args.iter().any(|a| a == "--create") => cache_trust::create_sign_key(&path)?,
