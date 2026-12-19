@@ -82,9 +82,9 @@ fn a_lit_icon_takes_the_accent_and_an_idle_one_is_dimmed_and_has_no_hover() {
 }
 
 #[test]
-fn the_note_at_the_end_of_a_line_is_one_line_in_the_secondary_ink_smaller_than_the_text() {
+fn the_note_at_the_end_of_a_line_is_one_line_in_the_secondary_ink_and_never_below_13_px() {
     let css = note_css(13);
-    assert!(css.contains("font-size: 11px;"), "{css}");
+    assert!(css.contains("font-size: 13px;"), "never below 13 px: {css}");
     assert!(css.contains("color: system:secondary-text;"), "{css}");
     assert!(css.contains("white-space: nowrap;") && css.contains("text-overflow: ellipsis;"), "{css}");
     assert!(css.contains("flex-shrink: 1;") && css.contains("min-width: 0px;"), "it gives way before the text does: {css}");

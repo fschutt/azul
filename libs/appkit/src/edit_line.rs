@@ -335,7 +335,7 @@ pub(crate) fn measure_css(text_px: u32) -> String {
 /// with room to its left from the text it follows.
 #[must_use]
 pub(crate) fn note_css(text_px: u32) -> String {
-    let size = (text_px * 4 / 5).max(11);
+    let size = (text_px * 4 / 5).max(13);
     format!(
         "flex-grow: 0; flex-shrink: 1; min-width: 0px; margin: 0px 0px 0px 10px; padding: 0px; overflow: hidden; white-space: nowrap; \
          text-overflow: ellipsis; font-size: {size}px; color: system:secondary-text;"
