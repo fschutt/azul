@@ -12,7 +12,7 @@ use crate::scratch::Scratch;
 use crate::{
     cache::{blob_id, id_of, Meta, Output, Producer},
     cache_meta::{Event, MetaLog, Row},
-    cache_trust::{create_node_key, make_pool_list, sign_entry, Signing},
+    cache_trust::{create_sign_key, make_pool_list, sign_entry, Signing},
     https::{self, Call},
 };
 use azul_crypto::hash::HashRole;
@@ -98,7 +98,7 @@ struct Machine {
 fn machine(name: &str) -> Machine {
     let dir = folder(&format!("{name}-cache"));
     let home = folder(&format!("{name}-home"));
-    let signing = create_node_key(&home.join("node.key")).unwrap();
+    let signing = create_sign_key(&home.join("sign").join("cache-sign.key")).unwrap();
     let local = LocalStore::open(&dir, 1 << 40).unwrap();
     Machine { dir, home, signing, local }
 }

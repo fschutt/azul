@@ -765,7 +765,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     let lister = HttpStore::new(remote.clone(), dir, true, release.clone(), !own_list).for_pull().with_sender(paced(&remote));
     lister.pool_ready();
     let pool = Trust::from_get(&get, dir).pool().map_err(|why| format!("no pool list to judge the entries by: {why}"))?;
-    let own = cache_trust::node_key_path(&get).and_then(|path| cache_trust::load_signing(&path).ok().flatten()).map(|s| s.key_id().to_string());
+    let own = cache_trust::sign_key_path(&get).and_then(|path| cache_trust::load_signing(&path).ok().flatten()).map(|s| s.key_id().to_string());
     let free_bytes = || crate::system::disk_kb(dir).map(|(_, free)| free.saturating_mul(1024));
     let print_line = |line: &str| crate::say(line);
     let machine = Machine { pool: pool.ids().into_iter().collect(), own, free_bytes: &free_bytes, limited: &limited, say: &print_line };

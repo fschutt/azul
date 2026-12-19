@@ -53,7 +53,7 @@ impl Adapter {
     pub fn open_default() -> Result<Adapter, String> {
         let get = |name: &str| std::env::var(name).ok();
         let cache_dir = crate::rustc_cache::cache_dir_in(&get)?;
-        let key_path = cache_trust::node_key_path(&get);
+        let key_path = cache_trust::sign_key_path(&get);
         Adapter::open(&cache_dir, key_path.as_deref(), member_keys())
     }
 }
