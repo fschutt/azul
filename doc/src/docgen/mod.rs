@@ -564,11 +564,6 @@ fn generate_index_html(
     .replace("<!-- HEAD -->", &get_landing_head_tags(inline_css))
     .replace("<!-- NAV -->", &azlin_nav("overview"))
     .replace("<!-- FOOTER -->", &azlin_footer())
-    // The cards of the other products stand above the closing band, as on every product page (docgen/story.rs).
-    .replace(
-        "<!-- CLOSING_BAND ui -->",
-        &format!("{}<!-- CLOSING_BAND ui -->", story::section_for("ui")),
-    )
     .replace("<!-- LANG_PICKER_SCRIPT -->", get_language_picker_script())
     .replace(
         "<!-- PRISM_SCRIPT -->",
@@ -1357,6 +1352,9 @@ fn orb_socket(home: &str, menu: &str) -> String {
     )
 }
 
+/// The privacy page that the footer links: `doc/docs_pages/legal/privacy.md`.
+pub const FOOTER_PRIVACY_HREF: &str = "/legal/privacy";
+
 /// THE footer. Every page on the site gets this one - docs pages call it
 /// directly, the landing templates carry a `<!-- FOOTER -->` marker that the
 /// build fills in. It used to be copied by hand into five places, and a
@@ -1365,21 +1363,40 @@ fn orb_socket(home: &str, menu: &str) -> String {
 /// The footer also carries `copy-button.js`, the one script of the Copy buttons: the buttons of
 /// the code blocks, the buttons with `data-copy`, and `window.AzulCopy.copy(text, button)` for
 /// the widgets page and the example blocks. It says "Copied!" on every button of the site.
+///
+/// Above the credit the footer lists the main pages: the overview of every public product, in the order of the site map, and
+/// the privacy page.
 pub fn azlin_footer() -> String {
     let copy_button = crate::live_templates::template!("copy-button.js");
     let credit = l10n::rich(
         "shell-footer",
         &[("amdg", r#"href="https://en.wikipedia.org/wiki/Ad_maiorem_Dei_gloriam" target="_blank" rel="noopener noreferrer""#)],
     );
+    // The main pages of the site: the overview of every product, then the pages of the footer itself.
+    let mut links = String::new();
+    let map = apps::site_map();
+    for product in map.public_products() {
+        if let Some(home) = product.home() {
+            links.push_str(&format!(
+                "<li><a href=\"{}\">{}</a></li>",
+                crate::docgen::example_block::esc(&home.href),
+                l10n::mirror(&format!("nav-product-{}", product.id), &product.name),
+            ));
+        }
+    }
+    links.push_str(&format!("<li><a href=\"{FOOTER_PRIVACY_HREF}\">{}</a></li>", l10n::en("shell-footer-privacy")));
     let mut footer = String::from(
         r#"<footer role="contentinfo" class="docs-footer">
     <div class="container">
+      <nav class="footer-links" aria-label="{label}"><ul>{links}</ul></nav>
       <p>{credit}</p>
     </div>
   </footer>
   <script>document.querySelectorAll('.mobile-menu a, .nav-links a').forEach(function(a){a.addEventListener('click',function(){document.body.classList.remove('nav-open');});});</script>
   <script>
 "#
+        .replace("{label}", &l10n::en("shell-footer-nav"))
+        .replace("{links}", &links)
         .replace("{credit}", &credit),
     );
     footer.push_str(&copy_button);

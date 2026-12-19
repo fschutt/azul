@@ -786,11 +786,10 @@ pub fn hero_picture_slot(product_id: &str) -> String {
     super::hero_devices::marker(product_id)
 }
 
-/// Where the front page of a product ends: the cards of the other products (docgen/story.rs), then the marker that the finished
-/// site turns into the closing band (docgen/closing_band.rs). Only the front page has it, no tool page, docs page or app page of
-/// the product.
+/// Where the front page of a product ends: the marker that the finished site turns into the closing band
+/// (docgen/closing_band.rs). Only the front page has it, no tool page, docs page or app page of the product.
 pub fn closing_band_slot(product_id: &str) -> String {
-    format!("{}{}", super::story::section_for(product_id), super::closing_band::marker(product_id))
+    super::closing_band::marker(product_id)
 }
 
 /// The first block under the top band: what the band held before the picture took its place (a terminal session, a diagram, the

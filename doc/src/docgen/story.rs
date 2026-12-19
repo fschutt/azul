@@ -1,13 +1,12 @@
-//! The other products of the site, on the front page of a product: one card for each, so that a reader of one product finds the others.
+//! The other products of the site, on the front page of the site: one card for each, so that a reader of the first product finds the others.
 //!
 //! A card has the order of every block of the site: the name of the product as a heading that is no link, one line in the italic of
 //! the site that says what the product does for the reader, and a button to the overview of the product. The products and their
 //! order are the ones of the site map. The line of a product is the key `story-<product>-line` in `doc/l10n/en/common.ftl`, and a
 //! product with no public page has no card.
 //!
-//! The front page of the site (the overview of the first product) has the cards under its hero, at the marker [`MARKER`] of its
-//! template. Every other product page has them at its end, above the closing band: [`super::product_page::closing_band_slot`]
-//! puts them there, so the pages cannot differ. The /ui page gets them at the marker of its closing band.
+//! Only the front page of the site (the overview of the first product) has the cards: at its end, above the footer, at the marker
+//! [`MARKER`] of its template. No other page has them.
 
 use super::site_map::SiteMap;
 use crate::docgen::example_block::esc;
@@ -51,11 +50,6 @@ pub fn section_html(map: &SiteMap, current: &str) -> String {
          </section>\n",
         title = l10n::en("story-title"),
     )
-}
-
-/// [`section_html`] with the site map of the build.
-pub fn section_for(current: &str) -> String {
-    section_html(&super::apps::site_map(), current)
 }
 
 #[cfg(test)]

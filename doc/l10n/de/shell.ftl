@@ -11,6 +11,8 @@ shell-beta-notice = Hinweis zur Beta
 shell-beta-text = Produkt noch in der Beta:
 shell-dismiss = Schließen
 shell-footer = <a n="amdg">A.M.D.G.</a> - { -azlin }-Projekt 2026
+shell-footer-nav = Seiten der Website
+shell-footer-privacy = Datenschutz
 shell-language = Sprache
 shell-copy = Kopieren
 shell-copied = Kopiert!

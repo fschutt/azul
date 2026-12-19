@@ -2095,6 +2095,16 @@ body.nav-open { overflow: hidden; }
     color: var(--fl-soft1);
 }
 .docs-footer p { margin: 0; }
+/* The main pages of the site, in one row that wraps, above the credit. */
+.docs-footer .footer-links ul {
+    list-style: none;
+    margin: 0 0 14px;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 22px;
+}
+.docs-footer .footer-links li { margin: 0; }
 /* Underlined, everywhere. The one link down here is an abbreviation the
    reader is meant to follow; brass alone did not read as a link. */
 .docs-footer a,
