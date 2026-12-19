@@ -2703,6 +2703,12 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
     let spans: Vec<Vec<u32>> = (0..resolved.cells.len())
         .map(|ri| spill_spans(&resolved, ri))
         .collect();
+    // Asked before the cells are taken apart too: where the address label (a grid without
+    // headers) stands under the selection, and where above it, so it covers no text.
+    let address_sides = (
+        address_side(&resolved, false),
+        address_side(&resolved, true),
+    );
     let CellGridResolved { grid, geo, cells } = resolved;
     let zoom = if grid.zoom.is_finite() && grid.zoom > 0.0 {
         grid.zoom
@@ -3006,12 +3012,17 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
         if let Some((x, y, w, h)) = outline_rect {
             let text = address_text(&current);
             let width = address_width(&text);
-            let left = (x + w - width).max(0.0);
             let below = y + h + ADDRESS_GAP;
-            let top = if below + ADDRESS_HEIGHT <= grid.viewport_height {
+            let fits_below = below + ADDRESS_HEIGHT <= grid.viewport_height;
+            let top = if fits_below {
                 below
             } else {
                 (y - ADDRESS_GAP - ADDRESS_HEIGHT).max(0.0)
+            };
+            let side = if fits_below { address_sides.0 } else { address_sides.1 };
+            let left = match side {
+                AddressSide::Right => (x + w - width).max(0.0),
+                AddressSide::Left => x,
             };
             let mut p = part(CELL_GRID_OVERLAY_BASE, &look.header_selected);
             p.extend(place(left, top, width, ADDRESS_HEIGHT));
@@ -3103,6 +3114,54 @@ const MONOSPACE_FAMILY: StyleFontFamilyVec = StyleFontFamilyVec::from_const_slic
 pub(crate) const ADDRESS_FONT_PX: f32 = 11.0;
 pub(crate) const ADDRESS_HEIGHT: f32 = 18.0;
 pub(crate) const ADDRESS_GAP: f32 = 0.0;
+
+/// Which end of the selection's edge the address label stands at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressSide {
+    /// Under (over) the selection's right corner, where the fill handle is.
+    Right,
+    /// Under (over) its left corner.
+    Left,
+}
+
+/// Where a cell's text sits: `None` for an empty cell, `Some(true)` at its right (a number, a
+/// right-aligned text), `Some(false)` at its left or in its middle.
+fn text_at_right(cell: &CellGridCell, style: &CellGridCellStyle) -> Option<bool> {
+    if cell.kind == CellGridCellKind::Empty {
+        return None;
+    }
+    Some(match style.align {
+        CellGridHorizontalAlign::Right => true,
+        CellGridHorizontalAlign::General => cell.kind == CellGridCellKind::Number,
+        CellGridHorizontalAlign::Left | CellGridHorizontalAlign::Center => false,
+    })
+}
+
+/// Where the address label stands on the row next to the selection (`above`: the row over its
+/// first row, else the row under its last), so it covers no text of that row. The right corner
+/// is the label's place; a text at the right of the cell there (a number) sends it to the left
+/// corner, unless the cell at the left corner has text at its left. A row out of view covers
+/// nothing.
+pub(crate) fn address_side(resolved: &CellGridResolved, above: bool) -> AddressSide {
+    let current = resolved.grid.view.current_range();
+    let row = if above {
+        current.first.row.checked_sub(1)
+    } else {
+        current.last.row.checked_add(1)
+    };
+    let Some(ri) = row.and_then(|row| resolved.geo.rows.iter().position(|r| r.index == row)) else {
+        return AddressSide::Right;
+    };
+    let at = |column: u32| {
+        let ci = resolved.geo.columns.iter().position(|c| c.index == column)?;
+        let (cell, style) = resolved.cells.get(ri)?.get(ci)?;
+        text_at_right(cell, style)
+    };
+    match (at(current.last.column), at(current.first.column)) {
+        (Some(true), None | Some(true)) => AddressSide::Left,
+        _ => AddressSide::Right,
+    }
+}
 
 /// The address of `range` as the label shows it: `B3` for one cell, `B3:D9` for a range.
 pub(crate) fn address_text(range: &CellGridRange) -> String {
