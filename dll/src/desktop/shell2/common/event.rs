@@ -10774,6 +10774,7 @@ pub trait PlatformWindow {
                 lw,
                 &pre_filter.system_changes,
                 prevent_default,
+                azul_layout::drag_autoscroll::holds_a_press(&pre_filter.user_events),
             );
         }
         // What `press_back` asks after the key pass it ran: did the app take the key?

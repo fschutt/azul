@@ -1665,6 +1665,7 @@ impl Runner {
             &mut self.layout_window,
             &pre_filter_system_changes,
             prevent_default,
+            crate::drag_autoscroll::holds_a_press(&synthetic_events),
         );
         result = result.max(changes_result);
 

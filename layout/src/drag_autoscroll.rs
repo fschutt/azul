@@ -167,15 +167,30 @@ pub fn latch_press_anchor(
 
 /// Ends the selection gesture of a press whose callbacks stopped the press. The press placed no caret, so
 /// the drag that follows it extends nothing, and the press point is dropped. The shells and the headless
-/// runner call it after the callbacks of a pass ran.
-pub fn end_vetoed_press(lw: &mut LayoutWindow, pass: &[SystemChange], prevent_default: bool) {
+/// runner call it after the callbacks of a pass ran; `pressed` says the pass held a press (a `MouseDown` or
+/// a `TouchStart`). A press need not place a caret in its own pass (a simulated phone's press made no
+/// `TextSelectionClick`): the drag of a table's column border then went on as a text selection from the
+/// latched press point, and AzWriter's phone selected the document from its title down (SHOTS12).
+pub fn end_vetoed_press(lw: &mut LayoutWindow, pass: &[SystemChange], prevent_default: bool, pressed: bool) {
     if prevent_default
-        && pass
-            .iter()
-            .any(|change| matches!(change, SystemChange::TextSelectionClick { .. }))
+        && (pressed
+            || pass
+                .iter()
+                .any(|change| matches!(change, SystemChange::TextSelectionClick { .. })))
     {
         lw.text_selection_drag_anchor = None;
     }
+}
+
+/// Whether `events` hold a press: a `MouseDown` or a `TouchStart` ([`end_vetoed_press`]).
+#[must_use]
+pub fn holds_a_press(events: &[azul_core::events::SyntheticEvent]) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            e.event_type,
+            azul_core::events::EventType::MouseDown | azul_core::events::EventType::TouchStart
+        )
+    })
 }
 
 /// Where the pointer of a drag is. Outside the window it still is: dragging past the edge is what
@@ -438,3 +453,7 @@ pub fn create_timer() -> Timer {
         nanos: 1_000_000_000 / DEFAULT_REFRESH_RATE_HZ,
     }))
 }
+
+#[cfg(test)]
+#[path = "drag_autoscroll_test.rs"]
+mod drag_autoscroll_test;
