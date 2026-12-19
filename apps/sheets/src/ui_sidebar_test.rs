@@ -202,7 +202,7 @@ fn a_selection_of_numbers_is_a_section_of_its_own_with_the_sum_and_a_row_of_it_d
     let mut s = state();
     let app = RefAny::new(());
     assert!(!titles(&build(&s, &app)).iter().any(|t| t == "Selection"), "nothing selected, no section");
-    s.cache.snapshot.stats = crate::ops::SelectionStats { count: 2, numbers: 2, sum: 1250.0, min: Some(250.0), max: Some(1000.0) };
+    std::sync::Arc::get_mut(&mut s.cache).expect("a fresh state owns its cache").snapshot.stats = crate::ops::SelectionStats { count: 2, numbers: 2, sum: 1250.0, min: Some(250.0), max: Some(1000.0) };
     let sidebar = build(&s, &app);
     let at = titles(&sidebar).iter().position(|t| t == "Selection").expect("the selection is a section");
     let rows = rows_of(&sidebar, at);

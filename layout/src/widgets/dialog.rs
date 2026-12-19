@@ -113,8 +113,17 @@ const DIALOG_WINDOW_CLASS: &str = "__azul-native-dialog-window";
 const DIALOG_PANEL_CLASS: &str = "__azul-native-dialog-panel";
 const DIALOG_TITLE_CLASS: &str = "__azul-native-dialog-title";
 const DIALOG_CONTENT_CLASS: &str = "__azul-native-dialog-content";
-/// The scoped CSS of the content wrapper: the first paragraph has no margin above it, the last none below it.
-pub(crate) const DIALOG_CONTENT_EDGES_CSS: &str = "p:first-child { margin-top: 0px; } p:last-child { margin-bottom: 0px; }";
+/// The inline CSS a paragraph that is the whole content gets: no margin above or below it, the panel's padding is the room round it.
+pub(crate) const DIALOG_CONTENT_EDGES_CSS: &str = "margin-top: 0px; margin-bottom: 0px;";
+
+/// The content as the panel holds it: a paragraph that is the whole content loses its margin above and below (the panel's padding
+/// is the room round the text); any other content is taken as it is.
+pub(crate) fn content_without_edge_margins(mut content: Dom) -> Dom {
+    if matches!(content.root.get_node_type(), NodeType::P) {
+        content.root.set_css(DIALOG_CONTENT_EDGES_CSS);
+    }
+    content
+}
 const DIALOG_CLOSE_CLASS: &str = "__azul-native-dialog-close";
 
 const SYSTEM_UI_STR: AzString = AzString::from_const_str("system:ui");
@@ -1004,9 +1013,7 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
         Dom::create_div()
             .with_ids_and_classes(classes(DIALOG_CONTENT_CLASS, extra.content))
             .with_css_props(skin_content)
-            // the panel's padding is the room round the text: a paragraph's own margin does not add to it at the top or the foot
-            .with_css(DIALOG_CONTENT_EDGES_CSS)
-            .with_children(DomVec::from_vec(alloc::vec![content])),
+            .with_children(DomVec::from_vec(alloc::vec![content_without_edge_margins(content)])),
     );
     if show_close_button && !in_own_window {
         // LAST in tree order: the dialog autofocuses its first tab stop, and

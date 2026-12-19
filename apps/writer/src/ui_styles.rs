@@ -61,7 +61,7 @@ fn chip(app: &RefAny, index: usize, lit: bool) -> Dom {
         Some(lit),
         RefAny::new(StyleRef { app: app.clone(), index }),
         on_style as ButtonOnClickCallbackType,
-        vec![Dom::create_text(name)],
+        vec![Dom::create_span_with_text(name)],
     )
 }
 
@@ -120,7 +120,7 @@ pub(crate) fn pane(st: &AppState, app: &RefAny) -> Option<Preview> {
     let close = azul_appkit::drawer::close_button("azwriter-close", app.clone(), on_close as ButtonOnClickCallbackType, st.phone);
     let mut content = Dom::create_div().with_css("display: flex; flex-direction: column; padding: 4px 0px 12px 0px;");
     for (index, (key, css)) in STYLES.iter().enumerate() {
-        let sample = Dom::create_text(label(key)).with_css(format!("{} {}", crate::paginate::PAPER_TEXT_CSS, sample_css(css)));
+        let sample = Dom::create_span_with_text(label(key)).with_css(format!("{} {}", crate::paginate::PAPER_TEXT_CSS, sample_css(css)));
         let ground = if index == lit { "background: system:selection-background-inactive;" } else { "" };
         content.add_child(plain_toggle(
             &format!(

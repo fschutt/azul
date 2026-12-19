@@ -40,7 +40,7 @@ fn chip(app: &RefAny, index: usize, lit: bool) -> Dom {
         Some(lit),
         action_ref(app, Action::ApplyStyle(index)),
         on_action as ButtonOnClickCallbackType,
-        vec![Dom::create_text(label(NAMES[index]))],
+        vec![Dom::create_span_with_text(label(NAMES[index]))],
     )
 }
 
@@ -106,9 +106,9 @@ pub(crate) fn drawer(s: &AppState, app: &RefAny) -> Dom {
         .with_id(ids::SIDE_PANEL)
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: 4px 0px 12px 0px; overflow-y: auto;");
     for (index, name) in NAMES.iter().enumerate() {
-        let mut children = vec![Dom::create_text(label(name)).with_css(look_css(index))];
+        let mut children = vec![Dom::create_span_with_text(label(name)).with_css(look_css(index))];
         if !SAMPLES[index].is_empty() {
-            children.push(Dom::create_text(AzString::from(SAMPLES[index])).with_css("color: system:secondary-text; font-size: 13px;"));
+            children.push(Dom::create_span_with_text(AzString::from(SAMPLES[index])).with_css("color: system:secondary-text; font-size: 13px;"));
         }
         content.add_child(plain_toggle(
             &row_css(height, lit == Some(index)),

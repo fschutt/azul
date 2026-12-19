@@ -350,8 +350,8 @@ fn list_row(app: &RefAny, row: &Listed, height: u32) -> Dom {
         RefAny::new(RowRef { app: app.clone(), area: row.area, text: row.text.clone() }),
         on_row as ButtonOnClickCallbackType,
         vec![
-            Dom::create_text(AzString::from(a1_area(row.area))).with_css("font-size: 14px; flex-shrink: 0; margin-right: 12px;"),
-            Dom::create_text(AzString::from(row.detail.as_str()))
+            Dom::create_span_with_text(AzString::from(a1_area(row.area))).with_css("font-size: 14px; flex-shrink: 0; margin-right: 12px;"),
+            Dom::create_span_with_text(AzString::from(row.detail.as_str()))
                 .with_css("font-size: 13px; color: system:secondary-text; min-width: 0px; overflow: hidden; white-space: nowrap;"),
         ],
     )

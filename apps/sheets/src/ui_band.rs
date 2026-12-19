@@ -167,7 +167,7 @@ pub(crate) fn card_dom(card: &Card, top: u32) -> Dom {
     let mut formula = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; font-family: monospace; font-size: 13px;");
     for segment in &card.segments {
         formula.add_child(
-            Dom::create_text(AzString::from(segment.text.as_str())).with_css(format!("white-space: pre; color: {};", ink(segment.color))),
+            Dom::create_span_with_text(AzString::from(segment.text.as_str())).with_css(format!("white-space: pre; color: {};", ink(segment.color))),
         );
     }
     let mut body = Dom::create_div()
@@ -187,19 +187,19 @@ pub(crate) fn card_dom(card: &Card, top: u32) -> Dom {
                     ink(Some(line.color))
                 )))
                 .with_child(
-                    Dom::create_text(AzString::from(line.name.as_str()))
+                    Dom::create_span_with_text(AzString::from(line.name.as_str()))
                         .with_css(format!("margin-left: 8px; font-size: 13px; flex-shrink: 0; color: {};", ink(Some(line.color)))),
                 )
                 .with_child(
                     Dom::create_div().with_css("display: flex; flex-direction: row; justify-content: flex-end; flex-grow: 1; min-width: 0px;").with_child(
-                        Dom::create_text(AzString::from(line.value.as_str()))
+                        Dom::create_span_with_text(AzString::from(line.value.as_str()))
                             .with_css("margin-left: 12px; font-size: 13px; color: system:secondary-text; white-space: pre;"),
                     ),
                 ),
         );
     }
     if card.more > 0 {
-        body.add_child(Dom::create_text(AzString::from("\u{2026}")).with_css("margin-top: 4px; font-size: 13px; color: system:secondary-text;"));
+        body.add_child(Dom::create_span_with_text(AzString::from("\u{2026}")).with_css("margin-top: 4px; font-size: 13px; color: system:secondary-text;"));
     }
     body
 }

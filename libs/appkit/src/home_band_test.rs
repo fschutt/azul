@@ -9,7 +9,7 @@ fn the_lines_of_a_band_have_the_id_of_the_band_and_their_row() {
 }
 
 fn has_id(dom: &Dom, id: &str) -> bool {
-    dom.root.get_ids_and_classes().as_ref().iter().any(|c| c.as_id() == Some(id)) || dom.children.as_ref().iter().any(|c| has_id(c, id))
+    dom.root.get_ids_and_classes().as_ref().iter().any(|c| matches!(c, azul::dom::IdOrClass::Id(name) if name.as_str() == id)) || dom.children.as_ref().iter().any(|c| has_id(c, id))
 }
 
 fn band(phone: bool) -> Dom {

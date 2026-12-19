@@ -180,13 +180,11 @@ fn change(data: &mut RefAny, _info: CallbackInfo, value: f32) -> Update {
     let Some((mut app, which)) = data.downcast_ref::<OptionRef>().map(|r| (r.app.clone(), r.which)) else {
         return Update::DoNothing;
     };
-    match app.downcast_mut::<AppState>() {
-        Some(mut st) => {
-            set(&mut st.typography, which, value);
-            Update::RefreshDom
-        }
-        None => Update::DoNothing,
-    }
+    let Some(mut st) = app.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    set(&mut st.typography, which, value);
+    Update::RefreshDom
 }
 
 extern "C" fn on_check(mut data: RefAny, info: CallbackInfo, state: CheckBoxState) -> Update {
