@@ -5,7 +5,7 @@
 //! - The agent (desktop, macOS and Linux) runs on a job of its own while the window runs. Its
 //!   questions come back as answers of that job and wait in [`AgentUi::asks`]; the sheet's press
 //!   sends the person's answer back. A question waits as long as the key's policy says (60 s by
-//!   default) and then becomes what the policy says (a no by default).
+//!   default); unanswered it is always a no.
 //! - "Start at login" writes a login item that runs `AzWorkspace agent`: the agent without a window,
 //!   with the keys the policy holds at login (by default those a program may use alone) and no
 //!   questions: a question is a no, and for a key set to ask in the window AzWorkspace opens. The window's agent takes
@@ -22,7 +22,7 @@ use azworkspace_core::{
     key_store::{load, KeyStore, MemoryKeyStore},
     limits::Limits,
     ssh::Target,
-    ssh_agent_policy::{Answer, AtLogin, Confirm, KeyPolicy, LogLine, Peer, SignLog, Unanswered, ASK_SECONDS, ASK_SECONDS_MAX, ASK_SECONDS_MIN},
+    ssh_agent_policy::{Answer, AtLogin, Confirm, KeyPolicy, LogLine, Peer, SignLog, ASK_SECONDS, ASK_SECONDS_MAX, ASK_SECONDS_MIN},
     ssh_keys::KeyRef,
     ssh_move::{self, Backup, MoveFs, Progress, RealFs},
     ssh_password,
@@ -203,7 +203,6 @@ pub(crate) enum AgentAct {
     ToggleAnyDestination(String),
     /// The wait of a question for this key, in seconds.
     SetWait(String, u32),
-    SetUnanswered(String, Unanswered),
     SetAtLogin(String, AtLogin),
     LoginItem,
     MoveAsk(String),
@@ -399,7 +398,6 @@ pub(crate) fn reduce(ws: &mut Ws, a: AgentAct, out: &mut Vec<Effect>) {
         AgentAct::ToggleAutomation(fp) => set_policy(ws, &fp, |p| p.automation = !p.automation, out),
         AgentAct::ToggleAnyDestination(fp) => set_policy(ws, &fp, |p| p.automation_any_destination = !p.automation_any_destination, out),
         AgentAct::SetWait(fp, seconds) => set_policy(ws, &fp, |p| p.ask_seconds = if seconds == ASK_SECONDS { 0 } else { seconds.clamp(ASK_SECONDS_MIN, ASK_SECONDS_MAX) }, out),
-        AgentAct::SetUnanswered(fp, unanswered) => set_policy(ws, &fp, |p| p.unanswered = unanswered, out),
         AgentAct::SetAtLogin(fp, at_login) => set_policy(ws, &fp, |p| p.at_login = at_login, out),
         AgentAct::LoginItem => {
             let on = !ws.workspace.ssh.agent_at_login;
@@ -858,7 +856,7 @@ pub(crate) mod unix {
 
     use azworkspace_core::{
         key_store::KeyStore,
-        ssh_agent_policy::{Answer, AtLogin, Grants, KeyPolicy, SignLog},
+        ssh_agent_policy::{answer_within, Answer, AtLogin, Grants, KeyPolicy, SignLog},
         ssh_agent_proto::Destination,
         ssh_agent_server::{start, Agent, Asker, KeyVault, Question},
         ssh_keys::{fingerprint, KeyRef},
@@ -892,7 +890,7 @@ pub(crate) mod unix {
             if !sent {
                 return Answer::Deny;
             }
-            answer.recv_timeout(Duration::from_secs(u64::from(question.wait_seconds))).unwrap_or(question.unanswered)
+            answer_within(&answer, Duration::from_secs(u64::from(question.wait_seconds)))
         }
     }
 

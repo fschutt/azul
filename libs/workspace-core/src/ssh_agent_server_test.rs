@@ -16,7 +16,7 @@ use russh::keys::{
 use super::*;
 use crate::{
     key_store::MemoryKeyStore,
-    ssh_agent_policy::{Answer, Grants, KeyPolicy, SignLog, Verdict},
+    ssh_agent_policy::{answer_within, Answer, AtLogin, Confirm, Grants, KeyPolicy, SignLog, Verdict},
     ssh_agent_proto::{self as proto, put_string, Bind, Bindings, Request},
     ssh_keys::{generate, generate_in_store_as, strongest_for},
 };
@@ -212,4 +212,37 @@ fn the_socket_serves_and_tells_who_asks() {
     std::fs::write(&path, b"keep").unwrap();
     assert!(bind_socket(&path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+}
+
+/// The window's asker with nobody at the window: the question is sent and never answered.
+struct NobodyThere;
+
+impl Asker for NobodyThere {
+    fn ask(&self, q: &Question) -> Answer {
+        assert!(q.wait_seconds >= crate::ssh_agent_policy::ASK_SECONDS_MIN);
+        let (_keep, answers) = std::sync::mpsc::channel();
+        answer_within(&answers, std::time::Duration::from_millis(10))
+    }
+}
+
+#[test]
+fn an_unanswered_question_never_signs_whatever_the_policy() {
+    let mut policies = Vec::new();
+    for confirm in [Confirm::Always, Confirm::ForMinutes(10), Confirm::NeverForHosts] {
+        for at_login in [AtLogin::Automation, AtLogin::Off, AtLogin::AskInWindow] {
+            for ask_seconds in [0, 1, 300, u32::MAX] {
+                for automation in [false, true] {
+                    policies.push(KeyPolicy { confirm, at_login, ask_seconds, automation, ..KeyPolicy::default() });
+                }
+            }
+        }
+    }
+    for policy in policies {
+        let (vault, blobs) = vault(policy.clone());
+        let agent = Agent { vault, asker: Arc::new(NobodyThere), log: None, grants: Mutex::new(Grants::default()), now: Box::new(|| 1_000) };
+        let mut binds = Bindings::default();
+        // no checked destination: every policy without automation for any destination asks
+        let answer = agent.answer(Request::Sign { key: blobs[0].clone(), data: b"a commit".to_vec(), flags: 0 }, &mut binds, &Peer::default());
+        assert_eq!(kind(&answer), proto::FAILURE, "{policy:?}");
+    }
 }

@@ -66,8 +66,6 @@ pub struct Question {
     pub peer: Peer,
     /// How long the question waits, in seconds ([`KeyPolicy::wait_seconds`]).
     pub wait_seconds: u32,
-    /// What it becomes when nobody answers ([`KeyPolicy::unanswered_answer`]).
-    pub unanswered: Answer,
 }
 
 /// The person, asked. The app shows a sheet; a test answers at once.
@@ -129,7 +127,7 @@ impl Agent {
         let (verdict, asked) = match decided {
             Verdict::Ask => {
                 let comment = self.vault.identities().into_iter().find(|(b, _)| b.as_slice() == key).map(|(_, c)| c).unwrap_or_default();
-                let question = Question { key: fp.clone(), comment, dest: dest.clone(), dest_key: dest_key.clone(), peer: peer.clone(), wait_seconds: policy.wait_seconds(), unanswered: policy.unanswered_answer() };
+                let question = Question { key: fp.clone(), comment, dest: dest.clone(), dest_key: dest_key.clone(), peer: peer.clone(), wait_seconds: policy.wait_seconds() };
                 match self.asker.ask(&question) {
                     Answer::AllowOnce => (Verdict::Allow, true),
                     Answer::AllowForMinutes(minutes) => {
