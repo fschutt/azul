@@ -47,6 +47,8 @@ pub const MODULES: &[&str] = &[
     "screen",
     "camera",
     "biometric",
+    // Passkeys (WebAuthn): `Passkey`, its results and its status (`azul_dll::unified::passkey`).
+    "passkey",
     "sensor",
     "gamepad",
     "gesture",
@@ -1236,6 +1238,11 @@ fn module_from_external_path(path: &str) -> Option<String> {
     if path.starts_with("azul_core::biometric::") {
         return Some("biometric".to_string());
     }
+    if path.starts_with("azul_dll::unified::passkey::")
+        || path.starts_with("azul_dll::desktop::extra::passkey::")
+    {
+        return Some("passkey".to_string());
+    }
     if path.starts_with("azul_core::sensors::") || path.starts_with("azul_dll::unified::sensors::")
     {
         return Some("sensor".to_string());
@@ -1457,6 +1464,7 @@ pub fn default_module_doc(module: &str) -> Option<&'static str> {
         "json" => Some("FFI-safe JSON parsing, inspection, and serialization types."),
         "misc" => Some("Miscellaneous platform capabilities, permissions, release metadata, and transient window controls."),
         "notification" => Some("Desktop and mobile local notifications with action buttons, scheduling, and click callbacks."),
+        "passkey" => Some("Passkeys (WebAuthn): register one, and ask it for its PRF output."),
         "pdf" => Some("PDF generation, page setup/margins, headers/footers, AcroForm fields, and vector overlays."),
         "screen" => Some("Screen and window video capture and recording controls."),
         "sensor" => Some("Device sensors (proximity, power, battery, thermal, and network connectivity status)."),

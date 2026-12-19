@@ -15,6 +15,8 @@ pub mod iroh;
 pub mod keyring;
 pub mod map;
 pub mod network;
+/// Passkeys (WebAuthn): register one, and ask it for its PRF output: api.json's `passkey` module.
+pub mod passkey;
 pub mod pdf;
 pub mod power;
 /// Where the debug server of this process listens (api.json's `RemoteControlConfig::running_address`).
