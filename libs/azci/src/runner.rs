@@ -368,6 +368,7 @@ pub fn prepare(
     spec: &Spec,
     fill: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Job, String> {
+    crate::retention::admit(store)?;
     let job = store.create(spec).map_err(|e| format!("new job: {e}"))?;
     match fill(&job.work()) {
         Ok(()) => Ok(job),
@@ -507,6 +508,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     job.write_state(&state).map_err(|e| e.to_string())?;
     // the beats go on while the modules are compiled and while Wasmer runs
     let _heartbeat = Heartbeat::start(job, Duration::from_millis(BEAT_EVERY_MS));
+    // the copies of the log for the storage location, when `ci.toml` names one
+    let stream = crate::log_keep::Streamer::start(store, job);
 
     // the files as they are now, to tell afterwards what the job wrote
     let before = job
@@ -516,7 +519,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // a native step of this node (`@linux PROGRAM ...`): the program of the node's list runs in place of Wasmer
     if crate::native_linux::is_step(&job.spec().command) {
         (state.status, state.exit, state.signal) = supervise_native(store, job, &hidden, channel.as_ref());
-        return end_job(job, before, state);
+        return end_job(job, before, state, stream);
     }
     // threads that copy the output into the log with the secrets blanked
     let mut relays = Vec::new();
@@ -654,7 +657,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     for line in kept.iter().flat_map(artifact_guard::Kept::check) {
         eprintln!("tools: {line}");
     }
-    end_job(job, before, state)
+    end_job(job, before, state, stream)
 }
 
 /// A native step: the program of the node's list runs in place of Wasmer. The ring gets `Start` with the name of the program, `End` and
@@ -672,8 +675,9 @@ fn supervise_native(store: &Store, job: &Job, hidden: &[String], channel: Option
     ended
 }
 
-/// What ends every job: the list of the files it wrote, the last mark of its log and its final state.
-fn end_job(job: &Job, before: Option<crate::speculate::Tree>, mut state: State) -> Result<(), String> {
+/// What ends every job: the list of the files it wrote, the last mark of its log, its final state, and the last copy of its log for
+/// the storage location.
+fn end_job(job: &Job, before: Option<crate::speculate::Tree>, mut state: State, stream: crate::log_keep::Streamer) -> Result<(), String> {
     // before the state says the job has ended
     if let Some(before) = before {
         let wrote = crate::speculate::changes(&before, &crate::speculate::scan(&job.work()));
@@ -687,8 +691,12 @@ fn end_job(job: &Job, before: Option<crate::speculate::Tree>, mut state: State) 
         }
     }
     job.mark_log();
-    state.ended_ms = now_ms();
-    job.write_state(&state).map_err(|e| e.to_string())
+    let failed = state.status != Status::Passed;
+    // a log that is shortened is shortened before the state says the job has ended; the copy goes after it
+    stream.finish(job, failed, || {
+        state.ended_ms = now_ms();
+        job.write_state(&state).map_err(|e| e.to_string())
+    })
 }
 
 /// Waits until the job has ended.

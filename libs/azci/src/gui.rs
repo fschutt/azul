@@ -371,6 +371,8 @@ extern "C" fn on_pick_job(mut data: RefAny, _info: CallbackInfo) -> Update {
     };
     ui.selected = Some(number);
     ui.picked = true;
+    // a log that the user picked stays past its time; the newest job, shown by default, is left as it is
+    let _ = ui.store.job(number).map(|job| job.pin());
     ui.file = None;
     ui.message.clear();
     ui.refresh(true);

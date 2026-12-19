@@ -2,6 +2,9 @@
 //! the output of a pod. The whole log by default; `--tail N` the last N lines; `--since 10m` the lines of the last ten minutes;
 //! `--timestamps` puts the time before each line; `-f` follows the log until the job ends.
 //!
+//! A log that is asked for here is pinned: it stays past the time of `[logs]` (`log_keep.rs`). That holds for a terminal, a pipe and a
+//! file alike. A log that left this folder comes back from the storage location.
+//!
 //! The log is the raw output of the job. The supervisor notes how long the log is once a second (`log.times`, see
 //! [`crate::job::Job::mark_log`]), so a line has the time of the second in which it was seen, not more exact.
 
@@ -180,6 +183,9 @@ pub fn show(job: &Job, options: &Options, out: &mut dyn Write) -> io::Result<()>
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (name, options) = parse(args)?;
     let job = store.job_named(&name)?;
+    // a log that a person asks for stays past its time, and one that left this folder comes back
+    job.pin();
+    crate::log_keep::bring_back(store, &job)?;
     if options.plain() && agent::caller().is_agent() {
         let text = fs::read_to_string(job.log_path()).map_err(|e| crate::fsio::io_error(&job.log_path(), &e))?;
         let _ = write!(io::stdout(), "{}", agent::log_for_agent(&text, &job.log_path().display().to_string()));

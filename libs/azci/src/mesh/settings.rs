@@ -15,6 +15,16 @@
 //! [tools]
 //! compiled_modules = "signed"  # "signed": a compiled module of the store is placed when the signed list names it; "local": every module is compiled here
 //! list_days = 30          # the modules of a signed list are used for this many days after its issue (1 to 365)
+//! [storage]
+//! location = "drive:ci-logs"   # where the logs of jobs are kept besides this machine: drive:FOLDER or the whole path of a folder
+//! when_full = "evict"     # over [jobs] max_mb: "evict" removes the oldest files, "fail" refuses a new job
+//! [logs]
+//! passed_minutes = 10     # the log of a passed job stays this long after its end (1 to 5256000)
+//! failed_days = 7         # the log of a failed, cancelled or lost job stays this long (1 to 3650)
+//! stream = "all"          # which logs go to the storage location: "all", "failed" or "none"
+//! stream_kinds = ["generator", "builder", "runner", "publisher"]  # the classes of commands whose logs go there
+//! important = ["warning"] # words that mark a line as important, besides error, FAILED and panicked
+//! shorten = 0             # a finished log keeps this many of its last lines and every important line; 0 keeps all
 //! ```
 //!
 //! The disk maximum stays the environment variable `AZCI_CACHE_MAX_MB` first (`cache::default_limit` asks it before
@@ -75,6 +85,91 @@ pub struct Settings {
     pub tools_tool_days: Option<u64>,
     /// `[tools] require_list`: true takes a tool of the store only on a signed list that verified and is in date.
     pub tools_require_list: Option<bool>,
+    /// `[storage] location`: where the logs of jobs are kept besides this machine, `drive:FOLDER` or the whole path of a folder.
+    pub storage_location: Option<String>,
+    /// `[storage] when_full`: what happens over `[jobs] max_mb`.
+    pub storage_when_full: Option<WhenFull>,
+    /// `[logs] passed_minutes`: how long the log of a passed job stays after its end.
+    pub logs_passed_minutes: Option<u64>,
+    /// `[logs] failed_days`: how long the log of a failed, cancelled or lost job stays after its end.
+    pub logs_failed_days: Option<u64>,
+    /// `[logs] stream`: which logs go to the storage location.
+    pub logs_stream: Option<Stream>,
+    /// `[logs] stream_kinds`: the classes of commands whose logs go to the storage location, by name.
+    pub logs_stream_kinds: Option<Vec<String>>,
+    /// `[logs] important`: words that mark a line as important, besides the three that are built in.
+    pub logs_important: Vec<String>,
+    /// `[logs] shorten`: how many of its last lines a finished log keeps; 0 keeps the whole log.
+    pub logs_shorten: Option<u64>,
+}
+
+/// What happens when the files of finished jobs are over `[jobs] max_mb`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhenFull {
+    /// The oldest files go: work folders and logs first, the logs a person read last.
+    #[default]
+    Evict,
+    /// The files stay and a new job is refused.
+    Fail,
+}
+
+impl WhenFull {
+    pub fn name(self) -> &'static str {
+        match self {
+            WhenFull::Evict => "evict",
+            WhenFull::Fail => "fail",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<WhenFull> {
+        [WhenFull::Evict, WhenFull::Fail].into_iter().find(|w| w.name() == name)
+    }
+}
+
+/// Which logs go to the storage location.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stream {
+    /// Every log, while its job runs and at its end.
+    #[default]
+    All,
+    /// The log of a job that failed, at its end.
+    Failed,
+    /// Logs stay on this machine.
+    None,
+}
+
+impl Stream {
+    pub fn name(self) -> &'static str {
+        match self {
+            Stream::All => "all",
+            Stream::Failed => "failed",
+            Stream::None => "none",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Stream> {
+        [Stream::All, Stream::Failed, Stream::None].into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// The most words `[logs] important` adds; the rest are named in the diagnostic and left out.
+pub const MOST_IMPORTANT_WORDS: usize = 32;
+/// The longest word of `[logs] important`, in bytes.
+pub const LONGEST_IMPORTANT_WORD: usize = 64;
+/// The longest `[storage] location`, in bytes.
+pub const LONGEST_LOCATION: usize = 300;
+
+/// Whether `text` is a storage location: `drive:FOLDER`, or the whole path of a folder. A location is one line of at most
+/// [`LONGEST_LOCATION`] bytes with no quote and no backslash, so that it is written to `ci.toml` as it is.
+pub fn is_location(text: &str) -> bool {
+    let plain = !text.is_empty() && text.len() <= LONGEST_LOCATION && !text.chars().any(|c| c.is_control() || c == '"' || c == '\\');
+    let drive = text.strip_prefix("drive:").is_some_and(|folder| !folder.trim_matches('/').is_empty());
+    plain && (drive || (!text.contains("://") && Path::new(text).is_absolute()))
+}
+
+/// A word of `[logs] important`: printable ASCII with no quote and no backslash, at most [`LONGEST_IMPORTANT_WORD`] bytes.
+pub fn is_important_word(word: &str) -> bool {
+    !word.is_empty() && word.len() <= LONGEST_IMPORTANT_WORD && word.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'"' && b != b'\\')
 }
 
 /// Where the compiled modules of a job come from.
@@ -160,6 +255,58 @@ pub fn parse(text: &str, name: &str) -> Settings {
             None => {}
         }
     }
+    if let Some(storage) = table.get("storage").and_then(toml::Value::as_table) {
+        match storage.get("location").map(toml::Value::as_str) {
+            Some(Some(location)) if is_location(location) => settings.storage_location = Some(location.to_string()),
+            // `location = ""` is how `azci set storage-location off` says no location
+            Some(Some("")) => {}
+            Some(_) => eprintln!("AzCI: {name}: [storage] location is drive:FOLDER or the whole path of a folder, ignored"),
+            None => {}
+        }
+        match storage.get("when_full").map(|v| v.as_str().and_then(WhenFull::parse)) {
+            Some(Some(when)) => settings.storage_when_full = Some(when),
+            Some(None) => eprintln!("AzCI: {name}: [storage] when_full is \"evict\" or \"fail\", ignored"),
+            None => {}
+        }
+    }
+    if let Some(logs) = table.get("logs").and_then(toml::Value::as_table) {
+        match logs.get("passed_minutes").map(toml::Value::as_integer) {
+            Some(Some(minutes)) if minutes > 0 => settings.logs_passed_minutes = Some(minutes as u64),
+            Some(_) => eprintln!("AzCI: {name}: [logs] passed_minutes must be a whole number of minutes above 0, ignored"),
+            None => {}
+        }
+        match logs.get("failed_days").map(toml::Value::as_integer) {
+            Some(Some(days)) if days > 0 => settings.logs_failed_days = Some(days as u64),
+            Some(_) => eprintln!("AzCI: {name}: [logs] failed_days must be a whole number of days above 0, ignored"),
+            None => {}
+        }
+        match logs.get("stream").map(|v| v.as_str().and_then(Stream::parse)) {
+            Some(Some(stream)) => settings.logs_stream = Some(stream),
+            Some(None) => eprintln!("AzCI: {name}: [logs] stream is \"all\", \"failed\" or \"none\", ignored"),
+            None => {}
+        }
+        match logs.get("stream_kinds").map(|v| words_of(v, crate::step_class::Class::ALL.len(), &|word| crate::step_class::Class::ALL.iter().any(|c| c.name() == word))) {
+            Some(Some(kinds)) if !kinds.is_empty() => settings.logs_stream_kinds = Some(kinds),
+            Some(_) => eprintln!("AzCI: {name}: [logs] stream_kinds is a list of one to four of generator, builder, runner and publisher, ignored"),
+            None => {}
+        }
+        match logs.get("important").map(|v| (v.as_array().map_or(0, Vec::len), words_of(v, usize::MAX, &is_important_word))) {
+            Some((count, Some(mut words))) => {
+                if count > MOST_IMPORTANT_WORDS {
+                    eprintln!("AzCI: {name}: [logs] important holds {count} words, the first {MOST_IMPORTANT_WORDS} are used");
+                    words.truncate(MOST_IMPORTANT_WORDS);
+                }
+                settings.logs_important = words;
+            }
+            Some((_, None)) => eprintln!("AzCI: {name}: [logs] important is a list of words of at most {LONGEST_IMPORTANT_WORD} ASCII characters, ignored"),
+            None => {}
+        }
+        match logs.get("shorten").map(toml::Value::as_integer) {
+            Some(Some(lines)) if lines >= 0 => settings.logs_shorten = Some(lines as u64),
+            Some(_) => eprintln!("AzCI: {name}: [logs] shorten must be a whole number of lines, 0 or above, ignored"),
+            None => {}
+        }
+    }
     if let Some(mesh) = table.get("mesh").and_then(toml::Value::as_table) {
         match mesh.get("request_minutes").map(toml::Value::as_integer) {
             Some(Some(minutes)) if minutes > 0 => settings.request_minutes = Some(minutes as u64),
@@ -187,6 +334,13 @@ pub fn parse(text: &str, name: &str) -> Settings {
         }
     }
     settings
+}
+
+/// A list of words of `ci.toml`: at most `most` of them, each one that `good` takes. `None` for anything else.
+fn words_of(value: &toml::Value, most: usize, good: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    let words: Vec<String> = items.iter().filter_map(toml::Value::as_str).filter(|word| good(word)).map(str::to_string).collect();
+    (words.len() == items.len() && words.len() <= most).then_some(words)
 }
 
 impl Settings {

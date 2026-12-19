@@ -26,6 +26,7 @@ use crate::{
     args::take_flag,
     clock::now_s,
     job::Store,
+    log_keep,
     mesh::{firewall, listener, settings},
     textfmt::id12,
 };
@@ -722,8 +723,92 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
+        [key, value] if key == "storage-location" => {
+            if value != "off" && !settings::is_location(value) {
+                return Err("a storage location is drive:FOLDER, the whole path of a folder, or `off`".to_string());
+            }
+            let location = if value == "off" { "" } else { value.as_str() };
+            set_plain(store, json_out, key, ("storage", "location"), &format!("\"{location}\""), json!(value))
+        }
+        [key, value] if key == "storage-when-full" => match settings::WhenFull::parse(value) {
+            Some(when) => set_plain(store, json_out, key, ("storage", "when_full"), &format!("\"{}\"", when.name()), json!(when.name())),
+            None => Err("storage-when-full is evict or fail".to_string()),
+        },
+        [key, value] if key == "logs-passed-minutes" => {
+            let minutes = whole_in_range(key, value, 1, log_keep::MOST_PASSED_MINUTES)?;
+            set_plain(store, json_out, key, ("logs", "passed_minutes"), &minutes.to_string(), json!(minutes))
+        }
+        [key, value] if key == "logs-failed-days" => {
+            let days = whole_in_range(key, value, 1, log_keep::MOST_FAILED_DAYS)?;
+            set_plain(store, json_out, key, ("logs", "failed_days"), &days.to_string(), json!(days))
+        }
+        [key, value] if key == "logs-stream" => match settings::Stream::parse(value) {
+            Some(stream) => set_plain(store, json_out, key, ("logs", "stream"), &format!("\"{}\"", stream.name()), json!(stream.name())),
+            None => Err("logs-stream is all, failed or none".to_string()),
+        },
+        [key, value] if key == "logs-stream-kinds" => {
+            let kinds: Vec<&str> = value.split(',').collect();
+            if kinds.iter().any(|kind| !crate::step_class::Class::ALL.iter().any(|class| class.name() == *kind)) {
+                return Err("logs-stream-kinds is a list of generator, builder, runner and publisher with commas between, like builder,runner".to_string());
+            }
+            set_plain(store, json_out, key, ("logs", "stream_kinds"), &toml_list(&kinds), json!(kinds))
+        }
+        [key, value] if key == "logs-important" => {
+            let words: Vec<&str> = if value == "off" { Vec::new() } else { value.split(',').collect() };
+            if words.len() > settings::MOST_IMPORTANT_WORDS || words.iter().any(|word| !settings::is_important_word(word)) {
+                return Err(format!(
+                    "logs-important is a list of at most {} words with commas between, each of at most {} ASCII characters, or `off`",
+                    settings::MOST_IMPORTANT_WORDS,
+                    settings::LONGEST_IMPORTANT_WORD
+                ));
+            }
+            set_plain(store, json_out, key, ("logs", "important"), &toml_list(&words), json!(words))
+        }
+        [key, value] if key == "logs-shorten" => {
+            let lines = whole_in_range(key, value, 0, log_keep::MOST_SHORTEN)?;
+            set_plain(store, json_out, key, ("logs", "shorten"), &lines.to_string(), json!(lines))
+        }
         _ => Err("usage: azci set KEY VALUE (`azci set --help` lists the keys)".to_string()),
     }
+}
+
+/// A whole number of a setting, from `least` to `most`.
+fn whole_in_range(key: &str, value: &str, least: u64, most: u64) -> Result<u64, String> {
+    value.parse::<u64>().ok().filter(|n| (least..=most).contains(n)).ok_or_else(|| format!("{key} is a whole number from {least} to {most}"))
+}
+
+/// A list of words as TOML writes it. The words hold no quote and no backslash.
+fn toml_list(words: &[&str]) -> String {
+    format!("[{}]", words.iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(", "))
+}
+
+/// Writes one setting of `[storage]` or `[logs]` into `ci.toml` and says what it wrote.
+fn set_plain(store: &Store, json_out: bool, key: &str, (table, name): (&str, &str), written: &str, shown: Value) -> Result<u8, String> {
+    settings::set(store, table, name, written)?;
+    let file = settings::file(store).display().to_string();
+    if json_out {
+        crate::say(&json!({"v": 1, "ok": true, "key": key, "value": shown, "file": file}).to_string());
+    } else {
+        crate::say(&format!("{key}: {} (written to {file})", written.replace('"', "")));
+    }
+    Ok(0)
+}
+
+/// The settings of the logs and of the storage location as `status` shows them: the values in use, with the defaults filled in.
+fn storage_json(store: &Store) -> Value {
+    let (logs, _) = log_keep::Policy::load(store);
+    let (jobs, _) = crate::retention::Policy::load(store);
+    json!({
+        "storage": {"location": logs.location.as_ref().map(crate::location::Folder::name), "when_full": jobs.when_full.name()},
+        "logs": {
+            "passed_minutes": logs.passed_ms / 60_000,
+            "failed_days": logs.failed_ms / 86_400_000,
+            "stream": logs.stream.name(),
+            "stream_kinds": logs.kinds.iter().map(|class| class.name()).collect::<Vec<_>>(),
+            "important": logs.important,
+            "shorten": logs.shorten,
+        },
+    })
 }
 
 fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
@@ -739,6 +824,8 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let limit = crate::cache::default_limit(&home.dir);
     let source = settings::disk_max_source(store);
     let conf = settings::load(store);
+    let kept = storage_json(store);
+    let (storage, logs) = (&kept["storage"], &kept["logs"]);
     if json_out {
         let role = if founder_here { "founder" } else { "member" };
         let mesh = signed.as_ref().map(|signed| {
@@ -753,6 +840,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             "relay": conf.relay, "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
             "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port})),
             "firewall": listener::firewall_json(store),
+            "storage": storage, "logs": logs,
         }).to_string());
         return Ok(0);
     }
@@ -778,6 +866,13 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     crate::say(&format!("relay:               {}", conf.relay.clone().unwrap_or_else(|| "none (local network only)".to_string())));
     crate::say(&format!("requests stay open:  {} minutes", conf.request_minutes()));
     crate::say(&format!("listener port:       UDP {}", conf.listener_port()));
+    let list = |value: &Value| value.as_array().map_or_else(String::new, |items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
+    crate::say(&format!("storage location:    {}", storage["location"].as_str().unwrap_or("none (the logs stay on this machine)")));
+    crate::say(&format!("when full:           {}", storage["when_full"].as_str().unwrap_or("evict")));
+    crate::say(&format!("logs stay:           passed {} minutes, failed {} days", logs["passed_minutes"], logs["failed_days"]));
+    crate::say(&format!("logs to the storage: {} ({})", logs["stream"].as_str().unwrap_or("all"), list(&logs["stream_kinds"])));
+    crate::say(&format!("important words:     {}", list(&logs["important"])));
+    crate::say(&format!("logs shortened to:   {} lines (0 keeps the whole log)", logs["shorten"]));
     if let Some(line) = listener::status_text(store, false) {
         crate::say(&line);
     }

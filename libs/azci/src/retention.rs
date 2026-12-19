@@ -7,23 +7,28 @@
 //!   or in the folder of `--collect` (`stepwise.rs`);
 //! - of the jobs that failed, were cancelled or were lost, the newest `keep_failed` keep their work folder (3 by default):
 //!   the files of a failure are what a person looks at;
-//! - when the work folders that are left together are over `max_mb` (8192 by default), the oldest go first; the newest
-//!   finished job keeps its folder.
+//! - when the work folders that are left and the logs of finished jobs together are over `max_mb` (8192 by default), the oldest
+//!   go first: work folders, then logs, and the logs that a person read last. The newest finished job keeps its folder and its
+//!   log. With `[storage] when_full = "fail"` the files stay and a new job is refused.
 //!
 //! ```toml
 //! [jobs]
 //! keep_failed = 3
 //! max_mb = 8192
+//! [storage]
+//! when_full = "evict"
 //! ```
 //!
-//! The sweep runs at the start of every command and says what it did on one line of stderr.
+//! The sweep runs at the start of every command and says what it did on one line of stderr. The logs that are past their time go
+//! in the same sweep (`log_keep.rs`).
 
 use std::fs;
 
 use crate::{
     clock::now_ms,
-    job::{Job, Status, Store},
-    mesh::settings,
+    job::{Job, Store},
+    log_keep,
+    mesh::settings::{self, WhenFull},
 };
 
 /// How many failed jobs keep their work folder by default.
@@ -43,6 +48,8 @@ const STAMP: &str = "retention-stamp";
 pub struct Policy {
     pub keep_failed: usize,
     pub max_bytes: u64,
+    /// What happens over the maximum.
+    pub when_full: WhenFull,
 }
 
 /// What a sweep did.
@@ -50,8 +57,13 @@ pub struct Policy {
 pub struct Swept {
     pub folders: usize,
     pub bytes: u64,
-    /// The size the folders had and the size they may have, in bytes, when the size was over its maximum.
+    /// The size the folders and the logs had and the size they may have, in bytes, when the size was over its maximum.
     pub over: Option<(u64, u64)>,
+    /// The logs that went for the size, and their bytes.
+    pub logs: usize,
+    pub log_bytes: u64,
+    /// The size is over its maximum and `when_full` keeps the files: a new job is refused.
+    pub full: bool,
 }
 
 impl Policy {
@@ -69,37 +81,63 @@ impl Policy {
         };
         let (mb, note) = settings::clamp_disk_mb(file.jobs_max_mb.unwrap_or(MAX_MB), &store.root);
         notes.extend(note.map(|n| n.replace("the disk maximum", "[jobs] max_mb")));
-        (Policy { keep_failed: keep as usize, max_bytes: mb << 20 }, notes)
+        (Policy { keep_failed: keep as usize, max_bytes: mb << 20, when_full: file.storage_when_full.unwrap_or_default() }, notes)
     }
 }
 
 impl Swept {
-    /// The line that says what the sweep did, `None` when zero folders went.
+    /// The line that says what the sweep did, `None` when zero folders and zero logs went and a new job may start.
     pub fn line(&self) -> Option<String> {
-        if self.folders == 0 {
+        let mut parts = Vec::new();
+        if self.folders > 0 {
+            let word = if self.folders == 1 { "job folder" } else { "job folders" };
+            parts.push(format!("removed {} {word} of finished runs, {}", self.folders, crate::textfmt::size(self.bytes)));
+        }
+        if self.logs > 0 {
+            let word = if self.logs == 1 { "log" } else { "logs" };
+            parts.push(format!("removed {} {word} of finished jobs, {}", self.logs, crate::textfmt::size(self.log_bytes)));
+        }
+        if parts.is_empty() && !self.full {
             return None;
         }
-        let word = if self.folders == 1 { "job folder" } else { "job folders" };
-        let mut line = format!("removed {} {word} of finished runs, {}", self.folders, crate::textfmt::size(self.bytes));
         if let Some((held, may)) = self.over {
-            line.push_str(&format!("; the folders of finished jobs held {}, the maximum is {} ([jobs] max_mb of ci.toml)", crate::textfmt::size(held), crate::textfmt::size(may)));
+            parts.push(format!("the folders of finished jobs held {}, the maximum is {} ([jobs] max_mb of ci.toml)", crate::textfmt::size(held), crate::textfmt::size(may)));
         }
-        Some(line)
+        if self.full {
+            parts.push("[storage] when_full is \"fail\": a new job is refused".to_string());
+        }
+        Some(parts.join("; "))
     }
 }
 
 /// How a job ended: `Some(true)` for a failure, a cancel or a loss, `Some(false)` for a pass, `None` while it goes on. A job whose last
 /// sign of life is older than [`LOST_FOR_MS`] has ended.
 fn ended(job: &Job, at: u64) -> Option<bool> {
-    let state = job.state();
-    match state.status {
-        Status::Passed => return Some(false),
-        Status::Failed | Status::Cancelled => return Some(true),
-        Status::Preparing | Status::Running | Status::Lost => {}
+    log_keep::ended_at(job, at).map(|(failed, _)| failed)
+}
+
+/// The work folder and the log of a job that has ended, in bytes.
+fn held_by(job: &Job) -> u64 {
+    job.log_bytes() + if job.work().is_dir() { job.work_bytes() } else { 0 }
+}
+
+/// Whether a new job may start: with `[storage] when_full = "fail"` a store whose finished jobs hold more than `[jobs] max_mb` refuses
+/// it and says so.
+pub fn admit(store: &Store) -> Result<(), String> {
+    let (policy, _) = Policy::load(store);
+    if policy.when_full != WhenFull::Fail {
+        return Ok(());
     }
-    let beat = fs::read_to_string(job.dir.join("alive")).ok().and_then(|t| t.trim().parse::<u64>().ok());
-    let last = beat.or(job.queued_ms()).unwrap_or(0);
-    (at.saturating_sub(last) > LOST_FOR_MS).then_some(true)
+    let at = now_ms();
+    let held: u64 = store.jobs().iter().filter(|job| ended(job, at).is_some()).map(held_by).sum();
+    if held <= policy.max_bytes {
+        return Ok(());
+    }
+    Err(format!(
+        "the folders of finished jobs hold {}, the maximum is {} ([jobs] max_mb of ci.toml), and [storage] when_full is \"fail\": the job is refused",
+        crate::textfmt::size(held),
+        crate::textfmt::size(policy.max_bytes)
+    ))
 }
 
 /// Removes the work folders that the rules name and says how many and how much. `at` is in milliseconds.
@@ -112,14 +150,19 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64) -> Swept {
             swept.bytes += bytes;
         }
     }
-    // the jobs that have ended and still have a work folder, the newest first
+    // the jobs that have ended and still have a work folder, the newest first; and the logs of the jobs that have ended
     let mut kept: Vec<(Job, bool)> = Vec::new();
+    let mut logs: Vec<(Job, u64)> = Vec::new();
     let mut failed_seen = 0;
     for job in store.jobs() {
+        let Some(failed) = ended(&job, at) else { continue };
+        let log = job.log_bytes();
+        if log > 0 {
+            logs.push((job.clone(), log));
+        }
         if !job.work().is_dir() {
             continue;
         }
-        let Some(failed) = ended(&job, at) else { continue };
         if failed {
             failed_seen += 1;
             if failed_seen > policy.keep_failed {
@@ -129,9 +172,13 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64) -> Swept {
         }
         kept.push((job, failed));
     }
-    let mut held: u64 = kept.iter().map(|(job, _)| job.work_bytes()).sum();
+    let mut held: u64 = kept.iter().map(|(job, _)| job.work_bytes()).sum::<u64>() + logs.iter().map(|(_, bytes)| bytes).sum::<u64>();
     if held > policy.max_bytes {
         swept.over = Some((held, policy.max_bytes));
+        if policy.when_full == WhenFull::Fail {
+            swept.full = true;
+            return swept;
+        }
         // the oldest first; the newest finished job keeps its folder
         for (job, _) in kept.iter().skip(1).rev() {
             if held <= policy.max_bytes {
@@ -141,6 +188,19 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64) -> Swept {
             remove(job, "the work folders of finished jobs were over their maximum, this one was the oldest", &mut swept);
             held = held.saturating_sub(bytes);
         }
+        // then the logs, the oldest first: the ones that nobody read, then the ones that a person read; the newest keeps its log
+        for read in [false, true] {
+            for (job, bytes) in logs.iter().skip(1).rev() {
+                if held <= policy.max_bytes {
+                    break;
+                }
+                if job.pinned() == read && job.remove_log("the files of finished jobs were over their maximum ([jobs] max_mb of ci.toml), this log was the oldest").is_ok() {
+                    swept.logs += 1;
+                    swept.log_bytes += bytes;
+                    held = held.saturating_sub(*bytes);
+                }
+            }
+        }
     }
     swept
 }
@@ -148,16 +208,28 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64) -> Swept {
 /// What every start of azci does: the sweep once a minute, with a line on stderr when it removed folders.
 pub fn sweep_at_start(store: &Store) {
     let at = now_ms();
+    // a folder that holds no job yet counts the time of its logs from now, and has no log to tell about
+    if !store.root.join("jobs").is_dir() {
+        let _ = log_keep::kept_since(store, at);
+        return;
+    }
     let stamp = store.root.join(STAMP);
     let last: u64 = fs::read_to_string(&stamp).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
-    if at.saturating_sub(last) < EVERY_MS || !store.root.join("jobs").is_dir() {
+    if at.saturating_sub(last) < EVERY_MS {
         return;
     }
     let _ = fs::write(&stamp, at.to_string());
     let (policy, notes) = Policy::load(store);
-    for note in notes {
+    let (logs, more) = log_keep::Policy::load(store);
+    for note in notes.into_iter().chain(more) {
         eprintln!("AzCI: {note}");
     }
+    // the logs that were here before the first start with the rules of the logs count from that start: one line says until when
+    let (since, first) = log_keep::kept_since(store, at);
+    if let Some(line) = first.then(|| log_keep::first_notice(store, &logs, at)).flatten() {
+        eprintln!("AzCI: {line}");
+    }
+    log_keep::sweep(store, &logs, at, since);
     if let Some(line) = sweep(store, &policy, at).line() {
         eprintln!("AzCI: {line}");
     }

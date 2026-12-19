@@ -389,6 +389,8 @@ pub struct Ran {
     pub stopped: Option<String>,
     pub ms: u64,
     pub tail: Vec<String>,
+    /// The job of the store that holds the whole log, for a step that failed outside a guest.
+    pub log: Option<Code>,
 }
 
 /// Where the steps run.
@@ -470,7 +472,7 @@ impl Exec for GuestExec<'_> {
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.code, exit));
         let stopped = guest_stop(run.state.status, exit, run.state.signal, run.limited, limit_s);
-        Ok(Ran { exit, stopped, ms: run.wall_ms, tail: run.tail })
+        Ok(Ran { exit, stopped, ms: run.wall_ms, tail: run.tail, log: None })
     }
 
     fn begin(&mut self, total: usize) {
@@ -495,11 +497,19 @@ pub struct NativeExec {
     /// Whose job the steps belong to; the caller sets it from a verified source of the repository. The jobs started from the terminal
     /// of the owner are the owner's.
     owner: crate::landlock::JobOwner,
+    /// The store that takes the log of a step that failed, as a job of its own.
+    logs: Option<Store>,
 }
 
 impl NativeExec {
     pub fn new(work: PathBuf) -> NativeExec {
-        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own }
+        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None }
+    }
+
+    /// The log of a step that fails becomes a job of `store`, so that `azci logs CODE` shows the whole of it.
+    pub fn with_logs(mut self, store: Store) -> NativeExec {
+        self.logs = Some(store);
+        self
     }
 
     pub fn with_owner(mut self, owner: crate::landlock::JobOwner) -> NativeExec {
@@ -615,6 +625,7 @@ impl Exec for NativeExec {
         let mut process = Command::new("bash");
         process.arg("-c").arg(command).env_clear().envs(kept).env(step_plan::IN_A_STEP, "1");
         let began = Instant::now();
+        let started_ms = crate::clock::now_ms();
         process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
         crate::private::like_the_user(&mut process);
         // a third-party job runs with the folder of the signing key hidden, or the step is refused with one line
@@ -626,14 +637,28 @@ impl Exec for NativeExec {
         let ended = crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
-        let _ = fs::remove_file(&log);
         let (exit, stopped) = match ended {
             Ended::Code(code) => (Some(code), None),
             Ended::Limit => (Some(LIMIT_EXIT), Some(limit_text(limit_s))),
             Ended::Signal(signal) => (None, Some(signal_stop(signal))),
             Ended::Unknown => (None, Some(unknown_stop())),
         };
-        Ok(Ran { exit, stopped, ms, tail })
+        // the whole log of a step that failed stays, as a job of the store
+        let signal = match ended {
+            Ended::Signal(signal) => Some(signal),
+            _ => None,
+        };
+        let kept = self.logs.as_ref().filter(|_| exit != Some(0)).map(|store| crate::log_keep::keep_step(store, command, &log, exit, signal, started_ms));
+        let _ = fs::remove_file(&log);
+        let log = match kept {
+            Some(Ok(code)) => Some(code),
+            Some(Err(why)) => {
+                eprintln!("AzCI: the whole log of the step was left out: {why}");
+                None
+            }
+            None => None,
+        };
+        Ok(Ran { exit, stopped, ms, tail, log })
     }
 }
 
@@ -1364,6 +1389,9 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
             } else {
                 report.state = StepState::Failed;
                 report.reason = format!("{}: {}", end_text(ran.exit, ran.stopped.as_deref()), reason_of_failure(&report.tail, exec.place()));
+                if let Some(code) = ran.log {
+                    report.reason.push_str(&format!("; the whole log: azci logs {code}"));
+                }
             }
         }
         Err(why) => {
@@ -1779,7 +1807,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let checkout = std::env::current_dir().map_err(|e| e.to_string())?;
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
-        let mut exec = NativeExec::new(checkout).with_owner(owner).with_jobserver(jobserver);
+        let mut exec = NativeExec::new(checkout).with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
         options.seed_out = Some(store.root.join("seed-out"));
         run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
     } else {

@@ -440,6 +440,11 @@ impl<'a> Server<'a> {
                 }
             }
         };
+        // a log that is asked for stays past its time, and one that left this folder comes back
+        source.pin();
+        if let Err(why) = crate::log_keep::bring_back(&self.store, &source) {
+            return Reply::Failed(why);
+        }
         let path = source.log_path();
         let lines = count_lines(&path);
         let text = source.log_tail(tail as usize);

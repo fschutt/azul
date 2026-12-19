@@ -43,14 +43,7 @@ impl Location {
     /// database. Any other path is a folder.
     pub fn parse(text: &str, token: Option<String>) -> Location {
         if let Some(folder) = text.strip_prefix("drive:") {
-            let program = std::env::var("AZCI_AZDRIVE")
-                .ok()
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| "azdrive".to_string());
-            return Location::Folder(Folder::Drive {
-                program: vec![program],
-                folder: folder.trim_matches('/').to_string(),
-            });
+            return Location::Folder(Folder::of_drive(folder));
         }
         if text.starts_with("https://") || text.starts_with("http://") {
             return Location::Web(text.trim_end_matches('/').to_string());
@@ -264,6 +257,31 @@ fn on_drive(folder: &str, name: &str) -> String {
 }
 
 impl Folder {
+    /// The folder `folder` of the Azlin Drive: `azdrive` is the program of `AZCI_AZDRIVE`, else `azdrive` of the PATH.
+    pub fn of_drive(folder: &str) -> Folder {
+        let program = std::env::var("AZCI_AZDRIVE")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "azdrive".to_string());
+        Folder::Drive { program: vec![program], folder: folder.trim_matches('/').to_string() }
+    }
+
+    /// A storage location: `drive:<folder>` is on the Azlin Drive, a whole path is a folder of this machine. `None` for anything else.
+    pub fn of_location(text: &str) -> Option<Folder> {
+        match text.strip_prefix("drive:") {
+            Some(folder) => Some(Folder::of_drive(folder)),
+            None => Path::new(text).is_absolute().then(|| Folder::Disk(PathBuf::from(text))),
+        }
+    }
+
+    /// As it can be typed again.
+    pub fn name(&self) -> String {
+        match self {
+            Folder::Disk(folder) => folder.display().to_string(),
+            Folder::Drive { folder, .. } => format!("drive:{folder}"),
+        }
+    }
+
     /// The file `name` of the folder as a file on this machine; `None` when the folder
     /// has none. A drive's file is downloaded into `scratch`.
     pub fn get(&self, name: &str, scratch: &Path) -> Result<Option<PathBuf>, String> {
