@@ -193,6 +193,8 @@ mod remote_part {
         pub left_on_server: Vec<String>,
         /// Whether the proxy was deleted from the server (`--uninstall`).
         pub uninstalled: bool,
+        /// What `--uninstall` deleted on the server, for the mode of the proxy (`its unit`, `its user`, ...): empty without it.
+        pub deleted: Vec<String>,
     }
 
     impl Removed {
@@ -200,7 +202,7 @@ mod remote_part {
         #[must_use]
         pub fn to_text(&self) -> String {
             let first = match self.stopped {
-                Stopped::Stopped if self.uninstalled => format!("{} on {} is stopped and deleted: its settings, its folder with the keys and the pages, and its user\n", self.service, self.login),
+                Stopped::Stopped if self.uninstalled => format!("{} on {} is stopped and deleted: {}\n", self.service, self.login, listed(&self.deleted)),
                 Stopped::Stopped => format!("{} on {} is stopped and will not start again\n", self.service, self.login),
                 Stopped::NotThere => format!("{} is not on {}: there was nothing to stop\n", self.service, self.login),
                 Stopped::NotAsked => format!("{} was not asked: {} may still run if the machine is there\n", self.login, self.service),
@@ -224,6 +226,7 @@ mod remote_part {
                 "record": self.record.display().to_string(),
                 "uninstalled": self.uninstalled,
                 "left_on_server": self.left_on_server,
+                "deleted": self.deleted,
             })
         }
     }
@@ -287,6 +290,28 @@ mod remote_part {
         script
     }
 
+    /// `a, b, and c`: the parts of a list in a sentence.
+    fn listed(parts: &[String]) -> String {
+        match parts {
+            [] => String::new(),
+            [one] => one.clone(),
+            [first @ .., last] => format!("{}, and {last}", first.join(", ")),
+        }
+    }
+
+    /// What `--uninstall` deletes on the server for `instance`: a service of the system has a user of its own, one of the user has
+    /// none. The program is named when the script said that it went too (no other proxy of the server uses it).
+    fn deleted_parts(instance: &Instance, program_removed: bool) -> Vec<String> {
+        let mut parts = vec!["its unit".to_string(), "its settings".to_string(), "its folder with the keys and the pages".to_string()];
+        if instance.mode() == Mode::System {
+            parts.push("its user".to_string());
+        }
+        if program_removed {
+            parts.push(format!("the program {}", shown(&instance.binary())));
+        }
+        parts
+    }
+
     /// A path of the server as a person reads it: `~` for the home of the user.
     fn shown(path: &str) -> String {
         path.replace("$HOME", "~")
@@ -335,7 +360,8 @@ mod remote_part {
             }
             left
         };
-        Ok(Removed { name: name.to_string(), login: record.login, service: instance.service(), stopped, record: moved, left_on_server, uninstalled })
+        let deleted = if uninstalled { deleted_parts(&instance, !program_kept) } else { Vec::new() };
+        Ok(Removed { name: name.to_string(), login: record.login, service: instance.service(), stopped, record: moved, left_on_server, uninstalled, deleted })
     }
 
     /// What `update` did for one proxy.

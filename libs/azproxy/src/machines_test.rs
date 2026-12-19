@@ -137,13 +137,31 @@ mod remote {
         let gone = remove(&ssh, &home, "one", How::Uninstall, 7).unwrap();
         assert!(gone.uninstalled && gone.left_on_server.is_empty(), "{gone:?}");
         let text = gone.to_text();
-        assert!(text.starts_with("azproxy.service on u@example.org is stopped and deleted: its settings, its folder with the keys and the pages, and its user\n") && !text.contains("left on the server") && text.ends_with("Next: azproxy list\n"), "{text}");
+        assert!(text.starts_with("azproxy.service on u@example.org is stopped and deleted: its unit, its settings, its folder with the keys and the pages, its user, and the program /usr/local/bin/azproxy\n") && !text.contains("left on the server") && text.ends_with("Next: azproxy list\n"), "{text}");
         assert_eq!(gone.to_json()["uninstalled"], true);
         assert!(ssh.scripts()[0].contains("userdel azproxy"), "{}", ssh.scripts()[0]);
         let shared = remove(&ssh, &home, "two", How::Uninstall, 8).unwrap();
         assert_eq!(shared.left_on_server.len(), 1);
         assert!(shared.left_on_server[0].contains("another proxy of this server uses it") && shared.to_text().contains("left on the server: the program "), "{shared:?}");
         assert!(home.names().is_empty(), "both records were moved");
+        assert!(shared.to_text().contains("deleted: its unit, its settings, its folder with the keys and the pages, and its user\n"), "{}", shared.to_text());
+    }
+
+    #[test]
+    fn an_uninstalled_service_of_the_user_names_what_went_and_no_user() {
+        let (_dir, home) = home_with(&[("one", "u@example.org")]);
+        let mut record = home.record("one").unwrap();
+        record.mode = crate::unit::Mode::User;
+        home.save_record(&record).unwrap();
+        let ssh = Scripted::new(1).answering(vec![output(0, "SERVICE=stopped\nPROGRAM=removed\n", "")]);
+        pinned(&home, &ssh);
+        let gone = remove(&ssh, &home, "one", How::Uninstall, 7).unwrap();
+        let text = gone.to_text();
+        assert!(text.starts_with("azproxy.service on u@example.org is stopped and deleted: its unit, its settings, its folder with the keys and the pages, and the program ~/.local/bin/azproxy\n"), "{text}");
+        assert!(!text.contains("its user") && gone.to_json()["deleted"].as_array().unwrap().len() == 4, "{text}");
+        assert!(ssh.scripts()[0].contains("systemctl --user disable --now azproxy.service") && !ssh.scripts()[0].contains("userdel"), "{}", ssh.scripts()[0]);
+        let kept = remove(&ssh, &home, "one", How::Stop, 8);
+        assert!(kept.is_err(), "the record was moved by the uninstall");
     }
 
     #[test]
