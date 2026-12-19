@@ -1,0 +1,56 @@
+//! The window as the host of the login screen (`ws_login`, `ws_login_ui`): what it hands the screen, and what it does
+//! with what the screen asks. A press opens the keyring's gate (it is the person's action) and sends the work to a
+//! worker with the key store of the device; its answer comes back through [`apply`].
+
+use std::sync::Arc;
+
+use crate::{
+    ws::{Sheet, Ws},
+    ws_actions::{work, Effect},
+    ws_host::{carry, facts, next_of, Pre},
+    ws_jobs::{Next, WsJob},
+    ws_keystore::KeyringKeys,
+    ws_login::{self, Answer, Doing, Job, LoginAct, Out},
+};
+
+/// What the window does with what the screen asks only for itself: the gate opens, then the work goes to a worker.
+fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
+    match asked {
+        Out::Job { doing, file } => {
+            let _opened = ws.services.gate.open(match doing {
+                Doing::Create => "create an account",
+                Doing::LogIn => "log in",
+            });
+            let job = Job {
+                doing,
+                file,
+                store: Arc::new(KeyringKeys::new(ws.services.keyring.clone())),
+                dir: ws.dir.clone(),
+                now: azul_appkit::update::unix_now(),
+            };
+            work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
+        }
+    }
+}
+
+/// What the buttons of the login screen do.
+pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
+    let pre = Pre::of(ws);
+    let cmds = {
+        let f = facts!(ws, pre, true);
+        ws_login::update(&mut ws.login, &f, act)
+    };
+    carry(ws, cmds, |()| Sheet::None, carry_out, out);
+}
+
+/// Puts an answer into the window. Signed in, the window goes on to the first setup or the workspace.
+pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    let cmds = ws_login::apply(&mut ws.login, answer);
+    let mut out = Vec::new();
+    carry(ws, cmds, |()| Sheet::None, carry_out, &mut out);
+    next_of(out)
+}
+
+#[cfg(test)]
+#[path = "ws_host_login_test.rs"]
+mod ws_host_login_test;

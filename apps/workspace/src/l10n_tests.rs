@@ -168,3 +168,11 @@ fn the_words_for_a_missing_or_refused_keyring_name_macos_windows_and_linux_in_bo
         }
     }
 }
+
+#[test]
+fn the_german_words_of_the_login_are_without_du() {
+    let heading = "## Anmeldung";
+    let section = german_section(heading);
+    assert!(informal_words(section).is_empty(), "{heading}: {:?}", informal_words(section));
+    assert!(section.contains("azworkspace-login-create"), "{heading} is not the section of the login: the check would pass on another text");
+}

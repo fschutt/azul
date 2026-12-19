@@ -142,6 +142,8 @@ pub(crate) enum Act {
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
     Mesh(crate::ws_mesh::MeshAct),
+    /// A button of the login screen: "Create new account", "Log in".
+    Login(crate::ws_login::LoginAct),
     // ---- the first setup ----
     Next,
     Back,
@@ -593,6 +595,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
+        Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {

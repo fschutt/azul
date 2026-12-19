@@ -3457,3 +3457,27 @@ azworkspace-mesh-line-silent = A runner has not answered for { $minutes } minute
 azworkspace-mesh-notify-setting = Tell me when a runner wants to join
 azworkspace-notify-title = Notifications
 azworkspace-notify-note = A notification names the machine and nothing else. Every request is also on the Runners page.
+
+## The login
+azworkspace-login-title = Sign in to your workspace
+azworkspace-login-lead-new = Your account is a key kept on this device. One press makes it and signs you in.
+azworkspace-login-lead-back = Welcome back. Log in with the key on this device.
+azworkspace-login-account = Account { $id }
+azworkspace-login-create = Create new account
+azworkspace-login-log-in = Log in
+azworkspace-login-passkey = Log in with a passkey
+azworkspace-login-where-keyring = The key stays in this computer's keychain.
+azworkspace-login-where-keystore = The key stays in this phone's keystore.
+azworkspace-login-where-passkey = Your browser asks for your passkey.
+azworkspace-login-working-create = Making your key. Your system may ask you to allow it.
+azworkspace-login-working-log-in = Opening your key. Your system may ask you to allow it.
+azworkspace-login-signed-in = Signed in as { $id }.
+azworkspace-login-exists = This device already has an account. Log in with it.
+azworkspace-login-no-key = This device holds no account key yet. Create a new account.
+azworkspace-login-other-key = The key on this device belongs to another account.
+azworkspace-login-failed = The key could not be used ({ $why }).
+azworkspace-login-file-newer = { $path } comes from a newer version of Azlin Workspace. Update the app to log in.
+azworkspace-login-save-failed = Could not write the account file in { $path }.
+azworkspace-login-art-quote = Your workspace, your key.
+azworkspace-login-art-label = Portrait of St. Jean-Marie Vianney
+azworkspace-busy-login = Signing in

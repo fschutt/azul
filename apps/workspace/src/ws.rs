@@ -644,6 +644,12 @@ pub(crate) struct Ws {
     pub(crate) mesh_ui: crate::ws_mesh::MeshUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
+    /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
+    pub(crate) login: crate::ws_login::LoginUi,
+    /// The picture of the art panel of the login screen, decoded the first time the screen is laid out.
+    pub(crate) login_art: Option<azul::image::ImageRef>,
+    /// The picture was decoded once (or could not be): it is not tried again.
+    pub(crate) login_art_tried: bool,
 }
 
 impl Ws {
@@ -684,6 +690,11 @@ impl Ws {
         ws.sync = crate::ws_sync::SyncState::open(&ws.dir);
         ws.mail_ui = crate::ws_mail_work::MailUi::open(&ws.dir);
         ws.notice = notice;
+        // A real run starts on the login screen. It reads `account.json` (a file) and asks the keyring nothing: the
+        // keyring is reached after a press of the screen.
+        if real {
+            ws.login = crate::ws_login::LoginUi::at_start(&ws.dir, azul_appkit::form::touch_platform());
+        }
         ws
     }
 
@@ -742,6 +753,9 @@ impl Ws {
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             outbox: Vec::new(),
+            login: crate::ws_login::LoginUi::default(),
+            login_art: None,
+            login_art_tried: false,
         }
     }
 

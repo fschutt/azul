@@ -68,7 +68,9 @@ fn form(ws: &Ws) -> FormFactor {
 /// The window's DOM below the body element.
 pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let ws = &m.ws;
-    let content = if ws.onboarding_open {
+    let content = if ws.login.shown() {
+        clear_of_bars(crate::ws_login_ui::screen(ws, app), info)
+    } else if ws.onboarding_open {
         clear_of_bars(crate::ws_onboard_ui::screen(m, app, info), info)
     } else {
         frame(m, app, info)
