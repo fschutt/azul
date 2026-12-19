@@ -480,10 +480,13 @@ fn a_picture_of_the_height_of_its_platform_is_named_when_its_scene_crops_its_own
 fn publishing_copies_the_images_of_every_scene_at_the_size_of_the_scene() {
     // Every scene is published at the height it declares: a scene may crop
     // other bands than its platform (the Print page of AzCalendar, a phone scene that keeps the band at the foot).
+    // The artifact carries the pictures of the shown apps only: the pack leaves the hidden apps out.
     let d = data(DATA_TOML).unwrap();
+    let hidden = hidden_slugs(&d);
+    let shown: Vec<&AppData> = d.apps.iter().filter(|a| !hidden.contains(&a.slug)).collect();
     let project = tempfile::tempdir().unwrap();
     let input = input_dir(project.path());
-    for app in &d.apps {
+    for app in &shown {
         let dir = input.join(&app.slug);
         fs::create_dir_all(&dir).unwrap();
         let mut counts: BTreeMap<Platform, usize> = BTreeMap::new();
@@ -513,8 +516,11 @@ fn publishing_copies_the_images_of_every_scene_at_the_size_of_the_scene() {
     }
     let site = tempfile::tempdir().unwrap();
     let copied = publish(project.path(), site.path(), false).expect("publishes");
-    let total: usize = d.apps.iter().map(|a| a.scenes.len()).sum();
+    let total: usize = shown.iter().map(|a| a.scenes.len()).sum();
     assert_eq!(copied, total);
+    for slug in &hidden {
+        assert!(!site.path().join("apps").join(slug).exists(), "{slug} is hidden and has a folder in the site");
+    }
 }
 
 #[test]
@@ -544,4 +550,40 @@ fn the_pages_of_the_screenshot_scan_are_the_html_files_at_the_root_and_below_app
             "/apps/docs/e.webp is in the site but no page shows it",
         ]
     );
+}
+
+#[test]
+fn a_pack_of_the_shown_apps_is_accepted() {
+    let spec = data(SMALL).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let apps = load_with(root.path(), &spec, &["docs".to_string()]).expect("a hidden app may lack its folder");
+    assert!(apps.is_empty());
+    fs::create_dir_all(root.path().join("docs")).unwrap();
+    assert!(load_with(root.path(), &spec, &["docs".to_string()]).is_ok(), "an empty folder of a hidden app is accepted");
+}
+
+#[test]
+fn a_picture_of_a_hidden_app_is_refused_with_its_name() {
+    let spec = data(SMALL).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    folder(root.path());
+    let err = load_with(root.path(), &spec, &["docs".to_string()]).expect_err("pictures of a hidden app").join("\n");
+    assert!(err.contains("docs: 3 picture(s) of an app the site map hides"), "{err}");
+}
+
+#[test]
+fn an_app_that_is_shown_still_needs_its_folder() {
+    let spec = data(SMALL).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    assert!(load_with(root.path(), &spec, &[]).is_err());
+}
+
+#[test]
+fn the_apps_the_owner_hid_are_hidden_in_the_scene_data() {
+    let spec = data(DATA_TOML).unwrap();
+    let hidden = hidden_slugs(&spec);
+    for slug in ["erp", "term", "maps", "news", "player"] {
+        assert!(hidden.iter().any(|h| h == slug), "{slug} is shown: {hidden:?}");
+    }
+    assert!(!hidden.iter().any(|h| h == "docs"), "{hidden:?}");
 }

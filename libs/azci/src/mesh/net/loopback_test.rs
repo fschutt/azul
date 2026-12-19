@@ -253,18 +253,15 @@ async fn join_and_accept(node: &Node, name: &str) -> (Home, Identity, Vec<String
     (home, identity, lines, keep4)
 }
 
-/// A UDP port that is free on the loopback now.
-fn free_udp_port() -> u16 {
-    std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
-}
-
 /// A new machine joins `founder` and says the port it serves on (the person accepts as soon as the request shows), then it serves
 /// on that port.
 async fn join_serving(founder: &Node, name: &str) -> (Node, crate::scratch::Scratch) {
     let keep = scratch(&format!("{name}-home"));
     let home = Home::at(keep.to_path_buf());
     let identity = keys::load_or_create(&home).unwrap();
-    let port = free_udp_port();
+    // the endpoint takes its port from the system first and holds it, so no other test can take the port the joiner announces
+    let bound = endpoint::bind(&identity, None, Lan::Off).await.unwrap();
+    let port = endpoint::port_of(&bound.endpoint).unwrap();
     let want = JoinWant { network: None, id: None, listen: Some(port) };
     let (mut confirm, mut say) = (|_: &Announced| Ok(()), |_: &str| {});
     let joiner = client::join_with(&home, &identity, &want, Some(name), Some(Direct { id: founder.id, addr: founder.addr }), None, Duration::from_secs(60), &mut confirm, &mut say);
@@ -275,7 +272,6 @@ async fn join_serving(founder: &Node, name: &str) -> (Node, crate::scratch::Scra
     };
     let (joined, ()) = tokio::join!(joiner, person);
     devices::accept(&home, &joined.unwrap().envelope).unwrap();
-    let bound = endpoint::bind_at(&identity, None, Lan::Off, port).await.unwrap();
     let node = serve_on(home, name, ShellExecutor::new(&format!("{name}-exec")), Duration::from_secs(60), bound).await;
     (node, keep)
 }

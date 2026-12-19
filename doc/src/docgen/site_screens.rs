@@ -396,13 +396,34 @@ pub(crate) const HERO_DIR: &str = "heroes";
 
 /// Reads and checks every app folder of `root`, in the order of the scene data.
 /// It fails with every problem of every app, and when an app of the data has no folder.
+/// The folder of an app the site map hides (see [`hidden_slugs`]) is skipped, and is a problem only when it holds pictures.
 pub fn load(root: &Path) -> Result<Vec<AppScreens>, Vec<String>> {
     let spec = data(DATA_TOML).map_err(|e| vec![e])?;
+    load_with(root, &spec, &hidden_slugs(&spec))
+}
+
+/// The slugs of the apps of the data that the site map hides: outside its groups, or with `linked = false`. The pages of such an app
+/// show placeholders, so the site carries a picture of it nowhere. `scripts/site_screens.py` leaves the same apps out of the pack.
+fn hidden_slugs(spec: &Data) -> Vec<String> {
+    let map = super::apps::site_map();
+    spec.apps.iter().filter(|a| !super::apps::package_is_linked(&map, &a.package)).map(|a| a.slug.clone()).collect()
+}
+
+fn load_with(root: &Path, spec: &Data, hidden: &[String]) -> Result<Vec<AppScreens>, Vec<String>> {
     let mut apps = Vec::new();
     let mut problems = Vec::new();
     for app in &spec.apps {
         // An app that no page shows (the forge views: the source of a picture of /ci) has no folder.
         if !app.has_pages() {
+            continue;
+        }
+        if hidden.contains(&app.slug) {
+            let pictures = fs::read_dir(root.join(&app.slug))
+                .map(|rd| rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "webp")).count())
+                .unwrap_or(0);
+            if pictures > 0 {
+                problems.push(format!("{}: {pictures} picture(s) of an app the site map hides, the site shows them nowhere", app.slug));
+            }
             continue;
         }
         match check_app(&root.join(&app.slug)) {

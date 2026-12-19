@@ -1146,6 +1146,55 @@ class Runs(unittest.TestCase):
         self.assertIn("FAIL docs desktop-1: exit 0, 0 picture(s)", err)
 
 
+class HiddenApps(unittest.TestCase):
+    MAP = textwrap.dedent("""
+        [[front_app]]
+        name = "Workspace"
+        package = "AzWorkspace"
+        slug = "workspace"
+        suite = true
+
+        [[app_group]]
+        title = "Tools"
+        [[app_group.app]]
+        package = "AzDocs"
+        name = "Docs"
+        [[app_group.app]]
+        package = "AzMail"
+        name = "Mail"
+        linked = false
+    """)
+
+    def site_map(self, d):
+        path = pathlib.Path(d) / "site_map.toml"
+        path.write_text(self.MAP, encoding="utf-8")
+        return path
+
+    def test_the_apps_of_the_site_map_file_decide_which_apps_are_shown(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ss.shown_packages(self.site_map(d)), {"AzWorkspace", "AzDocs"})
+
+    def test_the_scenes_of_a_hidden_app_make_no_site_picture(self):
+        m = small()
+        for app in m["app"]:
+            app["package"] = "AzOther"
+        m["app"][0]["package"] = "AzDocs"
+        hidden = dict(m["app"][0], package="AzErp", slug="erp", name="Erp")
+        m = dict(m, app=m["app"] + [hidden])
+        with tempfile.TemporaryDirectory() as d:
+            kept, left_out = ss.without_hidden_apps(m, self.site_map(d))
+        self.assertEqual(left_out, ["erp"] + [a["slug"] for a in m["app"][1:-1]])
+        self.assertEqual([a["slug"] for a in kept["app"]], [m["app"][0]["slug"]])
+        self.assertFalse([1 for app, _ in ss.scenes_of(kept) if app["slug"] == "erp"])
+
+    def test_the_scene_data_of_the_site_hides_the_apps_the_owner_hid(self):
+        kept, left_out = ss.without_hidden_apps(ss.load())
+        for slug in ("erp", "term", "maps", "news", "player"):
+            self.assertIn(slug, left_out)
+            self.assertNotIn(slug, [a["slug"] for a in kept["app"]])
+        self.assertIn("docs", [a["slug"] for a in kept["app"]])
+
+
 class LintAppOps(unittest.TestCase):
     def test_the_ops_of_an_app_are_known_whatever_its_constants_are_called(self):
         # AzCode names them STATE_OP, COMMAND_OP; AzMeet OP_LOAD_SAMPLE; AzContacts LOAD_SAMPLE.

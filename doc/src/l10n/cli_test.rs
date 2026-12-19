@@ -84,3 +84,32 @@ fn a_value_of_a_pages_file_that_was_edited_by_hand_fails_the_check() {
     std::fs::write(l10n.join("en").join("pages-docs.ftl"), format!("{key} = Read the guide first.\n")).unwrap();
     check(dir.path()).unwrap();
 }
+
+#[test]
+fn a_relative_site_folder_is_relative_to_the_folder_the_tool_started_in() {
+    let start = Path::new("/work/start");
+    assert_eq!(site_folder(Some(start), "doc/target/deploy"), Path::new("/work/start/doc/target/deploy"));
+    assert_eq!(site_folder(Some(start), "/abs/site"), Path::new("/abs/site"));
+    assert_eq!(site_folder(None, "built"), Path::new("built"));
+}
+
+#[test]
+fn a_site_folder_that_is_missing_is_an_error_with_its_name() {
+    let dir = checkout(None, None);
+    let start = tempfile::tempdir().unwrap();
+    for verb in [&["sync-pages", "--site", "built"][..], &["audit", "--site", "built"][..], &["build", "--site", "built"][..]] {
+        let why = run(verb, dir.path(), Some(start.path())).unwrap_err().to_string();
+        assert!(why.contains("built") && why.contains("is missing"), "{why}");
+    }
+}
+
+#[test]
+fn a_relative_site_folder_is_read_from_the_start_folder() {
+    let dir = checkout(None, None);
+    let start = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(start.path().join("built")).unwrap();
+    std::fs::write(start.path().join("built/index.html"), "<html><body><main><p>A sentence of the page.</p></main><footer>end</footer></body></html>").unwrap();
+    let english = Catalog::load_dir("en", &dir.path().join("doc").join("l10n").join("en")).unwrap();
+    let pages = super::super::pages::read_site(&site_folder(Some(start.path()), "built"), &english).unwrap();
+    assert_eq!(pages.len(), 1);
+}

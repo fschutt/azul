@@ -100,7 +100,14 @@ pub fn is_listed(map: &SiteMap, app: &App) -> bool {
 /// An app that is not linked keeps its name in the menus as plain text, and its pages are written like those
 /// of a hidden demo.
 pub fn is_linked(map: &SiteMap, app: &App) -> bool {
-    suite_of(map, app).is_some() || (is_listed(map, app) && map.is_app_linked(&app.package))
+    package_is_linked(map, &app.package)
+}
+
+/// [`is_linked`] for a package name: the screenshot data names apps by package, and a package of it may be missing from the
+/// demo list.
+pub fn package_is_linked(map: &SiteMap, package: &str) -> bool {
+    map.suite_app().is_some_and(|s| s.package == package)
+        || (map.app_groups.iter().any(|g| g.apps.iter().any(|a| a.package == package)) && map.is_app_linked(package))
 }
 
 /// The apps of a group with the name the menu shows, as the demo list has them. A package that
