@@ -7,14 +7,44 @@ fn free_port() -> u16 {
     socket.local_addr().unwrap().port()
 }
 
+/// Binds an endpoint on a port that `pick` names. Another program may take the port between the pick and the bind, so a port
+/// that is taken is picked again, up to ten times; the port and the endpoint come back together.
+async fn bind_free(pick: &mut dyn FnMut() -> u16) -> (Bound, u16) {
+    let mut last = String::new();
+    for _ in 0..10 {
+        let port = pick();
+        match bind_at(&Identity::generate().unwrap(), None, Lan::Off, port).await {
+            Ok(bound) => return (bound, port),
+            Err(why) => last = why,
+        }
+    }
+    panic!("ten ports in a row were taken: {last}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fixed_port_is_the_port_of_the_endpoint_and_a_second_bind_on_it_says_which() {
-    let port = free_port();
-    let first = bind_at(&Identity::generate().unwrap(), None, Lan::Off, port).await.unwrap();
+    let (first, port) = bind_free(&mut free_port).await;
     assert_eq!(port_of(&first.endpoint), Some(port));
     let why = bind_at(&Identity::generate().unwrap(), None, Lan::Off, port).await.err().expect("the port is taken");
     assert!(why.contains(&format!("UDP port {port}")) && why.contains("azci set port"), "{why}");
     first.endpoint.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_port_that_another_socket_took_after_the_pick_is_picked_again() {
+    let holder = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let taken = holder.local_addr().unwrap().port();
+    let mut picks = vec![free_port(), taken];
+    let mut tries = 0;
+    let (bound, port) = bind_free(&mut || {
+        tries += 1;
+        picks.pop().unwrap()
+    })
+    .await;
+    assert_eq!(tries, 2, "the first pick was taken, the second one was free");
+    assert_ne!(port, taken);
+    assert_eq!(port_of(&bound.endpoint), Some(port));
+    bound.endpoint.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
