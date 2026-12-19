@@ -404,6 +404,17 @@ impl<'a> Cloudflare<'a> {
         self.send_batches(zone_id, ids, &[])
     }
 
+    /// Adds one TXT record `fqdn` with the text `text` and the comment [`COMMENT`], beside every record that stands at that name: the
+    /// proof of a certificate authority (`_acme-challenge.HOST`), where several texts may stand at once. Nothing is read or replaced.
+    ///
+    /// # Errors
+    ///
+    /// As [`Cloudflare::apply`].
+    pub fn add_txt(&self, zone_id: &str, fqdn: &str, text: &str, ttl: u32) -> Outcome<()> {
+        let body = json!({ "type": "TXT", "name": fqdn, "ttl": ttl, "comment": COMMENT, "content": text });
+        self.send_batches(zone_id, &[], &[body])
+    }
+
     /// Sends the deletes and the creates in as few batch calls as the cap allows: the deletes
     /// first, then the creates (Cloudflare runs a batch in that order). A short plan is ONE call.
     fn send_batches(&self, zone_id: &str, deletes: &[String], posts: &[Value]) -> Outcome<()> {

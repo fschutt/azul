@@ -67,7 +67,36 @@ pub struct Env {
     /// Seconds since 1970 now.
     pub now: u64,
     /// Reads at most this many bytes of the standard input (`--token -`); none in the tests.
-    pub stdin: Option<fn(usize) -> std::io::Result<Vec<u8>>>,
+    pub stdin: Option<Input>,
+    /// The base address of the Cloudflare API on the loopback (`http://127.0.0.1:PORT/client/v4`), for a program that runs the local
+    /// stack of the testbeds; the real API when none. The command line never sets it.
+    pub cloudflare_api: Option<String>,
+}
+
+/// What `--token -` reads: at most the given number of bytes of the standard input of this program, or, in a program that calls [`run`]
+/// itself (AzWorkspace), the token it holds in memory. So the token never stands in the arguments or in the environment of a program.
+#[derive(Clone)]
+pub struct Input(Arc<dyn Fn(usize) -> std::io::Result<Vec<u8>> + Send + Sync>);
+
+impl Input {
+    pub fn new(read: impl Fn(usize) -> std::io::Result<Vec<u8>> + Send + Sync + 'static) -> Input {
+        Input(Arc::new(read))
+    }
+
+    /// At most `cap` bytes.
+    ///
+    /// # Errors
+    ///
+    /// The error of the reader.
+    pub fn read(&self, cap: usize) -> std::io::Result<Vec<u8>> {
+        (self.0)(cap)
+    }
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Input")
+    }
 }
 
 /// The variables of the environment, as name and value. Kept in memory only; a printout of them shows the names.
@@ -733,7 +762,7 @@ fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
 }
 
 /// The flags that only mean something with `--acme`.
-static ACME_ONLY_FLAGS: [&str; 11] = ["staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "network"];
+static ACME_ONLY_FLAGS: [&str; 13] = ["staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "dns-01", "token", "network"];
 
 /// Where a certificate goes.
 enum CertTarget<'a> {
@@ -797,13 +826,20 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     }
     let host = cert_host(parsed)?.ok_or_else(|| Failure::usage("cert --acme: say the host the certificate is for: azproxy cert HOST --acme --network NAME"))?;
     let target = cert_target(parsed)?;
-    if parsed.has("dns-hook") {
+    if parsed.has("dns-hook") && parsed.has("dns-01") {
+        return Err(Failure::usage("cert: give --dns-hook or --dns-01, not both"));
+    }
+    if parsed.has("dns-hook-env") && !parsed.has("dns-hook") {
+        return Err(Failure::usage("cert: --dns-hook-env goes with --dns-hook"));
+    }
+    if parsed.has("token") && !parsed.has("dns-01") {
+        return Err(Failure::usage("cert: --token goes with --dns-01 cloudflare"));
+    }
+    if parsed.has("dns-hook") || parsed.has("dns-01") {
         return cert_dns_command(parsed, env, host, &target, out, err);
     }
-    for flag in ["dns-wait", "dns-hook-env"] {
-        if parsed.has(flag) {
-            return Err(Failure::usage(format!("cert: --{flag} goes with --dns-hook")));
-        }
+    if parsed.has("dns-wait") {
+        return Err(Failure::usage("cert: --dns-wait goes with --dns-hook or --dns-01"));
     }
     let home = home_of(env)?;
     let ask = acme_ask(parsed, env, host)?;
@@ -831,11 +867,17 @@ fn cert_acme_remote(_home: &Home, _scope: acme_owner::Scope<'_>, _ask: &acme_own
     Err(no_ssh())
 }
 
-/// `cert HOST --acme --dns-hook COMMAND`: the certificate is asked for from this computer with the proof `dns-01` and put on the servers
-/// as a file; it is not renewed by itself, and the words say so.
+/// `cert HOST --acme --dns-hook COMMAND` or `--dns-01 cloudflare --token -`: the certificate is asked for from this computer with the
+/// proof `dns-01` and put on the servers as a file; it is not renewed by itself, and the words say so.
 fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
+    // The token is read first, before anything is asked or changed.
+    let dns_transport = UreqTransport::new();
+    let mut proof = match parsed.value("dns-01") {
+        Some(provider) => Some(dns_01_proof(provider, parsed, env, &dns_transport)?),
+        None => None,
+    };
     let home = home_of(env)?;
     let scope = match target {
         CertTarget::Root(_) => "root",
@@ -851,7 +893,11 @@ fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<
         Some(program) => Some(acme::CommandHook::from_flags(program, &parsed.values("dns-hook-env"), &|name| env.vars.get(name))?),
         None => None,
     };
-    let dns = hook.as_mut().map(|hook| hook as &mut dyn acme::DnsHook);
+    let dns = match (hook.as_mut(), proof.as_mut()) {
+        (Some(hook), _) => Some(hook as &mut dyn acme::DnsHook),
+        (None, Some(proof)) => Some(&mut **proof as &mut dyn acme::DnsHook),
+        (None, None) => None,
+    };
     let transport = acme_connect(&home, env.now)(&request.settings.directory).map_err(|why| acme_owner::no_transport(&why))?;
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
     let obtained = acme::obtain(&home, &request, &*transport, dns, &mut azul_crypto::rng::OsRng, &sleep, err)?;
@@ -871,8 +917,23 @@ fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<
             networks::for_each(&net, "proxies took the certificate", out, err, &mut |member, out, err| cert_proxy(member, Some(host), &obtained.bundle, &loaded, env, out, err))
         }
     };
-    say(out, &format!("This certificate came by the DNS proof and is a file on the servers: nothing renews it by itself. Run this command again before it runs out ({left} days from now). The proof over HTTP (without --dns-hook) is renewed by the servers themselves.\n"))?;
+    say(out, &format!("This certificate came by the DNS proof and is a file on the servers: nothing renews it by itself. Run this command again before it runs out ({left} days from now). The proof over HTTP (without --dns-hook or --dns-01) is renewed by the servers themselves.\n"))?;
     Ok(status)
+}
+
+/// The proof of `--dns-01 PROVIDER` (Cloudflare only), with the token of `--token -`.
+#[cfg(feature = "install")]
+fn dns_01_proof<'a>(provider: &str, parsed: &Parsed, env: &Env, transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
+    if provider != "cloudflare" {
+        return Err(Failure::usage(format!("cert: --dns-01 takes cloudflare, not {provider}; for another DNS host give --dns-hook COMMAND")));
+    }
+    let token = dns_token(parsed, env)?.ok_or_else(|| Failure::usage("cert: --dns-01 cloudflare needs the token of the zone: --token - < FILE"))?;
+    Ok(Box::new(crate::steer::CloudflareProof::new(transport, cloudflare_endpoints(env), token)))
+}
+
+#[cfg(not(feature = "install"))]
+fn dns_01_proof<'a>(_provider: &str, _parsed: &Parsed, _env: &Env, _transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
+    Err(no_ssh())
 }
 
 fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -1235,6 +1296,15 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     Ok(if brought == exit::OK { changed } else { brought })
 }
 
+/// Where the calls to Cloudflare go: the real API, or the loopback base that [`Env::cloudflare_api`] names.
+#[cfg(feature = "install")]
+fn cloudflare_endpoints(env: &Env) -> azworkspace_core::cloudflare::Endpoints {
+    match env.cloudflare_api.as_deref() {
+        Some(base) => azworkspace_core::cloudflare::Endpoints::local(base),
+        None => azworkspace_core::cloudflare::Endpoints::production(),
+    }
+}
+
 /// The token of the DNS host from `--token -`: read from the standard input once, at the start of the command, before anything is
 /// changed. Only `-` is taken, so a token never stands in the arguments, and it is never put into the environment of another program.
 #[cfg(feature = "install")]
@@ -1243,8 +1313,8 @@ fn dns_token(parsed: &Parsed, env: &Env) -> Result<Option<azworkspace_core::stal
     if value != "-" {
         return Err(Failure::usage("--token takes - only: the token comes on the standard input, --token - < FILE"));
     }
-    let read = env.stdin.ok_or_else(|| Failure::usage("--token -: this program has no standard input to read"))?;
-    let bytes = read(crate::steer::TOKEN_MAX + 1).map_err(|error| Failure::io("the standard input", &error))?;
+    let read = env.stdin.as_ref().ok_or_else(|| Failure::usage("--token -: this program has no standard input to read"))?;
+    let bytes = read.read(crate::steer::TOKEN_MAX + 1).map_err(|error| Failure::io("the standard input", &error))?;
     crate::steer::read_token(bytes).map(Some)
 }
 
@@ -1339,7 +1409,7 @@ fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &cr
     let transport = UreqTransport::new();
     let mut write = |name: &str, wanted: &[(std::net::IpAddr, String)]| -> Result<String, Failure> {
         let token = token.cloned().ok_or_else(|| Failure::usage("--token -: no token"))?;
-        crate::steer::write_records(&transport, azworkspace_core::cloudflare::Endpoints::production(), token, name, wanted).map(|wrote| wrote.line())
+        crate::steer::write_records(&transport, cloudflare_endpoints(env), token, name, wanted).map(|wrote| wrote.line())
     };
     let writer: Option<crate::steer::Writer<'_>> = if token.is_some() { Some(&mut write) } else { None };
     crate::steer::after_change(home, network, list, dns, writer, out)?;

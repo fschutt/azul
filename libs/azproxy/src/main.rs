@@ -47,7 +47,8 @@ fn main() {
         vars: Vars::new(std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect()),
         resolve: None,
         now: clock::now(),
-        stdin: Some(read_stdin),
+        stdin: Some(cli::Input::new(read_stdin)),
+        cloudflare_api: None,
     };
     let (mut out, mut err) = standard_streams();
     let code = cli::run(&args, &env, &mut out, &mut err);

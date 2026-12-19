@@ -10,7 +10,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn env(dir: &TempDir) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, cloudflare_api: None }
 }
 
 fn go(env: &Env, line: &str) -> (i32, String, String) {
@@ -737,7 +737,7 @@ mod cert_acme {
         let dir = TempDir::new("azproxy-cli");
         let env = env(&dir);
         let root = dir.path().join("lib");
-        for flag in ["--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--network main"] {
+        for flag in ["--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--dns-01 cloudflare", "--token -", "--network main"] {
             let (code, out, err) = go(&env, &format!("cert --root {} --cert /nonexistent --key /nonexistent {flag}", root.display()));
             let name = flag.split(' ').next().unwrap();
             assert_eq!(code, 64, "{flag}: {err}");
@@ -762,6 +762,12 @@ mod cert_acme {
             ("cert example.test --acme --network main --site other.test".to_string(), "the host is example.test and --site says other.test"),
             ("cert example.test --acme --network main --dns-wait 5".to_string(), "--dns-wait goes with --dns-hook"),
             ("cert example.test --acme --network main --dns-hook-env TOKEN".to_string(), "--dns-hook-env goes with --dns-hook"),
+            ("cert example.test --acme --network main --dns-01 cloudflare --dns-hook-env TOKEN".to_string(), "--dns-hook-env goes with --dns-hook"),
+            ("cert example.test --acme --network main --token -".to_string(), "--token goes with --dns-01 cloudflare"),
+            ("cert example.test --acme --network main --dns-hook ./hook.sh --dns-01 cloudflare".to_string(), "give --dns-hook or --dns-01, not both"),
+            ("cert example.test --acme --network main --dns-01 route53 --token -".to_string(), "--dns-01 takes cloudflare, not route53"),
+            ("cert example.test --acme --network main --dns-01 cloudflare".to_string(), "--dns-01 cloudflare needs the token of the zone"),
+            ("cert example.test --acme --network main --dns-01 cloudflare --token -".to_string(), "no standard input to read"),
             ("cert example.test --acme --network main --dns-hook hook.sh".to_string(), "not looked up in PATH"),
             ("cert example.test --acme --network main --dns-hook ./hook.sh --dns-hook-env AZPROXY_NO_SUCH_VARIABLE_7".to_string(), "no variable AZPROXY_NO_SUCH_VARIABLE_7"),
             ("cert example.test --acme --network main --wait 0".to_string(), "--wait is from 1 to"),
@@ -2078,13 +2084,19 @@ fn the_dns_token_comes_on_the_standard_input_and_is_checked_before_anything_is_d
     assert!(err.contains("--token takes - only") && !err.contains("tok-very"), "{err}");
     let (code, _, err) = go(&plain, "install --ssh root@203.0.113.7 --network main --token -");
     assert_eq!(code, 64, "{err}");
-    let with = Env { stdin: Some(token_in), ..plain.clone() };
+    let with = Env { stdin: Some(Input::new(token_in)), ..plain.clone() };
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --token -");
     assert_eq!(code, 64);
     assert!(err.contains("give --network NAME"), "{err}");
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --network main --token -");
     assert_eq!(code, 64);
     assert!(err.contains("has no DNS name yet"), "{err}");
+    // A program that calls run itself (AzWorkspace) hands over the token it holds in memory: no file, no argument, no variable.
+    let held = b"tok-in-memory\n".to_vec();
+    let memory = Env { stdin: Some(Input::new(move |cap| Ok(held.iter().copied().take(cap).collect()))), ..plain.clone() };
+    let (code, _, err) = go(&memory, "install --ssh root@203.0.113.7 --network main --token -");
+    assert_eq!(code, 64);
+    assert!(err.contains("has no DNS name yet") && !err.contains("tok-in-memory"), "{err}");
     let (code, _, err) = go(&with, "remove web --token -");
     assert_eq!(code, 64);
     assert!(err.contains("give --yes") && !err.contains("tok-very"), "{err}");
