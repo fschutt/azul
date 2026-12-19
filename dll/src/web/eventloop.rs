@@ -199,7 +199,29 @@ pub struct EventloopState {
     /// Latest viewport size in CSS pixels from `Resize` dispatches (`0` until first resize).
     pub viewport_w: u32,
     pub viewport_h: u32,
+
+    // Requests the host answers (B3 R4)
+    /// `WebAssembly.Table` slot of the lifted `AzRequest_hostAnswer` module, set by
+    /// [`AzStartup_setRequestEntries`]; `0` = not loaded.
+    pub request_answer_table_idx: u32,
+    /// `WebAssembly.Table` slot of the lifted `AzRequest_pump` module; `0` = not loaded.
+    pub request_pump_table_idx: u32,
+    /// Lazily allocated, zeroed [`EVENT_BYTES_LEN`] buffer handed to the pump as the resumes'
+    /// `CallbackInfo` (the web has no window to describe; see `request_entry`).
+    pub request_info_ptr: u32,
+    /// `REQUEST_STATUS_*` bits of the last call that ran the pump ([`AzStartup_getRequestStatus`]).
+    pub request_status: u32,
 }
+
+/// [`EventloopState::request_status`] bit: the last [`AzStartup_answer`] reached a request that
+/// was waiting for it.
+pub const REQUEST_STATUS_ANSWERED: u32 = 1;
+/// [`EventloopState::request_status`] bit: a resume returned no valid `Update`. Its function is
+/// not among the lifted pump's indirect targets (an unmatched dispatch returns garbage).
+pub const REQUEST_STATUS_PUMP_FAILED: u32 = 2;
+/// [`EventloopState::request_status`] bit: the page loaded no request entries
+/// ([`AzStartup_setRequestEntries`] was not called), so the answer went nowhere.
+pub const REQUEST_STATUS_NO_ENTRIES: u32 = 4;
 
 // Host imports satisfied by JS at instantiation time (loader.js).
 
@@ -314,6 +336,10 @@ pub unsafe extern "C" fn AzStartup_init(_json_ptr: u32, _json_len: u32) -> u32 {
         focused_node_idx: u32::MAX,
         viewport_w: 0,
         viewport_h: 0,
+        request_answer_table_idx: 0,
+        request_pump_table_idx: 0,
+        request_info_ptr: 0,
+        request_status: 0,
     });
     Box::into_raw(state) as usize as u32
 }
@@ -1393,14 +1419,25 @@ pub unsafe extern "C" fn AzStartup_dispatchEvent(
             }
             i += 1;
         }
-    } else {
-        // Pointer miss: skip invocation and emit zero patches.
-        core::ptr::write_unaligned(out_len_ptr as usize as *mut u32, 0);
-        return 0;
     }
+    // A pointer miss invokes nothing; `update` stays 0 and only the pump below can change it.
 
-    // On `RefreshDom`, encode a `SetText` TLV patch from the updated `u32` at
-    // `state.model_ptr` for `display_text_node_idx` and return `(patch_ptr, patch_len)`.
+    // Synchronous completions: a request the callback issued and that completed at once (a kind
+    // the host cannot serve is answered with `decode(&[], false)` straight away) resumes now,
+    // after the callback returned, never inside it.
+    s.request_status = 0;
+    let pumped = run_request_pump(s);
+    if pumped > update {
+        update = pumped;
+    }
+    finish_with_update(s, update, out_len_ptr)
+}
+
+/// Turns the strongest `Update` of a call into its patches: on `RefreshDom`, a `SetText` TLV patch
+/// from the updated `u32` at `state.model_ptr` for `display_text_node_idx` (returns the patch
+/// pointer and writes its length); otherwise no patches, and `update` goes into `*out_len_ptr` so JS
+/// can log it. The same tail for a dispatch, an answer and a pump.
+unsafe fn finish_with_update(s: &mut EventloopState, update: u32, out_len_ptr: u32) -> u32 {
     if update >= UPDATE_REFRESH_DOM && s.model_ptr != 0 && s.display_text_node_idx != u32::MAX {
         // Lazy-allocate the patch buffer (32 bytes covers any
         // SetText: 9 header + ≤10 ASCII digits + slack).
@@ -1419,4 +1456,123 @@ pub unsafe extern "C" fn AzStartup_dispatchEvent(
     // No patches — surface `update` so JS can log it.
     core::ptr::write_unaligned(out_len_ptr as usize as *mut u32, update);
     0
+}
+
+// Requests the host answers (B3 R4).
+//
+// The request queue is a static of the lifted app image, and mini is a lift of its own: mini must
+// not touch `azul_layout::request` itself. It only forwards, through the shared table, to the two
+// lifted entries of `super::request_entry` and turns their `Update` into patches like a dispatch.
+// Both entries have the table type of `__az_call_indirect`, `(i64, i64, i32) -> i32`.
+
+/// Tells mini the table slots of the lifted request entries (`AzRequest_hostAnswer`,
+/// `AzRequest_pump`). `0` leaves an entry unloaded.
+#[no_mangle]
+pub unsafe extern "C" fn AzStartup_setRequestEntries(
+    state: u32,
+    answer_table_idx: u32,
+    pump_table_idx: u32,
+) {
+    if state == 0 {
+        return;
+    }
+    let s = &mut *(state as usize as *mut EventloopState);
+    s.request_answer_table_idx = answer_table_idx;
+    s.request_pump_table_idx = pump_table_idx;
+}
+
+/// The `REQUEST_STATUS_*` bits of the last [`AzStartup_answer`], [`AzStartup_pump`] or dispatch.
+#[no_mangle]
+pub unsafe extern "C" fn AzStartup_getRequestStatus(state: u32) -> u32 {
+    if state == 0 {
+        return 0;
+    }
+    (*(state as usize as *const EventloopState)).request_status
+}
+
+/// Runs the lifted pump once (it drains the queue in rounds itself) and returns the strongest
+/// `Update` of the resumes it ran; a resume that returned no valid `Update` sets
+/// [`REQUEST_STATUS_PUMP_FAILED`] and counts as `DoNothing`.
+unsafe fn run_request_pump(s: &mut EventloopState) -> u32 {
+    if s.request_pump_table_idx == 0 {
+        return 0;
+    }
+    if s.request_info_ptr == 0 {
+        s.request_info_ptr = AzStartup_alloc(EVENT_BYTES_LEN);
+        if s.request_info_ptr == 0 {
+            return 0;
+        }
+    }
+    // An empty `CallbackInfo` for every resume: no window, no hit node, no cursor.
+    core::ptr::write_bytes(
+        s.request_info_ptr as usize as *mut u8,
+        0,
+        EVENT_BYTES_LEN as usize,
+    );
+    let raw = __az_call_indirect(s.request_pump_table_idx, 0, 0, s.request_info_ptr);
+    if raw & super::request_entry::REQUEST_PUMP_FAILED != 0 {
+        s.request_status |= REQUEST_STATUS_PUMP_FAILED;
+    }
+    let update = raw & !super::request_entry::REQUEST_PUMP_FAILED;
+    if update > UPDATE_REFRESH_DOM_ALL_WINDOWS {
+        // the pump itself came back with garbage: its module is not what the loader put there
+        s.request_status |= REQUEST_STATUS_PUMP_FAILED;
+        return 0;
+    }
+    update
+}
+
+/// The host's answer to the request `request_id`: `answer_len` bytes at `answer_ptr` (the page
+/// wrote them into linear memory), `ok = 0` when it had no handler or the handler failed. Hands
+/// them to the lifted `AzRequest_hostAnswer`, runs the pump and returns the patches like
+/// [`AzStartup_dispatchEvent`] (pointer, length in `*out_len_ptr`).
+///
+/// An answer for an id that is not waiting changes nothing ([`REQUEST_STATUS_ANSWERED`] stays clear).
+#[no_mangle]
+pub unsafe extern "C" fn AzStartup_answer(
+    state: u32,
+    request_id: u64,
+    answer_ptr: u32,
+    answer_len: u32,
+    ok: u32,
+    out_len_ptr: u32,
+) -> u32 {
+    if state == 0 || out_len_ptr == 0 {
+        return 0;
+    }
+    let s = &mut *(state as usize as *mut EventloopState);
+    s.request_status = 0;
+    if s.request_answer_table_idx == 0 {
+        s.request_status = REQUEST_STATUS_NO_ENTRIES;
+        core::ptr::write_unaligned(out_len_ptr as usize as *mut u32, 0);
+        return 0;
+    }
+    let (answer_ptr, answer_len) = if answer_ptr == 0 { (0, 0) } else { (answer_ptr, answer_len) };
+    let answered = __az_call_indirect(
+        s.request_answer_table_idx,
+        request_id,
+        super::request_entry::pack_answer_bytes(answer_ptr, answer_len),
+        u32::from(ok != 0),
+    );
+    if answered != 0 {
+        s.request_status |= REQUEST_STATUS_ANSWERED;
+    }
+    let update = run_request_pump(s);
+    finish_with_update(s, update, out_len_ptr)
+}
+
+/// Runs the pump outside any event (a page that wants deferred completions delivered) and returns
+/// the patches like [`AzStartup_dispatchEvent`].
+#[no_mangle]
+pub unsafe extern "C" fn AzStartup_pump(state: u32, out_len_ptr: u32) -> u32 {
+    if state == 0 || out_len_ptr == 0 {
+        return 0;
+    }
+    let s = &mut *(state as usize as *mut EventloopState);
+    s.request_status = 0;
+    if s.request_pump_table_idx == 0 {
+        s.request_status = REQUEST_STATUS_NO_ENTRIES;
+    }
+    let update = run_request_pump(s);
+    finish_with_update(s, update, out_len_ptr)
 }

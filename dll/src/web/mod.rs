@@ -16,6 +16,7 @@ pub mod lift_settings;
 pub mod loader_js;
 #[cfg(feature = "web-transpiler-static")]
 pub mod native_remill;
+pub mod request_entry;
 pub mod server;
 #[cfg(feature = "web-transpiler")]
 pub mod symbol_table;
@@ -107,7 +108,31 @@ eventloop_symbols![
     AzStartup_setAutoVirtualizeThreshold,
     AzStartup_getAutoVirtualizeThreshold,
     AzStartup_setVirtualViewProvider,
+    // B3 R4: requests the host answers. Mini forwards to the lifted request entries
+    // (`request_entry`) through the table and patches like a dispatch.
+    AzStartup_setRequestEntries,
+    AzStartup_answer,
+    AzStartup_pump,
+    AzStartup_getRequestStatus,
 ];
+
+/// The request entries (`request_entry`) every web build lifts with the app, each as a module of
+/// its own under `/az/cb/<name>.<hash>.wasm`: `(name, callback kind of its wrapper)`. The loader
+/// finds them by name in the manifest's `callbacks`.
+pub const REQUEST_ENTRIES: [(&str, &str); 2] = [
+    ("AzRequest_hostAnswer", "RequestHostAnswer"),
+    ("AzRequest_pump", "RequestPump"),
+];
+
+/// The in-process address of a [`REQUEST_ENTRIES`] function (`fn as usize`, which also keeps the
+/// export in a statically linked binary).
+fn request_entry_addr(name: &str) -> Option<usize> {
+    match name {
+        "AzRequest_hostAnswer" => Some(request_entry::AzRequest_hostAnswer as usize),
+        "AzRequest_pump" => Some(request_entry::AzRequest_pump as usize),
+        _ => None,
+    }
+}
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -724,6 +749,48 @@ pub fn lift_layout_callbacks(
     out
 }
 
+/// Lifts the [`REQUEST_ENTRIES`] into one module each, served like a callback under `/az/cb/`.
+/// Every web build has them, whether the app issues requests or not: the loader puts them into
+/// the table and tells mini their slots (`AzStartup_setRequestEntries`). A failed lift is a no-op
+/// module with `is_client_side = false`, which the loader leaves out of the table.
+pub fn lift_request_entries(settings: &WebLiftSettings) -> Vec<CallbackWasm> {
+    let transpiler = transpiler::default_transpiler(settings);
+    let transpiler_available = transpiler.is_available();
+    let mut out = Vec::with_capacity(REQUEST_ENTRIES.len());
+    for (name, kind) in REQUEST_ENTRIES {
+        let Some(addr) = request_entry_addr(name) else {
+            continue;
+        };
+        let sym = resolve_fn_ptr(addr);
+        let (wasm_bytes, is_client_side, used_boundaries) = lift_or_noop(
+            transpiler.as_ref(),
+            transpiler_available,
+            name,
+            sym.addr,
+            sym.size,
+            kind,
+        );
+        eprintln!(
+            "[azul-web]   request entry: {:<24} addr=0x{:016x} wasm={} client_side={}",
+            name,
+            sym.addr,
+            wasm_bytes.len(),
+            is_client_side,
+        );
+        out.push(CallbackWasm {
+            // the served name is the entry's own, whatever the symbol table calls it
+            name: name.to_string(),
+            content_hash: fnv1a64_hex(&wasm_bytes),
+            fn_addr: sym.addr,
+            fn_size: sym.size,
+            wasm_bytes,
+            is_client_side,
+            used_boundaries,
+        });
+    }
+    out
+}
+
 /// Lifts `EVENTLOOP_SYMBOLS` and `extra_roots` into `azul-mini.wasm`, falling back to the 8-byte stub on failure.
 fn lift_eventloop_mini_wasm(
     extra_roots: &[(String, usize, usize)],
@@ -996,6 +1063,9 @@ pub fn run_web(
             cb.name, cb.fn_addr, cb.fn_size, cb.content_hash
         );
     }
+
+    // Phase C-request: the request entries (B3 R4), served next to the widget callbacks.
+    cb_wasms.extend(lift_request_entries(&lift_settings));
 
     // Phase C-layout: lift unique layout callbacks served at `/az/layout/<name>.<hash>.wasm`.
     let unique_layout_callbacks: Vec<LayoutCallback> = {

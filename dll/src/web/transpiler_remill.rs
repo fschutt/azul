@@ -161,6 +161,37 @@ pub enum Pcs {
     /// as `(lo = refany_ptr, hi = 0)`). Stores `lo` directly into `state_byte_offset` and
     /// discards `hi` rather than spilling and adding a second indirection (which `ByValCopyPtr` would).
     PtrFromPairLo { state_byte_offset: u64 },
+    /// One `i64` wasm parameter carrying two 32-bit arguments: the low half zero-extended into
+    /// `lo_offset`, the high half into `hi_offset`. Lets a 4-argument entry keep the table type of
+    /// `__az_call_indirect`, `(i64, i64, i32) -> i32` (`AzRequest_hostAnswer`: pointer and length).
+    SplitI64 { lo_offset: u64, hi_offset: u64 },
+    /// An `i64` wasm parameter the native function does not read: it only keeps the wrapper's
+    /// wasm type equal to the table type its caller uses (`AzRequest_pump`).
+    Ignored64,
+}
+
+/// The wasm parameter types of `sig`'s wrapper, in order (what
+/// `emit_wrapper_args_and_prologue` declares). A wrapper that mini reaches through
+/// `__az_call_indirect` must have `["i64", "i64", "i32"]`.
+#[must_use]
+pub fn wrapper_wasm_params(sig: &CallbackSignature) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for pcs in &sig.args {
+        match pcs {
+            Pcs::GprI64 { .. } | Pcs::SplitI64 { .. } | Pcs::Ignored64 => out.push("i64"),
+            Pcs::GprI64Pair { .. } | Pcs::PtrFromPairLo { .. } | Pcs::ByValCopyPtr { .. } => {
+                out.push("i64");
+                out.push("i64");
+            }
+            Pcs::GprPtr32 { .. } | Pcs::Wreg { .. } => out.push("i32"),
+            Pcs::StackArg { wide, .. } => out.push(if *wide { "i64" } else { "i32" }),
+            Pcs::HiddenPtrReturn { .. } => {}
+        }
+    }
+    if let Some(Pcs::HiddenPtrReturn { .. }) = sig.ret.as_ref() {
+        out.push("i32");
+    }
+    out
 }
 
 /// A callback typedef's full wrapper synthesis info.
@@ -343,6 +374,39 @@ pub fn signature_for_eventloop_fn(name: &str) -> Option<CallbackSignature> {
             args: vec![wreg_arg(0), wreg_arg(1)],
             ret: None,
         }),
+        // B3 R4: requests the host answers.
+        "AzStartup_setRequestEntries" => Some(CallbackSignature {
+            kind: name.to_string(),
+            // (state, answer_table_idx, pump_table_idx) -> ()
+            args: vec![wreg_arg(0), wreg_arg(1), wreg_arg(2)],
+            ret: None,
+        }),
+        "AzStartup_answer" => Some(CallbackSignature {
+            kind: name.to_string(),
+            // (state, request_id: u64, answer_ptr, answer_len, ok, out_len_ptr) -> patches_ptr
+            // Note: 6 args -- on Windows x64 args 4+5 are guest-stack args.
+            args: vec![
+                wreg_arg(0),
+                garg64(1),
+                wreg_arg(2),
+                wreg_arg(3),
+                wreg_arg(4),
+                wreg_arg(5),
+            ],
+            ret: ret_w(),
+        }),
+        "AzStartup_pump" => Some(CallbackSignature {
+            kind: name.to_string(),
+            // (state, out_len_ptr) -> patches_ptr
+            args: vec![wreg_arg(0), wreg_arg(1)],
+            ret: ret_w(),
+        }),
+        "AzStartup_getRequestStatus" => Some(CallbackSignature {
+            kind: name.to_string(),
+            // (state) -> status bits
+            args: vec![wreg_arg(0)],
+            ret: ret_w(),
+        }),
         "AzStartup_buildPatch" => Some(CallbackSignature {
             kind: name.to_string(),
             // (out_buf, out_buf_cap, kind, node_idx, payload_ptr, payload_len) -> total_bytes
@@ -466,6 +530,76 @@ pub fn signature_for_callback_kind(kind: &str) -> CallbackSignature {
             ],
             ret: Some(Pcs::HiddenPtrReturn {
                 x8_offset: pcs::SRET,
+            }),
+        },
+        // B3 R4: `AzRequest_hostAnswer(id: u64, msg: *const u8, len: usize, ok: u32) -> u32`,
+        // reached from mini as `__az_call_indirect(idx, id, (len << 32) | msg, ok)`.
+        "RequestHostAnswer" => CallbackSignature {
+            kind: "RequestHostAnswer".to_string(),
+            args: vec![
+                Pcs::GprI64 {
+                    state_byte_offset: pcs::ARG[0],
+                },
+                Pcs::SplitI64 {
+                    lo_offset: pcs::ARG[1],
+                    hi_offset: pcs::ARG[2],
+                },
+                Pcs::Wreg {
+                    state_byte_offset: pcs::ARG[3],
+                },
+            ],
+            ret: Some(Pcs::Wreg {
+                state_byte_offset: pcs::RET,
+            }),
+        },
+        // B3 R4: `AzRequest_pump(info: *const c_void) -> u32`, reached from mini as
+        // `__az_call_indirect(idx, 0, 0, info)`: the two i64 are only there for the table type.
+        "RequestPump" => CallbackSignature {
+            kind: "RequestPump".to_string(),
+            args: vec![
+                Pcs::Ignored64,
+                Pcs::Ignored64,
+                Pcs::GprPtr32 {
+                    state_byte_offset: pcs::ARG[0],
+                },
+            ],
+            ret: Some(Pcs::Wreg {
+                state_byte_offset: pcs::RET,
+            }),
+        },
+        // B3 R5: `extern "C" fn(RefAny, CallbackInfo, RefAny) -> Update`. The pump calls a resume
+        // through its module's indirect dispatcher (the lifted body), so this wrapper is only the
+        // export of an extra root; it is still the true shape: data, info by pointer, result.
+        "ResumeCallback" => CallbackSignature {
+            kind: "ResumeCallback".to_string(),
+            #[cfg(target_arch = "aarch64")]
+            args: vec![
+                Pcs::GprI64Pair {
+                    lo_offset: pcs::ARG[0],
+                    hi_offset: pcs::ARG[1],
+                },
+                Pcs::GprPtr32 {
+                    state_byte_offset: pcs::ARG[2],
+                },
+                Pcs::GprI64Pair {
+                    lo_offset: pcs::ARG[3],
+                    hi_offset: pcs::ARG[4],
+                },
+            ],
+            #[cfg(target_arch = "x86_64")]
+            args: vec![
+                Pcs::PtrFromPairLo {
+                    state_byte_offset: pcs::ARG[0],
+                },
+                Pcs::GprPtr32 {
+                    state_byte_offset: pcs::ARG[1],
+                },
+                Pcs::PtrFromPairLo {
+                    state_byte_offset: pcs::ARG[2],
+                },
+            ],
+            ret: Some(Pcs::Wreg {
+                state_byte_offset: pcs::RET,
             }),
         },
         _ => {
@@ -595,6 +729,29 @@ fn emit_wrapper_args_and_prologue(sig: &CallbackSignature) -> (String, String) {
                     disp = headroom_disp,
                     reg = state_byte_offset
                 ));
+            }
+            // One i64 carrying two 32-bit args: low half → `lo_offset`, high half → `hi_offset`,
+            // each zero-extended into its 64-bit register slot.
+            Pcs::SplitI64 {
+                lo_offset,
+                hi_offset,
+            } => {
+                params.push(format!("i64 %arg{}", i));
+                prologue.push_str(&format!(
+                    "  ; SplitI64: low half and high half go to two argument registers\n  \
+                     %arg{i}_lo32 = and i64 %arg{i}, 4294967295\n  %arg{i}_hi32 = lshr i64 \
+                     %arg{i}, 32\n  %arg{i}_slo = getelementptr inbounds i8, ptr %state_buf, i64 \
+                     {lo}\n  store i64 %arg{i}_lo32, ptr %arg{i}_slo, align 8\n  %arg{i}_shi = \
+                     getelementptr inbounds i8, ptr %state_buf, i64 {hi}\n  store i64 \
+                     %arg{i}_hi32, ptr %arg{i}_shi, align 8\n",
+                    i = i,
+                    lo = lo_offset,
+                    hi = hi_offset
+                ));
+            }
+            // Declared only, so the wrapper has its caller's wasm type; nothing is stored.
+            Pcs::Ignored64 => {
+                params.push(format!("i64 %arg{}", i));
             }
             // HiddenPtrReturn is only valid as `sig.ret`, not an arg —
             // ignore here; the trailing-arg emission below handles it.
@@ -9497,3 +9654,7 @@ fn run_tool_once(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "transpiler_remill_test.rs"]
+mod transpiler_remill_test;
