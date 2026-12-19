@@ -13,6 +13,11 @@
 //! [`ACCOUNT_FILE`] in the folder of the workspace: it holds no secret, and it is how the window knows
 //! at its start that an account exists without asking the key store anything.
 //!
+//! A sign-in is remembered by the device: the file [`SIGNED_IN_FILE`] beside the account file names the
+//! id of the key that signed in, and nothing secret. The next start of the window reads it (a file, no
+//! key store) and opens signed in; the key store is asked again only by an action that needs the key's
+//! signature. "Sign out" deletes the file.
+//!
 //! The account lives on the device. Nothing here talks to a server.
 
 use std::{
@@ -42,6 +47,10 @@ pub const ACCOUNT_KEY_NAME: &str = "azlin-workspace-account";
 pub const ACCOUNT_FILE: &str = "account.json";
 /// The layout version of [`ACCOUNT_FILE`].
 pub const ACCOUNT_FILE_FMT: u8 = 1;
+/// The file that remembers a sign-in, in the folder of the workspace: the id of the key, no secret.
+pub const SIGNED_IN_FILE: &str = "signed-in.json";
+/// The layout version of [`SIGNED_IN_FILE`].
+pub const SIGNED_IN_FILE_FMT: u8 = 1;
 /// The signature domain of the proof that the key is there: it signs nothing else.
 pub const LOGIN_DOMAIN: &str = "azlin-workspace-login-v1";
 /// The bytes of the challenge a proof signs.
@@ -66,6 +75,17 @@ impl AccountFile {
     pub fn key_id(&self) -> &str {
         &self.public.key_id
     }
+}
+
+/// The file that remembers a sign-in: which key signed in, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedInFile {
+    /// The header every record starts with.
+    pub header: Header,
+    /// The id of the key that signed in, as in the account file.
+    pub key_id: String,
+    /// When it signed in, in seconds since 1970.
+    pub since: u64,
 }
 
 /// An account whose key was proven now.
@@ -159,18 +179,59 @@ pub fn load_file(dir: &Path) -> Outcome<Option<AccountFile>> {
 ///
 /// `azworkspace-login-save-failed` when the folder or the file cannot be written.
 pub fn save_file(dir: &Path, file: &AccountFile, limits: &Limits) -> Outcome<()> {
+    write_json(dir, ACCOUNT_FILE, file, limits)
+}
+
+/// Writes `value` as the file `name` of `dir`: a new file next to the old one, then the rename.
+fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T, limits: &Limits) -> Outcome<()> {
     let failed = || Words::new("azworkspace-login-save-failed").arg("path", dir.display());
-    let json = serde_json::to_vec_pretty(file).map_err(|_| failed())?;
+    let json = serde_json::to_vec_pretty(value).map_err(|_| failed())?;
     if json.len() > MAX_FILE_BYTES.min(limits.saved_file_bytes) {
         return Err(failed());
     }
     azul_storage::durable::create_private_dirs(dir).map_err(|_| failed())?;
-    let temporary = dir.join(format!("{ACCOUNT_FILE}.new"));
+    let temporary = dir.join(format!("{name}.new"));
     let mut out = fs::File::create(&temporary).map_err(|_| failed())?;
     out.write_all(&json).map_err(|_| failed())?;
     out.sync_all().map_err(|_| failed())?;
     drop(out);
-    fs::rename(&temporary, path_in(dir)).map_err(|_| failed())
+    fs::rename(&temporary, dir.join(name)).map_err(|_| failed())
+}
+
+/// Remembers in `dir` that the key `key_id` signed in at `now`.
+///
+/// # Errors
+///
+/// `azworkspace-login-save-failed` when the file cannot be written.
+pub fn remember(dir: &Path, key_id: &str, now: u64, limits: &Limits) -> Outcome<()> {
+    let file = SignedInFile { header: Header::plain(Kind::File, SIGNED_IN_FILE_FMT), key_id: key_id.to_string(), since: now };
+    write_json(dir, SIGNED_IN_FILE, &file, limits)
+}
+
+/// Whether `dir` remembers a sign-in of the account `file`. A missing, unreadable or newer file, or one
+/// that names another key, remembers nothing: the window shows the login. Reads a file only.
+#[must_use]
+pub fn remembered(dir: &Path, file: Option<&AccountFile>) -> bool {
+    let Some(file) = file else { return false };
+    let Ok(bytes) = fs::read(dir.join(SIGNED_IN_FILE)) else { return false };
+    if bytes.len() > MAX_FILE_BYTES {
+        return false;
+    }
+    let Ok(signed) = serde_json::from_slice::<SignedInFile>(&bytes) else { return false };
+    signed.header.accepted(Kind::File, SIGNED_IN_FILE_FMT, &[SUITE_PLAIN]).is_ok() && signed.key_id == file.key_id()
+}
+
+/// "Sign out": `dir` forgets the sign-in. No file is fine.
+///
+/// # Errors
+///
+/// `azworkspace-login-sign-out-failed` when the file is there and cannot be deleted.
+pub fn forget(dir: &Path) -> Outcome<()> {
+    match fs::remove_file(dir.join(SIGNED_IN_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Words::new("azworkspace-login-sign-out-failed").arg("path", dir.display())),
+    }
 }
 
 /// Signs a fresh challenge with `keys` and verifies it with the public half of `file`: the key is the

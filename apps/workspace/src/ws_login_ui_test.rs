@@ -81,11 +81,33 @@ fn a_known_account_is_named_and_a_refusal_and_the_work_have_their_lines() {
 #[test]
 fn the_route_names_the_place_of_the_key() {
     let _english = crate::l10n::in_english();
-    for (route, words) in [
-        (Route::Keyring, "The key stays in this computer's keychain."),
-        (Route::Keystore, "The key stays in this phone's keystore."),
-        (Route::Passkey, "Your browser asks for your passkey."),
+    for (place, words) in [
+        (KeyPlace::Keychain, "The key stays in this Mac's keychain."),
+        (KeyPlace::Keyring, "The key stays in this computer's keyring."),
+        (KeyPlace::Keystore, "The key stays in this phone's keystore."),
+        (KeyPlace::Passkey, "Your browser asks for your passkey."),
     ] {
-        assert_eq!(azul_appkit::l10n::t(ws_login::where_words(route)), words);
+        assert_eq!(azul_appkit::l10n::t(ws_login::where_words(place)), words);
     }
+}
+
+fn texts(dom: &Dom, out: &mut Vec<String>) {
+    if let Some(text) = dom.root.node_type.get_text().into_option() {
+        out.push(text.as_str().to_string());
+    }
+    for child in dom.children.as_slice() {
+        texts(child, out);
+    }
+}
+
+#[test]
+fn a_phone_window_names_the_phone_keystore_whatever_the_device_said_at_the_start() {
+    let _english = crate::l10n::in_english();
+    // the route of the start says a computer; the window is a phone
+    let mut ws = window(true);
+    ws.login.route = Route::Keyring;
+    let mut said = Vec::new();
+    texts(&screen(&ws, &app()), &mut said);
+    assert!(said.iter().any(|t| t == "The key stays in this phone's keystore."), "{said:?}");
+    assert!(!said.iter().any(|t| t.contains("computer") || t.contains("keychain")), "{said:?}");
 }

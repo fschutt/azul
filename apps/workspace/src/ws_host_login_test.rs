@@ -107,3 +107,82 @@ fn a_sample_window_is_signed_in_from_the_start() {
     let ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None);
     assert!(!ws.login.shown());
 }
+
+#[test]
+fn a_remembered_start_opens_signed_in_and_asks_the_keyring_nothing() {
+    let dir = TempDir::new("login-start-remembered");
+    let made = account::create_now(&azworkspace_core::key_store::MemoryKeyStore::new(), 1_800_000_000).expect("an account");
+    account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
+    account::remember(dir.path(), &made.key_id, 1_800_000_000, &Limits::default()).expect("remembered");
+    let (services, gate, person, timer) = counted();
+    let ws = Ws::open(dir.path().to_path_buf(), services);
+    assert!(!ws.login.shown(), "the device remembers the sign-in: the workspace opens");
+    assert_eq!(ws.login.step, Step::Remembered);
+    assert_eq!(ws.login.signed_in_id(), Some(made.key_id.as_str()));
+    assert_eq!(person.inner().operations(), 0, "the keyring of the person was not asked");
+    assert_eq!(timer.inner().operations(), 0, "the keyring of the timer was not asked");
+    assert_eq!((gate.refused(), gate.admitted()), (0, 0), "nothing reached the gate");
+    assert!(!gate.is_open());
+}
+
+#[test]
+fn sign_out_forgets_the_sign_in_and_the_next_start_shows_the_login() {
+    let dir = TempDir::new("login-sign-out-window");
+    let (services, _gate, _person, _timer) = counted();
+    let mut ws = Ws::open(dir.path().to_path_buf(), services);
+    press(&mut ws, Act::Login(LoginAct::Create));
+    let file = account::load_file(dir.path()).expect("read");
+    assert!(account::remembered(dir.path(), file.as_ref()), "a sign-in is remembered");
+    press(&mut ws, Act::Login(LoginAct::SignOut));
+    assert!(ws.login.shown(), "the screen is back");
+    assert!(!account::remembered(dir.path(), file.as_ref()), "the device forgot the sign-in");
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-login-signed-out"));
+    assert!(account::path_in(dir.path()).exists(), "the account stays: only the sign-in is forgotten");
+    let (services, _gate, _person, _timer) = counted();
+    assert!(Ws::open(dir.path().to_path_buf(), services).login.shown(), "the next start shows the login");
+}
+
+/// A manager of a real start on `dir`, on the screen `screen`.
+fn manager(dir: &TempDir, screen: crate::Screen) -> crate::Manager {
+    let mut m = crate::Manager::for_test(dir.path().join("config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
+    let (services, _gate, _person, _timer) = counted();
+    m.ws = Ws::open(dir.path().to_path_buf(), services);
+    m.screen = screen;
+    m
+}
+
+#[test]
+fn every_screen_is_behind_the_one_gate_of_the_login() {
+    use crate::{shows, Screen, Shows};
+    for screen in [Screen::Workspace, Screen::Wizard, Screen::Apps, Screen::Settings] {
+        let dir = TempDir::new("login-gate");
+        let mut m = manager(&dir, screen);
+        assert_eq!(shows(&m), Shows::Login, "{} waits for the login", screen.name());
+        press(&mut m.ws, Act::Login(LoginAct::Create));
+        assert_eq!(shows(&m), Shows::Screen(screen), "signed in, {} is shown", screen.name());
+        press(&mut m.ws, Act::Login(LoginAct::SignOut));
+        assert_eq!(shows(&m), Shows::Login, "signed out, {} is behind the login again", screen.name());
+    }
+}
+
+#[test]
+fn a_sample_window_shows_its_screen_with_no_login() {
+    use crate::{shows, Screen, Shows};
+    let m = crate::Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
+    assert_eq!(shows(&m), Shows::Screen(Screen::Wizard));
+}
+
+#[test]
+fn the_settings_name_the_account_and_offer_sign_out_after_a_sign_in() {
+    let _english = crate::l10n::in_english();
+    let dir = TempDir::new("login-settings");
+    let mut m = manager(&dir, crate::Screen::Workspace);
+    m.ws.open_section(crate::ws_nav::Section::Settings);
+    m.ws.tab = 1;
+    assert_eq!(m.ws.view(), crate::ws_nav::View::Services);
+    let app = azul::prelude::RefAny::new(());
+    assert!(!crate::has_id(&crate::ws_settings::page(&m, &app), "workspace-account-sign-out"), "nobody signed in");
+    press(&mut m.ws, Act::Login(LoginAct::Create));
+    let page = crate::ws_settings::page(&m, &app);
+    assert!(crate::has_id(&page, "workspace-account") && crate::has_id(&page, "workspace-account-sign-out"));
+}

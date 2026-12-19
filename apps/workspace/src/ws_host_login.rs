@@ -30,6 +30,12 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             };
             work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
         }
+        // one small file on the disk, no key: the screen is back at once, a failure is said in the notice
+        Out::SignOut => {
+            if let Err(words) = azworkspace_core::account::forget(&ws.dir) {
+                ws.notice = Some(words);
+            }
+        }
     }
 }
 

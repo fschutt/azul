@@ -115,3 +115,41 @@ fn the_route_is_the_passkey_on_the_web_the_keystore_on_a_phone_and_the_keyring_e
     assert_eq!(Route::of(true, true), Route::Passkey);
     assert_eq!(Route::of(false, true), Route::Passkey);
 }
+
+#[test]
+fn a_sign_in_is_remembered_for_its_own_account_only() {
+    let dir = TempDir::new("account-remember");
+    let store = MemoryKeyStore::new();
+    let account = create(&store, &Policy::default(), &mut rng(1), NOW).expect("an account");
+    assert!(!remembered(dir.path(), Some(&account.file)), "nothing remembered yet");
+    remember(dir.path(), &account.key_id, NOW, &Limits::default()).expect("remembered");
+    assert!(remembered(dir.path(), Some(&account.file)));
+    assert!(!remembered(dir.path(), None), "no account file: nothing to be signed in as");
+    let other = create(&MemoryKeyStore::new(), &Policy::default(), &mut rng(2), NOW).expect("another account");
+    assert!(!remembered(dir.path(), Some(&other.file)), "the file names another key");
+    let text = fs::read_to_string(dir.path().join(SIGNED_IN_FILE)).expect("read");
+    assert!(text.contains(&account.key_id) && !text.contains("seed"), "the file holds the id and nothing secret: {text}");
+}
+
+#[test]
+fn sign_out_forgets_and_a_second_sign_out_is_fine() {
+    let dir = TempDir::new("account-forget");
+    let account = create(&MemoryKeyStore::new(), &Policy::default(), &mut rng(1), NOW).expect("an account");
+    remember(dir.path(), &account.key_id, NOW, &Limits::default()).expect("remembered");
+    forget(dir.path()).expect("signed out");
+    assert!(!remembered(dir.path(), Some(&account.file)));
+    forget(dir.path()).expect("no file is fine");
+}
+
+#[test]
+fn a_broken_or_newer_marker_remembers_nothing() {
+    let dir = TempDir::new("account-marker-broken");
+    let account = create(&MemoryKeyStore::new(), &Policy::default(), &mut rng(1), NOW).expect("an account");
+    fs::create_dir_all(dir.path()).expect("dir");
+    fs::write(dir.path().join(SIGNED_IN_FILE), b"{ not json").expect("written");
+    assert!(!remembered(dir.path(), Some(&account.file)));
+    let mut newer = SignedInFile { header: Header::plain(Kind::File, SIGNED_IN_FILE_FMT), key_id: account.key_id.clone(), since: NOW };
+    newer.header.fmt_ver = SIGNED_IN_FILE_FMT + 1;
+    fs::write(dir.path().join(SIGNED_IN_FILE), serde_json::to_vec(&newer).expect("json")).expect("written");
+    assert!(!remembered(dir.path(), Some(&account.file)));
+}

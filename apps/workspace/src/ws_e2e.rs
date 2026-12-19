@@ -699,6 +699,8 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
 /// Puts the window into the scene `name`. Gives the reason when there is no such scene.
 #[allow(clippy::too_many_lines)] // one match: a scene, its state
 pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
+    // every scene starts signed in (the login is the gate of every screen); the scenes of the login set it up again
+    ws.login = crate::ws_login::LoginUi::default();
     match name {
         "overview" => {
             with_trouble(ws);
@@ -1002,7 +1004,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "sheet": sheet_name(&ws.sheet),
         "onboarding_open": ws.onboarding_open,
         "login": ws.login.shown(),
-        "signed_in": ws.login.account().is_some(),
+        "signed_in": ws.login.signed_in(),
         "page": onboarding.page.number(),
         "stopped": onboarding.stopped,
         "finished": onboarding.finished,

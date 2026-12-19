@@ -68,9 +68,7 @@ fn form(ws: &Ws) -> FormFactor {
 /// The window's DOM below the body element.
 pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let ws = &m.ws;
-    let content = if ws.login.shown() {
-        clear_of_bars(crate::ws_login_ui::screen(ws, app), info)
-    } else if ws.onboarding_open {
+    let content = if ws.onboarding_open {
         clear_of_bars(crate::ws_onboard_ui::screen(m, app, info), info)
     } else {
         frame(m, app, info)
@@ -84,6 +82,18 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
         }
     }
     // the About box (F1) is the window's, as it is on the other screens
+    for modal in crate::modals(m, app) {
+        column.add_child(modal);
+    }
+    ShellThemeScope::create(column).with_accent(ShellThemeAccent::Blue).body()
+}
+
+/// The window while the login is shown: the login screen and the modals of the window (the About box), nothing of
+/// the workspace or of the other screens. The layout of the window picks this before any screen (`crate::shows`).
+pub(crate) fn login_window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
+    let mut column = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+        .with_child(clear_of_bars(crate::ws_login_ui::screen(&m.ws, app), info));
     for modal in crate::modals(m, app) {
         column.add_child(modal);
     }

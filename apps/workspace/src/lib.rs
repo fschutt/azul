@@ -243,6 +243,23 @@ pub(crate) fn choose_screen(name: Option<&str>, started_before: bool, any_app: b
     }
 }
 
+/// What the window shows: the login first, whatever screen was chosen, while the login is asked for and nobody
+/// signed in; then the chosen screen. This is the one gate of the window: no screen checks the login itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shows {
+    Login,
+    Screen(Screen),
+}
+
+/// What `m` shows now.
+pub(crate) fn shows(m: &Manager) -> Shows {
+    if m.ws.login.shown() {
+        Shows::Login
+    } else {
+        Shows::Screen(m.screen)
+    }
+}
+
 /// Everything the window shows.
 pub(crate) struct Manager {
     /// azlin-appkit's kit: the switches, the data root, settings.json.
@@ -449,14 +466,20 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let m = &*guard;
-    if m.screen == Screen::Workspace {
+    let screen = match shows(m) {
+        Shows::Login => {
+            return ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key);
+        }
+        Shows::Screen(screen) => screen,
+    };
+    if screen == Screen::Workspace {
         return ws_frame::window(m, &app, &info).with_callback(
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
             app,
             on_key,
         );
     }
-    let (title, content) = match m.screen {
+    let (title, content) = match screen {
         Screen::Workspace => (t("azworkspace-title"), Dom::create_div()),
         Screen::Wizard => (t("azworkspace-wizard-title"), wizard::wizard(m, &app)),
         Screen::Apps => (t("azworkspace-title"), apps::screen(m, &app)),
@@ -652,6 +675,16 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let m = &mut *guard;
+    // the login is the gate: only the About box answers a key (F5 would check, Escape would change the screen)
+    if shows(m) == Shows::Login {
+        match key {
+            Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
+            Some(VirtualKeyCode::Escape) if m.about_open => m.about_open = false,
+            _ => return Update::DoNothing,
+        }
+        info.prevent_default();
+        return Update::RefreshDom;
+    }
     if m.screen == Screen::Workspace {
         match key {
             Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
