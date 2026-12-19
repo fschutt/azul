@@ -89,7 +89,7 @@ azmusic-artist-gone = This artist is no longer in the library.
 azmusic-genre-empty = No song of the library is in this genre.
 azmusic-playlist-empty = Empty. Right-click a song anywhere to add it here.
 azmusic-playlist-gone = This playlist is gone.
-azmusic-search-hint = Type what you are looking for in the search field.
+azmusic-search-hint = Type in the search field.
 azmusic-no-match = No matching songs found.
 azmusic-queue-empty = Queue is empty. Play an album, playlist, or song to start.
 azmusic-untitled = Untitled
@@ -112,6 +112,6 @@ azmusic-scanned = { $count ->
    *[other] { $count } songs ({ $added } new, { $removed } gone).
  }
 azmusic-playlist-n = Playlist { $n }
-azmusic-playlist-made = Made “{ $name }” ({ $songs }).
-azmusic-added-to = Added to “{ $name }”.
+azmusic-playlist-made = Made “{ $name }” ({ $songs })
+azmusic-added-to = Added to “{ $name }”
 azmusic-by = by

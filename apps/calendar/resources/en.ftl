@@ -162,7 +162,7 @@ azcalendar-print-updating-preview = Updating the preview…
 azcalendar-print-page-of = Page { $page } of { $pages }
 azcalendar-print-preview-first = The preview shows the first { $shown } pages; Print saves all { $pages }.
 azcalendar-print-not-saved = The printout was not saved.
-azcalendar-print-saved = Saved { $name } ({ $what }).
+azcalendar-print-saved = Saved { $name } ({ $what })
 azcalendar-print-printed = Printed { $day } - AzCalendar
 
 ## The week, meetings, files and reminders
@@ -175,7 +175,7 @@ azcalendar-add-title = Add title
 azcalendar-more-options = More options
 azcalendar-add-meet-link = Add AzMeet link
 azcalendar-saved-with-link = Saved "{ $title }" with the AzMeet link { $link }
-azcalendar-saved-event = Saved "{ $title }".
+azcalendar-saved-event = Saved "{ $title }"
 azcalendar-meet-unreadable = The meeting server sent an answer AzCalendar cannot read ({ $why }).
 azcalendar-meet-wrong-link = The meeting server returned a link that does not match the created room: { $link }
 azcalendar-meet-own-room = The meeting server at { $server } made a room of its own instead of registering the link made here; it needs an update to register links made in AzCalendar.
@@ -271,7 +271,7 @@ azcalendar-link-waits = { $link } (waits for the meeting server)
 azcalendar-notes = Notes
 azcalendar-series-gone = This event series has already been deleted.
 azcalendar-occurrence-removed = Removed the occurrence of { $day }.
-azcalendar-deleted-event = Deleted "{ $title }".
+azcalendar-deleted-event = Deleted "{ $title }"
 
 ## Import notes
 
@@ -326,7 +326,7 @@ azcalendar-preview-link-refused = The meeting server did not take the link.
 azcalendar-file-sheet-title = AzCalendar
 azcalendar-file-sheet-detail = Calendars, import and export, print, options
 azcalendar-undo = Undo
-azcalendar-restored-event = Restored "{ $title }".
+azcalendar-restored-event = Restored "{ $title }"
 azcalendar-print-kept = Saved printout directly to { $path }.
 azcalendar-week-grid = Hours of the week
 azcalendar-day-column = { $day }: drag over the hours to make an appointment

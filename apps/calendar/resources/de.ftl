@@ -45,7 +45,7 @@ azcalendar-events-from-outlook-google = Termine aus Outlook, Google Kalender, Ap
 azcalendar-press-enter-name-rename = In einem Namen die Eingabetaste drücken, um seinen Kalender umzubenennen. Beim Entfernen eines Kalenders wandern seine Termine in den ersten.
 azcalendar-azmeet-links-are-made = AzMeet-Links entstehen offline auf diesem Computer und werden übertragen, sobald der Server erreichbar ist.
 azcalendar-calendar-like-outlook-s = Kalender-App mit Offline-Erstellung von AzMeet-Links, Terminserien und iCalendar-Import/-Export (.ics).
-azcalendar-sync-meeting-links-now = Besprechungslinks jetzt synchronisieren
+azcalendar-sync-meeting-links-now = Besprechungslinks synchronisieren
 azcalendar-browse = Durchsuchen…
 azcalendar-sync-now = Jetzt synchronisieren
 azcalendar-import = Importieren
@@ -162,7 +162,7 @@ azcalendar-print-updating-preview = Die Vorschau wird aktualisiert…
 azcalendar-print-page-of = Seite { $page } von { $pages }
 azcalendar-print-preview-first = Die Vorschau zeigt die ersten { $shown } Seiten; „Drucken“ speichert alle { $pages }.
 azcalendar-print-not-saved = Der Ausdruck wurde nicht gespeichert.
-azcalendar-print-saved = { $name } gespeichert ({ $what }).
+azcalendar-print-saved = { $name } gespeichert ({ $what })
 azcalendar-print-printed = Gedruckt am { $day } - AzCalendar
 
 ## The week, meetings, files and reminders
@@ -175,7 +175,7 @@ azcalendar-add-title = Titel hinzufügen
 azcalendar-more-options = Weitere Optionen
 azcalendar-add-meet-link = AzMeet-Link hinzufügen
 azcalendar-saved-with-link = „{ $title }“ mit dem AzMeet-Link { $link } gespeichert
-azcalendar-saved-event = „{ $title }“ gespeichert.
+azcalendar-saved-event = „{ $title }“ gespeichert
 azcalendar-meet-unreadable = Der Meeting-Server hat eine Antwort geschickt, die AzCalendar nicht lesen kann ({ $why }).
 azcalendar-meet-wrong-link = Der Meeting-Server hat einen Link gesendet, der nicht zum erstellten Raum passt: { $link }
 azcalendar-meet-own-room = Der Meeting-Server unter { $server } hat einen eigenen Raum erstellt, statt den hier erstellten Link zu registrieren; er braucht ein Update, um in AzCalendar erstellte Links zu registrieren.
@@ -271,7 +271,7 @@ azcalendar-link-waits = { $link } (wartet auf den Meeting-Server)
 azcalendar-notes = Notizen
 azcalendar-series-gone = Die Terminserie wurde inzwischen gelöscht.
 azcalendar-occurrence-removed = Das Vorkommen am { $day } wurde entfernt.
-azcalendar-deleted-event = „{ $title }“ gelöscht.
+azcalendar-deleted-event = „{ $title }“ gelöscht
 
 ## Import notes
 
@@ -326,7 +326,7 @@ azcalendar-preview-link-refused = Der Besprechungsserver hat den Link nicht ange
 azcalendar-file-sheet-title = AzCalendar
 azcalendar-file-sheet-detail = Kalender, Import und Export, Drucken, Optionen
 azcalendar-undo = Rückgängig
-azcalendar-restored-event = „{ $title }“ wiederhergestellt.
+azcalendar-restored-event = „{ $title }“ wiederhergestellt
 azcalendar-print-kept = Ausdruck direkt unter { $path } gespeichert.
 azcalendar-week-grid = Stunden der Woche
 azcalendar-day-column = { $day }: über die Stunden ziehen, um einen Termin anzulegen

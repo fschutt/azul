@@ -20,7 +20,7 @@ fn the_search_results_list_each_file_then_its_matches_unless_folded() {
         complete: true,
         ..FolderSearch::default()
     };
-    assert_eq!(s.summary(), "No results found.");
+    assert_eq!(s.summary(), "No results found");
     s.results = vec![
         FileHits {
             key: "Cargo.toml".to_string(),

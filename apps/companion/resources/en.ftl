@@ -21,7 +21,7 @@ conn-latency = { $ms } ms
 
 # ---- pairing (screen A)
 pair-title = Connect to AzReview
-pair-intro = The remote control for AzReview on your Mac. Pair it once: in AzReview choose "Pair a phone", copy the pairing code and paste it here.
+pair-intro = In AzReview choose "Pair a phone", copy the pairing code and paste it here.
 pair-permission-ios = Your iPhone will ask to find devices on your local network. Tap Allow: without it the app cannot see your Mac.
 pair-permission-android = Keep your phone on the same Wi-Fi as your Mac.
 pair-find = Find my Mac
@@ -48,7 +48,7 @@ pair-paste-version = That pairing code is from another version. Update the compa
 pair-paste-damaged = That pairing code is damaged. Copy it again in AzReview.
 pair-paste-toolong = That is too long to be a pairing code.
 settings-leave-demo = Leave the demo
-settings-demo-note = Demo mode: connected to a simulated Mac. No data goes to your real Mac.
+settings-demo-note = Demo mode: a simulated Mac answers.
 
 # ---- when it does not work
 fail-retry = Try again
@@ -113,7 +113,7 @@ return-continue = Continue reviewing
 return-name = Continue reviewing: go back to { $where }
 finished-done = Agent finished: { $where }
 finished-suggestion = Agent has a suggestion: { $where }
-finished-noaction = Agent completed with no changes needed: { $where }
+finished-noaction = Agent finished, nothing to change: { $where }
 finished-failed = Agent could not answer: { $where }
 
 # ---- the four quick buttons
@@ -153,7 +153,7 @@ editor-slot = Button { $n }
 editor-label = Label
 editor-text = Instruction
 editor-count = { $n } / { $max }
-editor-hint = Tap a quick button to send its prompt to AzReview with context from the pen position: first the marked region, then the current line, otherwise the whole page. Customize these buttons in AzReview settings.
+editor-hint = A tap sends the prompt to AzReview with the context at the pen: the marked region, else the line, else the page.
 editor-capped = Cut to { $max } characters
 editor-saved = Saved in AzReview
 editor-label-name = Label of button { $n }
@@ -161,7 +161,7 @@ editor-text-name = Instruction of button { $n }
 
 # ---- settings and about (screen E)
 settings-title = Settings
-settings-mac = Your Mac
+settings-mac = Mac
 settings-connected = Connected, { $ms } ms
 settings-not-connected = Not connected
 settings-quick-buttons = Quick buttons

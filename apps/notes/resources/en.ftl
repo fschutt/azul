@@ -66,7 +66,7 @@ aznotes-settings = Settings
 aznotes-link-address = Link address
 aznotes-loading-notes = Loading notes
 aznotes-no-note-open = No page open
-aznotes-choose-note-list-start = Choose a note in the list, or start a new one.
+aznotes-choose-note-list-start = Choose a note in the list, or start one.
 aznotes-notebooks = Notebooks
 aznotes-tags = Tags
 aznotes-notebooks-tags = Folders and tags
@@ -77,7 +77,7 @@ aznotes-name-path-notebook-inside = A name, or a path for a section inside a not
 aznotes-loading-versions = Loading versions...
 aznotes-no-versions-yet-aznotes = No saved versions yet. AzNotes creates periodic snapshots automatically while you edit.
 aznotes-changes-from-version-now = Changes from this version to now
-aznotes-no-changes = No changes.
+aznotes-no-changes = No changes
 aznotes-type-1-at-start = Type # , ## , ### , - , 1. , [ ] , > or ``` at the start of a line to make it a heading, a list item, a check item, a quote or a code block.
 aznotes-status-notes = { $count ->
     [one] 1 note
@@ -152,7 +152,7 @@ aznotes-note-text = Note text
 ## The notebook frame (the sidebar, the ribbon, the location, the page)
 
 aznotes-new-page = New page
-aznotes-choose-page = Choose a page in the sidebar, or start a new one.
+aznotes-choose-page = Choose a page in the sidebar, or start one.
 aznotes-page-placeholder = Start writing...
 aznotes-search-pages = Search pages
 aznotes-tab-file = File
@@ -251,6 +251,6 @@ aznotes-cmd-heading-level = The level is 1, 2 or 3.
 aznotes-cmd-sort-key = Sort by modified, created or title.
 aznotes-cmd-theme-name = The theme is flat or flora.
 aznotes-cmd-mode-name = The mode is light, dark or system.
-aznotes-cmd-unknown = Unknown command.
+aznotes-cmd-unknown = Unknown command
 aznotes-cmd-needs-notebook = Show a notebook first.
 aznotes-cmd-needs-trashed = The page is not in the Trash.

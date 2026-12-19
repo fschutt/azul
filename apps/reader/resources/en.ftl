@@ -70,7 +70,7 @@ azreader-library-empty = Your library is empty
 azreader-library-empty-detail = Add an EPUB, text, or HTML file to start reading.
 azreader-search = Search titles and authors
 azreader-search-library = Search the library
-azreader-no-book-here = No book here.
+azreader-no-book-here = No book here
 azreader-reading-library = Reading the library...
 azreader-books-shown = { $shown } OF { $count } BOOKS
 
@@ -102,7 +102,7 @@ azreader-first-page-now = This is the first page of the chapter.
 azreader-last-page-now = This is the last page of the chapter.
 azreader-fit-layout = Pages: { $layout } (click to change)
 azreader-download = Save a copy of the book
-azreader-print = Save the chapter as a PDF to print
+azreader-print = Save chapter as PDF
 azreader-sort-by = Sort by: { $sort } (click to change)
 azreader-thumbnails = Pages
 azreader-page-n = Page { $n }

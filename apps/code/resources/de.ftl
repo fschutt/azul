@@ -124,7 +124,7 @@ azcode-close-panel = Bereich schließen
 azcode-shell-ended = Die Shell wurde beendet. „Neues Terminal“ startet eine weitere.
 azcode-status-caret = Zeile { $line }, Spalte { $column }
 azcode-searching = Suche...
-azcode-no-results-found = Keine Ergebnisse gefunden.
+azcode-no-results-found = Keine Ergebnisse gefunden
 azcode-search-summary = { $hits ->
     [one] 1 Ergebnis
    *[other] { $hits } Ergebnisse
@@ -177,7 +177,7 @@ azcode-git-changes = { $count ->
     [one] 1 Änderung
    *[other] { $count } Änderungen
  }
-azcode-git-clean = Keine Änderungen.
+azcode-git-clean = Keine Änderungen
 azcode-git-loading = Lese die Änderungen ...
 azcode-git-more = ... und { $count } weitere
 azcode-git-no-folder = Einen Ordner öffnen, um seine Änderungen zu sehen.
@@ -199,7 +199,7 @@ azcode-key-row = Tasten für Code
 azcode-key-semicolon = Semikolon
 azcode-key-tab = Tabulator
 azcode-key-up = Cursor nach oben
-azcode-no-output = Es gibt noch keine Ausgabe.
+azcode-no-output = Es gibt noch keine Ausgabe
 azcode-no-problems = Im Arbeitsbereich wurden keine Probleme gefunden.
 azcode-opened-file = { $file } geöffnet
 azcode-opened-folder = Ordner { $folder } geöffnet
@@ -341,7 +341,7 @@ azcode-action-switch-buffer = Zu offener Datei wechseln
 azcode-buffers-placeholder = Zu einer offenen Datei gehen (die zuletzt benutzte zuerst)
 azcode-category-editor = Editor
 azcode-setting-format-on-save = Beim Speichern formatieren
-azcode-setting-format-note = Eine Rust-Datei wird vor dem Speichern mit rustfmt formatiert, eine Go-Datei mit gofmt. „Datei formatieren“ tut es jederzeit.
+azcode-setting-format-note = Formatiert vor dem Speichern eine Rust-Datei mit rustfmt und eine Go-Datei mit gofmt.
 azcode-setting-edit-aids = Klammern und Anführungszeichen
 azcode-setting-edit-aids-note = Eine getippte Klammer oder ein getipptes Anführungszeichen bringt sein Gegenstück mit. Enter zwischen zwei Klammern öffnet eine Zeile für den Code dazwischen. Die Klammer neben dem Cursor wird mit ihrem Gegenstück markiert.
 azcode-action-format-file = Datei formatieren
@@ -380,7 +380,7 @@ azcode-nav-outline = Zu einem Symbol in dieser Datei springen
 azcode-nav-usages = Verwendungen: eine zum Springen wählen
 azcode-nav-symbols = Zu einem Symbol des Ordners springen (Namen eintippen)
 azcode-nav-no-definition = Für den Namen am Cursor wurde keine Definition gefunden.
-azcode-nav-nothing-back = Es gibt keine Stelle, zu der man zurückgehen kann.
+azcode-nav-nothing-back = Es gibt keine Stelle, zu der man zurückgehen kann
 azcode-nav-no-outline = Diese Datei hat keine Einträge zum Auflisten.
 azcode-nav-no-usages = Für den Namen am Cursor wurden keine Verwendungen gefunden.
 azcode-nav-no-item = Der Cursor steht in keinem Eintrag.

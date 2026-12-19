@@ -66,7 +66,7 @@ aznotes-settings = Einstellungen
 aznotes-link-address = Linkadresse
 aznotes-loading-notes = Notizen werden geladen
 aznotes-no-note-open = Keine Seite geöffnet
-aznotes-choose-note-list-start = Eine Notiz in der Liste wählen oder eine neue beginnen.
+aznotes-choose-note-list-start = Eine Notiz in der Liste wählen oder eine beginnen.
 aznotes-notebooks = Notizbücher
 aznotes-tags = Tags
 aznotes-notebooks-tags = Ordner und Tags
@@ -77,7 +77,7 @@ aznotes-name-path-notebook-inside = Ein Name, oder ein Pfad für einen Abschnitt
 aznotes-loading-versions = Versionen werden geladen...
 aznotes-no-versions-yet-aznotes = Noch keine Versionen vorhanden. AzNotes legt beim Bearbeiten regelmäßig Sicherungen an.
 aznotes-changes-from-version-now = Änderungen von dieser Version bis jetzt
-aznotes-no-changes = Keine Änderungen.
+aznotes-no-changes = Keine Änderungen
 aznotes-type-1-at-start = # , ## , ### , - , 1. , [ ] , > oder ``` am Anfang einer Zeile tippen, um daraus eine Überschrift, einen Listeneintrag, einen Checklisteneintrag, ein Zitat oder einen Codeblock zu machen.
 aznotes-status-notes = { $count ->
     [one] 1 Notiz
@@ -152,7 +152,7 @@ aznotes-note-text = Notiztext
 ## Der Rahmen mit Notizbüchern (die Seitenleiste, das Menüband, der Ort, die Seite)
 
 aznotes-new-page = Neue Seite
-aznotes-choose-page = Eine Seite in der Seitenleiste wählen oder eine neue beginnen.
+aznotes-choose-page = Eine Seite in der Seitenleiste wählen oder eine beginnen.
 aznotes-page-placeholder = Schreiben beginnen...
 aznotes-search-pages = Seiten durchsuchen
 aznotes-tab-file = Datei
@@ -251,6 +251,6 @@ aznotes-cmd-heading-level = Die Ebene ist 1, 2 oder 3.
 aznotes-cmd-sort-key = Nach modified, created oder title sortieren.
 aznotes-cmd-theme-name = Das Thema ist flat oder flora.
 aznotes-cmd-mode-name = Der Modus ist light, dark oder system.
-aznotes-cmd-unknown = Unbekannter Befehl.
+aznotes-cmd-unknown = Unbekannter Befehl
 aznotes-cmd-needs-notebook = Zuerst ein Notizbuch anzeigen.
 aznotes-cmd-needs-trashed = Die Seite liegt nicht im Papierkorb.

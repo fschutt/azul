@@ -259,7 +259,7 @@ fn writer(generator: Option<&mut dyn Generator>) -> Writer<'_> {
 
 /// The summary of a meeting from its transcript (and chat) by `generator` through the trait of the store, or by the key sentences when
 /// there is none. The answer says which engine wrote it. A generator that fails gives the key sentences (`notes::write`). The thread of
-/// "Write notes (after the call)" calls [`write_notes_here`], which also says why a model of this computer did not write; the tests that
+/// "Write notes" calls [`write_notes_here`], which also says why a model of this computer did not write; the tests that
 /// hand in a generator of their own call this one.
 ///
 /// # Errors

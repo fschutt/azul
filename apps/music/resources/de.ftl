@@ -89,7 +89,7 @@ azmusic-artist-gone = Dieser Interpret ist nicht mehr in der Mediathek.
 azmusic-genre-empty = Kein Titel der Mediathek ist in diesem Genre.
 azmusic-playlist-empty = Leer. Irgendwo mit der rechten Maustaste auf einen Titel klicken, um ihn hier hinzuzufügen.
 azmusic-playlist-gone = Diese Wiedergabeliste gibt es nicht mehr.
-azmusic-search-hint = In das Suchfeld tippen, was gesucht wird.
+azmusic-search-hint = In das Suchfeld tippen.
 azmusic-no-match = Keine passenden Titel gefunden.
 azmusic-queue-empty = Warteschlange ist leer. Ein Album, eine Wiedergabeliste oder einen Titel starten.
 azmusic-untitled = Ohne Titel
@@ -112,6 +112,6 @@ azmusic-scanned = { $count ->
    *[other] { $count } Titel ({ $added } neu, { $removed } entfernt).
  }
 azmusic-playlist-n = Wiedergabeliste { $n }
-azmusic-playlist-made = „{ $name }“ erstellt ({ $songs }).
-azmusic-added-to = Zu „{ $name }“ hinzugefügt.
+azmusic-playlist-made = „{ $name }“ erstellt ({ $songs })
+azmusic-added-to = Zu „{ $name }“ hinzugefügt
 azmusic-by = von

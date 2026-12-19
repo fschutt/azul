@@ -133,19 +133,19 @@ display-reads-screen-reader = Bildschirmleser aktiv
 # Die Zustandszeilen und Überschriften der Abschnitte, die zeigen, was der Nutzer getan hat: Dialoge, Formulare, Benachrichtigungen, Klänge, Dateien.
 dialogs-no-result = Noch kein Dialogergebnis.
 dialogs-last-reported = Zuletzt gemeldet: { $status }
-forms-not-submitted = Noch nicht gesendet.
+forms-not-submitted = Noch nicht gesendet
 forms-submitted-passed = { $count } Wert(e) gesendet; alle gültig.
 forms-submitted-failed = { $count } Wert(e) gesendet; { $failed } ungültig ({ $names }), als ungültig markiert. Anders als ein Browser übergibt azul die Werte und überlässt dem Programm die Entscheidung.
 notifications-none = Noch keine Benachrichtigung gesendet.
 notifications-sent = Benachrichtigung gesendet — anklicken, Schaltfläche drücken oder schließen.
-notifications-withdrawn = Benachrichtigung zurückgezogen.
+notifications-withdrawn = Benachrichtigung zurückgezogen
 sounds-caption-device = Dieses Gerät
 sounds-caption-sounds = Systemklänge und Wiedergabeweg auf diesem Gerät
 sounds-caption-android = Welcher Klang unter Android welcher ist
 sounds-caption-haptics = Haptische Muster
 sounds-caption-last = Letzte Schaltfläche
 sounds-caption-log = Letzte Klanganfragen (Weg, Ergebnis und etwaige Fehler)
-sounds-press-a-button = Schaltfläche drücken.
+sounds-press-a-button = Schaltfläche drücken
 sounds-none-yet = Noch kein Klang abgespielt.
 files-none-yet = (noch keine Dateien abgelegt)
 

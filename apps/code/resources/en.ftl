@@ -124,7 +124,7 @@ azcode-close-panel = Close Panel
 azcode-shell-ended = The shell has ended. New Terminal starts another.
 azcode-status-caret = Ln { $line }, Col { $column }
 azcode-searching = Searching...
-azcode-no-results-found = No results found.
+azcode-no-results-found = No results found
 azcode-search-summary = { $hits ->
     [one] 1 result
    *[other] { $hits } results
@@ -177,7 +177,7 @@ azcode-git-changes = { $count ->
     [one] 1 change
    *[other] { $count } changes
  }
-azcode-git-clean = No changes.
+azcode-git-clean = No changes
 azcode-git-loading = Reading the changes...
 azcode-git-more = ... and { $count } more
 azcode-git-no-folder = Open a folder to see its changes.
@@ -199,7 +199,7 @@ azcode-key-row = Keys for code
 azcode-key-semicolon = Semicolon
 azcode-key-tab = Tab
 azcode-key-up = Cursor up
-azcode-no-output = No output yet.
+azcode-no-output = No output yet
 azcode-no-problems = No problems have been detected in the workspace.
 azcode-opened-file = Opened { $file }
 azcode-opened-folder = Opened the folder { $folder }
@@ -341,7 +341,7 @@ azcode-action-switch-buffer = Switch to Open File
 azcode-buffers-placeholder = Go to an open file (the last used first)
 azcode-category-editor = Editor
 azcode-setting-format-on-save = Format on save
-azcode-setting-format-note = A Rust file is formatted with rustfmt and a Go file with gofmt before it is saved. Format File does it at any time.
+azcode-setting-format-note = Formats a Rust file with rustfmt and a Go file with gofmt before saving.
 azcode-setting-edit-aids = Brackets and quotes
 azcode-setting-edit-aids-note = Typing a bracket or quote inserts its matching pair. Pressing Enter between brackets indents a new line, and matching brackets highlight near the cursor.
 azcode-action-format-file = Format File
@@ -380,7 +380,7 @@ azcode-nav-outline = Go to symbol in this file
 azcode-nav-usages = Usages: pick one to go to
 azcode-nav-symbols = Go to a symbol of the folder (type a name)
 azcode-nav-no-definition = No definition found for the name at the caret.
-azcode-nav-nothing-back = No previous location.
+azcode-nav-nothing-back = No previous location
 azcode-nav-no-outline = This file has no items to list.
 azcode-nav-no-usages = No usages found for the name at the caret.
 azcode-nav-no-item = The caret is not inside an item.

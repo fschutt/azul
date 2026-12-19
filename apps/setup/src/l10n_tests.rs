@@ -21,10 +21,10 @@ fn every_key_of_azsetup_source_is_in_english_and_german_and_both_parse() {
 #[test]
 fn the_wizard_speaks_the_windows_language() {
     let _words = crate::l10n::in_english();
-    assert_eq!(t("azsetup-welcome-title"), "Welcome to the AzOffice Setup Wizard");
+    assert_eq!(t("azsetup-welcome-title"), "AzOffice Setup");
     assert_eq!(t("azsetup-next"), "Next >");
     let _language = set_locale("de-DE");
-    assert_eq!(t("azsetup-welcome-title"), "Willkommen beim AzOffice-Setup-Assistenten");
+    assert_eq!(t("azsetup-welcome-title"), "AzOffice-Setup");
     assert_eq!(t("azsetup-next"), "Weiter >");
     let _language = set_locale("en-US");
 }

@@ -60,7 +60,7 @@ azchat-load-earlier = Frühere Nachrichten zeigen
 
 azchat-message-placeholder = Nachricht schreiben
 azchat-none-open = Keine Unterhaltung geöffnet
-azchat-none-open-detail = Eine in der Seitenleiste wählen oder eine neue beginnen.
+azchat-none-open-detail = Eine in der Seitenleiste wählen oder eine beginnen.
 azchat-no-messages = Noch keine Nachrichten
 azchat-no-messages-detail = Unten die erste Nachricht schreiben.
 azchat-new-messages = { $count ->
@@ -98,7 +98,7 @@ azchat-delete-ask = Diese Nachricht für alle löschen?
 azchat-thread-title = Thread
 azchat-thread-close = Thread schließen
 azchat-thread-placeholder = Im Thread antworten
-azchat-thread-no-answers = Noch keine Antworten.
+azchat-thread-no-answers = Noch keine Antworten
 
 ## Search
 
@@ -113,7 +113,7 @@ azchat-search-none-detail = Gesucht wird nur in den Nachrichten, die auf diesem 
 ## Requests
 
 azchat-request-from = { $name } möchte schreiben
-azchat-request-note = Diese Person ist noch unbekannt. Sie sieht erst, dass die Nachricht gelesen wurde, wenn die Anfrage angenommen wird.
+azchat-request-note = Die Person sieht erst nach dem Annehmen, dass die Nachricht gelesen wurde.
 azchat-request-accept = Annehmen
 azchat-request-delete = Löschen
 azchat-request-block = Blockieren
@@ -122,7 +122,7 @@ azchat-request-block = Blockieren
 
 azchat-new-name = Name
 azchat-new-name-placeholder = allgemein
-azchat-new-channel-note = Ein Kanal ist ein Raum für ein Thema. Jede Person mit seinem Link kann beitreten.
+azchat-new-channel-note = Jede Person mit dem Link kann beitreten.
 azchat-new-needs-name = Ein Kanal braucht einen Namen.
 azchat-new-needs-one-person = Eine Direktnachricht braucht eine Person.
 azchat-new-needs-people = Eine Gruppe braucht mindestens eine Person.
@@ -131,7 +131,7 @@ azchat-pick-search = Personen suchen
 azchat-by-link = per Link
 azchat-no-directory = Kein Firmenverzeichnis verbunden. Die Unterhaltung erstellen und den Link an die Personen senden.
 azchat-join-link = Link
-azchat-join-note = Den Link einfügen, den jemand geschickt hat.
+azchat-join-note = Den Link einfügen
 azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = Das ist kein Link zu einer Unterhaltung.
 azchat-service-down = Der Meeting-Dienst antwortet nicht. Nachrichten bleiben auf diesem Gerät und werden gesendet, sobald er erreichbar ist.
@@ -145,11 +145,11 @@ azchat-call-needs-connection = Ein Anruf braucht einen Meeting-Dienst. Einen in 
 ## People of a conversation
 
 azchat-invite-link = Einladungslink
-azchat-invite-note = Jede Person mit diesem Link kann beitreten. Nur an die senden, die dabei sein sollen.
+azchat-invite-note = Jede Person mit diesem Link kann beitreten.
 azchat-copy-link = Link kopieren
 azchat-link-copied = Link kopiert
 azchat-leave = Unterhaltung verlassen
-azchat-leave-note = Beim Verlassen verschwindet die Unterhaltung von diesem Gerät. Kopien in der Sicherung des Team-Laufwerks bleiben dort.
+azchat-leave-note = Beim Verlassen verschwindet die Unterhaltung von diesem Gerät. Kopien in der Sicherung des Team-Laufwerks bleiben.
 
 ## Report
 
@@ -160,7 +160,7 @@ azchat-reason-1 = Belästigung oder Beleidigung
 azchat-reason-2 = Etwas Rechtswidriges
 azchat-reason-3 = Etwas anderes
 azchat-report-block = Diese Person auch blockieren
-azchat-report-note = Die Meldung wird auf diesem Gerät gespeichert. Niemand sonst sieht sie, außer sie wird weitergegeben.
+azchat-report-note = Die Meldung wird auf diesem Gerät gespeichert.
 azchat-report-send = Melden
 azchat-report-kept = Die Meldung ist gespeichert.
 
@@ -168,14 +168,14 @@ azchat-report-kept = Die Meldung ist gespeichert.
 
 azchat-storage-title = Speicher und Sicherung
 azchat-storage-device = Auf diesem Gerät
-azchat-storage-device-note = Die Chats liegen verschlüsselt auf diesem Gerät. Nur die eigenen Geräte können sie lesen.
+azchat-storage-device-note = Die Chats liegen verschlüsselt auf diesem Gerät.
 azchat-storage-sample = (Beispieldaten – Änderungen werden nicht gespeichert)
 azchat-storage-drive = Team-Laufwerk
 azchat-drive-signed-in = Team-Laufwerk ist angemeldet.
 azchat-drive-not-signed-in = Kein Team-Laufwerk angemeldet. Die Chats bleiben auf den eigenen Geräten und werden zwischen ihnen abgeglichen.
-azchat-storage-no-drive-note = Mit einem Team-Laufwerk werden die Chats dort zusätzlich verschlüsselt gesichert, und ein neues Gerät kann sie wiederherstellen.
-azchat-backup-choose = Für die Sicherung ist ein eigener Schlüssel nötig. Eine neue Sicherung starten oder den Schlüssel eines anderen Geräts eingeben, um wiederherzustellen.
-azchat-backup-start-new = Neue Sicherung starten
+azchat-storage-no-drive-note = Mit einem Team-Laufwerk werden die Chats dort zusätzlich verschlüsselt gesichert. Ein neues Gerät kann sie wiederherstellen.
+azchat-backup-choose = Eine Sicherung braucht einen Schlüssel. Eine Sicherung starten oder den Schlüssel eines anderen Geräts eingeben, um wiederherzustellen.
+azchat-backup-start-new = Sicherung starten
 azchat-backup-have-key = Ich habe einen Sicherungsschlüssel
 azchat-backup-key-field = Sicherungsschlüssel
 azchat-backup-key-placeholder = 3f9a12bc-0d4e5f60-...
@@ -217,7 +217,7 @@ azchat-status-unread = { $count ->
 
 azchat-settings = Einstellungen
 azchat-settings-chat = Chat
-azchat-set-name = Mein Name
+azchat-set-name = Name
 azchat-name-placeholder = Der Name, den andere sehen
 azchat-set-notifications = Benachrichtigungen
 azchat-set-backup = Auf dem Team-Laufwerk sichern

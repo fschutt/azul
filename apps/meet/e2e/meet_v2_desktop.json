@@ -112,7 +112,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "None yet."
+    "text": "None yet"
    },
    {
     "op": "assert_response",
