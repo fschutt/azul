@@ -5202,7 +5202,7 @@ mod tests {
         let code = RecoveryCode::from_bytes([0x5A; 16]);
         let sheet = Sheet::new("d_new", code.to_text()).for_new_drive();
         assert_eq!(sheet.title(), "Your new drive's recovery code");
-        assert_eq!(Sheet::new("d_new", code.to_text()).title(), "Your recovery code");
+        assert_eq!(Sheet::new("d_new", code.to_text()).title(), "Recovery code");
         assert_eq!(sheet.copied_note(), "");
         let copied = Sheet {
             copied: true,

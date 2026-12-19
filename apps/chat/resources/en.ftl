@@ -60,7 +60,7 @@ azchat-load-earlier = Show earlier messages
 
 azchat-message-placeholder = Write a message
 azchat-none-open = No conversation is open
-azchat-none-open-detail = Pick one in the sidebar or start a new one.
+azchat-none-open-detail = Pick one in the sidebar or start one.
 azchat-no-messages = No messages yet
 azchat-no-messages-detail = Write the first message below.
 azchat-new-messages = { $count ->
@@ -98,7 +98,7 @@ azchat-delete-ask = Delete this message for everyone?
 azchat-thread-title = Thread
 azchat-thread-close = Close the thread
 azchat-thread-placeholder = Reply in thread
-azchat-thread-no-answers = No replies yet.
+azchat-thread-no-answers = No replies yet
 
 ## Search
 
@@ -113,7 +113,7 @@ azchat-search-none-detail = Only the messages loaded on this device are searched
 ## Requests
 
 azchat-request-from = { $name } wants to write to you
-azchat-request-note = You do not know this person yet. They do not see that you read their message until you accept.
+azchat-request-note = This person sees that you read the message once you accept.
 azchat-request-accept = Accept
 azchat-request-delete = Delete
 azchat-request-block = Block
@@ -122,7 +122,7 @@ azchat-request-block = Block
 
 azchat-new-name = Name
 azchat-new-name-placeholder = general
-azchat-new-channel-note = A channel is a room for one topic. Everyone who has its link can join.
+azchat-new-channel-note = Everyone with the link can join.
 azchat-new-needs-name = A channel needs a name.
 azchat-new-needs-one-person = A direct message needs one person.
 azchat-new-needs-people = A group needs at least one person.
@@ -131,7 +131,7 @@ azchat-pick-search = Search people
 azchat-by-link = by link
 azchat-no-directory = No company directory is connected. Create the conversation and send its link to the people.
 azchat-join-link = Link
-azchat-join-note = Paste the link someone sent you.
+azchat-join-note = Paste the link
 azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = This is not a link to a conversation.
 azchat-service-down = The meeting service is unreachable. Messages stay on this device and send once it responds.
@@ -145,11 +145,11 @@ azchat-call-needs-connection = A call needs a meeting service. Set one in the Az
 ## People of a conversation
 
 azchat-invite-link = Invite link
-azchat-invite-note = Anyone with this link can join. Send it only to the people who should be here.
+azchat-invite-note = Anyone with this link can join.
 azchat-copy-link = Copy link
 azchat-link-copied = Link copied
 azchat-leave = Leave conversation
-azchat-leave-note = When you leave, the conversation goes from this device. Copies in your team drive backup stay there.
+azchat-leave-note = Leaving removes the conversation from this device. Copies in the team drive backup stay.
 
 ## Report
 
@@ -160,7 +160,7 @@ azchat-reason-1 = Harassment or abuse
 azchat-reason-2 = Something illegal
 azchat-reason-3 = Something else
 azchat-report-block = Also block this person
-azchat-report-note = The report is saved on this device. Nobody else sees it unless you pass it on.
+azchat-report-note = The report is saved on this device.
 azchat-report-send = Report
 azchat-report-kept = The report is saved.
 
@@ -168,14 +168,14 @@ azchat-report-kept = The report is saved.
 
 azchat-storage-title = Storage and backup
 azchat-storage-device = On this device
-azchat-storage-device-note = Your chats are kept sealed on this device. Only your devices can read them.
+azchat-storage-device-note = Chats are kept sealed on this device.
 azchat-storage-sample = (sample data — changes are not saved)
 azchat-storage-drive = Team drive
 azchat-drive-signed-in = Your team drive is signed in.
 azchat-drive-not-signed-in = No team drive is signed in. Your chats stay on your devices and sync between them.
-azchat-storage-no-drive-note = With a team drive your chats are also backed up there, sealed, and a new device can restore them.
-azchat-backup-choose = Backups require your own encryption key. Start a new backup, or enter a key from another device to restore.
-azchat-backup-start-new = Start a new backup
+azchat-storage-no-drive-note = With a team drive, chats are also backed up there, sealed. A new device can restore them.
+azchat-backup-choose = A backup needs a key. Start a backup, or enter the key of another device to restore.
+azchat-backup-start-new = Start a backup
 azchat-backup-have-key = I have a backup key
 azchat-backup-key-field = Backup key
 azchat-backup-key-placeholder = 3f9a12bc-0d4e5f60-...
@@ -217,7 +217,7 @@ azchat-status-unread = { $count ->
 
 azchat-settings = Settings
 azchat-settings-chat = Chat
-azchat-set-name = Your name
+azchat-set-name = Name
 azchat-name-placeholder = The name others see
 azchat-set-notifications = Notifications
 azchat-set-backup = Back up to the team drive

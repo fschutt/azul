@@ -31,7 +31,7 @@ azpasswordmanager-sample-hint = This is the sample vault: its master password is
 azpasswordmanager-new-vault = New vault
 azpasswordmanager-type-master-password = Type the master password.
 azpasswordmanager-unlocking = Unlocking…
-azpasswordmanager-wrong-password = Wrong password.
+azpasswordmanager-wrong-password = Wrong password
 azpasswordmanager-wrong-password-wait = Wrong password. Wait { $seconds } s before the next try.
 azpasswordmanager-wrong-password-left =
     { $count ->
@@ -39,13 +39,13 @@ azpasswordmanager-wrong-password-left =
        *[other] Wrong password. { $count } attempts left before a { $seconds } s wait.
     }
 azpasswordmanager-create-title = A new vault
-azpasswordmanager-create-note = Stored locally in one encrypted file. No one—not even AzPasswordManager—can unlock it without your master password, so keep a written copy somewhere safe.
+azpasswordmanager-create-note = One encrypted file on this device. A lost master password cannot be recovered: keep a written copy.
 azpasswordmanager-name = Name
 azpasswordmanager-create-name-placeholder = Personal
 azpasswordmanager-again = Again
 azpasswordmanager-same-password-again = The same password again
 azpasswordmanager-create-vault = Create vault
-azpasswordmanager-create-crypto-note = The master password derives the key with Argon2id (512 MiB, 3 passes, 4 lanes); the vault is sealed with XChaCha20-Poly1305.
+azpasswordmanager-create-crypto-note = Argon2id (512 MiB, 3 passes, 4 lanes) and XChaCha20-Poly1305
 azpasswordmanager-making-vault = Making the vault…
 azpasswordmanager-making-sample = Making the sample vault…
 azpasswordmanager-create-needs-name = Enter a vault name.
@@ -143,7 +143,7 @@ azpasswordmanager-count-ssh-key =
 ## An item
 
 azpasswordmanager-no-item = No item selected
-azpasswordmanager-no-item-detail = Pick an item in the list, or add a new one.
+azpasswordmanager-no-item-detail = Pick an item in the list, or add one.
 azpasswordmanager-copy = Copy
 azpasswordmanager-hide = Hide
 azpasswordmanager-show = Show
@@ -209,7 +209,7 @@ azpasswordmanager-discard = Discard
 azpasswordmanager-keep-editing = Keep editing
 azpasswordmanager-item-needs-title = Enter an item title.
 azpasswordmanager-totp-field = The one-time code field: { $problem }
-azpasswordmanager-nothing-edited = No entry selected.
+azpasswordmanager-nothing-edited = No entry selected
 azpasswordmanager-totp-empty = The one-time code field is empty.
 azpasswordmanager-totp-not-a-secret = This is neither an otpauth:// URL nor a base32 secret of 16 characters or more.
 azpasswordmanager-totp-hotp = Counter-based (HOTP) codes are not supported; only time-based (TOTP) codes.
@@ -240,7 +240,7 @@ azpasswordmanager-strength-medium = medium
 azpasswordmanager-strength-strong = strong
 azpasswordmanager-strength-very-strong = very strong
 azpasswordmanager-strength-bits = { $strength } (~{ $bits } bits)
-azpasswordmanager-generator-note = Used by the Generate button in the edit form. Uses the system random generator; values aren't stored until you save.
+azpasswordmanager-generator-note = For the Generate button in the edit form.
 azpasswordmanager-generated-password = generated password
 azpasswordmanager-copied-generated = Copied the generated password
 
@@ -301,7 +301,7 @@ azpasswordmanager-audit-reused = Reused ({ $count })
 azpasswordmanager-audit-old = Old ({ $count })
 azpasswordmanager-audit-no-two-factor = No 2FA ({ $count })
 azpasswordmanager-audit-summary = { $weak } weak, { $reused } reused, { $old } older than 2 years, { $none } missing 2FA (checked locally, offline).
-azpasswordmanager-audit-nothing = No issues found.
+azpasswordmanager-audit-nothing = No issues found
 azpasswordmanager-export-report = Export report
 azpasswordmanager-problem-weak = weak password
 azpasswordmanager-problem-reused = reused in { $count } items
@@ -316,9 +316,9 @@ azpasswordmanager-clear-clipboard = Clear the clipboard
 azpasswordmanager-clear-clipboard-after = Clear the clipboard after
 azpasswordmanager-device-unlock = Device unlock
 azpasswordmanager-device-unlock-switch = Unlock this vault on this device without the password
-azpasswordmanager-device-unlock-note = Keeps this vault's key in the system keyring, behind biometrics where the system has them (Touch ID, Windows Hello, fprintd), so this device unlocks the vault without the master password.
+azpasswordmanager-device-unlock-note = Keeps the vault's key in the system keyring, behind biometrics where the system has them (Touch ID, Windows Hello, fprintd). This device then unlocks the vault by itself.
 azpasswordmanager-device-unlock-locked = Unlock a vault to let this device unlock it with biometrics.
-azpasswordmanager-privacy-note = AzPasswordManager makes no network requests: no breach checks, no website icons. A copied secret is cleared from the clipboard when the countdown ends, even if something else was copied since (azul cannot read the clipboard outside a paste).
+azpasswordmanager-privacy-note = Works offline. The clipboard is cleared when the countdown ends, even if something else was copied since.
 azpasswordmanager-key-derivation = Key derivation
 azpasswordmanager-kdf-value =
     { $lanes ->
@@ -327,10 +327,10 @@ azpasswordmanager-kdf-value =
     }
 azpasswordmanager-new-password = New password
 azpasswordmanager-new-master-password = New master password
-azpasswordmanager-change-password = Change the master password
+azpasswordmanager-change-password = Change master password
 azpasswordmanager-change-note = The vault key stays the same: a device that unlocks the vault with biometrics keeps doing so. The file before each save is kept in keys/backups/.
 azpasswordmanager-change-locked = Unlock a vault to see its file and change its master password.
-azpasswordmanager-import-note = Import: CSV exports of Chrome, Edge, Firefox, Safari, Bitwarden, 1Password, KeePassXC and LastPass, and Bitwarden's unencrypted JSON export (the toolbar's Import). OpenPGP keys are a later step.
+azpasswordmanager-import-note = Import: CSV exports of Chrome, Edge, Firefox, Safari, Bitwarden, 1Password, KeePassXC and LastPass, and Bitwarden's unencrypted JSON export (the toolbar's Import).
 azpasswordmanager-wait-for-save = Wait for the save on the way, then try again.
 azpasswordmanager-changing-password = Changing the master password…
 azpasswordmanager-never = Never

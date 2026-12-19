@@ -16,7 +16,7 @@
 //! `#__azmail_azlin_create_drive`.
 //!
 //! An Azlin account (the wizard's first page: "Azlin drive") has a token server, a drive id and
-//! a drive token instead of the IMAP server and the password; "Create a new drive" makes one at
+//! a drive token instead of the IMAP server and the password; "Create a drive" makes one at
 //! a development token server. Its sending is the same as an IMAP account's: from this computer.
 //!
 //! Account Settings' last category, "Other programs", shows the Azlin Bridge's settings to copy
@@ -124,12 +124,12 @@ pub(crate) struct AccountEditor {
     pub(crate) dkim_busy: bool,
     /// What the last "Check DNS" found, one line per record.
     pub(crate) dkim_report: Vec<String>,
-    /// The session of a drive made with "Create a new drive" (its first credentials and drive
+    /// The session of a drive made with "Create a drive" (its first credentials and drive
     /// token): the account's secret once it is saved.
     pub(crate) azlin_session: Option<Secret>,
-    /// "Create a new drive" is asking the token server (on a thread).
+    /// "Create a drive" is asking the token server (on a thread).
     pub(crate) azlin_busy: bool,
-    /// The recovery code of the drive "Create a new drive" made (encrypted as it was made):
+    /// The recovery code of the drive "Create a drive" made (encrypted as it was made):
     /// shown on the page this once. A secret.
     pub(crate) azlin_recovery: Option<Secret>,
     /// The user said they saved the recovery code ("I saved the code"): the marker that says the code
@@ -1595,7 +1595,7 @@ extern "C" fn on_kind(mut data: RefAny, _info: CallbackInfo, state: SegmentedSta
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a new drive": a drive at the token server, on a thread ([`drive_created`] takes
+/// "Create a drive": a drive at the token server, on a thread ([`drive_created`] takes
 /// it). The token server is the typed one, else the one this run was told - in a TEST build; a
 /// shipped build makes the drive at the live token server, whatever is typed (the drive is then
 /// refreshed there and nowhere else: [`azlin::Endpoints::token_url_for`]).
@@ -1636,9 +1636,9 @@ extern "C" fn on_create_drive(mut data: RefAny, mut info: CallbackInfo) -> Updat
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a new drive" is answered: the drive's id goes into its field, and its session (the
+/// "Create a drive" is answered: the drive's id goes into its field, and its session (the
 /// first credentials, the drive token) is the account's secret once Finish saves it.
-/// What the account page says of a drive "Create a new drive" made: that Finish adds it, and
+/// What the account page says of a drive "Create a drive" made: that Finish adds it, and
 /// - "we always encrypt" - its recovery code, shown this once.
 pub(crate) fn new_drive_note(drive_id: &str, recovery_code: Option<&str>) -> String {
     match recovery_code {
@@ -1667,7 +1667,7 @@ extern "C" fn on_code_saved(mut data: RefAny, mut info: CallbackInfo) -> Update 
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a new drive" is answered: the job the answer starts, if any ([`editor_got_drive`]).
+/// "Create a drive" is answered: the job the answer starts, if any ([`editor_got_drive`]).
 pub(crate) fn drive_created(
     s: &mut MailApp,
     result: Result<(azlin::AzlinSession, Option<String>), String>,
@@ -1677,7 +1677,7 @@ pub(crate) fn drive_created(
     editor_got_drive(editor, result, &root)
 }
 
-/// What "Create a new drive"'s answer does to the editor: the drive, its session and - encrypted as
+/// What "Create a drive"'s answer does to the editor: the drive, its session and - encrypted as
 /// it was made - its recovery code, shown on the page. It never takes the marker of that code away
 /// ([`AccountEditor::take_marker_job`]: only the user's "I saved the code" does); the one job it
 /// returns, when the page has a code, writes into the marker that the page showed it
@@ -1887,7 +1887,7 @@ mod tests {
         let root = dir.folder();
         let mut editor =
             AccountEditor::create(AccountForm::default(), false, SendSettings::default());
-        // "Create a new drive" wrote the marker before it published the recovery wrap, then answered.
+        // "Create a drive" wrote the marker before it published the recovery wrap, then answered.
         pending_code::note(&dir.0, "d_1").unwrap();
         let session = crate::azlin::AzlinSession::with_token("d_1", "dt_token");
         let code = String::from("0123A-4567B-89CDE-FGHJK-MNPQRS");

@@ -23,7 +23,7 @@ azdashboard-copied-rows =
 
 ## Editing
 
-azdashboard-no-such-order = Order not found.
+azdashboard-no-such-order = Order not found
 azdashboard-not-a-date = "{ $text }" is not a date (YYYY-MM-DD).
 azdashboard-priority-one-of = The priority is one of { $choices }.
 azdashboard-quantity-range = The quantity is a whole number from 1 to 999.

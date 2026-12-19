@@ -1559,11 +1559,7 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions, phon
     let touch = if phone { "min-height: 48px;" } else { "" };
     let mut card = Dom::create_div()
         .with_css(CARD)
-        .with_child(text(&t("azmeet-lobby-title"), "font-size: 1.5rem; margin-bottom: 4px;"))
-        .with_child(text(
-            &t("azmeet-lobby-intro"),
-            "font-size: 0.8125rem; color: system:secondary-text; margin-bottom: 20px;",
-        ));
+        .with_child(text(&t("azmeet-lobby-title"), "font-size: 1.5rem; margin-bottom: 20px;"));
     if let Some(lobby) = &view.lobby {
         let join_field = TextInput::create()
             .with_text(lobby.join_text.as_str())
@@ -2244,7 +2240,6 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
     }
     let audio_video = audio_video
         .with_child(kit::note("azmeet-mirror-note"))
-        .with_child(kit::note("azmeet-devices-note"))
         .with_child(kit::note(&s.codec));
     let meetings = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
@@ -2279,8 +2274,7 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         .with_child(kit::row(
             "azmeet-recordings-go-to",
             text(&s.recordings, "font-size: 0.8125rem;"),
-        ))
-        .with_child(kit::note("azmeet-recording-note"));
+        ));
     // Above the models: whether the others may write down this side's voice (nothing leaves their devices).
     let ai = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")

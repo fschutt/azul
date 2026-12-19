@@ -587,7 +587,7 @@ impl MailApp {
             keyrings.user(),
             azul_storage::keyring::KeyringNamespace::azlin_shared(),
         );
-        // A drive "Create a new drive" made whose recovery code may not have been shown: said once
+        // A drive "Create a drive" made whose recovery code may not have been shown: said once
         // (X-DELTA-KEYS2-4).
         let pending_notice = pending_code_notice(&root);
         // Read once, before the window (as the kit reads settings.json).
@@ -2906,7 +2906,7 @@ pub(crate) enum IoJob {
         context: ImapContext,
         action: ImapAction,
     },
-    /// The wizard's "Create a new drive": a drive at the token server `token_url`. `root` is the
+    /// The wizard's "Create a drive": a drive at the token server `token_url`. `root` is the
     /// AzMail folder, where the marker of a recovery code that may not be shown is written first
     /// ([`pending_code`]).
     CreateDrive {

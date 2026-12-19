@@ -159,7 +159,7 @@ pub const ACCT_TOKEN_URL: AzString = AzString::from_const_str("__azmail_acct_tok
 pub const ACCT_DRIVE_ID: AzString = AzString::from_const_str("__azmail_acct_drive_id");
 /// An Azlin account's drive token (it goes to the keyring).
 pub const ACCT_DRIVE_TOKEN: AzString = AzString::from_const_str("__azmail_acct_drive_token");
-/// The "Create a new drive" button.
+/// The "Create a drive" button.
 pub const AZLIN_CREATE_DRIVE: AzString = AzString::from_const_str("__azmail_azlin_create_drive");
 /// The "I saved the code" button under a new drive's recovery code.
 pub const AZLIN_CODE_SAVED: AzString = AzString::from_const_str("__azmail_azlin_code_saved");

@@ -145,7 +145,7 @@ pub(crate) enum SyncAction {
     Pair,
     /// "Sync now".
     Now,
-    /// "Always keep on this device" for the selected items (again: no longer).
+    /// "Keep on this device" for the selected items (again: no longer).
     KeepOnDevice,
     /// "Free up space" for the selected items.
     FreeUpSpace,

@@ -109,7 +109,7 @@ azforge-code-open-commits = Show the commits
 azforge-code-up = Up to the folder above
 azforge-code-empty-folder = This folder is empty.
 azforge-code-about = About
-azforge-code-no-description = No description.
+azforge-code-no-description = No description
 azforge-code-licence = { $name } license
 azforge-code-stars =
     { $count ->
@@ -123,7 +123,7 @@ azforge-code-forks =
     }
 azforge-code-releases = Releases
 azforge-code-latest = Latest
-azforge-code-no-releases = No releases yet.
+azforge-code-no-releases = No releases yet
 azforge-code-languages = Languages
 
 ## The state of an issue or a pull request
@@ -141,7 +141,7 @@ azforge-items-all = All
 azforge-items-new-issue = New issue
 azforge-items-new-change = New pull request
 azforge-items-more = Load more
-azforge-items-none-issues = No issues match.
+azforge-items-none-issues = No issues match
 azforge-items-none-changes = No pull requests match.
 azforge-item-opened = { $ref } opened { $when } by { $author }
 azforge-item-merged = { $ref } by { $author } was merged { $when }
@@ -154,7 +154,7 @@ azforge-role-author = Author
 azforge-page-back = Back to the list
 azforge-page-back-issues = Issues
 azforge-page-back-changes = Pull requests
-azforge-page-no-description = No description given.
+azforge-page-no-description = No description given
 azforge-page-cut = Only the first { $count } comments are shown.
 azforge-page-opened-issue =
     { $author } opened this issue { $when } - { $count ->
@@ -231,7 +231,7 @@ azforge-merge-clean-sub = Merging can be done automatically.
 
 ## The Accounts section
 azforge-acct-title = Accounts
-azforge-acct-intro = Sign in to the places your code lives. Your apps share these accounts. Tokens are kept in the system keyring, never in a file.
+azforge-acct-intro = The Azlin apps share these accounts. Tokens are kept in the system keyring.
 azforge-acct-none = No account yet. Add one to see private repositories and to write.
 azforge-acct-add = Add account
 azforge-acct-sign-out = Sign out
@@ -339,7 +339,7 @@ azforge-commits-by = { $author } committed { $when }
 azforge-commits-none = This change has no commits.
 azforge-commits-cut = Only the first commits are shown.
 azforge-checks-none = No check has run on the latest commit.
-azforge-files-none = No file changed.
+azforge-files-none = No file changed
 azforge-files-summary =
     { $count ->
         [one] 1 file
@@ -415,15 +415,15 @@ azforge-commit-summary =
        *[other] { $del } deletions
     }
 azforge-migrate-title = Move { $repo } into the repository
-azforge-migrate-intro = Azlin copies what the forge keeps outside git: issues, pull requests, comments, reviews and labels. It writes them as refs of this repository. You can read them offline, and they travel with the repository to any host.
+azforge-migrate-intro = Copies what the forge keeps outside git (issues, pull requests, comments, reviews, labels) into refs of this repository. They travel with it to any host.
 azforge-migrate-step-source = Source
 azforge-migrate-step-check = Check
 azforge-migrate-step-copy = Copy
 azforge-migrate-step-cutover = Cut over
 azforge-migrate-source-title = Where the copy comes from
 azforge-migrate-from = From { $host }/{ $repo } as { $login }.
-azforge-migrate-source-note = Read-only import: the remote forge is not modified.
-azforge-migrate-check-go = Check what will be copied
+azforge-migrate-source-note = Read-only import
+azforge-migrate-check-go = Preview the copy
 azforge-migrate-dry-title = Dry run preview (no files will be written)
 azforge-migrate-read = From { $host }/{ $repo } as { $login }. Read { $when }.
 azforge-migrate-quota = { $left } of { $limit } requests left this hour.
@@ -472,7 +472,7 @@ azforge-migrate-copy-done = The copy is done
 azforge-migrate-copy-stopped = The copy stopped
 azforge-migrate-copy-counts = { $items } items read, { $created } new records.
 azforge-migrate-copy-written = { $files } files written, { $people } people saved.
-azforge-migrate-copy-saved = Saved { $when }.
+azforge-migrate-copy-saved = Saved { $when }
 azforge-migrate-copy-goes-on = Start the copy again to go on where it stopped.
 azforge-migrate-failed =
     { $count ->

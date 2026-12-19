@@ -1,6 +1,6 @@
 //! The recovery code of a drive AzMail made and may not have shown (X-DELTA-KEYS2-4).
 //!
-//! "Create a new drive" makes the drive at the token server and encrypts it as it is made: the
+//! "Create a drive" makes the drive at the token server and encrypts it as it is made: the
 //! recovery wrap goes into the bucket and the drive key into the keyring, and only then does the code
 //! reach the page, shown once and stored nowhere. A stop between the two - the app killed, the window
 //! closed, the computer off - leaves an encrypted drive whose recovery code nobody saw. The order is

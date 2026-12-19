@@ -37,10 +37,10 @@ fn an_engine_error_of_azsheets_is_said_and_ironcalcs_own_words_stay() {
         said(&keyed_error("azsheets-open-failed", "bad zip")),
         "Could not open the workbook: bad zip"
     );
-    assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "Sheet not found.");
+    assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "Sheet not found");
     assert_eq!(said("Invalid sheet name"), "Invalid sheet name", "IronCalc's words as they are");
     let _language = set_locale("de-DE");
-    assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "Blatt nicht gefunden.");
+    assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "Blatt nicht gefunden");
     let _language = set_locale("en-US");
 }
 

@@ -133,19 +133,19 @@ display-reads-screen-reader = A screen reader is running
 # The state lines and captions of the sections that report what the user did: dialogs, forms, notifications, sounds, files.
 dialogs-no-result = No dialog result yet.
 dialogs-last-reported = Last reported: { $status }
-forms-not-submitted = Not submitted yet.
+forms-not-submitted = Not submitted yet
 forms-submitted-passed = Submitted { $count } value(s); all passed validation.
 forms-submitted-failed = Submitted { $count } value(s); { $failed } failed validation ({ $names }) and appear marked invalid. Unlike a browser, azul hands values over and lets the app decide.
 notifications-none = No notifications sent yet.
 notifications-sent = Notification sent — click it, press its button, or dismiss it.
-notifications-withdrawn = Notification withdrawn.
+notifications-withdrawn = Notification withdrawn
 sounds-caption-device = This device
 sounds-caption-sounds = System sounds and playback route on this device
 sounds-caption-android = Which sound is which on Android
 sounds-caption-haptics = Haptic patterns
 sounds-caption-last = Last button
 sounds-caption-log = Recent sound requests (route, result, and any errors)
-sounds-press-a-button = Press a button.
+sounds-press-a-button = Press a button
 sounds-none-yet = No sound played yet.
 files-none-yet = (no files dropped yet)
 

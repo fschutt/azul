@@ -21,7 +21,7 @@ conn-latency = { $ms } ms
 
 # ---- pairing (screen A)
 pair-title = Mit AzReview verbinden
-pair-intro = Die Fernbedienung für AzReview auf dem Mac. Einmal koppeln: In AzReview "Telefon koppeln" wählen, den Kopplungscode kopieren und hier einfügen.
+pair-intro = In AzReview "Telefon koppeln" wählen, den Kopplungscode kopieren und hier einfügen.
 pair-permission-ios = Das iPhone fragt, ob die App Geräte im lokalen Netzwerk finden darf. Auf Erlauben tippen. Ohne das sieht die App den Mac nicht.
 pair-permission-android = Telefon und Mac im selben WLAN halten.
 pair-find = Meinen Mac suchen
@@ -48,7 +48,7 @@ pair-paste-version = Dieser Kopplungscode stammt aus einer anderen Version. Begl
 pair-paste-damaged = Dieser Kopplungscode ist beschädigt. In AzReview erneut kopieren.
 pair-paste-toolong = Das ist zu lang für einen Kopplungscode.
 settings-leave-demo = Demo beenden
-settings-demo-note = Demo-Modus: Es antwortet ein simulierter Mac. Es wird nichts an den echten Mac geschickt.
+settings-demo-note = Demo-Modus: Es antwortet ein simulierter Mac.
 
 # ---- when it does not work
 fail-retry = Erneut versuchen
@@ -113,7 +113,7 @@ return-continue = Weiter prüfen
 return-name = Weiter prüfen: zurück zu { $where }
 finished-done = Agent fertig: { $where }
 finished-suggestion = Agent hat einen Vorschlag: { $where }
-finished-noaction = Agent abgeschlossen; keine Änderungen nötig: { $where }
+finished-noaction = Agent fertig, nichts zu ändern: { $where }
 finished-failed = Agent konnte nicht antworten: { $where }
 
 # ---- the four quick buttons
@@ -153,7 +153,7 @@ editor-slot = Taste { $n }
 editor-label = Beschriftung
 editor-text = Anweisung
 editor-count = { $n } / { $max }
-editor-hint = Ein Tippen sendet die Anweisung mit dem Kontext am Stift an AzReview: erst den markierten Bereich, sonst die Zeile am Stift, sonst die ganze Seite. Die vier Tasten stehen in den Einstellungen von AzReview.
+editor-hint = Ein Tippen sendet die Anweisung mit dem Kontext am Stift an AzReview: den markierten Bereich, sonst die Zeile, sonst die Seite.
 editor-capped = Auf { $max } Zeichen gekürzt
 editor-saved = In AzReview gesichert
 editor-label-name = Beschriftung der Taste { $n }
@@ -161,7 +161,7 @@ editor-text-name = Anweisung der Taste { $n }
 
 # ---- settings and about (screen E)
 settings-title = Einstellungen
-settings-mac = Mein Mac
+settings-mac = Mac
 settings-connected = Verbunden, { $ms } ms
 settings-not-connected = Nicht verbunden
 settings-quick-buttons = Schnelltasten

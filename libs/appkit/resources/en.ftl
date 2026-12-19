@@ -92,9 +92,9 @@ kit-stone-gold = Gold
 kit-stone-rose = Rose
 
 ## Data
-kit-section-data = Your data
+kit-section-data = Data
 kit-data-folder = Data folder
-kit-data-note = Your data are plain files in this folder, one folder per app. An S3 drive can take the place of the folder later without changing them.
+kit-data-note = Plain files in this folder, one folder per app.
 
 ## The settings file
 kit-settings-read-partly = The settings file could not be read fully ({ $problem }).
@@ -476,7 +476,7 @@ kit-job-word-packing = Packing
 
 # The On-device AI page and the words of the notes it writes (azul-localai: page.rs, sorter.rs, summary.rs).
 ai-page-title = On-device AI
-ai-page-intro = These models run on this device. They sort mail and write meeting notes. A model is downloaded only when you ask.
+ai-page-intro = These models run on this device. They sort mail and write meeting notes.
 ai-page-nothing-leaves = All processing stays on this device; mail and meetings are never sent externally.
 ai-page-uses-disk = Models use { $size } on this device.
 ai-page-time-phones = Times below are for a desktop computer. On phones, processing takes longer and large models may not fit in memory.
@@ -510,7 +510,7 @@ ai-error-no-space = Not enough free disk space for this model.
 ai-error-cancelled = Stopped. Partial download progress is kept.
 ai-error-fetch = The download failed. Try again later.
 ai-error-mismatch = A model file does not match the expected checksum. Delete the model and download it again.
-ai-error-catalog = This version of the app lists this model incorrectly. Please report this issue.
+ai-error-catalog = This version of the app lists this model incorrectly. Report this issue.
 ai-error-disk = The disk refused to write the model.
 ai-limit-idle = Idle timeout was set to { $used } minutes instead of the requested { $asked }.
 ai-limit-ram = May be slow or stop on this device. Free memory now: { $used } MB.
@@ -564,13 +564,13 @@ ai-quality-qwen3-0-6b = Its notes are worse than a list of key sentences. Use a 
 ai-quality-qwen3-1-7b = Finds about half of the decisions and a third of the actions of a meeting. It can name people who are not in the transcript. The notes mark them as unverified.
 ai-quality-qwen3-4b = Finds more actions, about half of them, and names fewer people who are not in the transcript. Slower.
 ai-remote-title = Other providers
-ai-remote-intro = Connect your own API key to use a remote AI provider. Nothing is sent until you explicitly enable a provider and feature below.
+ai-remote-intro = Use a remote AI provider with an API key of your own. Text leaves this device once a provider and a feature are on below.
 ai-remote-provider = Provider
 ai-remote-custom = Other (OpenAI-compatible)
 ai-remote-url = Address
 ai-remote-model = Model
 ai-remote-key = Key
-ai-remote-key-note = Your key is stored in the system keyring and never written to a file or log.
+ai-remote-key-note = The key is kept in the system keyring.
 ai-remote-key-saved = A key is saved.
 ai-remote-key-none = No key is saved.
 ai-remote-key-not-needed = This server requires no key. Use it only on this computer.
@@ -580,7 +580,7 @@ ai-remote-use-meet = Write my meeting notes with this provider
 ai-remote-consent-mail = If you turn this on, the text of your mail is sent to { $provider } to be sorted. It leaves this device. The terms of { $provider } apply to it.
 ai-remote-consent-meet = If you turn this on, the transcript of your meetings is sent to { $provider } to write the notes. It leaves this device. The terms of { $provider } apply to it.
 ai-remote-sent-to = Sent to { $provider }
-ai-remote-test-ok = The connection works.
+ai-remote-test-ok = The connection works
 ai-remote-error-no-key = No key is saved for this provider.
 ai-remote-error-bad-url = The address is not a web address.
 ai-remote-error-insecure = A server on another computer must be reached with https.

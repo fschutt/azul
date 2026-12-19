@@ -712,7 +712,7 @@ extern "C" fn on_copy_saved(mut data: RefAny, _info: CallbackInfo, result: RefAn
     Update::RefreshDom
 }
 
-/// File > Export > "Save a PowerPoint file...": the deck as a file where the person chooses. The pictures are read from the deck's
+/// File > Export > "Save as PowerPoint...": the deck as a file where the person chooses. The pictures are read from the deck's
 /// folder here (a few megabytes at most: `limits::MAX_FILE_PICTURE_BYTES`), so the dialog gets the whole file at once.
 pub fn save_copy_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
     sync_editing(s, info);

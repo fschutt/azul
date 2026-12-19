@@ -141,7 +141,7 @@
 //! `sync::session`): "Sync with a folder..." pairs it (by default `AzDrive/<drive name>` in
 //! Home), the folder's files carry their state (cloud only, downloading, on this device,
 //! pinned, a conflict, an error), cloud-only files are listed and come down when opened,
-//! Share > Sync has Sync now, "Always keep on this device" and "Free up space", the drive's
+//! Share > Sync has Sync now, "Keep on this device" and "Free up space", the drive's
 //! status ("Up to date", "Syncing 12 files (340 MB)", "Paused", "Read-only (payment due)") is
 //! the sync pie's (its colour, its words, its popover) and on its row in the source list, a
 //! conflict asks keep mine /
