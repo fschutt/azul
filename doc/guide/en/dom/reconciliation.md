@@ -13,7 +13,7 @@ tracked_files:
   - core/src/diff.rs
   - core/src/styled_dom.rs
   - css/src/props/property.rs
-  - layout/src/cpurender.rs
+  - layout/src/cpurender/compositor.rs
 last_generated_rev: 7ecd570e4c0c3584e5107e770058c16cb59fa6e7
 generated_at: 2026-05-02T05:53:30Z
 default-search-keys:
@@ -30,7 +30,7 @@ default-search-keys:
 ## Introduction
 
 Azul rebuilds the `Dom` from scratch on every `Update::RefreshDom`. The
-tree returned by `layout()` is frozen. The next state change runs
+framework owns the tree that `layout()` returns. The next state change runs
 `layout()` again and produces a new tree. The diff is what makes that
 affordable.
 
@@ -59,8 +59,8 @@ still match.
 For trees whose order can change (sortable lists, drag-and-drop,
 virtualised scrolling), structural matching loses cursor position,
 focus, and dataset state when items reorder. Those cases need a stable
-identity. Set an `AttributeType::Id` on the node so the diff can match
-across the reorder.
+identity. Set a key on the node with `Dom::with_key` so the diff can
+match across the reorder.
 
 ## What does and doesn't trigger work
 
@@ -69,7 +69,7 @@ classifies each property change so it can pick the cheapest correct
 path:
 
 - **Repaint only**. Color, background, opacity, transform, caret
-  styling, object-fit, clip path. No layout pass runs. The display
+  styling, object-fit, clip. No layout pass runs. The display
   list updates and the affected pixels re-rasterise.
 - **Inline reshape**. Font-style flip, vertical-align change inside a
   paragraph, letter-spacing update. Only the paragraph's text reflows.
