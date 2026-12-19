@@ -477,7 +477,7 @@ fn the_rightmost_group_scales_down_first() {
 }
 
 #[test]
-fn galleries_show_fewer_cells_before_a_button_loses_its_label_and_a_group_collapses_last() {
+fn galleries_show_fewer_cells_before_a_button_loses_its_label_and_the_right_group_collapses_before_the_left_loses_a_label() {
     let log = log();
     let groups = view_groups(&log);
     let s1 = steps(&groups);
@@ -508,10 +508,11 @@ fn galleries_show_fewer_cells_before_a_button_loses_its_label_and_a_group_collap
             .position(|h| *h == how)
             .expect("a kind of step")
     };
+    // the large buttons small, then the galleries, then group by group from the right: its icons alone, then collapsed
+    let round = |how: &str| rank(how).min(2);
     assert!(
-        changes.windows(2).all(|w| rank(w[0].1) <= rank(w[1].1)),
-        "the large buttons small, then the galleries, then the icons alone, then collapsing: \
-         {changes:?}"
+        changes.windows(2).all(|w| round(w[0].1) <= round(w[1].1)),
+        "the large buttons small, then the galleries, then the groups one by one: {changes:?}"
     );
     for how in ["medium", "small", "collapse"] {
         let order: Vec<usize> = changes.iter().filter(|c| c.1 == how).map(|c| c.0).collect();
@@ -520,6 +521,11 @@ fn galleries_show_fewer_cells_before_a_button_loses_its_label_and_a_group_collap
             "{how}: right to left: {order:?}"
         );
     }
+    let last_round: Vec<(usize, &str)> = changes.iter().copied().filter(|c| round(c.1) == 2).collect();
+    assert!(
+        last_round.windows(2).all(|w| w[0].0 > w[1].0 || (w[0].0 == w[1].0 && w[0].1 == "small" && w[1].1 == "collapse")),
+        "a group is done (icons alone, then collapsed) before the group to its left loses a label: {last_round:?}"
+    );
     assert!(
         changes.contains(&(1, "cells")),
         "the Layout gallery shows fewer cells: {changes:?}"

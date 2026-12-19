@@ -4721,9 +4721,8 @@ impl Ribbon {
             .with_css_props(style.resolved_mobile_group_list_style())
             .with_children(DomVec::from_vec(group_list_items));
 
-        // On the leather a disabled command keeps the raised pill in a
-        // quieter face (the Button only dims it), and a check box's row is
-        // a frosted panel.
+        // On the leather a disabled command is bare with grey ink (the
+        // Button only dims it), and a check box's row is a frosted panel.
         if leather && theme == UiTheme::Flora {
             for g in &mut group_doms {
                 leather_details(g);
@@ -5436,10 +5435,11 @@ fn append_style(node: &mut NodeData, extra: Vec<Cond>) {
 }
 
 /// The commands and controls in `dom` as the leather shows them: a
-/// disabled command (its `RIBBON_DISABLED_CLASS`) keeps the raised pill in a
-/// quieter face with a neutral edge and grey words, opaque (the Button only
-/// dims a disabled caller-styled command); a row holding a check box (a
-/// check box and its label) is a frosted recessed panel.
+/// disabled command (its `RIBBON_DISABLED_CLASS`) is bare like every command
+/// on the leather (no tile, no edge: only the ink changes) and its words and
+/// icon are grey, opaque (the Button only dims a disabled caller-styled
+/// command); a row holding a check box (a check box and its label) is a
+/// frosted recessed panel.
 fn leather_details(dom: &mut Dom) {
     use crate::widgets::themes::flora;
     if dom.root.has_class(RIBBON_DISABLED_CLASS) {
@@ -7042,11 +7042,14 @@ impl<'a> ScalingWalk<'a> {
 
 /// Walks Office's ribbon scaling for a tab of `groups`, widest first: every
 /// group as the app built it, then one group's step at a time - every step
-/// that makes a group narrower, the rightmost group first, in four rounds:
+/// that makes a group narrower, the rightmost group first, in three rounds:
 /// (1) its large buttons small, (2) its galleries a cell narrower each, down
-/// to their fewest cells, (3) every button its icon alone, (4) the group
-/// collapsed into one button. `stop` sees the groups' scales and the tab's
-/// width at each step and says whether to stop there.
+/// to their fewest cells, (3) from the right, one group at a time: its
+/// buttons their icons alone, then the group collapsed into one button,
+/// before the group to its left loses a label. The groups at the left (the
+/// clipboard, the font) keep their icons and labels longest. `stop` sees the
+/// groups' scales and the tab's width at each step and says whether to stop
+/// there.
 fn walk_scaling_steps(groups: &[RibbonGroup], mut stop: impl FnMut(&[GroupScale], f32) -> bool) {
     let mut walk = ScalingWalk::new(groups);
     if stop(&walk.scales, walk.total()) {
@@ -7082,7 +7085,7 @@ fn walk_scaling_steps(groups: &[RibbonGroup], mut stop: impl FnMut(&[GroupScale]
             }
         }
     }
-    for i in right_to_left.clone() {
+    for i in right_to_left {
         let small = GroupScale {
             size: GroupSize::Small,
             ..walk.scales[i]
@@ -7090,8 +7093,6 @@ fn walk_scaling_steps(groups: &[RibbonGroup], mut stop: impl FnMut(&[GroupScale]
         if walk.take(i, small) && stop(&walk.scales, walk.total()) {
             return;
         }
-    }
-    for i in right_to_left {
         let collapsed = GroupScale {
             size: GroupSize::Collapsed,
             ..walk.scales[i]
