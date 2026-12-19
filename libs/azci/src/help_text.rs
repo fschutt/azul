@@ -876,7 +876,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci mcp", "the tools for an agent, on stdin and stdout"),
             ("azci mcp --tools", "list those tools"),
         ],
-        sentence: "Serves the tools azci_run, azci_wait, azci_logs, azci_cancel and azci_watch_github to an agent, on stdin and stdout.",
+        sentence: "Serves the tools azci_run, azci_wait, azci_logs, azci_cancel, azci_watch_github and azci_credits to an agent, on stdin and stdout.",
         usages: &["azci mcp", "azci mcp --tools"],
         examples: &[("serve the tools on stdin and stdout", "azci mcp"), ("list the tools", "azci mcp --tools")],
         flags: &[("--tools", "", "print the tools and exit")],

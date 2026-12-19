@@ -2,7 +2,7 @@
 //! It has no window and no dependency of its own: the protocol, the caps and the count of the tokens are in `azlin-agent-kit`, the same for
 //! every program; what is azci's is the table of tools and what each of them does.
 //!
-//! The descriptions of the tools are input tokens on every request of the session, so there are five, of one sentence each, and
+//! The descriptions of the tools are input tokens on every request of the session, so there are six, of one sentence each, and
 //! a test keeps the whole list under 400 tokens. A big answer is never put into a message: it is a path and the command that reads it.
 //! The server writes nothing to stdout but answers; a job it starts is started by a child of this program, whose output is read here.
 //!
@@ -42,22 +42,22 @@ const MOST_RUN_BYTES: usize = 300;
 /// A log of more than this is not counted line by line.
 const MOST_COUNTED_LOG: u64 = 64 << 20;
 /// What the client is told about the server: how its tools are used together.
-pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: azci_run starts one and azci_wait answers once when it ends. For a GitHub Actions run call azci_watch_github once, then azci_wait on its job.";
+pub const INSTRUCTIONS: &str = "Background jobs: azci_run starts one, azci_wait waits; for a GitHub Actions run, azci_watch_github first.";
 
-static TOOLS: [Tool; 5] = [
+static TOOLS: [Tool; 6] = [
     Tool {
         name: "azci_run",
-        description: "Starts a shell command as a background job (node: where, network: which one) and returns its code and an estimate at once.",
+        description: "Starts a shell command as a background job (node: where, network: which one); returns its code and estimate.",
         schema: r#"{"type":"object","properties":{"command":{"type":"string"},"node":{"type":"string"},"network":{"type":"string"}},"required":["command"]}"#,
     },
     Tool {
         name: "azci_wait",
-        description: "Waits up to timeout_s (at most 540) for the jobs to end and answers once, or says still_running and you call it again.",
+        description: "Waits up to timeout_s (max 540) for the jobs, or says still_running: call again.",
         schema: r#"{"type":"object","properties":{"jobs":{"type":"array","items":{"type":"string"}},"node":{"type":"string"},"timeout_s":{"type":"integer"}},"required":["jobs"]}"#,
     },
     Tool {
         name: "azci_logs",
-        description: "Gives the last lines of a job's log (tail, 40 by default) or of one step of a workflow job; a longer log is a path and a command.",
+        description: "Gives the last log lines of a job (tail, 40 by default) or of a workflow step.",
         schema: r#"{"type":"object","properties":{"job":{"type":"string"},"node":{"type":"string"},"step":{"type":"integer"},"tail":{"type":"integer"}},"required":["job"]}"#,
     },
     Tool {
@@ -67,8 +67,13 @@ static TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "azci_watch_github",
-        description: "Watches a GitHub Actions run (number and repo, or URL) with few calls and returns a job for azci_wait.",
+        description: "Watches a GitHub Actions run (number and repo, or URL) as a job for azci_wait.",
         schema: r#"{"type":"object","properties":{"run":{"type":"string"},"repo":{"type":"string"}},"required":["run"]}"#,
+    },
+    Tool {
+        name: "azci_credits",
+        description: "Shows credit balance, limits and run costs (pay 0) or a pay link for a person.",
+        schema: r#"{"type":"object","properties":{"pay":{"type":"number"}},"required":["pay"]}"#,
     },
 ];
 
@@ -95,6 +100,11 @@ pub trait Starter {
     fn on_node(&self, verb: &str, node: &str, code: &str, extra: &[String], limit: Duration) -> Result<Ended, String>;
     /// Starts the watch of a GitHub run: `azci watch-github --json`, which makes one look and answers with one JSON object.
     fn watch(&self, run: &str, repo: Option<&str>) -> Result<Value, String>;
+    /// `azci credits ARGS`, ended when `limit` is over.
+    fn credits(&self, args: &[String], limit: Duration) -> Result<Ended, String> {
+        let _ = (args, limit);
+        Err("credits are reached through the azci program".to_string())
+    }
 }
 
 /// Starts the job with a child of this program: `azci run --json -- <command>`. The child answers on a pipe, so that nothing it
@@ -165,22 +175,15 @@ impl Starter for Child {
     }
 
     fn on_node(&self, verb: &str, node: &str, code: &str, extra: &[String], limit: Duration) -> Result<Ended, String> {
-        let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
-        let file = self.dir.join(format!("mcp-node-{}-{}.out", std::process::id(), now_ms()));
-        let out = fs::File::create(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let errors = out.try_clone().map_err(|e| e.to_string())?;
-        let mut command = Command::new(me);
-        command.arg(verb).arg(code).arg("--node").arg(node).args(extra).env("AZCI_AGENT", "off").stdin(Stdio::null()).stdout(out).stderr(errors);
-        let began = Instant::now();
-        let exit = system::run_limited(&mut command, limit, Duration::from_secs(5)).map_err(|e| format!("starting azci: {e}"));
-        let mut text = String::new();
-        if let Ok(read) = fs::File::open(&file) {
-            let _ = read.take(MOST_ANSWER_BYTES).read_to_string(&mut text);
-        }
-        let _ = fs::remove_file(&file);
-        let exit = exit?;
-        let over = exit == Some(LIMIT_EXIT) && began.elapsed() >= limit;
-        Ok(Ended { exit: if over { None } else { exit }, text })
+        let mut args = vec![verb.to_string(), code.to_string(), "--node".to_string(), node.to_string()];
+        args.extend(extra.iter().cloned());
+        self.limited(&args, limit)
+    }
+
+    fn credits(&self, args: &[String], limit: Duration) -> Result<Ended, String> {
+        let mut all = vec!["credits".to_string()];
+        all.extend(args.iter().cloned());
+        self.limited(&all, limit)
     }
 
     fn watch(&self, run: &str, repo: Option<&str>) -> Result<Value, String> {
@@ -191,6 +194,28 @@ impl Starter for Child {
         }
         args.extend(["--", run]);
         Child::ask(&args)
+    }
+}
+
+impl Child {
+    /// Runs `azci ARGS` with its output in a file of the store, ended when `limit` is over.
+    fn limited(&self, args: &[String], limit: Duration) -> Result<Ended, String> {
+        let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
+        let file = self.dir.join(format!("mcp-node-{}-{}.out", std::process::id(), now_ms()));
+        let out = fs::File::create(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let errors = out.try_clone().map_err(|e| e.to_string())?;
+        let mut command = Command::new(me);
+        command.args(args).env("AZCI_AGENT", "off").stdin(Stdio::null()).stdout(out).stderr(errors);
+        let began = Instant::now();
+        let exit = system::run_limited(&mut command, limit, Duration::from_secs(5)).map_err(|e| format!("starting azci: {e}"));
+        let mut text = String::new();
+        if let Ok(read) = fs::File::open(&file) {
+            let _ = read.take(MOST_ANSWER_BYTES).read_to_string(&mut text);
+        }
+        let _ = fs::remove_file(&file);
+        let exit = exit?;
+        let over = exit == Some(LIMIT_EXIT) && began.elapsed() >= limit;
+        Ok(Ended { exit: if over { None } else { exit }, text })
     }
 }
 
@@ -479,6 +504,36 @@ impl<'a> Server<'a> {
     }
 }
 
+impl Server<'_> {
+    /// `azci_credits`: `pay` 0 shows the balance, the limits and the latest run costs; an amount starts a top-up and gives its
+    /// payment link, which a person opens. Raising a limit is a person's step at a terminal and has no tool.
+    fn credits(&self, args: &Value) -> Reply {
+        let Some(pay) = args.get("pay").and_then(Value::as_f64) else {
+            return Reply::Failed("azci_credits needs pay: 0 shows the balance, an amount like 20 gives a payment link".to_string());
+        };
+        if !pay.is_finite() || pay < 0.0 || pay > 100_000.0 {
+            return Reply::Failed(format!("pay is 0, or an amount from 1 to 100000; {pay} is outside"));
+        }
+        let words: Vec<String> = if pay == 0.0 {
+            Vec::new()
+        } else {
+            ["topup".to_string(), format!("{pay:.2}"), "--wait".to_string(), "1s".to_string()].to_vec()
+        };
+        match self.starter.credits(&words, CREDITS_LIMIT) {
+            Ok(Ended { exit: Some(0), text }) => Reply::Text(text.trim_end().to_string()),
+            Ok(Ended { exit: Some(code), text }) if i32::from(follow::STILL_RUNNING) == code => {
+                Reply::Text(format!("{}\nnext: a person pays at the link; then azci_credits with pay 0", text.trim_end()))
+            }
+            Ok(Ended { exit: None, .. }) => Reply::Failed(format!("azci credits took over {} seconds", CREDITS_LIMIT.as_secs())),
+            Ok(Ended { text, .. }) => Reply::Failed(text.trim().to_string()),
+            Err(why) => Reply::Failed(why),
+        }
+    }
+}
+
+/// The longest `azci credits` of a tool call: one request, or a top-up that waits one second.
+const CREDITS_LIMIT: Duration = Duration::from_secs(45);
+
 impl Handler for Server<'_> {
     fn call(&self, tool: &str, args: &Value, now: u64) -> Reply {
         match tool {
@@ -486,6 +541,7 @@ impl Handler for Server<'_> {
             "azci_wait" => self.wait(args, now),
             "azci_logs" => self.log(args),
             "azci_watch_github" => self.watch(args),
+            "azci_credits" => self.credits(args),
             _ => self.cancel(args),
         }
     }

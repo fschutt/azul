@@ -206,7 +206,7 @@ fn the_server_has_a_tool_for_watching_a_github_run_and_says_how_to_use_it() {
     let server = Server::new(&store, &starter);
     let a = ask(&server, &[json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})]);
     let instructions = a[0]["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("azci_watch_github once, then azci_wait on its job"), "{instructions}");
+    assert!(instructions.contains("for a GitHub Actions run, azci_watch_github first"), "{instructions}");
     assert!(!instructions.contains("NOT available"), "{instructions}");
     let tools = a[1]["result"]["tools"].as_array().unwrap();
     let watch = tools.iter().find(|t| t["name"] == "azci_watch_github").expect("the tool is listed");
@@ -263,10 +263,10 @@ fn a_watch_that_is_asked_for_wrongly_or_refused_is_an_error_and_starts_nothing()
 }
 
 #[test]
-fn the_tools_are_five_sentences_and_cost_under_the_budget() {
+fn the_tools_are_six_sentences_and_cost_under_the_budget() {
     let list = tools_json();
     let tools = list.as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     for tool in tools {
         let description = tool["description"].as_str().unwrap();
         assert!(!description.contains('\n') && !description.contains(". "), "one sentence: {description}");
@@ -642,4 +642,70 @@ fn a_job_of_this_machine_is_not_a_job_of_a_node_and_a_step_log_is_read_here() {
 fn the_tools_name_the_node() {
     let tools = tools_json().to_string();
     assert_eq!(tools.matches("\"node\":{\"type\":\"string\"}").count(), 4, "azci_run, azci_wait, azci_logs and azci_cancel: {tools}");
+}
+
+/// Answers `azci credits` with what it was told and writes down the words.
+struct FakeCredits {
+    answer: Result<Ended, String>,
+    asked: std::cell::RefCell<Vec<Vec<String>>>,
+}
+
+impl FakeCredits {
+    fn new(answer: Result<Ended, String>) -> FakeCredits {
+        FakeCredits { answer, asked: std::cell::RefCell::new(Vec::new()) }
+    }
+}
+
+impl Starter for FakeCredits {
+    fn start(&self, _: &str, _: Option<&str>, _: bool) -> Result<Value, String> {
+        Err("this fake starts no job".to_string())
+    }
+    fn on_node(&self, _: &str, _: &str, _: &str, _: &[String], _: Duration) -> Result<Ended, String> {
+        Err("this fake has no node".to_string())
+    }
+    fn watch(&self, _: &str, _: Option<&str>) -> Result<Value, String> {
+        Err("this fake starts no watch".to_string())
+    }
+    fn credits(&self, args: &[String], _: Duration) -> Result<Ended, String> {
+        self.asked.borrow_mut().push(args.to_vec());
+        self.answer.clone()
+    }
+}
+
+#[test]
+fn credits_with_pay_zero_shows_the_balance() {
+    let held = store("credits-show");
+    let fake = FakeCredits::new(Ok(Ended { exit: Some(0), text: "Balance 17.42 USD, held 0.30, available 17.12\n".to_string() }));
+    let server = Server::new(&held, &fake);
+    let answer = call(&server, "azci_credits", json!({"pay": 0}));
+    assert!(!is_error(&answer));
+    assert_eq!(text_of(&answer), "Balance 17.42 USD, held 0.30, available 17.12");
+    assert_eq!(fake.asked.borrow().as_slice(), &[Vec::<String>::new()]);
+}
+
+#[test]
+fn credits_with_an_amount_gives_the_link_for_a_person() {
+    let held = store("credits-topup");
+    let text = "Pay in the browser: https://checkout.example/t1\nTop-up t1 still open after 1 s.\n";
+    let fake = FakeCredits::new(Ok(Ended { exit: Some(i32::from(crate::follow::STILL_RUNNING)), text: text.to_string() }));
+    let server = Server::new(&held, &fake);
+    let answer = call(&server, "azci_credits", json!({"pay": 20}));
+    assert!(!is_error(&answer));
+    assert!(text_of(&answer).starts_with("Pay in the browser: https://checkout.example/t1"));
+    assert!(text_of(&answer).ends_with("next: a person pays at the link; then azci_credits with pay 0"));
+    assert_eq!(fake.asked.borrow()[0], vec!["topup", "20.00", "--wait", "1s"]);
+}
+
+#[test]
+fn credits_with_a_bad_amount_or_a_refusal_is_an_error() {
+    let held = store("credits-bad");
+    let fake = FakeCredits::new(Ok(Ended { exit: Some(2), text: "A top-up is at least 1.00.\n".to_string() }));
+    let server = Server::new(&held, &fake);
+    for args in [json!({}), json!({"pay": -1}), json!({"pay": "x"}), json!({"pay": 1e9})] {
+        assert!(is_error(&call(&server, "azci_credits", args.clone())), "{args}");
+    }
+    assert!(fake.asked.borrow().is_empty());
+    let answer = call(&server, "azci_credits", json!({"pay": 0.5}));
+    assert!(is_error(&answer));
+    assert!(text_of(&answer).contains("at least 1.00"));
 }
