@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 15:58:37 +0100
+Subject: [PATCH 18/33] signal: default actions end the process by the signal,
+ not abort
+
+The default action of a terminating signal printed a line and called
+abort(), so a process that had installed any handler and then got
+SIGTERM ended by SIGABRT: the parent's waitpid saw the wrong signal.
+
+Only the runtime can end a process by a signal, and it applies a
+signal's default action itself only while no callback is registered.
+The default actions now withdraw the callback (callback_signal with an
+empty name), raise the signal again and let the runtime end the process
+by it. A runtime that keeps the callback after an empty name drops that
+signal; the process then exits with 128 + sig. No new imports.
+
+Test: c_signal_exit_status (needs a runtime with ExitSignal and the
+empty-name withdrawal; fschutt/wasmer fix/wasix-callback-signal-withdraw).
+---
+ libc-top-half/musl/src/signal/sigaction.c     | 35 ++++++++++
+ .../wasix/c_signal_exit_status/CMakeLists.txt |  5 ++
+ test/wasix/c_signal_exit_status/main.c        | 65 +++++++++++++++++++
+ test/wasix/c_signal_exit_status/test.sh       | 10 +++
+ 4 files changed, 115 insertions(+)
+ create mode 100644 test/wasix/c_signal_exit_status/CMakeLists.txt
+ create mode 100644 test/wasix/c_signal_exit_status/main.c
+ create mode 100755 test/wasix/c_signal_exit_status/test.sh
+
+diff --git a/libc-top-half/musl/src/signal/sigaction.c b/libc-top-half/musl/src/signal/sigaction.c
+index c5a6338..c4d63f3 100644
+--- a/libc-top-half/musl/src/signal/sigaction.c
++++ b/libc-top-half/musl/src/signal/sigaction.c
+@@ -23,6 +23,7 @@ void __get_handler_set(sigset_t *set)
+ 	memcpy(set, handler_set, sizeof handler_set);
+ }
+ 
++#ifdef __wasilibc_unmodified_upstream
+ _Noreturn
+ static void core_handler(int sig) {
+     fprintf(stderr, "Program recieved fatal signal: %s\n", strsignal(sig));
+@@ -40,6 +41,40 @@ static void stop_handler(int sig) {
+     fprintf(stderr, "Program recieved stop signal: %s\n", strsignal(sig));
+     abort();
+ }
++#else
++/* The default action of a terminating signal: the process ends by `sig`, so
++ * the parent's waitpid sees WIFSIGNALED with WTERMSIG == sig. Only the
++ * runtime can end a process by a signal, and it applies a signal's default
++ * action itself only while no callback is registered. So the callback is
++ * withdrawn (an empty name) and the signal raised again. A runtime that
++ * keeps the callback after an empty name drops that signal; the process
++ * then exits with 128 + sig, the status a shell reports for it. */
++_Noreturn
++static void exit_by_signal(int sig) {
++	a_store(&__eintr_callback_registered, 0);
++	__wasi_callback_signal("");
++	(void)__wasi_thread_signal(__pthread_self()->tid, (__wasi_signal_t)sig);
++	/* Any call into the runtime applies pending signals. */
++	(void)__wasi_sched_yield();
++	_Exit(128 + sig);
++}
++
++_Noreturn
++static void core_handler(int sig) {
++	exit_by_signal(sig);
++}
++
++_Noreturn
++static void terminate_handler(int sig) {
++	exit_by_signal(sig);
++}
++
++/* WASIX cannot stop a process; a stop signal ends it instead. */
++_Noreturn
++static void stop_handler(int sig) {
++	exit_by_signal(sig);
++}
++#endif
+ 
+ static void continue_handler(int sig) {
+     // do nothing
+diff --git a/test/wasix/c_signal_exit_status/CMakeLists.txt b/test/wasix/c_signal_exit_status/CMakeLists.txt
+new file mode 100644
+index 0000000..c00a4d3
+--- /dev/null
++++ b/test/wasix/c_signal_exit_status/CMakeLists.txt
+@@ -0,0 +1,5 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_signal_exit_status)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_PROCESS_CLOCKS)
+diff --git a/test/wasix/c_signal_exit_status/main.c b/test/wasix/c_signal_exit_status/main.c
+new file mode 100644
+index 0000000..82a96b1
+--- /dev/null
++++ b/test/wasix/c_signal_exit_status/main.c
+@@ -0,0 +1,65 @@
++// ENGINE: needs a runtime that reports a signal exit (ExitSignal) and lets
++// libc withdraw its signal callback (callback_signal with an empty name).
++// A child that installed a handler for another signal and gets SIGTERM ends
++// by SIGTERM: the parent's waitpid sees WIFSIGNALED and WTERMSIG == SIGTERM,
++// not SIGABRT from libc's old default action.
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static void on_usr1(int sig)
++{
++    (void)sig;
++}
++
++int main(void)
++{
++#ifdef __wasm_exception_handling__
++    printf("ok (no fork with exception handling)\n");
++    return 0;
++#else
++    int ready[2];
++    if (pipe(ready) != 0) {
++        printf("pipe: %s\n", strerror(errno));
++        return 1;
++    }
++    pid_t pid = fork();
++    if (pid < 0) {
++        printf("fork: %s\n", strerror(errno));
++        return 1;
++    }
++    if (pid == 0) {
++        struct sigaction sa;
++        memset(&sa, 0, sizeof sa);
++        sa.sa_handler = on_usr1;
++        sigaction(SIGUSR1, &sa, NULL);
++        (void)write(ready[1], "r", 1);
++        for (;;)
++            sleep(1);
++    }
++    char c;
++    if (read(ready[0], &c, 1) != 1) {
++        printf("read: %s\n", strerror(errno));
++        return 1;
++    }
++    if (kill(pid, SIGTERM) != 0) {
++        printf("kill: %s\n", strerror(errno));
++        return 1;
++    }
++    int status = 0;
++    if (waitpid(pid, &status, 0) != pid) {
++        printf("waitpid: %s\n", strerror(errno));
++        return 1;
++    }
++    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGTERM) {
++        printf("status %#x: signaled %d, signal %d, want SIGTERM (%d)\n", status,
++               WIFSIGNALED(status), WIFSIGNALED(status) ? WTERMSIG(status) : 0, SIGTERM);
++        return 1;
++    }
++    printf("ok\n");
++    return 0;
++#endif
++}
+diff --git a/test/wasix/c_signal_exit_status/test.sh b/test/wasix/c_signal_exit_status/test.sh
+new file mode 100755
+index 0000000..d9b94ab
+--- /dev/null
++++ b/test/wasix/c_signal_exit_status/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_signal_exit_status test passed"

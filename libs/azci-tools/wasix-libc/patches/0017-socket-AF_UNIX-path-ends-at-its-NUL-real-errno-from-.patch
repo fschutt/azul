@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 15:48:18 +0100
+Subject: [PATCH 17/33] socket: AF_UNIX path ends at its NUL; real errno from
+ address checks
+
+sockaddr_to_wasi took the AF_UNIX path length from addrlen, so
+bind(s, &sun, sizeof sun) counted the whole sun_path and padding as the
+path, went over the 107-byte limit and failed. It also returned -1, which
+bind, connect, sendto and sendmsg stored in errno.
+
+The path is now the bytes up to the first NUL within addrlen (a name
+starting with NUL is taken as given, for the abstract namespace). Errors
+are errno values: ENAMETOOLONG for a path over 107 bytes, EINVAL for a
+too short or too long addrlen, EAFNOSUPPORT for an unknown family.
+
+Test: c_sockaddr_un_length.
+---
+ libc-bottom-half/cloudlibc/src/common/net.h   | 40 +++++++---
+ .../wasix/c_sockaddr_un_length/CMakeLists.txt |  4 +
+ test/wasix/c_sockaddr_un_length/main.c        | 77 +++++++++++++++++++
+ test/wasix/c_sockaddr_un_length/test.sh       | 10 +++
+ 4 files changed, 121 insertions(+), 10 deletions(-)
+ create mode 100644 test/wasix/c_sockaddr_un_length/CMakeLists.txt
+ create mode 100644 test/wasix/c_sockaddr_un_length/main.c
+ create mode 100755 test/wasix/c_sockaddr_un_length/test.sh
+
+diff --git a/libc-bottom-half/cloudlibc/src/common/net.h b/libc-bottom-half/cloudlibc/src/common/net.h
+index be3b548..8fb9d64 100644
+--- a/libc-bottom-half/cloudlibc/src/common/net.h
++++ b/libc-bottom-half/cloudlibc/src/common/net.h
+@@ -87,15 +87,26 @@ static inline int wasi_to_sockaddr(const struct __wasi_addr_port_t *restrict pee
+   return -1;
+ }
+ 
++/// Converts a socket address into a WASI address. Returns 0 or an errno
++/// value (the callers store it in errno).
+ static inline int sockaddr_to_wasi(const struct sockaddr *restrict addr, const socklen_t addrlen, struct __wasi_addr_port_t *restrict peer_addr) {
+   memset(peer_addr, 0, sizeof(struct __wasi_addr_port_t));
+-  if (addr->sa_family == AF_INET && addrlen >= sizeof(struct sockaddr_in)) {
++  if (addr == NULL || addrlen < sizeof(sa_family_t)) {
++    return EINVAL;
++  }
++  if (addr->sa_family == AF_INET) {
++    if (addrlen < sizeof(struct sockaddr_in)) {
++      return EINVAL;
++    }
+     struct sockaddr_in *addr4 = (struct sockaddr_in *)addr;
+     peer_addr->tag = __WASI_ADDRESS_FAMILY_INET4;
+     peer_addr->u.inet4.port = ntohs(addr4->sin_port);
+     *((in_addr_t*)&peer_addr->u.inet4.addr) = addr4->sin_addr.s_addr;
+     return 0;
+-  } else if (addr->sa_family == AF_INET6 && addrlen >= sizeof(struct sockaddr_in6)) {
++  } else if (addr->sa_family == AF_INET6) {
++    if (addrlen < sizeof(struct sockaddr_in6)) {
++      return EINVAL;
++    }
+     struct sockaddr_in6 *addr6 = (struct sockaddr_in6 *)addr;
+     peer_addr->tag = __WASI_ADDRESS_FAMILY_INET6;
+     peer_addr->u.inet6.port = ntohs(addr6->sin6_port);
+@@ -105,18 +116,27 @@ static inline int sockaddr_to_wasi(const struct sockaddr *restrict addr, const s
+     peer_addr->u.inet6.addr.scope_id0 = addr6->sin6_scope_id & 0xffff;
+     memcpy(&peer_addr->u.inet6.addr, &addr6->sin6_addr.s6_addr, sizeof(struct in6_addr));
+     return 0;
+-  } else if (addr->sa_family == AF_UNIX && addrlen >= offsetof(struct sockaddr_un, sun_path) + 1) {
+-    struct sockaddr_un *addrun = (struct sockaddr_un *)addr;
+-    peer_addr->tag = __WASI_ADDRESS_FAMILY_UNIX;
+-    socklen_t pathlen = addrlen - offsetof(struct sockaddr_un, sun_path);
+-    if (pathlen > 107) { // Addresses are limited to 107 bytes + 1 null byte only
+-      return -1;
++  } else if (addr->sa_family == AF_UNIX) {
++    const size_t off = offsetof(struct sockaddr_un, sun_path);
++    if (addrlen <= off || addrlen > sizeof(struct sockaddr_un)) {
++      return EINVAL;
++    }
++    const struct sockaddr_un *addrun = (const struct sockaddr_un *)addr;
++    // addrlen may cover the whole structure (bind(s, &sun, sizeof sun)), so
++    // the path is the bytes up to the first NUL within it. A name that
++    // starts with NUL (Linux's abstract namespace) is taken as given.
++    size_t avail = MIN((size_t)addrlen - off, sizeof(addrun->sun_path));
++    size_t pathlen = addrun->sun_path[0] == '\0' ? avail : strnlen(addrun->sun_path, avail);
++    // The WASI address holds 108 bytes: up to 107 of path and a NUL.
++    if (pathlen > sizeof(peer_addr->u.unix) - 1) {
++      return ENAMETOOLONG;
+     }
+-    memcpy(&peer_addr->u.unix.b0, &addrun->sun_path, (size_t)pathlen);
++    peer_addr->tag = __WASI_ADDRESS_FAMILY_UNIX;
++    memcpy(&peer_addr->u.unix.b0, addrun->sun_path, pathlen);
+     *(uint8_t *)(&peer_addr->u.unix.b0 + pathlen) = '\0';
+     return 0;
+   } else {
+-    return -1;
++    return EAFNOSUPPORT;
+   }
+ }
+ 
+diff --git a/test/wasix/c_sockaddr_un_length/CMakeLists.txt b/test/wasix/c_sockaddr_un_length/CMakeLists.txt
+new file mode 100644
+index 0000000..bcdc901
+--- /dev/null
++++ b/test/wasix/c_sockaddr_un_length/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_sockaddr_un_length)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_sockaddr_un_length/main.c b/test/wasix/c_sockaddr_un_length/main.c
+new file mode 100644
+index 0000000..64dafcd
+--- /dev/null
++++ b/test/wasix/c_sockaddr_un_length/main.c
+@@ -0,0 +1,77 @@
++// The socket address conversion of bind, connect, sendto and sendmsg:
++// - an AF_UNIX path ends at its NUL, so addrlen = sizeof(struct sockaddr_un)
++//   works (it failed, and errno was -1);
++// - errors are real errno values: ENAMETOOLONG, EINVAL, EAFNOSUPPORT.
++// The descriptor is -1: an address that converts reaches the runtime and
++// fails with EBADF there, one that does not fails before it.
++#include <errno.h>
++#include <netinet/in.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++
++static int expect(const char *what, int r, int want)
++{
++    if (r != -1 || errno != want) {
++        printf("%s: r %d errno %d, want -1 and errno %d\n", what, r, errno, want);
++        return 1;
++    }
++    return 0;
++}
++
++// The address converted and the runtime refused the descriptor -1.
++static int reached_runtime(const char *what, int r)
++{
++    if (r != -1 || (errno != EBADF && errno != ENOTSOCK)) {
++        printf("%s: r %d errno %d, want -1 and EBADF or ENOTSOCK\n", what, r, errno);
++        return 1;
++    }
++    return 0;
++}
++
++int main(void)
++{
++    struct sockaddr_un sun;
++    memset(&sun, 0, sizeof sun);
++    sun.sun_family = AF_UNIX;
++    strcpy(sun.sun_path, "/tmp/sock");
++
++    errno = 0;
++    if (reached_runtime("bind(sizeof sun)", bind(-1, (struct sockaddr *)&sun, sizeof sun)))
++        return 1;
++    errno = 0;
++    if (reached_runtime("connect(sizeof sun)", connect(-1, (struct sockaddr *)&sun, sizeof sun)))
++        return 1;
++    errno = 0;
++    if (reached_runtime("sendto(sizeof sun)", (int)sendto(-1, "x", 1, 0, (struct sockaddr *)&sun, sizeof sun)))
++        return 1;
++
++    // 107 bytes of path still fit; 108 do not.
++    memset(sun.sun_path, 'a', 107);
++    sun.sun_path[107] = '\0';
++    errno = 0;
++    if (reached_runtime("bind(107-byte path)", bind(-1, (struct sockaddr *)&sun, sizeof sun)))
++        return 1;
++    memset(sun.sun_path, 'a', sizeof sun.sun_path);
++    errno = 0;
++    if (expect("bind(108-byte path)", bind(-1, (struct sockaddr *)&sun, sizeof sun), ENAMETOOLONG))
++        return 1;
++
++    errno = 0;
++    if (expect("bind(addrlen too big)", bind(-1, (struct sockaddr *)&sun, sizeof sun + 1), EINVAL))
++        return 1;
++
++    struct sockaddr_in sin;
++    memset(&sin, 0, sizeof sin);
++    sin.sin_family = AF_INET;
++    errno = 0;
++    if (expect("bind(short sockaddr_in)", bind(-1, (struct sockaddr *)&sin, 4), EINVAL))
++        return 1;
++    sin.sin_family = 12345;
++    errno = 0;
++    if (expect("bind(unknown family)", bind(-1, (struct sockaddr *)&sin, sizeof sin), EAFNOSUPPORT))
++        return 1;
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_sockaddr_un_length/test.sh b/test/wasix/c_sockaddr_un_length/test.sh
+new file mode 100755
+index 0000000..897b680
+--- /dev/null
++++ b/test/wasix/c_sockaddr_un_length/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_sockaddr_un_length test passed"

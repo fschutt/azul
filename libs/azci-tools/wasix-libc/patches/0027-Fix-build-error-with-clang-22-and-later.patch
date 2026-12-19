@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fukui Daichi <a.dog.will.talk@akane.waseda.jp>
+Date: Tue, 24 Nov 2026 23:35:35 +0900
+Subject: [PATCH 27/33] Fix build error with clang 22 and later
+
+Since clang 22, --target=wasm32-wasi is deprecated in favor of
+wasm32-wasip1, which is fatal with -Werror. Pass wasm32-wasip1 to the
+compiler. Older clang releases accept wasm32-wasip1 and predefine the same
+macros for both triples. While this patch adds a new field CLANG_TARGET_TRIPLE,
+TARGET_TRIPLE stays wasm32-wasi for the installation paths.
+
+Also filter out the predefined macros that are new to clang 23 in check-symbols,
+so that the expected metadata matches with both old and new clang.
+
+Upstream: wasix-org/wasix-libc#151 (cd6a2a0), unchanged.
+---
+ Makefile | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index f205fae..94afd6a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -44,6 +44,9 @@ BULK_MEMORY_THRESHOLD ?= 32
+ #TARGET_ARCH = wasm32
+ TARGET_TRIPLE = $(TARGET_ARCH)-wasi
+ MULTIARCH_TRIPLE = $(TARGET_ARCH)-wasi
++# Clang 22+ deprecates `wasm32-wasi` for `wasm32-wasip1`. Always use wasip1
++# here while TARGET_TRIPLE stays `wasm32-wasi` for the installation paths.
++CLANG_TARGET_TRIPLE = $(TARGET_ARCH)-wasip1
+ 
+ # These variables describe the locations of various files and directories in
+ # the source tree.
+@@ -383,8 +386,8 @@ LIBC_TOP_HALF_ALL_SOURCES = \
+ # Add any extra flags
+ CFLAGS = $(EXTRA_CFLAGS)
+ # Set the target.
+-CFLAGS += --target=$(TARGET_TRIPLE)
+-ASMFLAGS += --target=$(TARGET_TRIPLE)
++CFLAGS += --target=$(CLANG_TARGET_TRIPLE)
++ASMFLAGS += --target=$(CLANG_TARGET_TRIPLE)
+ # WebAssembly floating-point match doesn't trap.
+ # TODO: Add -fno-signaling-nans when the compiler supports it.
+ CFLAGS += -fno-trapping-math
+@@ -787,6 +790,8 @@ check-symbols: startup_files libc
+ 	    | sed -e 's/__GNUC_VA_LIST $$/__GNUC_VA_LIST 1/' \
+ 	    | grep -v '^#define __\(BOOL\|INT_\(LEAST\|FAST\)\(8\|16\|32\|64\)\|INT\|LONG\|LLONG\|SHRT\)_WIDTH__' \
+ 	    | grep -v '^#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_\(1\|2\|4\|8\)' \
++	    | grep -v '^#define __\(WCHAR\|WINT\|SIG_ATOMIC\)_MIN__ ' \
++	    | grep -v '^#define __\(SIG_ATOMIC_TYPE__\|MEMORY_SCOPE_CLUSTR\|wasip1__\) ' \
+ 	    > "$(SYSROOT_SHARE)/predefined-macros.txt"
+ 
+ 	# Check that the computed metadata matches the expected metadata.

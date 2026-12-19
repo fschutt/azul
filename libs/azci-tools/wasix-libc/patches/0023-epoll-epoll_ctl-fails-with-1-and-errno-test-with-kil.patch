@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 17:22:10 +0100
+Subject: [PATCH 23/33] epoll: epoll_ctl fails with -1 and errno; test with
+ kill
+
+epoll_ctl returned the runtime's errno value itself, so a failed call
+returned a positive number with errno unchanged, and callers that test
+for -1 took it as success. It now returns -1 and sets errno, and 0 on
+success, as the parent commit (upstream wasix-org/wasix-libc#144) does
+for kill.
+
+Test: c_kill_epoll_errno, for both.
+---
+ libc-top-half/musl/src/linux/epoll.c         | 14 ++++++-
+ test/wasix/c_kill_epoll_errno/CMakeLists.txt |  4 ++
+ test/wasix/c_kill_epoll_errno/main.c         | 40 ++++++++++++++++++++
+ test/wasix/c_kill_epoll_errno/test.sh        | 10 +++++
+ 4 files changed, 66 insertions(+), 2 deletions(-)
+ create mode 100644 test/wasix/c_kill_epoll_errno/CMakeLists.txt
+ create mode 100644 test/wasix/c_kill_epoll_errno/main.c
+ create mode 100755 test/wasix/c_kill_epoll_errno/test.sh
+
+diff --git a/libc-top-half/musl/src/linux/epoll.c b/libc-top-half/musl/src/linux/epoll.c
+index 4780ce2..5f4432f 100644
+--- a/libc-top-half/musl/src/linux/epoll.c
++++ b/libc-top-half/musl/src/linux/epoll.c
+@@ -22,6 +22,7 @@ int epoll_create1(int flags)
+ 
+ int epoll_ctl(int fd, int op, int fd2, struct epoll_event *ev)
+ {
++    __wasi_errno_t error;
+     if (ev)
+     {
+         struct __wasi_epoll_event_t ev2;
+@@ -47,9 +48,18 @@ int epoll_ctl(int fd, int op, int fd2, struct epoll_event *ev)
+         ev2.data.fd = fd2;
+         ev2.data.data1 = ev->data.u32;
+         ev2.data.data2 = ev->data.u64;
+-        return __wasi_epoll_ctl(fd, op, fd2, &ev2);
++        error = __wasi_epoll_ctl(fd, op, fd2, &ev2);
+     }
+-    return __wasi_epoll_ctl(fd, op, fd2, NULL);
++    else
++    {
++        error = __wasi_epoll_ctl(fd, op, fd2, NULL);
++    }
++    if (error != 0)
++    {
++        errno = error;
++        return -1;
++    }
++    return 0;
+ }
+ 
+ int epoll_pwait(int fd, struct epoll_event *ev, int cnt, int to, const sigset_t *sigs)
+diff --git a/test/wasix/c_kill_epoll_errno/CMakeLists.txt b/test/wasix/c_kill_epoll_errno/CMakeLists.txt
+new file mode 100644
+index 0000000..bdaaf3f
+--- /dev/null
++++ b/test/wasix/c_kill_epoll_errno/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_kill_epoll_errno)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_kill_epoll_errno/main.c b/test/wasix/c_kill_epoll_errno/main.c
+new file mode 100644
+index 0000000..af4d3d8
+--- /dev/null
++++ b/test/wasix/c_kill_epoll_errno/main.c
+@@ -0,0 +1,40 @@
++// kill and epoll_ctl fail with -1 and errno, not with the errno value as
++// the return value.
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/epoll.h>
++#include <unistd.h>
++
++int main(void)
++{
++    errno = 0;
++    int r = kill(999999, SIGTERM);
++    if (r != -1 || errno != ESRCH) {
++        printf("kill(no such pid): r %d errno %d, want -1 ESRCH\n", r, errno);
++        return 1;
++    }
++
++    int ep = epoll_create1(0);
++    if (ep < 0) {
++        printf("epoll_create1: %s\n", strerror(errno));
++        return 1;
++    }
++    struct epoll_event ev = {.events = EPOLLIN, .data.fd = 1000};
++    errno = 0;
++    r = epoll_ctl(ep, EPOLL_CTL_ADD, 1000, &ev);
++    // Linux says EBADF; runtimes differ, but it must be -1 with errno set.
++    if (r != -1 || errno == 0) {
++        printf("epoll_ctl(bad fd): r %d errno %d, want -1 and an errno\n", r, errno);
++        return 1;
++    }
++    errno = 0;
++    r = epoll_ctl(1000, EPOLL_CTL_DEL, 0, NULL);
++    if (r != -1 || errno != EBADF) {
++        printf("epoll_ctl(bad epfd): r %d errno %d, want -1 EBADF\n", r, errno);
++        return 1;
++    }
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_kill_epoll_errno/test.sh b/test/wasix/c_kill_epoll_errno/test.sh
+new file mode 100755
+index 0000000..ebcd462
+--- /dev/null
++++ b/test/wasix/c_kill_epoll_errno/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_kill_epoll_errno test passed"

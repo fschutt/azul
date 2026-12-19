@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 16:16:17 +0100
+Subject: [PATCH 20/33] expected: PRIO_* macros in predefined-macros.txt
+
+sys/wait.h and sys/param.h include sys/resource.h, so the PRIO_
+constants that getpriority/setpriority brought are visible in
+include-all.c, and check-symbols listed them as new predefined macros.
+---
+ expected/wasm32-wasi-eh/predefined-macros.txt    | 5 +++++
+ expected/wasm32-wasi-ehpic/predefined-macros.txt | 5 +++++
+ expected/wasm32-wasi/predefined-macros.txt       | 5 +++++
+ 3 files changed, 15 insertions(+)
+
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index 7f3edd6..b5d0c96 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -2504,6 +2504,11 @@
+ #define PPC64_OPT_TLS 1
+ #define PPC_OPT_TLS 1
+ #define PRELIM 1
++#define PRIO_MAX 20
++#define PRIO_MIN (-20)
++#define PRIO_PGRP 1
++#define PRIO_PROCESS 0
++#define PRIO_USER 2
+ #define PRIX16 __UINT16_FMTX__
+ #define PRIX32 __UINT32_FMTX__
+ #define PRIX64 __UINT64_FMTX__
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index f848fd6..4fc82c2 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -2504,6 +2504,11 @@
+ #define PPC64_OPT_TLS 1
+ #define PPC_OPT_TLS 1
+ #define PRELIM 1
++#define PRIO_MAX 20
++#define PRIO_MIN (-20)
++#define PRIO_PGRP 1
++#define PRIO_PROCESS 0
++#define PRIO_USER 2
+ #define PRIX16 __UINT16_FMTX__
+ #define PRIX32 __UINT32_FMTX__
+ #define PRIX64 __UINT64_FMTX__
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index 0f15647..ef642d6 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -2504,6 +2504,11 @@
+ #define PPC64_OPT_TLS 1
+ #define PPC_OPT_TLS 1
+ #define PRELIM 1
++#define PRIO_MAX 20
++#define PRIO_MIN (-20)
++#define PRIO_PGRP 1
++#define PRIO_PROCESS 0
++#define PRIO_USER 2
+ #define PRIX16 __UINT16_FMTX__
+ #define PRIX32 __UINT32_FMTX__
+ #define PRIX64 __UINT64_FMTX__

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kilyanni <github@nkilian.org>
+Date: Thu, 27 Aug 2026 11:34:20 +0200
+Subject: [PATCH 29/33] fix: re-expose XSI signal APIs
+
+Upstream: wasix-org/wasix-libc#133 (def47dc), unchanged.
+---
+ libc-top-half/musl/include/signal.h | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/libc-top-half/musl/include/signal.h b/libc-top-half/musl/include/signal.h
+index 68215de..638133a 100644
+--- a/libc-top-half/musl/include/signal.h
++++ b/libc-top-half/musl/include/signal.h
+@@ -237,15 +237,17 @@ void psignal(int, const char *);
+ #if defined(_XOPEN_SOURCE) || defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
+ int killpg(pid_t, int);
+ #endif
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no signals */
+ #if defined(_XOPEN_SOURCE) || defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
++#ifdef __wasilibc_unmodified_upstream /* WASI has no alternate signal stack */
+ int sigaltstack(const stack_t *__restrict, stack_t *__restrict);
++#endif
+ int sighold(int);
+ int sigignore(int);
+ int siginterrupt(int, int);
+ int sigpause(int);
+ int sigrelse(int);
+ void (*sigset(int, void (*)(int)))(int);
++#ifdef __wasilibc_unmodified_upstream /* WASI has no siginfo or alternate signal stack */
+ #define TRAP_BRKPT 1
+ #define TRAP_TRACE 2
+ #define TRAP_BRANCH 3

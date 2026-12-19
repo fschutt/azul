@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emilio Jesus Gallego Arias <emilio@lean-fro.org>
+Date: Wed, 4 Nov 2026 19:52:07 +0100
+Subject: [PATCH 26/33] fix: give relative-path expansion bounded per-lookup
+ ownership
+
+Upstream: wasix-org/wasix-libc#145 (605a057), unchanged.
+---
+ libc-bottom-half/sources/chdir.c        | 41 ++++++++++++-----------
+ test/wasix/relative_path_threads/main.c | 43 ++++++++++++++++++++++++-
+ 2 files changed, 64 insertions(+), 20 deletions(-)
+
+diff --git a/libc-bottom-half/sources/chdir.c b/libc-bottom-half/sources/chdir.c
+index a54ed62..dbd6a8b 100644
+--- a/libc-bottom-half/sources/chdir.c
++++ b/libc-bottom-half/sources/chdir.c
+@@ -72,7 +72,9 @@ int chdir_legacy(const char *path)
+     return 0;
+ }
+ 
+-static const char *make_absolute(const char *path) {
++// Absolute inputs are borrowed. Relative inputs use caller-owned temporary storage.
++static const char *make_absolute(const char *path, char **allocated) {
++    *allocated = NULL;
+     // if the libc has not synced with the runtime yet, call into the runtime to get the cwd
+     if (!__wasilibc_cwd_is_synced) {
+         char cwd[256];
+@@ -97,11 +99,6 @@ static const char *make_absolute(const char *path) {
+         }
+     }
+ 
+-    
+-    // Path consumers run after the cwd lock is released.
+-    static __thread char *make_absolute_buf = NULL;
+-    static __thread size_t make_absolute_len = 0;
+-
+     // If this path is absolute, then we return it as-is.
+     if (path[0] == '/') {
+         return path;
+@@ -127,15 +124,12 @@ static const char *make_absolute(const char *path) {
+     size_t path_len = path ? strlen(path) : 0;
+     int need_slash = __wasilibc_cwd[cwd_len - 1] == '/' ? 0 : 1;
+     size_t alloc_len = cwd_len + path_len + 1 + need_slash;
+-    if (alloc_len > make_absolute_len) {
+-        char *tmp = realloc(make_absolute_buf, alloc_len);
+-        if (tmp == NULL) {
+-            __wasilibc_cwd_unlock();
+-            return NULL;
+-        }
+-        make_absolute_buf = tmp;
+-        make_absolute_len = alloc_len;
++    char *make_absolute_buf = malloc(alloc_len);
++    if (make_absolute_buf == NULL) {
++        __wasilibc_cwd_unlock();
++        return NULL;
+     }
++    *allocated = make_absolute_buf;
+     strcpy(make_absolute_buf, __wasilibc_cwd);
+     __wasilibc_cwd_unlock();
+ 
+@@ -162,7 +156,8 @@ int __wasilibc_find_relpath_alloc(
+     int can_realloc
+ ) {
+     // First, make our path absolute taking the cwd into account.
+-    const char *abspath = make_absolute(path);
++    char *allocated;
++    const char *abspath = make_absolute(path, &allocated);
+     if (abspath == NULL) {
+         errno = ENOMEM;
+         return -1;
+@@ -174,24 +169,32 @@ int __wasilibc_find_relpath_alloc(
+     const char *rel;
+     int fd = __wasilibc_find_abspath(abspath, abs_prefix, &rel);
+     if (fd == -1)
+-        return -1;
++        goto out;
+ 
+     size_t rel_len = strlen(rel);
+     if (*relative_buf_len < rel_len + 1) {
+         if (!can_realloc) {
+             errno = ERANGE;
+-            return -1;
++            fd = -1;
++            goto out;
+         }
+         char *tmp = realloc(*relative_buf, rel_len + 1);
+         if (tmp == NULL) {
+             errno = ENOMEM;
+-            return -1;
++            fd = -1;
++            goto out;
+         }
+         *relative_buf = tmp;
+         *relative_buf_len = rel_len + 1;
+     }
+     strcpy(*relative_buf, rel);
+-    return fd;
++out:
++    {
++        int saved_errno = errno;
++        free(allocated);
++        errno = saved_errno;
++        return fd;
++    }
+ }
+ 
+ int chdir(const char *path)
+diff --git a/test/wasix/relative_path_threads/main.c b/test/wasix/relative_path_threads/main.c
+index 4900990..c1ac274 100644
+--- a/test/wasix/relative_path_threads/main.c
++++ b/test/wasix/relative_path_threads/main.c
+@@ -1,4 +1,5 @@
+ // Concurrent lookups must preserve each thread's own relative-path result.
++#include <errno.h>
+ #include <pthread.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
+@@ -17,6 +18,35 @@ struct worker {
+     unsigned mismatches;
+ };
+ 
++static int check_path(const char *path, const char *absolute)
++{
++    const char *expected_prefix, *expected_relative, *prefix;
++    int expected_fd = __wasilibc_find_abspath(absolute, &expected_prefix, &expected_relative);
++    if (expected_fd < 0)
++        return 1;
++    size_t length = strlen(expected_relative) + 1;
++    char buffer[512], *relative = buffer;
++    if (length > sizeof(buffer))
++        return 1;
++
++    // Fixed buffers must work at the exact required size and report ERANGE below it.
++    if (__wasilibc_find_relpath(path, &prefix, &relative, length) != expected_fd ||
++        relative != buffer || strcmp(relative, expected_relative) || strcmp(prefix, expected_prefix))
++        return 1;
++    errno = 0;
++    if (__wasilibc_find_relpath(path, &prefix, &relative, length - 1) != -1 || errno != ERANGE)
++        return 1;
++
++    // ERANGE must not affect the following successful lookup.
++    relative = NULL;
++    size_t capacity = 0;
++    int fd = __wasilibc_find_relpath_alloc(path, &prefix, &relative, &capacity, 1);
++    int failed = fd != expected_fd || !relative || strcmp(relative, expected_relative) ||
++                 strcmp(prefix, expected_prefix) || capacity < length;
++    free(relative);
++    return failed;
++}
++
+ static void *run(void *arg)
+ {
+     struct worker *worker = arg;
+@@ -38,8 +68,19 @@ int main(int argc, char **argv)
+ {
+     iterations = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 100000;
+     int count = argc > 2 ? atoi(argv[2]) : 2;
+-    if (!iterations || count < 1 || count > 2 || chdir(".") != 0)
++    if (!iterations || count < 1 || count > 2)
+         return 2;
++    char cwd[256], absolute[512];
++    if (!getcwd(cwd, sizeof(cwd)))
++        return 2;
++    snprintf(absolute, sizeof(absolute), "%s/relative-path/metadata.json", cwd);
++    if (check_path("relative-path/metadata.json", absolute) ||
++        check_path("./relative-path/metadata.json", absolute) ||
++        check_path(absolute, absolute) || check_path("", cwd) ||
++        check_path(".", cwd) || check_path("./", cwd)) {
++        fprintf(stderr, "relative-path buffer contract failed\n");
++        return 1;
++    }
+     struct worker workers[2] = {{.path = "relative-path/metadata.json"}, {.path = "."}};
+     // Initialize the process cwd and collect single-threaded reference results.
+     for (int i = 0; i < 2; i++) {

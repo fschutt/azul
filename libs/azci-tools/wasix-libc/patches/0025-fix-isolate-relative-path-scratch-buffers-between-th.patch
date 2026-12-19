@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Emilio Jesus Gallego Arias <emilio@lean-fro.org>
+Date: Wed, 4 Nov 2026 18:27:48 +0100
+Subject: [PATCH 25/33] fix: isolate relative-path scratch buffers between
+ threads
+
+Upstream: wasix-org/wasix-libc#145 (d970ab5), unchanged.
+---
+ libc-bottom-half/sources/chdir.c              |  5 +-
+ .../relative_path_threads/CMakeLists.txt      |  6 ++
+ test/wasix/relative_path_threads/main.c       | 68 +++++++++++++++++++
+ test/wasix/relative_path_threads/test.sh      |  4 ++
+ 4 files changed, 81 insertions(+), 2 deletions(-)
+ create mode 100644 test/wasix/relative_path_threads/CMakeLists.txt
+ create mode 100644 test/wasix/relative_path_threads/main.c
+ create mode 100755 test/wasix/relative_path_threads/test.sh
+
+diff --git a/libc-bottom-half/sources/chdir.c b/libc-bottom-half/sources/chdir.c
+index e62a634..a54ed62 100644
+--- a/libc-bottom-half/sources/chdir.c
++++ b/libc-bottom-half/sources/chdir.c
+@@ -98,8 +98,9 @@ static const char *make_absolute(const char *path) {
+     }
+ 
+     
+-    static char *make_absolute_buf = NULL;
+-    static size_t make_absolute_len = 0;
++    // Path consumers run after the cwd lock is released.
++    static __thread char *make_absolute_buf = NULL;
++    static __thread size_t make_absolute_len = 0;
+ 
+     // If this path is absolute, then we return it as-is.
+     if (path[0] == '/') {
+diff --git a/test/wasix/relative_path_threads/CMakeLists.txt b/test/wasix/relative_path_threads/CMakeLists.txt
+new file mode 100644
+index 0000000..f4899b3
+--- /dev/null
++++ b/test/wasix/relative_path_threads/CMakeLists.txt
+@@ -0,0 +1,6 @@
++cmake_minimum_required(VERSION 3.5.0)
++project(relative_path_threads C)
++
++add_executable(main main.c)
++target_compile_options(main PRIVATE -pthread)
++target_link_libraries(main PRIVATE -pthread)
+diff --git a/test/wasix/relative_path_threads/main.c b/test/wasix/relative_path_threads/main.c
+new file mode 100644
+index 0000000..4900990
+--- /dev/null
++++ b/test/wasix/relative_path_threads/main.c
+@@ -0,0 +1,68 @@
++// Concurrent lookups must preserve each thread's own relative-path result.
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <wasi/libc-find-relpath.h>
++
++static atomic_int ready;
++static atomic_int start;
++static unsigned iterations;
++
++struct worker {
++    const char *path;
++    char *expected;
++    unsigned mismatches;
++};
++
++static void *run(void *arg)
++{
++    struct worker *worker = arg;
++    char *relative = NULL;
++    size_t capacity = 0;
++    const char *prefix;
++    atomic_fetch_add_explicit(&ready, 1, memory_order_release);
++    while (!atomic_load_explicit(&start, memory_order_acquire)) {}
++    for (unsigned i = 0; i < iterations; i++) {
++        int fd = __wasilibc_find_relpath_alloc(worker->path, &prefix, &relative, &capacity, 1);
++        if (fd < 0 || strcmp(relative, worker->expected) != 0)
++            worker->mismatches++;
++    }
++    free(relative);
++    return NULL;
++}
++
++int main(int argc, char **argv)
++{
++    iterations = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 100000;
++    int count = argc > 2 ? atoi(argv[2]) : 2;
++    if (!iterations || count < 1 || count > 2 || chdir(".") != 0)
++        return 2;
++    struct worker workers[2] = {{.path = "relative-path/metadata.json"}, {.path = "."}};
++    // Initialize the process cwd and collect single-threaded reference results.
++    for (int i = 0; i < 2; i++) {
++        size_t capacity = 0;
++        const char *prefix;
++        if (__wasilibc_find_relpath_alloc(workers[i].path, &prefix, &workers[i].expected, &capacity, 1) < 0)
++            return 2;
++    }
++    pthread_t threads[2];
++    int created = 0;
++    for (; created < count; created++) {
++        if (pthread_create(&threads[created], NULL, run, &workers[created]) != 0)
++            break;
++    }
++    while (atomic_load_explicit(&ready, memory_order_acquire) != created) {}
++    atomic_store_explicit(&start, 1, memory_order_release);
++    for (int i = 0; i < created; i++) {
++        if (pthread_join(threads[i], NULL) != 0)
++            return 2;
++    }
++    unsigned mismatches = workers[0].mismatches + workers[1].mismatches;
++    for (int i = 0; i < 2; i++)
++        free(workers[i].expected);
++    printf("{\"threads\":%d,\"iterations_per_thread\":%u,\"mismatches\":%u}\n", count, iterations, mismatches);
++    return created != count ? 2 : mismatches != 0;
++}
+diff --git a/test/wasix/relative_path_threads/test.sh b/test/wasix/relative_path_threads/test.sh
+new file mode 100755
+index 0000000..cc6c9ad
+--- /dev/null
++++ b/test/wasix/relative_path_threads/test.sh
+@@ -0,0 +1,4 @@
++#!/usr/bin/env bash
++set -euo pipefail
++wasmer run --volume "$PWD:/work" --cwd /work ./main -- 100000 1
++wasmer run --volume "$PWD:/work" --cwd /work ./main -- 100000 2

@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 15:26:30 +0100
+Subject: [PATCH 14/33] dirent: IFTODT looks only at the file type bits of
+ st_mode
+
+__wasilibc_iftodt switched on the whole value, but IFTODT is given an
+st_mode, permission bits included. Every mode with any permission bit
+set mapped to DT_UNKNOWN. Once stat reports permission bits, coreutils
+ls took every entry as unknown and never opened a directory.
+
+Switch on x & S_IFMT, as readdir and scandirat already do.
+
+Test: c_iftodt_mode (every file type with several permission sets, and
+DTTOIF back).
+---
+ libc-bottom-half/sources/__wasilibc_dt.c |  3 ++-
+ test/wasix/c_iftodt_mode/CMakeLists.txt  |  4 +++
+ test/wasix/c_iftodt_mode/main.c          | 33 ++++++++++++++++++++++++
+ test/wasix/c_iftodt_mode/test.sh         | 10 +++++++
+ 4 files changed, 49 insertions(+), 1 deletion(-)
+ create mode 100644 test/wasix/c_iftodt_mode/CMakeLists.txt
+ create mode 100644 test/wasix/c_iftodt_mode/main.c
+ create mode 100755 test/wasix/c_iftodt_mode/test.sh
+
+diff --git a/libc-bottom-half/sources/__wasilibc_dt.c b/libc-bottom-half/sources/__wasilibc_dt.c
+index b06460f..026865e 100644
+--- a/libc-bottom-half/sources/__wasilibc_dt.c
++++ b/libc-bottom-half/sources/__wasilibc_dt.c
+@@ -2,7 +2,8 @@
+ #include <__mode_t.h>
+ 
+ int __wasilibc_iftodt(int x) {
+-    switch (x) {
++    // x is a whole st_mode: only its file type bits name the type.
++    switch (x & S_IFMT) {
+         case S_IFDIR: return DT_DIR;
+         case S_IFCHR: return DT_CHR;
+         case S_IFBLK: return DT_BLK;
+diff --git a/test/wasix/c_iftodt_mode/CMakeLists.txt b/test/wasix/c_iftodt_mode/CMakeLists.txt
+new file mode 100644
+index 0000000..4a795aa
+--- /dev/null
++++ b/test/wasix/c_iftodt_mode/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_iftodt_mode)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_iftodt_mode/main.c b/test/wasix/c_iftodt_mode/main.c
+new file mode 100644
+index 0000000..aa1b3a5
+--- /dev/null
++++ b/test/wasix/c_iftodt_mode/main.c
+@@ -0,0 +1,33 @@
++// IFTODT takes a whole st_mode: the permission bits must not turn a known
++// file type into DT_UNKNOWN (coreutils ls then never opened directories).
++#include <dirent.h>
++#include <stdio.h>
++#include <sys/stat.h>
++
++static int check(const char *what, mode_t type, int dt)
++{
++    static const mode_t perms[] = { 0, 0644, 0755, 0777, 04755, 01777 };
++    for (unsigned i = 0; i < sizeof perms / sizeof perms[0]; i++) {
++        int got = IFTODT(type | perms[i]);
++        if (got != dt) {
++            printf("IFTODT(%s|%o) = %d, want %d\n", what, (unsigned)perms[i], got, dt);
++            return 1;
++        }
++    }
++    if (DTTOIF(dt) != (int)type) {
++        printf("DTTOIF(%d) = %o, want %o\n", dt, (unsigned)DTTOIF(dt), (unsigned)type);
++        return 1;
++    }
++    return 0;
++}
++
++int main(void)
++{
++    if (check("S_IFDIR", S_IFDIR, DT_DIR) || check("S_IFREG", S_IFREG, DT_REG) ||
++        check("S_IFLNK", S_IFLNK, DT_LNK) || check("S_IFCHR", S_IFCHR, DT_CHR) ||
++        check("S_IFBLK", S_IFBLK, DT_BLK) || check("S_IFIFO", S_IFIFO, DT_FIFO) ||
++        check("S_IFSOCK", S_IFSOCK, DT_SOCK))
++        return 1;
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_iftodt_mode/test.sh b/test/wasix/c_iftodt_mode/test.sh
+new file mode 100755
+index 0000000..e6bb5bb
+--- /dev/null
++++ b/test/wasix/c_iftodt_mode/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_iftodt_mode test passed"

@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 17:23:01 +0100
+Subject: [PATCH 30/33] test c_xsi_signal_apis: sigignore, sighold, sigrelse,
+ sigset
+
+For the parent commit (upstream wasix-org/wasix-libc#133): the calls are
+declared again and behave as on Linux.
+---
+ test/wasix/c_xsi_signal_apis/CMakeLists.txt |  4 ++
+ test/wasix/c_xsi_signal_apis/main.c         | 48 +++++++++++++++++++++
+ test/wasix/c_xsi_signal_apis/test.sh        | 10 +++++
+ 3 files changed, 62 insertions(+)
+ create mode 100644 test/wasix/c_xsi_signal_apis/CMakeLists.txt
+ create mode 100644 test/wasix/c_xsi_signal_apis/main.c
+ create mode 100755 test/wasix/c_xsi_signal_apis/test.sh
+
+diff --git a/test/wasix/c_xsi_signal_apis/CMakeLists.txt b/test/wasix/c_xsi_signal_apis/CMakeLists.txt
+new file mode 100644
+index 0000000..0b031f1
+--- /dev/null
++++ b/test/wasix/c_xsi_signal_apis/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_xsi_signal_apis)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_xsi_signal_apis/main.c b/test/wasix/c_xsi_signal_apis/main.c
+new file mode 100644
+index 0000000..e9cebd1
+--- /dev/null
++++ b/test/wasix/c_xsi_signal_apis/main.c
+@@ -0,0 +1,48 @@
++// The XSI signal calls are declared again (upstream wasix-org/wasix-libc
++// #133) and behave as on Linux: sigignore ignores, sighold blocks until
++// sigrelse, sigset installs a handler and returns the old one.
++#define _XOPEN_SOURCE 700
++#include <signal.h>
++#include <stdio.h>
++
++static volatile sig_atomic_t got;
++
++static void on_usr2(int sig)
++{
++    (void)sig;
++    got++;
++}
++
++int main(void)
++{
++    if (sigignore(SIGUSR1) != 0 || raise(SIGUSR1) != 0) {
++        printf("sigignore/raise SIGUSR1 failed\n");
++        return 1;
++    }
++    if (sigset(SIGUSR2, on_usr2) == SIG_ERR) {
++        printf("sigset failed\n");
++        return 1;
++    }
++    if (sighold(SIGUSR2) != 0 || raise(SIGUSR2) != 0) {
++        printf("sighold/raise SIGUSR2 failed\n");
++        return 1;
++    }
++    if (got != 0) {
++        printf("SIGUSR2 ran while held\n");
++        return 1;
++    }
++    if (sigrelse(SIGUSR2) != 0) {
++        printf("sigrelse failed\n");
++        return 1;
++    }
++    if (got != 1) {
++        printf("SIGUSR2 ran %d times after sigrelse, want 1\n", (int)got);
++        return 1;
++    }
++    if (siginterrupt(SIGUSR2, 1) != 0) {
++        printf("siginterrupt failed\n");
++        return 1;
++    }
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_xsi_signal_apis/test.sh b/test/wasix/c_xsi_signal_apis/test.sh
+new file mode 100755
+index 0000000..d74b2b8
+--- /dev/null
++++ b/test/wasix/c_xsi_signal_apis/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_xsi_signal_apis test passed"

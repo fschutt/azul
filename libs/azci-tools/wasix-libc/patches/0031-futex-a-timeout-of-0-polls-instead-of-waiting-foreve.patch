@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pnewell <pnewelljr@icloud.com>
+Date: Sat, 19 Dec 2026 17:23:39 +0100
+Subject: [PATCH 31/33] futex: a timeout of 0 polls instead of waiting forever
+
+__wasilibc_futex_wait_wasix passed no timeout for max_wait_ns == 0, so
+a wait whose deadline had just arrived blocked until a wake. 0 is now
+a timeout of 0 (return ETIMEDOUT at once); only a negative value waits
+without a limit.
+
+Upstream: the timeout hunk of wasix-org/wasix-libc#80 (8ae5f01); its
+other hunk (u.some) and the __timedwait.c change are already in the tag.
+---
+ libc-bottom-half/sources/__wasilibc_futex.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libc-bottom-half/sources/__wasilibc_futex.c b/libc-bottom-half/sources/__wasilibc_futex.c
+index 340899b..b9c6426 100644
+--- a/libc-bottom-half/sources/__wasilibc_futex.c
++++ b/libc-bottom-half/sources/__wasilibc_futex.c
+@@ -12,7 +12,7 @@ int __wasilibc_futex_wait_wasix(volatile void *addr, int op, int expected, int64
+   __wasi_bool_t woken = __WASI_BOOL_FALSE;
+   
+   __wasi_option_timestamp_t timeout;
+-  if (max_wait_ns > 0) {
++  if (max_wait_ns >= 0) {
+     timeout.tag = __WASI_OPTION_SOME;
+     timeout.u.some = max_wait_ns;
+   } else {

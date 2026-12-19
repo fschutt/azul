@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 17:20:44 +0100
+Subject: [PATCH 24/33] posix_spawn: a null attr, and refuse group flags
+
+posix_spawn read attr->__flags and attr->__def without checking attr,
+so posix_spawn(..., NULL, argv, envp) read the attributes from address
+0. A null attr now means no attributes, as in upstream musl.
+
+The runtime has no process groups or sessions, and
+POSIX_SPAWN_SETPGROUP and POSIX_SPAWN_SETSID were ignored: the child
+started in the caller's group and session. posix_spawn now returns
+ENOSYS for them.
+
+Test: c_posix_spawn_attrs.
+---
+ libc-top-half/musl/src/process/posix_spawn.c  |  9 +++++
+ test/wasix/c_posix_spawn_attrs/CMakeLists.txt |  4 +++
+ test/wasix/c_posix_spawn_attrs/main.c         | 35 +++++++++++++++++++
+ test/wasix/c_posix_spawn_attrs/test.sh        | 10 ++++++
+ 4 files changed, 58 insertions(+)
+ create mode 100644 test/wasix/c_posix_spawn_attrs/CMakeLists.txt
+ create mode 100644 test/wasix/c_posix_spawn_attrs/main.c
+ create mode 100755 test/wasix/c_posix_spawn_attrs/test.sh
+
+diff --git a/libc-top-half/musl/src/process/posix_spawn.c b/libc-top-half/musl/src/process/posix_spawn.c
+index 0d3820c..e5bb33f 100644
+--- a/libc-top-half/musl/src/process/posix_spawn.c
++++ b/libc-top-half/musl/src/process/posix_spawn.c
+@@ -309,6 +309,15 @@ int __posix_spawn(pid_t *restrict res, const char *restrict path,
+ 	int nfdops = 0;
+ 	__wasi_proc_spawn_fd_op_t *fdops = NULL;
+ 
++	// attr may be null: no attributes, as upstream musl reads it.
++	static const posix_spawnattr_t no_attr;
++	if (!attr)
++		attr = &no_attr;
++	// The runtime has no process groups or sessions; refuse them rather
++	// than start the child without them.
++	if (attr->__flags & (POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSID))
++		return ENOSYS;
++
+ 	if (fa && fa->__actions)
+ 	{
+ 		struct fdop *op;
+diff --git a/test/wasix/c_posix_spawn_attrs/CMakeLists.txt b/test/wasix/c_posix_spawn_attrs/CMakeLists.txt
+new file mode 100644
+index 0000000..bad924f
+--- /dev/null
++++ b/test/wasix/c_posix_spawn_attrs/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_posix_spawn_attrs)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_posix_spawn_attrs/main.c b/test/wasix/c_posix_spawn_attrs/main.c
+new file mode 100644
+index 0000000..2a734c2
+--- /dev/null
++++ b/test/wasix/c_posix_spawn_attrs/main.c
+@@ -0,0 +1,35 @@
++// posix_spawn reads no attributes from a null attr, and refuses
++// POSIX_SPAWN_SETPGROUP and POSIX_SPAWN_SETSID, which the runtime cannot
++// do, instead of starting the child without them.
++#include <errno.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <string.h>
++
++int main(void)
++{
++    char *argv[] = {"missing", NULL};
++    char *envp[] = {NULL};
++    pid_t pid;
++
++    int r = posix_spawn(&pid, "/no/such/program", NULL, NULL, argv, envp);
++    if (r == 0) {
++        printf("posix_spawn of a missing program succeeded\n");
++        return 1;
++    }
++
++    short flags[] = {POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSID};
++    for (int i = 0; i < 2; i++) {
++        posix_spawnattr_t attr;
++        posix_spawnattr_init(&attr);
++        posix_spawnattr_setflags(&attr, flags[i]);
++        r = posix_spawn(&pid, "/no/such/program", NULL, &attr, argv, envp);
++        posix_spawnattr_destroy(&attr);
++        if (r != ENOSYS) {
++            printf("posix_spawn with flags %d: %d (%s), want ENOSYS\n", flags[i], r, strerror(r));
++            return 1;
++        }
++    }
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_posix_spawn_attrs/test.sh b/test/wasix/c_posix_spawn_attrs/test.sh
+new file mode 100755
+index 0000000..75d4947
+--- /dev/null
++++ b/test/wasix/c_posix_spawn_attrs/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_posix_spawn_attrs test passed"

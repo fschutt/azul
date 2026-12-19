@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 15:27:45 +0100
+Subject: [PATCH 15/33] resource: add getpriority, setpriority and nice
+
+The declarations and PRIO_* sat in the upstream-only part of
+sys/resource.h, nice was hidden in unistd.h, and nothing defined them,
+so programs that set their priority (the PowerShell port) did not
+link.
+
+WASIX has no scheduling priority, so libc keeps the nice value of the
+process: it starts at 0 and may be raised (lower priority). Lowering it
+(higher priority) needs a privilege the program does not have, so
+setpriority fails with EACCES and nice with EPERM, as on Linux for an
+unprivileged process. Only this process, its group and its user are
+known; another target is ESRCH, an unknown "which" EINVAL.
+
+Test: c_priority_nice.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |  3 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |  3 +
+ expected/wasm32-wasi/defined-symbols.txt      |  3 +
+ libc-bottom-half/sources/priority.c           | 69 +++++++++++++++++++
+ libc-top-half/musl/include/sys/resource.h     | 10 +++
+ libc-top-half/musl/include/unistd.h           |  2 +-
+ test/wasix/c_priority_nice/CMakeLists.txt     |  5 ++
+ test/wasix/c_priority_nice/main.c             | 40 +++++++++++
+ test/wasix/c_priority_nice/test.sh            | 10 +++
+ 9 files changed, 144 insertions(+), 1 deletion(-)
+ create mode 100644 libc-bottom-half/sources/priority.c
+ create mode 100644 test/wasix/c_priority_nice/CMakeLists.txt
+ create mode 100644 test/wasix/c_priority_nice/main.c
+ create mode 100755 test/wasix/c_priority_nice/test.sh
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index 7568404..7ba2b28 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -1018,6 +1018,7 @@ getpgid
+ getpgrp
+ getpid
+ getppid
++getpriority
+ getprotobyname
+ getprotobynumber
+ getprotoent
+@@ -1280,6 +1281,7 @@ nexttowardl
+ nftw
+ nftw64
+ ngettext
++nice
+ nl_langinfo
+ nl_langinfo_l
+ nrand48
+@@ -1559,6 +1561,7 @@ setlogmask
+ setmntent
+ setpgid
+ setpgrp
++setpriority
+ setprotoent
+ setpwent
+ setrlimit
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 11989cc..c3c5905 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -1026,6 +1026,7 @@ getpgid
+ getpgrp
+ getpid
+ getppid
++getpriority
+ getprotobyname
+ getprotobynumber
+ getprotoent
+@@ -1288,6 +1289,7 @@ nexttowardl
+ nftw
+ nftw64
+ ngettext
++nice
+ nl_langinfo
+ nl_langinfo_l
+ nrand48
+@@ -1567,6 +1569,7 @@ setlogmask
+ setmntent
+ setpgid
+ setpgrp
++setpriority
+ setprotoent
+ setpwent
+ setrlimit
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 49e7e77..b53cb76 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -1023,6 +1023,7 @@ getpgid
+ getpgrp
+ getpid
+ getppid
++getpriority
+ getprotobyname
+ getprotobynumber
+ getprotoent
+@@ -1286,6 +1287,7 @@ nexttowardl
+ nftw
+ nftw64
+ ngettext
++nice
+ nl_langinfo
+ nl_langinfo_l
+ nrand48
+@@ -1566,6 +1568,7 @@ setlogmask
+ setmntent
+ setpgid
+ setpgrp
++setpriority
+ setprotoent
+ setpwent
+ setrlimit
+diff --git a/libc-bottom-half/sources/priority.c b/libc-bottom-half/sources/priority.c
+new file mode 100644
+index 0000000..adc1eb1
+--- /dev/null
++++ b/libc-bottom-half/sources/priority.c
+@@ -0,0 +1,69 @@
++// getpriority, setpriority and nice. WASIX has no scheduling priority, so
++// the nice value of the process is kept here: it starts at 0, it may be
++// raised (lower priority), and lowering it (higher priority) needs a
++// privilege the program does not have: EACCES from setpriority, EPERM from
++// nice, as on Linux for an unprivileged process.
++
++#include <errno.h>
++#include <sys/resource.h>
++#include <unistd.h>
++
++static int nice_value;
++
++static int clamp(int prio) {
++    if (prio < PRIO_MIN)
++        return PRIO_MIN;
++    if (prio > PRIO_MAX - 1)
++        return PRIO_MAX - 1;
++    return prio;
++}
++
++// Only this process (who 0 or its pid), its group and its user (who 0) are
++// known.
++static int check_target(int which, id_t who) {
++    switch (which) {
++        case PRIO_PROCESS:
++            if (who == 0 || who == (id_t)getpid())
++                return 0;
++            break;
++        case PRIO_PGRP:
++        case PRIO_USER:
++            if (who == 0)
++                return 0;
++            break;
++        default:
++            errno = EINVAL;
++            return -1;
++    }
++    errno = ESRCH;
++    return -1;
++}
++
++int getpriority(int which, id_t who) {
++    if (check_target(which, who) != 0)
++        return -1;
++    return nice_value;
++}
++
++int setpriority(int which, id_t who, int prio) {
++    if (check_target(which, who) != 0)
++        return -1;
++    prio = clamp(prio);
++    if (prio < nice_value) {
++        errno = EACCES;
++        return -1;
++    }
++    nice_value = prio;
++    return 0;
++}
++
++int nice(int inc) {
++    int prio = clamp(inc < PRIO_MIN - PRIO_MAX ? PRIO_MIN :
++                     inc > PRIO_MAX - PRIO_MIN ? PRIO_MAX : nice_value + inc);
++    if (prio < nice_value) {
++        errno = EPERM;
++        return -1;
++    }
++    nice_value = prio;
++    return prio;
++}
+diff --git a/libc-top-half/musl/include/sys/resource.h b/libc-top-half/musl/include/sys/resource.h
+index 8352a0d..50253ce 100644
+--- a/libc-top-half/musl/include/sys/resource.h
++++ b/libc-top-half/musl/include/sys/resource.h
+@@ -113,6 +113,16 @@ int prlimit(pid_t, int, const struct rlimit *, struct rlimit *);
+ #endif
+ #else
+ #include <__header_sys_resource.h>
++
++int getpriority (int, id_t);
++int setpriority (int, id_t, int);
++
++#define PRIO_MIN (-20)
++#define PRIO_MAX 20
++
++#define PRIO_PROCESS 0
++#define PRIO_PGRP    1
++#define PRIO_USER    2
+ #endif
+ 
+ #if _REDIR_TIME64
+diff --git a/libc-top-half/musl/include/unistd.h b/libc-top-half/musl/include/unistd.h
+index 15b198d..7ab850b 100644
+--- a/libc-top-half/musl/include/unistd.h
++++ b/libc-top-half/musl/include/unistd.h
+@@ -201,8 +201,8 @@ int setregid(gid_t, gid_t);
+ int lockf(int, int, off_t);
+ #endif
+ long gethostid(void);
+-#ifdef __wasilibc_unmodified_upstream /* WASI has no nice or sync */
+ int nice(int);
++#ifdef __wasilibc_unmodified_upstream /* WASI has no sync */
+ void sync(void);
+ #endif
+ pid_t setpgrp(void);
+diff --git a/test/wasix/c_priority_nice/CMakeLists.txt b/test/wasix/c_priority_nice/CMakeLists.txt
+new file mode 100644
+index 0000000..6c097ba
+--- /dev/null
++++ b/test/wasix/c_priority_nice/CMakeLists.txt
+@@ -0,0 +1,5 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_priority_nice)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_PROCESS_CLOCKS)
+diff --git a/test/wasix/c_priority_nice/main.c b/test/wasix/c_priority_nice/main.c
+new file mode 100644
+index 0000000..ecbde12
+--- /dev/null
++++ b/test/wasix/c_priority_nice/main.c
+@@ -0,0 +1,40 @@
++// getpriority, setpriority and nice: the nice value starts at 0, may be
++// raised, and lowering it fails (EACCES from setpriority, EPERM from nice).
++#include <errno.h>
++#include <stdio.h>
++#include <sys/resource.h>
++#include <unistd.h>
++
++#define EXPECT(what, cond)                         \
++    do {                                           \
++        if (!(cond)) {                             \
++            printf("%s: errno %d\n", what, errno); \
++            return 1;                              \
++        }                                          \
++    } while (0)
++
++int main(void)
++{
++    errno = 0;
++    EXPECT("getpriority starts at 0", getpriority(PRIO_PROCESS, 0) == 0 && errno == 0);
++    EXPECT("getpriority of own pid", getpriority(PRIO_PROCESS, getpid()) == 0);
++    EXPECT("setpriority to the current value", setpriority(PRIO_PROCESS, 0, 0) == 0);
++    errno = 0;
++    EXPECT("setpriority -1 is EACCES", setpriority(PRIO_PROCESS, 0, -1) == -1 && errno == EACCES);
++    EXPECT("setpriority 5", setpriority(PRIO_PROCESS, 0, 5) == 0);
++    EXPECT("getpriority after setpriority 5", getpriority(PRIO_PROCESS, 0) == 5);
++    errno = 0;
++    EXPECT("setpriority 4 is EACCES", setpriority(PRIO_PROCESS, 0, 4) == -1 && errno == EACCES);
++    EXPECT("nice(0) is 5", nice(0) == 5);
++    EXPECT("nice(1) is 6", nice(1) == 6);
++    errno = 0;
++    EXPECT("nice(-1) is EPERM", nice(-1) == -1 && errno == EPERM);
++    EXPECT("nice(100) clamps to 19", nice(100) == PRIO_MAX - 1);
++    EXPECT("getpriority after nice", getpriority(PRIO_PROCESS, 0) == PRIO_MAX - 1);
++    errno = 0;
++    EXPECT("getpriority bad which is EINVAL", getpriority(99, 0) == -1 && errno == EINVAL);
++    errno = 0;
++    EXPECT("another process is ESRCH", getpriority(PRIO_PROCESS, getpid() + 1000) == -1 && errno == ESRCH);
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_priority_nice/test.sh b/test/wasix/c_priority_nice/test.sh
+new file mode 100755
+index 0000000..15ef70d
+--- /dev/null
++++ b/test/wasix/c_priority_nice/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_priority_nice test passed"

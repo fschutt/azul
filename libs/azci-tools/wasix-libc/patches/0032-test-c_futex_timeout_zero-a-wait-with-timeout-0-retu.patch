@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 17:23:39 +0100
+Subject: [PATCH 32/33] test c_futex_timeout_zero: a wait with timeout 0
+ returns ETIMEDOUT
+
+For the parent commit (upstream wasix-org/wasix-libc#80). A watchdog
+thread ends the test if a wait hangs.
+---
+ .../wasix/c_futex_timeout_zero/CMakeLists.txt |  6 +++
+ test/wasix/c_futex_timeout_zero/main.c        | 52 +++++++++++++++++++
+ test/wasix/c_futex_timeout_zero/test.sh       | 10 ++++
+ 3 files changed, 68 insertions(+)
+ create mode 100644 test/wasix/c_futex_timeout_zero/CMakeLists.txt
+ create mode 100644 test/wasix/c_futex_timeout_zero/main.c
+ create mode 100755 test/wasix/c_futex_timeout_zero/test.sh
+
+diff --git a/test/wasix/c_futex_timeout_zero/CMakeLists.txt b/test/wasix/c_futex_timeout_zero/CMakeLists.txt
+new file mode 100644
+index 0000000..b5c1ecd
+--- /dev/null
++++ b/test/wasix/c_futex_timeout_zero/CMakeLists.txt
+@@ -0,0 +1,6 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_futex_timeout_zero)
++
++add_executable(main main.c)
++target_compile_options(main PRIVATE -pthread)
++target_link_libraries(main PRIVATE -pthread)
+diff --git a/test/wasix/c_futex_timeout_zero/main.c b/test/wasix/c_futex_timeout_zero/main.c
+new file mode 100644
+index 0000000..3f2b572
+--- /dev/null
++++ b/test/wasix/c_futex_timeout_zero/main.c
+@@ -0,0 +1,52 @@
++// A futex wait with a timeout of 0 polls: it returns ETIMEDOUT at once
++// instead of waiting forever (upstream wasix-org/wasix-libc#80). A
++// watchdog thread ends the test if a wait hangs.
++#include <errno.h>
++#include <pthread.h>
++#include <semaphore.h>
++#include <stdio.h>
++#include <time.h>
++#include <unistd.h>
++#include <wasi/libc.h>
++
++static void *watchdog(void *arg)
++{
++    (void)arg;
++    sleep(10);
++    printf("a wait hung\n");
++    _exit(2);
++}
++
++int main(void)
++{
++    pthread_t t;
++    if (pthread_create(&t, NULL, watchdog, NULL) != 0) {
++        printf("pthread_create failed\n");
++        return 1;
++    }
++
++    volatile int word = 5;
++    int r = __wasilibc_futex_wait_wasix(&word, 0, 5, 0);
++    if (r != -ETIMEDOUT) {
++        printf("futex wait with timeout 0: %d, want %d\n", r, -ETIMEDOUT);
++        return 1;
++    }
++
++    // A short sem_timedwait still times out.
++    sem_t sem;
++    sem_init(&sem, 0, 0);
++    struct timespec at;
++    clock_gettime(CLOCK_REALTIME, &at);
++    at.tv_nsec += 20 * 1000 * 1000;
++    if (at.tv_nsec >= 1000000000) {
++        at.tv_sec++;
++        at.tv_nsec -= 1000000000;
++    }
++    errno = 0;
++    if (sem_timedwait(&sem, &at) != -1 || errno != ETIMEDOUT) {
++        printf("sem_timedwait: errno %d, want ETIMEDOUT\n", errno);
++        return 1;
++    }
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_futex_timeout_zero/test.sh b/test/wasix/c_futex_timeout_zero/test.sh
+new file mode 100755
+index 0000000..5544647
+--- /dev/null
++++ b/test/wasix/c_futex_timeout_zero/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_futex_timeout_zero test passed"

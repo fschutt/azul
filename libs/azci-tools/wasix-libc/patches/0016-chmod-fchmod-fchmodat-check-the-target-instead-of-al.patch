@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 15:28:22 +0100
+Subject: [PATCH 16/33] chmod, fchmod, fchmodat: check the target instead of
+ always succeeding
+
+All three returned 0 unconditionally, so a missing path never gave
+ENOENT and a bad descriptor never gave EBADF; programs that check the
+result (installers, the PowerShell port) went on with a wrong state.
+
+WASI has no call that sets permission bits, so the mode is still
+ignored, but chmod and fchmodat now stat the target and return its
+error (ENOENT, ENOTDIR, ELOOP, ...), fchmod fstats the descriptor
+(EBADF), fchmodat rejects unknown flags with EINVAL and, as Linux,
+answers EOPNOTSUPP for AT_SYMLINK_NOFOLLOW on a symbolic link.
+
+Test: c_chmod_errors (test.sh mounts a folder at /work).
+---
+ libc-bottom-half/sources/posix.c         | 28 +++++++++---
+ test/wasix/c_chmod_errors/CMakeLists.txt |  4 ++
+ test/wasix/c_chmod_errors/main.c         | 55 ++++++++++++++++++++++++
+ test/wasix/c_chmod_errors/test.sh        | 12 ++++++
+ 4 files changed, 94 insertions(+), 5 deletions(-)
+ create mode 100644 test/wasix/c_chmod_errors/CMakeLists.txt
+ create mode 100644 test/wasix/c_chmod_errors/main.c
+ create mode 100755 test/wasix/c_chmod_errors/test.sh
+
+diff --git a/libc-bottom-half/sources/posix.c b/libc-bottom-half/sources/posix.c
+index 3c75a69..5ff1b5b 100644
+--- a/libc-bottom-half/sources/posix.c
++++ b/libc-bottom-half/sources/posix.c
+@@ -232,18 +232,36 @@ mode_t umask(mode_t mode) {
+     return mode;
+ }
+ 
++// WASI has no call that sets permission bits, so the mode is ignored. The
++// target is still checked, so a missing path, a bad descriptor or an
++// invalid flag fails as it would on any POSIX system instead of looking
++// like success.
+ int chmod(const char *path, mode_t mode) {
+-    // WASI does not have the concept of mode/umask
+-    return 0;
++    (void)mode;
++    struct stat st;
++    return stat(path, &st);
+ }
+ 
+ int fchmod(int fd, mode_t mode) {
+-    // WASI does not have the concept of mode/umask
+-    return 0;
++    (void)mode;
++    struct stat st;
++    return fstat(fd, &st);
+ }
+ 
+ int fchmodat(int fd, const char *path, mode_t mode, int flag) {
+-    // WASI does not have the concept of mode/umask
++    (void)mode;
++    if (flag & ~AT_SYMLINK_NOFOLLOW) {
++        errno = EINVAL;
++        return -1;
++    }
++    struct stat st;
++    if (fstatat(fd, path, &st, flag) != 0)
++        return -1;
++    // As on Linux: the mode of a symbolic link itself cannot be changed.
++    if ((flag & AT_SYMLINK_NOFOLLOW) && S_ISLNK(st.st_mode)) {
++        errno = EOPNOTSUPP;
++        return -1;
++    }
+     return 0;
+ }
+ 
+diff --git a/test/wasix/c_chmod_errors/CMakeLists.txt b/test/wasix/c_chmod_errors/CMakeLists.txt
+new file mode 100644
+index 0000000..bbaa708
+--- /dev/null
++++ b/test/wasix/c_chmod_errors/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_chmod_errors)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_chmod_errors/main.c b/test/wasix/c_chmod_errors/main.c
+new file mode 100644
+index 0000000..f52336b
+--- /dev/null
++++ b/test/wasix/c_chmod_errors/main.c
+@@ -0,0 +1,55 @@
++// chmod, fchmod and fchmodat check their target: a missing path is ENOENT,
++// a bad descriptor EBADF, an invalid flag EINVAL. An existing file gives 0.
++// Run with a host directory mounted at /work.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define EXPECT(what, cond)                                       \
++    do {                                                         \
++        if (!(cond)) {                                           \
++            printf("%s: errno %d (%s)\n", what, errno, strerror(errno)); \
++            return 1;                                            \
++        }                                                        \
++    } while (0)
++
++int main(void)
++{
++    int fd = open("/work/f", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    EXPECT("open", fd >= 0);
++    int dir = open("/work", O_RDONLY | O_DIRECTORY);
++    EXPECT("open dir", dir >= 0);
++
++    EXPECT("chmod existing", chmod("/work/f", 0600) == 0);
++    EXPECT("chmod dir", chmod("/work", 0755) == 0);
++    EXPECT("fchmod open fd", fchmod(fd, 0600) == 0);
++    EXPECT("fchmodat existing", fchmodat(dir, "f", 0600, 0) == 0);
++
++    errno = 0;
++    EXPECT("chmod missing is ENOENT", chmod("/work/missing", 0600) == -1 && errno == ENOENT);
++    errno = 0;
++    // The error is the one stat gives for this path (Linux: ENOTDIR).
++    EXPECT("chmod under a file fails as stat does",
++           chmod("/work/f/x", 0600) == -1 && (errno == ENOTDIR || errno == ENOENT));
++    errno = 0;
++    EXPECT("fchmod(-1) is EBADF", fchmod(-1, 0600) == -1 && errno == EBADF);
++    errno = 0;
++    EXPECT("fchmodat missing is ENOENT", fchmodat(dir, "missing", 0600, 0) == -1 && errno == ENOENT);
++    errno = 0;
++    EXPECT("fchmodat bad flag is EINVAL", fchmodat(dir, "f", 0600, 0x4000) == -1 && errno == EINVAL);
++
++    if (symlink("f", "/work/l") == 0) {
++        EXPECT("fchmodat follows the link", fchmodat(dir, "l", 0600, 0) == 0);
++        errno = 0;
++        EXPECT("fchmodat NOFOLLOW on a link is EOPNOTSUPP",
++               fchmodat(dir, "l", 0600, AT_SYMLINK_NOFOLLOW) == -1 && errno == EOPNOTSUPP);
++    }
++    close(fd);
++    errno = 0;
++    EXPECT("fchmod closed fd is EBADF", fchmod(fd, 0600) == -1 && errno == EBADF);
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_chmod_errors/test.sh b/test/wasix/c_chmod_errors/test.sh
+new file mode 100755
+index 0000000..6544787
+--- /dev/null
++++ b/test/wasix/c_chmod_errors/test.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++
++dir=$(mktemp -d)
++wasmer run --volume "$dir:/work" ./main
++RESULT=$?
++rm -rf "$dir"
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_chmod_errors test passed"

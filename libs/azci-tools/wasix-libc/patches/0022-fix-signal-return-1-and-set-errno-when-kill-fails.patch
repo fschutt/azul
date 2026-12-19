@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arshia Ghafoori <arshia001@live.com>
+Date: Mon, 5 Oct 2026 09:24:25 +0000
+Subject: [PATCH 22/33] fix(signal): return -1 and set errno when kill() fails
+
+kill() returned the raw WASI errno from __wasi_proc_signal, so a failed
+call came back as a positive number with errno untouched. Callers that
+follow POSIX and check for -1 treated every failure as success; for
+example kill(pid, 0) on a pid that no longer exists returned 71 (ESRCH)
+instead of -1 with errno = ESRCH.
+
+Map a non-zero result to errno and -1, as setitimer() already does.
+
+Committed by Claude Code (AI agent) on behalf of Arshia Ghafoori.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+Upstream: wasix-org/wasix-libc#144 (941fc46), unchanged.
+---
+ libc-top-half/musl/src/signal/kill.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/libc-top-half/musl/src/signal/kill.c b/libc-top-half/musl/src/signal/kill.c
+index ca43eb8..ea85ea7 100644
+--- a/libc-top-half/musl/src/signal/kill.c
++++ b/libc-top-half/musl/src/signal/kill.c
+@@ -2,6 +2,7 @@
+ #ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
+ #else
++#include <errno.h>
+ #include <wasi/api.h>
+ #endif
+ 
+@@ -11,6 +12,10 @@ int kill(pid_t pid, int sig)
+ 	return syscall(SYS_kill, pid, sig);
+ #else
+ 	int r = __wasi_proc_signal(pid, (__wasi_signal_t)sig);
+-	return r;
++	if (r != 0) {
++		errno = r;
++		return -1;
++	}
++	return 0;
+ #endif
+ }
+\ No newline at end of file

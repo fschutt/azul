@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Sat, 19 Dec 2026 17:24:07 +0100
+Subject: [PATCH 33/33] test c_signals_132: SA_SIGINFO, SA_RESETHAND, default
+ SIGTERM
+
+The cases of upstream wasix-org/wasix-libc#132 (3a4ff2d, Syrus
+Akbary), test only: its fix (_Exit(128+sig) in the terminate handler)
+conflicts with the parent commits, which end the process by the signal.
+The default actions run in forked children, and the expected status is
+WIFSIGNALED with the signal, as on Linux, in place of exit 138/143.
+---
+ test/wasix/c_signals_132/CMakeLists.txt |  5 ++
+ test/wasix/c_signals_132/main.c         | 87 +++++++++++++++++++++++++
+ test/wasix/c_signals_132/test.sh        | 10 +++
+ 3 files changed, 102 insertions(+)
+ create mode 100644 test/wasix/c_signals_132/CMakeLists.txt
+ create mode 100644 test/wasix/c_signals_132/main.c
+ create mode 100755 test/wasix/c_signals_132/test.sh
+
+diff --git a/test/wasix/c_signals_132/CMakeLists.txt b/test/wasix/c_signals_132/CMakeLists.txt
+new file mode 100644
+index 0000000..7998d96
+--- /dev/null
++++ b/test/wasix/c_signals_132/CMakeLists.txt
+@@ -0,0 +1,5 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_signals_132)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_PROCESS_CLOCKS)
+diff --git a/test/wasix/c_signals_132/main.c b/test/wasix/c_signals_132/main.c
+new file mode 100644
+index 0000000..2a3a1b0
+--- /dev/null
++++ b/test/wasix/c_signals_132/main.c
+@@ -0,0 +1,87 @@
++// The cases of upstream wasix-org/wasix-libc#132's c_signals test: an
++// SA_SIGINFO handler gets the signal number in siginfo, SA_RESETHAND
++// runs the handler once and then the default action, and a default
++// SIGTERM ends the process. Here a default action ends the child by the
++// signal (WIFSIGNALED), as on Linux, where #132 expected exit 128+sig.
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static volatile sig_atomic_t handled;
++
++static void siginfo_handler(int sig, siginfo_t *info, void *context)
++{
++    (void)context;
++    if (sig == SIGUSR1 && info != NULL && info->si_signo == SIGUSR1)
++        handled++;
++}
++
++static int install_siginfo_handler(int flags)
++{
++    struct sigaction action;
++    memset(&action, 0, sizeof(action));
++    action.sa_sigaction = siginfo_handler;
++    action.sa_flags = SA_SIGINFO | flags;
++    sigemptyset(&action.sa_mask);
++    return sigaction(SIGUSR1, &action, NULL);
++}
++
++#ifndef __wasm_exception_handling__
++// Runs `child` in a child process; it must end by `sig`. (With exception
++// handling, unistd.h declares no fork.)
++static int ends_by(const char *what, void (*child)(void), int sig)
++{
++    pid_t pid = fork();
++    if (pid < 0) {
++        printf("%s: fork failed\n", what);
++        return 1;
++    }
++    if (pid == 0) {
++        child();
++        _exit(100);
++    }
++    int st;
++    if (waitpid(pid, &st, 0) != pid || !WIFSIGNALED(st) || WTERMSIG(st) != sig) {
++        printf("%s: status %x, want killed by signal %d\n", what, st, sig);
++        return 1;
++    }
++    return 0;
++}
++
++static void reset_child(void)
++{
++    if (install_siginfo_handler(SA_RESETHAND) != 0 || raise(SIGUSR1) != 0 || handled != 1)
++        _exit(101);
++    raise(SIGUSR1);
++}
++
++static void terminate_child(void)
++{
++    struct sigaction action;
++    memset(&action, 0, sizeof(action));
++    action.sa_handler = SIG_DFL;
++    sigemptyset(&action.sa_mask);
++    if (sigaction(SIGTERM, &action, NULL) != 0)
++        _exit(102);
++    raise(SIGTERM);
++}
++#endif
++
++int main(void)
++{
++    if (install_siginfo_handler(0) != 0 || raise(SIGUSR1) != 0 || handled != 1) {
++        printf("SA_SIGINFO: handled %d, want 1\n", (int)handled);
++        return 1;
++    }
++#ifndef __wasm_exception_handling__
++    signal(SIGUSR1, SIG_DFL);
++    handled = 0;
++    if (ends_by("SA_RESETHAND", reset_child, SIGUSR1) ||
++        ends_by("default SIGTERM", terminate_child, SIGTERM))
++        return 1;
++#endif
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_signals_132/test.sh b/test/wasix/c_signals_132/test.sh
+new file mode 100755
+index 0000000..d42d05b
+--- /dev/null
++++ b/test/wasix/c_signals_132/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_signals_132 test passed"
