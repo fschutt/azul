@@ -157,6 +157,10 @@ for t in tools["tools"]:
         if one in seen:
             fail(f"tools.json: the row {one} is there twice")
         seen.add(one)
+# the second wasixcc pin: a row takes the sysroots of the azlin1 line (pin_wasixcc.sh, row wasix-sysroot-azlin1) with "wasixcc_pin": "azlin1"
+for t in tools["tools"]:
+    if t.get("wasixcc_pin", "azlin1") != "azlin1":
+        fail(f"tools.json {t['name']}: wasixcc_pin is {t['wasixcc_pin']!r}; the pins are the release one (no key) and azlin1")
 # the rows of the programs that this repository builds from its own crates name the license of the crate, as its Cargo.toml has it
 own = [t for t in tools["tools"] if "program" in t or "wasix_program" in t]
 for t in own:
