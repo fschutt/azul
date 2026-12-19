@@ -1,8 +1,8 @@
-//! The pages of the products that are not shipped: a title, and one block for each feature.
+//! The front pages of the products: a title, and one block for each feature.
 //!
 //! The text is in `doc/product_pages.toml`. A feature has a name and one or two short sentences. It may carry a
-//! picture, code or a terminal session. The pages show no "planned" label: the beta bar at the top of a
-//! page says that the product is not shipped, and a `status` key in the data file is refused.
+//! picture, code or a terminal session. A page says what the product does and carries no status label: a `status` key
+//! in the data file is refused.
 //!
 //! [`feature_blocks_html`] and [`page_html`] take the features as a list, so a page can be fed
 //! from another data file. The pages take the colors of their product through `<html
@@ -206,7 +206,7 @@ fn refused_keys(text: &str) -> Vec<String> {
                 let name = feature.get("name").and_then(|n| n.as_str()).unwrap_or("?");
                 out.push(format!(
                     "the page of `{product}`: `{name}` has a `status` key. The pages show no \"planned\" \
-                     label, because the beta bar at the top says that the product is not shipped. \
+                     label: a page says what the product does. \
                      Remove the line."
                 ));
             }
@@ -786,10 +786,11 @@ pub fn hero_picture_slot(product_id: &str) -> String {
     super::hero_devices::marker(product_id)
 }
 
-/// Where the front page of a product ends: the marker that the finished site turns into the closing band (docgen/closing_band.rs).
-/// Only the front page has it, no tool page, docs page or app page of the product.
+/// Where the front page of a product ends: the cards of the other products (docgen/story.rs), then the marker that the finished
+/// site turns into the closing band (docgen/closing_band.rs). Only the front page has it, no tool page, docs page or app page of
+/// the product.
 pub fn closing_band_slot(product_id: &str) -> String {
-    super::closing_band::marker(product_id)
+    format!("{}{}", super::story::section_for(product_id), super::closing_band::marker(product_id))
 }
 
 /// The first block under the top band: what the band held before the picture took its place (a terminal session, a diagram, the

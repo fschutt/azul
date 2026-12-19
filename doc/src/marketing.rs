@@ -313,6 +313,7 @@ pub fn write_site(
     };
     let page = l10n::fill(&fs::read_to_string(templates_dir.join("azlin-index.template.html"))?)
         .replace("<!-- HERO_ACTIONS -->", &hero_actions)
+        .replace(docgen::story::MARKER, &docgen::story::section_html(&apps_map, "workspace"))
         .replace(
             "<!-- APP_CARDS -->",
             &docgen::apps::front_cards_html(
@@ -376,6 +377,11 @@ pub fn write_site(
     // The docs of two tools: the commands of Azlin CI (/ci/docs) and what Page Proxy does beyond its
     // download (/pages/proxy/docs).
     for (path, html) in docgen::tool_docs::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
+        write_page(root_dir, &path, &html, &mut written)?;
+    }
+    // The sub-pages of the docs: one Markdown file for each feature (doc/docs_pages/<family>/<slug>.md), written below the
+    // entry page of its family.
+    for (path, html) in docgen::docs_pages::pages(project_root, &docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;
     }
     // The blog: a page of the root that belongs to no product (`blog` in site_map.toml), and a stub for each

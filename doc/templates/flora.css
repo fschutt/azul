@@ -3583,3 +3583,22 @@ html:has(.ui-hero) .cta-band::after {
     .cta-band-actions { flex-direction: column; align-items: stretch; gap: 12px; }
     .cta-band-actions .btn { display: block; box-sizing: border-box; width: 100%; text-align: center; }
 }
+
+/* The cards of the other products (docgen/story.rs): under the hero of the front page, and at the end of the front page of
+   every other product. Three in a row, two on a tablet, one on a phone. */
+.story-section { padding: 72px 0; }
+.story-section h2 { margin-bottom: 40px; }
+.features-grid.story-grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 32px;
+}
+.story-card { cursor: default; padding: 24px; }
+.story-card h3 { margin-bottom: 10px; }
+.story-card .app-card-text { margin-bottom: 18px; }
+@media (max-width: 1000px) {
+    .features-grid.story-grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 600px) {
+    .story-section { padding: 48px 0; }
+    .features-grid.story-grid { grid-template-columns: 1fr; gap: 20px; }
+}
