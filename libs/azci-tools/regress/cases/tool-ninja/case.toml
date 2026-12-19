@@ -1,0 +1,23 @@
+id = "tool-ninja"
+title = "ninja 1.13.2 runs inside the engine: --version, and a dry run plans one edge of a build.ninja"
+guards = ["ninja"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["ninja"]
+network = false
+
+[run]
+setup = "printf 'rule say\\n  command = echo hi > $out\\n  description = SAY $out\\nbuild out.txt: say\\n' > build.ninja"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_NINJA/bin/ninja\" -- --version && \"{wasmer}\" run --volume \"{work}:/w\" \"$AZCI_TOOL_NINJA/bin/ninja\" -- -C /w -n"
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["1.13.2", "[1/1] SAY out.txt"]
+
+[stock]
+result = "unknown"
+note = "first proof: ticket NINJA on vps2, 2026-12-19 (pinned toolchain); the -C /w -n form of this case is new: --version, an incremental build of 2 edges, -t targets, and a clang build through the store bash"

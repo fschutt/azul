@@ -1305,7 +1305,25 @@
 
     { "name": "miri", "get": "no", "why": "Part of the Rust toolchain." },
     { "name": "azul-doc", "get": "no", "why": "Our codegen. Not tried yet: it has many dependencies, some with C code." },
-    { "name": "ninja", "get": "no", "why": "No wasmer/ninja package. Not built yet." },
+    {
+      "name": "ninja",
+      "version": "1.13.2",
+      "needed_by": "ninja builds (CMake -G Ninja, meson) inside the engine: ninja 1.13.2 built with wasixcc 0.4.7 as a WASIX program (TOOLS-LANG, NINJA 2026-12-19)",
+      "get": "build",
+      "inputs": [
+        "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2 sha256 974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17 (tag v1.13.2, commit 3441b633c2fe2c494e958780ba0f4227b1327634, 2025-11-20)",
+        "libs/azci-tools/ninja/patches/0001-wasi-no-getloadavg.patch, 0002-wasi-no-sched-getaffinity.patch",
+        "wasixcc 0.4.7 with the pinned LLVM 21.1.206, binaryen version_134.a and wasix-libc v2026-10-02.1 sysroots (tools-lang/scripts/pin_wasixcc.block), exceptions off"
+      ],
+      "layout": "ninja/bin/ninja (wasm), ninja/COPYING",
+      "usage": "wasmer run --volume <dir>:/w <tool>/bin/ninja -- -C /w; rules run their commands through /bin/sh, so give the job a shell (--use the store bash and coreutils webcs)",
+      "license": "Apache-2.0",
+      "artifact": "ninja-1.13.2-wasix.tar.gz sha256 ec96a44fe6aec83a0d3e1b35a640db360c192a97d111aac820fb4026f1cb2302 (bin/ninja sha256 d7d99e921434336b03da2e2b4dff98914d85049635a0dfb66704970d0e1c4de5)",
+      "smoke": {
+        "note": "hand-written case tool-ninja: --version, then a dry run (-n) of a build.ninja in the engine",
+        "expect": "[1/1] SAY out.txt"
+      }
+    },
     { "name": "flex", "get": "no", "why": "icedcoffee/flex 2.6.4 needs the package icedcoffee/m4 when it starts, and a job has no registry: `wasmer run` stops with: Unable to find \"icedcoffee/m4@^1.4.21\" in the registry (run 49366796285, no network). It can come when a row may name the packages it uses." },
     { "name": "openssh", "get": "no", "why": "icedcoffee/openssh 9.9.2: `ssh -V` stops with exit 255 and \"No user exists for uid 0\" (run 49366796285, no network): the client asks for a user entry that WASIX does not have. Not tried further." },
     { "name": "clang-23", "get": "no", "why": "icedcoffee/cc 23.0.1 (172.7 MB, clang 23.0.0git built with assertions, with its sysroot) runs `clang --version` and `clang --print-targets` without network (run 49366796285). No C file was compiled with it. The store has clang 0.160000.1. Take it when a job needs clang 23." },
