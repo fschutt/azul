@@ -11,7 +11,7 @@ network = false
 
 [run]
 setup = "printf 'rule say\\n  command = echo hi > $out\\n  description = SAY $out\\nbuild out.txt: say\\n' > build.ninja"
-command = "\"{wasmer}\" run \"$AZCI_TOOL_NINJA/bin/ninja\" -- --version && \"{wasmer}\" run --volume \"{work}:/w\" \"$AZCI_TOOL_NINJA/bin/ninja\" -- -C /w -n"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_NINJA/bin/ninja\" -- --version && out=$(\"{wasmer}\" run --volume \"{work}:/w\" \"$AZCI_TOOL_NINJA/bin/ninja\" -- -C /w -n) && printf '%s\\n' \"$out\" && printf 'HASH %s\\n' \"$(printf '%s\\n' \"$out\" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)\""
 timeout = 120
 
 [pass]
