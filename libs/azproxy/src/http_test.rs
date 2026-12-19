@@ -34,7 +34,7 @@ fn the_end_of_a_head_is_the_empty_line() {
 #[test]
 fn a_request_is_read_with_its_path_decoded_and_its_query_dropped() {
     let request = parse(b"GET /a%20b/%C3%A4.html?x=1#top HTTP/1.1\r\nHost: example\r\nIf-None-Match: \"abc\"").unwrap();
-    assert_eq!(request, Request { path: "/a b/\u{e4}.html".to_string(), if_none_match: Some("\"abc\"".to_string()), host: Some("example".to_string()), query: Some("x=1".to_string()), ..Request::default() });
+    assert_eq!(request, Request { path: "/a b/\u{e4}.html".to_string(), if_none_match: Some("\"abc\"".to_string()), host: Some("example".to_string()), query: Some("x=1".to_string()), keep_alive: true, ..Request::default() });
     assert_eq!(parse(b"HEAD / HTTP/1.0").unwrap().method, Method::Head);
     assert_eq!(parse(b"OPTIONS * HTTP/1.1").unwrap().path, "*");
     assert_eq!(parse(b"GET /x HTTP/1.1\nHost: a").unwrap().path, "/x");

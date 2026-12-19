@@ -430,7 +430,7 @@ pub static COMMANDS: [Command; 33] = [
     },
     Command {
         name: "check",
-        summary: "whether a site stands on every server of its network, each line with what to type when it does not",
+        summary: "whether a site stands on every server of its network; a blocked line names the command that sets it right",
         usage: "check --site HOST [--network NAME]",
         details: "check asks every server of the network of the site over ssh, looks up the name of the site here, and prints one line for each finding: what the name points at (each address must be one of a server of the network), whether each server holds the site and which version is live there, whether they all serve the same version, the certificate on each server, the publisher each server pinned the site to (all must be the same), and whether the last version this computer built is live. A line starts with ok or blocked; a blocked line ends with the command or the record that sets it right. The last line is the verdict: ok, or the blockers by name. Nothing is changed. The exit status is 0 when nothing is blocked and 1 when something is.",
         flags: &SITE_CHECK_FLAGS,
