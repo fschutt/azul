@@ -5847,6 +5847,10 @@ pub fn get_style_properties_for_state_with(
     let request = font_request_of_node(styled_dom, dom_id, node_state);
     let optical_sizing_auto = font_optical_sizing_is_auto(styled_dom, dom_id, node_state);
 
+    // The app's own typeface (`AppConfig::theme_font`), which the stack below puts first in
+    // every `system:` text role and which decides the synthesis switches further down.
+    let app_font = azul_core::app_theme::app_theme_font();
+
     // Check if any font family is a FontRef - if so, use FontStack::Ref
     // This allows embedded fonts (like Material Icons) to bypass fontconfig
     let font_stack = {
@@ -5862,7 +5866,6 @@ pub fn get_style_properties_for_state_with(
                 // build_font_selector_stack then resolves via Platform::current() so
                 // the names stay in lock-step with the font-loading pass.
                 let platform = system_style.map(|ss| &ss.platform);
-                let app_font = azul_core::app_theme::app_theme_font();
                 let stack = build_font_selector_stack_memo_themed(
                     memo,
                     &font_families,
@@ -6179,19 +6182,32 @@ pub fn get_style_properties_for_state_with(
     // The four `font-synthesis-*` longhands (inherited): what the engine may fake where a face
     // or a feature is missing. One flag for the four (`DOM_HAS_FONT_SYNTHESIS`): a DOM that
     // writes `none` for none of them keeps everything on without a walk.
+    //
+    // Text set in the app's own typeface starts with `font-synthesis-weight: none`: the typeface
+    // is drawn at the faces it has (a bold request takes the nearest face of the family, and
+    // Calmet UI has a regular and an italic only), never as a thickened copy of its regular.
+    // A document that writes `font-synthesis-weight: auto` turns the thickening back on.
+    let in_app_typeface = is_set_in_app_typeface(&font_stack, app_font.as_deref());
     let font_synthesis = if declared(azul_css::compact_cache::DOM_HAS_FONT_SYNTHESIS) {
         use azul_css::props::basic::font_variation::StyleFontSynthesis;
         let allowed = |value: Option<&CssPropertyValue<StyleFontSynthesis>>| {
             value.and_then(CssPropertyValue::get_property).copied() != Some(StyleFontSynthesis::None)
         };
+        let weight = cache
+            .get_font_synthesis_weight(node_data, &dom_id, node_state)
+            .and_then(CssPropertyValue::get_property)
+            .copied();
         crate::text3::cache::FontSynthesis {
-            weight: allowed(cache.get_font_synthesis_weight(node_data, &dom_id, node_state)),
+            weight: synthesis_weight_allowed(weight, in_app_typeface),
             style: allowed(cache.get_font_synthesis_style(node_data, &dom_id, node_state)),
             small_caps: allowed(cache.get_font_synthesis_small_caps(node_data, &dom_id, node_state)),
             position: allowed(cache.get_font_synthesis_position(node_data, &dom_id, node_state)),
         }
     } else {
-        crate::text3::cache::FontSynthesis::default()
+        crate::text3::cache::FontSynthesis {
+            weight: synthesis_weight_allowed(None, in_app_typeface),
+            ..crate::text3::cache::FontSynthesis::default()
+        }
     };
 
     // `writing-mode` and `text-combine-upright` (both inherited) go into the style of the run:
@@ -6900,6 +6916,41 @@ fn app_font_names(app_font: Option<&str>) -> Vec<String> {
         }
     }
     names
+}
+
+/// Whether `font_stack` sets its text in the app's own typeface (`app_font`, the
+/// `AppConfig::theme_font` list): the first family of the stack is the first name of
+/// the list. A direct font reference (an embedded icon font) is never the app's typeface.
+fn is_set_in_app_typeface(font_stack: &FontStack, app_font: Option<&str>) -> bool {
+    let FontStack::Stack(selectors) = font_stack else {
+        return false;
+    };
+    let first_name = app_font
+        .unwrap_or("")
+        .split(',')
+        .map(|name| name.trim().trim_matches('"').trim())
+        .find(|name| !name.is_empty());
+    match (selectors.first(), first_name) {
+        (Some(selector), Some(name)) => selector.family.eq_ignore_ascii_case(name),
+        _ => false,
+    }
+}
+
+/// Whether a face without a bold cut may be drawn thickened for a text: `declared` is its
+/// `font-synthesis-weight` (`None`: the document says nothing), `in_app_typeface` whether it is
+/// set in the app's own typeface ([`is_set_in_app_typeface`]). What the document writes wins; where
+/// it says nothing, the initial value is `auto` - except for the app's typeface, which is drawn at
+/// the faces it has (a bold request takes the nearest face of the family) and never thickened.
+const fn synthesis_weight_allowed(
+    declared: Option<azul_css::props::basic::font_variation::StyleFontSynthesis>,
+    in_app_typeface: bool,
+) -> bool {
+    use azul_css::props::basic::font_variation::StyleFontSynthesis;
+    match declared {
+        Some(StyleFontSynthesis::Auto) => true,
+        Some(StyleFontSynthesis::None) => false,
+        None => !in_app_typeface,
+    }
 }
 
 /// Build a fontconfig `FontSelector` stack from a list of CSS font families,

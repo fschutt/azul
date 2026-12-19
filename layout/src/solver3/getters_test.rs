@@ -330,3 +330,169 @@ fn the_memo_keeps_a_stack_per_app_typeface() {
     assert_eq!(first_of(None), "EB Garamond");
     assert_eq!(first_of(Some("Calmet UI")), "Calmet UI");
 }
+
+/// A stack of `families` in the order given, each asked for the default request.
+fn stack_of(families: &[&str]) -> FontStack {
+    FontStack::Stack(
+        families
+            .iter()
+            .map(|family| FontSelector {
+                family: (*family).to_string(),
+                ..FontSelector::default()
+            })
+            .collect(),
+    )
+}
+
+/// Text is set in the app's typeface when the first family of its stack is the first name of
+/// the app's list, whatever the case; a stack that starts with another family, or an app that
+/// names no typeface, is not.
+#[test]
+fn a_stack_that_starts_with_the_app_typeface_is_set_in_it() {
+    let app = Some("\"Calmet UI\", \"EB Garamond\", serif");
+    assert!(is_set_in_app_typeface(&stack_of(&["Calmet UI", "EB Garamond", "serif"]), app));
+    assert!(is_set_in_app_typeface(&stack_of(&["calmet ui"]), app));
+    assert!(is_set_in_app_typeface(&stack_of(&["Calmet UI"]), Some(" , \"Calmet UI\"")));
+    assert!(!is_set_in_app_typeface(&stack_of(&["EB Garamond", "Calmet UI"]), app));
+    assert!(!is_set_in_app_typeface(&stack_of(&["serif"]), app));
+    assert!(!is_set_in_app_typeface(&stack_of(&["Calmet UI"]), None));
+    assert!(!is_set_in_app_typeface(&stack_of(&["Calmet UI"]), Some(" , ")));
+    assert!(!is_set_in_app_typeface(&FontStack::Stack(Vec::new()), app));
+}
+
+/// The stacks of the text roles of a widget start with the app's typeface, so a heading or a
+/// tab set through `system:ui` is the app's text; without an app typeface it is flora's hand.
+#[test]
+fn a_system_text_role_is_set_in_the_app_typeface_when_the_app_names_one() {
+    let families = StyleFontFamilyVec::from_vec(vec![StyleFontFamily::System("system:ui".into())]);
+    let request = FontRequest::default().with_weight_bucket(FcWeight::Bold);
+    let app = Some("\"Calmet UI\", \"EB Garamond\"");
+    let named = FontStack::Stack(build_font_selector_stack_themed(
+        &families,
+        None,
+        Some("flora"),
+        app,
+        &request,
+    ));
+    assert!(is_set_in_app_typeface(&named, app), "the role asks the app's typeface first");
+    let unnamed = FontStack::Stack(build_font_selector_stack_themed(
+        &families,
+        None,
+        Some("flora"),
+        None,
+        &request,
+    ));
+    assert!(!is_set_in_app_typeface(&unnamed, None));
+}
+
+/// A face without a bold cut is thickened unless the text says `font-synthesis-weight: none`,
+/// and the app's typeface says it for the text that does not write the property: what the
+/// document writes wins either way.
+#[test]
+fn the_app_typeface_is_not_thickened_unless_the_document_asks_for_it() {
+    use azul_css::props::basic::font_variation::StyleFontSynthesis::{Auto, None as Off};
+
+    assert!(synthesis_weight_allowed(None, false), "the initial value is auto");
+    assert!(!synthesis_weight_allowed(None, true), "the app's typeface is drawn at its own faces");
+    assert!(synthesis_weight_allowed(Some(Auto), false));
+    assert!(synthesis_weight_allowed(Some(Auto), true), "auto written by the document wins");
+    assert!(!synthesis_weight_allowed(Some(Off), false));
+    assert!(!synthesis_weight_allowed(Some(Off), true));
+}
+
+/// A font manager that took Calmet UI in as an app registers it (a regular and an italic face)
+/// beside the EB Garamond faces azul bundles.
+fn calmet_manager() -> crate::text3::cache::FontManager<azul_css::props::basic::FontRef> {
+    let mut fonts =
+        crate::text3::cache::FontManager::<azul_css::props::basic::FontRef>::new(FcFontCache::default())
+            .expect("font manager");
+    let faces: Vec<azul_core::resources::NamedFont> = azul_fonts_calmet::faces()
+        .iter()
+        .map(|face| {
+            azul_core::resources::NamedFont::new(azul_fonts_calmet::FAMILY.into(), face.clone().into())
+        })
+        .collect();
+    fonts.register_app_fonts(&faces);
+    fonts
+}
+
+/// The chain of the stack `"Calmet UI", "EB Garamond"` asked for the weight bucket `weight`,
+/// resolved over the faces `fonts` holds in memory.
+fn calmet_chain_at(
+    fonts: &crate::text3::cache::FontManager<azul_css::props::basic::FontRef>,
+    weight: FcWeight,
+) -> FontFallbackChain {
+    let request = FontRequest::default().with_weight_bucket(weight);
+    let stack: Vec<FontSelector> = ["Calmet UI", "EB Garamond"]
+        .iter()
+        .map(|family| FontSelector {
+            family: (*family).to_string(),
+            request: request.clone(),
+            unicode_ranges: Vec::new(),
+        })
+        .collect();
+    let collected = CollectedFontStacks {
+        font_stacks: vec![stack],
+        hash_to_index: HashMap::new(),
+        font_refs: HashMap::new(),
+    };
+    let resolved = resolve_font_chains_with_memory_faces(
+        &collected,
+        &FcFontCache::default(),
+        Some(&[]),
+        &fonts.memory_families,
+        &fonts.settings,
+    );
+    resolved.chains.into_values().next().expect("the stack's chain")
+}
+
+/// Every weight a text asks for is answered by a face of the first family that holds its
+/// characters: Calmet UI has a regular and an italic only, and bold, semibold, light and black
+/// text in it all take the regular - the family is kept and EB Garamond, which has a bold cut,
+/// is asked only for the characters Calmet UI lacks (a `#` or a euro sign).
+#[test]
+fn every_weight_is_answered_by_the_nearest_face_of_the_first_family() {
+    use crate::text3::cache::covering_font;
+
+    let fonts = calmet_manager();
+    let calmet = rust_fontconfig::utils::normalize_family_name("Calmet UI");
+    let garamond = rust_fontconfig::utils::normalize_family_name("EB Garamond");
+    let calmet_regular = fonts.memory_families[&calmet]
+        .iter()
+        .find(|face| !face.italic && face.weight == FcWeight::Normal)
+        .map(|face| face.font_match.id)
+        .expect("Calmet UI Regular is registered");
+    let garamond_faces: Vec<FontId> = fonts.memory_families[&garamond]
+        .iter()
+        .map(|face| face.font_match.id)
+        .collect();
+    assert!(!garamond_faces.is_empty(), "premise: EB Garamond is bundled");
+
+    for weight in [
+        FcWeight::Thin,
+        FcWeight::Light,
+        FcWeight::Normal,
+        FcWeight::Medium,
+        FcWeight::SemiBold,
+        FcWeight::Bold,
+        FcWeight::ExtraBold,
+        FcWeight::Black,
+    ] {
+        let chain = calmet_chain_at(&fonts, weight);
+        for ch in "Home".chars() {
+            assert_eq!(
+                covering_font(&chain, ch),
+                Some(calmet_regular),
+                "{ch:?} at {weight:?} is Calmet UI Regular, the nearest face of its family"
+            );
+        }
+        for ch in ['#', '€'] {
+            let face = covering_font(&chain, ch).expect("a face covers the character");
+            assert_ne!(face, calmet_regular, "{ch:?} at {weight:?}: Calmet UI lacks it");
+            assert!(
+                garamond_faces.contains(&face),
+                "{ch:?} at {weight:?} is a face of EB Garamond, the next family"
+            );
+        }
+    }
+}
