@@ -1521,6 +1521,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-keyfind"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-keys"
 version = "0.1.0"
 dependencies = [
@@ -2319,6 +2323,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-keyfind",
  "azlin-metrics",
  "azlin-secrets",
  "azlin-storage",
