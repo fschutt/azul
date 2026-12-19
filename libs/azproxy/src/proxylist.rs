@@ -1,0 +1,592 @@
+//! The signed proxy list of a network: which servers are in it, the fingerprint of the key of each, its addresses and its place. The
+//! owner's computer writes it at `azproxy install --network NAME` and `azproxy remove NAME`, signs it with the control key and gives it
+//! to every server of the network; each server keeps the list with the highest serial that the owner signed, and asks the other
+//! servers of the list for a newer one every `poll-seconds`, so a list reaches a server that was off when it was given.
+//!
+//! ```text
+//! azproxy-proxy-list 1
+//! network main
+//! serial 4
+//! issued 1800000000
+//! proxy fra1 id 3f9a0c...(32 hex) addr 203.0.113.10 addr 2001:db8::10 place 50.11,8.68 label Frankfurt
+//! proxy sfo1 id 9b21e4... addr 198.51.100.7 place 37.77,-122.42
+//! sig HEX
+//! ```
+//!
+//! The signature covers every byte before the line `sig`, with the domain [`DOMAIN`], and is checked before the body is read. A server
+//! takes a list whose serial is higher than the one it holds; the same serial is taken only with the same bytes, so a second list of the
+//! same number (signed twice by mistake) is refused and the first one stays. A peer is asked at
+//! `http://ADDRESS/.well-known/azproxy-list/NETWORK` on port 80 (the port of the redirect listener): plain HTTP is enough because a
+//! list that the owner did not sign is never taken, and one with a lower serial is never taken either.
+
+use std::{
+    fs,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
+
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+};
+use azlin_sdt::text::{hex, unhex_vec};
+use azul_crypto::{
+    sig::{self, SigSet, SigningKeys, VerifyKeys},
+    Policy, Rng,
+};
+use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
+
+use crate::{
+    control,
+    limits::Limits,
+    position::Position,
+    records::{Refusal, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
+    server::Clock,
+    store::Store,
+};
+
+/// The first line of a list.
+pub const LIST_HEADER: &str = "azproxy-proxy-list 1";
+/// The domain of the signature: a signature of a list is no signature of a record or a file.
+pub const DOMAIN: &str = "azproxy-proxy-list-1";
+/// The most bytes of a list with its signature.
+pub const MAX_LIST_BYTES: usize = 64 * 1024;
+/// The most servers in one list.
+pub const MAX_PROXIES: usize = 64;
+/// The most addresses of one server.
+pub const MAX_ADDRESSES: usize = 4;
+/// The most lists a server holds (one for each network it is in).
+pub const MAX_LISTS: usize = 16;
+/// The path under which a server gives its lists to its peers.
+pub static PATH_PREFIX: &str = "/.well-known/azproxy-list/";
+/// The seconds a peer has to answer.
+pub const PEER_SECONDS: u64 = 10;
+
+/// One server of a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    /// The name of the server on the owner's computer.
+    pub name: String,
+    /// The fingerprint of the key of the server (`records::fingerprint`, 32 hexadecimal digits).
+    pub id: String,
+    /// The addresses the server is reached at.
+    pub addresses: Vec<IpAddr>,
+    /// Where it was declared to be.
+    pub place: Option<Position>,
+}
+
+/// The list of a network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyList {
+    pub network: String,
+    /// Rises with every list the owner signs for the network.
+    pub serial: u64,
+    /// Seconds since 1970 when it was signed.
+    pub issued: u64,
+    /// The servers, in the order of their names.
+    pub members: Vec<Member>,
+}
+
+fn malformed(text: impl Into<String>) -> Refusal {
+    Refusal::new("list-malformed", text)
+}
+
+fn number(text: &str, what: &str) -> Result<u64, Refusal> {
+    if text.is_empty() || text.len() > 20 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(malformed(format!("the {what} is a whole number")));
+    }
+    text.parse().map_err(|_| malformed(format!("the {what} is a whole number")))
+}
+
+impl Member {
+    /// The line of the member in the list.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let mut line = format!("proxy {} id {}", self.name, self.id);
+        for address in &self.addresses {
+            line.push_str(&format!(" addr {address}"));
+        }
+        if let Some(place) = &self.place {
+            line.push_str(&format!(" place {}", place.coordinates()));
+            if let Some(label) = &place.label {
+                line.push_str(&format!(" label {label}"));
+            }
+        }
+        line
+    }
+
+    /// Reads the line of a member.
+    ///
+    /// # Errors
+    ///
+    /// `list-malformed` naming the part that is wrong.
+    pub fn from_line(line: &str) -> Result<Member, Refusal> {
+        let rest = line.strip_prefix("proxy ").ok_or_else(|| malformed("a server line starts with \"proxy NAME\""))?;
+        let (fields, label) = match rest.split_once(" label ") {
+            Some((fields, label)) => (fields, Some(label)),
+            None => (rest, None),
+        };
+        let mut words = fields.split(' ');
+        let name = words.next().unwrap_or_default();
+        if !crate::home::valid_name(name) {
+            return Err(malformed(format!("{name:?} cannot name a server")));
+        }
+        if words.next() != Some("id") {
+            return Err(malformed(format!("the line of {name} has \"id HEX\" after the name")));
+        }
+        let id = words.next().unwrap_or_default();
+        if id.len() != crate::records::FINGERPRINT_DIGITS || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(malformed(format!("the id of {name} is {} lower case hexadecimal digits", crate::records::FINGERPRINT_DIGITS)));
+        }
+        let mut member = Member { name: name.to_string(), id: id.to_string(), addresses: Vec::new(), place: None };
+        let mut place: Option<&str> = None;
+        while let Some(key) = words.next() {
+            let value = words.next().ok_or_else(|| malformed(format!("the line of {name} ends with {key:?} and no value")))?;
+            match key {
+                "addr" if place.is_none() => {
+                    if member.addresses.len() == MAX_ADDRESSES {
+                        return Err(malformed(format!("a server has at most {MAX_ADDRESSES} addresses")));
+                    }
+                    let address: IpAddr = value.parse().map_err(|_| malformed(format!("{value:?} is no address")))?;
+                    if member.addresses.contains(&address) {
+                        return Err(malformed(format!("the address {address} is named twice")));
+                    }
+                    member.addresses.push(address);
+                }
+                "place" if place.is_none() => place = Some(value),
+                _ => return Err(malformed(format!("the line of {name} has {key:?} where it has addr, place or label, in that order"))),
+            }
+        }
+        member.place = match (place, label) {
+            (Some(place), label) => Some(Position::parse(place, label).map_err(|failure| malformed(failure.message))?),
+            (None, Some(_)) => return Err(malformed(format!("the line of {name} has a label and no place"))),
+            (None, None) => None,
+        };
+        // The one way to write the line: anything else (two spaces, a label with spaces around it) is refused.
+        if member.line() != line {
+            return Err(malformed(format!("the line of {name} is not written the one way a server line is written")));
+        }
+        Ok(member)
+    }
+}
+
+impl ProxyList {
+    /// The text that is signed: everything before the line `sig`.
+    #[must_use]
+    pub fn body(&self) -> String {
+        let mut text = format!("{LIST_HEADER}\nnetwork {}\nserial {}\nissued {}\n", self.network, self.serial, self.issued);
+        for member in &self.members {
+            text.push_str(&member.line());
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Reads a body (the text before the line `sig`). Nothing is checked of a signature here.
+    ///
+    /// # Errors
+    ///
+    /// `list-too-large` over a cap, `list-malformed` for a text that is not exactly this shape.
+    pub fn parse_body(text: &str) -> Result<ProxyList, Refusal> {
+        if text.len() > MAX_LIST_BYTES {
+            return Err(Refusal::new("list-too-large", format!("a list is at most {MAX_LIST_BYTES} bytes")));
+        }
+        if !text.ends_with('\n') {
+            return Err(malformed("a list ends with a line break"));
+        }
+        let mut lines = text.lines();
+        if lines.next() != Some(LIST_HEADER) {
+            return Err(malformed(format!("a list starts with the line {LIST_HEADER:?}")));
+        }
+        let mut field = |name: &str| -> Result<&str, Refusal> { lines.next().and_then(|line| line.strip_prefix(name)).and_then(|rest| rest.strip_prefix(' ')).ok_or_else(|| malformed(format!("the next line is \"{name} VALUE\""))) };
+        let network = field("network")?.to_string();
+        if !crate::home::valid_name(&network) {
+            return Err(malformed(format!("{network:?} cannot name a network")));
+        }
+        let serial = number(field("serial")?, "serial")?;
+        let issued = number(field("issued")?, "time of signing")?;
+        let mut members: Vec<Member> = Vec::new();
+        for line in lines {
+            if members.len() == MAX_PROXIES {
+                return Err(Refusal::new("list-too-large", format!("a list has at most {MAX_PROXIES} servers")));
+            }
+            let member = Member::from_line(line)?;
+            if let Some(last) = members.last() {
+                if last.name >= member.name {
+                    return Err(malformed("the servers are listed once each, in the order of their names"));
+                }
+            }
+            if members.iter().any(|other| other.id == member.id) {
+                return Err(malformed(format!("the id of {} is the id of another server", member.name)));
+            }
+            members.push(member);
+        }
+        let list = ProxyList { network, serial, issued, members };
+        if list.body() != text {
+            return Err(malformed("the list is not written the one way a list is written"));
+        }
+        Ok(list)
+    }
+
+    /// The member whose key has the fingerprint `id`.
+    #[must_use]
+    pub fn member(&self, id: &str) -> Option<&Member> {
+        self.members.iter().find(|member| member.id == id)
+    }
+}
+
+/// The list signed: its body and the line `sig HEX`.
+///
+/// # Errors
+///
+/// `list-signature` when the signature role refuses (the random source, the policy).
+pub fn sign(list: &ProxyList, keys: &SigningKeys, now: u64, rng: &mut dyn Rng) -> Result<String, Refusal> {
+    let body = list.body();
+    let set = sig::sign(&Policy::strongest().at(now), keys, DOMAIN, body.as_bytes(), rng).map_err(|error| Refusal::new("list-signature", format!("the list could not be signed: {error:?}")))?;
+    Ok(format!("{body}sig {}\n", hex(&set.to_bytes())))
+}
+
+/// The body and the hexadecimal signature of a signed list.
+///
+/// # Errors
+///
+/// `list-too-large` over the cap, `list-malformed` for a text whose last line is not `sig HEX`.
+pub fn split_signed(text: &str) -> Result<(&str, &str), Refusal> {
+    if text.len() > MAX_LIST_BYTES {
+        return Err(Refusal::new("list-too-large", format!("a list is at most {MAX_LIST_BYTES} bytes")));
+    }
+    let trimmed = text.strip_suffix('\n').ok_or_else(|| malformed("a list ends with a line break"))?;
+    let at = trimmed.rfind('\n').map_or(0, |at| at + 1);
+    let signature = trimmed[at..].strip_prefix("sig ").ok_or_else(|| malformed("the last line of a list is \"sig HEX\""))?;
+    if signature.is_empty() || signature.len() > MAX_SIGNATURE_HEX {
+        return Err(Refusal::new("list-too-large", format!("a signature is from 1 to {MAX_SIGNATURE_HEX} hexadecimal digits")));
+    }
+    Ok((&text[..at], signature))
+}
+
+/// Checks the signature of a list against the owner key, then reads it.
+///
+/// # Errors
+///
+/// `list-signature` for a signature that does not verify, `list-future` for a list signed more than a day ahead of `now`, and the
+/// refusals of [`ProxyList::parse_body`].
+pub fn open(owner: &VerifyKeys, text: &str, now: u64) -> Result<ProxyList, Refusal> {
+    let (body, signature) = split_signed(text)?;
+    let policy = Policy::strongest().at(now);
+    let bytes = unhex_vec(signature).ok_or_else(|| Refusal::new("list-signature", "the signature is not hexadecimal text"))?;
+    let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|_| Refusal::new("list-signature", "the signature is not a signature set"))?;
+    if set.suite != owner.suite || !sig::verify(&policy, owner, DOMAIN, body.as_bytes(), &set).is_verified() {
+        return Err(Refusal::new("list-signature", "the signature does not verify against the owner key this server trusts"));
+    }
+    let list = ProxyList::parse_body(body)?;
+    if list.issued > now.saturating_add(MAX_SKEW_SECONDS) {
+        return Err(Refusal::new("list-future", format!("the list is dated {} seconds ahead of the clock of this server (the most is {MAX_SKEW_SECONDS})", list.issued - now)));
+    }
+    Ok(list)
+}
+
+/// The folder of the lists in the state folder of a server.
+#[must_use]
+pub fn dir(root: &Path) -> PathBuf {
+    root.join("proxylist")
+}
+
+fn file(root: &Path, network: &str) -> PathBuf {
+    dir(root).join(format!("{network}.txt"))
+}
+
+/// The signed text of the list of `network` that the server holds, when it holds one and the name can be a network.
+#[must_use]
+pub fn held_text(root: &Path, network: &str) -> Option<String> {
+    if !crate::home::valid_name(network) {
+        return None;
+    }
+    let bytes = perm::read_capped(&file(root, network), MAX_LIST_BYTES as u64).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// The list of `network` that the server holds (read without the signature, which was checked when it was taken).
+///
+/// # Errors
+///
+/// A config failure (78) for a file that is no list.
+pub fn held(root: &Path, network: &str) -> Result<Option<ProxyList>, Failure> {
+    let Some(text) = held_text(root, network) else { return Ok(None) };
+    let (body, _) = split_signed(&text).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", file(root, network).display())))?;
+    ProxyList::parse_body(body).map(Some).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", file(root, network).display())))
+}
+
+/// The networks whose list the server holds, in the order of their names, at most [`MAX_LISTS`].
+#[must_use]
+pub fn networks(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir(root))
+        .map(|entries| entries.filter_map(Result::ok).filter_map(|entry| entry.file_name().into_string().ok()).filter_map(|name| name.strip_suffix(".txt").map(str::to_string)).filter(|name| crate::home::valid_name(name)).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.truncate(MAX_LISTS);
+    names
+}
+
+/// What a server did with a list it was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The list is the one the server holds now; `was` is the serial it held before.
+    New { network: String, serial: u64, was: Option<u64> },
+    /// The server holds this very list already.
+    Same { network: String, serial: u64 },
+}
+
+impl Taken {
+    /// The line of `azproxy apply` and of the log.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match self {
+            Taken::New { network, serial, was: Some(was) } => format!("proxy list of {network}: serial {serial} taken (it held {was})"),
+            Taken::New { network, serial, was: None } => format!("proxy list of {network}: serial {serial} taken (the first one)"),
+            Taken::Same { network, serial } => format!("proxy list of {network}: serial {serial} held already"),
+        }
+    }
+}
+
+/// Checks a signed list against the owner key the server trusts and keeps it when its serial is higher than the one held. The file is
+/// read, compared and written under a lock, so a list from a peer and one from the owner cannot cross.
+///
+/// # Errors
+///
+/// A refusal (2) for a server that trusts no owner key yet, a list that does not verify, an older list (`list-older`) or another list of
+/// the same serial (`list-conflict`); a config failure (78) for a held list that is damaged; an IO failure (74).
+pub fn accept(store: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
+    let owner = control::read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
+    let list = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
+    let root = store.root();
+    perm::make_private_dir(&dir(root))?;
+    let path = file(root, &list.network);
+    let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
+    let before = held(root, &list.network)?;
+    let was = before.as_ref().map(|held| held.serial);
+    match was {
+        Some(serial) if serial > list.serial => {
+            return Err(Failure::new(exit::REFUSED, "list-older", format!("the list of {} has serial {}, and this server holds serial {serial}: a list is taken only when its serial is higher", list.network, list.serial)));
+        }
+        Some(serial) if serial == list.serial => {
+            return if held_text(root, &list.network).as_deref() == Some(text) {
+                Ok(Taken::Same { network: list.network, serial })
+            } else {
+                Err(Failure::new(exit::REFUSED, "list-conflict", format!("the list of {} has serial {serial}, the serial of the list this server holds, and other content: the one held stays. Sign the list again with a higher serial", list.network)))
+            };
+        }
+        _ => {}
+    }
+    perm::write_file(&path, text.as_bytes(), 0o600, true)?;
+    Ok(Taken::New { network: list.network, serial: list.serial, was })
+}
+
+/// The answer of the redirect listener to `GET PATH_PREFIX NETWORK`: `None` when the path is not of a list, `Some(None)` when the
+/// server holds no list of that name (a 404), and the signed text otherwise.
+#[must_use]
+pub fn answer(root: &Path, path: &str) -> Option<Option<String>> {
+    let network = path.strip_prefix(PATH_PREFIX)?;
+    Some(held_text(root, network))
+}
+
+/// The address of the list of `network` on a peer at `address`.
+#[must_use]
+pub fn peer_url(address: IpAddr, network: &str) -> String {
+    match address {
+        IpAddr::V4(v4) => format!("http://{v4}{PATH_PREFIX}{network}"),
+        IpAddr::V6(v6) => format!("http://[{v6}]{PATH_PREFIX}{network}"),
+    }
+}
+
+/// Asks the peers of the lists a server holds for newer ones.
+pub struct ListPuller<'a> {
+    pub store: &'a Store,
+    pub limits: &'a Limits,
+    pub transport: &'a dyn Transport,
+}
+
+impl ListPuller<'_> {
+    /// The signed text of the list of `network` that a peer at `address` holds, when it answers with one.
+    fn ask(&self, address: IpAddr, network: &str) -> Option<String> {
+        let call = HttpCall {
+            method: Method::Get,
+            url: peer_url(address, network),
+            headers: Vec::new(),
+            body: Vec::new(),
+            content_type: String::new(),
+            limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(PEER_SECONDS)), answer: ExpectedBody::Json { max: MAX_LIST_BYTES as u64 } },
+        };
+        let reply = self.transport.send(&call).ok()?;
+        if reply.status != 200 || reply.body.len() > MAX_LIST_BYTES {
+            return None;
+        }
+        String::from_utf8(reply.body).ok()
+    }
+
+    /// One round: each list the server holds, each peer of it (every member but this server), each address of the peer until one
+    /// answers. A list with a higher serial is taken. Returns one line for each list that was taken and each list a peer offered that
+    /// was refused.
+    #[must_use]
+    pub fn look(&self, now: u64) -> Vec<String> {
+        let mut lines = Vec::new();
+        let Ok(own) = control::proxy_fingerprint(self.store) else { return lines };
+        for network in networks(self.store.root()) {
+            let Ok(Some(list)) = held(self.store.root(), &network) else { continue };
+            for peer in list.members.iter().filter(|member| member.id != own) {
+                let Some(text) = peer.addresses.iter().find_map(|address| self.ask(*address, &network)) else { continue };
+                // Only the serial is read before the signature: a peer that holds the same or an older list costs no check.
+                let offered = split_signed(&text).ok().and_then(|(body, _)| body.lines().nth(2).and_then(|line| line.strip_prefix("serial ")).and_then(|serial| serial.parse::<u64>().ok()));
+                let Some(serial) = offered else { continue };
+                let current = held(self.store.root(), &network).ok().flatten().map_or(0, |held| held.serial);
+                if serial <= current {
+                    continue;
+                }
+                match accept(self.store, &text, now) {
+                    Ok(taken @ Taken::New { .. }) => lines.push(format!("{} from {}", taken.line(), peer.name)),
+                    Ok(Taken::Same { .. }) => {}
+                    Err(failure) => lines.push(format!("proxy list of {network}: {} offered serial {serial}, refused: {}", peer.name, failure.message)),
+                }
+            }
+        }
+        lines
+    }
+
+    /// Looks every `poll-seconds` (spread by a fifth either way) until `stop` is set, and says on `log` what each look took.
+    pub fn run(&self, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
+        let mut round = 0u64;
+        while !stop.load(Ordering::SeqCst) {
+            round = round.wrapping_add(1);
+            for line in self.look(clock()) {
+                log(&line);
+            }
+            let wait = self.limits.wait_spread(0, crate::limits::seed_of(&dir(self.store.root()), round));
+            for _ in 0..wait.saturating_mul(10) {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "install")]
+pub use owner::{build, publish, saved, Published};
+
+#[cfg(feature = "install")]
+mod owner {
+    use std::{io::Write, net::IpAddr};
+
+    use azdrive_cli::tools::{
+        exit::{self, Failure},
+        perm,
+    };
+    use azlin_sdt::network::Network;
+    use azul_crypto::Rng;
+    use azworkspace_core::ssh::SshTransport;
+
+    use super::{sign, split_signed, Member, ProxyList, MAX_ADDRESSES, MAX_LIST_BYTES};
+    use crate::{home::Home, mesh::Resolve};
+
+    fn file(home: &Home, network: &str) -> std::path::PathBuf {
+        home.dir().join("lists").join(format!("{network}.txt"))
+    }
+
+    /// The list this computer signed last for `network`, when it signed one.
+    ///
+    /// # Errors
+    ///
+    /// A config failure (78) for a file that is no list.
+    pub fn saved(home: &Home, network: &str) -> Result<Option<ProxyList>, Failure> {
+        let path = file(home, network);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let bytes = perm::read_capped(&path, MAX_LIST_BYTES as u64)?;
+        let text = String::from_utf8(bytes).map_err(|_| Failure::config("list-damaged", format!("{} is not text", path.display())))?;
+        let (body, _) = split_signed(&text).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", path.display())))?;
+        ProxyList::parse_body(body).map(Some).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", path.display())))
+    }
+
+    /// The list of `network` as this computer knows it now: each member with the fingerprint of its key, the addresses of the host of its
+    /// login (looked up when it is a name) and its place. The serial is one above the last one signed here.
+    ///
+    /// # Errors
+    ///
+    /// A failure for a member with no record on this computer, or a record or place file that cannot be read.
+    pub fn build(home: &Home, network: &Network, resolve: Resolve, now: u64) -> Result<ProxyList, Failure> {
+        let mut members = Vec::with_capacity(network.members.len());
+        for name in &network.members {
+            let record = home.record(name)?;
+            let (_, host) = crate::home::split_login(&record.login)?;
+            let mut addresses: Vec<IpAddr> = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().map_or_else(|_| resolve(host), |address| vec![address]);
+            addresses.truncate(MAX_ADDRESSES);
+            members.push(Member { name: name.clone(), id: crate::records::fingerprint(&record.bridge_public), addresses, place: home.place(name)? });
+        }
+        members.sort_by(|left, right| left.name.cmp(&right.name));
+        let serial = saved(home, &network.name)?.map_or(1, |list| list.serial.saturating_add(1));
+        Ok(ProxyList { network: network.name.clone(), serial, issued: now, members })
+    }
+
+    /// What [`publish`] did.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Published {
+        pub list: ProxyList,
+        /// The servers that hold the list now.
+        pub given: Vec<String>,
+        /// The servers that did not take it, each with the reason.
+        pub failed: Vec<(String, String)>,
+    }
+
+    impl Published {
+        /// The line that says what happened.
+        #[must_use]
+        pub fn line(&self) -> String {
+            let count = self.list.members.len();
+            let mut line = format!("proxy list of {}: serial {}, {count} server{}", self.list.network, self.list.serial, if count == 1 { "" } else { "s" });
+            if !self.given.is_empty() {
+                line.push_str(&format!("; given to {}", self.given.join(", ")));
+            }
+            for (name, why) in &self.failed {
+                line.push_str(&format!("; {name} did not take it ({why}), and gets it from the others"));
+            }
+            line.push('\n');
+            line
+        }
+    }
+
+    /// Signs the list of `network` with the control key of this computer, keeps it in `lists/NETWORK.txt` and gives it to every server of
+    /// the network over ssh, one after the other. A server that fails does not stop the others; it is a part of the line, and the servers
+    /// that hold the list give it to it at their next look.
+    ///
+    /// # Errors
+    ///
+    /// A failure when the list cannot be made or signed, or the file cannot be written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish(ssh: &dyn SshTransport, home: &Home, network: &Network, resolve: Resolve, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Published, Failure> {
+        let list = build(home, network, resolve, now)?;
+        let keys = home.control_keys(true)?;
+        let text = sign(&list, &keys.keys, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
+        let path = file(home, &network.name);
+        if let Some(parent) = path.parent() {
+            perm::make_private_dir(parent)?;
+        }
+        perm::write_file(&path, text.as_bytes(), 0o600, true)?;
+        let (mut given, mut failed) = (Vec::new(), Vec::new());
+        for name in &network.members {
+            let mut lines = Vec::new();
+            match crate::issue::deliver(ssh, home, name, &text, false, rng, &mut lines, err) {
+                Ok(_) => given.push(name.clone()),
+                Err(failure) => failed.push((name.clone(), failure.message)),
+            }
+        }
+        Ok(Published { list, given, failed })
+    }
+}
+
+#[cfg(test)]
+#[path = "proxylist_test.rs"]
+mod tests;

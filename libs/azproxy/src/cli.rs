@@ -1186,7 +1186,28 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     // The network says what comes next, so the line of the install itself is left out.
     say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
     crate::mesh::after_install(&home, &mesh_request, &installed.name, out)?;
-    Ok(exit::OK)
+    match &mesh_request.network {
+        Some(network) => network_changed(&home, &ssh, env, network, &mesh_request.dns, out, err),
+        None => Ok(exit::OK),
+    }
+}
+
+/// After a server joined or left `network`: the signed proxy list goes to every server of it, and the DNS line says which addresses the
+/// name of the network has to have.
+#[cfg(feature = "install")]
+fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &crate::steer::DnsAsk, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let members = home.network(network)?;
+    let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
+    let published = if members.members.is_empty() {
+        None
+    } else {
+        let published = crate::proxylist::publish(ssh, home, &members, resolve, env.now, &mut azul_crypto::rng::OsRng, err)?;
+        say(out, &published.line())?;
+        Some(published)
+    };
+    let list = published.as_ref().map(|done| &done.list);
+    crate::steer::after_change(home, network, list, dns, out)?;
+    Ok(if published.is_some_and(|done| !done.failed.is_empty()) { exit::TRY_LATER } else { exit::OK })
 }
 
 #[cfg(not(feature = "install"))]
@@ -1351,6 +1372,12 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     let file = parsed.positionals.first().ok_or_else(|| Failure::usage("apply: the file of records is needed. Try: azproxy help apply"))?;
     let (_, store) = resolve(parsed)?;
     let bundle = control::read_bundle(Path::new(file))?;
+    // A signed proxy list of a network comes the same way as a bundle of records.
+    if bundle.starts_with(crate::proxylist::LIST_HEADER) {
+        let taken = crate::proxylist::accept(&store, &bundle, env.now)?;
+        say(out, &format!("{}\n", taken.line()))?;
+        return Ok(exit::OK);
+    }
     let report = control::apply(&store, &bundle, env.now)?;
     print_report(&report, false, out)
 }

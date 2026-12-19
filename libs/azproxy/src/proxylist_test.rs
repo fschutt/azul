@@ -1,0 +1,195 @@
+use std::sync::Mutex;
+
+use azul_crypto::rng::OsRng;
+use azul_storage::{testing::TempDir, HttpReply};
+
+use super::*;
+use crate::{
+    commands,
+    control::{trust, Trusted},
+    records::{fingerprint, generate_control_key, public_text},
+};
+
+const NOW: u64 = 1_800_000_000;
+
+fn member(name: &str, byte: u8) -> Member {
+    Member { name: name.to_string(), id: hex(&[byte; 16]), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None }
+}
+
+fn list(serial: u64, members: Vec<Member>) -> ProxyList {
+    ProxyList { network: "main".to_string(), serial, issued: NOW, members }
+}
+
+/// A server with its key that trusts the control key `public`.
+fn server(dir: &TempDir, name: &str, public: &VerifyKeys) -> Store {
+    let store = Store::new(dir.path().join(name));
+    commands::keygen(store.root(), &mut Vec::new()).unwrap();
+    assert_eq!(trust(&store, &public_text(public), false).unwrap(), Trusted::Set);
+    store
+}
+
+#[test]
+fn a_list_is_written_and_read_the_one_way() {
+    let mut fra = member("fra1", 1);
+    fra.addresses.push("2001:db8::10".parse().unwrap());
+    fra.place = Some(Position::parse("50.11,8.68", Some("Frankfurt am Main")).unwrap());
+    let one = list(4, vec![fra, member("sfo1", 2)]);
+    let body = one.body();
+    assert_eq!(body.lines().nth(4).unwrap(), format!("proxy fra1 id {} addr 203.0.113.1 addr 2001:db8::10 place 50.11,8.68 label Frankfurt am Main", hex(&[1; 16])));
+    assert_eq!(ProxyList::parse_body(&body).unwrap(), one);
+}
+
+#[test]
+fn a_body_that_is_not_the_one_way_is_refused_with_the_part_named() {
+    let good = list(1, vec![member("a", 1), member("b", 2)]).body();
+    let cases: Vec<(String, &str)> = vec![
+        (good.replace("serial 1", "serial x"), "serial"),
+        (good.replace("network main", "network a b"), "network"),
+        (good.replace("proxy a id", "proxy a  id"), "name"),
+        (format!("{good}proxy c id {} label Somewhere\n", hex(&[3; 16])), "label and no place"),
+        (format!("{good}proxy c id {} addr 1.2.3.4 addr 1.2.3.4\n", hex(&[3; 16])), "twice"),
+        (format!("{good}proxy c id {} addr nowhere\n", hex(&[3; 16])), "no address"),
+        (format!("{good}proxy c id {}\n", hex(&[1; 16])), "another server"),
+        (format!("{good}proxy 0a id {}\n", hex(&[3; 16])).replace("proxy b", "proxy z"), "order"),
+        (good.replace(&hex(&[2; 16]), "ABCDEF"), "hexadecimal"),
+        (good.trim_end().to_string(), "line break"),
+        (format!("{good}proxy c id {} place 99,0\n", hex(&[3; 16])), "range"),
+    ];
+    for (text, word) in cases {
+        let refusal = ProxyList::parse_body(&text).unwrap_err();
+        assert_eq!(refusal.code, "list-malformed", "{text}");
+        assert!(refusal.text.contains(word), "{word}: {}", refusal.text);
+    }
+}
+
+#[test]
+fn a_list_over_the_caps_is_refused_before_it_is_read() {
+    let many: Vec<Member> = (0..=MAX_PROXIES).map(|at| member(&format!("p{at:03}"), u8::try_from(at % 250).unwrap())).collect();
+    let refusal = ProxyList::parse_body(&list(1, many).body()).unwrap_err();
+    assert!(refusal.code == "list-too-large" || refusal.code == "list-malformed");
+    let huge = "x".repeat(MAX_LIST_BYTES + 1);
+    assert_eq!(ProxyList::parse_body(&huge).unwrap_err().code, "list-too-large");
+    assert_eq!(split_signed(&huge).unwrap_err().code, "list-too-large");
+    let five: Vec<String> = (1..=5).map(|at| format!("addr 203.0.113.{at}")).collect();
+    let line = format!("proxy a id {} {}", hex(&[1; 16]), five.join(" "));
+    assert!(Member::from_line(&line).unwrap_err().text.contains("at most 4 addresses"));
+}
+
+#[test]
+fn a_signed_list_opens_with_the_owner_key_and_no_other() {
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let (other, _) = generate_control_key(&mut OsRng).unwrap();
+    let text = sign(&list(3, vec![member("a", 1)]), &secret, NOW, &mut OsRng).unwrap();
+    assert_eq!(open(&public, &text, NOW).unwrap().serial, 3);
+    assert_eq!(open(&other, &text, NOW).unwrap_err().code, "list-signature");
+    // One byte of the body changed: the signature no longer covers it.
+    assert_eq!(open(&public, &text.replacen("serial 3", "serial 9", 1), NOW).unwrap_err().code, "list-signature");
+    assert_eq!(open(&public, &text, NOW - 2 * MAX_SKEW_SECONDS).unwrap_err().code, "list-future");
+    assert_eq!(open(&public, "azproxy-proxy-list 1\n", NOW).unwrap_err().code, "list-malformed");
+}
+
+#[test]
+fn a_server_takes_a_higher_serial_keeps_the_same_and_refuses_older_and_twins() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let store = server(&dir, "a", &public);
+    let two = sign(&list(2, vec![member("a", 1)]), &secret, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &two, NOW).unwrap(), Taken::New { network: "main".to_string(), serial: 2, was: None });
+    assert_eq!(accept(&store, &two, NOW).unwrap(), Taken::Same { network: "main".to_string(), serial: 2 });
+    let one = sign(&list(1, vec![member("a", 1), member("b", 2)]), &secret, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &one, NOW).unwrap_err().code, "list-older");
+    let twin = sign(&list(2, vec![member("a", 1), member("b", 2)]), &secret, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &twin, NOW).unwrap_err().code, "list-conflict");
+    let three = sign(&list(3, vec![member("a", 1), member("b", 2)]), &secret, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &three, NOW).unwrap(), Taken::New { network: "main".to_string(), serial: 3, was: Some(2) });
+    assert_eq!(held(store.root(), "main").unwrap().unwrap().members.len(), 2);
+    assert_eq!(networks(store.root()), vec!["main".to_string()]);
+}
+
+#[test]
+fn a_server_that_trusts_no_owner_or_gets_a_stranger_list_keeps_nothing() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let store = Store::new(dir.path().join("lone"));
+    commands::keygen(store.root(), &mut Vec::new()).unwrap();
+    let text = sign(&list(1, vec![member("a", 1)]), &secret, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &text, NOW).unwrap_err().code, "no-owner-control-key");
+    let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
+    let trusting = server(&dir, "t", &public);
+    let foreign = sign(&list(1, vec![member("a", 1)]), &stranger, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&trusting, &foreign, NOW).unwrap_err().code, "list-signature");
+    assert!(held(trusting.root(), "main").unwrap().is_none());
+}
+
+#[test]
+fn the_redirect_listener_gives_a_held_list_and_nothing_else() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let store = server(&dir, "a", &public);
+    let text = sign(&list(1, vec![member("a", 1)]), &secret, NOW, &mut OsRng).unwrap();
+    accept(&store, &text, NOW).unwrap();
+    assert_eq!(answer(store.root(), "/.well-known/azproxy-list/main"), Some(Some(text)));
+    assert_eq!(answer(store.root(), "/.well-known/azproxy-list/other"), Some(None));
+    assert_eq!(answer(store.root(), "/.well-known/azproxy-list/../control/owner.pub"), Some(None));
+    assert_eq!(answer(store.root(), "/index.html"), None);
+    assert_eq!(peer_url("2001:db8::1".parse().unwrap(), "main"), "http://[2001:db8::1]/.well-known/azproxy-list/main");
+}
+
+/// The peers: each URL answers with the text of the store it names, as the redirect listener would.
+struct Peers {
+    by_url: Vec<(String, PathBuf)>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Transport for Peers {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        self.asked.lock().unwrap().push(call.url.clone());
+        let Some((_, root)) = self.by_url.iter().find(|(url, _)| *url == call.url) else { return Err("no route".to_string()) };
+        let path = call.url.split_once("/.well-known").map(|(_, rest)| format!("/.well-known{rest}")).unwrap();
+        Ok(match answer(root, &path).flatten() {
+            Some(text) => HttpReply { status: 200, headers: Vec::new(), body: text.into_bytes() },
+            None => HttpReply { status: 404, headers: Vec::new(), body: Vec::new() },
+        })
+    }
+}
+
+#[test]
+fn a_server_takes_a_newer_list_from_a_peer_and_not_an_older_one() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b) = (server(&dir, "a", &public), server(&dir, "b", &public));
+    let ids = [fingerprint(&a.bridge_public().unwrap()), fingerprint(&b.bridge_public().unwrap())];
+    let members = |serial| list(serial, vec![Member { name: "a".to_string(), id: ids[0].clone(), addresses: vec!["203.0.113.1".parse().unwrap()], place: None }, Member { name: "b".to_string(), id: ids[1].clone(), addresses: vec!["203.0.113.2".parse().unwrap()], place: None }]);
+    accept(&a, &sign(&members(5), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    accept(&b, &sign(&members(4), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    let peers = Peers { by_url: vec![("http://203.0.113.1/.well-known/azproxy-list/main".to_string(), a.root().to_path_buf()), ("http://203.0.113.2/.well-known/azproxy-list/main".to_string(), b.root().to_path_buf())], asked: Mutex::new(Vec::new()) };
+    let limits = Limits::default();
+    let lines = ListPuller { store: &b, limits: &limits, transport: &peers }.look(NOW);
+    assert_eq!(lines, vec!["proxy list of main: serial 5 taken (it held 4) from a".to_string()]);
+    assert_eq!(held(b.root(), "main").unwrap().unwrap().serial, 5);
+    // b asked a and never itself.
+    assert_eq!(peers.asked.lock().unwrap().as_slice(), ["http://203.0.113.1/.well-known/azproxy-list/main"]);
+    // a holds the higher list: what b offers now is the same, and nothing is taken.
+    assert!(ListPuller { store: &a, limits: &limits, transport: &peers }.look(NOW).is_empty());
+    assert_eq!(held(a.root(), "main").unwrap().unwrap().serial, 5);
+}
+
+#[test]
+fn a_peer_that_offers_a_higher_list_that_is_not_signed_is_named_and_refused() {
+    let temp = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
+    let b = server(&temp, "b", &public);
+    let id_b = fingerprint(&b.bridge_public().unwrap());
+    let both = |serial| list(serial, vec![member("a", 1), Member { name: "b".to_string(), id: id_b.clone(), addresses: Vec::new(), place: None }]);
+    accept(&b, &sign(&both(1), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    // The peer a holds a list that a stranger signed with serial 9: it is written there by hand.
+    let fake = temp.path().join("fake");
+    std::fs::create_dir_all(dir(&fake)).unwrap();
+    std::fs::write(dir(&fake).join("main.txt"), sign(&both(9), &stranger, NOW, &mut OsRng).unwrap()).unwrap();
+    let peers = Peers { by_url: vec![("http://203.0.113.1/.well-known/azproxy-list/main".to_string(), fake)], asked: Mutex::new(Vec::new()) };
+    let lines = ListPuller { store: &b, limits: &Limits::default(), transport: &peers }.look(NOW);
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("a offered serial 9, refused"), "{lines:?}");
+    assert_eq!(held(b.root(), "main").unwrap().unwrap().serial, 1);
+}

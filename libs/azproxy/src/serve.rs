@@ -39,6 +39,7 @@ use crate::{
     config::{Config, Exposure},
     limits::Limits,
     migrate,
+    proxylist::ListPuller,
     pull::Puller,
     runner::Runner,
     server::{Clock, Mode, Server, Shared, Stop, Watch},
@@ -270,7 +271,7 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
         log(&format!("listening on https://{}/ (key exchange: {})", secure.addr(), https.policy.word()));
         servers.push(secure);
         if let Some(port) = https.redirect_port {
-            let redirect = Server::bind_mode(&https.bind, port, Mode::Redirect { https_port: secure_port, certificates: Arc::clone(certificates), acme: Some(Arc::new(Responder::new(store))) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?.with_trusted(config.proxy_from.clone());
+            let redirect = Server::bind_mode(&https.bind, port, Mode::Redirect { https_port: secure_port, certificates: Arc::clone(certificates), acme: Some(Arc::new(Responder::new(store))), lists: Some(Arc::new(store.root().to_path_buf())) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?.with_trusted(config.proxy_from.clone());
             redirect_addr = Some(redirect.addr());
             log(&format!("listening on http://{}/ (sends every request to https)", redirect.addr()));
             servers.push(redirect);
@@ -305,6 +306,15 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             move || {
                 Puller { store, limits, transport }.run(clock, &flag, &restart, &mut |line| {
                     let _ = tx.send(format!("control: {line}"));
+                });
+            }
+        });
+        // The signed proxy lists of the networks of this server: one thread asks the peers of each list for a newer one.
+        scope.spawn({
+            let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
+            move || {
+                ListPuller { store, limits, transport }.run(clock, &flag, &mut |line| {
+                    let _ = tx.send(format!("list: {line}"));
                 });
             }
         });

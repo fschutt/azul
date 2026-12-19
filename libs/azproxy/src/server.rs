@@ -22,6 +22,7 @@ use std::{
     collections::HashMap,
     io::{self, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, RwLock,
@@ -136,7 +137,7 @@ pub enum Mode {
     Tls { config: TlsConfig, certificates: Arc<Certificates> },
     /// Plain HTTP that sends every visitor to HTTPS: to port `https_port` of the same host, if the host is a site that
     /// has a certificate.
-    Redirect { https_port: u16, certificates: Arc<Certificates>, acme: Option<Arc<Responder>> },
+    Redirect { https_port: u16, certificates: Arc<Certificates>, acme: Option<Arc<Responder>>, lists: Option<Arc<PathBuf>> },
 }
 
 impl Mode {
@@ -421,7 +422,13 @@ fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>) -> Result<Vec
 
 /// The answer of the redirect listener to a request that was understood: a 308 for the host of a site that has a
 /// certificate that names it, a 503 for a site that has none yet, a 421 for every other host.
-fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, request: &http::Request, now: u64) -> http::Response {
+fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, lists: Option<&Path>, request: &http::Request, now: u64) -> http::Response {
+    // The signed proxy list of a network, for the peers of this server: the same text for any host (it is checked by its signature).
+    if let (Some(root), http::Method::Get) = (lists, request.method) {
+        if let Some(found) = crate::proxylist::answer(root, &request.path) {
+            return found.map_or_else(|| http::plain(404, "not found", now), |text| http::list_answer(&text, now));
+        }
+    }
     if let (Some(responder), http::Method::Get) = (acme, request.method) {
         match acme_site::challenge(&request.path) {
             Challenge::NotOne => {}
@@ -572,7 +579,7 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
                 let extras = http::extras(&head);
                 let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
                 match mode {
-                    Mode::Redirect { https_port, certificates, acme } => (redirect(sites, certificates, *https_port, acme.as_deref(), &request, now), None),
+                    Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, now), None),
                     Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, now),
                     Mode::Plain => plain_site(sites, &request, &visit, now),
                 }

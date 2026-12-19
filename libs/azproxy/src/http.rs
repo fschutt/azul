@@ -407,6 +407,19 @@ pub fn challenge_answer(text: &str, now: u64) -> Response {
     response
 }
 
+/// The answer to a peer that asks for the signed proxy list of a network: 200 and the text, never cached (a newer list may come at any
+/// moment).
+#[must_use]
+pub fn list_answer(text: &str, now: u64) -> Response {
+    let mut response = base(200, now);
+    let bytes = text.as_bytes().to_vec();
+    response.headers.push(("Content-Type", "text/plain; charset=utf-8".to_string()));
+    response.headers.push(("Content-Length", bytes.len().to_string()));
+    response.headers.push(("Cache-Control", "no-store".to_string()));
+    response.body = Body::Bytes(bytes);
+    response
+}
+
 /// The seconds a browser is told to remember that this host speaks HTTPS only: 180 days. It is sent on every answer of
 /// the HTTPS listener and on no other.
 pub const HSTS_SECONDS: u64 = 15_552_000;

@@ -35,6 +35,8 @@ pub struct Request {
     pub network: Option<String>,
     /// Where the server is declared to be.
     pub place: Option<Position>,
+    /// The name in DNS that has an address record for each server of the network (`--dns NAME`).
+    pub dns: crate::steer::DnsAsk,
 }
 
 impl Request {
@@ -66,7 +68,11 @@ impl Request {
                 }
             }
         }
-        Ok(Request { network, place })
+        let dns = crate::steer::DnsAsk::read(parsed)?;
+        if network.is_none() && dns.name.is_some() {
+            return Err(Failure::usage("install: --dns NAME goes with --network NAME: the name gets an address record for each server of that network"));
+        }
+        Ok(Request { network, place, dns })
     }
 
     /// Whether `install` was asked for anything besides the install.

@@ -103,7 +103,7 @@ pub fn trust(store: &Store, text: &str, replace: bool) -> Result<Trusted, Failur
     Ok(state)
 }
 
-fn read_trusted(store: &Store) -> Result<Option<VerifyKeys>, Failure> {
+pub(crate) fn read_trusted(store: &Store) -> Result<Option<VerifyKeys>, Failure> {
     let file = owner_file(store);
     if !file.is_file() {
         return Ok(None);

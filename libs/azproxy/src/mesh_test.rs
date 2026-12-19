@@ -89,13 +89,13 @@ fn a_full_network_refuses_a_server_that_is_named_and_is_no_member_before_anythin
 #[test]
 fn after_the_install_the_server_joins_a_network_that_is_made_and_keeps_its_place() {
     let (_dir, home) = home_with(&["us-east", "eu-west"]);
-    let request = Request { network: Some("main".to_string()), place: Some(Position::parse("37.77,-122.42", Some("San Francisco")).unwrap()) };
+    let request = Request { network: Some("main".to_string()), place: Some(Position::parse("37.77,-122.42", Some("San Francisco")).unwrap()), ..Request::default() };
     let (result, out) = after(&home, &request, "us-east");
     result.unwrap();
     assert_eq!(out, "place of us-east: San Francisco (37.77,-122.42)\nnetwork main: made now, us-east is its first server\nNext: azproxy deploy FOLDER --site HOST --network main\n");
     assert_eq!(home.network("main").unwrap().members, ["us-east"]);
     assert_eq!(home.place("us-east").unwrap().unwrap().coordinates(), "37.77,-122.42");
-    let second = Request { network: Some("main".to_string()), place: None };
+    let second = Request { network: Some("main".to_string()), place: None, ..Request::default() };
     let (result, out) = after(&home, &second, "eu-west");
     result.unwrap();
     assert!(out.starts_with("network main: eu-west joined, the network has 2 servers\n"), "{out}");
@@ -114,7 +114,7 @@ fn the_sites_of_the_network_on_this_computer_are_named_so_that_a_deploy_puts_the
     for host in ["f.test", "e.test", "d.test", "c.test", "b.test", "a.test", "z.other"] {
         bind(&home, host, if host == "z.other" { "apps" } else { "main" }, &folder);
     }
-    let request = Request { network: Some("main".to_string()), place: None };
+    let request = Request { network: Some("main".to_string()), place: None, ..Request::default() };
     let (result, out) = after(&home, &request, "web1");
     result.unwrap();
     assert!(out.contains("sites of this network on this computer: a.test, b.test, c.test, d.test, e.test and 1 more. Deploy each once more and the new server takes it"), "{out}");
@@ -127,7 +127,7 @@ fn a_failure_after_the_install_says_the_server_is_installed_and_the_same_command
     let (_dir, home) = home_with(&["web1"]);
     let home = home.with_lock_wait(std::time::Duration::from_millis(100)).with_program("azproxy test");
     let held = crate::home::Home::new(home.dir()).with_program("AzWorkspace 0.1.0").lock().unwrap();
-    let request = Request { network: Some("main".to_string()), place: Some(Position::parse("1,2", None).unwrap()) };
+    let request = Request { network: Some("main".to_string()), place: Some(Position::parse("1,2", None).unwrap()), ..Request::default() };
     let (result, out) = after(&home, &request, "web1");
     let failure = result.unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "mesh-not-joined"));
@@ -151,7 +151,7 @@ fn a_network_that_is_full_when_the_server_comes_is_said_after_the_install_with_t
         full.add(name).unwrap();
     }
     home.save_network(&full).unwrap();
-    let request = Request { network: Some("main".to_string()), place: Some(Position::parse("3,4", None).unwrap()) };
+    let request = Request { network: Some("main".to_string()), place: Some(Position::parse("3,4", None).unwrap()), ..Request::default() };
     let (result, _) = after(&home, &request, "late");
     let failure = result.unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (2, "mesh-not-joined"));
@@ -163,7 +163,7 @@ fn a_network_that_is_full_when_the_server_comes_is_said_after_the_install_with_t
 #[test]
 fn only_a_place_is_kept_when_no_network_is_asked_for() {
     let (_dir, home) = home_with(&["web1"]);
-    let request = Request { network: None, place: Some(Position::parse("48.1,11.5", Some("Munich")).unwrap()) };
+    let request = Request { network: None, place: Some(Position::parse("48.1,11.5", Some("Munich")).unwrap()), ..Request::default() };
     let (result, out) = after(&home, &request, "web1");
     result.unwrap();
     assert_eq!(out, "place of web1: Munich (48.1,11.5)\n");

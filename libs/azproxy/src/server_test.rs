@@ -248,7 +248,7 @@ mod https {
 
     fn redirecting_acme(sites: Arc<Sites>, certificates: &Arc<Certificates>, https_port: u16, acme: Option<Arc<Responder>>) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
-        let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates), acme };
+        let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates), acme, lists: None };
         let server = Server::bind_mode("127.0.0.1", 0, mode, sites, Limits::default(), clock).unwrap();
         let (addr, stop, watch) = (server.addr(), server.stop_handle(), server.watch());
         Running { addr, stop, watch, thread: Some(thread::spawn(move || server.run())) }
@@ -428,7 +428,7 @@ mod https {
         }
         let tls_mode = Mode::Tls { config, certificates: Arc::clone(&certificates) };
         assert!(Server::bind_mode("0.0.0.0", 0, tls_mode, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock)).is_ok());
-        let redirect = Mode::Redirect { https_port: 443, certificates, acme: None };
+        let redirect = Mode::Redirect { https_port: 443, certificates, acme: None, lists: None };
         assert!(Server::bind_mode("0.0.0.0", 0, redirect, Arc::new(Sites::new()), Limits::default(), clock).is_ok());
     }
 
