@@ -8,6 +8,13 @@
 //! The screen holds its own state and answers with commands (`screen`). It knows how "Log in" reaches the
 //! key on this platform ([`Route`]): the keyring of a computer, the keystore of a phone, a passkey of the
 //! browser. A run of the samples and every scene of the pictures start signed in.
+//!
+//! A sign-in is remembered (`account::remember`, a file with the key's id and nothing secret): the next
+//! start reads that file and opens signed in, still asking the keyring nothing ([`Step::Remembered`]).
+//! The keyring is read again only by an action that needs the key's signature. "Sign out" forgets it.
+//!
+//! The screen is the one gate of the window: while it is shown, the layout of the window shows it and no
+//! other screen (the workspace, the install wizard, the apps, the settings), whatever `--screen` chose.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -38,6 +45,8 @@ pub(crate) enum Step {
     Refused(Words),
     /// The key was proven: the workspace opens.
     SignedIn(Account),
+    /// An earlier start signed in and the device remembers it: the workspace opens, no key was asked.
+    Remembered,
 }
 
 /// What the screen holds.
@@ -64,6 +73,7 @@ impl LoginUi {
     /// keyring is asked), and the screen comes first.
     pub(crate) fn at_start(dir: &std::path::Path, phone: bool) -> LoginUi {
         let (file, step) = match account::load_file(dir) {
+            Ok(file) if account::remembered(dir, file.as_ref()) => (file, Step::Remembered),
             Ok(file) => (file, Step::Idle),
             Err(words) => (None, Step::Refused(words)),
         };
@@ -72,7 +82,31 @@ impl LoginUi {
 
     /// Whether the screen is on show: it is asked for and nobody signed in yet.
     pub(crate) fn shown(&self) -> bool {
-        self.required && !matches!(self.step, Step::SignedIn(_))
+        self.required && !self.signed_in()
+    }
+
+    /// Whether someone signed in: in this run, or remembered from an earlier one.
+    pub(crate) fn signed_in(&self) -> bool {
+        matches!(self.step, Step::SignedIn(_) | Step::Remembered)
+    }
+
+    /// The id of the key that signed in, in this run or remembered.
+    pub(crate) fn signed_in_id(&self) -> Option<&str> {
+        match &self.step {
+            Step::SignedIn(account) => Some(&account.key_id),
+            Step::Remembered => self.file.as_ref().map(AccountFile::key_id),
+            _ => None,
+        }
+    }
+
+    /// How "Log in" reaches the key in a window of this form: the page of a browser keeps its passkey, else
+    /// the form of the window decides (a phone's keystore, a computer's keyring).
+    pub(crate) fn route_on(&self, phone: bool) -> Route {
+        if self.route == Route::Passkey {
+            Route::Passkey
+        } else {
+            Route::of(phone, false)
+        }
     }
 
     /// The button that leads: "Log in" when this device knows an account, else "Create new account".
@@ -98,6 +132,8 @@ impl LoginUi {
 pub(crate) enum LoginAct {
     Create,
     LogIn,
+    /// "Sign out" (on the settings page): the device forgets the sign-in and the screen comes back.
+    SignOut,
 }
 
 /// What only this screen asks of its host: the work of a press. The host opens the keyring's gate (the press is the
@@ -105,6 +141,8 @@ pub(crate) enum LoginAct {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Out {
     Job { doing: Doing, file: Option<AccountFile> },
+    /// The file that remembers the sign-in is deleted.
+    SignOut,
 }
 
 /// The commands of this screen. It has no sheet.
@@ -112,13 +150,21 @@ pub(crate) type LoginCmd = Cmd<(), Out>;
 
 /// What a button does.
 pub(crate) fn update(st: &mut LoginUi, _f: &Facts<'_>, act: LoginAct) -> Vec<LoginCmd> {
-    if matches!(st.step, Step::Working(_) | Step::SignedIn(_)) {
+    if act == LoginAct::SignOut {
+        // a sample run has no login to come back to
+        if !st.required || !st.signed_in() {
+            return Vec::new();
+        }
+        st.step = Step::Idle;
+        return vec![Cmd::Notice(Some(Words::new("azworkspace-login-signed-out"))), Cmd::Out(Out::SignOut)];
+    }
+    if matches!(st.step, Step::Working(_)) || st.signed_in() {
         // one press at a time; a second one would race the system's question
         return Vec::new();
     }
     let doing = match act {
         LoginAct::Create => Doing::Create,
-        LoginAct::LogIn => Doing::LogIn,
+        _ => Doing::LogIn,
     };
     st.step = Step::Working(doing);
     vec![Cmd::Notice(None), Cmd::Out(Out::Job { doing, file: st.file.clone() })]
@@ -155,6 +201,8 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
         if signed.made || job.file.as_ref() != Some(&signed.file) {
             account::save_file(&job.dir, &signed.file, limits)?;
         }
+        // the next start opens signed in; a marker that cannot be written only means the login is shown again
+        let _ = account::remember(&job.dir, &signed.key_id, job.now, limits);
         Ok(signed)
     });
     Answer { doing: job.doing, result }
@@ -185,12 +233,41 @@ pub(crate) const fn label(doing: Doing, route: Route) -> &'static str {
     }
 }
 
-/// The line under the buttons: where the key stays on this route.
-pub(crate) const fn where_words(route: Route) -> &'static str {
-    match route {
-        Route::Keyring => "azworkspace-login-where-keyring",
-        Route::Keystore => "azworkspace-login-where-keystore",
-        Route::Passkey => "azworkspace-login-where-passkey",
+/// Where the key stays, as the person knows the place: one line of words for each family of platforms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyPlace {
+    /// The keychain of a Mac.
+    Keychain,
+    /// The keyring of a computer with Linux or Windows (the Secret Service, the Credential Manager).
+    Keyring,
+    /// The keystore of a phone.
+    Keystore,
+    /// A passkey of the browser.
+    Passkey,
+}
+
+/// The computer is a Mac: its keyring is the keychain.
+pub(crate) const MAC: bool = cfg!(target_os = "macos");
+
+impl KeyPlace {
+    /// The place of `route` on a computer that is a Mac (`mac`) or not.
+    pub(crate) const fn of(route: Route, mac: bool) -> KeyPlace {
+        match route {
+            Route::Keyring if mac => KeyPlace::Keychain,
+            Route::Keyring => KeyPlace::Keyring,
+            Route::Keystore => KeyPlace::Keystore,
+            Route::Passkey => KeyPlace::Passkey,
+        }
+    }
+}
+
+/// The line under the buttons: where the key stays.
+pub(crate) const fn where_words(place: KeyPlace) -> &'static str {
+    match place {
+        KeyPlace::Keychain => "azworkspace-login-where-keychain",
+        KeyPlace::Keyring => "azworkspace-login-where-keyring",
+        KeyPlace::Keystore => "azworkspace-login-where-keystore",
+        KeyPlace::Passkey => "azworkspace-login-where-passkey",
     }
 }
 

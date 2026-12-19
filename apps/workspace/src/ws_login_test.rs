@@ -2,7 +2,7 @@
 
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
-    account::{create_now, load_file, ACCOUNT_KEY_NAME},
+    account::{create_now, load_file, remember, remembered, ACCOUNT_KEY_NAME},
     key_store::MemoryKeyStore,
 };
 
@@ -95,6 +95,55 @@ fn the_words_of_the_buttons_follow_the_route() {
     assert_eq!(label(Doing::LogIn, Route::Keyring), "azworkspace-login-log-in");
     assert_eq!(label(Doing::LogIn, Route::Passkey), "azworkspace-login-passkey");
     assert_eq!(label(Doing::Create, Route::Passkey), "azworkspace-login-create");
-    assert_eq!(where_words(Route::Keystore), "azworkspace-login-where-keystore");
+    assert_eq!(where_words(KeyPlace::Keystore), "azworkspace-login-where-keystore");
     assert_eq!(working_words(Doing::LogIn), "azworkspace-login-working-log-in");
+}
+
+#[test]
+fn the_place_of_the_key_follows_the_family_of_the_platform() {
+    assert_eq!(KeyPlace::of(Route::Keyring, true), KeyPlace::Keychain, "a Mac");
+    assert_eq!(KeyPlace::of(Route::Keyring, false), KeyPlace::Keyring, "Linux, Windows");
+    assert_eq!(KeyPlace::of(Route::Keystore, true), KeyPlace::Keystore);
+    assert_eq!(KeyPlace::of(Route::Keystore, false), KeyPlace::Keystore);
+    assert_eq!(KeyPlace::of(Route::Passkey, false), KeyPlace::Passkey);
+    // the form of the window decides, not the device the run started on
+    let st = required();
+    assert_eq!(st.route_on(true), Route::Keystore);
+    assert_eq!(st.route_on(false), Route::Keyring);
+    let web = LoginUi { route: Route::Passkey, ..required() };
+    assert_eq!(web.route_on(true), Route::Passkey);
+}
+
+#[test]
+fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in() {
+    let dir = TempDir::new("login-remember");
+    let store: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+    let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
+    let account = answer.result.expect("signed in");
+    let file = load_file(dir.path()).expect("read");
+    assert!(remembered(dir.path(), file.as_ref()), "the sign-in is remembered");
+    let next = LoginUi::at_start(dir.path(), false);
+    assert_eq!(next.step, Step::Remembered);
+    assert!(!next.shown(), "the next start opens signed in");
+    assert_eq!(next.signed_in_id(), Some(account.key_id.as_str()));
+    assert!(next.account().is_none(), "no key was proven in this run");
+}
+
+#[test]
+fn sign_out_shows_the_screen_again_and_asks_the_host_to_forget() {
+    let dir = TempDir::new("login-sign-out");
+    let store = MemoryKeyStore::new();
+    let made = create_now(&store, NOW).expect("an account");
+    azworkspace_core::account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
+    remember(dir.path(), &made.key_id, NOW, &Limits::default()).expect("remembered");
+    let mut st = LoginUi::at_start(dir.path(), false);
+    let stage = Stage::new("anna@example.org");
+    let cmds = update(&mut st, &stage.facts(), LoginAct::SignOut);
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::Out(Out::SignOut))));
+    assert!(st.shown());
+    assert_eq!(st.step, Step::Idle);
+    assert_eq!(st.leads(), Doing::LogIn, "the account is still known: Log in leads");
+    assert!(update(&mut st, &stage.facts(), LoginAct::SignOut).is_empty(), "signed out already: nothing to do");
+    let mut sample = LoginUi::default();
+    assert!(update(&mut sample, &stage.facts(), LoginAct::SignOut).is_empty(), "a sample run has no login");
 }

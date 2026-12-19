@@ -30,12 +30,12 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::{account, checks::Level};
+use azworkspace_core::{account::{self, Route}, checks::Level};
 
 use crate::{
     ws::Ws,
     ws_actions::Act,
-    ws_login::{self, Doing, LoginAct, LoginUi, Step},
+    ws_login::{self, Doing, KeyPlace, LoginAct, LoginUi, Step},
     ws_look::{dot, idle_button, muted, plain, primary, say},
 };
 
@@ -68,7 +68,7 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
     let body = if ws.phone {
         pieces::column(
             "flex-grow: 1; min-height: 0px; overflow-y: auto;",
-            vec![band(art), pieces::column("padding: 28px 24px 32px 24px; gap: 14px;", form(&ws.login, app))],
+            vec![band(art), pieces::column("padding: 28px 24px 32px 24px; gap: 14px;", form(&ws.login, ws.phone, app))],
         )
     } else {
         pieces::flex_row(
@@ -76,7 +76,7 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
             vec![
                 pieces::column(
                     "flex-grow: 1; min-width: 0px; justify-content: center; align-items: center; padding: 48px; overflow-y: auto;",
-                    vec![pieces::column("width: 100%; max-width: 380px; gap: 14px;", form(&ws.login, app)).with_id("workspace-login-form")],
+                    vec![pieces::column("width: 100%; max-width: 380px; gap: 14px;", form(&ws.login, ws.phone, app)).with_id("workspace-login-form")],
                 ),
                 panel(art),
             ],
@@ -132,7 +132,8 @@ fn band(art: Option<&ImageRef>) -> Dom {
 }
 
 /// The form: the name of the app, the title, one sentence, the two buttons, and what happens to the key.
-fn form(st: &LoginUi, app: &RefAny) -> Vec<Dom> {
+fn form(st: &LoginUi, phone: bool, app: &RefAny) -> Vec<Dom> {
+    let route = st.route_on(phone);
     let returning = st.file.is_some();
     let mut rows = vec![
         pieces::flex_row(
@@ -153,20 +154,20 @@ fn form(st: &LoginUi, app: &RefAny) -> Vec<Dom> {
             muted(&t_args("azworkspace-login-account", &[("id", Arg::from(account::short_id(file.key_id())))])).with_id("workspace-login-account"),
         );
     }
-    rows.push(buttons(st, app));
+    rows.push(buttons(st, route, app));
     match &st.step {
         Step::Working(doing) => rows.push(muted(&t(ws_login::working_words(*doing))).with_id("workspace-login-working")),
         Step::Refused(words) => {
             rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&say(words))]).with_id("workspace-login-problem"));
         }
-        Step::Idle | Step::SignedIn(_) => {}
+        Step::Idle | Step::SignedIn(_) | Step::Remembered => {}
     }
-    rows.push(muted(&t(ws_login::where_words(st.route))).with_id("workspace-login-where"));
+    rows.push(muted(&t(ws_login::where_words(KeyPlace::of(route, ws_login::MAC)))).with_id("workspace-login-where"));
     rows
 }
 
 /// The two buttons, the one that leads first and as the main button. While a press works, both wait.
-fn buttons(st: &LoginUi, app: &RefAny) -> Dom {
+fn buttons(st: &LoginUi, route: Route, app: &RefAny) -> Dom {
     let lead = st.leads();
     let other = if lead == Doing::LogIn { Doing::Create } else { Doing::LogIn };
     let one = |doing: Doing, main: bool| {
@@ -174,7 +175,7 @@ fn buttons(st: &LoginUi, app: &RefAny) -> Dom {
             Doing::Create => ("workspace-login-create", Act::Login(LoginAct::Create)),
             Doing::LogIn => ("workspace-login-log-in", Act::Login(LoginAct::LogIn)),
         };
-        let label = ws_login::label(doing, st.route);
+        let label = ws_login::label(doing, route);
         if matches!(st.step, Step::Working(_)) {
             idle_button(app, label, id, act, "azworkspace-busy-login")
         } else if main {

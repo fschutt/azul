@@ -176,3 +176,21 @@ fn the_german_words_of_the_login_are_without_du() {
     assert!(informal_words(section).is_empty(), "{heading}: {:?}", informal_words(section));
     assert!(section.contains("azworkspace-login-create"), "{heading} is not the section of the login: the check would pass on another text");
 }
+
+#[test]
+fn every_family_of_platforms_has_its_own_place_of_the_key_in_english_and_german() {
+    use crate::ws_login::{where_words, KeyPlace};
+    let line = |ftl: &str, key: &str| -> String {
+        ftl.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(" = "))).unwrap_or_else(|| panic!("{key} is missing")).to_string()
+    };
+    for ftl in [EN, DE] {
+        let said: Vec<String> =
+            [KeyPlace::Keychain, KeyPlace::Keyring, KeyPlace::Keystore, KeyPlace::Passkey].iter().map(|p| line(ftl, where_words(*p))).collect();
+        for (i, words) in said.iter().enumerate() {
+            assert!(said.iter().skip(i + 1).all(|other| other != words), "two places say the same: {words}");
+        }
+    }
+    assert!(line(EN, where_words(KeyPlace::Keychain)).contains("Mac"));
+    assert!(line(EN, where_words(KeyPlace::Keystore)).contains("phone"));
+    assert!(!line(EN, where_words(KeyPlace::Keyring)).contains("keychain"), "Linux and Windows have no keychain");
+}
