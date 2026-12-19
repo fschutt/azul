@@ -71,7 +71,11 @@ fn create_new_account_opens_the_gate_keeps_the_key_and_signs_in() {
     assert!(!ws.login.shown());
     assert_eq!(account::load_file(dir.path()).expect("read").map(|f| f.public.key_id), Some(signed.key_id.clone()));
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-login-signed-in"));
-    // the next start of the same device: the file says there is an account, Log in opens it
+    // the next start of the same device remembers the sign-in
+    let (services, _gate, _person, _timer) = counted();
+    assert!(!Ws::open(dir.path().to_path_buf(), services).login.shown());
+    // signed out, the next start shows the screen: the file says there is an account, Log in opens it
+    account::forget(dir.path()).expect("signed out");
     let (mut services, _gate, _person, _timer) = counted();
     services.keyring = ws.services.keyring.clone();
     let mut next = Ws::open(dir.path().to_path_buf(), services);
@@ -153,6 +157,7 @@ fn manager(dir: &TempDir, screen: crate::Screen) -> crate::Manager {
 
 #[test]
 fn every_screen_is_behind_the_one_gate_of_the_login() {
+    let _english = crate::l10n::in_english();
     use crate::{shows, Screen, Shows};
     for screen in [Screen::Workspace, Screen::Wizard, Screen::Apps, Screen::Settings] {
         let dir = TempDir::new("login-gate");
@@ -167,6 +172,7 @@ fn every_screen_is_behind_the_one_gate_of_the_login() {
 
 #[test]
 fn a_sample_window_shows_its_screen_with_no_login() {
+    let _english = crate::l10n::in_english();
     use crate::{shows, Screen, Shows};
     let m = crate::Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
     assert_eq!(shows(&m), Shows::Screen(Screen::Wizard));
