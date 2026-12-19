@@ -1,0 +1,68 @@
+use super::*;
+
+fn folder(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-landlock-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path.canonicalize().unwrap()
+}
+
+#[test]
+fn a_node_without_a_mode_refuses_third_party_jobs_with_one_line_that_names_what_is_missing() {
+    let key = Path::new("/nonexistent-folder/sign/cache-sign.key");
+    let line = require_isolation_with(key, None, None, None).unwrap_err();
+    assert!(line.starts_with("AzCI: third-party jobs are refused: "), "{line}");
+    assert!(line.contains("Landlock in the kernel") && line.contains("Yama (ptrace_scope)"), "{line}");
+    assert!(!line.contains('\n'));
+    let line = require_isolation_with(key, Some(4), Some(0), None).unwrap_err();
+    assert!(line.contains("ptrace_scope 1 or more (it is 0)") && !line.contains("Landlock in the kernel"), "{line}");
+    assert_eq!(require_isolation_with(key, Some(4), Some(1), None), Ok(Isolation::Landlock(4)));
+    assert_eq!(require_isolation_with(key, Some(1), Some(3), None), Ok(Isolation::Landlock(1)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_folder_of_another_user_is_a_mode_of_its_own() {
+    let key = Path::new("/nonexistent-folder/sign/cache-sign.key");
+    // an owner that is not this user: no Landlock and no Yama are needed
+    let other = my_uid().wrapping_add(1);
+    assert_eq!(require_isolation_with(key, None, None, Some(other)), Ok(Isolation::SeparateUser));
+    assert!(require_isolation_with(key, None, None, Some(my_uid())).is_err());
+}
+
+#[test]
+fn the_jail_is_off_until_third_party_jobs_are_switched_on() {
+    let off = |_: &str| None;
+    assert!(jail_for_jobs(&off).unwrap().is_none());
+    let zero = |name: &str| (name == "AZCI_THIRD_PARTY_JOBS").then(|| "0".to_string());
+    assert!(jail_for_jobs(&zero).unwrap().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_under_the_jail_reads_its_work_folder_and_not_the_key_folder() {
+    if abi_version().is_none() {
+        eprintln!("skipped: this kernel has no Landlock");
+        return;
+    }
+    let base = folder("jail");
+    std::fs::create_dir_all(base.join("sign")).unwrap();
+    std::fs::create_dir_all(base.join("work")).unwrap();
+    std::fs::write(base.join("sign/cache-sign.key"), "secret").unwrap();
+    std::fs::write(base.join("work/file.txt"), "visible").unwrap();
+    let jail = Jail::new(&[base.join("sign")]).unwrap();
+    let read = |path: PathBuf| {
+        let mut command = std::process::Command::new("/bin/cat");
+        command.arg(path);
+        jail.apply(&mut command);
+        command.output().unwrap()
+    };
+    let seen = read(base.join("work/file.txt"));
+    assert!(seen.status.success(), "{}", String::from_utf8_lossy(&seen.stderr));
+    assert_eq!(seen.stdout, b"visible");
+    let hidden = read(base.join("sign/cache-sign.key"));
+    assert!(!hidden.status.success());
+    assert!(hidden.stdout.is_empty());
+    // the process that made the jail is not under it
+    assert_eq!(std::fs::read(base.join("sign/cache-sign.key")).unwrap(), b"secret");
+}

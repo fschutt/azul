@@ -537,7 +537,7 @@ fn lock_counts(files: &[PathBuf]) -> Result<HashMap<(String, String), u64>, Stri
 
 /// The key of this machine, when the file is there.
 fn me_of(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Me>, String> {
-    let Some(path) = cache_trust::node_key_path(get) else { return Ok(None) };
+    let Some(path) = cache_trust::sign_key_path(get) else { return Ok(None) };
     Ok(cache_trust::load_signing(&path)?.map(|s| Me { key_id: s.key_id().to_string(), keys: s.verify_keys() }))
 }
 

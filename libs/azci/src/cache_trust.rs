@@ -213,6 +213,24 @@ pub fn node_key_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     home.map(|h| h.join("node.key"))
 }
 
+/// The name of the cache signing key file: it lives apart from `node.key`, in a folder of its own that jobs cannot read.
+pub const SIGN_KEY_NAME: &str = "cache-sign.key";
+
+/// Where the cache signing key of this machine is kept, in the order of the first that is set: the file named by
+/// `AZCI_CACHE_SIGN_KEY`; `cache-sign.key` in the folder `AZCI_CACHE_SIGN_HOME` (a folder of the user that signs, where a separate
+/// user exists); the folder `sign` of the mesh home (`AZCI_MESH_HOME`, else the node folder). The key of the mesh (`node.key`) is never
+/// used to sign an entry.
+pub fn sign_key_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if let Some(file) = get("AZCI_CACHE_SIGN_KEY").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(file));
+    }
+    if let Some(home) = get("AZCI_CACHE_SIGN_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home).join(SIGN_KEY_NAME));
+    }
+    let home = get("AZCI_MESH_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::node_dir_in(get).ok());
+    home.map(|h| h.join("sign").join(SIGN_KEY_NAME))
+}
+
 /// The first line of a `node.key` file.
 pub const NODE_KEY_HEADER: &str = "azci-node-key 1";
 
@@ -275,6 +293,22 @@ pub fn create_node_key(path: &Path) -> Result<Signing, String> {
     let text = format!("{NODE_KEY_HEADER}\nsuite={}\niroh={}\nsign={}\n", SUITE.0, encode_hex(&seed), encode_hex(&signing.keys.to_bytes()));
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let mut file = crate::private::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(signing)
+}
+
+/// Makes the cache signing key at `path`: the file holds the signing key only (the mesh reads `node.key`, never this file), mode 0600,
+/// in a folder with mode 0700. An existing file is never overwritten.
+pub fn create_sign_key(path: &Path) -> Result<Signing, String> {
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(format!("{}: exists; a key file is never overwritten", path.display()));
+    }
+    let signing = Signing::generate()?;
+    let text = format!("{NODE_KEY_HEADER}\nsuite={}\nsign={}\n", SUITE.0, encode_hex(&signing.keys.to_bytes()));
+    if let Some(parent) = path.parent() {
+        crate::private::make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let mut file = crate::private::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
     std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -669,14 +703,14 @@ fn quorum_from(named: Option<&str>) -> Option<usize> {
 }
 
 impl Trust {
-    /// Trust as the environment sets it: the key file of the machine (`AZCI_MESH_HOME`, else the node folder), the pool list
+    /// Trust as the environment sets it: the cache signing key of the machine ([`sign_key_path`]), the pool list
     /// (`AZCI_CACHE_POOL_LIST`, else `pool-list` in `dir`, with its signature in `pool-list.sig`) and `AZCI_POOL_QUORUM`. No file is read here: they are read
     /// when an entry is signed or judged.
     pub fn from_get(get: &dyn Fn(&str) -> Option<String>, dir: &Path) -> Trust {
         let path = get("AZCI_CACHE_POOL_LIST").filter(|v| !v.is_empty()).map_or_else(|| default_pool_path(dir), PathBuf::from);
         Trust {
             quorum: quorum_from(get("AZCI_POOL_QUORUM").as_deref()),
-            node_key: node_key_path(get),
+            node_key: sign_key_path(get),
             pool: PoolSource::File { path, epoch_file: dir.join("pool-epoch") },
         }
     }
@@ -723,6 +757,8 @@ impl Trust {
     /// is an error.
     pub fn sign(&self, key: &str, entry: &Entry) -> Result<Entry, String> {
         let Some(path) = &self.node_key else { return Ok(entry.clone()) };
+        // the process that holds the signing key is not dumpable: a job of the same user cannot read its memory
+        crate::landlock::keep_memory_private();
         match load_signing(path)? {
             Some(signing) => sign_entry(&signing, key, entry),
             None => Ok(entry.clone()),

@@ -70,7 +70,7 @@ fn a_keyless_machine_reads_the_entries_and_declines_to_save() {
     fs::write(work.join("out/x.txt"), "made").unwrap();
     let (saved, line) = adapter.save("codegen", &run).unwrap();
     assert!(!saved);
-    assert!(line.contains("node key"), "{line}");
+    assert!(line.contains("cache signing key"), "{line}");
 }
 
 #[test]

@@ -421,7 +421,7 @@ fn a_save_is_refused_for_a_credential_file_a_secret_value_a_missing_output_and_a
     assert!(fs::read_dir(store.scratch()).map_or(true, |mut d| d.next().is_none()), "the archive that was too large is removed");
 
     let report = save(&restored.record, &run, &store, None).unwrap();
-    assert!(!report.saved && report.line.contains("no node key"), "{}", report.line);
+    assert!(!report.saved && report.line.contains("no cache signing key"), "{}", report.line);
 }
 
 #[test]
@@ -852,7 +852,7 @@ fn a_second_node_restores_from_a_peer_and_keeps_the_entry_on_its_own_machine() {
 #[test]
 fn the_command_restores_saves_lists_and_drops_for_a_terminal() {
     let (root, cache, home) = (checkout("command-root"), folder("command-cache"), folder("command-home"));
-    cache_trust::create_node_key(&home.join("node.key")).unwrap();
+    cache_trust::create_sign_key(&home.join("sign").join("cache-sign.key")).unwrap();
     let env: Vec<(String, String)> = [
         ("GITHUB_REPOSITORY", "acme/widgets".to_string()),
         ("GITHUB_EVENT_NAME", "push".to_string()),

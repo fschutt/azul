@@ -792,3 +792,44 @@ fn a_pool_list_carries_the_host_of_a_signer_and_refuses_a_host_name_that_is_no_n
     let broken = text.replace(" host vps1", " rack vps1");
     assert!(parse_pool_list_text(broken.as_bytes(), 0).unwrap_err().contains("fields"));
 }
+
+#[test]
+fn the_cache_signing_key_has_a_file_and_a_folder_of_its_own_apart_from_node_key() {
+    let dir = folder("sign-key-split");
+    let home = dir.display().to_string();
+    let get = |name: &str| (name == "AZCI_MESH_HOME").then(|| home.clone());
+    // the mesh home gives the folder `sign`, and node.key is never the file that signs
+    let path = sign_key_path(&get).unwrap();
+    assert_eq!(path, dir.join("sign").join(SIGN_KEY_NAME));
+    assert_ne!(Some(path.clone()), node_key_path(&get));
+    // the two variables win in their order
+    let file = dir.join("elsewhere.key").display().to_string();
+    let named = |name: &str| match name {
+        "AZCI_CACHE_SIGN_KEY" => Some(file.clone()),
+        "AZCI_CACHE_SIGN_HOME" => Some("/signer".to_string()),
+        "AZCI_MESH_HOME" => Some(home.clone()),
+        _ => None,
+    };
+    assert_eq!(sign_key_path(&named), Some(PathBuf::from(&file)));
+    let folder_only = |name: &str| (name == "AZCI_CACHE_SIGN_HOME").then(|| "/signer".to_string());
+    assert_eq!(sign_key_path(&folder_only), Some(PathBuf::from("/signer").join(SIGN_KEY_NAME)));
+    // made on request: the file holds the signing key only, mode 0600 in a folder with mode 0700
+    let made = create_sign_key(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("azci-node-key 1\nsuite=3\nsign="), "{}", &text[..30]);
+    assert!(!text.contains("iroh"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    assert!(create_sign_key(&path).unwrap_err().contains("never overwritten"));
+    assert_eq!(load_signing(&path).unwrap().unwrap().key_id(), made.key_id());
+    // a node.key in the same home signs nothing: Trust from the environment looks at the sign key only
+    create_node_key(&dir.join("node.key")).unwrap();
+    let trust = Trust::from_get(&get, &dir);
+    let w = world("sign-split", 0);
+    let signed = trust.sign(&w.key, &unsigned("dep", &w.key, &w.data)).unwrap();
+    assert_eq!(signed.signer.as_ref().unwrap().key_id, made.key_id());
+}

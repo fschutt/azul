@@ -423,13 +423,13 @@ fn pool_line(config: &Config) -> String {
 }
 
 /// `azci cache pool-key [--create]`: the id and the public keys of the key this machine signs entries with, for the person who
-/// writes the pool list. The secret is never printed. `--create` makes the key file when there is none (the file the mesh
-/// reads too); no other command makes it.
+/// writes the pool list. The secret is never printed. `--create` makes the key file when there is none (a file of its own,
+/// apart from the `node.key` of the mesh); no other command makes it.
 fn pool_key(args: &[String]) -> Result<u8, String> {
-    let path = cache_trust::node_key_path(&|name| std::env::var(name).ok()).ok_or("no folder for the key: set AZCI_HOME")?;
+    let path = cache_trust::sign_key_path(&|name| std::env::var(name).ok()).ok_or("no folder for the key: set AZCI_HOME")?;
     let signing = match cache_trust::load_signing(&path)? {
         Some(signing) => signing,
-        None if args.iter().any(|a| a == "--create") => cache_trust::create_node_key(&path)?,
+        None if args.iter().any(|a| a == "--create") => cache_trust::create_sign_key(&path)?,
         None => return Err(format!("no key at {}: azci cache pool-key --create makes one", path.display())),
     };
     let public = signing.public_hex();
