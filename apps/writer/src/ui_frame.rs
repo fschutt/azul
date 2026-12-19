@@ -66,7 +66,7 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
         header,
         body,
         pages::status_bar(app, st, phone),
-        ui_words::pane(st, app),
+        ui_words::pane(st, app).or_else(|| crate::ui_styles::pane(st, app)),
         ui_sheet::sheet(st, app, phone).or_else(|| ui_sheet::format_sheet(st, app, phone)),
         ids::FRAME,
     );

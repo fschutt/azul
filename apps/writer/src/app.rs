@@ -197,6 +197,10 @@ pub struct AppState {
     pub words_open: bool,
     /// The size of the word count pane where the person left it (0: the widget's default).
     pub words_size: f32,
+    /// The drawer of all styles is open (the seventh item of the Styles group).
+    pub styles_open: bool,
+    /// Where the person left the size of the drawer of all styles, px (0: the widget's default).
+    pub styles_size: f32,
     /// The jobs of the files that are opening: the status bar says "Opening ..." with the progress of the one in front, and Cancel stops it.
     pub board: Board,
     /// The Word files that are opening, each with its jobs and the first page its document shows meanwhile.
@@ -277,6 +281,8 @@ impl AppState {
             word_count_marker: azul::uuid::Uuid::short(),
             words_open: false,
             words_size: 0.0,
+            styles_open: false,
+            styles_size: 0.0,
             board: Board::default(),
             opening: Vec::new(),
             next_opening: 0,
@@ -447,6 +453,8 @@ pub enum Command {
     WordCount,
     /// Opens the phone's formatting menu (the "More" of the band's quadrant).
     FormatMenu,
+    /// Opens the drawer of all styles (the Styles group's seventh item).
+    StylesPane,
     /// The zoom by this many percent.
     Zoom(i32),
     View(View),

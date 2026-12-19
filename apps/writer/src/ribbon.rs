@@ -13,14 +13,14 @@
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CallbackInfo, DropDownOnChoiceChangeCallbackType, RefAny,
-        RibbonGalleryOnSelectCallbackType, RibbonOnTabClickCallbackType, Update,
+        RibbonOnTabClickCallbackType, Update,
     },
     dom::Dom,
     option::OptionString,
     str::String as AzString,
     widgets::{
         DropDown, RichAlign, RichBlockKind, RichCheck, RichFormat, RichTableSize, RichTextCommand,
-        RichTextEditorState, Ribbon, RibbonGallery, RibbonGalleryCell, RibbonItem, RibbonTab,
+        RichTextEditorState, Ribbon, RibbonItem, RibbonTab,
     },
 };
 use azul_appkit::{
@@ -165,10 +165,8 @@ struct GalleryRef {
     app: RefAny,
 }
 
-extern "C" fn on_style(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let Some(mut app) = data.downcast_ref::<GalleryRef>().map(|g| g.app.clone()) else {
-        return Update::DoNothing;
-    };
+/// Gives the caret's paragraph the style `index` of [`STYLES`] (a chip of the Styles group or a row of the drawer of all styles).
+pub(crate) fn apply_style(mut app: RefAny, info: &mut CallbackInfo, index: usize) -> Update {
     let commands = match app.downcast_ref::<AppState>() {
         Some(st) => match st.doc() {
             Some(doc) => style_commands(&doc.editor, index),
@@ -178,7 +176,7 @@ extern "C" fn on_style(mut data: RefAny, mut info: CallbackInfo, index: usize) -
     };
     let mut update = Update::DoNothing;
     for cmd in commands {
-        let next = crate::commands::run(&mut app, Command::Rich(cmd), &mut info);
+        let next = crate::commands::run(&mut app, Command::Rich(cmd), info);
         update.max_self(next);
     }
     update
@@ -349,25 +347,10 @@ fn home_tab(app: &RefAny, editor: Option<&RichTextEditorState>) -> RibbonTab {
         ])],
     );
 
-    // A style's sample is set in the paper's face (the ribbon's own face is
-    // the chrome's); the Code style names its own family after it.
-    let cells: Vec<RibbonGalleryCell> = STYLES
-        .iter()
-        .map(|(name, css)| {
-            let css = format!("{} {css}", crate::paginate::PAPER_TEXT_CSS);
-            RibbonGalleryCell::create(Dom::create_span_with_text(s("AaBbCc")).with_css(s(&css)), s(name))
-        })
-        .collect();
-    // A row of three styles (the row with the caret's) and More, as Word's
-    // gallery: all six inline pushed the Editing group off a 1280 px window.
-    let gallery = RibbonGallery::create(cells)
-        .with_visible(3)
-        .with_selected(editor.map_or(0, current_style))
-        .with_on_select(
-            RefAny::new(GalleryRef { app: app.clone() }),
-            on_style as RibbonGalleryOnSelectCallbackType,
-        );
-    let styles = group("azwriter-group-styles", vec![RibbonItem::Gallery(gallery)]);
+    // The named styles as six chips in two rows of three and "All styles" (the drawer of every style), the caret's style lit; the
+    // group collapses to the glyph of a style.
+    let lit = editor.map_or(0, current_style);
+    let styles = group("azwriter-group-styles", vec![RibbonItem::Custom(crate::ui_styles::chips(app, lit))]).with_icon(s("style"));
 
     let mut undo = button(app, "undo", "azwriter-undo", Command::Rich(RichTextCommand::Undo));
     if !editor.is_some_and(RichTextEditorState::can_undo) {
