@@ -162,6 +162,7 @@ azshow-info-theme = Theme: { $theme } ({ $fonts })
 azshow-info-file = File: { $file }
 azshow-info-changed = Changed since the last save.
 azshow-info-saved = Saved.
+azshow-close-deck = Close this presentation
 azshow-export-pdf-about = Exports all slides to a PDF in show/exports/ (opacity and filter effects are omitted).
 azshow-create-pdf = Create PDF
 azshow-export-picture-about = Save the current slide as a PNG picture in show/exports/ (open the normal view first).

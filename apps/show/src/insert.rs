@@ -57,18 +57,6 @@ pub enum Group {
 pub static GROUPS: [Group; 5] = [Group::Tables, Group::Images, Group::Illustrations, Group::Text, Group::Media];
 
 impl Group {
-    /// The place of the group in [`GROUPS`].
-    #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Tables => 0,
-            Self::Images => 1,
-            Self::Illustrations => 2,
-            Self::Text => 3,
-            Self::Media => 4,
-        }
-    }
-
     /// The icon of the group's button.
     #[must_use]
     pub const fn icon(self) -> &'static str {
@@ -93,18 +81,6 @@ impl Group {
         }
     }
 
-    /// The key of the words of the group's button: the name of its one action when it has one, else the group's.
-    #[must_use]
-    pub const fn button_key(self) -> &'static str {
-        match self {
-            Self::Tables => "azshow-table",
-            Self::Images => "azshow-pictures",
-            Self::Illustrations => "azshow-illustrations",
-            Self::Text => "azshow-text-box",
-            Self::Media => "azshow-video",
-        }
-    }
-
     /// The actions of the group, in the order the Insert tab has them.
     #[must_use]
     pub fn entries(self) -> Vec<Entry> {
@@ -122,17 +98,6 @@ impl Group {
                 .collect(),
             Self::Text => vec![Entry::key("text_fields", "azshow-text-box", Command::TextBox)],
             Self::Media => vec![Entry::key("movie", "azshow-video", Command::Video)],
-        }
-    }
-
-    /// The command of the group's button: the action itself for a group with one, else the group's list.
-    #[must_use]
-    pub fn command(self) -> Command {
-        let mut entries = self.entries();
-        if entries.len() == 1 {
-            entries.remove(0).command
-        } else {
-            Command::Overflow(Overflow::Group(self))
         }
     }
 }

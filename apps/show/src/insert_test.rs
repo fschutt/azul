@@ -5,19 +5,9 @@ use super::*;
 #[test]
 fn the_groups_are_the_ones_of_the_insert_tab_that_have_an_action() {
     assert_eq!(GROUPS.len(), 5);
-    for (i, group) in GROUPS.iter().enumerate() {
-        assert_eq!(group.index(), i, "{group:?}");
+    for group in &GROUPS {
         assert!(!group.entries().is_empty(), "{group:?} has no action");
     }
-}
-
-#[test]
-fn a_group_with_one_action_runs_it_and_illustrations_opens_its_list() {
-    assert_eq!(Group::Tables.command(), Command::Table);
-    assert_eq!(Group::Images.command(), Command::Picture);
-    assert_eq!(Group::Text.command(), Command::TextBox);
-    assert_eq!(Group::Media.command(), Command::Video);
-    assert_eq!(Group::Illustrations.command(), Command::Overflow(Overflow::Group(Group::Illustrations)));
 }
 
 #[test]

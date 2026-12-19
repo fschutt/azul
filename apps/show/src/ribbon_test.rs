@@ -47,6 +47,14 @@ fn file_is_the_location_home_leads_its_groups_with_the_band_and_the_others_are_b
 }
 
 #[test]
+fn file_is_the_selected_tab_while_its_pages_are_the_body_and_home_after_them() {
+    assert_eq!(active_tab(true, 3, 5), 0, "the pages are shown: FILE, whatever tab was chosen last");
+    assert_eq!(active_tab(false, 0, 5), START_TAB, "a FILE left selected is Home again");
+    assert_eq!(active_tab(false, 3, 5), 3);
+    assert_eq!(active_tab(false, 5, 5), 4, "the Format tab went away: the last tab");
+}
+
+#[test]
 fn on_a_phone_home_is_the_band_alone() {
     let _words = crate::l10n::in_english();
     let st = state();

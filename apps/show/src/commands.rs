@@ -732,14 +732,21 @@ pub fn save_copy_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -
     Update::RefreshDom
 }
 
+/// The kit's settings are a page of File: a row of another page leaves them (what was changed stays).
+fn leave_settings(s: &AppState) {
+    if let Some(kit_ref) = &s.kit {
+        azul_appkit::ui::close_settings(kit_ref);
+    }
+}
+
 /// Runs `cmd` with the state at hand.
 pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackInfo) -> Update {
     use Command as C;
 
     // Commands that need no deck.
     match &cmd {
-        // File > Options: azlin-appkit's settings page (Outlook's Options dialog) covers the
-        // window; its OK / Cancel return to where the user was.
+        // File > Options: azlin-appkit's settings page (Outlook's Options dialog) is a page of File,
+        // inside the frame; its OK / Cancel return to where the user was.
         C::OpenBackstage(BackstagePage::Options) if s.kit.is_some() => {
             sync_editing(s, info);
             if let Some(ed) = s.editor_mut() {
@@ -755,6 +762,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             if let Some(ed) = s.editor_mut() {
                 ed.stop_editing();
             }
+            leave_settings(s);
             s.screen = Screen::Backstage;
             s.page = *page;
             s.sheet_deck = None;
@@ -767,6 +775,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             return Update::RefreshDom;
         }
         C::CloseBackstage => {
+            leave_settings(s);
             if s.editor().is_some() {
                 s.screen = Screen::Editor;
             }
@@ -854,6 +863,24 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::RibbonTab(i) => {
             s.ribbon_tab = *i;
+            if *i == 0 {
+                // FILE: its pages are the body of the frame (at Info, unless they are shown already)
+                sync_editing(s, info);
+                if let Some(ed) = s.editor_mut() {
+                    ed.stop_editing();
+                }
+                if s.screen != Screen::Backstage {
+                    s.screen = Screen::Backstage;
+                    s.page = BackstagePage::Info;
+                    s.sheet_deck = None;
+                }
+            } else {
+                // any other pill is the deck again (or the empty window while no deck is open)
+                leave_settings(s);
+                if s.screen == Screen::Backstage {
+                    s.screen = Screen::Editor;
+                }
+            }
             return Update::RefreshDom;
         }
         C::Overflow(list) => {
@@ -949,6 +976,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         C::SaveCopyPptx => return save_copy_pptx(s, app, info),
         C::ExportImages => return export_image(s, app, info),
         C::CloseDeck => {
+            leave_settings(s);
             let index = s.active;
             return close_at(s, info, app, index);
         }

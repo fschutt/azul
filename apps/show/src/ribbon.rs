@@ -25,7 +25,7 @@ use azul_appkit::{
 
 use crate::{
     app::{
-        command, AppState, BackstagePage, Command, PresenterMonitor, View, FORMAT_TAB, NEW_SLIDE_LAYOUT, TABS,
+        command, AppState, BackstagePage, Command, PresenterMonitor, View, FORMAT_TAB, NEW_SLIDE_LAYOUT, START_TAB, TABS,
         TAB_ICONS,
     },
     commands::on_command,
@@ -701,7 +701,7 @@ fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool, wi
     let ed = st.editor();
     let file = RibbonTab::create(s(TABS[0]))
         .with_icon(TAB_ICONS[0])
-        .with_location(ui_location::location(app, st));
+        .with_location(ui_location::location(app, st, width));
     // A phone's Home is the band alone: the rail has the formatting and the search bar the `/commands`.
     let home = if phone {
         RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1])
@@ -721,11 +721,23 @@ fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool, wi
     tabs
 }
 
+/// The tab that is selected: FILE while its pages are the body; back in the deck a FILE left selected is Home. `count` is the number of tabs.
+#[must_use]
+pub(crate) fn active_tab(pages_shown: bool, ribbon_tab: usize, count: usize) -> usize {
+    if pages_shown {
+        0
+    } else if ribbon_tab == 0 {
+        START_TAB
+    } else {
+        ribbon_tab.min(count.saturating_sub(1))
+    }
+}
+
 /// The ribbon for the app's state, laid out in the strip the shell made room for.
 #[must_use]
 pub fn ribbon(app: &RefAny, st: &AppState, strip: &Strip, monitors: &[(u32, String)]) -> Dom {
     let tabs = tabs(app, st, monitors, strip.phone, strip.width);
-    let active = st.ribbon_tab.min(tabs.len() - 1);
+    let active = active_tab(crate::backstage::shown(st), st.ribbon_tab, tabs.len());
     let ribbon = shell::dress_ribbon(
         Ribbon::create(tabs)
             .with_active_tab(active)

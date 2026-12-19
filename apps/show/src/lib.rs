@@ -7,8 +7,8 @@
 //! is; the tab RIBBON whose tabs are the title bar (File shows the location of the deck, then
 //! Home, Insert, Design, Present); the slide on its desk with the thumbnails beside it; a notes
 //! pane that comes on demand (azul's `Preview`, closed by default: the speaker notes while you
-//! edit, the Find pane); the status bar. File's old pages are the backstage under the app-drawn
-//! `Titlebar`. All of it sits inside a `ShellThemeScope`, behind a `CloseGuard` that asks "Save
+//! edit, the Find pane); the status bar. File's pages (Info, New, Open, Save, Export, Close, Options, About) are the body of the
+//! frame while FILE is the selected tab. All of it sits inside a `ShellThemeScope`, behind a `CloseGuard` that asks "Save
 //! changes?"; it follows the app theme (flat / flora) and the OS mode, on a desktop and on a
 //! phone from one model (a window under 600 dp is a phone's: the rail, the pushed drawer, icon
 //! tabs, the bottom pane). The slide show runs full screen in the main window with the presenter
@@ -92,7 +92,7 @@ use azul::{
     error::{ResultParsedSvgSvgParseError, ResultRawImageDecodeImageError},
     image::{ImageRef, RawImage},
     option::OptionLifecycleEvent,
-    shells::{DocumentShell, ShellThemeAccent, ShellThemeScope},
+    shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     svg::{CssPath, CssPathSelector, ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions},
     task::{
@@ -127,48 +127,6 @@ fn accent_of(st: &AppState) -> ShellThemeAccent {
     themes::accent(st.editor().map_or(1, |e| themes::index_of(&e.deck.theme)))
 }
 
-/// The window's title row: the deck's title, a star while unsaved.
-fn title_row(st: &AppState, suffix: &str) -> Dom {
-    let title = st.editor().map_or_else(
-        || format!("AzShow{suffix}"),
-        |e| format!("{}{} - AzShow{suffix}", e.deck.title, if e.dirty { " *" } else { "" }),
-    );
-    Titlebar::create(s(&title)).without_border_bottom().dom()
-}
-
-/// The editor window: the family's frame (the sidebar, the ribbon, the deck's view, the status
-/// bar), or the settings page, or the backstage, the last two kept clear of the system bars.
-fn editor_window(app: &RefAny, st: &AppState, info: &LayoutCallbackInfo, phone: bool) -> Dom {
-    let title = title_row(st, "");
-    if let Some(kit_ref) = st.kit.as_ref().filter(|k| kit::settings_open(k)) {
-        // File > Options: the kit's settings page, one for every Azlin app.
-        return azul_appkit::shell::clear_of_bars(
-            DocumentShell::create(
-                Dom::create_div()
-                    .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-                    .with_child(kit::settings_page(kit_ref, Vec::new())),
-            )
-            .office_shell()
-            .with_title_row(title)
-            .dom(),
-            info,
-        );
-    }
-    if st.screen == Screen::Backstage {
-        return azul_appkit::shell::clear_of_bars(
-            DocumentShell::create(Dom::create_div())
-                .office_shell()
-                .with_title_row(title)
-                .with_backstage(backstage::backstage(app, st))
-                .dom(),
-            info,
-        );
-    }
-    // The frame: the sidebar, the ribbon (the tabs are the title bar; on a phone they stand in the
-    // status bar's band beside the camera), the deck's view, the status bar.
-    ui_frame::editor_frame(st, app, info, phone)
-}
-
 /// The main window's layout.
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let app = data.clone();
@@ -192,7 +150,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let content = if st.screen == Screen::Show {
         show::show_screen(&app, st, w, h)
     } else {
-        editor_window(&app, st, &info, phone)
+        // The frame: the sidebar, the ribbon (the tabs are the title bar; on a phone they stand in the status bar's band beside the
+        // camera), the deck's view or the File pages, the status bar.
+        ui_frame::editor_frame(st, &app, &info, phone)
     };
     // "Save changes?" before the window closes with an unsaved deck: the
     // close request is held while a deck is dirty, the standard question

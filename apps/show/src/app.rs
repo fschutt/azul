@@ -114,6 +114,21 @@ impl BackstagePage {
         }
     }
 
+    /// The glyph of the page's row in the list of the File pages.
+    #[must_use]
+    pub const fn icon(self) -> &'static str {
+        match self {
+            BackstagePage::Info => "info",
+            BackstagePage::New => "note_add",
+            BackstagePage::Open => "folder_open",
+            BackstagePage::Save => "save",
+            BackstagePage::Export => "ios_share",
+            BackstagePage::Close => "close",
+            BackstagePage::Options => "settings",
+            BackstagePage::About => "help",
+        }
+    }
+
     #[must_use]
     pub fn index(self) -> usize {
         BackstagePage::NAV.iter().position(|p| *p == self).unwrap_or(0)

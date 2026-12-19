@@ -29,6 +29,12 @@ pub const PANE_CLOSE: AzString = AzString::from_const_str("__azshow_pane_close")
 /// The column of the notes pages on the notes page view.
 pub const NOTES_PAGE: AzString = AzString::from_const_str("__azshow_notes_page");
 
+/// One page of the File pages (`backstage::backstage`): `__azshow_backstage-info`, `__azshow_backstage-export`, ...
+#[must_use]
+pub fn backstage_page(name: &str) -> AzString {
+    AzString::from(format!("__azshow_backstage-{}", name.to_lowercase().replace(' ', "-")))
+}
+
 /// The organizing view: the endless column of slides.
 pub const SORTER: AzString = AzString::from_const_str("__azshow_sorter");
 /// The plus at the end of the organizing view's column.

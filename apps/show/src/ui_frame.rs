@@ -25,6 +25,7 @@
 //!   it (a phone: under it, on demand), the slide sorter, the outline or the notes page. The
 //!   notes pane (`ui_notes`) is no standing pane: it comes on demand beside the slide, or as the
 //!   bottom pane of a phone.
+//! - FILE selected: the body is the File pages (`backstage`), under the same strip and tab pills; no notes pane stands beside them.
 //! - The footer is the status bar. A phone's action sheet (`ui_sheet` for a deck, `ui_insert` for a list of actions) lies over it all.
 
 use azul::{
@@ -177,21 +178,28 @@ pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInf
     st.fit_percent.set(pane::percent_of(st.fit_scale(room, phone)));
     let footer = views::status_bar(app, st);
     // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
-    let body = match st.deck() {
-        Some(d) => main_view(app, st, d, scale, room, phone),
-        None => empty_state(app),
+    // FILE selected: the File pages are the body, under the strip, the pills and the gold line
+    let pages = crate::backstage::shown(st);
+    let body = if pages {
+        crate::backstage::backstage(app, st, phone)
+    } else {
+        match st.deck() {
+            Some(d) => main_view(app, st, d, scale, room, phone),
+            None => empty_state(app),
+        }
     };
     // the title of a section is typed in a row over the view (the pen of a section header asks for it)
-    let body = match ui_section::rename_row(app, st, phone) {
+    let body = match ui_section::rename_row(app, st, phone).filter(|_| !pages) {
         Some(row) => Dom::create_div()
             .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; min-height: 0px;")
             .with_child(row)
             .with_child(body),
         None => body,
     };
-    // the notes pane is the frame's: beside the body, or under it on a phone
+    // the notes pane is the frame's: beside the body, or under it on a phone (it stands beside the deck, not beside the pages)
     let sheet = ui_sheet::sheet(st, app, phone).or_else(|| ui_insert::sheet(st, app, phone));
-    let frame = shell.frame(header, body, footer, ui_notes::pane(app, st), sheet, ids::FRAME);
+    let notes = if pages { None } else { ui_notes::pane(app, st) };
+    let frame = shell.frame(header, body, footer, notes, sheet, ids::FRAME);
     // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar
     azul_appkit::command_bar::attach_shortcut::<AppState>(frame, app)
 }

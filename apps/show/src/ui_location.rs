@@ -1,8 +1,9 @@
 //! The two blocks of the ribbon's first tabs.
 //!
 //! The File tab shows the location (azul's `LocationBar`): "Presentations" as the parent line, the shown deck's title big and bold under
-//! it. The crumb opens the list of decks and the `...` beside the title opens File's other pages (Info, New, Open, Save, Export, Close),
-//! the backstage. The title is renamed in the band of the Home tab.
+//! it. The crumb opens the list of decks and the `...` beside the title opens File's pages (Info, New, Open, Save, Export, Close,
+//! Options, About), which are the body of the frame while FILE is selected, with the band's search line under the location. The title
+//! is renamed in the band of the Home tab.
 //!
 //! The Home tab shows the band, the same rows as in the other document apps:
 //!
@@ -32,6 +33,7 @@ use azul_appkit::{
     command_bar::command_bar,
     home_band::{Binding, HomeBand, Row, LEAD_PX},
     l10n::{t, t_args, Arg},
+    pages_view::location_with_search,
 };
 
 use crate::{
@@ -124,15 +126,20 @@ extern "C" fn on_title_blur(mut data: RefAny, mut info: CallbackInfo, _state: Te
     crate::commands::run(&mut data, Command::Rename(typed), &mut info)
 }
 
-/// The location block of the File tab.
+/// The location block of the File tab. While the File pages are the body the band's search line stands under it: it searches the names of
+/// the pages and of their settings.
 #[must_use]
-pub(crate) fn location(app: &RefAny, st: &AppState) -> Dom {
-    LocationBar::create(place(st))
+pub(crate) fn location(app: &RefAny, st: &AppState, window_width: f32) -> Dom {
+    let block = LocationBar::create(place(st))
         .with_parent(LocationCrumb::create(t("azshow-location-presentations"), PRESENTATIONS))
         .with_editable(false)
         .with_more(true)
         .with_on_event(app.clone(), on_location as LocationOnEventCallbackType)
-        .dom()
+        .dom();
+    if !crate::backstage::shown(st) {
+        return block;
+    }
+    location_with_search(block, command_bar::<AppState>(app, st, window_width))
 }
 
 /// The block's reports: the crumb opens the list of decks, `...` File's other pages.

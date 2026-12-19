@@ -1,33 +1,31 @@
-//! File: the backstage. Info, New (the theme picker with live previews,
-//! colour variant, fonts, slide size), Open (the decks under `show/`, the
-//! sample deck, a `.show` file from anywhere), Save, Export (PDF, a `.show`
-//! copy, the slide as a picture, into `show/exports/`), Close, Options
-//! (azlin-appkit's settings page over the whole window: the app theme and
-//! the mode, remembered; the data folder; the shortcuts table) and About
-//! (the standard About box). The `...` of the File tab's location opens
-//! Info; the sidebar's "New or open" row and the location's "Presentations"
-//! crumb open Open.
+//! The File pages, inside the frame (`azul_appkit::pages_view`): FILE is the selected pill, the strip and the gold line stay on
+//! screen above them, and there is no title bar of their own. Info, New (the theme picker with live previews, colour variant,
+//! fonts, slide size), Open (the decks under `show/`, the sample deck, a `.show` file from anywhere), Save, Export (PDF, a `.show`
+//! copy, the slide as a picture, into `show/exports/`), Close, Options (azlin-appkit's settings page, the page itself while the
+//! settings are open: the app theme and the mode, remembered; the data folder; the shortcuts table) and About (the standard About
+//! box). The `...` of the File tab's location opens Info; the sidebar's "New or open" row and the location's "Presentations"
+//! crumb open Open. The band's search line narrows the list to the pages (and settings) that hold its words.
 
 use std::collections::HashMap;
 
 use azul::{
     callbacks::{
-        BackstageOnNavSelectCallbackType, ButtonOnClickCallbackType, CallbackInfo, RefAny,
-        SegmentedOnChangeCallbackType, StandardDialogOnEventCallbackType, Update,
+        ButtonOnClickCallbackType, CallbackInfo, RefAny, SegmentedOnChangeCallbackType, StandardDialogOnEventCallbackType, Update,
     },
     dom::Dom,
     shells::ShellEmptyState,
     vec::StringVec,
-    widgets::{
-        AboutDialog, Backstage, BackstageNavItem, Button, ButtonType, Segmented, SegmentedState,
-        StandardDialogEvent,
-    },
+    widgets::{AboutDialog, Button, ButtonType, Segmented, SegmentedState, StandardDialogEvent},
 };
 
-use azul_appkit::l10n::{t_args, Arg};
+use azul_appkit::{
+    l10n::{named_key, t_args, Arg},
+    pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS},
+};
 
 use crate::{
-    app::{command, AppState, BackstagePage, Command, Export},
+    app::{command, AppState, BackstagePage, Command, Export, Screen},
+    ids,
     l10n::word,
     s,
     commands::on_command,
@@ -61,9 +59,10 @@ fn line(text: &str) -> Dom {
     Dom::create_p_with_text(s(text)).with_css("margin: 0px 0px 8px 0px; font-size: 0.8125rem;")
 }
 
+/// The content of a page: the pages view gives it its padding and its scroll.
 fn pane(children: Vec<Dom>) -> Dom {
     Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; padding: 24px 36px; overflow-y: auto;")
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; padding: 0px;")
         .with_children(children)
 }
 
@@ -107,16 +106,7 @@ fn segmented(app: &RefAny, segment: Segment, labels: &[&str], selected: usize) -
         .dom()
 }
 
-extern "C" fn on_nav(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let page = BackstagePage::NAV.get(index).copied().unwrap_or(BackstagePage::Info);
-    let cmd = match page {
-        BackstagePage::Close => Command::CloseDeck,
-        page => Command::OpenBackstage(page),
-    };
-    crate::commands::run(&mut data, cmd, &mut info)
-}
-
-/// The About box's OK: back from the backstage.
+/// The About box's OK: back from the File pages.
 extern "C" fn on_about_event(mut data: RefAny, mut info: CallbackInfo, _event: StandardDialogEvent) -> Update {
     crate::commands::run(&mut data, Command::CloseBackstage, &mut info)
 }
@@ -173,7 +163,6 @@ fn new_page(app: &RefAny, st: &AppState) -> Dom {
             .with_child(control)
     };
     pane(vec![
-        heading("azshow-backstage-new"),
         cards,
         row("azshow-variant", segmented(app, Segment::Variant, &themes::VARIANTS, st.new_variant)),
         row("azshow-fonts", segmented(app, Segment::Fonts, &font_labels, st.new_fonts)),
@@ -233,7 +222,6 @@ fn open_page(app: &RefAny, st: &AppState) -> Dom {
         );
     }
     pane(vec![
-        heading("azshow-backstage-open"),
         Dom::create_div()
             .with_css("display: flex; flex-direction: row; margin: 0px 0px 12px 0px;")
             .with_child(button(app, "azshow-refresh", Command::RefreshDecks))
@@ -248,7 +236,6 @@ fn open_page(app: &RefAny, st: &AppState) -> Dom {
 fn info_page(app: &RefAny, st: &AppState) -> Dom {
     let Some(ed) = st.editor() else {
         return pane(vec![
-            heading("azshow-backstage-info"),
             line("azshow-no-deck-open"),
             button(app, "azshow-backstage-new", Command::OpenBackstage(BackstagePage::New)),
         ]);
@@ -273,7 +260,6 @@ fn info_page(app: &RefAny, st: &AppState) -> Dom {
 
 fn export_page(app: &RefAny, st: &AppState) -> Dom {
     pane(vec![
-        heading("azshow-backstage-export"),
         line("azshow-export-pdf-about"),
         primary(app, "azshow-create-pdf", Command::ExportPdf),
         Dom::create_div().with_css("height: 20px;"),
@@ -289,10 +275,34 @@ fn export_page(app: &RefAny, st: &AppState) -> Dom {
     ])
 }
 
-/// Options without a kit (with one, File > Options opens azlin-appkit's settings page over the
-/// whole window instead: commands.rs, `OpenBackstage(Options)`).
-fn options_page() -> Dom {
-    pane(vec![heading("azshow-backstage-options"), line("azshow-no-settings")])
+/// Save: what the deck's file says and the button. A click on the Save row of a desktop saves at once; the page is what a phone shows.
+fn save_page(app: &RefAny, st: &AppState) -> Dom {
+    let Some(ed) = st.editor() else {
+        return pane(vec![line("azshow-no-deck-open")]);
+    };
+    pane(vec![
+        line(if ed.dirty { "azshow-info-changed" } else { "azshow-info-saved" }),
+        Dom::create_div().with_css("height: 8px;"),
+        primary(app, "azshow-backstage-save", Command::Save),
+    ])
+}
+
+/// Close: the button that closes the shown deck (the Close row of a desktop does it at once).
+fn close_page(app: &RefAny, st: &AppState) -> Dom {
+    if st.editor().is_none() {
+        return pane(vec![line("azshow-no-deck-open")]);
+    }
+    pane(vec![button(app, "azshow-close-deck", Command::CloseDeck)])
+}
+
+/// Options: azlin-appkit's settings page while the settings are open (it reads the kit's snapshot of the settings, so it is built
+/// only where it shows); else the button that opens it, or the words that say there are no settings (no kit).
+fn options_page(app: &RefAny, st: &AppState) -> Dom {
+    match st.kit.as_ref() {
+        Some(kit_ref) if azul_appkit::ui::settings_open(kit_ref) => azul_appkit::ui::settings_page(kit_ref, Vec::new()),
+        Some(_) => pane(vec![button(app, "azshow-options", Command::OpenBackstage(BackstagePage::Options))]),
+        None => pane(vec![line("azshow-no-settings")]),
+    }
 }
 
 /// About: the standard About box (DEDUP_OFFICE D12); OK goes back.
@@ -306,33 +316,71 @@ fn about_page(app: &RefAny) -> Dom {
         .dom()])
 }
 
-/// The backstage for the app's state.
+/// Whether the File pages are the body of the frame: File was asked for, or the settings are open (they are a page of File).
 #[must_use]
-pub fn backstage(app: &RefAny, st: &AppState) -> Dom {
-    let content = match st.page {
-        BackstagePage::Info | BackstagePage::Save => info_page(app, st),
+pub fn shown(st: &AppState) -> bool {
+    st.screen == Screen::Backstage || st.kit.as_ref().is_some_and(azul_appkit::ui::settings_open)
+}
+
+/// The row of the pages that is selected: Options while the settings are open, else the page the person chose.
+fn selected_row(st: &AppState) -> usize {
+    if st.kit.as_ref().is_some_and(azul_appkit::ui::settings_open) {
+        BackstagePage::Options.index()
+    } else {
+        st.page.index()
+    }
+}
+
+/// The key of the name of a page: its row's words, and on a phone its heading.
+fn name_of(page: BackstagePage) -> String {
+    named_key(crate::ABOUT.name, "backstage", page.label())
+}
+
+/// The content of `page`, with the stable id of the page (`__azshow_backstage-<name>`).
+fn content_of(app: &RefAny, st: &AppState, page: BackstagePage) -> Dom {
+    let content = match page {
+        BackstagePage::Info => info_page(app, st),
         BackstagePage::New => new_page(app, st),
         BackstagePage::Open => open_page(app, st),
+        BackstagePage::Save => save_page(app, st),
         BackstagePage::Export => export_page(app, st),
-        BackstagePage::Close => info_page(app, st),
-        BackstagePage::Options => options_page(),
+        BackstagePage::Close => close_page(app, st),
+        BackstagePage::Options => options_page(app, st),
         BackstagePage::About => about_page(app),
     };
-    let nav: Vec<BackstageNavItem> = BackstagePage::NAV
-        .iter()
-        .map(|p| {
-            let item = BackstageNavItem::create(s(&word("backstage", p.label())));
-            if *p == BackstagePage::Options {
-                item.with_gap_before()
-            } else {
-                item
-            }
-        })
-        .collect();
-    Backstage::create(nav)
-        .with_active_item(st.page.index())
-        .with_on_nav_select(app.clone(), on_nav as BackstageOnNavSelectCallbackType)
-        .with_on_back(command(app, Command::CloseBackstage), on_command as ButtonOnClickCallbackType)
-        .with_content(content)
-        .dom()
+    content.with_id(ids::backstage_page(page.label()))
 }
+
+/// The row of `page` with `content` beside it: a click on the row runs the page's command (Save saves, Close closes the deck, Options
+/// opens the settings, any other page is shown).
+fn page_of(app: &RefAny, page: BackstagePage, content: Dom) -> Page {
+    let cmd = if page == BackstagePage::Close { Command::CloseDeck } else { Command::OpenBackstage(page) };
+    let row = Page::create(&name_of(page), page.icon(), content, command(app, cmd), on_command as ButtonOnClickCallbackType);
+    if page == BackstagePage::Options {
+        row.with_gap_before().with_terms(SETTINGS_TERMS)
+    } else {
+        row
+    }
+}
+
+/// The File pages for the app's state, as the body of the frame: the list of the pages and the selected one on a desktop, every page
+/// under its name on a phone. A desktop builds the content of the selected page only (the New page draws a card for every theme).
+#[must_use]
+pub fn backstage(app: &RefAny, st: &AppState, phone: bool) -> Dom {
+    let rows = BackstagePage::NAV.iter().map(|&p| page_of(app, p, Dom::create_div())).collect();
+    // the band's search line finds pages by their names and the names of their settings
+    let (mut pages, selected) = found_pages(rows, selected_row(st), st.bar.needle());
+    for (index, page) in pages.iter_mut().enumerate() {
+        if !phone && index != selected {
+            continue;
+        }
+        if let Some(&shown) = BackstagePage::NAV.iter().find(|p| name_of(**p) == page.name) {
+            page.content = content_of(app, st, shown);
+        }
+    }
+    pages_view(pages, selected, phone)
+}
+
+#[cfg(test)]
+#[path = "backstage_test.rs"]
+mod backstage_test;

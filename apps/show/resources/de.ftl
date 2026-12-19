@@ -162,6 +162,7 @@ azshow-info-theme = Design: { $theme } ({ $fonts })
 azshow-info-file = Datei: { $file }
 azshow-info-changed = Seit dem letzten Speichern geändert.
 azshow-info-saved = Gespeichert.
+azshow-close-deck = Diese Präsentation schließen
 azshow-export-pdf-about = Exportiert alle Folien als PDF nach show/exports/ (Deckkraft und Filtereffekte entfallen).
 azshow-create-pdf = PDF erstellen
 azshow-export-picture-about = Die aktuelle Folie als PNG-Bild in show/exports/ speichern. Dafür zuerst die Normalansicht öffnen.
