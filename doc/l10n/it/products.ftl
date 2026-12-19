@@ -2,7 +2,7 @@
 
 pp-ci-title = WASM CI - { -azlin }
 pp-ci-intro = Compilazione e test sui server, sui desktop e sui telefoni già a disposizione, con runner cloud solo come riserva.
-pp-ci-btn-1 = Scarica { -azlin } CI
+pp-ci-btn-1 = Scarica
 pp-ci-btn-2 = Documentazione
 pp-ci-f1-name = Installare con un solo comando
 pp-ci-f1-text = Il primo comando di questa pagina installa azci su questa macchina. Per leggere prima lo script, scaricarlo, leggerlo e poi eseguirlo.
@@ -43,7 +43,7 @@ hero-workspace-alt = AzWorkspace su un desktop e su un telefono: la panoramica c
 hero-storage-alt = AzCtl su un desktop con i server di un cluster e il loro stato, e AzDrive su un telefono con le unità a cui è collegato.
 hero-ci-runs-alt = La pagina Actions di un repository su un desktop e su un telefono: le esecuzioni del workflow, i job dell’ultima esecuzione e il log di un job.
 pp-storage-intro = Trasformare i propri server in archiviazione cifrata da usare o vendere, gestita da AzCtl mentre le chiavi restano sui dispositivi degli utenti.
-pp-storage-btn-1 = Scarica { -azlin } Control
+pp-storage-btn-1 = Scarica
 pp-storage-btn-2 = Versioni ISO
 pp-storage-downloads = Download
 pp-storage-f1-name = Individuare in anticipo i dischi in avaria

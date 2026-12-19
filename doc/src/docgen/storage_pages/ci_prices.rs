@@ -278,8 +278,9 @@ pub fn price_card_html() -> String {
     let mut cells = String::new();
     for size in SIZES {
         cells.push_str(&format!(
-            "<div class=\"sdk-price-tier\"><span class=\"sdk-price-cap\" translate=\"no\">{size} vCPU</span>\
+            "<div class=\"sdk-price-tier\"><span class=\"sdk-price-cap\" translate=\"no\">{size} {}</span>\
              <span class=\"sdk-price-mo\" translate=\"no\">{}</span></div>\n",
+            word("vcpu"),
             eur_html(EUR_PER_VCPU_MINUTE * f64::from(size), 4),
         ));
     }

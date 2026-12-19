@@ -78,6 +78,7 @@ pp-sdk-pay-methods = Accepted payment methods
 pp-ci-price-title = Prices
 pp-ci-price-intro = CI is sold at cost: you pay what the servers cost us. Prices are net, reverse charge for EU businesses.
 pp-ci-price-unit = per vCPU-minute
+pp-ci-vcpu = vCPU
 pp-ci-price-per-min = € / min
 pp-ci-price-basis = One server a month, shared out at 50% use:
 pp-ci-price-drive = Logs and artifacts stream straight into your team's Drive, so the CI machines stay small and are wiped after every job.
