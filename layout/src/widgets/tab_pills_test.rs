@@ -343,8 +343,9 @@ fn a_row_that_scrolls_fades_wide_at_its_end_and_its_last_pill_stands_past_the_fa
 fn a_double_hole_band_covers_both_gaps() {
     let band = band_of(DisplayPreset::DoubleHole, 360.0, 720.0);
     let dom = touch_header(6, 0).with_status_bar(band).dom();
-    // Three lanes of leather, the row, the two fades of each lane, two covers.
-    assert_eq!(dom.children.as_ref().len(), 3 + 1 + 3 * 2 + 2);
+    // One stretch of leather under the whole row (no seams at the cameras, R-027, R-030), the row, the fades at the row's two
+    // ends only (beside a camera the cover is the leather), two covers over the gaps.
+    assert_eq!(dom.children.as_ref().len(), 1 + 1 + 2 + 2);
 }
 
 #[test]

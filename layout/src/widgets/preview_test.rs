@@ -671,6 +671,7 @@ fn a_bottom_bars_grip_stands_between_the_title_and_the_buttons() {
     let kids = bar.children.as_ref();
     let grip = kids.iter().position(|k| has_class(k, PREVIEW_GRIP_CLASS)).expect("the grip is a child of the bar");
     let title = kids.iter().position(|k| text_of(k).contains("Preview")).expect("the title");
-    let button = kids.iter().position(|k| has_class(k, PREVIEW_HELP_CLASS)).expect("a button");
+    // a (?) button is its dialog's invoker, a few levels inside the bar's child
+    let button = kids.iter().position(|k| first(k, PREVIEW_HELP_CLASS).is_some()).expect("a button");
     assert!(title < grip && grip < button, "title {title}, grip {grip}, first button {button}");
 }
