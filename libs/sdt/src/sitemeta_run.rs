@@ -549,7 +549,9 @@ fn glob_ok(rd: &Rd<'_>, key: &str, list: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn glob_matches(pattern: &str, text: &str) -> bool {
+/// Whether a name of `ignore_query`, `bypass_query` or `allow_cookies` (a name, a prefix `name*` or a suffix `*name`) takes `text`.
+#[must_use]
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
     match (pattern.strip_suffix('*'), pattern.strip_prefix('*')) {
         (Some(prefix), _) => text.starts_with(prefix),
         (None, Some(suffix)) => text.ends_with(suffix),

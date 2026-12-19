@@ -36,9 +36,14 @@ fn store_of(dir: &TempDir) -> Store {
 
 /// A proxy with one decoded version of a site that has an app: `r/sites/HOST/versions/1-test`.
 fn version(dir: &TempDir, number: u64) -> Site {
+    version_of(dir, number, &wasix_text())
+}
+
+/// The same, with the `sdt.toml` `text`.
+fn version_of(dir: &TempDir, number: u64, text: &str) -> Site {
     let keys = keyset();
     let files: [(&str, &[u8]); 3] = [("index.php", b"<?php echo 1;"), ("static/a.css", b"body{}"), ("wp-config.php", b"<?php")];
-    let (bytes, _) = container_with(&keys, &wasix_text(), SITE, number, &files);
+    let (bytes, _) = container_with(&keys, text, SITE, number, &files);
     let folder = store_of(dir).versions_dir().join(format!("{number}-test"));
     crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
     Site::load(&folder).unwrap()
@@ -74,7 +79,15 @@ fn fake_runner(socket: &Path) -> Fake {
             reader.read_exact(&mut body).unwrap();
             let body = String::from_utf8_lossy(&body).to_string();
             let header = |name: &str| request.header(name).unwrap_or("-").to_string();
-            if request.header("X-Azrun-Site").is_some() {
+            if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
+                // A page that may be kept: no cookie, and a number that says how many requests reached the runner.
+                let count = {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(format!("{} {} cookie={}", request.method, request.target, header("Cookie")));
+                    seen.len()
+                };
+                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("page {count}").as_bytes());
+            } else if request.header("X-Azrun-Site").is_some() {
                 seen.lock().unwrap().push(format!(
                     "{} {} site={} version={} proto={} for={} host={} body={body}",
                     request.method,
@@ -364,4 +377,64 @@ fn a_version_that_is_starting_asks_for_a_look_within_a_second() {
     let mut last = String::new();
     assert!(sync(&store_of(&dir), &shared, 784_111_777, &mut last, &mut |line| panic!("said {line}")));
     assert_eq!(fake.seen().len(), 1, "a version that is starting is only looked at: {:?}", fake.seen());
+}
+
+/// Review of the trial (unit 7): `[app_cache]` keeps a page of the app for the visitors who are not logged in, answers it with `Age`,
+/// passes a login and a page with a cookie to the app, drops the pages when a request changes something, and gives a stale page while
+/// one request in the background asks for a new one.
+#[test]
+fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
+    let dir = TempDir::new("app");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\nstale_while_revalidate = \"10m\"\nignore_query = [\"utm_*\"]\nbypass = [\"/page/admin/*\"]\nallow_cookies = [\"azp-bucket\"]\n", wasix_text());
+    let site = version_of(&dir, 1, &text);
+    assert!(site.meta.as_ref().unwrap().app_cache.is_some());
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let shared = Arc::new(Shared::new(Some(site)));
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::clone(&shared));
+    let time = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
+    let clock_time = Arc::clone(&time);
+    let clock: Clock = Arc::new(move || clock_time.load(std::sync::atomic::Ordering::SeqCst));
+    let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let get = |target: &str, extra: &str| talk(addr, &format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n{extra}Connection: close\r\n\r\n"));
+
+    let first = get("/page/a?x=1", "");
+    assert!(first.starts_with("HTTP/1.1 200") && first.ends_with("page 1") && !first.contains("Age:"), "{first}");
+    let again = get("/page/a?x=1&utm_source=mail", "Cookie: azp-bucket=12\r\n");
+    assert!(again.ends_with("page 1") && again.contains("\r\nAge: 0\r\n"), "an ignored query key and an allowed cookie are the same page: {again}");
+    assert_eq!(fake.seen().len(), 1, "{:?}", fake.seen());
+    assert!(get("/page/a?x=1", "Cookie: wordpress_logged_in_1=me\r\n").ends_with("page 2"), "a login cookie reaches the app");
+    assert!(get("/page/a?x=1", "Authorization: Basic eDp5\r\n").ends_with("page 3"));
+    assert!(get("/page/admin/x", "").ends_with("page 4") && get("/page/admin/x", "").ends_with("page 5"), "a path of bypass is never kept");
+    assert!(get("/page/a?x=2", "").ends_with("page 6"), "another query is another page");
+    assert!(get("/", "").contains("Set-Cookie: app=1") && get("/", "").contains("Set-Cookie: app=1"));
+    let before = fake.seen().len();
+    assert_eq!(before, 8, "{:?}", fake.seen());
+    assert_eq!(shared.app_cache.size().0, 2);
+
+    let posted = talk(addr, &format!("POST /wp-comments-post.php HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"));
+    assert!(posted.starts_with("HTTP/1.1 200"), "{posted}");
+    assert_eq!(shared.app_cache.size().0, 0, "a change drops every page");
+    assert!(get("/page/a?x=1", "").ends_with("page 10"));
+
+    // After ttl the kept page is given with its age while one request in the background fetches the next one.
+    time.fetch_add(61, std::sync::atomic::Ordering::SeqCst);
+    let stale = get("/page/a?x=1", "");
+    assert!(stale.ends_with("page 10") && stale.contains("\r\nAge: 61\r\n"), "{stale}");
+    let mut fresh = String::new();
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(40));
+        fresh = get("/page/a?x=1", "");
+        if fresh.ends_with("page 11") {
+            break;
+        }
+    }
+    assert!(fresh.ends_with("page 11") && fresh.contains("\r\nAge: 0\r\n"), "{fresh} seen={:?}", fake.seen());
+    assert_eq!(fake.seen().len(), 11, "one refresh: {:?}", fake.seen());
+
+    stop.stop();
+    handle.join().unwrap();
 }

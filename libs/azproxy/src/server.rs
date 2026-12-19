@@ -55,12 +55,14 @@ pub struct Shared {
     /// files of that version, and the visitor's next requests may reach a proxy that has moved on ([`Shared::older`]).
     previous: RwLock<Option<Arc<Site>>>,
     picture: RwLock<Arc<Picture>>,
+    /// The answers of the app of the site that the proxy keeps (`[app_cache]`).
+    pub app_cache: crate::appcache::Cache,
 }
 
 impl Shared {
     #[must_use]
     pub fn new(site: Option<Site>) -> Shared {
-        Shared { site: RwLock::new(site.map(Arc::new)), previous: RwLock::new(None), picture: RwLock::new(Arc::new(Picture::default())) }
+        Shared { site: RwLock::new(site.map(Arc::new)), previous: RwLock::new(None), picture: RwLock::new(Arc::new(Picture::default())), app_cache: crate::appcache::Cache::default() }
     }
 
     #[must_use]

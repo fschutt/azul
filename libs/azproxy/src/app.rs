@@ -35,6 +35,7 @@ use azrun::{
 };
 
 use crate::{
+    appcache::{self, Look},
     config::DEFAULT_ROOT,
     http,
     rollout::{self, Chosen, Visit},
@@ -389,6 +390,26 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     };
     let Some(host) = host_of(&site) else { return };
     let live = claim.shared.get().map(|live| live.version);
+    // A page that the proxy keeps answers at once; a stale one starts one request in the background for a new one.
+    let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && cookies.is_empty());
+    let kept = rule.and_then(|rule| appcache::key(rule, &claim.request, site.version, secure).map(|key| (rule, key)));
+    if let Some((rule, key)) = &kept {
+        let cache = &claim.shared.app_cache;
+        match cache.look(rule, key, now) {
+            Look::Fresh { bytes, age } => {
+                let _ = wire.write_all(&appcache::with_age(&bytes, age));
+                return;
+            }
+            Look::Stale { bytes, age, refresh } => {
+                if refresh {
+                    refresh_in_background(claim, &site, &host, (*rule).clone(), key.clone(), address, secure, live, now);
+                }
+                let _ = wire.write_all(&appcache::with_age(&bytes, age));
+                return;
+            }
+            Look::Miss => {}
+        }
+    }
     let mut added: Vec<(String, String)> = site.always().to_vec();
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
     if between {
@@ -412,7 +433,49 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = WireWriter { wire: &cell };
     let link = Link::new(claim.socket.clone());
-    let _ = bridge::relay(&link, &claim.request, &mut reader, &mut writer, &passed);
+    let cap = kept.as_ref().map_or(0, |(rule, _)| usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX));
+    let mut keep = appcache::Keep::new(Some(&mut writer as &mut dyn Write), cap);
+    let relayed = bridge::relay(&link, &claim.request, &mut reader, &mut keep, &passed);
+    if let Some((rule, key)) = &kept {
+        if relayed.status == 200 && !relayed.refused && !keep.over {
+            let copy = std::mem::take(&mut keep.copy);
+            claim.shared.app_cache.store(rule, key, copy, now);
+        } else {
+            claim.shared.app_cache.release(key);
+        }
+    } else if appcache::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
+        claim.shared.app_cache.purge();
+    }
+}
+
+/// Asks the app for a new page of `key` in a thread of its own, with the request of this visitor and no body, and keeps the answer when it
+/// may be kept. At most one runs for a key at a time ([`Look::Stale`] says which request starts it).
+#[allow(clippy::too_many_arguments)]
+fn refresh_in_background(claim: &Claim, site: &Site, host: &str, rule: azlin_sdt::sitemeta_run::AppCache, key: appcache::Key, address: Option<IpAddr>, secure: bool, live: Option<u64>, now: u64) {
+    let shared = Arc::clone(&claim.shared);
+    let request = claim.request.clone();
+    let socket = claim.socket.clone();
+    let host = host.to_string();
+    let version = (live != Some(site.version)).then_some(site.version);
+    let wait = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(Duration::from_secs(65), |run| Duration::from_secs(run.limits.request_seconds.saturating_add(5)));
+    let mut added: Vec<(String, String)> = site.always().to_vec();
+    if secure {
+        added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
+    }
+    let spawned = std::thread::Builder::new().name("app-cache-refresh".to_string()).spawn(move || {
+        let passed = Passed { site: &host, version, peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), https: secure, body_cap: 0, wait, add_headers: &added, error_page: None };
+        let cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
+        let mut keep = appcache::Keep::new(None, cap);
+        let relayed = bridge::relay(&Link::new(socket), &request, &mut io::empty(), &mut keep, &passed);
+        if relayed.status == 200 && !relayed.refused && !keep.over {
+            shared.app_cache.store(&rule, &key, keep.copy, now);
+        } else {
+            shared.app_cache.release(&key);
+        }
+    });
+    if spawned.is_err() {
+        claim.shared.app_cache.release(&key);
+    }
 }
 
 #[cfg(test)]

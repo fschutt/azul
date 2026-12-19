@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Azrun
- * Description: The settings of this site for its app runner: the folder of the uploads, the file types, and the signal that tells the proxy a page changed.
+ * Description: The settings of this site for its app runner: the folder of the uploads and the file types.
  * License: GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  */
@@ -57,18 +57,3 @@ add_filter('rest_endpoints', function ($endpoints) {
     }
     return $endpoints;
 });
-
-// A page changed: write a line to the purge file, which the proxy reads to drop the answers it keeps.
-function azrun_purge($what)
-{
-    $dir = '/data/cache';
-    if (is_dir($dir) && is_writable($dir)) {
-        file_put_contents($dir . '/purge', $what . "\n", FILE_APPEND | LOCK_EX);
-    }
-}
-
-foreach (['save_post', 'deleted_post', 'trashed_post', 'comment_post', 'edit_comment', 'delete_comment', 'switch_theme', 'wp_update_nav_menu', 'customize_save_after', 'update_option_blogname', 'update_option_blogdescription'] as $azrun_hook) {
-    add_action($azrun_hook, function () {
-        azrun_purge('all');
-    });
-}

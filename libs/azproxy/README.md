@@ -85,6 +85,12 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   the higher `q` and `br` when they are equal. A `Range` of one span is a 206 with `Content-Range` and a span after the end is a 416.
   A matching `If-None-Match` is a 304. A page that declares `requires = ["cross-origin-isolation"]` gets
   `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every answer.
+* A site of the kind wasix with `[app_cache]` (`appcache.rs`): the proxy keeps the answer `200` of the app to a `GET` of a visitor who
+  is not logged in (no `Authorization`, only the cookies of `allow_cookies`, no path of `bypass`, no query key of `bypass_query`), when
+  it sets no cookie, is not `private`, `no-store` or `no-cache` and fits in `max_entry_kb`. The next visitors get it from memory with
+  an `Age` header for `ttl`; for `stale_while_revalidate` after it they get it while one request in the background asks the app for a
+  new one. A `POST`, `PUT` or `DELETE` that the app answers under 400 drops every page of the site, and so does a new version. The
+  keys ignore the query keys of `ignore_query`; a site keeps at most `max_mb` and `max_variants_per_path` keys of one path.
 * Visitors: the proxy answers at most `connections` requests at the same moment (1024 by default; the unit lets it open 65536
   files). One address (an IPv6 address by its /64) has no cap of its own by default, because offices and mobile carriers share one
   address; a lower `per-address` caps each address. The 503 for one request more names the setting. Behind a balancer, the setting
