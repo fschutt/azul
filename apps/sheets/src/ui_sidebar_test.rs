@@ -1,4 +1,4 @@
-//! What the sidebar lists: the open workbooks with their save dots and icons, the sheets, the names and the rail's quick access, and
+//! What the sidebar lists: the open workbooks with their save dots and icons, the sheets, the names, no tools, and
 //! the tags that tell the rows apart.
 
 use std::path::PathBuf;
@@ -126,66 +126,10 @@ fn the_tags_of_the_documents_the_sheets_and_the_names_never_meet() {
 }
 
 #[test]
-fn the_rails_quick_access_ends_with_the_chart_nearest_the_thumb() {
+fn the_sidebar_has_no_tools_the_formatting_is_the_ribbons() {
     let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
-    let quick = sidebar.quick_access.as_slice();
-    assert_eq!(quick.len(), 5, "fill, percent, undo, the function catalogue and the chart");
-    assert_eq!(quick.len(), QUICK.len());
-    assert_eq!(quick.first().map(|q| q.label.as_str()), Some("Fill color"));
-    assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Chart"));
-    assert!(quick.iter().all(|q| q.tag < 1000), "tags below the limit");
-}
-
-#[test]
-fn only_the_fill_shows_the_colour_it_applies_under_its_icon() {
-    let _words = crate::l10n::in_english();
-    let sidebar = build(&state(), &RefAny::new(()));
-    for (quick, action) in QUICK.iter().zip(sidebar.quick_access.as_slice()) {
-        assert_eq!(action.swatch.into_option().is_some(), quick.swatch().is_some(), "{quick:?}");
-    }
-    assert!(Quick::Fill.swatch().is_some());
-    assert!(Quick::Percent.swatch().is_none());
-}
-
-#[test]
-fn every_quick_action_has_its_own_tag_runs_the_ribbons_command_and_is_decoded_back() {
-    for (i, a) in QUICK.iter().enumerate() {
-        assert_eq!(Quick::of_tag(a.tag()), Some(*a));
-        assert!(a.key().starts_with("azsheets-quick-"));
-        for b in &QUICK[i + 1..] {
-            assert_ne!(a.tag(), b.tag());
-        }
-    }
-    assert_eq!(Quick::of_tag(0), None);
-    assert_eq!(Quick::Undo.action(), Action::Undo);
-    assert_eq!(Quick::Chart.action(), Action::Chart);
-    assert_eq!(Quick::Percent.action(), Action::FormatPercent);
-    assert_eq!(Quick::Fill.action(), Action::FillYellow);
-    assert_eq!(Quick::Function.action(), Action::InsertFunction, "the function catalogue left the band for the rail");
-}
-
-#[test]
-fn nothing_stands_twice_on_one_screen_no_quick_action_runs_the_sum_of_the_bands_quadrant() {
-    assert!(QUICK.iter().all(|quick| quick.action() != Action::AutoSum));
-}
-
-#[test]
-fn a_short_phone_keeps_the_last_quick_buttons_and_the_chart_stays_at_every_height() {
-    let _words = crate::l10n::in_english();
-    let note = azul_appkit::rail_budget_rules::RailNote::default();
-    let names = |budget: usize| -> Vec<String> {
-        azul_appkit::rail_budget::fit_to(build(&state(), &RefAny::new(())), 0, budget, "AzSheets", &note)
-            .quick_access
-            .as_slice()
-            .iter()
-            .map(|q| q.label.as_str().to_string())
-            .collect()
-    };
-    assert_eq!(names(5).len(), 5, "a Pixel 8 (five): all");
-    assert_eq!(names(3), ["Undo", "Insert function", "Chart"]);
-    assert_eq!(names(1), ["Chart"]);
-    assert!(names(0).is_empty());
+    assert!(sidebar.quick_access.as_slice().is_empty());
 }
 
 #[test]
@@ -250,4 +194,18 @@ fn the_sheets_end_with_the_row_that_adds_one_and_each_sheet_has_a_pen_that_opens
         }
     }
     assert!(sheet_of_tag(NEW_SHEET_TAG).is_none() && name_of_tag(NEW_SHEET_TAG).is_none(), "no sheet and no name has that tag");
+}
+
+#[test]
+fn a_selection_of_numbers_is_a_section_of_its_own_with_the_sum_and_a_row_of_it_does_nothing() {
+    let _words = crate::l10n::in_english();
+    let mut s = state();
+    let app = RefAny::new(());
+    assert!(!titles(&build(&s, &app)).iter().any(|t| t == "Selection"), "nothing selected, no section");
+    s.cache.snapshot.stats = crate::ops::SelectionStats { count: 2, numbers: 2, sum: 1250.0, min: Some(250.0), max: Some(1000.0) };
+    let sidebar = build(&s, &app);
+    let at = titles(&sidebar).iter().position(|t| t == "Selection").expect("the selection is a section");
+    let rows = rows_of(&sidebar, at);
+    assert!(rows.iter().any(|row| row.label.as_str().starts_with("Sum")), "the sum stands in it");
+    assert!(rows.iter().all(|row| row.tag == STATS_TAG && !row.is_rail_button()), "the rail keeps the workbooks only");
 }

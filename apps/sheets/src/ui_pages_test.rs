@@ -99,11 +99,13 @@ fn the_cells_stand_on_the_page_that_holds_them_and_an_empty_cell_has_no_node() {
 }
 
 #[test]
-fn pressing_a_chart_opens_it_in_the_sidebar() {
+fn pressing_a_chart_opens_it_in_the_drawer_and_the_sidebar_stays_as_it_was() {
     let mut s = state();
+    let before = s.sidebar;
     act(&mut s, 0, 0, Gesture::Pick);
     assert_eq!(s.chart_open, Some(s.charts[0].id));
-    assert_eq!(s.sidebar, azul::widgets::SidebarState::Expanded);
+    assert_eq!(s.panel, crate::Panel::Chart, "the drawer at the right of the grid");
+    assert_eq!(s.sidebar, before);
 }
 
 #[test]

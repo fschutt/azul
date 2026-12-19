@@ -183,18 +183,6 @@ pub fn stats_segments(stats: &SelectionStats) -> Vec<String> {
     out
 }
 
-/// The words at the end of the first line of the band: the statistics of the selection, on a phone only the sum (the line has the room
-/// of a few words there). Empty while the selection holds no cell to count.
-#[must_use]
-pub fn band_note(stats: &SelectionStats, phone: bool) -> String {
-    let mut segments = stats_segments(stats);
-    if phone {
-        // the sum is the last of them, and there is one only where there are numbers
-        return if stats.numbers > 0 { segments.pop().unwrap_or_default() } else { String::new() };
-    }
-    segments.join("  \u{b7}  ")
-}
-
 /// The width that fits the widest of `texts` at `font_px` (an estimate
 /// from the character count: the engine has no autofit and the grid's text
 /// is measured only at layout), clamped to 30..=600 px.

@@ -1,20 +1,18 @@
 //! The window's sidebar (azul's `Sidebar`), the one AzSheets shares with the other document apps: the OPEN WORKBOOKS (the tabs: each
 //! row is marked only when there is news, the sync pie of an unsaved workbook and the people glyph of a shared one; a "New or open" row after them), then the SHEETS of the shown workbook
 //! (each with a pen at its end that opens its quick actions, `ui_worksheet`, and a row with a plus that adds one) and the
-//! NAMES defined in it. Collapsed it is the 18 px rail: the open workbooks' icons at the top, the quick access (fill colour, percent,
-//! undo, the function catalogue, chart: the chart nearest to the thumb; the sum is in the Home band's quadrant and not offered twice) at
-//! the bottom, then the status slot (the shown workbook's save) and the toggle. A phone's rail holds as many quick buttons as its
-//! window's height leaves room for (`azul_appkit::rail_budget`).
+//! NAMES defined in it, and the statistics of the SELECTION. Collapsed it is the rail: the open workbooks' and the sheets' icons, then the
+//! status slot (the shown workbook's save) and the toggle. It has no tools: the formatting is the ribbon's, and on a phone the band's
+//! quadrant holds the chart, the functions, the percent format and the menu of the rest.
 //!
 //! What the rows are and how their tags are told apart is azlin-appkit's `docs` and the tags below; this file turns it into widgets and
 //! runs what the sidebar reports. UI only for the sync and the collaboration: the sync kit that would fill them is a TODO.
 
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
-    css::ColorU,
     str::String as AzString,
     widgets::{
-        Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarRow, SidebarSection, SidebarState,
+        Sidebar, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarState,
         SidebarSurface,
     },
 };
@@ -72,126 +70,24 @@ pub(crate) const fn name_of_tag(tag: usize) -> Option<usize> {
     }
 }
 
-/// The rail's quick access, in the order the rail shows it: the most used LAST, nearest to the thumb.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Quick {
-    /// A fill colour for the selection.
-    Fill,
-    /// The percent number format.
-    Percent,
-    Undo,
-    /// The function catalogue (Insert Function), moved here from the formula band.
-    Function,
-    /// The chart pane: options and a live preview, then insert.
-    Chart,
-}
-
-/// The quick access in the rail's order.
-pub(crate) static QUICK: [Quick; 5] = [Quick::Fill, Quick::Percent, Quick::Undo, Quick::Function, Quick::Chart];
-
-impl Quick {
-    /// The tag a tap reports (below 1000, one per action).
-    #[must_use]
-    pub(crate) const fn tag(self) -> usize {
-        match self {
-            Self::Fill => 1,
-            Self::Percent => 3,
-            Self::Undo => 4,
-            Self::Chart => 5,
-            Self::Function => 6,
-        }
-    }
-
-    /// The quick action a tag names.
-    #[must_use]
-    pub(crate) fn of_tag(tag: usize) -> Option<Self> {
-        QUICK.iter().copied().find(|quick| quick.tag() == tag)
-    }
-
-    /// The icon of its button (a Material name).
-    #[must_use]
-    pub(crate) const fn icon(self) -> &'static str {
-        match self {
-            Self::Fill => "format_color_fill",
-            Self::Percent => "percent",
-            Self::Undo => "undo",
-            Self::Chart => "insert_chart",
-            // the kit's fx glyph
-            Self::Function => "function",
-        }
-    }
-
-    /// The colour bar under the icon of a button that applies a colour: the colour it applies.
-    #[must_use]
-    pub(crate) fn swatch(self) -> Option<ColorU> {
-        match self {
-            Self::Fill => Some(ColorU::rgb(0xFF, 0xF2, 0xCC)),
-            _ => None,
-        }
-    }
-
-    /// The key of its words (its name and its tooltip).
-    #[must_use]
-    pub(crate) const fn key(self) -> &'static str {
-        match self {
-            Self::Fill => "azsheets-quick-fill",
-            Self::Percent => "azsheets-quick-percent",
-            Self::Undo => "azsheets-quick-undo",
-            Self::Chart => "azsheets-quick-chart",
-            Self::Function => "azsheets-quick-function",
-        }
-    }
-
-    /// What a tap runs: the command of the ribbon's button of the same name.
-    #[must_use]
-    pub(crate) const fn action(self) -> Action {
-        match self {
-            Self::Fill => Action::FillYellow,
-            Self::Percent => Action::FormatPercent,
-            Self::Undo => Action::Undo,
-            Self::Chart => Action::Chart,
-            Self::Function => Action::InsertFunction,
-        }
-    }
-}
-
-/// The rail's buttons.
-#[must_use]
-pub(crate) fn quick_access() -> Vec<SidebarQuickAction> {
-    QUICK
-        .iter()
-        .map(|quick| {
-            let action = SidebarQuickAction::create(label(quick.key()), quick.icon()).with_tag(quick.tag());
-            match quick.swatch() {
-                Some(swatch) => action.with_swatch(swatch),
-                None => action,
-            }
-        })
-        .collect()
-}
-
 /// The sidebar of the window, as the app's state asks for it (what the widgets need to know of the window itself is added by
 /// [`sidebar`]).
 #[must_use]
 pub(crate) fn build(s: &AppState, app: &RefAny) -> Sidebar {
     let mut sidebar = Sidebar::create()
         .with_section(docs_ui::documents_section(&s.doc_rows(), DOC_ICON, UNTITLED))
-        .with_quick_access(quick_access())
         .with_label(label("azsheets-sidebar-label"))
         .with_state(s.sidebar)
         .with_surface(SidebarSurface::Theme)
         .with_dom_id(ids::SIDEBAR)
         .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    // a desktop shows the open chart at the top of the sidebar (a phone's chart is in the drawer, `ui_pane`)
-    if !s.phone {
-        if let Some(view) = crate::ui_chart::sidebar_view(s, app) {
-            sidebar = sidebar.with_header(view);
-        }
-    }
     if let Some(section) = sheets_section(s) {
         sidebar = sidebar.with_section(section);
     }
     if let Some(section) = names_section(s) {
+        sidebar = sidebar.with_section(section);
+    }
+    if let Some(section) = selection_section(s) {
         sidebar = sidebar.with_section(section);
     }
     sidebar
@@ -248,6 +144,19 @@ fn names_section(s: &AppState) -> Option<SidebarSection> {
     (!rows.is_empty()).then(|| SidebarSection::create(label("azsheets-names-title")).with_rows(rows))
 }
 
+/// The SELECTION section: the average, the count and the sum of the selected cells, one in a row. `None` while the selection holds
+/// no cell to count.
+fn selection_section(s: &AppState) -> Option<SidebarSection> {
+    let rows: Vec<SidebarRow> = crate::model::stats_segments(&s.cache.snapshot.stats)
+        .into_iter()
+        .map(|text| SidebarRow::create(AzString::from(text)).with_in_rail(false).with_tag(STATS_TAG))
+        .collect();
+    (!rows.is_empty()).then(|| SidebarSection::create(label("azsheets-selection-title")).with_rows(rows))
+}
+
+/// The tag of the rows of the SELECTION section: they show a value and run no command.
+const STATS_TAG: usize = usize::MAX;
+
 /// The drawer of a phone closes once something was chosen in it; a desktop keeps its sidebar.
 fn after_choice(s: &mut AppState) {
     if s.phone && s.sidebar == SidebarState::Expanded {
@@ -281,6 +190,9 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
 
 /// A row of the app's own was chosen: a sheet is shown, a name is gone to.
 fn on_own_row(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, tag: usize) {
+    if tag == STATS_TAG {
+        return;
+    }
     if tag == NEW_SHEET_TAG {
         crate::act(info, app, s, Action::InsertSheet);
         after_choice(s);
@@ -313,15 +225,8 @@ fn on_own_row(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, tag: usiz
     }
 }
 
-/// Every report of the sidebar: a workbook chosen, its collaboration icon or its pie, a long press, a sheet, a name, the toggle, a
-/// quick-access button.
+/// Every report of the sidebar: a workbook chosen, its collaboration icon or its pie, a long press, a sheet, a name, the toggle.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
-    if event.kind == SidebarEventKind::QuickAction {
-        return match Quick::of_tag(event.tag) {
-            Some(quick) => crate::with_app(&mut data, &mut info, |info, app, s| crate::act(info, app, s, quick.action())),
-            None => Update::DoNothing,
-        };
-    }
     if let Some(doc_event) = docs_ui::doc_event(&event) {
         return on_doc_event(&mut data, &mut info, doc_event);
     }

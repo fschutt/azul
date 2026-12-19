@@ -420,6 +420,8 @@ pub struct AppState {
     pub sheet_book: Option<String>,
     /// The worksheet whose quick actions are open in an action sheet (the pen of its row, a long press on it, on a phone).
     pub sheet_menu: Option<u32>,
+    /// The menu of the quadrant's dots is open (on a phone).
+    pub more_menu: bool,
     /// Save As renames, `(old id, new id)`, newest last: a reply that was on its way under the old id (`AppState::current_id`).
     pub renamed: Vec<(String, String)>,
     /// The size the person dragged the pane to (0: the default).
@@ -523,6 +525,7 @@ impl AppState {
             phone: false,
             sheet_book: None,
             sheet_menu: None,
+            more_menu: false,
             renamed: Vec::new(),
             pane_size: 0.0,
             charts: Vec::new(),
@@ -2148,8 +2151,10 @@ pub enum Action {
     CommitEdit,
     /// The cross of the File band: give up what is typed.
     CancelEdit,
-    /// The dots of the File band: the File pages (the backstage).
+    /// The File pages (the backstage).
     FilePages,
+    /// The dots of a phone's quadrant: the menu of the commands that have no button of their own (`ui_sheet::more_sheet`).
+    MoreMenu,
     /// The chart pane's Export as PDF: the chart of the selected range on a page.
     ExportChartPdf,
 }
@@ -2545,25 +2550,43 @@ fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
             .with_on_text(reporting(which), on_field_text as TextInputOnTextInputCallbackType)
             .with_on_key(reporting(which), on_field_key as TextInputOnVirtualKeyDownCallbackType)
     };
-    let idle = (!editing).then_some("azsheets-not-editing");
     let band = HomeBand::create(
         ids::FORMULA_ROW.as_str(),
-        Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox).with_note(&model::band_note(&s.cache.snapshot.stats, phone))),
+        Row::Edit(binding(ids::NAME_BOX.as_str(), &range, "azsheets-name-box", Field::NameBox)),
         Row::Edit(binding(ids::FORMULA.as_str(), &formula, "azsheets-formula-bar", Field::Formula)),
         azul_appkit::command_bar::command_bar::<AppState>(app, s, window_width),
     )
-    .with_buttons(vec![
-        band_icon(app, "check", "azsheets-enter-edit", Action::CommitEdit, idle, phone),
-        band_icon(app, "close", "azsheets-cancel-edit", Action::CancelEdit, idle, phone),
-        band_icon(app, "functions", "azsheets-autosum", Action::AutoSum, None, phone),
-        band_icon(app, "more_horiz", "azsheets-file-pages", Action::FilePages, None, phone),
-    ])
+    .with_buttons(quadrant(app, editing, phone))
     .with_phone(phone);
     if phone {
         band.dom()
     } else {
         band.with_width(azul_appkit::home_band::LEAD_PX).dom()
     }
+}
+
+/// The four buttons of a phone's quadrant. While no cell is edited: the chart of the selection, the function catalogue, the percent format
+/// and the menu of the rest ([`ui_sheet::more_sheet`]). While a cell is edited: Enter, Cancel, the sum and the same menu.
+pub(crate) fn quadrant_actions(editing: bool) -> [(&'static str, &'static str, Action); 4] {
+    if editing {
+        [
+            ("check", "azsheets-enter-edit", Action::CommitEdit),
+            ("close", "azsheets-cancel-edit", Action::CancelEdit),
+            ("functions", "azsheets-sum", Action::AutoSum),
+            ("more_horiz", "azsheets-more", Action::MoreMenu),
+        ]
+    } else {
+        [
+            ("insert_chart", "azsheets-chart", Action::Chart),
+            ("functions", "azsheets-insert-function", Action::InsertFunction),
+            ("percent", "azsheets-percent", Action::FormatPercent),
+            ("more_horiz", "azsheets-more", Action::MoreMenu),
+        ]
+    }
+}
+
+fn quadrant(app: &RefAny, editing: bool, phone: bool) -> Vec<Dom> {
+    quadrant_actions(editing).into_iter().map(|(icon, key, action)| band_icon(app, icon, key, action, None, phone)).collect()
 }
 
 /// The functions whose name starts with what is typed in the cell (the autocomplete), as a row of links above the grid; `None`
@@ -3169,7 +3192,10 @@ fn grid_event(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, event: Ce
     match event.kind {
         CellGridEventKind::Select | CellGridEventKind::Drag | CellGridEventKind::Scroll => {
             if before.ranges.as_ref() != s.view.ranges.as_ref() {
-                // The status bar's statistics are the engine's.
+                if event.kind == CellGridEventKind::Select {
+                    follow_selection_with_chart(s);
+                }
+                // The statistics of the selection are the engine's.
                 send(info, app, s, Command::Fetch, Pending::Other, Post::None);
             } else {
                 fetch_if_needed(info, app, s);
@@ -3584,6 +3610,7 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         }
         Action::CancelEdit => cancel_edit(s),
         Action::FilePages => backstage_pane(info, app, s, 0),
+        Action::MoreMenu => s.more_menu = true,
         Action::ExportChartPdf => export_chart_pdf(info, app, s),
         Action::Chart => match ui_chart::open_or_add(s) {
             Some(id) => show_chart(s, id),
@@ -3812,18 +3839,49 @@ fn set_chart_range(s: &mut AppState, text: &str) {
     }
 }
 
-/// Opens the view of chart `id`: the drawer of a phone, the top of the sidebar of a desktop.
+/// While the chart drawer is open, a new selection of at least two cells with a number among them becomes the open chart's data range
+/// (one Undo step: `edit_charts`); a single cell, or cells without a number, change no chart. The drawer stays open.
+pub(crate) fn follow_selection_with_chart(s: &mut AppState) {
+    if s.panel != Panel::Chart {
+        return;
+    }
+    let Some(id) = s.chart_open else {
+        return;
+    };
+    if charts::find(&s.charts, id).map_or(true, |c| c.sheet != s.sheet) {
+        return;
+    }
+    let area = s.current_area();
+    if area.width.max(1) * area.height.max(1) < 2 {
+        return;
+    }
+    // a look at the first rows and columns is enough to know whether the cells hold numbers
+    let rows = area.row..area.row + area.height.clamp(1, 200);
+    let has_number = rows.into_iter().any(|row| {
+        (area.column..area.column + area.width.clamp(1, 50)).any(|column| s.cache.input(row, column).trim().parse::<f64>().is_ok())
+    });
+    if !has_number {
+        return;
+    }
+    s.edit_charts(|charts| {
+        if let Some(spec) = charts::find_mut(charts, id) {
+            spec.first_row = area.row;
+            spec.first_column = area.column;
+            spec.last_row = area.row + area.height.max(1) - 1;
+            spec.last_column = area.column + area.width.max(1) - 1;
+        }
+    });
+}
+
+/// Opens the view of chart `id` in the drawer of the window: at the right of a desktop's grid, at the bottom of a phone.
 pub(crate) fn show_chart(s: &mut AppState, id: u32) {
     s.chart_open = Some(id);
     s.chart_range = None;
-    if s.phone {
-        s.panel = Panel::Chart;
-        // The drawer opens at 60 % of the window height the first time. The default peek is too short to show the chart.
-        if s.pane_size <= 0.0 {
-            s.pane_size = (s.window.1 * 0.6).round();
-        }
-    } else {
-        s.sidebar = SidebarState::Expanded;
+    // the chart has the drawer of the window: at the right of a desktop's grid, at the bottom of a phone
+    s.panel = Panel::Chart;
+    // A phone's drawer opens at 60 % of the window height the first time. The default peek is too short to show the chart.
+    if s.phone && s.pane_size <= 0.0 {
+        s.pane_size = (s.window.1 * 0.6).round();
     }
 }
 

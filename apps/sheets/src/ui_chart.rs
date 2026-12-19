@@ -19,11 +19,10 @@
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CallbackInfo, CheckBoxOnToggleCallbackType, RefAny, SegmentedOnChangeCallbackType,
-        TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType, Update,
+        ButtonOnClickCallbackType, CallbackInfo, CheckBoxOnToggleCallbackType, RefAny, SegmentedOnChangeCallbackType, Update,
     },
     css::ColorU,
-    dom::{AccessibilityInfo, AccessibilityRole, Dom},
+    dom::Dom,
     str::String as AzString,
     vec::{ChartPointVec, StringVec},
     widgets::{
@@ -31,7 +30,7 @@ use azul::{
     },
 };
 use azul_appkit::{
-    edit_line::{bare_icon_button, plain_key, plain_toggle, EditLine, EditLineSize},
+    edit_line::{bare_icon_button, plain_toggle},
     l10n::{label, t, t_args, Arg},
 };
 
@@ -39,7 +38,7 @@ use crate::{
     chart_data,
     charts::{self, ChartSpec, KIND_NAMES, PALETTES},
     engine::CellArea,
-    ids, on_field_key, on_field_text, range_text, with_app, AppState, Field, FieldRef,
+    ids, with_app, AppState,
 };
 
 /// The chart types, in the order of [`KIND_NAMES`]: what each draws, the key of its name and its icon.
@@ -76,24 +75,26 @@ pub(crate) fn kind_of(spec: &ChartSpec) -> ChartKind {
     KINDS[spec.kind_index()].0
 }
 
-/// The size of the chart in the view, in px: the drawer of a phone takes the width of the window beside the rail, the sidebar of a desktop its
-/// own width.
+/// The size of the chart in the drawer, in px: the width of the drawer less its padding (a phone's drawer is as wide as the window, a
+/// desktop's as wide as the person left it), and three fifths of that for the height.
 #[must_use]
 pub(crate) fn chart_size(s: &AppState) -> (f32, f32) {
-    if s.phone {
-        let width = (s.window.0 - 2.0 * PANE_PADDING).clamp(240.0, 520.0);
-        (width, (width * 0.6).round())
+    let room = if s.phone {
+        s.window.0
+    } else if s.pane_size > 0.0 {
+        s.pane_size
     } else {
-        (SIDEBAR_CHART_WIDTH, SIDEBAR_CHART_HEIGHT)
-    }
+        DRAWER_WIDTH_DEFAULT
+    };
+    let width = (room - 2.0 * PANE_PADDING).clamp(240.0, 720.0);
+    (width, (width * 0.6).round())
 }
 
-/// The sidebar of a desktop is 280 px wide: the chart takes its width less the padding.
-const SIDEBAR_CHART_WIDTH: f32 = 252.0;
-const SIDEBAR_CHART_HEIGHT: f32 = 190.0;
+/// The width a desktop's drawer opens with, in px (azul's `PREVIEW_WIDTH_DEFAULT`).
+const DRAWER_WIDTH_DEFAULT: f32 = 320.0;
 
 /// The room the view keeps around its content, in pixels.
-const PANE_PADDING: f32 = 8.0;
+const PANE_PADDING: f32 = 12.0;
 
 /// The range of the chart as the area the engine knows.
 #[must_use]
@@ -271,17 +272,8 @@ fn types_row(app: &RefAny, spec: &ChartSpec, phone: bool) -> Dom {
 }
 
 /// The cross that closes the view.
-fn close_key(app: &RefAny, spec: &ChartSpec) -> Dom {
-    bare_icon_button(
-        "close",
-        label("azsheets-close"),
-        change_ref(app, spec.id, Change::Close),
-        on_button as ButtonOnClickCallbackType,
-        None,
-        None,
-        20,
-        "flex-grow: 0; flex-shrink: 0; margin-left: 4px; min-width: 34px; min-height: 34px;",
-    )
+fn close_key(app: &RefAny, spec: &ChartSpec, phone: bool) -> Dom {
+    azul_appkit::drawer::close_button("azsheets-close", change_ref(app, spec.id, Change::Close), on_button as ButtonOnClickCallbackType, phone)
 }
 
 /// The header of the view. On a desktop: the chart types (the selected one marked) and the cross that closes it. On a phone the grip of the
@@ -290,39 +282,26 @@ fn close_key(app: &RefAny, spec: &ChartSpec) -> Dom {
 pub(crate) fn header(s: &AppState, app: &RefAny) -> Option<Dom> {
     let spec = charts::find(&s.charts, s.chart_open?)?;
     if s.phone {
-        return Some(close_key(app, spec));
+        return Some(close_key(app, spec, s.phone));
     }
     Some(
         Dom::create_div()
             .with_css("display: flex; flex-direction: row; align-items: center; flex-grow: 1; min-width: 0px;")
             .with_child(types_row(app, spec, false))
-            .with_child(close_key(app, spec)),
+            .with_child(close_key(app, spec, s.phone)),
     )
 }
 
-/// A line of the options: its name and its control; in a narrow drawer the control stands under the name.
-fn option_row(name: &str, control: Dom) -> Dom {
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin: 4px 0px;")
-        .with_child(Dom::create_p_with_text(label(name)).with_css("margin: 0px 10px 0px 0px; font-size: 0.8rem; min-width: 56px;"))
-        .with_child(control)
-}
-
-/// A check box and its words. The box has the name for a screen reader; the words beside it are for the eye, so it is not read twice.
-fn check(app: &RefAny, spec: &ChartSpec, change: Change, name: &str, on: bool) -> Dom {
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; margin: 3px 12px 3px 0px;")
-        .with_child(
-            CheckBox::create(on)
-                .with_on_toggle(change_ref(app, spec.id, change), on_check as CheckBoxOnToggleCallbackType)
-                .with_accessibility_name(label(name))
-                .dom(),
-        )
-        .with_child(
-            Dom::create_p_with_text(label(name))
-                .with_css("margin: 0px 0px 0px 6px; font-size: 0.8rem;")
-                .with_accessibility_info(AccessibilityInfo::named(AzString::from(""), AccessibilityRole::Nothing)),
-        )
+/// A check box in a line of its own: the words at the left, the box at the right end.
+fn check(app: &RefAny, spec: &ChartSpec, change: Change, name: &str, on: bool, phone: bool) -> Dom {
+    azul_appkit::drawer::option_row(
+        name,
+        CheckBox::create(on)
+            .with_on_toggle(change_ref(app, spec.id, change), on_check as CheckBoxOnToggleCallbackType)
+            .with_accessibility_name(label(name))
+            .dom(),
+        phone,
+    )
 }
 
 /// The buttons of the colour schemes, the chosen one ringed.
@@ -349,19 +328,6 @@ fn palette_row(app: &RefAny, spec: &ChartSpec) -> Dom {
     row
 }
 
-/// The line of the data range: the colon form with its pen, edited in place (Enter gives the chart the range typed).
-fn range_line(s: &AppState, app: &RefAny, spec: &ChartSpec) -> Dom {
-    let typed = s.chart_range.clone().unwrap_or_else(|| range_text(area_of(spec)));
-    let field = RefAny::new(FieldRef { app: app.clone(), field: Field::ChartRange });
-    EditLine::create(ids::CHART_RANGE.as_str(), &typed, "azsheets-chart-data-range")
-        .with_monospace(true)
-        .with_size(EditLineSize::Small)
-        .with_pencil(true)
-        .with_on_text(field.clone(), on_field_text as TextInputOnTextInputCallbackType)
-        .with_on_key(field, on_field_key as TextInputOnVirtualKeyDownCallbackType)
-        .dom(false)
-}
-
 /// The body of the view: the chart, then the options that belong to it.
 #[must_use]
 pub(crate) fn body(s: &AppState, app: &RefAny) -> Option<Dom> {
@@ -386,49 +352,26 @@ pub(crate) fn body(s: &AppState, app: &RefAny) -> Option<Dom> {
             )));
         }
     }
-    view.add_child(range_line(s, app, spec));
-    view.add_child(option_row("azsheets-chart-colors", palette_row(app, spec)));
-    view.add_child(option_row(
+    view.add_child(azul_appkit::drawer::option_row("azsheets-chart-colors", palette_row(app, spec), s.phone));
+    view.add_child(azul_appkit::drawer::option_row(
         "azsheets-chart-grouping",
         Segmented::create(crate::strs(["azsheets-chart-by-columns", "azsheets-chart-by-rows"]))
             .with_selected_index(usize::from(spec.by_rows))
             .with_on_change(change_ref(app, spec.id, Change::ByRows(false)), on_grouping as SegmentedOnChangeCallbackType)
             .dom(),
+        s.phone,
     ));
-    let mut toggles = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center;");
-    toggles.add_child(check(app, spec, Change::Legend(!spec.legend), "azsheets-chart-legend", spec.legend));
+    view.add_child(check(app, spec, Change::Legend(!spec.legend), "azsheets-chart-legend", spec.legend, s.phone));
     // the axes belong to the types that have them: a pie has none, so it has no gridlines to switch
     if spec.has_axes() {
-        toggles.add_child(check(app, spec, Change::Grid(!spec.grid), "azsheets-chart-gridlines", spec.grid));
+        view.add_child(check(app, spec, Change::Grid(!spec.grid), "azsheets-chart-gridlines", spec.grid, s.phone));
     }
-    view.add_child(toggles);
-    view.add_child(plain_key(
-        "display: flex; flex-direction: row; align-items: center; flex-grow: 0; align-self: flex-start; margin-top: 6px; padding: 4px 8px; \
-         border: 1px solid transparent; border-radius: 4px; background: transparent; color: system:text; \
-         :hover { background: rgba(0, 0, 0, 0.07); }",
-        label("azsheets-chart-delete"),
+    view.add_child(azul_appkit::drawer::delete_button(
+        "azsheets-chart-delete",
         change_ref(app, spec.id, Change::Delete),
         on_button as ButtonOnClickCallbackType,
-        vec![
-            Dom::create_icon("delete").with_css("font-size: 18px; margin-right: 6px;"),
-            Dom::create_span_with_text(label("azsheets-chart-delete")),
-        ],
     ));
     Some(view)
-}
-
-/// The view as the sidebar of a desktop holds it: the header and the body, under each other.
-#[must_use]
-pub(crate) fn sidebar_view(s: &AppState, app: &RefAny) -> Option<Dom> {
-    let header = header(s, app)?;
-    let body = body(s, app)?;
-    Some(
-        Dom::create_div()
-            .with_id(ids::CHART_VIEW)
-            .with_css("display: flex; flex-direction: column; flex-grow: 0; min-width: 0px; padding: 6px 4px 8px 4px;")
-            .with_child(header)
-            .with_child(body),
-    )
 }
 
 /// The chart view on `sheet` anchored where the person stands: what the quick action and Insert > Chart do. The chart anchored at the active

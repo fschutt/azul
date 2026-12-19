@@ -16,7 +16,7 @@
 //!
 //! - The LEFT sidebar (`ui_sidebar`) lists the open workbooks (save dot on the icon, collaboration icon), the sheets of the shown one
 //!   (each with a pen that opens its quick actions, `ui_worksheet`, and a row with a plus that adds one) and its names; collapsed it is
-//!   the 18 px rail with the quick access (fill, sum, percent, undo, chart) at the bottom, where the thumb is.
+//!   the rail of the workbooks' and the sheets' icons, without tools.
 //! - The tab strip is the title bar. File (tab 0) holds the selected range and the formula (`band` in `lib.rs`), then Home, Insert,
 //!   Formulas, Data, View. On a phone the strip stands IN the status bar's band, round the camera cutout.
 //! - The body is the grid, and above it the name of a sheet while one is renamed. No standing Preview: the pane (`ui_pane`) is opened
@@ -53,7 +53,7 @@ pub(crate) fn workbook_frame(s: &AppState, app: &RefAny, info: &LayoutCallbackIn
         body,
         footer,
         ui_pane::pane(s, app),
-        ui_sheet::sheet(s, app, phone),
+        ui_sheet::sheet(s, app, phone).or_else(|| ui_sheet::more_sheet(s, app, phone)),
         ids::FRAME,
     );
     // Ctrl or Cmd and F take the keyboard to the search bar of the Home tab: the one shortcut of the bar

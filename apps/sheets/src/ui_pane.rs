@@ -7,7 +7,7 @@ use azul::{
     callbacks::{ButtonOnClickCallbackType, CallbackInfo, PreviewOnEventCallbackType, RefAny, Update},
     dom::Dom,
     str::String as AzString,
-    widgets::{Button, Preview, PreviewEvent},
+    widgets::{Preview, PreviewEvent},
 };
 use azul_appkit::l10n::label;
 
@@ -18,11 +18,7 @@ use crate::{ids, ui_chart, AppState, Panel};
 pub(crate) fn pane(s: &AppState, app: &RefAny) -> Option<Preview> {
     let (title, content) = crate::panel_content(s, app)?;
     // the pane never closes itself: the cross is the app's
-    let close = Button::create(AzString::from(""))
-        .with_icon(AzString::from("close"))
-        .with_on_click(app.clone(), crate::on_panel_close as ButtonOnClickCallbackType)
-        .dom()
-        .with_accessibility_name(label("azsheets-close"));
+    let close = azul_appkit::drawer::close_button("azsheets-close", app.clone(), crate::on_panel_close as ButtonOnClickCallbackType, s.phone);
     // the drawer of a chart has the chart's types in the place of its title, and its own cross
     let (title, header_end) = if s.panel == Panel::Chart {
         (AzString::from(""), ui_chart::header(s, app).unwrap_or(close))

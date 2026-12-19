@@ -180,17 +180,20 @@ fn the_range_is_written_with_a_colon() {
 }
 
 #[test]
-fn a_phones_chart_takes_the_width_beside_the_rail_and_a_desktops_keeps_the_width_of_the_sidebar() {
+fn a_phones_chart_takes_the_width_of_the_window_and_a_desktops_the_width_of_its_drawer() {
     let _words = crate::l10n::in_english();
     let mut s = state_with(Vec::new());
-    assert_eq!(chart_size(&s), (SIDEBAR_CHART_WIDTH, SIDEBAR_CHART_HEIGHT), "a desktop");
+    assert_eq!(chart_size(&s), (296.0, 178.0), "a desktop's drawer at its first width, less the padding");
+    s.pane_size = 500.0;
+    assert_eq!(chart_size(&s), (476.0, 286.0), "a drawer the person widened");
+    s.pane_size = 0.0;
     s.phone = true;
     s.window = (383.0, 915.0);
-    assert_eq!(chart_size(&s), (367.0, 220.0), "the width less the padding, at the proportions of a wide chart");
+    assert_eq!(chart_size(&s), (359.0, 215.0), "the width less the padding, at the proportions of a wide chart");
     s.window = (100.0, 915.0);
     assert_eq!(chart_size(&s).0, 240.0, "never narrower than a chart can be read");
     s.window = (3000.0, 915.0);
-    assert_eq!(chart_size(&s).0, 520.0, "never wider than the drawer is worth");
+    assert_eq!(chart_size(&s).0, 720.0, "never wider than a chart is worth");
 }
 
 #[test]
@@ -214,4 +217,25 @@ fn a_change_of_a_control_and_a_new_chart_are_steps_of_undo_and_the_engine_is_not
     assert!(s.charts.is_empty(), "so is the workbook without the chart");
     assert!(!s.chart_turn(&crate::worker::Command::Redo));
     assert_eq!(s.charts.len(), 1);
+}
+
+#[test]
+fn the_open_chart_takes_a_new_selection_of_numbers_and_a_single_cell_changes_nothing() {
+    let mut s = state_with_table();
+    let id = open_or_add(&mut s).expect("a chart at the active cell");
+    crate::show_chart(&mut s, id);
+    let select = |s: &mut AppState, from: (i32, i32), to: (i32, i32)| {
+        let first = crate::to_cell(crate::engine::CellAddr::new(0, from.0, from.1));
+        let last = crate::to_cell(crate::engine::CellAddr::new(0, to.0, to.1));
+        s.view.ranges = azul::vec::CellGridRangeVec::from_vec(vec![azul::widgets::CellGridRange { first, last }]);
+    };
+    select(&mut s, (2, 2), (4, 2));
+    crate::follow_selection_with_chart(&mut s);
+    let spec = charts::find(&s.charts, id).expect("the chart");
+    assert_eq!((spec.first_row, spec.first_column, spec.last_row, spec.last_column), (2, 2, 4, 2));
+    select(&mut s, (1, 1), (1, 1));
+    crate::follow_selection_with_chart(&mut s);
+    let spec = charts::find(&s.charts, id).expect("the chart");
+    assert_eq!((spec.first_row, spec.last_row), (2, 4), "one cell changes no chart");
+    assert_eq!(s.panel, crate::Panel::Chart, "the drawer stays open");
 }

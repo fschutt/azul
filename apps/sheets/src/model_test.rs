@@ -22,14 +22,10 @@ fn numbers_are_grouped_and_trimmed() {
 }
 
 #[test]
-fn a_selection_says_its_numbers_at_the_end_of_the_first_line_of_the_band() {
+fn a_selection_says_its_numbers_as_the_segments_of_the_sidebar_section() {
     let stats = SelectionStats { count: 4, numbers: 3, sum: 15.0, min: Some(4.0), max: Some(6.0) };
     let _words = crate::l10n::in_english();
     assert_eq!(stats_segments(&stats), vec!["Average: 5", "Count: 4", "Sum: 15"]);
-    assert_eq!(band_note(&stats, false), "Average: 5  \u{b7}  Count: 4  \u{b7}  Sum: 15");
-    assert_eq!(band_note(&stats, true), "Sum: 15", "a phone's line has the room of one");
     let text_only = SelectionStats { count: 1, ..SelectionStats::default() };
     assert!(stats_segments(&text_only).is_empty(), "one text cell: no segment to show");
-    assert_eq!(band_note(&text_only, false), "");
-    assert_eq!(band_note(&text_only, true), "");
 }
