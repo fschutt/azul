@@ -1,0 +1,18 @@
+OCaml 4.14.5 for WASIX (wasixcc 0.4.7, wasm EH): the debugger's checkpoint.
+
+The same change as 5.5.2-0001: runtime/debugger.c forks for an ocamldebug
+checkpoint, and under wasm exceptions the WASIX libc has no fork().  Under
+__wasi__ REQ_CHECKPOINT takes the _WIN32 branch, a fatal error.  It runs
+only when ocamldebug drives the program over CAML_DEBUG_SOCKET.
+
+--- a/runtime/debugger.c
++++ b/runtime/debugger.c
+@@ -431,7 +431,7 @@
+       restore_instruction(pc_from_pos(frag, pos));
+       break;
+     case REQ_CHECKPOINT:
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__wasi__)
+       i = fork();
+       if (i == 0) {
+         close_connection();     /* Close parent connection. */

@@ -1,0 +1,34 @@
+OCaml 5.5.2 for WASIX (wasixcc 0.4.7, wasm EH): no alternate signal stack.
+
+runtime/signals.c installs an alternate signal stack per domain with
+sigaltstack() and removes it with SS_DISABLE.  WASIX has no SS_DISABLE, so
+the runtime did not compile.  Under __wasi__ caml_init_signal_stack returns
+a plain malloc'd block (its callers treat NULL as fatal) and installs
+nothing; caml_free_signal_stack frees it.
+
+--- a/runtime/signals.c
++++ b/runtime/signals.c
+@@ -577,7 +577,11 @@
+ 
+ void * caml_init_signal_stack(void)
+ {
+-#ifdef POSIX_SIGNALS
++#if defined(POSIX_SIGNALS) && defined(__wasi__)
++  /* WASIX has no usable sigaltstack (no SS_DISABLE).  A plain block keeps
++     the callers' non-NULL checks; no alternate stack is installed. */
++  return malloc(caml_sigstksz());
++#elif defined(POSIX_SIGNALS)
+   stack_t stk;
+   stk.ss_flags = 0;
+   stk.ss_size = caml_sigstksz();
+@@ -613,7 +617,9 @@
+ 
+ void caml_free_signal_stack(void * signal_stack)
+ {
+-#ifdef POSIX_SIGNALS
++#if defined(POSIX_SIGNALS) && defined(__wasi__)
++  free(signal_stack);
++#elif defined(POSIX_SIGNALS)
+   stack_t stk, disable;
+   disable.ss_flags = SS_DISABLE;
+   disable.ss_sp = NULL;  /* not required but avoids a valgrind false alarm */

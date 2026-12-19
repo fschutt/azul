@@ -1,0 +1,30 @@
+Zig 0.17.1 as a wasm32-wasi program: find the cwd preopen by name.
+
+src/main.zig asserted that preopen fd 3 is named ".".  WASI preview1 gives
+no order for preopens; Wasmer 7.6.0 hands out fd 3 = "/", fd 4 = ".",
+fd 5 = "/" (probed in the engine).  The failed assert ended in "reached
+unreachable code" after 3 s (ReleaseSafe).  The Debug build of the same
+source instead grew to the wasm32 4 GiB limit (OutOfMemory after 440 s),
+most likely in the panic handler of this assert.  Now the preopen named
+"." is the cwd, and fd 3 stays the fallback.
+
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -57,10 +57,13 @@
+ 
+ var preopens: std.process.Preopens = .empty;
+ pub fn wasi_cwd() Io.Dir {
+-    // Expect the first preopen to be current working directory.
+-    const cwd_fd: std.posix.fd_t = 3;
+-    assert(mem.eql(u8, preopens.map.keys()[cwd_fd], "."));
+-    return .{ .handle = cwd_fd };
++    // WASI preview1 does not order the preopens, and an engine may put "/"
++    // first (Wasmer does). The current working directory is the preopen
++    // named "."; without one, fall back to the first preopen, fd 3.
++    for (preopens.map.keys(), 0..) |name, i| {
++        if (mem.eql(u8, name, ".")) return .{ .handle = @intCast(i) };
++    }
++    return .{ .handle = 3 };
+ }
+ 
+ const fatal = std.process.fatal;
