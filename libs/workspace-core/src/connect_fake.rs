@@ -56,7 +56,15 @@ impl FakeConnect {
         self.state().fail_dns = true;
     }
 
-    /// The calls, in order: `register HOST --network NAME`, `certificate HOST http`, `certificate HOST dns token`.
+    /// The machines already serve `host`: the next registration of it is skipped.
+    pub fn serve_already(&self, host: &str) {
+        let mut state = self.state();
+        if !state.registered.iter().any(|have| have == host) && state.registered.len() < MAX_CALLS {
+            state.registered.push(host.to_string());
+        }
+    }
+
+    /// The calls, in order (asking which sites are served is not one of them): `register HOST --network NAME`, `certificate HOST http`, `certificate HOST dns token`.
     #[must_use]
     pub fn calls(&self) -> Vec<String> {
         self.state().calls.clone()
@@ -85,6 +93,11 @@ fn log(state: &mut State, line: String) {
 impl ConnectBackend for FakeConnect {
     fn is_sample(&self) -> bool {
         true
+    }
+
+    fn serves(&self, serve: &Serve, host: &str) -> Result<bool, Words> {
+        let _ = serve;
+        Ok(self.state().registered.iter().any(|have| have == host))
     }
 
     fn register(&self, serve: &Serve, host: &str, points: &Points) -> Result<(), Words> {

@@ -13,6 +13,7 @@ use azworkspace_core::{
     connect_fake::FakeConnect,
     dns::{DnsLookup, Kind, StaticDns},
     limits::Limits,
+    providers::{ProviderId, SavedKey},
     words::Outcome,
 };
 use azworkspace_testbeds::{
@@ -322,15 +323,21 @@ fn every_sheet_has_a_name_and_a_title() {
 
 // ---- the keychain ----
 
-/// The shop behind a closed gate over a keyring that counts, as at the start of the app (not a sample run).
-fn closed_shop() -> (Ws, String, Arc<CountingKeyring>) {
-    let cf = cloudflare();
-    let (mut ws, page) = shop_with(&cf, SwitchDns::answering(&SHOP_ADDRESSES), &FakeConnect::new());
+/// A closed gate over a keyring that counts, as at the start of the app (not a sample run).
+fn behind_a_gate(ws: &mut Ws) -> Arc<CountingKeyring> {
     let counting = Arc::new(CountingKeyring::new());
     let gate = KeyringGate::closed();
     let person: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(counting.clone(), gate.clone()).opening_for("a workspace action"));
     let timer: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(counting.clone(), gate.clone()));
     ws.services = Services { sample_dns: None, keyring: person, timer_keyring: timer, gate, ..ws.services.clone() };
+    counting
+}
+
+/// The shop behind a closed gate over a keyring that counts.
+fn closed_shop() -> (Ws, String, Arc<CountingKeyring>) {
+    let cf = cloudflare();
+    let (mut ws, page) = shop_with(&cf, SwitchDns::answering(&SHOP_ADDRESSES), &FakeConnect::new());
+    let counting = behind_a_gate(&mut ws);
     (ws, page, counting)
 }
 
@@ -364,4 +371,78 @@ fn the_timer_never_reaches_the_keychain() {
     ws.connect_ui.next_at = Some(0);
     go(&mut ws, ConnectAct::Poll);
     assert_eq!(counting.operations(), before, "asking DNS again reads no credential");
+}
+
+#[test]
+fn a_provider_key_is_pasted_saved_and_kept_in_the_keychain() {
+    let cf = cloudflare();
+    let dns = StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["hydrogen.ns.hetzner.com", "oxygen.ns.hetzner.com"]).with(CASE_SHOP_HOST, Kind::A, &SHOP_ADDRESSES);
+    let (mut ws, page) = shop_with(&cf, Arc::new(dns), &FakeConnect::new());
+    let counting = behind_a_gate(&mut ws);
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    assert_eq!(counting.operations(), 0);
+    go(&mut ws, ConnectAct::Find);
+    assert_eq!(ws.connect_ui.way(), Some(Way::Provider(ProviderId::Hetzner)));
+    assert!(!ws.connect_ui.key_saved);
+    assert_eq!(counting.counts(), (1, 0, 0), "Find asked whether a key is there");
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Credentials { page: page.clone() }));
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-provider-key-field") && has_id(&dom, "workspace-connect-save-key"));
+    assert!(!has_id(&dom, "workspace-connect-provider-key"));
+    // Save with nothing pasted keeps nothing
+    go(&mut ws, ConnectAct::SaveKey);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pageconnect-provider-key-empty"));
+    assert!(counting.names().is_empty());
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::ProviderKey), "  hetzner-dns-token-0000  ");
+    go(&mut ws, ConnectAct::SaveKey);
+    assert!(ws.connect_ui.key_saved);
+    assert!(ws.connect_ui.drafts.provider_key.is_empty(), "the pasted text is wiped");
+    assert_eq!(counting.names(), [ProviderId::Hetzner.entry_name()]);
+    let kept = SavedKey::load(ProviderId::Hetzner, counting.as_ref()).expect("readable").expect("kept");
+    assert_eq!(kept.get("token"), Some("hetzner-dns-token-0000"));
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(!has_id(&dom, "workspace-connect-provider-key-field") && has_id(&dom, "workspace-connect-provider-key"));
+}
+
+#[test]
+fn a_pasted_key_of_several_parts_fills_the_fields_in_order() {
+    let fields = pasted_fields(ProviderId::Porkbun, "pk1_abc\nsk1_def").expect("two parts");
+    assert_eq!(fields, [("api_key", "pk1_abc"), ("secret_key", "sk1_def")]);
+    assert!(pasted_fields(ProviderId::Hetzner, "one two").is_err(), "more parts than fields");
+    assert_eq!(pasted_fields(ProviderId::Ovh, "a b c").expect("the region is left out").len(), 3);
+}
+
+#[test]
+fn a_site_the_network_serves_is_skipped_and_the_row_says_so() {
+    let (mut ws, page, _, fake) = shop();
+    fake.serve_already(CASE_SHOP_HOST);
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert!(ws.connect_ui.served);
+    assert_eq!(fake.calls(), ["certificate shop.example.com http"], "nothing was registered");
+    // Try again from the row: the flag is set again by the answer, not kept from before
+    go(&mut ws, ConnectAct::Again(Step::Registered));
+    assert!(ws.connect_ui.served);
+}
+
+#[test]
+fn the_page_takes_the_connected_host_as_its_address() {
+    let cf = cloudflare();
+    let www = "www.example.com";
+    let dns = StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["anna.ns.cloudflare.com", "bob.ns.cloudflare.com"]).with(www, Kind::A, &SHOP_ADDRESSES);
+    let (mut ws, page) = shop_with(&cf, Arc::new(dns), &FakeConnect::new());
+    assert_eq!(ws.workspace.page(&page).map(|p| p.address.clone()).as_deref(), Some(CASE_SHOP_HOST));
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Host), www);
+    go(&mut ws, ConnectAct::Find);
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Credentials { page: page.clone() }));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Token), TOKEN);
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Target { page: page.clone() }));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Source), "~/Sites/shop");
+    let rev = ws.workspace.pages.rev;
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(ws.workspace.page(&page).map(|p| p.address.clone()).as_deref(), Some(www));
+    assert!(ws.workspace.pages.rev > rev, "changed through the setter of the Address sheet");
 }

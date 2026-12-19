@@ -22,12 +22,13 @@ use azworkspace_core::{
     cloudflare::{Cloudflare, Endpoints},
     connect::{
         certify, clean_host, find_provider, manual_rows, provider_records, provider_token, register, resolves, zone_token_entry, ConnectBackend, ConnectFix, Connector, Found, Plan, Points, Proof,
-        RecordsDone, Resolved, Serve, Step, Stop, Way, ZoneFound,
+        RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, ZoneFound,
     },
     dns::DnsLookup,
     installs::Program,
     limits::Limits,
     networks::NetworkKind,
+    pages::PagesCtx,
     providers::{self, ProviderId, SavedKey, Site},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
@@ -43,6 +44,9 @@ pub(crate) const MAX_TOKEN_CHARS: usize = 256;
 
 /// The longest source (a folder, a file or a link).
 pub(crate) const MAX_SOURCE_CHARS: usize = 2048;
+
+/// The longest pasted key of a provider (all its parts, with the spaces between them).
+pub(crate) const MAX_PROVIDER_KEY_CHARS: usize = 4 * (providers::MAX_KEY_CHARS + 1);
 
 /// The most rows of the records to type by hand that are shown.
 pub(crate) const MAX_MANUAL_ROWS: usize = 32;
@@ -68,6 +72,8 @@ pub(crate) enum ConnectField {
     Token,
     /// The folder, the `.sdt` file or the public link of the site.
     Source,
+    /// The pasted key of the provider: in memory until Save keeps it in the keychain.
+    ProviderKey,
 }
 
 /// What the fields hold. The token is wiped when it is replaced or dropped and has no `Debug` output.
@@ -76,17 +82,20 @@ pub(crate) struct ConnectDrafts {
     pub(crate) host: String,
     pub(crate) token: Zeroizing<String>,
     pub(crate) source: String,
+    pub(crate) provider_key: Zeroizing<String>,
 }
 
 impl Default for ConnectDrafts {
     fn default() -> ConnectDrafts {
-        ConnectDrafts { host: String::new(), token: Zeroizing::new(String::new()), source: String::new() }
+        ConnectDrafts { host: String::new(), token: Zeroizing::new(String::new()), source: String::new(), provider_key: Zeroizing::new(String::new()) }
     }
 }
 
 impl fmt::Debug for ConnectDrafts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConnectDrafts").field("host", &self.host).field("token", &if self.token.is_empty() { "" } else { "***" }).field("source", &self.source).finish()
+        f.debug_struct("ConnectDrafts").field("host", &self.host).field("token", &if self.token.is_empty() { "" } else { "***" }).field("source", &self.source)
+            .field("provider_key", &if self.provider_key.is_empty() { "" } else { "***" })
+            .finish()
     }
 }
 
@@ -97,6 +106,7 @@ impl ConnectDrafts {
             ConnectField::Host => &self.host,
             ConnectField::Token => self.token.as_str(),
             ConnectField::Source => &self.source,
+            ConnectField::ProviderKey => self.provider_key.as_str(),
         }
     }
 
@@ -106,6 +116,7 @@ impl ConnectDrafts {
             ConnectField::Host => self.host = text.chars().take(253).collect(),
             ConnectField::Token => self.token = Zeroizing::new(text.chars().take(MAX_TOKEN_CHARS + 1).collect()),
             ConnectField::Source => self.source = text.chars().take(MAX_SOURCE_CHARS).collect(),
+            ConnectField::ProviderKey => self.provider_key = Zeroizing::new(text.chars().take(MAX_PROVIDER_KEY_CHARS + 1).collect()),
         }
     }
 }
@@ -161,6 +172,10 @@ pub(crate) struct ConnectUi {
     pub(crate) busy: bool,
     /// The proof that got the certificate.
     pub(crate) proof: Option<Proof>,
+    /// The machines already served the site: the Registered row sent nothing.
+    pub(crate) served: bool,
+    /// The keychain holds a key of the found provider (read by the job that found it, or kept by Save).
+    pub(crate) key_saved: bool,
     pub(crate) drafts: ConnectDrafts,
 }
 
@@ -197,6 +212,8 @@ pub(crate) enum ConnectAct {
     CopyRows,
     /// The timer: DNS is asked again.
     Poll,
+    /// Save under the pasted key of the provider: it goes into the keychain.
+    SaveKey,
     /// Enter in a field.
     Enter,
 }
@@ -212,6 +229,7 @@ pub(crate) enum Work {
     Resolves { plan: Plan, since: u64, now: u64 },
     Registered { serve: Serve, host: String, points: Points },
     Certificate { serve: Serve, plan: Plan, token: Option<Secret> },
+    SaveKey { id: ProviderId, key: Secret },
 }
 
 /// What a job reaches: the web, DNS, the keychain (none in a sample run), port 80 of the servers, azproxy.
@@ -235,13 +253,15 @@ pub(crate) struct Job {
 /// What a job found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
-    Found { host: String, result: Result<Found, Words> },
+    /// The provider of `host`; `key_saved` when the keychain holds a key of it.
+    Found { host: String, result: Result<Found, Words>, key_saved: bool },
     /// The zone, and the token when it was read from the keychain.
     Token(Result<(ZoneFound, Option<Secret>), Stop>),
     Records(Result<RecordsDone, Stop>),
     Resolves(Result<Resolved, Stop>),
-    Registered(Result<(), Stop>),
+    Registered(Result<Registration, Stop>),
     Certificate(Result<Proof, Stop>),
+    KeySaved(Result<(), Words>),
 }
 
 fn token_stop(words: Words) -> Stop {
@@ -263,6 +283,33 @@ fn saved_key(world: &World, id: ProviderId) -> Result<SavedKey, Stop> {
         Ok(None) => Err(missing()),
         Err(words) => Err(token_stop(words)),
     }
+}
+
+/// Whether the keychain holds a key of the provider `id`.
+fn has_key(world: &World, id: ProviderId) -> bool {
+    world.keyring.as_ref().is_some_and(|keyring| matches!(SavedKey::load(id, keyring.as_ref()), Ok(Some(_))))
+}
+
+/// The pasted key of a provider as its fields: the parts of the text, split at spaces and line ends, in the order the
+/// provider names its fields (OVHcloud: app key, app secret, consumer key, then the region or nothing).
+///
+/// # Errors
+///
+/// `azworkspace-prov-key-invalid` when there are more parts than fields.
+pub(crate) fn pasted_fields(id: ProviderId, text: &str) -> Result<Vec<(&'static str, &str)>, Words> {
+    let names = id.key_fields();
+    let parts: Vec<&str> = text.split_whitespace().take(names.len() + 1).collect();
+    if parts.len() > names.len() {
+        return Err(Words::new("azworkspace-prov-key-invalid").arg("field", names.last().map_or("", |field| field.name)));
+    }
+    Ok(names.iter().map(|field| field.name).zip(parts).collect())
+}
+
+/// Keeps the pasted key of a provider in the keychain, as the other screens keep one (`SavedKey`).
+fn save_key(world: &World, id: ProviderId, pasted: &Secret) -> Result<(), Words> {
+    let saved = SavedKey::new(id, &pasted_fields(id, pasted.expose())?)?;
+    let Some(keyring) = world.keyring.as_ref() else { return Err(Words::new("azworkspace-prov-keyring")) };
+    saved.save(keyring.as_ref())
 }
 
 fn token_step(world: &World, plan: &Plan, way: Way, zone: &str, typed: Option<Secret>) -> Result<(ZoneFound, Option<Secret>), Stop> {
@@ -316,8 +363,13 @@ pub(crate) fn run(job: Job) -> Answer {
     match job.work {
         Work::Find { host } => {
             let result = find_provider(world.dns.as_ref(), &host);
-            Answer::Found { host, result }
+            let key_saved = match &result {
+                Ok(Found { way: Way::Provider(id), .. }) => has_key(world, *id),
+                _ => false,
+            };
+            Answer::Found { host, result, key_saved }
         }
+        Work::SaveKey { id, key } => Answer::KeySaved(save_key(world, id, &key)),
         Work::Token { plan, way, zone, token } => Answer::Token(token_step(world, &plan, way, &zone, token)),
         Work::Records { plan, way, zone, token, keep } => Answer::Records(records_step(world, &plan, way, &zone, token.as_ref(), keep)),
         Work::Resolves { plan, since, now } => Answer::Resolves(resolves(world.dns.as_ref(), &plan, since, now)),
@@ -440,6 +492,9 @@ fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) 
         if *row != Row::Skipped {
             *row = Row::Waiting;
         }
+    }
+    if at <= index(Step::Registered) {
+        st.served = false;
     }
     st.next_at = None;
     let zone_name = st.found.as_ref().map(|found| found.zone.clone()).unwrap_or_default();
@@ -574,6 +629,19 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
                 }
             }
         }
+        ConnectAct::SaveKey => {
+            let Some(Way::Provider(id)) = st.way() else { return cmds };
+            if st.busy {
+                return cmds;
+            }
+            if st.drafts.provider_key.trim().is_empty() {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-provider-key-empty"))));
+                return cmds;
+            }
+            let key = Secret::new(st.drafts.provider_key.trim());
+            st.drafts.provider_key = Zeroizing::new(String::new());
+            job(st, Work::SaveKey { id, key }, &mut cmds);
+        }
         ConnectAct::Enter => match sheet {
             Some(ConnectSheet::Domain { page }) if st.found.is_some() => {
                 cmds.push(Cmd::Unfocus);
@@ -591,8 +659,20 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
     cmds
 }
 
+/// The flow got the certificate: the address of the page becomes the host, through the setter of the Address sheet (so it
+/// is saved like a change there). Nothing changes when it is the host already.
+fn set_address(st: &ConnectUi, model: &mut Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
+    let (Some(page), Some(plan)) = (st.page.as_deref(), st.plan.as_ref()) else { return };
+    match model.page(page) {
+        Some(found) if found.address != plan.host => {}
+        _ => return,
+    }
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    screen::done(model.set_page_address(&c, page, &plan.host), |()| Vec::new(), cmds);
+}
+
 /// Puts an answer into the screen and starts the next step.
-pub(crate) fn apply(st: &mut ConnectUi, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
+pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     st.busy = false;
     // the sheet was closed while the job ran: the answer goes nowhere
@@ -600,7 +680,7 @@ pub(crate) fn apply(st: &mut ConnectUi, f: &Facts<'_>, answer: Answer) -> Vec<Cm
         return cmds;
     }
     match answer {
-        Answer::Found { host, result } => {
+        Answer::Found { host, result, key_saved } => {
             if clean_host(&st.drafts.host).ok().as_deref() != Some(host.as_str()) {
                 return cmds;
             }
@@ -608,6 +688,7 @@ pub(crate) fn apply(st: &mut ConnectUi, f: &Facts<'_>, answer: Answer) -> Vec<Cm
                 Ok(found) => {
                     st.way = Some(found.way);
                     st.found = Some(found);
+                    st.key_saved = key_saved;
                 }
                 Err(words) => cmds.push(Cmd::Notice(Some(words))),
             }
@@ -634,8 +715,9 @@ pub(crate) fn apply(st: &mut ConnectUi, f: &Facts<'_>, answer: Answer) -> Vec<Cm
             st.next_at = Some(at);
             st.missing = missing;
         }
-        Answer::Registered(Ok(())) => {
+        Answer::Registered(Ok(registration)) => {
             st.rows[index(Step::Registered)] = Row::Done;
+            st.served = registration == Registration::AlreadyServed;
             run_from(st, f, Step::Certificate, &mut cmds);
         }
         Answer::Certificate(Ok(proof)) => {
@@ -644,7 +726,13 @@ pub(crate) fn apply(st: &mut ConnectUi, f: &Facts<'_>, answer: Answer) -> Vec<Cm
             if let Some(plan) = &st.plan {
                 cmds.push(Cmd::Log(f.now, Words::new("azworkspace-pageconnect-connected").arg("host", &plan.host)));
             }
+            set_address(st, model, f, &mut cmds);
         }
+        Answer::KeySaved(Ok(())) => {
+            st.key_saved = true;
+            cmds.push(Cmd::Notice(None));
+        }
+        Answer::KeySaved(Err(words)) => cmds.push(Cmd::Notice(Some(words))),
         Answer::Token(Err(stop)) | Answer::Records(Err(stop)) | Answer::Resolves(Err(stop)) | Answer::Registered(Err(stop)) | Answer::Certificate(Err(stop)) => fail(st, stop),
     }
     cmds

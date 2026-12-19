@@ -3504,6 +3504,10 @@ azworkspace-pageconnect-way-manual = By hand
 azworkspace-pageconnect-token = Zone token
 azworkspace-pageconnect-token-placeholder = Paste the token
 azworkspace-pageconnect-provider-key = Uses the saved { $provider } key.
+azworkspace-pageconnect-provider-key-field = Key
+azworkspace-pageconnect-provider-key-placeholder = Paste the key
+azworkspace-pageconnect-save-key = Save
+azworkspace-pageconnect-provider-key-empty = Paste the key first.
 azworkspace-pageconnect-network = { $name } ({ $count ->
     [one] 1 server
    *[other] { $count } servers
@@ -3517,6 +3521,7 @@ azworkspace-pageconnect-row-waiting = Waiting
 azworkspace-pageconnect-row-running = Running
 azworkspace-pageconnect-row-dns = Waiting for DNS
 azworkspace-pageconnect-row-done = Done
+azworkspace-pageconnect-row-served = Already served
 azworkspace-pageconnect-row-skipped = Skipped
 azworkspace-pageconnect-proof-http = HTTP proof
 azworkspace-pageconnect-proof-dns = DNS proof

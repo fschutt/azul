@@ -537,6 +537,13 @@ pub trait ConnectBackend: Send + Sync {
     /// Whether this is the stand-in.
     fn is_sample(&self) -> bool;
 
+    /// Whether the machines of `serve` already serve a site for `host`.
+    ///
+    /// # Errors
+    ///
+    /// The words of what failed (the machines could not be asked).
+    fn serves(&self, serve: &Serve, host: &str) -> Result<bool, Words>;
+
     /// Registers the site of `host` on the machines of `serve`, with the content of `points`.
     ///
     /// # Errors
@@ -552,13 +559,26 @@ pub trait ConnectBackend: Send + Sync {
     fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words>;
 }
 
-/// Step 4 through the backend.
+/// What step 4 did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Registration {
+    /// The site was registered.
+    New,
+    /// The machines already served the site: nothing was sent.
+    AlreadyServed,
+}
+
+/// Step 4 through the backend: skipped when the machines already serve the site. When they cannot be asked, the site is
+/// registered (that call says what is wrong).
 ///
 /// # Errors
 ///
 /// A [`Stop`] on the Registered row with [`ConnectFix::TryAgain`].
-pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points: &Points) -> Result<(), Stop> {
-    backend.register(serve, host, points).map_err(|words| Stop::new(Step::Registered, words, ConnectFix::TryAgain))
+pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points: &Points) -> Result<Registration, Stop> {
+    if matches!(backend.serves(serve, host), Ok(true)) {
+        return Ok(Registration::AlreadyServed);
+    }
+    backend.register(serve, host, points).map(|()| Registration::New).map_err(|words| Stop::new(Step::Registered, words, ConnectFix::TryAgain))
 }
 
 /// Step 5 through the backend: the HTTP proof when port 80 was reached; when it fails, or port 80 was not reached, the DNS

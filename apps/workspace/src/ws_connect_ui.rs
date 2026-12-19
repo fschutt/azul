@@ -111,6 +111,18 @@ fn credentials(st: &ConnectUi, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<D
             "workspace-connect-token",
             "gap: 3px;",
         )),
+        Way::Provider(_) if !st.key_saved => {
+            rows.push(ws_look::secret_field(
+                app,
+                key(ConnectField::ProviderKey),
+                st.drafts.provider_key.as_str(),
+                "azworkspace-pageconnect-provider-key-field",
+                "azworkspace-pageconnect-provider-key-placeholder",
+                "workspace-connect-provider-key-field",
+                "gap: 3px;",
+            ));
+            rows.push(controls(vec![button(app, "azworkspace-pageconnect-save-key", "workspace-connect-save-key", act(ConnectAct::SaveKey))]));
+        }
         Way::Provider(id) => rows.push(plain(&t_args("azworkspace-pageconnect-provider-key", &[("provider", Arg::from(id.name()))])).with_id("workspace-connect-provider-key")),
         Way::Manual => {}
     }
@@ -178,6 +190,7 @@ fn detail(st: &ConnectUi, step: Step, row: &Row) -> String {
             Some(Proof::Dns) => "azworkspace-pageconnect-proof-dns",
             _ => "azworkspace-pageconnect-proof-http",
         }),
+        Row::Done if step == Step::Registered && st.served => t("azworkspace-pageconnect-row-served"),
         Row::Done => t("azworkspace-pageconnect-row-done"),
         Row::Skipped => t("azworkspace-pageconnect-row-skipped"),
         Row::Failed(stop) => ws_look::say(&stop.words),

@@ -1,9 +1,13 @@
 //! The window as the host of "Connect" (`ws_connect`, `ws_connect_ui`): it gives each step its world (the web, DNS, the
 //! keychain of jobs, port 80 of the servers, azproxy) and starts it on a worker; an answer comes back through [`apply`].
 
+use std::sync::Arc;
+
 use azul::prelude::*;
+use azworkspace_core::connect::ConnectBackend;
 
 use crate::{
+    ws_connect_real::AzproxyConnect,
     ws::{Sheet, Ws},
     ws_actions::{work, Effect},
     ws_connect::{self, Answer, ConnectAct, ConnectSheet, Job, Out, World},
@@ -13,16 +17,14 @@ use crate::{
     ws_nav::View,
 };
 
-/// The world of a step, from the services of the window. The keychain is the one of jobs: none in a sample run.
+/// The world of a step, from the services of the window. The keychain is the one of jobs: none in a sample run. The real
+/// azproxy gets that keychain for the owner key; it is only read when the job runs.
 fn world(ws: &Ws) -> World {
-    World {
-        http: ws.services.http.clone(),
-        dns: ws.services.connect_dns.clone(),
-        keyring: ws.services.keyring_for_jobs(),
-        reach: ws.services.reach.clone(),
-        backend: ws.services.backends.connect.clone(),
-        limits: ws.limits.clone(),
-    }
+    let keyring = ws.services.keyring_for_jobs();
+    let held = ws.services.backends.connect.clone();
+    let backend: Arc<dyn ConnectBackend> =
+        if held.is_sample() { held } else { Arc::new(AzproxyConnect::of_this_computer().with_keyring(keyring.clone())) };
+    World { http: ws.services.http.clone(), dns: ws.services.connect_dns.clone(), keyring, reach: ws.services.reach.clone(), backend, limits: ws.limits.clone() }
 }
 
 /// A sheet of "Connect" was closed: the token and the flow are forgotten.
@@ -59,7 +61,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let pre = Pre::of(ws);
     let cmds = {
         let f = facts!(ws, pre, false);
-        ws_connect::apply(&mut ws.connect_ui, &f, answer)
+        ws_connect::apply(&mut ws.connect_ui, &mut ws.workspace, &f, answer)
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::PageConnect, carry_out, &mut out);
