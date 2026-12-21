@@ -3182,6 +3182,7 @@ azworkspace-program-host-key-changed = The host key of the server is not the one
 azworkspace-program-not-built = { $what } is not connected to this window yet.
 azworkspace-program-needs-role = The server needs the role for { $program } first.
 azworkspace-program-needs-host-key = Confirm the host key of { $vm } first.
+azworkspace-program-no-key = The server has no key to sign in with.
 azworkspace-program-name-taken = Another server has a program called { $name } already.
 azworkspace-mesh-unreachable = The program does not answer.
 azworkspace-mesh-gone = The request is gone: it ended or was answered.

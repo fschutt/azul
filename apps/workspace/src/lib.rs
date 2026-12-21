@@ -49,6 +49,7 @@ mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
 mod ws_connect_real;
+mod ws_install_real;
 mod ws_mesh_real;
 mod ws_pages_real;
 mod ws_connect_ui;
