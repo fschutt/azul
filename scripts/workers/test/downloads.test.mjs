@@ -92,6 +92,12 @@ it("a release with other bytes, and a bucket that fails, leave the live list as 
   world.putFails = (key) => key.startsWith("list/") && key !== "list/current.json";
   await no(world.downloads("upload", folder, ...flags), /the bucket did not take list/);
   assert.ok(!world.bucket.objects.has("list/current.json"));
+  // The next run goes on: the files are there already.
+  world.putFails = null;
+  world.calls.length = 0;
+  await ok(world.downloads("upload", folder, ...flags));
+  assert.equal(puts().filter((k) => k.startsWith("sha256/")).length, 0);
+  assert.equal((await world.downloads("check", ...flags)).code, 0);
 });
 
 it("a check finds a file that is wrong", async () => {

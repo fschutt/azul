@@ -37,7 +37,7 @@ function login() {
 
 export async function openCloudflare() {
   const base = testOrigin() ? `${testOrigin()}/client/v4` : "https://api.cloudflare.com/client/v4";
-  const token = login();
+  let token = login();
 
   /** Asks again when nobody answered, or when the answer says "later". A refusal is an answer. */
   async function call(method, path, body, whole = false) {
@@ -45,8 +45,11 @@ export async function openCloudflare() {
       try {
         return await once(method, path, body, whole);
       } catch (error) {
-        const later = error.status === undefined || error.status === 429 || error.status >= 500;
-        if (n >= 4 || !later) throw error;
+        // A login lives for about an hour and may end while this runs: Wrangler takes a new one when it is asked.
+        const ended = error.status === 401 || error.status === 403;
+        const later = ended || error.status === undefined || error.status === 429 || error.status >= 500;
+        if (n >= (ended ? 2 : 4) || !later) throw error;
+        if (ended) token = login();
         await new Promise((done) => setTimeout(done, testOrigin() ? 5 : n * 3000));
       }
     }

@@ -11,7 +11,7 @@
 #                                                              fetches the live list and every file of it, and compares
 #
 #   PROGRAM is azlin_verify (libs/crypto/examples), FILE holds the public half of the release key in hex.
-#   upload --all         puts every file again, also those the live list has already
+#   upload --all         puts every file again, also those that are there already
 #   upload --dry-run     checks the signature and says what it would put; needs no login, changes nothing
 #
 # make and upload read the releases with `gh`. upload needs the login of deploy.sh. No address of the website changes.

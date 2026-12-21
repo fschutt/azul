@@ -29,7 +29,8 @@ const input = process.stdin.isTTY ? "" : readFileSync(0, "utf8");
 const env = Object.fromEntries(["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ENV", "WRANGLER_CI_OVERRIDE_NAME", "WRANGLER_OUTPUT_FILE_PATH"].map((k) => [k, process.env[k]]));
 fetch(process.env.AZLIN_WORKERS_TEST + "/program", { method: "POST", body: JSON.stringify({ program: require("node:path").basename(process.argv[1]), args: process.argv.slice(2), input, env }) })
   .then((r) => r.json())
-  .then(({ code = 0, out = "", err = "", files = {} }) => {
+  .then(({ code = 0, out = "", err = "", files = {}, hang = false }) => {
+    if (hang) return setTimeout(() => {}, 60_000);
     for (const [path, text] of Object.entries(files)) writeFileSync(path, text);
     process.stdout.write(out);
     process.stderr.write(err);
@@ -109,11 +110,14 @@ export async function openWorld() {
     const before = known.versions.get(known.live);
     const id = `00000000-0000-4000-8000-${String((made += 1)).padStart(12, "0")}`;
     const secrets = { ...before?.secrets, ...(has("--secrets-file") ? JSON.parse(input) : {}) };
-    known.versions.set(id, { bindings, secrets, fault: world.fault });
+    known.versions.set(id, { id, bindings, secrets, fault: world.fault });
+    known.before = known.live;
     known.live = id;
     world.scripts.set(script, known);
     world.domains.set(HOSTS[script], script);
     world.dns.A[HOSTS[script]] = ["192.0.2.1"];
+    if (world.fault === "hang") return { hang: true };
+    if (world.late) setTimeout(() => (known.live = id), 5, (known.live = before?.id ?? null));
     if (world.fault === "wrangler") return { code: 1, err: "Publishing to Custom Domain was skipped" };
     return { out: `Deployed ${script}`, files: { [env.WRANGLER_OUTPUT_FILE_PATH]: `${JSON.stringify({ type: "wrangler-session" })}\n${JSON.stringify({ type: "deploy", worker_name, version_id: id })}\n` } };
   }
@@ -160,7 +164,12 @@ export async function openWorld() {
   async function live(req, res, body) {
     const [, , host, ...rest] = req.url.split("/");
     const script = world.domains.get(host);
-    const version = versionOf(script);
+    let version = versionOf(script);
+    if (world.lag > 0 && world.scripts.get(script)?.before) {
+      // For a while the version before still answers.
+      version = world.scripts.get(script).versions.get(world.scripts.get(script).before);
+      if (req.url.includes("/health")) world.lag -= 1;
+    }
     if (!version) return res.writeHead(530).end();
     const fault = version.fault ?? (world.broken.has(world.scripts.get(script).live) ? "code" : null);
     if (fault === "slow") world.child.kill("SIGINT");
@@ -213,6 +222,7 @@ export async function openWorld() {
     const json = (status, data) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
     try {
       if (req.url === "/program") return json(200, program(JSON.parse(body)));
+      if (req.url.startsWith("/dns/") && world.dnsBlocked) return json(500, null);
       if (req.url.startsWith("/dns/")) return json(200, world.dns[req.url.split("/")[2]][req.url.split("/")[3]] ?? null);
       if (req.url.startsWith("/host/")) return await live(req, res, body);
       const [status, result, result_info] = cloudflare(req, body);
@@ -261,6 +271,7 @@ export async function openWorld() {
     const script = `
 import os, pty, select, signal, sys, time
 answers = sys.argv[1].split("\\x1f")
+close_at = os.environ.get("CLOSE_AT", "").encode()
 pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[2], sys.argv[2:])
@@ -271,11 +282,14 @@ while time.time() < end:
     except OSError: break
     if not data: break
     seen += data; shown += data
+    if close_at and close_at in shown:
+        os.close(fd)
+        break
     if answers and seen.rstrip(b" ").endswith(b":"):
         time.sleep(0.2)
         os.write(fd, answers.pop(0).encode() + b"\\r"); seen = b""
 else:
-    os.kill(pid, signal.SIGKILL)
+    if not close_at: os.kill(pid, signal.SIGKILL)
 sys.stdout.buffer.write(shown)
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
 `;

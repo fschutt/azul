@@ -213,7 +213,7 @@ async function checkDownloads({ send, say, todo, local }) {
   const listed = await send("/dl/list.json");
   if (listed.status === 404) {
     expect(!local, "the list of the local run is there", listed);
-    todo("There is no list of files yet, so there is nothing to download. Run: scripts/workers/downloads.sh make");
+    todo("There is no list of files yet, so there is nothing to download. scripts/workers/downloads.sh --help shows the steps");
     return;
   }
   const files = Object.entries(listed.json?.files ?? {}).sort((a, b) => a[1].size - b[1].size);

@@ -12,7 +12,11 @@ const MAX_BODY = 512 * 1024 * 1024;
 /** Asks the name servers of the zone. Null for a name or a record that is not there. */
 export async function openDns(nameServers) {
   if (testOrigin()) {
-    const ask = async (type, name) => (await (await fetch(`${testOrigin()}/dns/${type}/${name}`)).json()) ?? null;
+    const ask = async (type, name) => {
+      const answer = await fetch(`${testOrigin()}/dns/${type}/${name}`);
+      if (!answer.ok) throw new Stop("the name servers of the zone did not answer (test)");
+      return answer.json();
+    };
     return { address: (name) => ask("A", name), exists: async (name) => (await ask("A", name)) !== null, txt: (name) => ask("TXT", name) };
   }
   const system = new Resolver({ timeout: 5000, tries: 2 });

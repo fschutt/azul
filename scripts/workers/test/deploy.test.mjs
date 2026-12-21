@@ -226,6 +226,9 @@ it("a rollback goes to the last version that passed, and checks it", async () =>
   assert.equal((await world.deploy("signer", "--rollback", "--to", second)).code, 0);
   assert.equal(liveOf(SIGNER), second);
   assert.match((await world.deploy("signer", "--rollback", "--to", second)).text, /is live already/);
+  // Without the records the check has something open. The last line still says what is live.
+  world.dns.TXT = { A: [] };
+  assert.match((await world.deploy("signer", "--rollback", "--to", first)).text, new RegExp(`Version ${first} is live now\\s*$`));
   assert.match((await world.deploy("signer", "--rollback", "--to", "x; rm")).text, /a version looks like/);
 });
 
@@ -236,7 +239,7 @@ it("a second rollback never goes forward to the version that was left", async ()
     await good();
     versions.push(liveOf(SIGNER));
   }
-  const back = async () => (await world.deploy("signer", "--rollback")).text;
+  const back = async (...to) => (await world.deploy("signer", "--rollback", ...to)).text;
   await back();
   assert.equal(liveOf(SIGNER), versions[1]);
   await back();
@@ -244,6 +247,13 @@ it("a second rollback never goes forward to the version that was left", async ()
   assert.match(await back(), /no older version of signer passed the check/);
   assert.equal(liveOf(SIGNER), versions[0]);
   // The next deploy goes back to the version it came from, not to one that was left.
+  await good();
+  await back();
+  assert.equal(liveOf(SIGNER), versions[0]);
+  // The same after a rollback that named its version.
+  await good();
+  await good();
+  await back("--to", versions[0]);
   await good();
   await back();
   assert.equal(liveOf(SIGNER), versions[0]);
@@ -288,6 +298,78 @@ it("a Cloudflare that fails for a moment takes no good version back", async () =
   assert.equal(fails, 3);
   assert.notEqual(liveOf(SIGNER), first);
   assert.deepEqual(world.posts(), []);
+});
+
+it("a login that ends during the run is taken anew", async () => {
+  await good();
+  world.forgetCalls();
+  let ended = false;
+  world.apiFault = () => {
+    if (!ended && world.deploys().length > 0) {
+      ended = true;
+      world.login = { type: "oauth", token: "the-next-token" };
+    }
+    return null;
+  };
+  await good();
+  assert.ok(ended);
+  assert.deepEqual(world.posts(), []);
+});
+
+it("a Wrangler that hangs after the version is live is given up, and the version before goes live", async () => {
+  await good();
+  const first = liveOf(SIGNER);
+  world.fault = "hang";
+  const { code, text } = await world.deploy("signer");
+  assert.equal(code, 1);
+  assert.match(text, /ETIMEDOUT[^]*is live again/);
+  assert.equal(liveOf(SIGNER), first);
+});
+
+it("the check waits until the new version answers", async () => {
+  await good();
+  world.lag = 7;
+  await good();
+  assert.equal(world.lag, 0, "the version before was taken for the new one");
+});
+
+it("Cloudflare may name the version before for a moment", async () => {
+  await good();
+  world.forgetCalls();
+  world.late = true;
+  await good();
+  assert.deepEqual(world.posts(), []);
+});
+
+it("a network that hides the name servers stops the deploy before it", async () => {
+  await good("notify");
+  await world.git("commit", "-qam", "address");
+  world.forgetCalls();
+  world.dnsBlocked = true;
+  await stops(world.deploy("notify"), /name servers of the zone did not answer/);
+});
+
+it("closing the window during the check goes back first", async () => {
+  await good();
+  const first = liveOf(SIGNER);
+  world.fault = "silent";
+  world.env = { CLOSE_AT: "The check of the live Worker" };
+  await world.deployAtTerminal([], "signer");
+  assert.equal(world.deploys().length, 2);
+  assert.equal(liveOf(SIGNER), first);
+});
+
+it("notes that cannot be written do not hide that the deploy is fine", async () => {
+  writeFileSync(world.notes, "a file where the folder should be");
+  world.env = { AZLIN_WORKERS_NOTES: join(world.root, "no") };
+  await world.git("status");
+  const { mkdirSync, chmodSync } = await import("node:fs");
+  mkdirSync(join(world.root, "no"));
+  chmodSync(join(world.root, "no"), 0o500);
+  const { code, text } = await world.deploy("signer");
+  chmodSync(join(world.root, "no"), 0o700);
+  assert.equal(code, 1);
+  assert.match(text, /The deploy itself is fine: https:\/\/workspace\.azlin\.io runs version/);
 });
 
 it("Ctrl-C after the deploy goes back first", async () => {
@@ -430,6 +512,9 @@ it("--forget deletes one address, whatever its letters, and it is in no argument
   add.run("ada@example.org", "ui");
   add.run("ada@example.org", "blog");
   add.run("ben@example.org", "ui");
+  add.run("info@xn--mller-bau-q9a.de", "ui");
+  assert.match((await world.deployAtTerminal(["Info@Müller-Bau.de"], "notify", "--forget")).text, /deleted: 1 entry/);
+  assert.match((await world.deployAtTerminal(["nobody"], "notify", "--forget")).text, /not an e-mail address. Nothing was deleted/);
   const { code, text } = await world.deployAtTerminal(["Ada@Example.org"], "notify", "--forget");
   assert.equal(code, 0, text);
   assert.match(text, /deleted: 2 entries/);

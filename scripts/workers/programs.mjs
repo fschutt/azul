@@ -47,6 +47,8 @@ export function holdInterrupts() {
     state.asked = true;
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, note);
+  // A window that was closed takes no more text. That must not end the program before it went back.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   return {
     goOn() {
       if (state.asked) throw new Error("stopped at the terminal");

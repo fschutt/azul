@@ -11,6 +11,7 @@
 #
 #   --to VERSION          with --rollback: this version
 #   --ask                 ask for every secret, also for the ones the script can make (a database that is not at Turso)
+#   --settings            with meet: ask again for the address for reports of abuse
 #   --rotate              make new database tokens, also when the Worker has some
 #   --full-access-token   a database token without limits, when Turso refuses the limited one
 #   --drop BINDING        the new version may lose this binding of the live one (may be given more than once)

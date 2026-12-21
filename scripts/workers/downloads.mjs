@@ -1,7 +1,7 @@
 // The list of the downloads: made, uploaded, checked. downloads.sh explains it.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -130,11 +130,16 @@ async function upload(folder, o, temp) {
   const live = currentBundle(cloudflare, temp);
   if (live && live.serial >= list.serial) throw new Stop(`the live list has the number ${live.serial}, this one ${list.serial}: it is not newer`);
   const there = new Set(o.all || !live ? [] : [...live.files.values()].filter((f) => f.r2).map((f) => f.sha256));
+  // What an upload that broke had put already, one SHA-256 on a line.
+  const progress = join(folder, "uploaded.txt");
+  if (!o.all && existsSync(progress)) for (const hash of readFileSync(progress, "utf8").split("\n").filter(Boolean)) there.add(hash);
 
   step("The files");
   const put = (key, path, type) => {
-    const done = wrangler(["r2", "object", "put", `${WORKERS.downloads.bucket}/${key}`, "--file", path, "--content-type", type, "--remote"], { cwd: FOLDER, cloudflare });
-    if (!done.ok) throw new Stop(`the bucket did not take ${key}:\n${(done.err || done.out).trim().slice(-600)}\nThe live list is as before. Run the command again`);
+    const once = () => wrangler(["r2", "object", "put", `${WORKERS.downloads.bucket}/${key}`, "--file", path, "--content-type", type, "--remote"], { cwd: FOLDER, cloudflare });
+    let done = once();
+    for (let n = 0; n < 2 && !done.ok; n += 1) done = once();
+    if (!done.ok) throw new Stop(`the bucket did not take ${key}:\n${(done.err || done.out).trim().slice(-600)}\nThe live list is as before. Run the command again: it goes on where it stopped`);
   };
   for (const [path, f] of wanted) {
     if (there.has(f.sha256)) {
@@ -149,6 +154,7 @@ async function upload(folder, o, temp) {
     put(objectKey(f.sha256), local, "application/octet-stream");
     rmSync(local);
     there.add(f.sha256);
+    appendFileSync(progress, `${f.sha256}\n`);
     say(`  ${path}: put, ${f.size} bytes`);
   }
 

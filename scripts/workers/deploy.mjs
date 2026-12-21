@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { normalizeEmail } from "../../doc/workers/notify/validate.js";
 import { ZONE, builtBindings, compareBindings, openCloudflare, testOrigin } from "./cloudflare.mjs";
 import { endpoint, migrate, openTurso, probe, query, tursoToken } from "./database.mjs";
 import { openClient, openDns } from "./net.mjs";
@@ -28,7 +29,7 @@ async function insist(action, tries = 6) {
     }
   }
 }
-const minutes = (n) => (testOrigin() ? 600 : n * 60_000);
+const minutes = (n) => (testOrigin() ? 3000 : n * 60_000);
 
 function options() {
   let parsed;
@@ -38,7 +39,7 @@ function options() {
       options: {
         "dry-run": { type: "boolean" }, local: { type: "boolean" }, check: { type: "boolean" }, rollback: { type: "boolean" },
         forget: { type: "boolean" }, ask: { type: "boolean" }, rotate: { type: "boolean" }, "full-access-token": { type: "boolean" },
-        "allow-dirty": { type: "boolean" }, help: { type: "boolean", short: "h" },
+        "allow-dirty": { type: "boolean" }, settings: { type: "boolean" }, help: { type: "boolean", short: "h" },
         to: { type: "string" }, apps: { type: "string" }, drop: { type: "string", multiple: true, default: [] },
       },
     });
@@ -67,6 +68,9 @@ function repoOf(worker, o) {
   const places = o.apps || process.env.AZUL_APPS ? [resolve(o.apps || process.env.AZUL_APPS)] : [resolve(AZUL, "../azul-apps"), resolve(AZUL, "../../azul-apps")];
   const found = places.find((p) => existsSync(join(p, worker.dir, "wrangler.toml")));
   if (!found) throw new Stop(`${worker.dir} is not in ${places.join(" or ")}. Name the checkout of azul-apps: --apps DIR`);
+  if (!readFileSync(join(found, worker.dir, "wrangler.toml"), "utf8").includes(`"${worker.host}"`)) {
+    throw new Stop(`${found} does not know the address ${worker.host} yet. The change is on the branch ci-wip/workers-live of azul-apps. Name a checkout that has it: --apps DIR`);
+  }
   return found;
 }
 
@@ -75,7 +79,7 @@ function checkSiblings(repo, worker) {
   if (!worker.builds) return;
   const manifest = readFileSync(join(repo, "iso/Cargo.toml"), "utf8");
   const lost = [...manifest.matchAll(/path = "(\.\.\/\.\.\/azul\/[^"]+)"/g)].map((m) => resolve(repo, "iso", m[1])).filter((p) => !existsSync(join(p, "Cargo.toml")));
-  if (lost.length > 0) throw new Stop(`the build needs ${lost.length} crates of azul that are not there, the first is ${lost[0]}.\nThis commit of azul-apps was made for another version of azul`);
+  if (lost.length > 0) throw new Stop(`the build needs ${lost.length} crates of azul that are not there, the first is ${lost[0]}.\nThis commit of azul-apps was made for another version of azul. The one for today's azul is on the branch ci-wip/azul-today, until it is on main`);
 }
 
 /** The commit the files are of. */
@@ -159,11 +163,11 @@ async function checkAddress(cloudflare, dns, worker) {
   say(owner ? `  ${worker.host} belongs to ${worker.script}` : `  ${worker.host} is free`);
 }
 
-async function settingsOf(worker, notes, name) {
+async function settingsOf(worker, notes, name, again) {
   const vars = {};
   for (const setting of worker.settings ?? []) {
     let value = notes.setting(name, setting.name);
-    if (value === null) {
+    if (value === null || again) {
       value = await ask(setting.label, { check: setting.check });
       notes.set(name, setting.name, value);
     }
@@ -286,8 +290,10 @@ async function runCheck(worker, context, tries, goOn = () => {}) {
     const todo = [];
     try {
       await worker.check({ say, ...context, todo: (line) => todo.push(line) });
+      goOn();
       return todo;
     } catch (error) {
+      goOn();
       if (n >= tries) throw error;
       say(`  not yet: ${error.message}`);
       await sleep(10_000);
@@ -352,7 +358,7 @@ async function deploy(o, repo, dir, temp) {
   say(before ? `  live now: version ${before}` : `  ${worker.script} does not exist yet: this is its first deploy`);
 
   const release = `${commit}-${Date.now().toString(36)}`;
-  const vars = { ...(await settingsOf(worker, notes, name)), ...(worker.noRelease ? {} : { RELEASE: release }) };
+  const vars = { ...(await settingsOf(worker, notes, name, o.settings)), ...(worker.noRelease ? {} : { RELEASE: release }) };
 
   step("The build, against the live version");
   if (worker.builds) say(`  ${worker.builds}`);
@@ -367,9 +373,11 @@ async function deploy(o, repo, dir, temp) {
   // What works now must work afterwards: a point that is still open is no reason to go back, a point that was closed is.
   const send = openClient(`https://${worker.host}`, { dns });
   let nothingOpen = false;
+  let answered = false;
   if (before) {
     step("The live version, before");
     try {
+      answered = (await send(worker.health)).status === 200;
       const open = await runCheck(worker, { send, db: null, dns, secrets: {}, local: false, say: () => {} }, 2);
       nothingOpen = open.length === 0;
       say(nothingOpen ? "  passes its check" : `  passes its check, and this is open: ${open[0]}`);
@@ -401,7 +409,7 @@ async function deploy(o, repo, dir, temp) {
   try {
     const done = wrangler(
       ["deploy", ...envFlags(worker), ...varFlags(vars), "--tag", commit.slice(0, 25), "--message", `deploy.sh ${name} ${release}`, ...(names.length > 0 ? ["--secrets-file", "/dev/stdin"] : [])],
-      { cwd: dir, cloudflare, input: names.length > 0 ? JSON.stringify(secrets) : "", env: { WRANGLER_OUTPUT_FILE_PATH: record } },
+      { cwd: dir, cloudflare, ...(testOrigin() ? { timeout: 4000 } : {}), input: names.length > 0 ? JSON.stringify(secrets) : "", env: { WRANGLER_OUTPUT_FILE_PATH: record } },
     );
     if (!done.ok) throw new Error(`Wrangler stopped:\n${(done.err || done.out).trim().slice(-1200)}`);
     const wrote = deployed(record);
@@ -412,10 +420,12 @@ async function deploy(o, repo, dir, temp) {
 
     step("The check of the live Worker");
     if (!before) say("  a new address takes a few minutes: the DNS record and the certificate are being made");
-    const now = await insist(() => cloudflare.live(worker.script));
-    if (now !== version) throw new Error(`${now} is live, not the new version`);
+    await insist(async () => {
+      const now = await cloudflare.live(worker.script);
+      if (now !== version) throw new Error(`${now} is live, not the new version`);
+    });
     const client = worker.noRelease ? openClient(`https://${worker.host}`, { dns, headers: { "Cloudflare-Workers-Version-Overrides": `${worker.script}="${version}"` } }) : send;
-    await waitFor(client, worker, release, minutes(before ? 4 : 15), hold.goOn);
+    await waitFor(client, worker, release, minutes(answered ? 4 : 15), hold.goOn);
     todo = await runCheck(worker, { send: client, db, dns, secrets, local: false }, 3, hold.goOn);
     if (nothingOpen && todo.length > 0) throw new Error(`this worked before the deploy, and does not now: ${todo[0]}`);
   } catch (error) {
@@ -424,10 +434,15 @@ async function deploy(o, repo, dir, temp) {
     hold.release();
   }
 
-  notes.addGood(name, { version, release, at: new Date().toISOString() });
   step("Done");
-  say(`  https://${worker.host} runs version ${version}, and it passed the check`);
-  if (worker.writesAddress) writeAddress(repo, worker.writesAddress, `https://${worker.host}`);
+  const result = `https://${worker.host} runs version ${version}, and it passed the check`;
+  say(`  ${result}`);
+  try {
+    notes.addGood(name, { version, release, at: new Date().toISOString() });
+    if (worker.writesAddress) writeAddress(repo, worker.writesAddress, `https://${worker.host}`);
+  } catch (error) {
+    throw new Stop(`${error.message}\nThe deploy itself is fine: ${result}`);
+  }
   printTodo(todo);
 }
 
@@ -436,12 +451,21 @@ async function goBack({ cloudflare, dns, worker, name, before, version, failure,
   say(`\nThe deploy failed: ${failure}`);
   const stuck = (error) => {
     const command = before ? `--rollback --to ${before}` : "--check";
-    return new Stop(`it was not possible to go back: ${error.message}\nThe new version ${version ?? ""} is probably LIVE, and it did NOT pass the check. As soon as Cloudflare answers, run:\n  scripts/workers/deploy.sh ${name} ${command}`);
+    const state = version ? `The new version ${version} is probably LIVE, and it did NOT pass the check` : "It is NOT known which version is live";
+    return new Stop(`it was not possible to go back: ${error.message}\n${state}. As soon as Cloudflare answers, run:\n  scripts/workers/deploy.sh ${name} ${command}`);
   };
-  const live = await insist(() => cloudflare.live(worker.script)).catch((error) => Promise.reject(stuck(error)));
+  const ask = () => insist(() => cloudflare.live(worker.script)).catch((error) => Promise.reject(stuck(error)));
+  let live = await ask();
+  if (live === before) {
+    // A request that Wrangler sent before it ended may still arrive.
+    await sleep(20_000);
+    live = await ask();
+  }
   if (live === before) throw new Stop(before ? `the version before (${before}) is still live. Nothing changed for anybody` : "nothing is live");
   if (!before) {
-    throw new Stop(`this was the first deploy of ${worker.script}, so there is no version to go back to. Version ${live} stays at https://${worker.host}. It did NOT pass the check, and nothing uses that address yet.\nRun the command again, or look at it with: scripts/workers/deploy.sh ${name} --check`);
+    const has = await insist(() => cloudflare.domains()).then((all) => all.get(worker.host) === worker.script, () => true);
+    const place = has ? `Version ${live} stays at https://${worker.host}` : `Version ${live} is at Cloudflare, and ${worker.host} does not lead to it`;
+    throw new Stop(`this was the first deploy of ${worker.script}, so there is no version to go back to. ${place}. It did NOT pass the check, and nothing uses it yet.\nRun the command again, or look at it with: scripts/workers/deploy.sh ${name} --check`);
   }
   step(`Going back to ${before}`);
   await insist(() => cloudflare.goTo(worker.script, before, "deploy.sh: the check of the new version failed")).catch((error) => Promise.reject(stuck(error)));
@@ -467,10 +491,22 @@ async function rollback(o) {
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(target)) throw new Stop("a version looks like 01234567-89ab-cdef-0123-456789abcdef");
   if (target === live) throw new Stop(`${target} is live already`);
   say(`  live now: ${live}\n  going to: ${target}${good.some((g) => g.version === target) ? " (it passed the check)" : ""}`);
-  await insist(() => cloudflare.goTo(worker.script, target, "deploy.sh --rollback"));
-  if (!o.to) notes.dropGood(name, live);
+  try {
+    await insist(() => cloudflare.goTo(worker.script, target, "deploy.sh --rollback"));
+  } catch (error) {
+    throw new Stop(`${error.message}\nIt is NOT known which version is live: ${live} was, ${target} should be. As soon as Cloudflare answers, run the command again`);
+  }
+  // Whatever is newer than the target was left on purpose, and no later rollback goes there.
+  const at = good.findIndex((g) => g.version === target);
+  for (const { version } of at > 0 ? good.slice(0, at) : []) notes.dropGood(name, version);
   await sleep(15_000);
-  await check(o, cloudflare);
+  try {
+    await check(o, cloudflare);
+  } catch (error) {
+    throw new Stop(`${error.message}\nVersion ${target} is live now`);
+  }
+  if (at < 0) notes.addGood(name, { version: target, release: "", at: new Date().toISOString() });
+  say(`  version ${target} is live now`);
 }
 
 /** The database for a check, when somebody is logged in to Turso. */
@@ -509,7 +545,9 @@ async function check(o, cloudflare = null) {
 
 /** Deletes an address from the news list. The address is asked for, so it is in no history of a shell. */
 async function forget({ worker }) {
-  const email = (await ask("E-mail address to delete from the news list")).toLowerCase();
+  // In the form the Worker stores: small letters, and a domain like müller.de as xn--mller-kva.de.
+  const email = normalizeEmail(await ask("E-mail address to delete from the news list"));
+  if (email === null) throw new Stop("that is not an e-mail address. Nothing was deleted");
   const db = openTurso(worker.database.name, { create: false });
   const { changed } = await query(db, "DELETE FROM subscribers WHERE email = ?", [email]);
   const { rows } = await query(db, "SELECT count(*) FROM subscribers WHERE email = ?", [email]);
