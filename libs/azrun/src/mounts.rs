@@ -1,7 +1,7 @@
 //! The folders a version sees: the tree (the files of the version, read only), and the persistent folders of the site, which stay
 //! between versions. A preview runs on what each folder says it wants: a copy that is thrown away (`copy`), the live folder
-//! (`ro`), or an empty folder (`empty`). While no version of the site has ever been live, a preview uses the live folders, so
-//! that the work of the installer stays.
+//! (`ro`), or an empty folder (`empty`). While no version of the site has been live or is announced as live, a preview uses the live
+//! folders, so that the work of the installer stays.
 //!
 //! The persistent folders are made with mode 0750 and files get 0640 from the umask of the service, so the proxy, which is in the
 //! group of the runner, reads the uploads and nobody else does. The guest has no chmod; the folders are as the host made them.
@@ -93,7 +93,8 @@ pub fn copy_tree(from: &Path, to: &Path, max_bytes: u64, max_entries: usize) -> 
     Ok(())
 }
 
-/// The folders of a version, made and filled as its mode says. `has_been_live` says whether the site has had a live version.
+/// The folders of a version, made and filled as its mode says. `has_been_live` says whether the site has or had a live version, one that is
+/// still starting among them.
 ///
 /// # Errors
 ///

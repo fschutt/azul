@@ -139,7 +139,10 @@ impl Runner {
         if site.shared.gate.total() as u64 != plan.run.limits.concurrency && !site.versions.values().any(|instance| running(instance) || instance.state() == State::Draining) {
             site.shared = Arc::new(SiteShared { logs: Arc::clone(&site.shared.logs), gate: Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)) });
         }
-        let paths = mounts::prepare(&self.ctx.home, &plan, site.had_live, limits.quota_walk_entries).map_err(|text| ApiError::new(500, text))?;
+        // After a start of the runner the live version is announced first and is still starting when its preview comes: it counts as live, or
+        // the preview would work on its database.
+        let has_live = site.had_live || site.live.is_some() || site.wanted_live.is_some();
+        let paths = mounts::prepare(&self.ctx.home, &plan, has_live, limits.quota_walk_entries).map_err(|text| ApiError::new(500, text))?;
         let (site_name, version, mode) = (plan.site.clone(), plan.version, plan.mode);
         let instance = Instance::start(plan, &self.ctx, &site.shared, paths).map_err(|text| ApiError::new(500, text))?;
         site.shared.logs.line("runner", &format!("v{version} announced as {}", mode.word()));
