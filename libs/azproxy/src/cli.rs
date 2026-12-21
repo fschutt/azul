@@ -1497,8 +1497,9 @@ fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let home = home_of(env)?;
     let done = networks::run(parsed, &home, out)?;
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
-    let (["create" | "add" | "remove", network, servers @ ..], exit::OK) = (words.as_slice(), done) else { return Ok(done) };
-    if servers.is_empty() {
+    let (["add" | "remove", network, servers @ ..], exit::OK) = (words.as_slice(), done) else { return Ok(done) };
+    // A network whose list was never signed has none that would have to follow: `install --network` signs the first one.
+    if servers.is_empty() || crate::proxylist::saved(&home, network)?.is_none() {
         return Ok(done);
     }
     let given = network_changed(&home, &CliSsh::of(env), env, network, &crate::steer::DnsAsk::default(), None, out, err)?;
