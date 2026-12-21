@@ -662,6 +662,23 @@ impl App {
         // Embedded web-e2e executor when AZ_BACKEND is an http(s) URL and AZ_E2E is set; exits with harness status.
         #[cfg(feature = "web-e2e-runner")]
         crate::e2e_web_runner::maybe_run_and_exit(&settings.shell);
+        // `AZ_BACKEND=target/App.sdt`: the program writes itself as a web app and ends, with no window and no service started.
+        #[cfg(feature = "web-package")]
+        if crate::web_package::run_if_asked(settings.shell.backend.as_deref(), || {
+            crate::web_package::frames::Stage {
+                app_data: self.ptr.data.clone(),
+                undo_manager: self.ptr.undo_manager.clone(),
+                app_shared: self.ptr.app_shared.clone(),
+                config: self.ptr.config.clone(),
+                fc_cache: (*self.ptr.fc_cache).clone(),
+                font_registry: self.ptr.font_registry.clone(),
+                font_manager: self.ptr.font_manager.clone(),
+                window: root_window.clone(),
+                app_icon: self.ptr.app_icon.clone(),
+            }
+        }) {
+            return;
+        }
         let data = self.ptr.data.clone();
         let config = self.ptr.config.clone();
         let fc_cache = (*self.ptr.fc_cache).clone();

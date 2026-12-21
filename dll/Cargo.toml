@@ -36,6 +36,8 @@ azul-layout = { path = "../layout", version = "0.0.24", default-features = false
 # feature turns on the engine (`azlin-storage-sdk/engine`). Not in `link-dynamic`, which has no
 # azul-core either. A path dependency while the DLL is not published (SDK plan, question 4).
 azlin-storage-sdk = { path = "../libs/storage-sdk", default-features = false, features = ["std"], optional = true }
+# The packager of `AZ_BACKEND=App.sdt` (feature `web-package`): the description of the app, the folder of the site.
+azlin-sdt = { path = "../libs/sdt", optional = true }
 # HTTPS of the web backend (feature `web`): the certificate files, the TLS 1.3 server, the same code azproxy serves with.
 azlin-tls-server = { path = "../libs/tls-server", optional = true }
 
@@ -853,6 +855,8 @@ dist = [
     "x11-macos",
     # builtin(leather) / builtin(aluminium): the flora tab strips' surfaces.
     "materials",
+    # `AZ_BACKEND=App.sdt ./App` packs the app as a web app. It opens no port (that is the feature `web`, which stays out).
+    "web-package",
 ]
 
 # The libazul of developers, tests and the E2E builds: `dist` plus the debug server, the E2E
@@ -1143,6 +1147,10 @@ web = [
     # The limit of open files (`web/server.rs`).
     "libc",
 ]
+
+# `AZ_BACKEND=target/App.sdt ./App`: the program renders each of its routes to a page and writes them as the
+# folder of a site; `azproxy package` signs it as one file. No server, no lifter, no port.
+web-package = ["_internal_deps", "dep:azlin-sdt"]
 
 # x86-64 → WASM transpiler backend for the web feature.
 # OFF by default: `default_transpiler()` returns `StubTranspiler`, the
@@ -1444,6 +1452,13 @@ required-features = ["build-dll"]
 name = "web_server"
 path = "tests/web_server.rs"
 required-features = ["web"]
+
+# A program that packs itself: the pages of its routes, light and dark, the widths, the files, the list of the
+# controls that need its code.
+[[test]]
+name = "web_package"
+path = "tests/web_package.rs"
+required-features = ["web-package"]
 
 [[test]]
 name = "web_lift_settings"

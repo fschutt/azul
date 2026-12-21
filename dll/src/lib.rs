@@ -263,6 +263,10 @@ pub mod unified;
 #[cfg(all(feature = "web", az_desktop))]
 pub mod web;
 
+// `AZ_BACKEND=App.sdt`: the program renders its routes to pages and packs itself as a web app.
+#[cfg(all(feature = "web-package", az_desktop))]
+pub mod web_package;
+
 // The code that the generated `Az{Type}_toDbgString` and `Az{Type}_hash` functions share.
 #[cfg(feature = "cabi_internal")]
 mod ffi_glue;

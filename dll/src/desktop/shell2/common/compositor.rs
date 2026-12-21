@@ -135,6 +135,14 @@ impl AzBackend {
                             refused
                         );
                     }
+                    // A file is asked for (`App.sdt`): a build with `web-package` never comes here, `App::run` packed the app.
+                    #[cfg(not(feature = "web-package"))]
+                    if val.to_lowercase().ends_with(".sdt") {
+                        eprintln!(
+                            "[azul] AZ_BACKEND={val} asks for a web app in one file, and this build of Azul cannot write \
+                             one: the app opens a window instead. Rebuild with the feature `web-package`"
+                        );
+                    }
                     // Warn explicitly when `web://...` is requested without the `web` feature.
                     #[cfg(not(feature = "web"))]
                     if val.to_lowercase().starts_with("web") {
