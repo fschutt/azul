@@ -41,7 +41,7 @@ for d in devices:
         print(d["hardwareProperties"].get("udid") or d["identifier"])
         break
 PY
-  rm -f "$json"
+  rm -f "${json:?}"
 }
 
 check() {
@@ -65,7 +65,7 @@ check() {
 # profile BUNDLE_ID FILE: an empty app with this id, signed by Xcode for the connected phone; its provisioning profile goes to FILE
 profile() {
   local id="$1" out="$2" p="$WORK/stub"
-  rm -rf "$p"; mkdir -p "$p/Stub.xcodeproj"
+  rm -rf "${p:?}"; mkdir -p "${p:?}/Stub.xcodeproj"
   printf 'int main(void) {\n    return 0;\n}\n' > "$p/main.c"
   stub_project > "$p/Stub.xcodeproj/project.pbxproj"
   xcodebuild -project "$p/Stub.xcodeproj" -scheme Stub -configuration Debug -destination "id=$DEVICE" -derivedDataPath "$p/build" \
@@ -122,7 +122,7 @@ install_app() {
     zip="$WORK/$1.zip"
     curl -fsSL --proto '=https' -o "$zip" "https://github.com/fschutt/azul/releases/download/$RELEASE/$1-ios-device.app.zip"
   fi
-  rm -rf "$dir"; mkdir -p "$dir"
+  rm -rf "${dir:?}"; mkdir -p "${dir:?}"
   ditto -x -k "$zip" "$dir"
   app="$(find "$dir" -maxdepth 1 -name '*.app' -type d | head -1)"
   [ -n "$app" ] || { echo "sideload: $zip holds no .app" >&2; return 1; }
@@ -150,7 +150,7 @@ check
 if [ "$1" = check ]; then exit "$problems"; fi
 [ "$problems" = 0 ] || exit 1
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "${WORK:?}"' EXIT
 failed=0
 for what in "$@"; do
   [ -f "$what" ] || [[ "$what" =~ ^Az[A-Za-z]+$ ]] || { echo "sideload: $what is neither a file nor an app name" >&2; exit 2; }

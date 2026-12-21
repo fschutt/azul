@@ -31,9 +31,9 @@ RESVG=0.50.0
 mkdir -p "$ROOT"
 ROOT="$(cd "$ROOT" && pwd)"
 WORK="$ROOT/.setup"
-rm -rf "$WORK"
+rm -rf "${WORK:?}"
 mkdir -p "$WORK"
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "${WORK:?}"' EXIT
 
 # package FOLDER URL SHA256 TOP: the archive's folder TOP becomes ROOT/FOLDER. The sha256 is written into it last, so a folder without
 # it (a run that was cut off) or with another one (a new version in this script) is made again.
@@ -42,7 +42,7 @@ package() {
   if [ "$(cat "$ROOT/$folder/.sha256" 2>/dev/null)" = "$sha" ]; then echo "have    $folder"; return 0; fi
   file="$WORK/archive"
   unpacked="$WORK/unpacked"
-  rm -rf "$file" "$unpacked"
+  rm -rf "${file:?}" "${unpacked:?}"
   mkdir -p "$unpacked"
   curl -fsSL --proto '=https' --retry 3 -o "$file" "$url"
   echo "$sha  $file" | sha256sum -c - >/dev/null || { echo "setup_sdk: $url is not the expected file" >&2; exit 3; }

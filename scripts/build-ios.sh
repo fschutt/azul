@@ -129,7 +129,7 @@ if [[ -n "${AZ_APP_DIR:-}" ]]; then
     BUNDLE_ID="$(python3 "$ASSET_ROOT/scripts/app_meta.py" get "$AZ_APP_DIR" id)" || exit 10
     DISPLAY_NAME="$(python3 "$ASSET_ROOT/scripts/app_meta.py" get "$AZ_APP_DIR" name.en)${AZ_APP_SUFFIX:+ $AZ_APP_SUFFIX}" || exit 10
     APP_FILES="$WORKSPACE_ROOT/target/ios-bundle/${TARGET}/${APP_NAME}-identity"
-    rm -rf "$APP_FILES"
+    rm -rf "${APP_FILES:?}"
     python3 "$ASSET_ROOT/scripts/app_meta.py" ios-files "$AZ_APP_DIR" "$APP_FILES" ${AZ_APP_SUFFIX:+"$AZ_APP_SUFFIX"} || exit 10
     python3 "$ASSET_ROOT/scripts/app_icons.py" files ios "$AZ_APP_DIR" "$APP_FILES" || exit 10
 fi
@@ -178,7 +178,7 @@ fi
 
 # <target>/<App>.app: the folder a zip of it carries is the app's own name, not the name of the build
 BUNDLE_DIR="$WORKSPACE_ROOT/target/ios-bundle/${TARGET}/${APP_NAME}.app"
-rm -rf "$BUNDLE_DIR"
+rm -rf "${BUNDLE_DIR:?}"
 mkdir -p "$BUNDLE_DIR"
 
 cp "$ARTIFACT" "$BUNDLE_DIR/$APP_NAME"
@@ -233,7 +233,7 @@ sed \
     -e "/@EXTRA_PLIST@/r $PLIST_EXTRA_FILE" \
     -e "/@EXTRA_PLIST@/d" \
     "$PLIST_TEMPLATE" > "$BUNDLE_DIR/Info.plist"
-rm -f "$PLIST_EXTRA_FILE"
+rm -f "${PLIST_EXTRA_FILE:?}"
 
 # What the template cannot say: which platform the bundle is for, and a launch screen (without one iOS
 # runs the app letterboxed in a small window). plistlib, so the file stays well-formed whatever the

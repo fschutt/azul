@@ -148,7 +148,7 @@ if [[ -n "${AZ_APP_DIR:-}" ]]; then
     PACKAGE="$(python3 "$ASSET_ROOT/scripts/app_meta.py" get "$AZ_APP_DIR" id)" || exit 10
     AZ_ANDROID_PERMISSIONS="$(python3 "$ASSET_ROOT/scripts/app_meta.py" android-permissions "$AZ_APP_DIR")" || exit 10
     APP_RES="$WORKSPACE_ROOT/target/android-bundle/${APP_NAME}-${ABI}-identity"
-    rm -rf "$APP_RES"
+    rm -rf "${APP_RES:?}"
     python3 "$ASSET_ROOT/scripts/app_meta.py" android-res "$AZ_APP_DIR" "$APP_RES" ${AZ_APP_SUFFIX:+"$AZ_APP_SUFFIX"} || exit 10
     python3 "$ASSET_ROOT/scripts/app_icons.py" files android "$AZ_APP_DIR" "$APP_RES" || exit 10
     LABEL="@string/app_name"
@@ -234,7 +234,7 @@ if (( HAS_JAVA == 1 )); then
     [[ -x "$JAVA_HOME/bin/javac" ]] \
         || { echo "javac not found at $JAVA_HOME/bin — AZ_ANDROID_NO_JAVA=1 to skip" >&2; exit 5; }
     echo "==> javac ${#JAVA_SOURCES[@]} Java source(s)"
-    rm -rf "$BUILD_DIR/classes" "$BUILD_DIR/dex"
+    rm -rf "${BUILD_DIR:?}/classes" "${BUILD_DIR:?}/dex"
     mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/dex"
     "$JAVA_HOME/bin/javac" -source 11 -target 11 \
         -classpath "$PLATFORM/android.jar" \
@@ -334,7 +334,7 @@ printf '%s' "${OPEN_FILTERS_XML:+$OPEN_FILTERS_XML$'\n'}" > "$OPEN_FILE"
 # A launcher icon: the app's own (AZ_APP_DIR), else scripts/demo_icon.py draws one from the app's name. Without
 # the script, or with AZ_ANDROID_NO_ICON=1, the manifest names none and Android shows its default.
 ICON_ATTR=""
-rm -rf "$BUILD_DIR/res" "$BUILD_DIR/compiled-res.zip"
+rm -rf "${BUILD_DIR:?}/res" "${BUILD_DIR:?}/compiled-res.zip"
 # The theme of the activity (scripts/android/res: the window's colour per night mode, so the starting window, the empty
 # window and the first frame are one colour instead of the platform's default dark window between them), always.
 mkdir -p "$BUILD_DIR/res"
