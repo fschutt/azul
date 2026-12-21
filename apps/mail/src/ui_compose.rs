@@ -2076,7 +2076,8 @@ fn remove_draft(job: &OutgoingJob, store: &MailStore, uid: u32, on_drive: Option
         use azul_storage::Drive;
         let removed = context.open_drive().and_then(|drive| drive.delete(key).map_err(|e| e.to_string()));
         if let Err(e) = removed {
-            eprintln!("[azmail] the draft {key} could not be removed from the drive: {e}");
+            eprintln!("[azmail] the draft {key} goes from the drive with the next Send/Receive: {e}");
+            crate::azlin_gone::note(store, key)?;
         }
     }
     Ok(())
