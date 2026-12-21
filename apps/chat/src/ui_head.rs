@@ -24,7 +24,7 @@ pub(crate) fn head(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
     let live = space.state == SpaceState::Active;
     let mut parts = Vec::new();
     if s.phone {
-        parts.push(drawer_button(s, app));
+        parts.extend(drawer_button(s, app));
     }
     if space.kind == SpaceKind::Channel {
         parts.push(icon("tag").with_class("c-headic"));
@@ -68,16 +68,12 @@ pub(crate) fn head(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
 }
 
 /// A phone's way to the teams and the channels, with what waits there.
-pub(crate) fn drawer_button(s: &ChatApp, app: &RefAny) -> Dom {
+pub(crate) fn drawer_button(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
     let waits: usize = Facts::of(s).rows.iter().filter(|r| s.current.as_ref() != Some(&r.id)).map(crate::nav::SpaceRow::count).sum();
     let button = icon_button(app, "menu", "azchat-conversations", "", ids::HEAD_DRAWER, Action::ToggleSidebar);
-    match count(waits) {
-        Some(number) => {
-            let number = number.with_css("margin: -18px 0px 0px -18px;");
-            div("c-facebox", vec![button, number]).with_css("display: flex; flex-direction: row; align-items: center; margin-right: 6px;")
-        }
-        None => button,
-    }
+    // the number hangs over the button's corner
+    let number = count(waits).map(|number| number.with_css("margin-top: -20px; margin-left: -18px; margin-right: 6px;"));
+    std::iter::once(button).chain(number).collect()
 }
 
 /// The search field: what it finds stands in the pane at the right.

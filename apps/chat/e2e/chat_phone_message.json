@@ -52,9 +52,17 @@
         "op": "print_response"
       },
       {
+        "op": "mouse_move",
+        "x": 200,
+        "y": 775
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "long_press",
         "x": 200,
-        "y": 780,
+        "y": 775,
         "duration_ms": 700
       },
       {

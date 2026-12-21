@@ -1045,8 +1045,7 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
             s.focus = Some(ids::COMPOSER_FIELD);
         }
         MsgAction::Thread => {
-            s.over = Over::Nothing;
-            s.people_over = false;
+            put_away(s);
             s.query.clear();
             // an answer has no thread of its own: the one it is in
             s.show_thread(Some(message.reply_to.clone().unwrap_or_else(|| id.to_string())));
@@ -1101,10 +1100,10 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
             }
         }
         MsgAction::Jump => {
+            put_away(s);
             s.query.clear();
             s.search_open = false;
             s.fields_changed = true;
-            s.people_over = false;
             // an answer is shown in its thread, the thread's message is the one in the list
             let listed = match message.reply_to.clone() {
                 Some(root) => {

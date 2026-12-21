@@ -1132,16 +1132,14 @@ extern "C" fn on_look(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
     let mut changed = false;
     if let Some(mut guard) = data.downcast_mut::<ChatApp>() {
         let s = &mut *guard;
-        let to_end = s.at_end && s.end_tries > 0;
-        changed = tend_list(s, &app, info);
-        if to_end && !list_at_end(info) {
+        if s.end_tries > 0 && !list_at_end(info) {
+            // on its way to the end: what lies between is not built
             s.end_tries -= 1;
-            s.at_end = true;
-            s.win.follows = true;
             s.scroll = Some(ScrollTo::End);
             scroll_later(info, &app);
         } else {
             s.end_tries = 0;
+            changed = tend_list(s, &app, info);
         }
     }
     if changed {
@@ -1197,9 +1195,8 @@ pub(crate) extern "C" fn on_list_scroll(mut data: RefAny, mut info: CallbackInfo
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<ChatApp>() else { return Update::DoNothing };
     let s = &mut *guard;
-    // the person takes the list: it is no longer on its way to the end
-    s.end_tries = 0;
-    if tend_list(s, &app, &mut info) {
+    // a list that is on its way to its end (`on_look`) is left alone until it is there
+    if s.end_tries == 0 && tend_list(s, &app, &mut info) {
         Update::RefreshDom
     } else {
         Update::DoNothing

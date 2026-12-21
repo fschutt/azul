@@ -61,7 +61,7 @@ pub(crate) fn nothing_open(s: &ChatApp, app: &RefAny) -> Dom {
     );
     let mut parts = Vec::new();
     if s.phone {
-        parts.push(div("c-head", vec![crate::ui_head::drawer_button(s, app)]));
+        parts.push(div("c-head", crate::ui_head::drawer_button(s, app)));
     }
     parts.push(empty("forum", "azchat-none-open", ways, ids::EMPTY));
     parts.push(crate::ui_composer::notice(s));
@@ -383,19 +383,24 @@ extern "C" fn on_link(mut data: RefAny, _info: CallbackInfo) -> Update {
 fn body(s: &ChatApp, app: &RefAny, m: &Message, waits: bool) -> Dom {
     let _ = app;
     let people = s.current_space().map(|sp| sp.people.as_slice()).unwrap_or_default();
+    // The space after a mention or a sign would be lost at the edge of the two: it is written as one that stays.
+    let mut after_mark = false;
     let mut parts: Vec<Dom> = nav::runs(&m.text, people)
         .into_iter()
-        .map(|run| match run {
-            Run::Text(t) => text(t),
-            Run::At(name) => text(name).with_class("c-at"),
-            Run::Mood(i) => sign(&nav::MOODS[i]),
-            Run::Link(link) => clickable_as(
-                text(link).with_css("color: inherit; text-decoration: underline; cursor: pointer;"),
-                link,
-                AccessibilityRole::Link,
-                RefAny::new(WebLink(link.to_string())),
-                on_link,
-            ),
+        .map(|run| match (run, std::mem::replace(&mut after_mark, matches!(run, Run::At(_) | Run::Mood(_)))) {
+            (Run::Text(t), true) if t.starts_with(' ') => text(format!("\u{a0}{}", &t[1..])),
+            (run, _) => match run {
+                Run::Text(t) => text(t),
+                Run::At(name) => text(name).with_class("c-at"),
+                Run::Mood(i) => sign(&nav::MOODS[i]),
+                Run::Link(link) => clickable_as(
+                    text(link).with_css("color: inherit; text-decoration: underline; cursor: pointer;"),
+                    link,
+                    AccessibilityRole::Link,
+                    RefAny::new(WebLink(link.to_string())),
+                    on_link,
+                ),
+            },
         })
         .collect();
     if m.edited.is_some() {
