@@ -37,6 +37,10 @@ impl KeyringStore for Forgetful {
     fn delete(&self, _key: &str) -> Result<(), KeyringError> {
         Ok(())
     }
+
+    fn protection(&self) -> Protection {
+        Protection::Os
+    }
 }
 
 fn home(dir: &TempDir) -> Home {
@@ -45,8 +49,35 @@ fn home(dir: &TempDir) -> Home {
 
 fn ring() -> (Arc<MemoryKeyring>, Keychain) {
     let memory = Arc::new(MemoryKeyring::new());
-    let keychain = Keychain::in_keyring(memory.clone());
+    let keychain = Keychain::in_keyring(Arc::new(OfTheSystem(memory.clone())));
     (memory, keychain)
+}
+
+/// A keyring that keeps its entries for the next run, as the one of a system does.
+pub(crate) struct OfTheSystem(pub(crate) Arc<MemoryKeyring>);
+
+impl KeyringStore for OfTheSystem {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.0.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.0.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.0.delete(key)
+    }
+
+    fn protection(&self) -> Protection {
+        Protection::Os
+    }
+}
+
+/// The note that the key of `file` is in the keyring was made two minutes ago.
+pub(crate) fn time_passes(file: &std::path::Path) {
+    let before = std::time::SystemTime::now() - 2 * CONFIRM_AFTER;
+    std::fs::File::options().write(true).open(reference_of(file)).unwrap().set_modified(before).unwrap();
 }
 
 /// The first version's way: the keys are a file of the home folder.
@@ -94,7 +125,7 @@ fn without_keys_and_without_create_nothing_is_made() {
 }
 
 #[test]
-fn the_file_of_the_first_version_moves_into_the_keyring_once_and_one_line_says_so() {
+fn the_file_of_the_first_version_moves_into_the_keyring_in_two_commands_and_one_line_says_each() {
     let dir = TempDir::new("azproxy-keychain");
     let home = home(&dir);
     let before = old_file(&home);
@@ -102,12 +133,50 @@ fn the_file_of_the_first_version_moves_into_the_keyring_once_and_one_line_says_s
     let held = keychain.owner_keys(&home, false).unwrap();
     assert_eq!(held.publisher(), before.publisher(), "the same keys, not new ones");
     assert_eq!(held.notes.len(), 1, "{:?}", held.notes);
-    assert!(held.notes[0].contains("moved from") && held.notes[0].contains("owner.key") && held.notes[0].contains(OWNER_SERVICE) && held.notes[0].contains(OWNER_ITEM), "{:?}", held.notes);
-    assert!(!home.owner_key_file().exists(), "the file is gone");
+    assert!(held.notes[0].contains("a later command removes") && held.notes[0].contains("owner.key") && held.notes[0].contains(OWNER_SERVICE) && held.notes[0].contains(OWNER_ITEM), "{:?}", held.notes);
+    assert!(home.owner_key_file().is_file(), "the file stays for now");
     assert_eq!(memory.names(), [OWNER_ITEM]);
+    // at once again: too early, and nothing to say
+    let soon = keychain.owner_keys(&home, true).unwrap();
+    assert!(soon.notes.is_empty() && home.owner_key_file().is_file());
+    time_passes(&home.owner_key_file());
+    let later = keychain.owner_keys(&home, true).unwrap();
+    assert!(later.notes.len() == 1 && later.notes[0].contains("removed"), "{:?}", later.notes);
+    assert!(!home.owner_key_file().exists(), "the file is gone");
     let again = keychain.owner_keys(&home, true).unwrap();
     assert!(again.notes.is_empty(), "the move is told once");
     assert_eq!(again.publisher(), before.publisher());
+}
+
+/// The keyring took the keys and lost them before the next command (the power went, a debug build keeps its keyring in memory). The
+/// file is still there, and both keys are the ones of before.
+#[test]
+fn a_keyring_that_loses_the_keys_after_the_first_command_costs_nothing() {
+    let dir = TempDir::new("azproxy-keychain-lost");
+    let home = home(&dir);
+    let before = old_file(&home);
+    let control = Keychain::files().control_keys(&home, true).unwrap().keys.verify_keys().to_bytes();
+    for round in 0..3 {
+        let (_, keychain) = ring();
+        assert_eq!(keychain.owner_keys(&home, true).unwrap().publisher(), before.publisher(), "round {round}");
+        assert_eq!(keychain.control_keys(&home, true).unwrap().keys.verify_keys().to_bytes(), control, "round {round}");
+        time_passes(&home.owner_key_file());
+        time_passes(&home.control_key_file());
+    }
+}
+
+/// A keyring in the memory of the process: the file is never removed for it.
+#[test]
+fn a_keyring_in_memory_never_costs_the_file() {
+    let dir = TempDir::new("azproxy-keychain-memory");
+    let home = home(&dir);
+    let before = old_file(&home);
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::new()));
+    for _ in 0..3 {
+        assert_eq!(keychain.owner_keys(&home, true).unwrap().publisher(), before.publisher());
+        time_passes(&home.owner_key_file());
+    }
+    assert!(home.owner_key_file().is_file());
 }
 
 #[test]
@@ -117,9 +186,13 @@ fn a_move_that_was_cut_before_the_file_went_finishes_without_new_keys() {
     let before = old_file(&home);
     let (memory, keychain) = ring();
     memory.set(OWNER_ITEM, &std::fs::read_to_string(home.owner_key_file()).unwrap()).unwrap();
+    // no note: the wait starts with this command
+    assert_eq!(keychain.owner_keys(&home, false).unwrap().publisher(), before.publisher());
+    assert!(home.owner_key_file().is_file());
+    time_passes(&home.owner_key_file());
     let held = keychain.owner_keys(&home, false).unwrap();
     assert_eq!(held.publisher(), before.publisher());
-    assert!(held.notes[0].contains("already") && held.notes[0].contains("removed"), "{:?}", held.notes);
+    assert!(held.notes[0].contains("removed"), "{:?}", held.notes);
     assert!(!home.owner_key_file().exists());
 }
 
@@ -251,11 +324,11 @@ fn damaged_keys_in_the_keyring_are_named_and_never_replaced() {
 
 #[test]
 fn two_computers_of_one_name_each_make_their_own_keys() {
-    let dir = TempDir::new("azproxy-keychain");
+    let (first, second) = (TempDir::new("azproxy-keychain"), TempDir::new("azproxy-keychain"));
     let (_, one) = ring();
     let (_, two) = ring();
-    let a = one.owner_keys(&home(&dir), true).unwrap();
-    let b = two.owner_keys(&home(&dir), true).unwrap();
+    let a = one.owner_keys(&home(&first), true).unwrap();
+    let b = two.owner_keys(&home(&second), true).unwrap();
     assert_ne!(a.publisher(), b.publisher());
 }
 
@@ -364,17 +437,20 @@ fn a_keyring_holds_the_control_key_in_its_own_item_and_no_file_is_made() {
 }
 
 #[test]
-fn a_control_key_file_moves_into_an_empty_keyring_once_and_one_line_says_so() {
+fn a_control_key_file_moves_into_an_empty_keyring_in_two_commands_and_one_line_says_each() {
     let dir = TempDir::new("azproxy-keychain");
     let home = home(&dir);
     let made = Keychain::files().control_keys(&home, true).unwrap();
     let (memory, keychain) = ring();
-    let moved = keychain.control_keys(&home, false).unwrap();
-    assert_eq!(moved.notes.len(), 1, "{:?}", moved.notes);
-    assert!(moved.notes[0].contains("moved"), "{:?}", moved.notes);
-    assert_eq!(memory.names(), [CONTROL_ITEM]);
-    assert!(!home.control_key_file().exists());
     let public = |held: &HeldControl| crate::records::public_text(&held.keys.verify_keys());
+    let copied = keychain.control_keys(&home, false).unwrap();
+    assert!(copied.notes.len() == 1 && copied.notes[0].contains("a later command removes"), "{:?}", copied.notes);
+    assert_eq!((memory.names(), public(&copied)), (vec![CONTROL_ITEM.to_string()], public(&made)));
+    assert!(home.control_key_file().is_file());
+    time_passes(&home.control_key_file());
+    let moved = keychain.control_keys(&home, false).unwrap();
+    assert!(moved.notes.len() == 1 && moved.notes[0].contains("removed"), "{:?}", moved.notes);
+    assert!(!home.control_key_file().exists());
     assert_eq!(public(&moved), public(&made));
     let again = keychain.control_keys(&home, false).unwrap();
     assert!(again.notes.is_empty());
@@ -504,4 +580,97 @@ fn an_imported_owner_key_goes_into_the_keyring_and_never_into_a_file() {
     assert_eq!(keychain.import_owner_key("not a key").unwrap_err().code, "owner-key");
     assert!(Keychain::files().import_owner_key(&text).is_err());
     assert!(!home.owner_key_file().exists(), "never a file");
+}
+
+/// The keys are in the keyring. The same computer over ssh, a build without a keyring, and a keyring that lost the
+/// entries all stop: none of them makes a second owner key or a second control key.
+#[test]
+fn keys_that_are_in_the_keyring_are_never_made_a_second_time() {
+    let dir = TempDir::new("azproxy-keychain-ref");
+    let home = home(&dir);
+    let (memory, keychain) = ring();
+    let publisher = keychain.owner_keys(&home, true).unwrap().publisher();
+    keychain.control_keys(&home, true).unwrap();
+    assert!(!home.owner_key_file().exists() && !home.control_key_file().exists());
+    let ssh = Keychain::in_keyring(Arc::new(Refusing(KeyringError::Unavailable)));
+    for other in [&ssh, &Keychain::files()] {
+        assert_eq!(other.owner_keys(&home, true).unwrap_err().code, "keyring-unavailable");
+        assert_eq!(other.control_keys(&home, true).unwrap_err().code, "keyring-unavailable");
+    }
+    assert_eq!(ssh.has_owner_key(&home).unwrap_err().code, "keyring-unavailable");
+    let (_, emptied) = ring();
+    assert_eq!(emptied.owner_keys(&home, true).unwrap_err().code, "keyring-entry-gone");
+    assert_eq!(emptied.control_keys(&home, true).unwrap_err().code, "keyring-entry-gone");
+    assert!(!home.owner_key_file().exists() && !home.control_key_file().exists(), "no key in a file");
+    assert_eq!(keychain.owner_keys(&home, true).unwrap().publisher(), publisher);
+    // the notes beside the keys hold no key
+    let owner = memory.get(OWNER_ITEM).unwrap().unwrap();
+    for entry in std::fs::read_dir(home.dir()).unwrap().flatten().filter(|e| e.path().is_file()) {
+        let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+        assert!(!owner.lines().filter_map(|l| l.split_once(' ')).any(|(_, v)| v.len() >= 32 && text.contains(v)), "{:?}", entry.path());
+    }
+}
+
+/// Two programs make the control key at the same moment (AzWorkspace and the command line): one key stands, and both have it.
+#[test]
+fn two_programs_at_once_have_one_control_key() {
+    let dir = TempDir::new("azproxy-keychain-control-two");
+    let home = home(&dir);
+    let (memory, keychain) = ring();
+    let publics: Vec<String> = std::thread::scope(|scope| {
+        let starts: Vec<_> = (0..6).map(|_| scope.spawn(|| crate::records::public_text(&keychain.control_keys(&home, true).unwrap().keys.verify_keys()))).collect();
+        starts.into_iter().map(|start| start.join().unwrap()).collect()
+    });
+    assert!(publics.iter().all(|public| *public == publics[0]));
+    assert_eq!(memory.names(), [CONTROL_ITEM]);
+}
+
+/// A file with another control key beside the one of the keyring (an earlier version made it over ssh): the keyring's key is the one in
+/// use, and the file stays.
+#[test]
+fn another_control_key_in_a_file_is_left_alone() {
+    let dir = TempDir::new("azproxy-keychain-control-other");
+    let home = home(&dir);
+    let (_, keychain) = ring();
+    let used = crate::records::public_text(&keychain.control_keys(&home, true).unwrap().keys.verify_keys());
+    std::fs::remove_file(reference_of(&home.control_key_file())).unwrap();
+    Keychain::files().control_keys(&home, true).unwrap();
+    let before = std::fs::read(home.control_key_file()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(crate::records::public_text(&keychain.control_keys(&home, true).unwrap().keys.verify_keys()), used);
+    }
+    assert_eq!(std::fs::read(home.control_key_file()).unwrap(), before);
+}
+
+/// A debug build keeps its keyring in the memory of the process. A key that is made there would be gone with it, and a server may have its
+/// public half already: the key goes into the file.
+#[test]
+fn a_keyring_in_memory_gets_no_new_key() {
+    let dir = TempDir::new("azproxy-keychain-memory-new");
+    let home = home(&dir);
+    let memory = Arc::new(MemoryKeyring::new());
+    let keychain = Keychain::in_keyring(memory.clone());
+    let made = keychain.owner_keys(&home, true).unwrap();
+    assert!(made.notes.len() == 1 && made.notes[0].contains("in memory"), "{:?}", made.notes);
+    let control = crate::records::public_text(&keychain.control_keys(&home, true).unwrap().keys.verify_keys());
+    // the next run has an empty keyring
+    let next = Keychain::in_keyring(Arc::new(MemoryKeyring::new()));
+    assert_eq!(next.owner_keys(&home, true).unwrap().publisher(), made.publisher());
+    assert_eq!(crate::records::public_text(&next.control_keys(&home, true).unwrap().keys.verify_keys()), control);
+}
+
+/// The same owner key saved by an editor with other line ends is the same key and no second owner.
+#[test]
+fn a_key_file_with_other_line_ends_holds_the_same_key() {
+    let dir = TempDir::new("azproxy-keychain-line-ends");
+    let home = home(&dir);
+    let before = old_file(&home);
+    let (_, keychain) = ring();
+    keychain.owner_keys(&home, false).unwrap();
+    let text = std::fs::read_to_string(home.owner_key_file()).unwrap();
+    std::fs::write(home.owner_key_file(), text.trim_end()).unwrap();
+    assert_eq!(keychain.owner_keys(&home, false).unwrap().publisher(), before.publisher());
+    time_passes(&home.owner_key_file());
+    keychain.owner_keys(&home, false).unwrap();
+    assert!(!home.owner_key_file().exists());
 }
