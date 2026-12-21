@@ -80,7 +80,7 @@ To locate a different node from a callback, attach a marker string in `layout()`
 ```rust,ignore
 // layout()
 let marker = Uuid::short();
-let bar = ProgressBar::create(0.0).dom().with_marker(Some(marker.clone()).into());
+let bar = ProgressBar::create(0.0).dom().with_marker(Some(marker.clone()));
 
 // callback
 if let Some(node) = info.get_node_id_by_marker(marker).into_option() { /* ... */ }
@@ -116,7 +116,7 @@ let bounds = info.get_node_hit_test_bounds(node);  // what hit testing uses
 These methods mutate the active tree directly without calling `layout()` or running a full diff:
 
 ```rust,ignore
-info.change_node_text(node, "42".into());
+info.change_node_text(node, "42");
 info.override_node_css_properties(dom_id, node_id, props);
 info.change_node_image(dom_id, node_id, image, UpdateImageType::Background);
 ```

@@ -68,10 +68,10 @@ let css = Css::from_string("
     body { font-family: sans-serif; padding: 20px; }
     .panel { background: #f0f0f0; border: 1px solid #ccc; padding: 12px; }
     .panel:hover { background: #e8e8e8; }
-".into());
+");
 
 let _ = Dom::create_body()
-    .with_child(Dom::create_div().with_class("panel".into()))
+    .with_child(Dom::create_div().with_class("panel"))
     .with_component_css(css);
 ```
 
@@ -104,8 +104,8 @@ let _ = Dom::create_div()
 let _ = Dom::create_body()
     .with_css(".btn { background: #1976d2; color: white; }")
     .with_child(
-        Dom::create_button("Save".into(), SmallAriaInfo::label("Save".into()))
-            .with_class("btn".into())
+        Dom::create_button("Save", SmallAriaInfo::label("Save"))
+            .with_class("btn")
     );
 ```
 
@@ -253,7 +253,7 @@ use azul::prelude::*;
 
 let css = Css::from_string("
     body { color: rebeccapurple; }
-".into());
+");
 ```
 
 CSS parsing is enabled by the `parser` feature (enabled in default builds).

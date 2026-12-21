@@ -104,13 +104,13 @@ of the `Dom` structure on the RTL-ness, for example to adjust for different layo
 
 ```rust
 fn on_click(data: RefAny, mut info: CallbackInfo) -> Update {
-    info.set_locale("de".into()); // triggers re-localization, but not relayout
+    info.set_locale("de"); // triggers re-localization, but not relayout
     Update::DoNothing // set to RefreshDom to force re-layout
 }
 ```
 
 The locale is the app's choice, not one window's: a window opened afterwards (a dialog) starts
-in it. An empty locale (`info.set_locale("".into())`) follows the system's language again - the
+in it. An empty locale (`info.set_locale("")`) follows the system's language again - the
 "System" entry of a Language setting.
 
 ## The System's Language Changes
@@ -132,10 +132,10 @@ dialog's words and other text that never becomes a DOM text node are translated 
 `CallbackInfo::translate`, in the window's active locale:
 
 ```rust
-let body = info.translate("backup-done".into(), vec![FluentArgKV {
+let body = info.translate("backup-done", vec![FluentArgKV {
     key: "count".into(),
     value: FluentArg::I32(12),
-}].into());
+}]);
 ```
 
 ## The Engine's Own Words

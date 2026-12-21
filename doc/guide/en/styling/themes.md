@@ -85,7 +85,7 @@ body { font-family: sans-serif; padding: 20px; background: #0d0d0f; }
 
 ```rust,no_run
 use azul::prelude::*;
-let _ = Dom::create_button("Save".into(), SmallAriaInfo::label("Save".into())).with_css("
+let _ = Dom::create_button("Save", SmallAriaInfo::label("Save")).with_css("
     background: system:button-face;
     color: system:button-text;
     border: 1px solid system:accent;
@@ -248,7 +248,7 @@ fn main() {
     // Emulate iOS, dark mode, French locale, 360x780 viewport
     config.mock_css_environment = OptionCssMockEnvironment::Some(
         CssMockEnvironment {
-            os: OptionOsCondition::Some(OsCondition::Ios),
+            os: OptionOsCondition::Some(OsCondition::IOS),
             mode: OptionDarkLightMode::Some(DarkLightMode::Dark),
             language: OptionString::Some("fr-FR".into()),
             viewport_width: OptionF32::Some(360.0),

@@ -98,9 +98,9 @@ extern "C" fn shrink_out(
 
 fn sidebar() -> Dom {
     Dom::create_div()
-        .with_class("sidebar".into())
+        .with_class("sidebar")
         .with_animation_callback(
-            "shrinkOut".into(),
+            "shrinkOut",
             ZombieAnimCallback { cb: shrink_out as usize },
             RefAny::new(()),
         )

@@ -719,7 +719,7 @@ fresh `Uuid::short()` string and annotates the "connected" `Dom` node with this 
 let marker = Uuid::short();
 let bar = ProgressBar::create(0.0)
     .dom()
-    .with_marker(Some(marker.clone()).into());
+    .with_marker(Some(marker.clone()));
 // ...and keep the same string in the state the canvas callbacks get.
 ```
 

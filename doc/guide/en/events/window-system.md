@@ -85,7 +85,7 @@ Each `Monitor` reports its origin, dimensions, and scale factor (secondary monit
 ## Tooltips
 
 ```rust,ignore
-info.show_tooltip("Delete permanently".into());
+info.show_tooltip("Delete permanently");
 info.hide_tooltip();
 ```
 
@@ -111,8 +111,8 @@ match info.get_permission_status(Capability::Geolocation) {
 The keyring stores credentials in the OS store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux):
 
 ```rust,ignore
-info.keyring_store("api-token".into(), secret);
-info.keyring_get("api-token".into());
+info.keyring_store("api-token", secret);
+info.keyring_get("api-token");
 ```
 
 Keyring calls run asynchronously and report results via `get_keyring_result()`. `keyring_store_protected()` and `keyring_unlock()` gate access behind device authentication; see [Secrets and Biometrics](../system/secrets.md).

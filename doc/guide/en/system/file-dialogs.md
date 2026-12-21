@@ -36,7 +36,7 @@ use azul::prelude::*;
 
 extern "C" fn on_open_clicked(data: RefAny, _info: CallbackInfo) -> Update {
     let _request = FileDialog::open_file(
-        "Open a file".into(),
+        "Open a file",
         OptionString::None,
         OptionFileTypeList::None,
         data,            // handed back to `on_file_picked` untouched
@@ -50,8 +50,8 @@ extern "C" fn on_file_picked(_data: RefAny, _info: CallbackInfo, result: RefAny)
         return Update::DoNothing;
     };
     match picked.path.into_option() {
-        Some(p) => MsgBox::info(format!("You picked {}", p.inner.as_str()).into()),
-        None    => MsgBox::info("Cancelled".into()),
+        Some(p) => MsgBox::info(format!("You picked {}", p.inner.as_str())),
+        None    => MsgBox::info("Cancelled"),
     };
     Update::DoNothing
 }
@@ -83,7 +83,7 @@ extern "C" fn on_open_clicked(data: RefAny, _info: CallbackInfo) -> Update {
         document_descriptor: "Image files".into(),
     };
     let _request = FileDialog::open_file(
-        "Pick an image".into(),
+        "Pick an image",
         OptionString::None,
         OptionFileTypeList::Some(filter),
         data,
@@ -163,11 +163,11 @@ Cancelled dialogs yield `None` / empty `paths`. Filters accept bare extensions w
 ```rust,no_run
 use azul::prelude::*;
 
-MsgBox::ok("Saved".into(), "File written.".into(), MsgBoxIcon::Info);
+MsgBox::ok("Saved", "File written.", MsgBoxIcon::Info);
 
 let proceed = MsgBox::ok_cancel(
-    "Confirm".into(),
-    "Overwrite existing file?".into(),
+    "Confirm",
+    "Overwrite existing file?",
     MsgBoxIcon::Warning,
     OkCancel::Cancel,
 );
@@ -176,13 +176,13 @@ if proceed == OkCancel::Ok {
 }
 
 let answer = MsgBox::yes_no(
-    "Quit".into(),
-    "Discard unsaved changes?".into(),
+    "Quit",
+    "Discard unsaved changes?",
     MsgBoxIcon::Question,
     YesNo::No,
 );
 
-MsgBox::info("All done.".into());
+MsgBox::info("All done.");
 ```
 
 ## Color picker
@@ -192,7 +192,7 @@ use azul::prelude::*;
 
 extern "C" fn on_pick_color(data: RefAny, _info: CallbackInfo) -> Update {
     let initial = OptionColorU::Some(ColorU { r: 37, g: 99, b: 235, a: 255 });
-    let _request = ColorPickerDialog::open("Pick a color".into(), initial, data, on_color_picked);
+    let _request = ColorPickerDialog::open("Pick a color", initial, data, on_color_picked);
     Update::DoNothing
 }
 

@@ -189,17 +189,14 @@ extern "C" fn on_quit(_: RefAny, _: CallbackInfo) -> Update {
 
 let data: RefAny = RefAny::new(State);
 
-let mut open_item = StringMenuItem::create("Open…".into());
-open_item.callback = Some(CoreMenuCallback { callback: on_open.into(), refany: data.clone() }).into();
-
-let mut quit_item = StringMenuItem::create("Quit".into());
-quit_item.callback = Some(CoreMenuCallback { callback: on_quit.into(), refany: data }).into();
+let open_item = StringMenuItem::create("Open…").with_callback(data.clone(), on_open);
+let quit_item = StringMenuItem::create("Quit").with_callback(data, on_quit);
 
 let file_menu = Menu::create(vec![
     MenuItem::String(open_item),
     MenuItem::Separator,
     MenuItem::String(quit_item),
-].into());
+]);
 ```
 
 `MenuItem` has three variants: `String(StringMenuItem)`, `Separator`, and `BreakLine` (for horizontal layouts).
@@ -213,7 +210,7 @@ let file_menu = Menu::create(vec![
 - `menu_item_state: MenuItemState` — `Normal`, `Disabled`, or `Greyed`.
 
 ```rust,ignore
-let mut item = StringMenuItem::create("Bold".into());
+let mut item = StringMenuItem::create("Bold");
 item.accelerator = Some(VirtualKeyCodeCombo {
     keys: vec![VirtualKeyCode::LControl, VirtualKeyCode::B].into()
 }).into();
@@ -229,7 +226,7 @@ Attach a `Menu` to the body of your DOM:
 use azul::prelude::*;
 
 fn build_menu() -> Menu {
-    Menu::create(Vec::<MenuItem>::new().into())
+    Menu::create(Vec::<MenuItem>::new())
 }
 
 let mut body = Dom::create_body().with_menu_bar(build_menu());
@@ -245,7 +242,7 @@ Attach a context menu to any node:
 use azul::prelude::*;
 
 fn build_menu() -> Menu {
-    Menu::create(Vec::<MenuItem>::new().into())
+    Menu::create(Vec::<MenuItem>::new())
 }
 
 let mut node = Dom::create_div().with_context_menu(build_menu());
@@ -259,7 +256,7 @@ To open a menu programmatically (e.g. from a hamburger button click):
 use azul::prelude::*;
 
 fn build_menu() -> Menu {
-    Menu::create(Vec::<MenuItem>::new().into())
+    Menu::create(Vec::<MenuItem>::new())
 }
 
 extern "C" fn on_click(_: RefAny, mut info: CallbackInfo) -> Update {
@@ -287,8 +284,8 @@ Set `window_state.flags.window_type` before passing to `create_window`.
 `CallbackInfo` exposes:
 
 ```rust,ignore
-info.show_tooltip("Save the file".into());                            // at cursor
-info.show_tooltip_at("...".into(), LogicalPosition { x: 100., y: 0. });
+info.show_tooltip("Save the file");                            // at cursor
+info.show_tooltip_at("...", LogicalPosition { x: 100., y: 0. });
 info.hide_tooltip();
 ```
 
