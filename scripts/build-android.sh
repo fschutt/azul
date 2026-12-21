@@ -418,7 +418,8 @@ if [[ ! -f "$KS" ]]; then
 fi
 
 echo "==> apksigner sign"
-"$BT/apksigner" sign \
+# v2 alone: minSdk 24 reads nothing older, and scripts/android/release_sign.py puts the release signature in its place.
+"$BT/apksigner" sign --v1-signing-enabled false --v2-signing-enabled true \
     --ks "$KS" --ks-key-alias androiddebugkey \
     --ks-pass pass:android \
     aligned.apk
