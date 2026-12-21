@@ -83,7 +83,7 @@ impl Bed {
     }
 
     fn marker(&self, stage: &str, more: &str) {
-        fs::write(self.at("backups/upgrade.state"), format!("AZ-UPGRADE=in-progress\nFROM={OLD}\nTO={NEW}\nSTAGE={stage}\nHELD=none\nSTARTED={STARTED}\nBASELINE={{}}\n{more}")).unwrap();
+        fs::write(self.at("backups/upgrade.state"), format!("AZ-UPGRADE=in-progress\nFROM={OLD}\nTO={NEW}\nSTAGE={stage}\nHELD=none\nSTARTED={STARTED}\nBASELINE={}\n{more}", serde_json::to_string(&Baseline::default()).unwrap())).unwrap();
     }
 
     fn marker_text(&self) -> String {
