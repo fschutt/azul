@@ -58,7 +58,7 @@ fn raw_php_with_short_tags_old_functions_and_a_missing_include() {
     let codes: Vec<&str> = found.facts.iter().map(|fact| fact.code).collect();
     assert!(codes.contains(&"php-short-tags") && codes.contains(&"php-removed") && codes.contains(&"php-deprecated") && codes.contains(&"php-server-need"), "{codes:?}");
     assert_eq!(found.extensions, ["pdo", "gd", "curl"]);
-    assert!(found.facts.iter().any(|fact| fact.text == "uses curl: not in the PHP of the app runner; check it on the test mesh"));
+    assert!(found.facts.iter().any(|fact| fact.text == "uses curl"), "the PHP of the app runner has it");
     let overlaid = detected(&files, &["php/crm/core/init.php"]);
     assert!(overlaid.missing_includes.is_empty(), "the overlay gives the file");
 }

@@ -11,7 +11,9 @@
 //! The files of the repository are read and never run, and never changed: everything goes into `.azproxy/`.
 
 pub mod cleanup;
+pub mod compat;
 pub mod detect;
+pub mod frameworks;
 pub mod history;
 pub mod htaccess;
 pub mod phpscan;
@@ -20,6 +22,7 @@ pub mod rewrite;
 pub mod sdtwrite;
 pub mod secrets;
 pub mod serverside;
+pub mod serverside_sets;
 pub mod walk;
 
 use std::{
@@ -44,8 +47,9 @@ use crate::{
 };
 
 use self::{
+    compat::Start,
     detect::{Detection, Framework, Refusal},
-    htaccess::Rules,
+    htaccess::{Front, Rules},
     phpscan::{Class, Site},
     rewrite::Planner,
     secrets::{Class as SecretClass, Finding, ScanLimits},
@@ -145,7 +149,8 @@ fn static_dirs(tree: &Tree, docroot: &str) -> Vec<String> {
             dirs.push(dir.to_string());
         }
     }
-    dirs.retain(|dir| !tree.files.iter().any(|file| file.path.starts_with(&format!("{prefix}{dir}/")) && file.path.ends_with(".php")));
+    // A folder with PHP under any of its names goes through the app: the proxy would send its source.
+    dirs.retain(|dir| !tree.files.iter().any(|file| file.path.starts_with(&format!("{prefix}{dir}/")) && detect::is_php_path(&file.path)));
     dirs
 }
 
@@ -245,7 +250,8 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             cleanup_plan = cleanup::plan(&input)?;
         }
     }
-    let mut rules = Rules::default();
+    let platform = detection.framework.platform();
+    let mut rules = Rules { known: platform.map_or(&[], |platform| platform.htaccess_known), ..Rules::default() };
     let mut sites: Vec<(String, Site)> = Vec::new();
     let mut planner = Planner::new(request.site_key, "main");
     let app_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
@@ -276,6 +282,11 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         for note in rules.refused.iter_mut().chain(rules.dropped.iter_mut()) {
             if secret_places.contains(&note.place) {
                 note.text = "this line holds a secret (see Secrets); it is not shown and not translated".to_string();
+            }
+        }
+        for (dir, script) in frameworks::fronts_in(&tree, &detection) {
+            if !rules.fronts.iter().any(|front| front.dir == dir) {
+                rules.fronts.push(Front { dir, script, param: None });
             }
         }
         for note in &rules.refused {
@@ -353,10 +364,12 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
     }
     let detection = &outcome.detection;
     let docroot_rel = if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) };
-    let router = detection.router.is_none() && (!outcome.rules.fronts.is_empty() || !outcome.rules.pages.is_empty());
+    let platform = detection.framework.platform();
+    let set_up = frameworks::is_set_up(tree, overlay, detection);
+    let router = detection.router.is_none() && (!outcome.rules.fronts.is_empty() || !outcome.rules.pages.is_empty() || outcome.rules.hidden);
     let app_tree_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
     let docroot_tree = format!("{app_tree_prefix}{docroot_rel}");
-    let health = if tree.has(&format!("{docroot_tree}index.php")) && !matches!(detection.framework, Framework::Laravel { .. }) { "/index.php".to_string() } else { "/".to_string() };
+    let health = if tree.has(&format!("{docroot_tree}index.php")) && platform.is_none() { "/index.php".to_string() } else { "/".to_string() };
     let name = request.repo.file_name().map_or_else(|| request.host.to_string(), |name| name.to_string_lossy().into_owned());
     let spec = sdtwrite::Spec {
         name: &name,
@@ -366,6 +379,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         statics: if detection.docroot.is_empty() { static_dirs(tree, detection.app_root.as_str()) } else { Vec::new() },
         health,
         router,
+        set_up,
     };
     let generated = sdtwrite::sdt_toml(&spec);
     write(&out_dir.join("sdt.generated.toml"), generated.as_bytes())?;
@@ -422,31 +436,91 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
                 }
             }
         }
+        if let Some(platform) = platform {
+            settle(&app_dir, tree, overlay, &outcome.detection, platform, &mut outcome.warnings)?;
+        }
         let mut ini = sdtwrite::ini_text(&outcome.detection, &outcome.rules);
+        let mut start = Start::of(platform);
+        if start.is_needed() {
+            start.then = take_prepend(&mut ini);
+            write(&app_dir.join("azrun-start.php"), compat::start_php(&start).as_bytes())?;
+            ini.push_str("auto_prepend_file = /app/azrun-start.php\n");
+        }
         if let Some(script) = browser_check_script(&sdt_text) {
             let name = azlin_sdt::browser_check::file_name(&script);
             write(&app_dir.join(format!("{docroot_rel}{name}")), script.as_bytes())?;
-            let mut old = None;
-            let mut kept: Vec<&str> = Vec::new();
-            for line in ini.lines() {
-                match line.strip_prefix("auto_prepend_file = ") {
-                    Some(path) => old = Some(path.to_string()),
-                    None => kept.push(line),
-                }
-            }
+            let old = take_prepend(&mut ini);
             let tag = azlin_sdt::browser_check::tag(&script, "/");
             write(&app_dir.join("azrun-prepend.php"), sdtwrite::prepend_php(&tag, old.as_deref()).as_bytes())?;
-            ini = format!("{}\nauto_prepend_file = /app/azrun-prepend.php\n", kept.join("\n"));
+            ini.push_str("auto_prepend_file = /app/azrun-prepend.php\n");
             outcome.warnings.push(format!("the bars for old browsers and for a busy database are in the HTML of the app: {name} (browser_check = false and busy_banner = false in .azproxy/sdt.toml turn them off)"));
         }
         write(&app_dir.join("azrun.ini"), ini.as_bytes())?;
-        if let Some(text) = router.then(|| sdtwrite::router_php(&outcome.rules)).flatten() {
+        if let Some(text) = router.then(|| sdtwrite::router_php(&outcome.rules, platform.map_or(&[], |platform| platform.scripts))).flatten() {
             write(&app_dir.join(format!("{docroot_rel}azrun-router.php")), text.as_bytes())?;
         }
         outcome.warnings.push(format!("the build has {written} files of the app in {}", app_dir.display()));
     }
     write(&out_dir.join("relay/migration.md"), report::migration(outcome).as_bytes())?;
     write(&out_dir.join("report.txt"), report::text(outcome).as_bytes())?;
+    Ok(())
+}
+
+/// Takes the line `auto_prepend_file` out of the settings text; its path.
+fn take_prepend(ini: &mut String) -> Option<String> {
+    let mut old = None;
+    let mut kept = String::with_capacity(ini.len());
+    for line in ini.lines() {
+        match line.strip_prefix("auto_prepend_file = ") {
+            Some(path) => old = Some(path.to_string()),
+            None => {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+    }
+    *ini = kept;
+    old
+}
+
+/// The settings of a framework in the build: the file with the database (written when the site has none), the lines that name the
+/// folders outside the app, and the patches of its row.
+fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detection, platform: &frameworks::Platform, warnings: &mut Vec<String>) -> Result<(), Failure> {
+    let served = if detection.docroot.is_empty() { app_dir.to_path_buf() } else { app_dir.join(&detection.docroot) };
+    let set_up = frameworks::is_set_up(tree, overlay, detection);
+    for settings in platform.settings {
+        let base = if settings.in_app { app_dir } else { served.as_path() };
+        let path = base.join(settings.path);
+        let text = match (set_up, settings.written) {
+            (true, _) if path.is_file() => fs::read(&path).map_err(|error| io(&path, &error))?,
+            (false, Some(written)) => {
+                warnings.push(format!("{}: written into the build, it reads the database from the environment (DB_HOST, DB_NAME, DB_USER in [run.env], the secret DB_PASSWORD)", settings.path));
+                written.as_bytes().to_vec()
+            }
+            _ => continue,
+        };
+        let text = settings.tail.map_or_else(|| text.clone(), |tail| frameworks::with_tail(&text, tail));
+        write(&path, &text)?;
+    }
+    if let Some(text) = tree.read(&frameworks::place(detection, ".env", true)).or_else(|| tree.read(&frameworks::place(detection, ".env.example", true))) {
+        let written = |name: &str| platform.env.iter().chain(platform.database).any(|(known, _)| *known == name) || platform.secrets.contains(&name);
+        let names: Vec<String> = frameworks::env_names(&text).into_iter().filter(|name| !written(name)).collect();
+        if !names.is_empty() {
+            warnings.push(format!(".env is not packaged. The names in it that [run.env] does not have yet: {}", names.join(", ")));
+        }
+    }
+    for patch in platform.patches {
+        let path = app_dir.join(patch.path);
+        let Ok(text) = fs::read(&path) else { continue };
+        match frameworks::patched(&text, patch) {
+            Some(text) => write(&path, &text)?,
+            None => warnings.push(format!("{}: no line starts with {:?}, so the folder for what the app writes was not set there", patch.path, patch.before)),
+        }
+    }
+    let kept: Vec<&str> = platform.writable.iter().filter(|folder| !folder.moved).map(|folder| folder.path).collect();
+    if !kept.is_empty() {
+        warnings.push(format!("the app folder is read only: the files in {} are served, and new ones cannot be saved there", kept.join(", ")));
+    }
     Ok(())
 }
 
