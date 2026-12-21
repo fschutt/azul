@@ -9,9 +9,8 @@
     ],
     "steps": [
       {
-        "op": "resize",
-        "width": 411,
-        "height": 760
+        "op": "set_display_preset",
+        "preset": "pixel8"
       },
       {
         "op": "set_mode",
@@ -113,6 +112,10 @@
       {
         "op": "assert_response",
         "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmail_contact_1"
       },
       {
         "op": "print",
