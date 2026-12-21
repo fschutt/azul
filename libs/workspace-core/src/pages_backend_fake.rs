@@ -285,8 +285,9 @@ impl PagesBackend for FakePages {
     }
 
     fn read_file(&self, path: &str) -> Result<PageFile, PagesError> {
-        let version = match self.world().files.get(path) {
-            Some((_, version)) => *version,
+        let changed = self.world().files.get(path).copied();
+        let version = match changed {
+            Some((_, version)) => version,
             None if path.contains("gone") => return Err(PagesError::Refused(Words::new("azworkspace-file-missing").arg("path", path))),
             None => 7,
         };
@@ -297,7 +298,8 @@ impl PagesBackend for FakePages {
             hosts: vec![if app { "wp.example.org".to_string() } else { "www.example.org".to_string() }],
             version,
             publisher: "4b3b8ada7d365bab9353a7945e0497c5".repeat(2),
-            bytes: if app { 85_349_911 } else { 119_287 },
+            // the size that `stamp` says of the same file
+            bytes: changed.map_or(if app { 85_349_911 } else { 119_287 }, |(bytes, _)| bytes),
             modified: version,
             needs_runner: app,
             needs_database: app,

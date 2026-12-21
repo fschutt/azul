@@ -150,6 +150,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
         // the first server of a new owner: the key was made, the code of the server is shown, the server is in the list
         "first-key" | "first-code" | "first-server" => {
             scene(ws, "first-start");
+            // a folder of its own: a server that another scene confirmed is known there
+            ws.dir = ws.dir.join(format!("{name}-{:x}", azul_storage::ids::random_seed()));
             press(ws, Act::Start(crate::ws_guide::Step::Runner));
             press(ws, Act::MakeKey);
             if name != "first-key" {

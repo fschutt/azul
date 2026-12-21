@@ -1,8 +1,7 @@
 //! The scenes, and the walk of a new owner: from a workspace with nothing in it to a server, a page and a database, with the
 //! buttons and the typed texts only. No draft is set from outside, so a form that needs one the person never typed fails here.
 
-use std::path::PathBuf;
-
+use azul_storage::testing::TempDir;
 use azworkspace_core::{connect::ConnectFix, limits::Limits};
 
 use super::*;
@@ -12,8 +11,11 @@ use crate::{
     ws_guide::Step as Guide,
 };
 
-fn empty() -> Ws {
-    Ws::with(PathBuf::from("/nonexistent"), Workspace::default(), Limits::default(), Services::sample(), None)
+/// A window with nothing in it, and its folder.
+fn empty() -> (TempDir, Ws) {
+    let dir = TempDir::new("workspace-walk");
+    let ws = Ws::with(dir.path().to_path_buf(), Workspace::default(), Limits::default(), Services::sample(), None);
+    (dir, ws)
 }
 
 fn type_in(ws: &mut Ws, field: Field, text: &str) {
@@ -30,9 +32,9 @@ fn confirm(ws: &mut Ws) {
 fn every_scene_is_in_the_list_and_has_its_sheet() {
     for name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name}");
-        scene(&mut empty(), name);
+        scene(&mut empty().1, name);
     }
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     scene(&mut ws, "file-pushed");
     assert!(matches!(ws.sheet, Sheet::File(_)) && ws.file_ui.steps.len() == 2);
     scene(&mut ws, "connect-first");
@@ -53,7 +55,7 @@ fn every_scene_is_in_the_list_and_has_its_sheet() {
 
 #[test]
 fn a_new_owner_adds_a_server_from_the_guide_with_nothing_filled_in() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     press(&mut ws, Act::Start(Guide::Runner));
     assert_eq!(ws.sheet, Sheet::AddServer);
     press(&mut ws, Act::SubmitServer);
@@ -70,7 +72,7 @@ fn a_new_owner_adds_a_server_from_the_guide_with_nothing_filled_in() {
 
 #[test]
 fn from_an_empty_window_over_the_update_to_a_connected_page() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     ws.services.backends.fleet = Arc::new(FakeFleet::new());
     ws.services.backends.pages = Arc::new(FakePages::new(azul_appkit::update::unix_now()));
     connect_world(&mut ws);
@@ -106,7 +108,7 @@ fn from_an_empty_window_over_the_update_to_a_connected_page() {
 
 #[test]
 fn a_question_that_was_left_comes_back_with_check_now() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     press(&mut ws, Act::Start(Guide::Runner));
     press(&mut ws, Act::MakeKey);
     type_in(&mut ws, Field::ServerHost, "203.0.113.7");
@@ -121,7 +123,7 @@ fn a_question_that_was_left_comes_back_with_check_now() {
 
 #[test]
 fn the_first_setup_goes_from_its_first_page_to_the_look_at_the_server() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     press(&mut ws, Act::Resume);
     let page = |ws: &Ws| ws.workspace.onboarding.page;
     use azworkspace_core::admin_model::{Goal, Page};
@@ -144,7 +146,7 @@ fn the_first_setup_goes_from_its_first_page_to_the_look_at_the_server() {
 
 #[test]
 fn a_wrong_address_in_the_setup_is_corrected_with_back() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     use azworkspace_core::admin_model::Page;
     press(&mut ws, Act::Resume);
     ws.workspace.onboarding.page = Page::Server;
@@ -167,11 +169,11 @@ fn a_wrong_address_in_the_setup_is_corrected_with_back() {
 #[test]
 fn a_new_owner_may_open_every_start_of_the_guide() {
     for step in crate::ws_guide::STEPS {
-        let mut ws = empty();
+        let (_dir, mut ws) = empty();
         press(&mut ws, Act::Start(step));
         assert!(ws.notice.is_none(), "{step:?}: {:?}", ws.notice);
     }
-    let ws = empty();
+    let (_dir, ws) = empty();
     let pre = crate::ws_host::Pre::of(&ws);
     let f = crate::ws_host::facts!(ws, pre, true);
     assert!(f.may_manage_servers(&ws.workspace));
@@ -179,7 +181,7 @@ fn a_new_owner_may_open_every_start_of_the_guide() {
 
 #[test]
 fn a_person_without_a_mailbox_role_is_no_owner() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     let limits = Limits::default();
     ws.workspace.add_domain("example.org", &limits).unwrap();
     ws.workspace.add_person("Ben", "ben", "example.org", azworkspace_core::admin_model::Role::Owner, &limits).unwrap();
@@ -191,7 +193,7 @@ fn a_person_without_a_mailbox_role_is_no_owner() {
 
 #[test]
 fn sign_out_leaves_no_secret_behind_and_stops_what_follows() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     type_in(&mut ws, Field::KeyText, "a private key");
     type_in(&mut ws, Field::CfToken, "a token");
     type_in(&mut ws, Field::VmToken, "a token");
@@ -207,7 +209,7 @@ fn sign_out_leaves_no_secret_behind_and_stops_what_follows() {
 
 #[test]
 fn one_save_at_a_time_and_none_over_a_newer_file() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     assert!(ws.take_save().is_some());
     assert!(ws.take_save().is_none(), "one runs");
     let next = crate::ws_jobs::apply(&mut ws, crate::ws_jobs::WsResult::Saved(Ok(())));

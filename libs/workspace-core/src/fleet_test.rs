@@ -57,3 +57,12 @@ fn versions_are_compared_by_their_numbers() {
         assert_eq!(newer(there, here), is, "{there} {here}");
     }
 }
+
+/// Both answers of the stand-in come from one look at its state (it took its own lock twice here and waited for itself).
+#[test]
+fn the_newest_release_of_the_stand_in_is_answered() {
+    use crate::fleet_fake::{FakeFleet, NEWEST};
+    assert_eq!(FakeFleet::new().newest().map(|newest| (newest.version, newest.needs_newer, newest.workspace)), Ok((NEWEST.to_string(), false, None)));
+    assert_eq!(FakeFleet::new().needing_newer().newest().map(|newest| (newest.needs_newer, newest.workspace)), Ok((true, Some("9.0.0".to_string()))));
+    assert!(matches!(FakeFleet::new().without_release().newest(), Err(FleetError::NoRelease)));
+}

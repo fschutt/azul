@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::ws_picker::Pick;
-use crate::ws_fakes::{SampleSigner, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT};
+use crate::ws_fakes::{CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT};
 
 fn window_with(domain: &str, services: Services) -> Ws {
     let mut workspace = Workspace::default();
@@ -71,9 +71,9 @@ fn case_two_the_provider_does_not_know_our_template_so_the_checklist_is_the_page
 }
 
 #[test]
-fn case_three_the_signing_service_does_not_answer_so_there_is_no_button_though_the_template_is_known() {
-    let mut services = Services::sample();
-    services.signer = Some(Arc::new(SampleSigner { works: false }));
+fn case_three_there_is_no_signing_service_so_there_is_no_button_though_the_template_is_known() {
+    // a signer that does not answer is not asked here: the real one refuses a question that is no link (`Services::can_sign`)
+    let services = Services { signer: None, ..Services::sample() };
     let ws = discovered(CASE_CONNECT, services);
     assert!(!ws.domain_view_of(CASE_CONNECT).expect("a view").connect_offered());
     assert_eq!(why_of(&ws, CASE_CONNECT), "azworkspace-dc-why-no-signer");

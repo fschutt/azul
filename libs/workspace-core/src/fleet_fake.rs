@@ -100,10 +100,14 @@ impl FleetBackend for FakeFleet {
     }
 
     fn newest(&self) -> Result<Newest, FleetError> {
-        if self.state().no_release {
+        let (no_release, needs_newer) = {
+            let state = self.state();
+            (state.no_release, state.needs_newer)
+        };
+        if no_release {
             return Err(FleetError::NoRelease);
         }
-        Ok(Newest { version: NEWEST.to_string(), serial: "3".to_string(), needs_newer: self.state().needs_newer, workspace: self.state().needs_newer.then(|| "9.0.0".to_string()) })
+        Ok(Newest { version: NEWEST.to_string(), serial: "3".to_string(), needs_newer, workspace: needs_newer.then(|| "9.0.0".to_string()) })
     }
 
     fn look(&self, proxies: &[String]) -> Vec<(String, Result<ServerSeen, FleetError>)> {

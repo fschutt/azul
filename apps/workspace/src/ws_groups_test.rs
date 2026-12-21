@@ -47,8 +47,9 @@ fn the_first_owner_acts_unless_a_scene_names_somebody_else() {
     assert_eq!(ws.actor_role(), Some(Role::Member));
     let mut nobody = window();
     nobody.workspace.people.clear();
+    // whoever made the workspace is its owner until somebody is in the list
     assert_eq!(nobody.actor(), "");
-    assert_eq!(nobody.actor_role(), None);
+    assert_eq!(nobody.actor_role(), Some(Role::Owner));
 }
 
 #[test]
