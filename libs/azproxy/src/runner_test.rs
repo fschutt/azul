@@ -186,6 +186,40 @@ fn run_takes_a_pushed_file_within_seconds_even_with_a_long_poll_interval() {
     assert_eq!(setup.shared.get().expect("the pushed version went live").version, 1);
 }
 
+/// `azproxy site remove` moves the folder away while the loop of the site runs. The loop sees at once that the live version is gone: it must not
+/// look then, because the status it writes would make the folder again, and the site would stay on the server with nothing in it.
+#[test]
+fn a_folder_that_is_moved_away_while_the_site_runs_is_not_made_again() {
+    let setup = setup();
+    let keys = keyset();
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    let file = setup.dir.path().join("one.sdt");
+    std::fs::write(&file, bytes).unwrap();
+    crate::push::accept(&setup.store, &setup.limits, 1, &file, false).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let clock: Clock = Arc::new(|| 1);
+    let away = setup.dir.path().join("moved-away");
+    let mut back = false;
+    thread::scope(|scope| {
+        scope.spawn(|| setup.runner().run(&clock, &stop, &mut |_| {}));
+        for _ in 0..60 {
+            if setup.store.status_file().is_file() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        thread::sleep(Duration::from_millis(300));
+        std::fs::rename(setup.store.root(), &away).unwrap();
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(100));
+            back |= setup.store.root().exists();
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert!(away.join("state").is_dir(), "the site ran before");
+    assert!(!back, "the loop made the folder of the site again");
+}
+
 #[test]
 fn a_live_version_whose_signed_end_has_passed_is_shown_as_expired_though_the_look_finds_nothing_new() {
     let setup = setup();
