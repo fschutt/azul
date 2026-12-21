@@ -233,6 +233,13 @@ impl Catalogue {
         out
     }
 
+    /// The tool is in the store, and this machine does not take it: the reason stands where a missing tool has its own.
+    pub fn refuse(&mut self, name: &str, why: &str) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.state = State::NotBuilt(why.to_string());
+        }
+    }
+
     /// Where the list came from, or why there is none.
     pub fn source_or_none(&self) -> String {
         if self.source.is_empty() {

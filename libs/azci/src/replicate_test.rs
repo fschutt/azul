@@ -1281,3 +1281,19 @@ fn one_build_is_judged_by_the_list_before_it_is_copied() {
     let brought = bring_build_with(&setup, &Bundled, build, &folder.join("files"), &guard, &mut |_| {}).unwrap().unwrap();
     assert_eq!(brought.tool.variables, ["A", "B"]);
 }
+
+#[test]
+fn the_record_of_withdrawn_tools_takes_their_lines_out_and_writes_the_reason() {
+    let other = format!("sha384:{}", "ab".repeat(48));
+    let mut list = crate::tools_list::List { serial: 5, issued_s: 100, tools: vec![greet_line(DIGEST, &[]), greet_line(&other, &[])], modules: Vec::new() };
+    let record = json!({"withdrawn": [{"name": "greet", "version": "1", "target": "wasm32-wasix", "digest": DIGEST, "reason": "says hello to the wrong one"}]}).to_string();
+    assert_eq!(withdraw(&mut list, &record).unwrap(), 1);
+    let text = list.text().unwrap();
+    assert!(text.contains(&format!("tool greet 1 withdrawn/wasm32-wasix/says-hello-to-the-wrong-one {DIGEST} -\n")), "{text}");
+    assert!(!text.contains(&format!("tool greet 1 wasm32-wasix {DIGEST}")) && text.contains(&other), "{text}");
+    assert!(withdraw(&mut list, "{}").is_err() && withdraw(&mut list, "{\"withdrawn\": [{}]}").is_err());
+    // the record of this repository is readable
+    let own = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../azci-tools/tools-withdrawn.json")).unwrap();
+    assert!(withdraw(&mut list, &own).unwrap() >= 2);
+    assert!(list.text().unwrap().contains("tool go 1.25.8 withdrawn/wasm32-wasix/"));
+}

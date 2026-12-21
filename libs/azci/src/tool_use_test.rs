@@ -78,3 +78,10 @@ fn a_base_that_came_joins_the_tools_of_the_job() {
     settle_base(Ok(vec![used("bash"), used("coreutils")]), false, false, &mut tools).expect("joins");
     assert_eq!(tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["grep", "bash", "coreutils"]);
 }
+
+#[test]
+fn the_pinned_base_of_a_handed_job_stands_on_its_pins() {
+    let store = store("handed-base");
+    let base: Vec<Used> = BASE.iter().map(|b| Used { name: b.tool.to_string(), digest: b.digest.to_string(), package: true }).collect();
+    assert!(judge_handed(&store, &base).is_ok(), "no list and no network is asked for the base");
+}

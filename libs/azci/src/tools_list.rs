@@ -24,6 +24,13 @@
 //! `ci.toml` (30 by default) keeps its tool lines and gives its modules up; the modules are compiled here until a newer list arrives.
 //! The pins of `tools.json` for bash, coreutils and Wasmer stay in the binary and hold on their own.
 //!
+//! A tool that is withdrawn loses its line. A node judges a tool at every use, the ones it has cached as well, so the tool stops running
+//! when the newer list is there. The list may say why: a line `tool NAME VERSION withdrawn/TARGET/REASON DIGEST -`, with the words of
+//! the reason joined by dashes. It has the form of a tool for a machine that does not exist, because a reader from before refuses a list
+//! with a kind of line it does not know. A tool that another machine hands over is judged by the list of the machine that runs it.
+//!
+//! A machine that reached no fresh list for [`WARN_DAYS`] days says so at each run; how old a list may be is the choice of the user.
+//!
 //! A tool of the store is taken only when a signed list that verified here names it (`[tools] require_list` of `ci.toml`, on by
 //! default). The refusal names the setting and the reason: the list is absent, another key signed it, or it was issued more than
 //! `tool_days` ago. With `require_list = false` a machine whose list did not verify takes the rows of the store on their own digests,
@@ -61,6 +68,10 @@ const MOST_VARIABLES: usize = 32;
 const MOST_FIELD: usize = 200;
 /// How long a node keeps its look at the master, in seconds: it asks again after this long.
 pub const POLL_S: u64 = 900;
+/// After how many days without a fresh look at the list of the store a run says so.
+pub const WARN_DAYS: u64 = 7;
+/// What the target of the line of a withdrawn tool begins with.
+pub const WITHDRAWN: &str = "withdrawn/";
 /// How many days a list is used for modules by default.
 pub const LIST_DAYS: u64 = 30;
 /// The most days a setting may name.
@@ -155,6 +166,13 @@ impl List {
             return Err(format!("the list is {} bytes (at most {MOST_LIST_BYTES})", out.len()));
         }
         Ok(out)
+    }
+
+    /// Why the file with this digest was withdrawn, when a line of the list says so.
+    fn withdrawn(&self, digest: &str) -> Option<String> {
+        let line = self.tools.iter().find(|t| t.digest == digest && t.target.starts_with(WITHDRAWN))?;
+        let reason = line.target.rsplit('/').next().unwrap_or("").replace('-', " ");
+        Some(format!("withdrawn by the signed list (serial {}): {reason}", self.serial))
     }
 
     fn tool_line(&self, name: &str, version: &str, target: &str) -> Option<&ToolLine> {
@@ -319,6 +337,8 @@ pub struct Kept {
     pub serial: PathBuf,
     /// The second of the last look at the master.
     pub checked: PathBuf,
+    /// The second of the last look that brought a list that verified.
+    pub fresh: PathBuf,
 }
 
 impl Kept {
@@ -328,6 +348,7 @@ impl Kept {
             signature: cache.with_file_name("tools-list.sig"),
             serial: cache.with_file_name("tools-list.serial"),
             checked: cache.with_file_name("tools-list.checked"),
+            fresh: cache.with_file_name("tools-list.fresh"),
         }
     }
 
@@ -465,6 +486,9 @@ impl Guard {
             }
             State::Verified { list, .. } => list,
         };
+        if let Some(why) = list.withdrawn(digest) {
+            return Err(format!("{name} {version} ({target}): {why}"));
+        }
         match list.tool_line(name, version, target) {
             Some(line) if line.digest == digest => Ok(()),
             Some(_) => Err(format!(
@@ -474,6 +498,29 @@ impl Guard {
             )),
             None => Err(format!("{name} {version} ({target}): the signed list (serial {}) lacks this tool: refused before the download", list.serial)),
         }
+    }
+
+    /// Whether a tool that another machine hands over with a job may run here: the list of this machine names its file. The word of the
+    /// sender counts for nothing. A machine with `require_list = false`, or with a store of its own, takes it on its digest.
+    pub fn handed(&self, name: &str, digest: &str) -> Result<(), String> {
+        if !self.require {
+            return Ok(());
+        }
+        let refused = |why: &str| Err(format!("{name} ({}): {why}: this machine does not run it", short(digest)));
+        match &self.state {
+            State::Off => Ok(()),
+            State::Unverified(why) | State::Verified { tools_stale: Some(why), .. } => refused(&format!("[tools] require_list is on and {why}")),
+            State::Verified { list, .. } => match list.withdrawn(digest) {
+                Some(why) => refused(&why),
+                None if list.tools.iter().any(|line| line.digest == digest) => Ok(()),
+                None => refused(&format!("the signed list (serial {}) lacks this tool", list.serial)),
+            },
+        }
+    }
+
+    /// Why the list that this machine keeps refuses a row; nothing without a list that verified. For a report on what can run.
+    pub fn refusal(&self, row: &Row) -> Option<String> {
+        matches!(self.state, State::Verified { .. }).then(|| self.tool(row).err()).flatten()
     }
 
     /// The variables a tool of the list reads (the row of the store says them too, and the list is the one that counts).
@@ -553,12 +600,25 @@ pub fn refresh(cache: &Path, base: &str, fetch: &dyn Fn(&str) -> Result<Vec<u8>,
             if crate::fsio::write_private(&kept.signature, &signature).and_then(|()| crate::fsio::write_private(&kept.list, &text)).is_err() {
                 return Some(format!("the tools list (serial {}) could not be kept beside {}", list.serial, cache.display()));
             }
+            let _ = crate::fsio::write_private(&kept.fresh, now_s.to_string().as_bytes());
             if list.serial > seen {
                 let _ = crate::fsio::write_private(&kept.serial, list.serial.to_string().as_bytes());
             }
             None
         }
     }
+}
+
+/// The warning of a machine that has had no fresh look at the list for more than [`WARN_DAYS`] days: a tool that was withdrawn since then
+/// still runs here. A list from before the look was written down counts from its issue.
+pub fn old_look(cache: &Path, now_s: u64) -> Option<String> {
+    let kept = Kept::beside(cache);
+    let since = read_number(&kept.fresh).or_else(|| {
+        let text = fs::read(&kept.list).ok()?;
+        parse(&text, 0).ok().map(|list| list.issued_s)
+    })?;
+    let days = now_s.saturating_sub(since) / DAY_S;
+    (days >= WARN_DAYS).then(|| format!("the signed list of the tools was last fetched {days} days ago: a tool that was withdrawn since then still runs here. Connect to the internet; [tools] tool_days in ci.toml sets a limit"))
 }
 
 /// A list signed by `release` and kept beside `cache`, as a node holds it after a refresh. For tests of other modules.

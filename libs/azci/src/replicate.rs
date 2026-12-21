@@ -1181,6 +1181,17 @@ pub fn refresh_list(setup: &Setup, say: &mut dyn FnMut(String)) {
     }
 }
 
+/// The tools of a store that the signed list `guard` refuses, each with the reason: a tool of which every build for a guest is refused.
+pub fn refused_tools(location: &Location, transport: &dyn Transport, scratch: PathBuf, keep: Option<PathBuf>, guard: &Guard) -> Result<Vec<(String, String)>, String> {
+    let rows = open_kept(location, transport, scratch, keep).tools()?;
+    let mut verdicts: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
+    for row in rows.iter().filter(|row| fits(field(row, "target"), None)) {
+        let refusal = guard.refusal(row);
+        verdicts.entry(field(row, "name").to_string()).and_modify(|seen| *seen = seen.take().and(refusal.clone())).or_insert(refusal);
+    }
+    Ok(verdicts.into_iter().filter_map(|(name, why)| why.map(|why| (name, why))).collect())
+}
+
 /// The target of the programs that run in a guest: every tool of a store has a build for it, and a row with no target counts as one.
 const GUEST: &str = "wasm32-wasix";
 
@@ -1530,12 +1541,35 @@ pub fn bring_artifact_with(
     }))
 }
 
-const LIST_USAGE: &str = "usage: azci tool list-text --serial N --out FILE [--issued SECONDS] [--from S]";
+const LIST_USAGE: &str = "usage: azci tool list-text --serial N --out FILE [--issued SECONDS] [--from S] [--withdrawn FILE]";
+/// The largest record of withdrawn tools.
+const MOST_WITHDRAWN_BYTES: u64 = 1 << 20;
+
+/// Takes the withdrawn tools of the record `text` out of the list and writes a line with the reason for each.
+fn withdraw(list: &mut tools_list::List, text: &str) -> Result<usize, String> {
+    let record: Value = serde_json::from_str(text).map_err(|e| format!("the record of withdrawn tools: {e}"))?;
+    let entries = record["withdrawn"].as_array().ok_or("the record of withdrawn tools has no list `withdrawn`")?;
+    for entry in entries {
+        let word = |key: &str| entry[key].as_str().filter(|w| !w.is_empty()).ok_or_else(|| format!("a withdrawn tool has no {key}"));
+        let (name, version, target, digest) = (word("name")?, word("version")?, word("target")?, word("digest")?);
+        let reason: String = word("reason")?.split_whitespace().collect::<Vec<_>>().join("-");
+        list.tools.retain(|line| line.digest != digest);
+        list.tools.push(tools_list::ToolLine {
+            name: name.to_string(),
+            version: version.to_string(),
+            target: format!("{}{target}/{reason}", tools_list::WITHDRAWN),
+            digest: digest.to_string(),
+            variables: Vec::new(),
+        });
+    }
+    list.tools.sort();
+    Ok(entries.len())
+}
 
 /// `azci tool list-text ...`: the text of the signed list of what a store holds (see `tools_list`), written to a file. The counts and the
 /// digest of the text are printed; signing it with the release key is a step of its own.
 pub fn list_text_command(args: &[String]) -> Result<(), String> {
-    let (mut serial, mut issued, mut from, mut out) = (None, None, None, None);
+    let (mut serial, mut issued, mut from, mut out, mut withdrawn) = (None, None, None, None, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().cloned().ok_or(LIST_USAGE);
@@ -1544,6 +1578,7 @@ pub fn list_text_command(args: &[String]) -> Result<(), String> {
             "--issued" => issued = Some(value()?),
             "--from" => from = Some(value()?),
             "--out" => out = Some(value()?),
+            "--withdrawn" => withdrawn = Some(value()?),
             _ => return Err(LIST_USAGE.to_string()),
         }
     }
@@ -1556,7 +1591,11 @@ pub fn list_text_command(args: &[String]) -> Result<(), String> {
     let source = place(from.as_deref().unwrap_or("master"), "AZCI_FROM_TOKEN")?;
     let setup = Setup::from_env()?;
     let store = open(&source, &Bundled, setup.scratch.join("from"));
-    let list = tools_list::build(&store.tools()?, &artifact_rows(store.as_ref())?, serial, issued)?;
+    let mut list = tools_list::build(&store.tools()?, &artifact_rows(store.as_ref())?, serial, issued)?;
+    if let Some(file) = withdrawn {
+        let gone = withdraw(&mut list, &crate::fsio::read_text_capped(Path::new(&file), MOST_WITHDRAWN_BYTES)?)?;
+        crate::say(&format!("withdrawn: {gone} tools, each with its reason"));
+    }
     let text = list.text()?;
     fs::write(&out, &text).map_err(|e| format!("{out}: {e}"))?;
     let digest = sha384(|input| input.write_all(text.as_bytes()).map_err(|e| e.to_string()))?;
