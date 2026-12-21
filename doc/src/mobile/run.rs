@@ -128,13 +128,13 @@ impl Target {
 }
 
 impl Target {
-    /// `AZ_APP_DIR` for the build scripts: the folder of the app's `app.toml`. Nothing for a crate without one.
+    /// [`settings::APP_DIR`] for the build scripts: the folder of the app's `app.toml`. Nothing for a crate without one.
     fn app_dir_env(&self) -> Vec<(String, String)> {
         if !self.has_app_toml {
             return Vec::new();
         }
         let dir = std::fs::canonicalize(&self.manifest_dir).unwrap_or_else(|_| self.manifest_dir.clone());
-        vec![("AZ_APP_DIR".to_string(), dir.display().to_string())]
+        vec![(settings::APP_DIR.to_string(), dir.display().to_string())]
     }
 }
 
