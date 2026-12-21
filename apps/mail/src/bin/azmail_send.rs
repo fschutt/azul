@@ -50,15 +50,9 @@ fn usage(why: &str) -> ! {
     std::process::exit(3);
 }
 
-/// Writes a private key file only its owner can read.
+/// Writes a private key file only its owner can read: it has mode 0600 before the key is in it.
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    std::fs::write(path, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    azul_storage::durable::replace(path, text.as_bytes(), azul_storage::durable::Mode::Private)
 }
 
 fn main() {
