@@ -256,7 +256,8 @@ fn serve_file(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Wri
 
 fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     let port: u16 = parsed.value("port").and_then(|port| port.parse().ok()).filter(|port| *port != 0).ok_or_else(|| Failure::usage("probe: --port is needed, from 1 to 65535"))?;
-    commands::probe(parsed.value("host").unwrap_or("127.0.0.1"), port, parsed.value("path").unwrap_or("/"), out)?;
+    let wait = seconds_of(parsed, "probe", 5, commands::PROBE_WAIT_MAX)?;
+    commands::probe_site(parsed.value("host").unwrap_or("127.0.0.1"), port, parsed.value("path").unwrap_or("/"), parsed.value("site"), wait, out)?;
     Ok(exit::OK)
 }
 

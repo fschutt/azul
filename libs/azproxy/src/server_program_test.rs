@@ -135,3 +135,20 @@ fn the_platform_of_a_server_program_is_named_for_the_manifest() {
     assert_eq!(platform_of("aarch64-unknown-linux-musl"), Some("server-aarch64-linux"));
     assert_eq!(platform_of("x86_64-apple-darwin"), None);
 }
+
+#[test]
+fn a_release_has_the_proxy_and_the_runner_and_an_older_serial_is_refused() {
+    let dir = TempDir::new("azproxy-server-program");
+    let keys = release();
+    let program = b"\x7fELF a static program".to_vec();
+    let text = |serial: u32| manifest(&program, NOW).replace("serial 3", &format!("serial {serial}")) + &format!("file runner-x86_64-linux azproxy-runner-x86_64-linux {} 5\n", sha(b"azrun"));
+    let from = source(&dir, &keys, &text(4), &program);
+    std::fs::write(dir.path().join("source/azproxy/azproxy-runner-x86_64-linux"), b"azrun").unwrap();
+    let found = newest(&from).unwrap();
+    assert_eq!((found.version.as_str(), found.serial), ("0.1.0", 4));
+    let kept = super::program(&from, &found, Part::Runner, TRIPLES[0]).unwrap();
+    assert_eq!((std::fs::read(&kept).unwrap(), kept.file_name().unwrap().to_str().unwrap()), (b"azrun".to_vec(), "azrun-x86_64-unknown-linux-musl"));
+    assert_eq!(super::program(&from, &found, Part::Runner, TRIPLES[1]).unwrap_err().code, "no-server-build");
+    source(&dir, &keys, &text(3), &program);
+    assert_eq!(newest(&from).unwrap_err().code, "manifest-older");
+}
