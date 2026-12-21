@@ -133,6 +133,9 @@ mod sync_drive_tests;
 #[cfg(test)]
 mod server_mode_test;
 mod announce;
+mod held;
+mod ui_contacts;
+mod ui_held;
 mod mailto;
 mod nav;
 mod recovery;
@@ -360,6 +363,10 @@ pub(crate) struct MailApp {
     /// File > Info > Spam check: the suggestions of the account being looked at, and the writes of its list of senders.
     pub(crate) spam_page: Option<ui_spam::Page>,
     pub(crate) spam_writes: writes::Writes,
+    /// File > Info > Restore Mail: what is held of an account.
+    pub(crate) held_page: ui_held::Page,
+    /// The Contacts place: the address book AzContacts keeps.
+    pub(crate) contacts: ui_contacts::Book,
     /// The category chips over the Inbox are shown (File > Options > Mail, beta; the setting `show_categories`).
     pub(crate) show_chips: bool,
     /// The chip that is selected: only the messages of its category are listed.
@@ -681,6 +688,8 @@ impl MailApp {
             ai_rules_writes: writes::Writes::default(),
             spam_page: None,
             spam_writes: writes::Writes::default(),
+            held_page: ui_held::Page::default(),
+            contacts: ui_contacts::Book::default(),
             show_chips: false,
             category: None,
             categories: categorize::Cache::default(),
@@ -3032,6 +3041,12 @@ pub(crate) enum IoJob {
     /// File > Info > Spam check: a second look at the account's Inbox and Junk folder.
     SpamLook { root: DriveFolder, account: Account },
     /// File > Info > Spam check: the account's `spam.json` (the senders the person decided about).
+    /// File > Info > Restore Mail: the list, after putting `wanted` back.
+    Held {
+        root: DriveFolder,
+        account: Account,
+        wanted: Option<ui_held::Wanted>,
+    },
     SaveSpam {
         root: DriveFolder,
         account_id: String,
@@ -3105,6 +3120,10 @@ pub(crate) enum IoDone {
         found: spam_run::Looked,
     },
     /// The list of senders of an account is written (or why not).
+    Held {
+        account_id: String,
+        answer: ui_held::Answer,
+    },
     SpamSaved {
         account_id: String,
         result: Result<(), String>,
@@ -3284,6 +3303,10 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
                 found,
             }
         }
+        IoJob::Held { root, account, wanted } => IoDone::Held {
+            answer: ui_held::work(&root, &account, wanted.as_ref(), now_unix()),
+            account_id: account.id,
+        },
         IoJob::SaveSpam {
             root,
             account_id,
@@ -3458,6 +3481,10 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::SpamLooked { account_id, found } => {
             ui_spam::looked(s, &account_id, found);
+            Update::RefreshDom
+        }
+        IoDone::Held { account_id, answer } => {
+            ui_held::answered(s, &account_id, answer);
             Update::RefreshDom
         }
         IoDone::SpamSaved { account_id, result } => {

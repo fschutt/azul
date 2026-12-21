@@ -225,12 +225,16 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
             None => Update::DoNothing,
         };
     }
-    with_app(&mut data, |s, _| {
+    with_app(&mut data, |s, app| {
         let phone = ui_frame::phone_now(s);
         match event.kind {
             SidebarEventKind::RowClicked => {
                 if !choose(s, event.tag) {
                     return Update::DoNothing;
+                }
+                // AzContacts may have changed it since: read every time it is opened.
+                if s.module == crate::ui_contacts::MODULE {
+                    crate::ui_contacts::read(s, &mut info, app);
                 }
                 s.sidebar = azul_appkit::form::after_choice(s.sidebar, phone);
             }

@@ -1595,6 +1595,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit",
  "azlin-cloud-kit",
+ "azlin-contacts-core",
  "azlin-localai",
  "azlin-mail-core",
  "azlin-pim",

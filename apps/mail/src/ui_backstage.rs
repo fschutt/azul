@@ -71,6 +71,8 @@ pub(crate) const PAGE_MIGRATE: usize = 7;
 pub(crate) const PAGE_RULES: usize = 8;
 /// File > Info > Spam check.
 pub(crate) const PAGE_SPAM: usize = 9;
+/// File > Info > Restore Mail.
+pub(crate) const PAGE_HELD: usize = 10;
 
 /// The rows of the list (Outlook 2010: Info, Print, Help, then Options and Exit): keys of the resources.
 const NAV: [&str; 5] = [
@@ -90,7 +92,7 @@ const NAMES: [&str; 5] = ["info", "print", "help", "options", "exit"];
 /// The row lit for `page`: Add Account and Account Settings are Info's.
 fn nav_item(page: usize) -> usize {
     match page {
-        PAGE_ADD_ACCOUNT | PAGE_SETTINGS | PAGE_MIGRATE | PAGE_RULES | PAGE_SPAM => PAGE_INFO,
+        PAGE_ADD_ACCOUNT | PAGE_SETTINGS | PAGE_MIGRATE | PAGE_RULES | PAGE_SPAM | PAGE_HELD => PAGE_INFO,
         page => page.min(NAV.len() - 1),
     }
 }
@@ -146,6 +148,7 @@ fn content_of(s: &MailApp, app: &RefAny, row: usize, page: usize) -> Dom {
         PAGE_MIGRATE if row == PAGE_INFO => editor_page(ui_migrate::page(s, app)),
         PAGE_RULES if row == PAGE_INFO => editor_page(ui_rules::page(s, app)),
         PAGE_SPAM if row == PAGE_INFO => editor_page(ui_spam::page(s, app)),
+        PAGE_HELD if row == PAGE_INFO => editor_page(crate::ui_held::page(s, app)),
         _ => match row {
             PAGE_PRINT => print_page(s, app),
             PAGE_HELP => help_page(s, app),
@@ -353,6 +356,17 @@ fn info_page(s: &MailApp, app: &RefAny) -> Dom {
             ),
             "azmail-info-move-mail",
             "azmail-info-move-mail-what",
+        ));
+        children.push(command(
+            command_button(
+                "azmail-held-title",
+                "restore",
+                ids::INFO_RESTORE_MAIL,
+                action_ref(app, Action::RestoreMail),
+                on_action as ButtonOnClickCallbackType,
+            ),
+            "azmail-held-title",
+            "azmail-info-restore-mail-what",
         ));
         if s.accounts.iter().any(ui_rules::applies_to) {
             children.push(command(

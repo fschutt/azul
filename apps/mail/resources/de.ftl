@@ -198,8 +198,41 @@ azmail-row-name-flagged = { $name }, markiert
 azmail-row-stamp = { $date }, { $time } Uhr
 azmail-bar-scope = Diesen Ordner durchsuchen
 azmail-module-calendar-detail = Termine stehen in AzCalendar.
-azmail-module-contacts-detail = Das Adressbuch ist in AzMail noch nicht enthalten.
 azmail-module-tasks-detail = Die Aufgaben dieses Laufs stehen in der Aufgabenleiste.
+azmail-contacts-search = Kontakte suchen
+azmail-contacts-none = Noch keine Kontakte
+azmail-contacts-none-found = Kein Kontakt gefunden
+azmail-contacts-write = E-Mail schreiben
+azmail-contacts-open = In der Kontakte-App öffnen
+azmail-contacts-not-opened = Der Kontakt konnte nicht geöffnet werden: { $why }
+azmail-contacts-not-read = { $count ->
+    [one] 1 Kontaktdatei konnte nicht gelesen werden.
+   *[other] { $count } Kontaktdateien konnten nicht gelesen werden.
+}
+azmail-contacts-more = { $count ->
+    [one] 1 weiterer Kontakt
+   *[other] { $count } weitere Kontakte
+}
+azmail-held-title = E-Mails wiederherstellen
+azmail-info-restore-mail-what = Holt E-Mails zurück, die auf dem Server entfernt wurden.
+azmail-held-none = Keine entfernten E-Mails.
+azmail-held-pull = { $folder }, { $date } ({ $count })
+azmail-held-restore = Wiederherstellen
+azmail-held-restore-all = Alle wiederherstellen
+azmail-held-more = { $count } weitere
+azmail-held-back = { $count ->
+    [one] 1 Nachricht ist wieder in { $folder }.
+   *[other] { $count } Nachrichten sind wieder in { $folder }.
+}
+azmail-held-there = { $count ->
+    [one] 1 war bereits vorhanden.
+   *[other] { $count } waren bereits vorhanden.
+}
+azmail-held-missing = { $count ->
+    [one] 1 wurde nie vollständig heruntergeladen.
+   *[other] { $count } wurden nie vollständig heruntergeladen.
+}
+azmail-held-failed = Die entfernten E-Mails konnten nicht gelesen oder wiederhergestellt werden: { $why }
 azmail-select-item = Ein Element zum Lesen auswählen
 azmail-select-item-detail = Auf eine Nachricht in der Liste klicken, um sie hier zu sehen.
 azmail-field-sent = Gesendet

@@ -679,6 +679,8 @@ pub(crate) enum Action {
     Rules,
     /// File > Info > Spam check: a second look at the Inbox and the Junk folder.
     SpamCheck,
+    /// File > Info > Restore Mail: mail removed on the server and held here.
+    RestoreMail,
     /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
     /// File's pages (`nav::back_target`); the open drawer of a phone closes itself (`AppFrame`).
     Back,
@@ -1534,6 +1536,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::MoveMail => crate::ui_migrate::open(s),
         Action::Rules => crate::ui_rules::open(s),
         Action::SpamCheck => crate::ui_spam::open(s, info, app),
+        Action::RestoreMail => crate::ui_held::open(s, info, app),
         Action::Back => back(s),
         Action::Print => ui_backstage::print_now(s, info, app),
         Action::Shortcuts | Action::Options => {
@@ -1630,7 +1633,10 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             s.first_row = 0;
             s.rebuild_view();
         }
-        Action::AddressBook => s.module = 2,
+        Action::AddressBook => {
+            s.module = crate::ui_contacts::MODULE;
+            crate::ui_contacts::read(s, info, app);
+        }
         Action::ShowProgress => {
             s.notice = match &s.sync {
                 SyncState::Running {
@@ -2265,6 +2271,9 @@ pub(crate) fn display_name(entries: &str) -> String {
 }
 
 pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
+    if s.module == crate::ui_contacts::MODULE {
+        return crate::ui_contacts::place(s, app);
+    }
     if s.module != 0 {
         return module_placeholder(s.module);
     }
@@ -2375,11 +2384,10 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
         .with_id(ids::MESSAGE_LIST)
 }
 
-/// Calendar, Contacts and Tasks are other apps.
+/// Calendar and Tasks are other apps.
 fn module_placeholder(module: usize) -> Dom {
     let (title, detail, icon) = match module {
         1 => ("azmail-module-calendar", "azmail-module-calendar-detail", "calendar_month"),
-        2 => ("azmail-module-contacts", "azmail-module-contacts-detail", "contacts"),
         _ => ("azmail-module-tasks", "azmail-module-tasks-detail", "task_alt"),
     };
     ShellEmptyState::create(label(title))
