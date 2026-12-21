@@ -172,9 +172,10 @@ fn az_p15_a_new_drives_voucher_stays_open_until_the_drive_is_stored() {
     assert!(matches!(first.redeemed(), VoucherRedeemed::NewDrive(_)));
     let _ = first.unstored();
     let outbox = shared.outbox();
+    let note = crate::period::voucher_note;
     assert!(
         outbox
-            .pending(azlin_contract::IdempotentScope::Voucher, "new-drive")
+            .pending(azlin_contract::IdempotentScope::Voucher, &note("AZ-TEST-1234"))
             .is_some(),
         "the call is still open"
     );
@@ -184,7 +185,7 @@ fn az_p15_a_new_drives_voucher_stays_open_until_the_drive_is_stored() {
     let _ = second.stored();
     assert!(
         outbox
-            .pending(azlin_contract::IdempotentScope::Voucher, "new-drive")
+            .pending(azlin_contract::IdempotentScope::Voucher, &note("AZ-TEST-1234"))
             .is_none(),
         "closed once stored"
     );
@@ -206,8 +207,68 @@ fn az_p15_a_new_drives_voucher_stays_open_until_the_drive_is_stored() {
     assert!(refused.is_err(), "{refused:?}");
     assert!(
         outbox
-            .pending(azlin_contract::IdempotentScope::Voucher, "new-drive")
+            .pending(azlin_contract::IdempotentScope::Voucher, &note("BAD!"))
             .is_none(),
         "a final refusal closes the call"
     );
+}
+
+/// The voucher's answer was lost, and the person tried again with another size showing in the dialog,
+/// or tried another voucher in between: the request went out with a new key, the token server said
+/// "not valid" of the spent voucher, and the drive it had made was nobody's.
+#[test]
+fn a_lost_voucher_is_asked_again_whatever_size_the_dialog_shows_and_whatever_was_tried_since() {
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String, String)>::new()));
+    let seen = sent.clone();
+    let fake = Fake::new(move |call, n| {
+        let key = header(call, azlin_contract::IDEMPOTENCY_HEADER).unwrap_or_default();
+        let body: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+        let word = |name: &str| body[name].as_str().unwrap_or_default().to_string();
+        let request = (word("code"), word("tier"), key.to_string());
+        seen.lock().unwrap().push(request);
+        if n < 2 {
+            return Err(String::from("timed out"));
+        }
+        Ok(json(201, &bundle("AKID1", "2026-10-08T21:15:00Z", "dt_f.1.bbb")))
+    });
+    let transport = Shared(fake);
+    let server = TokenServer::new(TOKEN, &transport).unwrap();
+    let dir = azul_storage::testing::TempDir::new("azcloud-voucher-size");
+    let shared = super::keyring_holding(&dir, "dt_a.1.x");
+    let ask = |code: &str, tier: &str| {
+        crate::period::redeem_voucher_for_new_drive(&server, &shared, code, tier)
+    };
+    assert!(ask("AZ-ONE", "1TB").is_err());
+    assert!(ask("AZ-TWO", "100GB").is_err());
+    let _ = ask("AZ-ONE", "100GB").expect("the drive").stored();
+    let _ = ask("AZ-TWO", "1TB").expect("the other drive").stored();
+    let sent = sent.lock().unwrap().clone();
+    assert_eq!(sent[2], sent[0], "the same request again");
+    assert_eq!(sent[3], sent[1], "and the second one's note was kept too");
+    assert_ne!(sent[0].2, sent[1].2);
+}
+
+/// A note that a version before wrote (one for every voucher) still names its voucher's request.
+#[test]
+fn a_voucher_a_version_before_left_open_is_asked_again_with_its_key() {
+    let keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = keys.clone();
+    let fake = Fake::new(move |call, _| {
+        let key = header(call, azlin_contract::IDEMPOTENCY_HEADER).unwrap_or_default();
+        seen.lock().unwrap().push(key.to_string());
+        Ok(json(201, &bundle("AKID1", "2026-10-08T21:15:00Z", "dt_f.1.bbb")))
+    });
+    let transport = Shared(fake);
+    let server = TokenServer::new(TOKEN, &transport).unwrap();
+    let dir = azul_storage::testing::TempDir::new("azcloud-voucher-old");
+    let shared = super::keyring_holding(&dir, "dt_a.1.x");
+    let hash = crate::period::voucher_note("AZ-ONE").replace("new-drive-", "");
+    let scope = azlin_contract::IdempotentScope::Voucher;
+    let old = shared.outbox().open(scope, "new-drive", &format!("{hash} 1TB")).unwrap();
+    let key = old.key().header_value().to_string();
+    let _ = crate::period::redeem_voucher_for_new_drive(&server, &shared, "AZ-ONE", "100GB")
+        .expect("the drive")
+        .stored();
+    assert_eq!(*keys.lock().unwrap(), vec![key]);
+    assert!(shared.outbox().pending(scope, "new-drive").is_none());
 }
