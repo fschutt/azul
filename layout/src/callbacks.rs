@@ -349,6 +349,11 @@ pub enum CallbackChange {
     SetSystemLanguageOverride {
         locale: AzString,
     },
+    /// Turn the window's own animations (caret, selection and focus ring glides) on or off: the
+    /// e2e op `set_system_animations`.
+    SetSystemAnimations {
+        on: bool,
+    },
 
     // Focus Management
     /// Change keyboard focus to a specific node or clear focus

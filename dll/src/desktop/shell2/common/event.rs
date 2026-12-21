@@ -6588,28 +6588,22 @@ pub trait PlatformWindow {
 
             // === Cursor Blink ===
             CallbackChange::SetCursorVisibility { visible } => {
+                let mut refresh = azul_layout::window::CaretRefresh::NoCaret;
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.text_edit_manager.blink.set_visibility(*visible);
-                    // Fall back to the tween's DOM ID when the blink driver drives a focus-ring glide without an edit session.
-                    let dom = lw
-                        .text_edit_manager
-                        .get_editing_dom_id()
-                        .or(lw.text_edit_manager.tween.dom_id);
-                    if let Some(dom_id) = dom {
-                        // The carets are shown or hidden in place; a list that
-                        // cannot be patched is rebuilt.
-                        if lw.apply_caret_visibility_in_place(dom_id).is_some() {
-                            return ProcessEventResult::ShouldReRenderCurrentWindow;
-                        }
-                        lw.regenerate_display_list_for_dom(dom_id);
+                    refresh = lw.refresh_carets();
+                }
+                match refresh {
+                    azul_layout::window::CaretRefresh::InPlace => ProcessEventResult::ShouldReRenderCurrentWindow,
+                    azul_layout::window::CaretRefresh::NoCaret | azul_layout::window::CaretRefresh::Rebuilt => {
+                        ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                     }
                 }
-                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
             }
 
             CallbackChange::ToggleCursorVisibility => {
                 let mut changed = false;
-                let mut patched = false;
+                let mut refresh = azul_layout::window::CaretRefresh::NoCaret;
                 if let Some(lw) = self.get_layout_window_mut() {
                     let now = azul_core::task::Instant::now();
                     let before = lw.text_edit_manager.blink.is_visible;
@@ -6621,15 +6615,10 @@ pub trait PlatformWindow {
                     changed = lw.text_edit_manager.blink.is_visible != before;
                     // Only update the display list when blink visibility actually flips, patching carets in place when possible.
                     if changed {
-                        if let Some(dom_id) = lw.text_edit_manager.get_editing_dom_id() {
-                            patched = lw.apply_caret_visibility_in_place(dom_id).is_some();
-                            if !patched {
-                                lw.regenerate_display_list_for_dom(dom_id);
-                            }
-                        }
+                        refresh = lw.refresh_carets();
                     }
                 }
-                if changed && patched {
+                if changed && refresh == azul_layout::window::CaretRefresh::InPlace {
                     ProcessEventResult::ShouldReRenderCurrentWindow
                 } else if changed {
                     ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
@@ -7269,6 +7258,12 @@ pub trait PlatformWindow {
                 } else {
                     ProcessEventResult::ShouldIncrementalRelayout
                 }
+            }
+            CallbackChange::SetSystemAnimations { on } => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.set_system_animations(*on);
+                }
+                ProcessEventResult::DoNothing
             }
             CallbackChange::SetSystemLanguageOverride { locale } => {
                 // This window's own: the platform's report stays the base

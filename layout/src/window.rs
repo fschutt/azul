@@ -337,6 +337,17 @@ pub const fn resolve_window_mode_with(
     }
 }
 
+/// How [`LayoutWindow::refresh_carets`] brought the carets to the phase of the blink.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum CaretRefresh {
+    /// No editing session and no glide: there is nothing to show.
+    NoCaret,
+    /// The list was patched, or showed the phase already: at most a repaint.
+    InPlace,
+    /// The list of the DOM was built again.
+    Rebuilt,
+}
+
 /// Data for the tween timer: the shared "in flight" flag published by
 /// `TextTweenState::publish_active`, so the timer can self-terminate.
 #[derive(Debug)]
@@ -17830,6 +17841,16 @@ impl LayoutWindow {
         None
     }
 
+    /// The window's own animations as an app has them by default, or none (what a headless window
+    /// starts with).
+    pub fn set_system_animations(&mut self, on: bool) {
+        self.system_animations_override = Some(if on {
+            azul_core::resources::SystemAnimations::default()
+        } else {
+            azul_core::resources::SystemAnimations::disabled()
+        });
+    }
+
     pub(crate) fn apply_text_tweens(
         &mut self,
         dom_id: DomId,
@@ -23802,6 +23823,13 @@ impl LayoutWindow {
                 // The solver's structural-identity DL cache holds the
                 // PRE-PATCH arc (make_mut cloned): swap in the patched one or
                 // the next cache hit resurrects the stale colours.
+                // Not while a caret, a selection or a focus ring is drawn over the list: the
+                // cache holds lists as they are built, and is emptied instead.
+                let drawn_over = self.text_edit_manager.tween.is_active()
+                    || self.text_edit_manager.tween.last_focus_ring.is_some();
+                if drawn_over {
+                    self.layout_cache.cached_display_list = None;
+                }
                 let patched = self
                     .layout_results
                     .get(&DomId::ROOT_ID)
@@ -32627,7 +32655,15 @@ impl LayoutWindow {
     /// (`regenerate_display_list_for_dom`: every item of the DOM, a fresh `Arc`)
     /// for a frame that changes one rect - a focused text field in an idle
     /// window kept the editor rebuilding a 38 000-item list twice a second.
+    ///
+    /// A glide in flight ([`Self::apply_text_tweens`]) is not the blink: its next step is made
+    /// by the rebuild, so the answer is `None` until the caret has arrived. (The driver of the
+    /// glide asks for a caret that shows already; `Some(false)` here kept the caret where the
+    /// first frame of the glide had it, one character behind the typing.)
     pub fn apply_caret_visibility_in_place(&mut self, dom_id: DomId) -> Option<bool> {
+        if self.text_edit_manager.tween.is_active() {
+            return None;
+        }
         let visible = self.cursor_is_visible_now();
         let result = self.layout_results.get_mut(&dom_id)?;
         if !result.display_list.caret_patch_needed(visible)? {
@@ -32647,6 +32683,25 @@ impl LayoutWindow {
             }
         }
         Some(true)
+    }
+
+    /// The one body of a change of the blink (`SetCursorVisibility`, `ToggleCursorVisibility`)
+    /// and of a step of the caret's glide, for the shells and the scenario runner: the carets
+    /// of the editing DOM - of the DOM a focus ring glides in when no editing session is open -
+    /// are shown as the blink says, in place when the list allows it, else by a rebuild.
+    pub fn refresh_carets(&mut self) -> CaretRefresh {
+        let Some(dom_id) = self
+            .text_edit_manager
+            .get_editing_dom_id()
+            .or(self.text_edit_manager.tween.dom_id)
+        else {
+            return CaretRefresh::NoCaret;
+        };
+        if self.apply_caret_visibility_in_place(dom_id).is_some() {
+            return CaretRefresh::InPlace;
+        }
+        let _ = self.regenerate_display_list_for_dom(dom_id);
+        CaretRefresh::Rebuilt
     }
 
     /// Keeps `dirt` for the next layout pass of `dom_id` while the slot
@@ -33488,6 +33543,10 @@ impl LayoutWindow {
                 // (SetCursorVisibility), so the tween ADVANCES here; the full
                 // relayout path has the twin call before its own store.
                 let mut display_list = Arc::new(display_list);
+                // What the solver's cache keeps (below): the list as it was BUILT. With the
+                // glide patched into it, a pass that is served from that cache took the caret's
+                // place on the way for its target, and the caret stayed there.
+                let built = Arc::clone(&display_list);
                 {
                     let now = (ExternalSystemCallbacks::rust_internal()
                         .get_system_time_fn
@@ -33495,7 +33554,7 @@ impl LayoutWindow {
                     self.apply_text_tweens(dom_id, &mut display_list, now);
                 }
                 if let Some(layout_result) = self.layout_results.get_mut(&dom_id) {
-                    layout_result.display_list = display_list.clone();
+                    layout_result.display_list = display_list;
                 }
                 // Another list: what was found in the one before is void.
                 self.dom_generations.bump_list(dom_id);
@@ -33554,7 +33613,7 @@ impl LayoutWindow {
                                 gpu_fingerprint,
                                 solver3::scroll_geometry_fingerprint(&scroll_offsets),
                                 dl_input_fp,
-                                display_list,
+                                built,
                             );
                             true
                         }

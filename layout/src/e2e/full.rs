@@ -3431,6 +3431,13 @@ pub enum DebugEvent {
         #[serde(default)]
         locale: String,
     },
+    /// Run the window's own animations (the glide of the caret, of a selection and of the focus
+    /// ring, the scroll that follows the caret) as an app on a screen has them: `{"op":
+    /// "set_system_animations", "on": true}`. A headless window starts with all of them off, so
+    /// that no picture catches one midway: put a `wait` of 150 ms or more before a check.
+    SetSystemAnimations {
+        on: bool,
+    },
     /// Fold the window's tab content away or show it (`WindowFlags::tab_content_hidden`, what the tab
     /// strip's chevron flips): `{"op":"toggle_tab_content"}` flips it, `{"op":"toggle_tab_content",
     /// "hidden":true}` sets it. The layout is built again, and every `TabContent` and ribbon band with
@@ -6328,6 +6335,8 @@ pub struct E2eScratch {
     /// what IT asked for, not a guess about engine internals. X1 hard-fails when
     /// it is `None`, so the invariant can never pass because nothing scrolled.
     last_scroll_into_view: Option<(azul_core::dom::DomId, azul_core::dom::NodeId)>,
+    /// Where the last `assert_caret` found the caret painted (x, y): what its `moved` compares.
+    last_caret: Option<(f32, f32)>,
     /// The damage-driven framebuffer of the frame just rendered `(w, h, rgba)`.
     #[cfg(feature = "cpurender")]
     presented_frame: Option<(u32, u32, Vec<u8>)>,
@@ -8751,6 +8760,7 @@ impl AssertionResult {
 /// | `assert_app_state`   | `path`, `expected`                           |
 /// | `assert_scroll`      | `selector`, `x?`, `y?`, `tolerance?`         |
 /// | `assert_above_keyboard` | `selector?` (the focused node), `tolerance?` |
+/// | `assert_caret`       | `byte?`, `moved?` (`right`, `left`, `up`, `down`, `same`), `tolerance?` (1.0) |
 /// | `assert_screenshot`  | `reference`, `threshold?`, `max_diff_ratio?`, `save_actual?` |
 /// | `assert_file`        | `path` (`data:<path>`), `contains?`, `min_bytes?`, `absent?` |
 /// | `assert_state_machines_idle` | `damage?`                            |
@@ -8790,6 +8800,7 @@ pub fn evaluate_assertion(
         "assert_app_state" => eval_assert_app_state(params, app_data),
         "assert_scroll" => eval_assert_scroll(params, callback_info),
         "assert_above_keyboard" => eval_assert_above_keyboard(params, callback_info),
+        "assert_caret" => eval_assert_caret(params, callback_info),
         "assert_screenshot" => eval_assert_screenshot(params, callback_info),
         // Damage / frame-work / resource observability (see FrameReport)
         "assert_damage" => eval_assert_damage(params, callback_info),
@@ -10210,6 +10221,129 @@ fn eval_assert_above_keyboard(
             format!("{bottom:.1}"),
         )
     }
+}
+
+/// `assert_caret`: the caret of the editing session is PAINTED where the text says it stands, is at
+/// rest (no glide in flight) and is inside the focused field.
+///
+/// `byte`: the caret's place in the text of its block, in UTF-8 bytes. `moved`: which way the painted
+/// caret went since the last `assert_caret` of the scenario. `tolerance` in px (1.0).
+#[cfg(feature = "std")]
+fn eval_assert_caret(
+    params: &serde_json::Value,
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+) -> AssertionResult {
+    use azul_layout::solver3::display_list::DisplayListItem;
+
+    if let Some(bad) = reject_unknown_params("assert_caret", params, &["byte", "moved", "tolerance"]) {
+        return bad;
+    }
+    #[allow(clippy::cast_possible_truncation)] // a tolerance in px
+    let tolerance = params
+        .get("tolerance")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(1.0) as f32;
+    let window = callback_info.get_layout_window();
+    let (Some(expected), Some(dom_id)) = (
+        window.get_focused_cursor_rect(),
+        window.text_edit_manager.get_editing_dom_id(),
+    ) else {
+        return AssertionResult::fail("assert_caret: nothing is being edited (focus a field first)");
+    };
+    let painted = window.layout_results.get(&dom_id).and_then(|result| {
+        result.display_list.items.iter().rev().find_map(|item| match item {
+            DisplayListItem::CursorRect { bounds, .. } => Some(bounds.0),
+            _ => None,
+        })
+    });
+    let Some(painted) = painted else {
+        return AssertionResult::fail("assert_caret: no caret is painted");
+    };
+    let before = scratch(callback_info)
+        .last_caret
+        .replace((painted.origin.x, painted.origin.y));
+
+    let at = |rect: &azul_core::geom::LogicalRect| {
+        format!(
+            "x {:.1}, y {:.1}, {:.1} px high",
+            rect.origin.x, rect.origin.y, rect.size.height
+        )
+    };
+    if (painted.origin.x - expected.origin.x).abs() > tolerance
+        || (painted.origin.y - expected.origin.y).abs() > tolerance
+    {
+        return AssertionResult::fail_with(
+            "assert_caret: the caret is not painted where the text has it",
+            at(&expected),
+            at(&painted),
+        );
+    }
+    if window.text_edit_manager.tween.is_active() {
+        return AssertionResult::fail(
+            "assert_caret: the caret still glides (wait for it, or its driver stopped)",
+        );
+    }
+    let byte = window.focused_caret_byte_offset();
+    if let Some(wanted) = params.get("byte").and_then(serde_json::Value::as_u64) {
+        if byte.map(|b| b as u64) != Some(wanted) {
+            return AssertionResult::fail_with(
+                "assert_caret: the caret stands at another place in the text",
+                format!("byte {wanted}"),
+                byte.map_or_else(|| "no place".to_string(), |b| format!("byte {b}")),
+            );
+        }
+    }
+    if let Some(way) = params.get("moved") {
+        let Some((x, y)) = before else {
+            return AssertionResult::fail("assert_caret: 'moved' needs an assert_caret before it");
+        };
+        let (dx, dy) = (painted.origin.x - x, painted.origin.y - y);
+        let went = match way.as_str() {
+            Some("right") => dx > tolerance && dy.abs() <= tolerance,
+            Some("left") => dx < -tolerance && dy.abs() <= tolerance,
+            Some("down") => dy > tolerance,
+            Some("up") => dy < -tolerance,
+            Some("same") => dx.abs() <= tolerance && dy.abs() <= tolerance,
+            _ => {
+                return AssertionResult::fail(
+                    "assert_caret: 'moved' is one of right, left, up, down, same",
+                )
+            }
+        };
+        if !went {
+            return AssertionResult::fail_with(
+                "assert_caret: the caret did not go there",
+                format!("moved {way}"),
+                format!("dx {dx:.1}, dy {dy:.1}"),
+            );
+        }
+    }
+    // What the user sees: the caret inside the field, not scrolled out of it.
+    let field = window
+        .focus_manager
+        .get_focused_node()
+        .and_then(|node| callback_info.get_node_hit_test_bounds(*node));
+    if let (Some(field), Some(shown)) = (field, window.get_focused_cursor_rect_viewport()) {
+        let middle = shown.origin.y + shown.size.height / 2.0;
+        let inside = shown.origin.x >= field.origin.x - tolerance
+            && shown.origin.x <= field.origin.x + field.size.width + tolerance
+            && middle >= field.origin.y - tolerance
+            && middle <= field.origin.y + field.size.height + tolerance;
+        if !inside {
+            return AssertionResult::fail_with(
+                "assert_caret: the caret is outside of its field",
+                format!(
+                    "x {:.1} to {:.1}, y {:.1} to {:.1}",
+                    field.origin.x,
+                    field.origin.x + field.size.width,
+                    field.origin.y,
+                    field.origin.y + field.size.height
+                ),
+                at(&shown),
+            );
+        }
+    }
+    AssertionResult::pass(format!("assert_caret: {} (byte {byte:?})", at(&painted)))
 }
 
 /// `assert_scroll`: assert the scroll position of a scrollable node.
@@ -20982,6 +21116,11 @@ fn serve_debug_event(
                     send_ok(request, None, None);
                 }
             }
+        }
+
+        DebugEvent::SetSystemAnimations { on } => {
+            callback_info.push_change(azul_layout::callbacks::CallbackChange::SetSystemAnimations { on: *on });
+            send_ok(request, None, None);
         }
 
         DebugEvent::GetSystemLanguage => {
