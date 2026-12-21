@@ -699,7 +699,7 @@ pub fn note_with(seed: &[u8], now: u64, held: Option<&Held>, state: &State, sett
                 }
                 Outcome::Limit => format!("{count} left, serving; waiting for the CA's weekly limit{said}. Next try {next}."),
                 Outcome::Never | Outcome::Issued if orderer.is_some() => {
-                    let due = last_chance(held);
+                    let due = taking_due(seed, held);
                     let who = orderer.unwrap_or_default();
                     if now >= due {
                         format!("{count} left, serving. The certificate of {who} did not come in time: this proxy asks the authority now.")
@@ -836,7 +836,7 @@ pub fn short_of_site(site: &Store, now: u64) -> Option<(String, bool)> {
         let (words, failing) = short_of_site(&store, now)?;
         // Whatever keeps the renewed one from coming here (a pass brings it within seconds), the row says so.
         let theirs = held_of_site(&store, &provider, &limits, now).map_or(0, |held| held.not_after);
-        let late = false && held_of_site(site, &host, &limits, now).is_none_or(|held| held.not_after < theirs && State::load(&store).issued.saturating_add(3600) < now);
+        let late = held_of_site(site, &host, &limits, now).is_none_or(|held| held.not_after < theirs && State::load(&store).issued.saturating_add(3600) < now);
         let more = if failing { format!(" ({words})") } else if late { " (URGENT: the renewed one did not come)".to_string() } else { String::new() };
         return Some((format!("comes with {provider}{more}"), failing || late));
     }

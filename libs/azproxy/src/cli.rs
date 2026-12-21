@@ -1044,7 +1044,7 @@ fn acme_check_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failu
         return Err(acme_owner::no_site_for(&missing));
     }
     // Compared with what the site has now: whether the authority is to be asked.
-    let wanted = crate::acme_site::Wanted::Changed;
+    let wanted = crate::acme_site::Wanted::of(&store.site(host)?, host, &settings, &Limits::default(), clock::now());
     let (https, redirect) = match &config.https {
         Some(https) => ("on", https.redirect_port.map_or_else(|| "none".to_string(), |port| port.to_string())),
         None => ("off", "none".to_string()),
@@ -1438,7 +1438,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         let mut quiet: Vec<u8> = Vec::new();
         let done: Result<String, Failure> = match &step {
             Step::Have { host, version, acme } => {
-                let _ = acme;
+                orders.extend(acme.as_ref().map(|from| (host.clone(), from.clone())));
                 Ok(format!("{host}: version {version} is live on {new} already"))
             }
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
@@ -1454,7 +1454,9 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                     Ok(())
                 });
                 pushed.map(|()| {
-                    let _ = (acme, &mut orders);
+                    if *acme {
+                        orders.push((host.clone(), from.clone()));
+                    }
                     let shared = shares.as_ref().map_or_else(String::new, |with| format!("; its certificate comes with the one of {with}"));
                     format!("{host}: version {version} is live on {new}, as on {from}{}{shared}", if *staged { ", in the mode staged" } else { "" })
                 })

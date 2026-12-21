@@ -320,7 +320,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
                 ended: status.not_after > 0 && status.not_after <= now,
                 failing: renewal.as_ref().is_some_and(|(_, failing)| *failing),
                 renewal: renewal.map(|(words, _)| words),
-                shares: crate::acme_site::provider_of(store, &crate::limits::Limits::default()).map(|(host, _)| host),
+                shares: crate::acme_site::provider_of(store, &crate::limits::Limits::default()).filter(|_| !store.acme_file().is_file()).map(|(host, _)| host),
             })
         }
         Ok(None) => None,

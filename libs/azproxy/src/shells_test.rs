@@ -337,3 +337,20 @@ fn a_certificate_that_a_person_sends_is_the_sites_own_and_ends_what_the_old_trie
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     assert!(site.join("tls/bundle.pem").exists() && !site.join("tls/from").exists() && !site.join("state/acme.txt").exists());
 }
+
+#[test]
+fn r1_renew_that_the_renewer_did_not_come_to_in_the_time_is_good() {
+    let tree = tree();
+    let site = tree.root.join("sites/pages.test");
+    for folder in ["state", "tls"] {
+        fs::create_dir_all(site.join(folder)).unwrap();
+    }
+    fs::write(site.join("tls/bundle.pem"), "the old one").unwrap();
+    // The certificate in place was issued long ago; the program compares it with the settings and says that nothing is missing.
+    fs::write(site.join("state/acme.txt"), "azproxy-acme-state 1\noutcome issued\ntried 5\nissued 5\nfailures 0\nsince 0\nnext 0\nwindow 0 0 0\nsaid -\n").unwrap();
+    let plan = Plan { renew: true, ..acme_plan(None, &[]) };
+    let ran = acme_step(&tree, &plan, Step::Go, "AZ-ACME-ORDER=no\\n");
+    let reported = crate::acme_owner::Reported::read(&ran.stdout);
+    println!("R1 renew: {reported:?}; good {}; {}", reported.good(), reported.words("web1"));
+    assert!(ran.status == 0 && reported.good() && site.join("state/acme-now").exists(), "{}", ran.stderr);
+}
