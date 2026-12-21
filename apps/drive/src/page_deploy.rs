@@ -51,6 +51,8 @@ use crate::page_templates::{self, Refused};
 
 /// The name of the file of a legacy owner key in azproxy's folder.
 const LEGACY_KEY_FILE: &str = "owner.key";
+/// The note azproxy leaves beside it: the owner key is in the keyring of this computer.
+const KEY_NOTE_FILE: &str = "owner.key.ref";
 /// The most proxies a message names.
 const NAMED_PROXIES: usize = 8;
 /// The most drives a plan looks at.
@@ -363,6 +365,8 @@ pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut
         Ok(None) if plan.home.join(LEGACY_KEY_FILE).is_file() => {
             return Err(Phrase::new("azdrive-page-old-key-file").arg("file", plan.home.join(LEGACY_KEY_FILE).display().to_string()).into());
         }
+        // azproxy put the key into the keyring, and the keyring shows none: a second key would make pages that the proxies refuse
+        Ok(None) if plan.home.join(KEY_NOTE_FILE).is_file() => return Err(Phrase::new("azdrive-page-key-not-shown").into()),
         Ok(None) => {}
         Err(error) => return Err(key_words(&Custody::Shelf(error))),
     }

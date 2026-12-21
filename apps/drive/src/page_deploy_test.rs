@@ -267,6 +267,19 @@ fn a_key_file_of_an_earlier_azproxy_is_not_passed_over_by_a_new_key() {
     assert!(!bench.drive_root.join("pages/site.sdt").exists());
 }
 
+/// azproxy noted that the owner key is in the keyring, and the keyring shows none (it is another one, or was reset): no second key.
+#[test]
+fn an_owner_key_that_the_keyring_does_not_show_is_not_made_a_second_time() {
+    let bench = bench();
+    install(&bench, "web", Some("pages/site.sdt"));
+    fs::write(bench.home.join("owner.key.ref"), "azlin-key-ref 1\nstore=keyring\n").unwrap();
+    let keyring = MemoryKeyring::new();
+    let said = package(&plan(&ask(&bench, true)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap_err();
+    assert_eq!(said.keys(), ["azdrive-page-key-not-shown"]);
+    assert!(keyring.names().is_empty());
+    assert!(!bench.drive_root.join("pages/site.sdt").exists());
+}
+
 #[test]
 fn a_keyring_that_does_not_answer_has_words_and_leaves_nothing_behind() {
     let bench = bench();

@@ -2824,6 +2824,7 @@ azdrive-page-key-closed = The keyring is closed. Try again.
 azdrive-page-key-failed = The keyring failed: { $why }
 azdrive-page-key-damaged = The owner key in the keyring cannot be read: { $why } It is left as it is.
 azdrive-page-key-not-kept = The new owner key could not be kept in the keyring. No page was made.
+azdrive-page-key-not-shown = The keyring of this computer holds the owner key and does not show it now. It may be locked. No new key and no page were made.
 azdrive-page-old-key-file = An earlier azproxy keeps the owner key in the file { $file }. Run "azproxy package FOLDER FILE.sdt" once there: it moves the key into the keyring. Then try again.
 azdrive-page-err-too-large = The folder is too large for a page. { $detail } The azproxy command line can raise a cap with --limit.
 azdrive-page-err-secret = The folder holds a file that looks like a secret. Take it out of the folder, or write its path in the allow list of sdt.toml. { $detail }
