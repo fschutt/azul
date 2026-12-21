@@ -396,11 +396,22 @@ fn check_host(host: &str) -> Result<(), ForgeError> {
     }
 }
 
-/// Where an answer sends its request, when it does.
-fn sent_on(reply: &HttpReply) -> Option<&str> {
-    matches!(reply.status, 301 | 302 | 303 | 307 | 308)
-        .then(|| reply.header("location"))
-        .flatten()
+/// Where an answer sends its request, when it does. A 304 is no redirect.
+///
+/// # Errors
+///
+/// For a 3xx that is none of the known redirects or names no address: read as an answer, it would make a
+/// change that was not made look done.
+fn sent_on(reply: &HttpReply) -> Result<Option<&str>, ForgeError> {
+    match reply.status {
+        304 => Ok(None),
+        301 | 302 | 303 | 307 | 308 if reply.header("location").is_some() => Ok(reply.header("location")),
+        300..=399 => Err(ForgeError::Limit(format!(
+            "the host answered {} and named no address to go to",
+            reply.status
+        ))),
+        _ => Ok(None),
+    }
 }
 
 /// No answer at all. A transport may name the address, and the query of one can be a key.
@@ -441,7 +452,7 @@ impl HttpTransport {
     fn send_here(&self, mut call: HttpCall) -> Result<HttpReply, ForgeError> {
         for _ in 0..=MAX_HOPS {
             let reply = self.transport.send_once(&call).map_err(|why| transport_error(&call, &why))?;
-            let Some(location) = sent_on(&reply) else {
+            let Some(location) = sent_on(&reply)? else {
                 return Ok(reply);
             };
             // 307 and 308 say "the same call again"; the others would turn a write into a read.
@@ -463,7 +474,7 @@ impl HttpTransport {
         let own = host_of(&self.root.rest).unwrap_or_default();
         for _ in 0..=MAX_HOPS {
             let reply = self.transport.send_once(&call).map_err(|why| transport_error(&call, &why))?;
-            let Some(location) = sent_on(&reply) else {
+            let Some(location) = sent_on(&reply)? else {
                 return Ok(reply);
             };
             call.url = next_address(&call.url, location, own, &self.lookup)

@@ -1278,6 +1278,18 @@ impl<R: ShardRepo> Job<'_, R> {
         // A file that was replaced while it was read starts again, once.
         for _ in 0..2 {
             match self.fetch_once(want, version, used, group)? {
+                Some(Got::Link(LinkReason::Damaged)) => {
+                    // The blocks that are remembered belong to what was wrong: the next run must begin
+                    // anew, or it ends here each time.
+                    if let Some(part) = self.store.partial(&want.url, self.hasher)?.filter(|p| !p.blocks.is_empty()) {
+                        let none = Partial {
+                            seq: part.seq + 1,
+                            ..Partial::default()
+                        };
+                        self.store.save_partial(&want.url, &none, self.hasher)?;
+                    }
+                    return Ok(Got::Link(LinkReason::Damaged));
+                }
                 Some(got) => return Ok(got),
                 None => continue,
             }

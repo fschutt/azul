@@ -128,10 +128,12 @@ pub fn same_server(at: &str, location: &str) -> Result<String, String> {
         let shown = location.split(['?', '#']).next().unwrap_or_default();
         let shown: String = shown.chars().filter(|c| !c.is_control()).take(200).collect();
         // A name and password in front of the host are no part of a message.
-        match shown.split_once("://").and_then(|(s, rest)| Some((s, rest.split_once('@')?.1))) {
-            Some((scheme, rest)) => format!("{scheme}://{rest}"),
-            None => shown,
-        }
+        let Some((scheme, rest)) = shown.split_once("://") else {
+            return shown;
+        };
+        let (server, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let server = server.rsplit('@').next().unwrap_or_default();
+        format!("{scheme}://{server}{path}")
     };
     if location.len() > MAX_LOCATION || location.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
         return Err(named());

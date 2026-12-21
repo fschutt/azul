@@ -1180,9 +1180,10 @@ impl ApiTransport for Hashed {
         let digest = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         Ok(match request.path.as_str() {
             "repos/a/b" => answer(200, &[], &serde_json::json!({"name": "b", "full_name": "a/b", "private": false})),
-            "repos/a/b/releases/assets/1" => ApiReply { status: 200, headers: Vec::new(), body: b"abc".to_vec() },
+            // The repository is called b2 now: the old name still gives the lists.
+            "repos/a/b2/releases/assets/1" => ApiReply { status: 200, headers: Vec::new(), body: b"abc".to_vec() },
             p if p.starts_with("repos/a/b/releases?") => answer(200, &[], &serde_json::json!([{"tag_name": "v1", "assets": [
-                {"id": 1, "name": "a", "size": 3, "digest": digest, "browser_download_url": "https://github.com/a/b/releases/download/v1/a"}]}])),
+                {"id": 1, "name": "a", "size": 3, "digest": digest, "url": "https://api.github.com/repos/a/b2/releases/assets/1", "browser_download_url": "https://github.com/a/b/releases/download/v1/a"}]}])),
             _ => answer(200, &[], &serde_json::json!([])),
         })
     }
@@ -1210,4 +1211,64 @@ fn a_file_bigger_than_half_of_the_room_that_is_left_is_copied() {
     let (done, _) = run_on(&ForgejoStandIn::new(world), Dying::never(MemRepo::new()), &options, &Page::new());
     let done = done.expect("run");
     assert_eq!((done.files_copied, done.links.len()), (1, 0));
+}
+
+#[test]
+fn a_big_file_that_came_damaged_begins_anew_in_the_next_run() {
+    let big: Vec<u8> = (0..BLOCK * 5).map(|i| (i % 249) as u8).collect();
+    let digest = format!("sha256:{}", hex(&azul_crypto::hash::hash(azul_crypto::hash::HashAlg::Sha256, &big).bytes));
+    /// Gives a wrong first block while `wrong` is set.
+    struct Hub(Arc<Vec<u8>>, String, Arc<AtomicBool>);
+    impl Hub {
+        fn again(&self) -> Hub {
+            Hub(Arc::clone(&self.0), self.1.clone(), Arc::clone(&self.2))
+        }
+    }
+    impl ApiTransport for Hub {
+        fn kind(&self) -> crate::transport::TransportKind {
+            crate::transport::TransportKind::Http
+        }
+        fn send(&self, request: &crate::transport::ApiRequest) -> Result<ApiReply, ForgeError> {
+            let path = request.path.as_str();
+            if path == "repos/a/b/releases/assets/1" {
+                let range = request.headers.iter().find(|(n, _)| n == "Range").map(|(_, v)| v.clone()).expect("range");
+                let from: usize = range.trim_start_matches("bytes=").split('-').next().and_then(|n| n.parse().ok()).expect("from");
+                let end = (from + BLOCK).min(self.0.len());
+                let mut body = self.0[from..end].to_vec();
+                if from == 0 && self.2.load(Ordering::SeqCst) {
+                    body[0] ^= 1;
+                }
+                return Ok(ApiReply {
+                    status: 206,
+                    headers: vec![
+                        (String::from("ETag"), String::from("\"same\"")),
+                        (String::from("Content-Range"), format!("bytes {from}-{}/{}", end - 1, self.0.len())),
+                    ],
+                    body,
+                });
+            }
+            Ok(match path {
+                "repos/a/b" => answer(200, &[], &serde_json::json!({"name": "b", "full_name": "a/b"})),
+                p if p.starts_with("repos/a/b/releases?") => answer(200, &[], &serde_json::json!([{"tag_name": "v1", "assets": [
+                    {"id": 1, "name": "a", "size": self.0.len(), "digest": self.1, "browser_download_url": "https://github.com/a/b/releases/download/v1/a"}]}])),
+                _ => answer(200, &[], &serde_json::json!([])),
+            })
+        }
+    }
+    impl Source for Hub {
+        fn open(&mut self) -> Result<Box<dyn Provider + Send>, ForgeError> {
+            Ok(Box::new(crate::github::GithubProvider::new(Session::new(Box::new(self.again()), ApiRoot::github_com()), "github.com")))
+        }
+        fn file_door(&mut self, _host: &str, _signed: bool) -> Result<Box<dyn ApiTransport>, ForgeError> {
+            Ok(Box::new(self.again()))
+        }
+    }
+    let ctx = DrainContext::new(ForgeKind::Github, "github.com", RepoPath::new("a", "b"));
+    let mut store = ShardStore::new(MemRepo::new());
+    let mut source = Hub(Arc::new(big), digest, Arc::new(AtomicBool::new(true)));
+    let mut run = |source: &mut Hub| migrate(source, &ctx, &mut store, &CryptoHasher, &MigrateOptions::default(), &Page::new()).expect("run");
+    let first = run(&mut source);
+    assert_eq!(first.links.iter().map(|l| l.reason).collect::<Vec<_>>(), [LinkReason::Damaged]);
+    source.2.store(false, Ordering::SeqCst);
+    assert_eq!(run(&mut source).files_copied, 1);
 }

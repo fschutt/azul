@@ -102,6 +102,8 @@ pub struct Artifact {
     pub expires_at: Option<i64>,
     /// The API path of the download, relative to the API root. Reading it takes the account's
     /// token; this layer does not download.
+    /// Relative to the API root. The host may send it on to its storage: ask for it with
+    /// [`ApiRequest::download`], a plain call stays on the server.
     pub download_path: String,
 }
 

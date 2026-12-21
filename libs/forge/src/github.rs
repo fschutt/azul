@@ -612,7 +612,7 @@ pub struct GithubProvider {
     notes: Notes,
     /// Entries of a page of items, comments and releases.
     page_size: u32,
-    /// The release files of the pages that were read: the id and the version, by address.
+    /// The release files of the pages that were read: the place in the API and the version, by address.
     assets: BTreeMap<String, (String, String)>,
 }
 
@@ -759,7 +759,14 @@ impl Provider for GithubProvider {
                     self.assets.clear();
                 }
                 let version = nonempty(a, "digest").unwrap_or_else(|| format!("id:{id}"));
-                self.assets.insert(url, (id, version));
+                // The entry names its own place in the API. After the repository was renamed that is
+                // not under the name that was asked for, and a download leaves the token behind when
+                // it is sent on.
+                let path = nonempty(a, "url")
+                    .and_then(|u| self.session.root().relative_of(&u))
+                    .filter(|p| p.starts_with("repos/") && p.ends_with(&format!("/releases/assets/{id}")))
+                    .unwrap_or_else(|| format!("{}/releases/assets/{id}", Self::base(repo)));
+                self.assets.insert(url, (path, version));
             }
         }
         let items = items.iter().filter_map(|v| release_from(v, &mut self.notes)).collect();
@@ -1055,15 +1062,14 @@ impl Provider for GithubProvider {
 
     fn api_file(
         &mut self,
-        repo: &RepoPath,
+        _repo: &RepoPath,
         url: &str,
         from: u64,
         to: u64,
     ) -> Option<Result<ApiReply, ForgeError>> {
         // The address of a private repository's file wants a browser; the API takes the token and
         // answers with a redirect to a signed address, which the door follows without it.
-        let (id, _) = self.assets.get(url)?;
-        let path = format!("{}/releases/assets/{id}", Self::base(repo));
+        let path = self.assets.get(url)?.0.clone();
         Some(self.session.send(&crate::transport::part_request(&path, from, to)))
     }
 

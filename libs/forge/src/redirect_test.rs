@@ -135,6 +135,7 @@ fn an_api_call_never_leaves_its_server_and_says_where_it_was_sent() {
         ("https://169.254.169.254/latest", "https://169.254.169.254/latest"),
         ("ftp://git.example/x", "ftp://git.example/x"),
         ("other", "other"),
+        ("https://evil.example/@github.com/login", "https://evil.example/@github.com/login"),
     ] {
         for size in [get.clone(), get.clone().listing()] {
             let (went, result) = call(&[(302, to), (200, "")], &size);
@@ -173,4 +174,15 @@ fn the_log_of_a_job_comes_from_another_server_without_the_token() {
     let (went, result) = call(&[(302, "https://s3.example/log?sig=1"), (200, "")], &log);
     assert_eq!(result, Ok(200));
     assert_eq!(went.iter().map(|(_, token)| *token).collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+fn a_redirect_that_names_no_address_is_no_answer() {
+    let bare = crate::write::bare_request(crate::transport::ApiMethod::Delete, "repos/a/b/issues/comments/1");
+    for status in [300, 301, 302, 303, 305, 307, 308] {
+        assert!(call(&[(status, "")], &bare).1.is_err(), "{status}: nothing was deleted");
+    }
+    let get = crate::transport::ApiRequest::get("user");
+    assert_eq!(call(&[(304, "")], &get).1, Ok(304));
+    assert!(call(&[(302, "")], &get.download()).1.is_err());
 }
