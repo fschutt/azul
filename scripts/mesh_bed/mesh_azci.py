@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""The azci mesh on three servers: what the design promises, measured. `mesh_azci.py [TEST...]`; `clean` takes it away.
+
+Each server has an azci of its own in the home of the bed (AZCI_HOME, AZCI_MESH_HOME, AZCI_SERVICE=off: no unit is written, so the
+azci-listener of the server stays as it is). The listener is the hidden `azci __serve`, as the unit runs it, on UDP 28477 of the public
+address: iroh connects only to keys it was told, and a stranger can do one thing, ask to join. `split` goes over ssh, on the wire."""
+import json
+import os
+import re
+import time
+
+from common import BED, LO, NODES, OWNER, SSH_HOME, cut, faults, main, must, on, say, sh, ssh_args, until
+
+IPS = {n: json.load(open(os.path.join(BED, "link.json")))["nodes"][n]["ip"] for n in NODES} if os.path.exists(os.path.join(BED, "link.json")) else {}
+UDP = 28477
+UNIT = "mesh-bed-azci"
+ENV = "export HOME=$HOME/mesh-bed/home AZCI_SERVICE=off; export AZCI_HOME=$HOME/azci AZCI_MESH_HOME=$HOME/azci-mesh PATH=$HOME/.local/bin:$PATH; "
+REPO = "mkdir -p ~/repo && cd ~/repo && { test -d .git || { git init -q . && echo tracked > input.txt && git add input.txt; }; } && "
+
+
+# Ends the programs of the bed's azci and nothing else, by the file each process runs (a pattern would hit the shell that asks).
+KILL = 'for p in /proc/[0-9]*; do case "$(readlink $p/exe 2>/dev/null)" in "$HOME"/mesh-bed/home/*) kill -9 ${p#/proc/};; esac; done; '
+
+
+def azci(node, args, timeout=300):
+    """azci on a node, in a small checkout. (exit code, both outputs)"""
+    code, out, err = on(node, ENV + REPO + f"timeout {timeout} azci {args} < /dev/null 2>&1", timeout + 20)
+    return code, out + err
+
+
+def put(node, binary):
+    code, _, err = sh(["bash", "-c", "cat '" + os.path.join(BED, "bin", binary) + "' | " + " ".join(f"'{a}'" for a in ssh_args(node)) + " 'mkdir -p ~/mesh-bed/home/.local/bin; cat > ~/mesh-bed/home/.local/bin/azci.new; chmod 755 ~/mesh-bed/home/.local/bin/azci.new; mv ~/mesh-bed/home/.local/bin/azci.new ~/mesh-bed/home/.local/bin/azci'"])
+    assert code == 0, err
+
+
+def listener(node, skew=None):
+    must(node, f"systemctl --user stop {UNIT} 2>/dev/null; true")
+    clock = f"-E LD_PRELOAD=$HOME/mesh-bed/skew.so -E SKEW_SECONDS={skew} " if skew else ""
+    must(node, f"systemd-run --user --quiet --collect --unit={UNIT} -p RuntimeMaxSec=12h -p StandardOutput=append:$HOME/mesh-bed/azci.log -p StandardError=append:$HOME/mesh-bed/azci.log {clock}-E HOME=$HOME/mesh-bed/home -E AZCI_SERVICE=off -E AZCI_HOME=$HOME/mesh-bed/home/azci -E AZCI_MESH_HOME=$HOME/mesh-bed/home/azci-mesh $HOME/mesh-bed/home/.local/bin/azci __serve --port {UDP}")
+
+
+def network(node):
+    code, out = azci(node, "network --json", 60)
+    try:
+        return json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"error": out.strip()[-300:]}
+
+
+def members(node):
+    d = network(node)
+    return (d.get("epoch"), tuple(sorted(m.get("name", "?") for m in d.get("machines", []))))
+
+
+def join(node, through, accept=True, wrong=False):
+    """`node` asks `through`; the request is accepted with the code that the joining machine shows. (seconds, text)"""
+    me = network(through)
+    ident = next(m["id"] for m in me["machines"] if m.get("this_machine") or m.get("name") == through)
+    t0 = time.monotonic()
+    must(node, ENV + REPO + f"rm -f ~/join.log; (azci join bed --at {ident}@{IPS[through]}:{UDP} --id {me['id']} --name {node} < /dev/null > ~/join.log 2>&1; echo EXIT $? >> ~/join.log) > /dev/null 2>&1 &")
+    code = None
+
+    def shown():
+        nonlocal code
+        text = on(node, ENV + "cat ~/join.log")[1]
+        found = re.search(r"code:\s*([0-9 ]{6,8})", text)
+        code = found.group(1).replace(" ", "") if found else None
+        return code is not None or "EXIT" in text
+    until(shown, 60)
+    said = []
+    if code:
+        until(lambda: f'"{node}"' in azci(through, "node requests", 60)[1], 30, 0.5)
+        if wrong:
+            c, out = azci(through, f"node accept {node} {(int(code) + 1) % 1000000:06}", 60)
+            said.append(f"wrong code: exit {c}: {out.strip().splitlines()[0][:150] if out.strip() else ''}")
+        verb = f"accept {node} {code}" if accept is True else f"ask {node} {code}" if accept == "ask" else f"refuse {node}"
+        c, out = azci(through, "node " + verb, 60)
+        said.append(f"{verb.split()[0]}: exit {c}: {out.strip().splitlines()[0][:150] if out.strip() else ''}")
+    if accept == "ask":
+        founder = next(m["name"] for m in me["machines"] if m.get("role") == "founder")
+        until(lambda: f'"{node}"' in azci(founder, "node requests", 60)[1], 30, 0.5)
+        c, out = azci(founder, f"node accept {node} {code}", 60)
+        said.append(f"accept on {founder}: exit {c}")
+    until(lambda: "EXIT" in on(node, ENV + "cat ~/join.log")[1], 60)
+    text = on(node, ENV + "cat ~/join.log")[1]
+    return round(time.monotonic() - t0, 1), "; ".join(said) + " | " + " / ".join(l.strip() for l in text.splitlines()[-4:])[:400]
+
+
+def clean():
+    faults()
+    for n in NODES:
+        on(n, f"systemctl --user stop {UNIT} 2>/dev/null; " + KILL + "cd ~/mesh-bed/home && rm -rf azci azci-mesh repo .azlin .wasmer .local/bin/azci .local/share/azci *.log bed_key; rm -f ~/mesh-bed/azci.log")
+        sh(["ssh-keygen", "-R", f"[{LO[n]}]:{SSH_HOME}"])
+
+
+def fresh(binaries=None):
+    if all(members(n)[1] == ("n1", "n2", "n3") for n in NODES) and not binaries:
+        return
+    clean()
+    for n in NODES:
+        put(n, (binaries or {}).get(n, "azci"))
+        on(n, ENV + "azci set disk-max 20G")
+    code, out = azci("n1", "network create bed --name n1")
+    assert code == 0, out[-400:]
+    listener("n1")
+    time.sleep(3)
+    for n in ("n2", "n3"):
+        _, said = join(n, "n1")
+        assert "n1" in str(members(n)), said
+        listener(n)
+    until(lambda: len({members(n) for n in NODES}) == 1, 60)
+
+
+def run(node, on_node, command, extra="", timeout=300):
+    t0 = time.monotonic()
+    code, out = azci(node, f"run --node {on_node} {extra} -- '{command}'", timeout)
+    return code, out, round(time.monotonic() - t0, 1)
+
+
+def codes(text):
+    return re.findall(r"\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b", text)
+
+
+# ------------------------------------------------------------------------------------------------- the tests
+
+def t_join(rows):
+    clean()
+    for n in NODES:
+        put(n, "azci")
+    code, out = azci("n1", "network create bed --name n1")
+    listener("n1")
+    time.sleep(3)
+    rows.add("the first machine makes the network", "exit 0", f"exit {code}: {out.strip().splitlines()[0][:200]}", code == 0)
+    took, said = join("n2", "n1", accept=False)
+    rows.add("a request that is refused", "n2 is in no network", f"{took} s; {said[:300]}", members("n1")[1] == ("n1",))
+    took, said = join("n2", "n1", wrong=True)
+    listener("n2")
+    rows.add("a request is accepted with the code of the other screen, not with a wrong one", "wrong code refused, right code joins", f"{took} s; {said[:400]}", "wrong code: exit 1" in said and members("n1")[1] == ("n1", "n2"))
+    time.sleep(3)
+    took, said = join("n3", "n2", accept="ask")
+    listener("n3")
+    rows.add("a machine joins through a member that did not make the network", "a uniform node accepts it", f"{took} s; {said[:400]}", "NOTE")
+    when = until(lambda: len({members(n) for n in NODES}) == 1 and len(members("n1")[1]) == 3, 60, 1)
+    rows.add("all three hold one list", "n1 n2 n3 with one epoch", f"after {when} s: " + ", ".join(f"{n} {members(n)}" for n in NODES), when is not None)
+    for n in NODES:
+        code, out = azci(n, "mesh ls")
+        rows.add(f"{n} sees the others", "two online", " / ".join(l.strip()[:60] for l in out.splitlines()[1:4]), out.count(" online ") == 2)
+    code, out = azci("n3", "node discover", 30)
+    rows.add("machines find each other without an address", "on one local network (mDNS); these three share none", f"join by --at ID@IP:PORT or --ssh; `azci join bed --lan` is for a local network", "NOTE")
+
+
+def t_jobs(rows):
+    fresh()
+    for a, b in (("n3", "n1"), ("n1", "n2"), ("n2", "n3")):
+        code, out, took = run(a, b, "cat input.txt; echo made > out.txt; echo from-$(cat input.txt)")
+        got = codes(out)
+        file = on(a, ENV + f"cat ~/azci/jobs/*/work/out.txt | tail -1")[1].strip()
+        rows.add(f"a job of {a} on {b}: its files go, the log, the exit code and the files come", "exit 0, the log, out.txt", f"exit {code} in {took} s; log {'came' if 'from-tracked' in out else 'missing: ' + out.strip()[-300:]}; out.txt {file!r}", code == 0 and "from-tracked" in out and file == "made")
+    code, out, took = run("n3", "n1", "echo no; exit 7")
+    rows.add("a job that fails on another node", "exit 7 or 1, never 0", f"exit {code} in {took} s", code not in (0, 124))
+    took = [run("n3", "n1", "true")[2] for _ in range(5)]
+    rows.add("the time a job on another node costs", "a few seconds", f"`true`, five runs: {took} s", "NOTE")
+
+
+def t_spread(rows):
+    fresh()
+    must("n3", ENV + REPO + "for i in 1 2 3 4 5 6; do echo \"sleep 8; echo $i > out-$i.txt\"; done > steps.txt; git add steps.txt")
+    code, out = azci("n3", "split steps.txt --node n1 --node n2 --node n3", 60)
+    rows.add("steps spread over the machines of the network", "a free machine takes the next step", f"exit {code}: {out.strip()[-250:]}", code == 0)
+    ssh_nodes("n3")
+    t0 = time.monotonic()
+    code, out = azci("n3", "split steps.txt --node s1 --node s2", 400)
+    by = {n: len(re.findall(rf"on {n}: ", out)) for n in ("s1", "s2")}
+    rows.add("steps spread over two ssh nodes", "each takes a part", f"exit {code}, {time.monotonic() - t0:.1f} s for 6 steps of 8 s; mentions {by}: {out.strip().splitlines()[-1][:200] if out.strip() else ''}", code == 0 and min(by.values()) > 0)
+
+
+def ssh_nodes(node):
+    """n1 and n2 as the ssh nodes s1 and s2 of `node` (the files that `node add` writes; the program is there already)."""
+    must(node, ENV + "mkdir -p ~/azci/nodes; umask 077; cat > ~/bed_key; " .replace("cat > ~/bed_key; ", "") + "".join(f"printf 'login=%s@{LO[n]}\\nport={SSH_HOME}\\nkey=%s/bed_key\\n' $(id -un) $HOME > ~/azci/nodes/{name}; " for n, name in (("n1", "s1"), ("n2", "s2"))))
+    assert node == "n3"
+    sh(["bash", "-c", f"umask 077; cp {OWNER}/ssh_key {BED}/home/bed_key"])
+
+
+def t_dies(rows):
+    fresh()
+    # a job on a member of the mesh
+    must("n3", ENV + REPO + "(azci run --node n2 -- 'echo start; sleep 40; echo end > late.txt' < /dev/null > ~/run.log 2>&1; echo EXIT $? >> ~/run.log) > /dev/null 2>&1 &")
+    started = until(lambda: "start" in on("n3", ENV + "cat ~/run.log")[1], 90)
+    must("n2", f"systemctl --user kill -s KILL {UNIT}; {KILL} true")
+    ended = until(lambda: "EXIT" in on("n3", ENV + "cat ~/run.log")[1], 120, 1)
+    text = on("n3", ENV + "cat ~/run.log")[1].strip()
+    rows.add("a mesh member dies in the middle of a job", "the job runs once more, on another node", f"started after {started} s; the command {'ended ' + str(ended) + ' s after the kill' if ended else 'still waits 120 s after the kill'}: {' / '.join(text.splitlines()[-3:])[:350]}", "EXIT 0" in text)
+    code, out = azci("n3", "status", 60)
+    rows.add("what the sender says about that job", "lost, with the name of the node", " / ".join(out.strip().splitlines()[:3])[:300], "NOTE")
+    on("n3", f"systemctl --user stop {UNIT}; {KILL} true")
+    listener("n3")
+    listener("n2")
+    # a step of a split, over ssh; its programs die
+    ssh_nodes("n3")
+    must("n3", ENV + REPO + "for i in 1 2 3 4; do echo \"date +%s.%N > began-$i.txt; sleep 25; echo $i > out-$i.txt\"; done > steps.txt; git add steps.txt")
+    for how, hit, heal in (("its azci is killed", lambda: must("n2", KILL + "true"), lambda: listener("n2")),
+                           ("its network stops", lambda: cut(("n2", "n3")), lambda: faults())):
+        for n in ("n1", "n2"):
+            on(n, ENV + "rm -rf ~/azci/jobs/*")
+        must("n3", ENV + REPO + "(azci split steps.txt --node s1 --node s2 < /dev/null > ~/split.log 2>&1; echo EXIT $? >> ~/split.log) > /dev/null 2>&1 &")
+        until(lambda: on("n2", ENV + "ls ~/azci/jobs/*/work/began-*.txt")[0] == 0, 120, 1)
+        t0 = time.monotonic()
+        hit()
+        ended = until(lambda: "EXIT" in on("n3", ENV + "cat ~/split.log")[1], 420, 1)
+        lost = on("n3", ENV + "cat ~/split.log")[1].strip()
+        heal()
+        time.sleep(2)
+        # what ran where, by the files each step wrote
+        runs = {}
+        for n in ("n1", "n2"):
+            for line in on(n, ENV + "for f in ~/azci/jobs/*/work/began-*.txt; do j=${f%/work/*}; i=${f##*began-}; i=${i%.txt}; echo $i $(cat $f) $(test -f $j/work/out-$i.txt && stat -c %.Y $j/work/out-$i.txt || echo -); done")[1].splitlines():
+                i, a, b = (line.split() + ["-", "-"])[:3]
+                runs.setdefault(i, []).append((n, a, b))
+        twice = {i: r for i, r in runs.items() if len(r) > 1}
+        both = [i for i, r in twice.items() if all(x[2] != "-" for x in r)]
+        overlap = [i for i, r in twice.items() if len(r) == 2 and r[0][2] != "-" and r[1][2] != "-" and max(float(r[0][1]), float(r[1][1])) < min(float(r[0][2]), float(r[1][2]))]
+        rows.add(f"split over ssh, a node is lost in a step ({how}): the step runs once more", "exit 0, every step has its file", f"ended {ended} s after the fault: {' / '.join(l for l in lost.splitlines() if 'lost' in l or 'gone' in l or 'EXIT' in l)[:300]}; steps started twice: {sorted(twice)}", "EXIT 0" in lost)
+        rows.add(f"never twice at the same time ({how})", "no step finished on two nodes", f"finished on both nodes: {both or 'none'}; at the same time: {overlap or 'none'}", not both)
+
+
+def t_remove(rows):
+    fresh()
+    before = members("n1")
+    code, out = azci("n1", "network remove n2")
+    when = until(lambda: "n2" not in members("n3")[1], 60, 1)
+    rows.add("a member is taken out", "the others hold a list without it", f"exit {code}: {out.strip().splitlines()[0][:150] if out.strip() else ''}; n3 after {when} s; {before} -> {members('n1')}", code == 0 and when is not None)
+    code, out, took = run("n2", "n1", "echo inside", timeout=60)
+    rows.add("the removed machine sends a job", "refused", f"exit {code} in {took} s: {' / '.join(out.strip().splitlines()[-2:])[:250]}", code != 0 and "inside\n" not in out.replace("echo inside", ""))
+    code, out, took = run("n3", "n2", "echo inside", timeout=60)
+    rows.add("a job for the removed machine", "refused here, nothing is sent", f"exit {code} in {took} s: {' / '.join(out.strip().splitlines()[-2:])[:250]}", code != 0)
+    code, out = azci("n2", "mesh ls", 60)
+    rows.add("what the removed machine says about itself", "that it was taken out", " / ".join(l.strip()[:90] for l in out.splitlines()[:4]), "NOTE")
+
+
+def t_leader(rows):
+    fresh()
+    must("n1", f"systemctl --user stop {UNIT}; true")
+    code, out, took = run("n3", "n2", "echo still-here", timeout=120)
+    rows.add("the machine that made the network is off: jobs between the others", "as before", f"exit {code} in {took} s", code == 0)
+    code, out = azci("n2", "network remove n3", 60)
+    rows.add("a member takes another one out (no leader, uniform nodes)", "allowed for every member", f"exit {code}: {out.strip().splitlines()[-1][:250] if out.strip() else ''}", code == 0)
+    clean_one = "n3"
+    on(clean_one, ENV + "azci leave")
+    took, said = join("n3", "n2", accept=True)
+    rows.add("a machine joins while the maker of the network is off", "a member accepts it", f"{took} s; {said[:350]}", "n3" in members("n2")[1] and network("n3").get("network") == "bed" or "Joined" in said)
+    listener("n1")
+
+
+def t_old(rows):
+    clean()
+    fresh({"n3": "azci-old"})
+    versions = {n: on(n, ENV + "azci --version")[1].strip()[:60] for n in NODES}
+    rows.add("two new azci and the one that runs live, in one network", "one list", f"{versions}; {len({members(n) for n in NODES})} kind of list", len({members(n) for n in NODES}) == 1)
+    for a, b in (("n1", "n3"), ("n3", "n1")):
+        code, out, took = run(a, b, "echo made > out.txt; cat input.txt")
+        rows.add(f"a job of {a} on {b} ({'new to old' if a == 'n1' else 'old to new'})", "exit 0", f"exit {code} in {took} s{'' if code == 0 else ': ' + out.strip()[-250:]}", code == 0)
+    code, out = azci("n1", "update", 60)
+    rows.add("the versions of the machines are shown", "a line for each, the old one named", " / ".join(l.strip()[:80] for l in out.splitlines()[:5]), "NOTE")
+
+
+def t_clock(rows):
+    clean()
+    fresh({"n1": "azci-glibc", "n3": "azci-glibc"})
+    for n in ("n1", "n3"):
+        with open(os.path.join(BED, "skew.c")) as f:
+            must(n, "cat > skew.c <<'E'\n" + f.read() + "\nE\ncc -shared -fPIC -O1 -o skew.so skew.c -ldl")
+    listener("n1", skew=-300)
+    time.sleep(3)
+    code, out, took = run("n3", "n1", "echo hello-from-far", timeout=60)
+    rows.add("a job goes to a machine whose clock is five minutes behind", "it runs, or a sentence that names the clock", f"exit {code} in {took} s: {' / '.join(out.strip().splitlines()[-2:])[:300]}", code == 0 or "clock" in out)
+    listener("n1", skew=300)
+    time.sleep(3)
+    code, out, took = run("n3", "n1", "echo hello-from-far", timeout=60)
+    rows.add("a job goes to a machine whose clock is five minutes ahead", "it runs, or a sentence that names the clock", f"exit {code} in {took} s: {' / '.join(out.strip().splitlines()[-2:])[:300]}", code == 0 or "clock" in out)
+
+
+def t_cache(rows):
+    fresh()
+    say("the compile cache has a server of its own (cache.azlin.io); between the members nothing is shared")
+    d = must("n1", "grep -c . /dev/null; true")
+    rows.add("the members share their caches", "a build on n1 makes the next one on n2 fast", "no code: a member sends the files of a job and its outputs, no cache entry (libs/azci/src/mesh/net has no message for it); the shared cache is cache.azlin.io or AZCI_CACHE_PEERS", "NOT BUILT")
+
+
+def t_tools(rows):
+    rows.add("members with different signed tool lists", "a withdrawn tool runs nowhere", "waits for lane T (ci-wip/ci-tools-2)", "NOT RUN")
+
+
+TESTS = {"join": t_join, "jobs": t_jobs, "spread": t_spread, "dies": t_dies, "remove": t_remove, "leader": t_leader, "old": t_old, "clock": t_clock, "cache": t_cache, "tools": t_tools}
+
+if __name__ == "__main__":
+    main("azci", TESTS, clean)

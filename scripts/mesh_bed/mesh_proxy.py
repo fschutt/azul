@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""The azproxy network on three servers: what the design promises, measured. `mesh_proxy.py [TEST...]`; `clean` takes the proxies away.
+
+The proxies are services of the user (`install --mode user --instance bed`), installed, deployed to and removed with the azproxy of an
+owner's computer over ssh, as a person does it. They listen on the loopback addresses of the wire (link.py)."""
+import asyncio
+import json
+import os
+import shutil
+import threading
+import time
+
+from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, ask, cut, faults, main, must, on, say, sh, ssh_args, until, visitor_tls, words
+
+AZ = os.path.join(BED, "bin", "azproxy-owner")
+NEW, OLD = os.path.join(BED, "bin", "azproxy"), os.path.join(BED, "bin", "azproxy-old")
+HOME = os.path.join(OWNER, "azproxy")
+SITES = os.path.join(OWNER, "sites")
+CA = os.path.join(OWNER, "site-ca")
+UNIT = "azproxy-meshbed.service"
+BEDHOME = "mesh-bed/home"  # the home that the proxies are installed into (see systemctl.shim)
+ROOT = BEDHOME + "/.local/share/azproxy-meshbed"
+PROGRAM = "~/" + BEDHOME + "/.local/bin/azproxy"
+DROPIN = f"$XDG_RUNTIME_DIR/systemd/user/{UNIT}.d"
+MAIN = "one.mesh-bed.test"
+POLL = 5
+
+
+def az(*args, timeout=600, may_fail=False):
+    env = {"AZPROXY_HOME": HOME, "HOME": OWNER, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    code, out, err = sh([AZ, *args], timeout, env)
+    if code != 0 and not may_fail:
+        raise RuntimeError(f"azproxy {' '.join(args)[:150]}: exit {code}: {(err or out).strip()[-600:]}")
+    return code, out + err
+
+
+# ------------------------------------------------------------------------------------------------- pages and certificates
+
+def authority():
+    """The test authority of the bed: it signs the certificates of the sites. Never trusted outside of the bed."""
+    if os.path.exists(CA + ".crt"):
+        return
+    code, _, err = sh(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", CA + ".key", "-out", CA + ".crt", "-days", "7", "-subj", "/CN=mesh-bed sites"])
+    assert code == 0, err
+
+
+def certificate(host, days=5):
+    authority()
+    d = os.path.join(OWNER, "certs")
+    os.makedirs(d, exist_ok=True)
+    key, crt = os.path.join(d, host + ".key"), os.path.join(d, host + ".crt")
+    ext = os.path.join(d, host + ".ext")
+    with open(ext, "w") as f:
+        f.write(f"subjectAltName=DNS:{host}\nextendedKeyUsage=serverAuth\n")
+    code, _, err = sh(["bash", "-c", f"openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout '{key}' -out '{crt}.csr' -subj '/CN={host}' && openssl x509 -req -in '{crt}.csr' -CA '{CA}.crt' -CAkey '{CA}.key' -CAcreateserial -days {days} -extfile '{ext}' -out '{crt}' && chmod 600 '{key}'"])
+    assert code == 0, err
+    return crt, key
+
+
+def page(host, version, extra=""):
+    d = os.path.join(SITES, host)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "sdt.toml"), "w") as f:
+        f.write(f'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "{host}"\nhosts = ["{host}"]\nkind = "static"\n')
+    with open(os.path.join(d, "index.html"), "w") as f:
+        f.write(f"<!doctype html><title>bed</title><p>mesh v{version}{extra}</p>\n")
+    return d
+
+
+def deploy(host, version, *where, extra=""):
+    """Puts a version whose page says `mesh vN` on servers, live for everybody."""
+    code, out = az("deploy", page(host, version, extra), "--site", host, "--version", str(version), "--percent", "100", *(where or ("--network", "bed")), may_fail=True)
+    return code, out
+
+
+def tls():
+    return visitor_tls(CA + ".crt")
+
+
+def serves(host, version, nodes=NODES):
+    t = tls()
+    return all(ask(n, host, t) == f"mesh v{version}" for n in nodes)
+
+
+def state(host, nodes=NODES):
+    t = tls()
+    return {n: ask(n, host, t) for n in nodes}
+
+
+def when_each(host, want, nodes, seconds):
+    """Seconds until each server serves `want`, and the pages seen that were neither the old one nor this one."""
+    t, seen, odd, t0 = tls(), {}, set(), time.monotonic()
+    before = {n: ask(n, host, t) for n in nodes}
+    while len(seen) < len(nodes) and time.monotonic() - t0 < seconds:
+        for n in nodes:
+            if n not in seen:
+                got = ask(n, host, t)
+                if got == want:
+                    seen[n] = round(time.monotonic() - t0, 1)
+                elif got != before[n]:
+                    odd.add(f"{n}:{got}")
+        time.sleep(0.2)
+    return {n: seen.get(n) for n in nodes}, sorted(odd)
+
+
+# ------------------------------------------------------------------------------------------------- the three proxies
+
+def install(node, binary=NEW, network="bed"):
+    fp = sh(["ssh-keygen", "-lf", os.path.join(BED, "pki", node, "host_key.pub")])[1].split()[1]
+    t0 = time.monotonic()
+    args = ["install", "--ssh", f"{os.environ.get('USER', 'azbuild')}@{LO[node]}:{SSH_HOME}", "--key", os.path.join(OWNER, "ssh_key"), "--host-key", fp, "--name", node, "--instance", "meshbed", "--mode", "user", "--port", "28079",
+            "--https-bind", LO[node], "--https-port", str(HTTPS), "--redirect-port", str(PEER), "--binary", binary]
+    if network:
+        args += ["--network", network]
+    code, out = az(*args, may_fail=True)
+    return round(time.monotonic() - t0, 1), code, out
+
+
+def lists():
+    """What each server holds of the signed list: serial and names."""
+    out = {}
+    for n in NODES:
+        code, text, _ = on(n, f"cat ~/{ROOT}/proxylist/bed.txt")
+        lines = text.splitlines() if code == 0 else []
+        out[n] = (next((l.split()[1] for l in lines if l.startswith("serial ")), "none"), tuple(l.split()[1] for l in lines if l.startswith("proxy ")))
+    return out
+
+
+def settings(**values):
+    for n in NODES:
+        az("set", *[f"{k.replace('_', '-')}={v}" for k, v in values.items()], "--proxy", n)
+
+
+def service(node, verb):
+    must(node, f"systemctl --user {verb} {UNIT}")
+
+
+def log(node, since, pattern):
+    return on(node, f"journalctl --user -u {UNIT} --since '{since}' --no-pager -o cat | grep -E '{pattern}' | tail -n 5")[1].strip()
+
+
+def fresh():
+    """Three proxies in the network bed with one site at some version, no fault. What most tests start from."""
+    if not all((lists()[n][1] == ("n1", "n2", "n3")) for n in NODES):
+        clean()
+        for n in NODES:
+            seconds, code, out = install(n)
+            assert code == 0, f"install {n}: {out[-500:]}"
+    settings(sites=256, memory_mb=4096, poll_seconds=POLL)
+    v = next_version(MAIN)
+    code, out = deploy(MAIN, v)
+    assert code == 0, out[-500:]
+    crt, key = certificate(MAIN)
+    az("cert", "--network", "bed", "--site", MAIN, "--cert", crt, "--key", key)
+    assert until(lambda: serves(MAIN, v), 60) is not None, f"after the setup: {state(MAIN)}"
+    return v
+
+
+def next_version(host):
+    path = os.path.join(OWNER, "versions.json")
+    held = json.load(open(path)) if os.path.exists(path) else {}
+    held[host] = held.get(host, 0) + 1
+    with open(path, "w") as f:
+        json.dump(held, f)
+    return held[host]
+
+
+def clean():
+    faults()
+    for n in NODES:
+        if os.path.exists(os.path.join(HOME, "proxies", n)):
+            say(az("remove", n, "--uninstall", "--yes", may_fail=True)[1].strip()[-200:])
+        on(n, f"systemctl --user stop {UNIT} 2>/dev/null; systemctl --user reset-failed {UNIT} 2>/dev/null; rm -rf ~/{ROOT} {DROPIN} $XDG_RUNTIME_DIR/systemd/user/{UNIT} ~/{BEDHOME}/.config; rm -f {PROGRAM}; systemctl --user daemon-reload")
+    for d in (HOME, SITES, os.path.join(OWNER, "versions.json")):
+        shutil.rmtree(d, ignore_errors=True) if os.path.isdir(d) else os.path.exists(d) and os.remove(d)
+
+
+# ------------------------------------------------------------------------------------------------- the tests
+
+def t_join(rows):
+    """Servers join in any order; the site of the network comes to the one that joins."""
+    ends = []
+    for order in (("n2", "n3", "n1"), ("n3", "n1", "n2")):
+        clean()
+        took = []
+        for i, n in enumerate(order):
+            seconds, code, out = install(n)
+            took.append(f"{n} {seconds} s")
+            if code != 0:
+                rows.add(f"join in the order {' '.join(order)}", "each install ends well", f"{n}: exit {code}: {out.strip()[-300:]}", False)
+                return
+            if i == 0:
+                v = next_version(MAIN)
+                code, out = deploy(MAIN, v)
+                assert code == 0, out[-400:]
+                crt, key = certificate(MAIN)
+                az("cert", "--proxy", n, "--site", MAIN, "--cert", crt, "--key", key)
+        same = until(lambda: len(set(lists().values())) == 1, 90)
+        held = lists()
+        ends.append(held["n1"][1])
+        rows.add(f"join in the order {' '.join(order)}", "three servers hold one signed list of three", f"{', '.join(took)}; lists {'equal' if same is not None else 'differ'}: serial {held['n1'][0]}, {' '.join(held['n1'][1])}", same is not None and held["n1"][1] == ("n1", "n2", "n3"))
+        got = {n: on(n, f"cat ~/{ROOT}/sites/{MAIN}/state/status.txt ~/{ROOT}/sites/{MAIN}/state/status 2>/dev/null | grep ^version")[1].strip() for n in order}
+        rows.add(f"the page of the network comes to a server that joins ({' '.join(order)})", f"version {v} on all", json.dumps(got), all(g == f"version {v}" for g in got.values()))
+        t = tls()
+        first = {n: ask(n, MAIN, t) for n in order}
+        rows.add(f"a server that joins answers HTTPS for the site ({' '.join(order)})", "the page, or a line that names the command for the certificate", json.dumps(first), "NOTE")
+    rows.add("the order does not matter", "the same members at the end", " / ".join(" ".join(e) for e in ends), len(set(ends)) == 1)
+
+
+def t_push(rows):
+    """A version that reaches one server comes to the others by itself; a deploy to the network reaches all."""
+    for poll in (60, POLL):
+        fresh()
+        settings(sites=256, memory_mb=4096, poll_seconds=poll)
+        time.sleep(3)
+        v = next_version(MAIN)
+        code, out = deploy(MAIN, v, "--proxy", "n1")
+        assert code == 0, out[-400:]
+        when, odd = when_each(MAIN, f"mesh v{v}", NODES, 4 * poll + 30)
+        rows.add(f"a new version given to n1 alone appears on all (poll-seconds {poll})", f"all three within {poll * 1.2 + 5:.0f} s", f"{when}{' other pages seen: ' + ', '.join(odd) if odd else ''}", all(w is not None and w <= poll * 1.2 + 5 for w in when.values()) and not odd)
+    v = next_version(MAIN)
+    t0 = time.monotonic()
+    box = {}
+    th = threading.Thread(target=lambda: box.update(r=deploy(MAIN, v)))
+    th.start()
+    when, odd = when_each(MAIN, f"mesh v{v}", NODES, 60)
+    th.join()
+    took = round(time.monotonic() - t0, 1)
+    done = [w for w in when.values() if w is not None]
+    rows.add("a deploy to the network is on all three", "all, no page in between", f"{when}, first to last {max(done) - min(done) if done else '-'} s, the command {took} s, exit {box['r'][0]}{' odd ' + str(odd) if odd else ''}", len(done) == 3 and not odd)
+    host = "two.mesh-bed.test"
+    v = next_version(host)
+    code, out = deploy(host, v, "--proxy", "n1")
+    crt, key = certificate(host)
+    az("cert", "--proxy", "n1", "--site", host, "--cert", crt, "--key", key)
+    when, _ = when_each(host, f"mesh v{v}", NODES, 40)
+    rows.add("a NEW site given to one server appears on all", "all three", f"{when}: exit of the deploy {code}", all(w is not None for w in when.values()))
+    said = az("status", "--network", "bed", may_fail=True)[1]
+    rows.add("status names a site that is on one server only", "a line for two.mesh-bed.test", next((l.strip() for l in said.splitlines() if "two.mesh-bed" in l and ("only" in l or "PROBLEM" in l or "not on" in l or "missing" in l.lower())), "no such line: " + " / ".join(said.splitlines()[-4:])), any("two.mesh-bed" in l and ("only" in l or "PROBLEM" in l or "not on" in l or "missing" in l.lower()) for l in said.splitlines()))
+    az("site", "remove", host, "--proxy", "n1", "--yes", may_fail=True)
+
+
+def t_cert(rows):
+    """A certificate for the network, and a renewed one that reaches one server."""
+    fresh()
+
+    def shown(n):
+        return sh(["bash", "-c", f"openssl s_client -connect {LO[n]}:{HTTPS} -servername {MAIN} </dev/null 2>/dev/null | openssl x509 -noout -serial"], 20)[1].strip()
+    crt, key = certificate(MAIN)
+    want = sh(["openssl", "x509", "-noout", "-serial", "-in", crt])[1].strip()
+    t0 = time.monotonic()
+    code, out = az("cert", "--network", "bed", "--site", MAIN, "--cert", crt, "--key", key, may_fail=True)
+    when = until(lambda: all(shown(n) == want for n in NODES), 60)
+    rows.add("a certificate given to the network is served by all", "all, without a restart", f"exit {code}, all after {when} s (from the command: {time.monotonic() - t0:.1f} s)", when is not None)
+    crt, key = certificate(MAIN)
+    want = sh(["openssl", "x509", "-noout", "-serial", "-in", crt])[1].strip()
+    az("cert", "--proxy", "n1", "--site", MAIN, "--cert", crt, "--key", key)
+    when = until(lambda: all(shown(n) == want for n in NODES), 45)
+    rows.add("a renewed certificate on one server reaches the others", "all (a network that nobody looks after)", {True: f"all after {when} s", False: "after 45 s: " + ", ".join(f"{n} {'new' if shown(n) == want else 'old'}" for n in NODES)}[when is not None], when is not None)
+    rows.add("certificates by ACME across three servers", "one server orders, any answers", "not run: the proof needs port 80, and a user without root has none here (smoke-acme.sh does it with two addresses of one runner)", "NOT RUN")
+
+
+def loaded(seconds, steps, rate=40, patience=2.0, nodes=NODES):
+    load = Load(MAIN, tls(), rate, patience, nodes)
+    asyncio.run(load.run(seconds, steps))
+    return load
+
+
+def t_kill(rows):
+    """kill -9 of a proxy under load."""
+    fresh()
+    base = loaded(15, ())
+    rows.add("three servers, no fault, 40 visitors a second", "none lost", words(base.sum()) + f", by server {base.sum()['by']}", base.sum()["lost"] == 0)
+    must("n2", "systemctl --user show -p MainPID --value " + UNIT)
+    since = must("n2", "date '+%F %T'").strip()
+    load = loaded(40, [(10, lambda: on("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})"))])
+    s = load.sum(10)
+    back = [d for d in load.done if d[3] == "n2" and d[0] - load.t0 > 10.2]
+    rows.add("kill -9 of n2 under load: visitors with three addresses", "none lost", words(s), s["lost"] == 0)
+    rows.add("the killed server comes back by itself", "within 10 s", f"answers again {back[0][0] - load.t0 - 10:.1f} s after the kill" if back else "never in 30 s", bool(back) and back[0][0] - load.t0 - 10 < 10)
+    one = Load(MAIN, tls(), 20, 2.0, ["n2"])
+    asyncio.run(one.run(25, [(5, lambda: on("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})"))]))
+    s = one.sum(5)
+    rows.add("the same for visitors that know one address only", "lost while it is down", words(s), "NOTE")
+
+
+def t_stall(rows):
+    """The network of a server stops: its packets are dropped, connections stay open."""
+    fresh()
+    load = loaded(50, [(10, lambda: cut(("n1", "n2"), ("n1", "n3"))), (30, lambda: faults())])
+    calm, broken, after = load.sum(0, 9), load.sum(10, 29), load.sum(33)
+    rows.add("n1 gets no packet for 20 s: visitors at n3 with three addresses", "none lost, the wait is one timeout of the visitor (2 s)", f"before {words(calm)}; during {words(broken)}; after {words(after)}", broken["lost"] == 0 and after["lost"] == 0)
+    v = next_version(MAIN)
+    cut(("n1", "n2"), ("n1", "n3"))
+    code, out = deploy(MAIN, v, "--proxy", "n2")
+    when, _ = when_each(MAIN, f"mesh v{v}", ["n2", "n3"], 90)
+    rows.add("a silent member does not hold the others back", "n3 takes the version of n2 as before", f"{when}", when["n3"] is not None and when["n3"] <= 40)
+    faults()
+    when, _ = when_each(MAIN, f"mesh v{v}", ["n1"], 60)
+    rows.add("the server is reachable again", f"it has the new version within {POLL * 1.2 + 12:.0f} s", f"{when['n1']} s", when["n1"] is not None and when["n1"] <= POLL * 1.2 + 12)
+
+
+def t_split(rows):
+    """The network splits 2:1 and heals."""
+    v0 = fresh()
+    cut(("n1", "n3"), ("n2", "n3"))
+    v = next_version(MAIN)
+    deploy(MAIN, v, "--proxy", "n1")
+    # n3 is asked on its own server, so the split does not hide its page
+    when, _ = when_each(MAIN, f"mesh v{v}", ["n3"], 20)
+    side = on("n2", f"grep ^version ~/{ROOT}/sites/{MAIN}/state/status*")[1].strip()
+    rows.add("split 2:1, a version comes to the larger side", "n1 and n2 have it, n3 serves the old one", f"n2 {side}; n3 {ask('n3', MAIN, tls())}", when["n3"] is None and side.endswith(str(v)) and ask("n3", MAIN, tls()) == f"mesh v{v0}")
+    w = next_version(MAIN)
+    deploy(MAIN, w, "--proxy", "n3")
+    faults()
+    when, odd = when_each(MAIN, f"mesh v{w}", NODES, 60)
+    rows.add("both sides got a version, the split heals", "all take the higher one, none goes back", f"{when} {odd or ''}", all(x is not None for x in when.values()) and not odd)
+    # one number, two contents
+    cut(("n1", "n3"), ("n2", "n3"))
+    c = next_version(MAIN)
+    a = deploy(MAIN, c, "--proxy", "n1", extra=" side one")
+    b = deploy(MAIN, c, "--proxy", "n3", extra=" side two")
+    faults()
+    time.sleep(3 * POLL)
+    got = state(MAIN)
+    said = az("status", "--network", "bed", may_fail=True)[1]
+    line = next((l.strip() for l in said.splitlines() if "PROBLEM" in l or "differ" in l or "same version" in l), "nothing about it")
+    rows.add("the same version number with two contents, one on each side", "the servers agree, or status names it", f"exits {a[0]}, {b[0]}; pages {got}; status: {line}", len(set(got.values())) == 1 or "nothing" not in line)
+    d = next_version(MAIN)
+    deploy(MAIN, d, "--proxy", "n2")
+    when, _ = when_each(MAIN, f"mesh v{d}", NODES, 60)
+    rows.add("the next version ends the difference", "all three", f"{when}", all(x is not None for x in when.values()))
+
+
+def t_return(rows):
+    """A member that was off comes back with an old version."""
+    v0 = fresh()
+    service("n2", "stop")
+    for _ in range(4):
+        v = next_version(MAIN)
+        code, out = deploy(MAIN, v)
+    rows.add("a deploy while a member is off", "the two others take it, the command says which one did not", f"exit {code}: {next((l.strip() for l in out.splitlines() if 'n2' in l), out.strip()[-200:])}", "NOTE")
+    pages, t, stop = [], tls(), threading.Event()
+
+    def look():
+        while not stop.is_set():
+            pages.append((time.monotonic(), ask("n2", MAIN, t)))
+            time.sleep(0.1)
+    th = threading.Thread(target=look)
+    th.start()
+    t0 = time.monotonic()
+    service("n2", "start")
+    took = until(lambda: pages and pages[-1][1] == f"mesh v{v}", 90)
+    stop.set()
+    th.join()
+    old = [p for p in pages if p[0] >= t0 and p[1] not in ("down", f"mesh v{v}")]
+    rows.add("a member returns four versions behind", f"it serves v{v} within {POLL * 1.2 + 5:.0f} s", f"v{v} after {took} s; it answered with v{v0} for {old[-1][0] - old[0][0]:.1f} s" if old else f"v{v} after {took} s, no old page", took is not None and took <= POLL * 1.2 + 5)
+
+
+def t_remove(rows):
+    """A member is taken out."""
+    fresh()
+    before = lists()["n1"][0]
+    service("n2", "stop")
+    t0 = time.monotonic()
+    code, out = az("network", "remove", "bed", "n2", may_fail=True)
+    rows.add("a member that is off is taken out", "the network file and the lists of the others lose it", f"exit {code}, {time.monotonic() - t0:.1f} s: {' / '.join(l.strip() for l in out.splitlines())[:300]}", code == 0)
+    have = until(lambda: all("n2" not in lists()[n][1] for n in ("n1", "n3")), 60)
+    rows.add("the signed list without it reaches those that stay", "n1 and n3 hold a higher serial", f"serial {before} -> {lists()['n1'][0]}, after {have} s: {lists()['n1'][1]}, {lists()['n3'][1]}", have is not None)
+    v = next_version(MAIN)
+    deploy(MAIN, v, "--proxy", "n1")
+    service("n2", "start")
+    time.sleep(4 * POLL)
+    got = state(MAIN)
+    rows.add("the removed server returns and gets nothing new", f"n1, n3 at v{v}, n2 not", f"{got}; its list: serial {lists()['n2'][0]}, members {' '.join(lists()['n2'][1])}", got["n1"] == got["n3"] == f"mesh v{v}" and got["n2"] != f"mesh v{v}")
+    # its key asks directly
+    key = must("n2", f"{PROGRAM} keygen --root ~/{ROOT} | grep -oE '[0-9a-f]{{1000,}}' | head -1").strip()
+    code_live = on("n2", f"curl -s -o /dev/null -w '%{{http_code}}' --interface 127.0.1.2 'http://127.0.1.1:{PEER}/.well-known/azproxy-peer/bed/{key}/live'")[1] if key else "no key found"
+    rows.add("the removed server asks n1 for the versions", "403", code_live, code_live == "403")
+    code, out = az("network", "add", "bed", "n2", may_fail=True)
+    when, _ = when_each(MAIN, f"mesh v{v}", ["n2"], 60)
+    rows.add("it is taken in again", "it catches up", f"network add: exit {code}: {out.strip()[:200]}; v{v} on n2 after {when['n2']} s; lists {lists()['n2']}", when["n2"] is not None)
+
+
+def t_strangers(rows):
+    """What the port of the peers says to somebody who is no member, and to a member's key from a wrong address."""
+    fresh()
+    key = must("n2", f"{PROGRAM} keygen --root ~/{ROOT} | grep -oE '[0-9a-f]{{1000,}}' | head -1").strip()
+
+    def code(node, source, k, what="live", to="127.0.1.1"):
+        return on(node, f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' --interface {source} 'http://{to}:{PEER}/.well-known/azproxy-peer/bed/{k}/{what}'")[1]
+    good = code("n2", "127.0.1.2", key)
+    wrong = code("n3", "127.0.1.3", key)
+    other = code("n2", "127.0.1.2", ("00" * (len(key) // 2)))
+    rows.add("the versions are told to members at their own address only", "member 200, its key from another address 403, another key 403", f"{good}, {wrong}, {other}", (good, wrong, other) == ("200", "403", "403"))
+
+
+def t_old(rows):
+    """The build that runs live beside two new ones."""
+    clean()
+    for n, b in (("n1", NEW), ("n2", NEW), ("n3", OLD)):
+        seconds, code, out = install(n, b)
+        assert code == 0, f"install {n}: {out[-400:]}"
+    versions = {n: must(n, f"sha256sum {PROGRAM} | cut -c1-8").strip() for n in NODES}
+    v = fresh()
+    rows.add("a network of two new and one old build", "all serve the site", f"{versions}; {state(MAIN)}; lists {len(set(lists().values()))} kind", serves(MAIN, v))
+    for first in ("n1", "n3"):
+        v = next_version(MAIN)
+        code, out = deploy(MAIN, v, "--proxy", first)
+        when, odd = when_each(MAIN, f"mesh v{v}", NODES, 60)
+        rows.add(f"a version given to {first} ({'new' if first == 'n1' else 'old'}) reaches the others", "all three", f"{when} {odd or ''}", all(w is not None for w in when.values()))
+    # a package that asks for a newer azproxy
+    d = page(MAIN, next_version(MAIN))
+    v = json.load(open(os.path.join(OWNER, "versions.json")))[MAIN]
+    with open(os.path.join(d, "sdt.toml")) as f:
+        text = f.read().replace('min_azproxy = "0.2.0"', 'min_azproxy = "0.3.0"')
+    with open(os.path.join(d, "sdt.toml"), "w") as f:
+        f.write(text)
+    code, out = az("deploy", d, "--site", MAIN, "--version", str(v), "--percent", "100", "--network", "bed", may_fail=True)
+    time.sleep(3 * POLL)
+    line = next((l.strip() for l in out.splitlines() if "n3" in l), "no line about n3")
+    rows.add("a file that needs azproxy 0.3.0 goes to the network", "the new ones serve it, the old one keeps its page and the command says so", f"{state(MAIN)}; exit {code}: {line[:250]}", state(MAIN)["n1"] == f"mesh v{v}" and state(MAIN)["n3"] not in ("down", f"mesh v{v}"))
+    t0 = time.monotonic()
+    seconds, code, out = install("n3", NEW)
+    took = until(lambda: serves(MAIN, v), 60)
+    rows.add("the old one is updated", "it takes the file it had refused, by itself", f"install {seconds} s, exit {code}; all at v{v} after {took} s", took is not None)
+
+
+def t_clock(rows):
+    """n1 five minutes behind, n3 five minutes ahead."""
+    fresh()
+    for n in ("n1", "n3"):
+        with open(os.path.join(BED, "skew.c")) as f:
+            must(n, "cat > skew.c <<'E'\n" + f.read() + "\nE\ncc -shared -fPIC -O1 -o skew.so skew.c -ldl")
+    for n, by in (("n1", -300), ("n3", 300)):
+        sh(["bash", "-c", " ".join(["cat", AZ, "|"] + [f"'{a}'" for a in ssh_args(n)] + ["'cat > ~/mesh-bed/azproxy-glibc; chmod 755 ~/mesh-bed/azproxy-glibc'"])])
+        must(n, f"mkdir -p {DROPIN}; printf '[Service]\\nEnvironment=LD_PRELOAD=%s/mesh-bed/skew.so SKEW_SECONDS={by}\\nExecStart=\\nExecStart=%s/mesh-bed/azproxy-glibc serve --config %s/{BEDHOME}/.config/azproxy/azproxy-meshbed.conf --root %s/{ROOT}\\n' $HOME $HOME $HOME $HOME > {DROPIN}/clock.conf; systemctl --user daemon-reload; systemctl --user restart {UNIT}")
+    time.sleep(5)
+    dates = {n: must(n, f"curl -sI http://{LO[n]}:{PEER}/ | grep -i ^date: || date -uR").strip()[-14:] for n in NODES}
+    rows.add("the clocks are wrong as wanted", "n1 -300 s, n3 +300 s", json.dumps(dates), "NOTE")
+    v = next_version(MAIN)
+    deploy(MAIN, v, "--proxy", "n3")
+    when, odd = when_each(MAIN, f"mesh v{v}", NODES, 60)
+    rows.add("a version from the server whose clock is ahead", "all three", f"{when}", all(w is not None for w in when.values()))
+    v = next_version(MAIN)
+    deploy(MAIN, v, "--proxy", "n1")
+    when, odd = when_each(MAIN, f"mesh v{v}", NODES, 60)
+    rows.add("a version from the server whose clock is behind", "all three", f"{when}", all(w is not None for w in when.values()))
+    before = lists()["n1"][0]
+    az("network", "remove", "bed", "n2", may_fail=True)
+    code, out = az("network", "add", "bed", "n2", may_fail=True)
+    ok = until(lambda: len(set(lists().values())) == 1 and lists()["n1"][0] > before, 60)
+    rows.add("a new signed list with clocks 10 minutes apart", "all take it", f"serial {before} -> {lists()['n1'][0]}, all after {ok} s", ok is not None)
+    crt, key = certificate(MAIN)
+    code, out = az("cert", "--network", "bed", "--site", MAIN, "--cert", crt, "--key", key, may_fail=True)
+    rows.add("a certificate made this minute, on a server five minutes behind", "taken, or a sentence that names the clock", f"exit {code}: {' / '.join(l.strip() for l in out.splitlines() if 'n1' in l)[:300]}", "NOTE")
+    code, out = az("rollback", "--site", MAIN, "--network", "bed", may_fail=True)
+    rows.add("a signed rollback with clocks apart", "all three roll back", f"exit {code}: {state(MAIN)}", len(set(state(MAIN).values())) == 1 and code == 0)
+    for n in ("n1", "n3"):
+        must(n, f"rm -rf {DROPIN}; systemctl --user daemon-reload; systemctl --user restart {UNIT}")
+
+
+def t_many(rows, count=200):
+    """200 sites."""
+    fresh()
+    hosts = [f"s{i:03}.mesh-bed.test" for i in range(count)]
+    t0 = time.monotonic()
+    bad = []
+    for h in hosts:
+        code, out = deploy(h, next_version(h))
+        if code != 0:
+            bad.append((h, out.strip()[-200:]))
+    took = time.monotonic() - t0
+    rows.add(f"{count} sites deployed one after the other to three servers", "all taken", f"{count - len(bad)} taken in {took:.0f} s ({took / count:.1f} s a site){'; first refusal ' + str(bad[0]) if bad else ''}", not bad)
+    held = {n: must(n, f"ls ~/{ROOT}/sites | wc -l").strip() for n in NODES}
+    use = {n: must(n, f"p=$(systemctl --user show -p MainPID --value {UNIT}); echo $(awk '/VmRSS/ {{print int($2/1024)}}' /proc/$p/status) MiB, $(ls /proc/$p/task | wc -l) threads, $(ls /proc/$p/fd | wc -l) files").strip() for n in NODES}
+    cpu0 = {n: float(must(n, f"awk '{{print ($14+$15)/100}}' /proc/$(systemctl --user show -p MainPID --value {UNIT})/stat")) for n in NODES}
+    time.sleep(30)
+    cpu = {n: f"{(float(must(n, f'awk {chr(39)}{{print ($14+$15)/100}}{chr(39)} /proc/$(systemctl --user show -p MainPID --value {UNIT})/stat')) - cpu0[n]) / 30 * 100:.1f} %" for n in NODES}
+    rows.add(f"{count} sites at rest, poll-seconds {POLL}", "a small share of one core", f"sites {held}; {use}; processor {cpu}", "NOTE")
+    # n2 is off while every site changes
+    service("n2", "stop")
+    for h in hosts:
+        deploy(h, next_version(h), "--proxy", "n1")
+    v = {h: json.load(open(os.path.join(OWNER, "versions.json")))[h] for h in hosts}
+
+    def behind(n):
+        text = must(n, f"grep -H ^version ~/{ROOT}/sites/s*/state/status*")
+        have = {l.split("/sites/")[1].split("/")[0]: int(l.split()[-1]) for l in text.splitlines()}
+        return sum(1 for h in hosts if have.get(h) != v[h])
+    n3 = until(lambda: behind("n3") == 0, 120, 1)
+    t1 = time.monotonic()
+    service("n2", "start")
+    n2 = until(lambda: behind("n2") == 0, 300, 1)
+    rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n3 (never off) had all {n3} s after the last deploy; n2 had all {n2} s after its start; behind now: n2 {behind('n2')}, n3 {behind('n3')}", n2 is not None and n3 is not None)
+
+
+TESTS = {"join": t_join, "push": t_push, "cert": t_cert, "kill": t_kill, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
+
+if __name__ == "__main__":
+    os.makedirs(SITES, exist_ok=True)
+    authority()
+    main("proxy", TESTS, clean)

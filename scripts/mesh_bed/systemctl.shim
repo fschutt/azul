@@ -1,0 +1,16 @@
+#!/bin/sh
+# systemctl for the home of the mesh bed. `azproxy install --mode user` writes its unit below $HOME, and $HOME is a folder of the bed
+# here, so that the program, the settings and the state never meet another azproxy of this user (~/.local/bin/azproxy is one file for
+# all of them). The manager of the user does not look into that folder: this brings the unit to its runtime folder, with the home of the
+# bed in place of %h, and nothing is written into the real ~/.config.
+run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; XDG_RUNTIME_DIR=$run; export XDG_RUNTIME_DIR
+unit=azproxy-meshbed.service; from=$HOME/.config/systemd/user/$unit; to=$run/systemd/user/$unit
+case $HOME in */mesh-bed/home) ;; *) echo "this systemctl is for the mesh bed" >&2; exit 1 ;; esac
+[ "${1:-}" = --user ] || { echo "the mesh bed has services of the user only" >&2; exit 1; }
+if [ -f "$from" ]; then
+  mkdir -p "$run/systemd/user"; sed "s|%h|$HOME|g" "$from" > "$to.new"
+  if cmp -s "$to.new" "$to"; then rm -f "$to.new"; else mv "$to.new" "$to"; /usr/bin/systemctl --user daemon-reload; fi
+elif [ -f "$to" ]; then rm -f "$to"; /usr/bin/systemctl --user daemon-reload; fi
+shift
+case ${1:-} in enable | disable) verb=$1; shift; exec /usr/bin/systemctl --user "$verb" --runtime "$@" ;; esac
+exec /usr/bin/systemctl --user "$@"
