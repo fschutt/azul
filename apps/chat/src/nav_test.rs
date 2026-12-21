@@ -151,3 +151,11 @@ fn a_size_is_said_in_the_unit_a_person_reads() {
     assert_eq!(size_text(482_113), "471 KB");
     assert_eq!(size_text(3_670_016), "3.5 MB");
 }
+
+#[test]
+fn the_space_beside_a_mention_stays() {
+    assert_eq!(with_firm_edges(" a b ", true, true), "\u{a0}a b\u{a0}");
+    assert_eq!(with_firm_edges(" a b ", false, false), " a b ");
+    assert_eq!(with_firm_edges(" ", true, true), "\u{a0}");
+    assert_eq!(with_firm_edges("", true, true), "");
+}

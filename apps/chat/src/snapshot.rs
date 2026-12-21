@@ -67,6 +67,9 @@ pub(crate) struct Snapshot {
     /// The other people of the open conversation who are here now, and who write in it.
     pub here: usize,
     pub writes: usize,
+    /// What the last frame took, and the layout pass in it (microseconds): how the long list is measured.
+    pub frame_us: u64,
+    pub layout_us: u64,
 }
 
 /// `text` as a JSON string, quotes included: the quote and the backslash escaped, the control characters as `\n` / `\t` / `\r` or
@@ -128,6 +131,8 @@ impl Snapshot {
             format!("\"peers\":{}", self.peers),
             format!("\"here\":{}", self.here),
             format!("\"writes\":{}", self.writes),
+            format!("\"frame_us\":{}", self.frame_us),
+            format!("\"layout_us\":{}", self.layout_us),
         ];
         format!("{{{}}}", parts.join(","))
     }

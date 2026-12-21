@@ -42,6 +42,12 @@
         "op": "wait_frame"
       },
       {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
         "op": "azchat_fill",
         "count": 10000
       },
@@ -102,24 +108,10 @@
         "op": "wait_frame"
       },
       {
-        "op": "wheel",
-        "x": 560,
-        "y": 400,
-        "delta_x": 0,
-        "delta_y": 1200
+        "op": "azchat_state"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "print_response"
       },
       {
         "op": "wheel",
@@ -142,24 +134,10 @@
         "op": "wait_frame"
       },
       {
-        "op": "wheel",
-        "x": 560,
-        "y": 400,
-        "delta_x": 0,
-        "delta_y": 1200
+        "op": "azchat_state"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "print_response"
       },
       {
         "op": "wheel",
@@ -182,6 +160,12 @@
         "op": "wait_frame"
       },
       {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
         "op": "wheel",
         "x": 560,
         "y": 400,
@@ -200,6 +184,64 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 1200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 1200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
       },
       {
         "op": "azchat_state"
@@ -242,24 +284,10 @@
         "op": "wait_frame"
       },
       {
-        "op": "wheel",
-        "x": 560,
-        "y": 400,
-        "delta_x": 0,
-        "delta_y": 2400
+        "op": "azchat_state"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "print_response"
       },
       {
         "op": "wheel",
@@ -282,24 +310,10 @@
         "op": "wait_frame"
       },
       {
-        "op": "wheel",
-        "x": 560,
-        "y": 400,
-        "delta_x": 0,
-        "delta_y": 2400
+        "op": "azchat_state"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "print_response"
       },
       {
         "op": "wheel",
@@ -322,24 +336,10 @@
         "op": "wait_frame"
       },
       {
-        "op": "wheel",
-        "x": 560,
-        "y": 400,
-        "delta_x": 0,
-        "delta_y": 2400
+        "op": "azchat_state"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "print_response"
       },
       {
         "op": "wheel",
@@ -362,24 +362,10 @@
         "op": "wait_frame"
       },
       {
-        "op": "wheel",
-        "x": 560,
-        "y": 400,
-        "delta_x": 0,
-        "delta_y": 2400
+        "op": "azchat_state"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "print_response"
       },
       {
         "op": "wheel",
@@ -402,24 +388,10 @@
         "op": "wait_frame"
       },
       {
-        "op": "wheel",
-        "x": 560,
-        "y": 400,
-        "delta_x": 0,
-        "delta_y": 2400
+        "op": "azchat_state"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "print_response"
       },
       {
         "op": "wheel",
@@ -442,6 +414,12 @@
         "op": "wait_frame"
       },
       {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
         "op": "wheel",
         "x": 560,
         "y": 400,
@@ -460,6 +438,142 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
       },
       {
         "op": "azchat_state"

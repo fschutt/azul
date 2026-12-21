@@ -63,7 +63,7 @@ fn inside(s: &ChatApp, app: &RefAny, root: &Message) -> Vec<Dom> {
         rows.push(message(s, app, m, p.head, Pane::Thread, p.index + 1));
     }
     let list = div("c-panelist flush", rows).with_id(ids::THREAD);
-    let field = field::lines(s, &s.thread_draft, AzString::from(t("azchat-thread-placeholder").as_str()))
+    let field = field::lines(s, &s.thread_draft, AzString::from(t("azchat-thread-placeholder").as_str()), s.thread_height)
         .with_on_text_input(app.clone(), on_text as TextAreaOnTextInputCallbackType)
         .with_on_virtual_key_down(app.clone(), on_key as TextAreaOnVirtualKeyDownCallbackType)
         .dom()
@@ -83,12 +83,13 @@ fn inside(s: &ChatApp, app: &RefAny, root: &Message) -> Vec<Dom> {
 }
 
 /// The answer field was typed in: the text is kept.
-extern "C" fn on_text(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+extern "C" fn on_text(mut data: RefAny, info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     let mut rebuild = false;
     if let Some(mut s) = data.downcast_mut::<ChatApp>() {
         let typed = state.get_text().as_str().to_string();
         rebuild = typed.trim().is_empty() != s.thread_draft.trim().is_empty();
         s.thread_draft = typed;
+        rebuild |= ui::fit_fields(&mut s, &info);
     }
     OnTextInputReturn { update: if rebuild { Update::RefreshDom } else { Update::DoNothing }, valid: TextInputValid::Yes }
 }

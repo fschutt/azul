@@ -138,6 +138,21 @@ pub(crate) fn runs<'a>(text: &'a str, people: &[Person]) -> Vec<Run<'a>> {
     out
 }
 
+/// A plain part of a text whose outer spaces stay: beside a mention, a sign or a link (`after` one, `before` one) a space would be lost
+/// at the edge of the two, so it is written as one that is not.
+#[must_use]
+pub(crate) fn with_firm_edges(text: &str, after: bool, before: bool) -> String {
+    let mut out = text.to_string();
+    if after && out.starts_with(' ') {
+        out.replace_range(..1, "\u{a0}");
+    }
+    if before && out.ends_with(' ') {
+        out.pop();
+        out.push('\u{a0}');
+    }
+    out
+}
+
 /// `:name:` of a mood sign is the sign itself (what the composer sends).
 #[must_use]
 pub(crate) fn with_signs(text: &str) -> String {

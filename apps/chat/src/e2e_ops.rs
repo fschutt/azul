@@ -127,7 +127,7 @@ static OPS: [Op; 10] = [
         description: "Answers one JSON object: spaces, team, current, kind, listed, built, first, at_end, unread, reading \
                       (conversation, new, join, members, report or storage), thread, thread_answers, over, side, pinned, editing, \
                       quoting, recording, mic, sound, draft, query, channels, notice, settings, backup_waiting, backup, live, peers, \
-                      here, writes, phone. A scenario reads one with assert_response and a path such as result.reading.",
+                      here, writes, frame_us, layout_us, phone. A scenario reads one with assert_response and a path such as result.reading.",
         args: "[]",
     },
 ];
@@ -251,6 +251,8 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
         peers: s.net.peer_count(),
         here: space.map_or(0, |sp| sp.people.iter().filter(|p| p.device != s.me && s.is_here(&p.device)).count()),
         writes: s.who_types().len(),
+        frame_us: 0,
+        layout_us: 0,
     }
 }
 
@@ -319,7 +321,11 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         let s = &mut *guard;
         match name.as_str() {
             // a reading changes nothing: no rebuild
-            STATE => return reply(&snapshot_of(s).to_json()),
+            STATE => {
+                let timings = info.get_frame_timings();
+                let state = Snapshot { frame_us: timings.frame_work_us, layout_us: timings.layout_us, ..snapshot_of(s) };
+                return reply(&state.to_json());
+            }
             LINK => {
                 return reply(&match s.current_space().map(|sp| sp.link.clone()).filter(|link| !link.is_empty()) {
                     Some(link) => format!("{{\"success\":true,\"link\":{}}}", quoted(&link)),

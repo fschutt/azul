@@ -254,6 +254,9 @@ pub struct ChatApp {
     pub query: String,
     /// A phone's search field is open (a desktop's always is).
     pub(crate) search_open: bool,
+    /// How tall the composer's field is, px: it grows with its text.
+    pub(crate) draft_height: f32,
+    pub(crate) thread_height: f32,
     pub(crate) reading: Reading,
     pub(crate) over: Over,
     /// The sections of the channel column that are folded.
@@ -431,6 +434,8 @@ impl ChatApp {
             line: Marker::default(),
             query: String::new(),
             search_open: false,
+            draft_height: 0.0,
+            thread_height: 0.0,
             reading: Reading::Conversation,
             over: Over::Nothing,
             folded: BTreeSet::new(),
@@ -1060,6 +1065,7 @@ pub(crate) fn with_app_if(
         actions::set_composer_text(info, ids::COMPOSER_FIELD, &guard.draft);
         actions::set_composer_text(info, ids::THREAD_FIELD, &guard.thread_draft);
         actions::set_composer_text(info, ids::SEARCH, &guard.query);
+        fit_fields(&mut guard, info);
     }
     if changed {
         stay_at_end(&mut guard);
@@ -1070,6 +1076,18 @@ pub(crate) fn with_app_if(
     } else {
         Update::DoNothing
     }
+}
+
+/// The fields are as tall as what is in them. Whether one of them changed.
+pub(crate) fn fit_fields(s: &mut ChatApp, info: &CallbackInfo) -> bool {
+    let wide = |id: AzString| {
+        let node = info.get_node_id_by_id_attribute(ROOT, id);
+        (node.into_raw() != 0).then(|| info.get_node_size(DomNodeId { dom: ROOT, node }).into_option()).flatten().map(|size| size.width)
+    };
+    let before = (s.draft_height, s.thread_height);
+    s.draft_height = wide(ids::COMPOSER_FIELD).map_or(0.0, |width| crate::field::height_for(info, &s.draft, width));
+    s.thread_height = wide(ids::THREAD_FIELD).map_or(0.0, |width| crate::field::height_for(info, &s.thread_draft, width));
+    before != (s.draft_height, s.thread_height)
 }
 
 /// A list that stands at its end stays there when the room for it changes (the composer grows, a pane opens).

@@ -383,24 +383,22 @@ extern "C" fn on_link(mut data: RefAny, _info: CallbackInfo) -> Update {
 fn body(s: &ChatApp, app: &RefAny, m: &Message, waits: bool) -> Dom {
     let _ = app;
     let people = s.current_space().map(|sp| sp.people.as_slice()).unwrap_or_default();
-    // The space after a mention or a sign would be lost at the edge of the two: it is written as one that stays.
-    let mut after_mark = false;
-    let mut parts: Vec<Dom> = nav::runs(&m.text, people)
-        .into_iter()
-        .map(|run| match (run, std::mem::replace(&mut after_mark, matches!(run, Run::At(_) | Run::Mood(_)))) {
-            (Run::Text(t), true) if t.starts_with(' ') => text(format!("\u{a0}{}", &t[1..])),
-            (run, _) => match run {
-                Run::Text(t) => text(t),
-                Run::At(name) => text(name).with_class("c-at"),
-                Run::Mood(i) => sign(&nav::MOODS[i]),
-                Run::Link(link) => clickable_as(
-                    text(link).with_css("color: inherit; text-decoration: underline; cursor: pointer;"),
-                    link,
-                    AccessibilityRole::Link,
-                    RefAny::new(WebLink(link.to_string())),
-                    on_link,
-                ),
-            },
+    let runs = nav::runs(&m.text, people);
+    let marked = |i: Option<usize>| i.and_then(|i| runs.get(i)).is_some_and(|run| !matches!(run, Run::Text(_)));
+    let mut parts: Vec<Dom> = runs
+        .iter()
+        .enumerate()
+        .map(|(i, run)| match *run {
+            Run::Text(t) => text(nav::with_firm_edges(t, marked(i.checked_sub(1)), marked(Some(i + 1)))),
+            Run::At(name) => text(name).with_class("c-at"),
+            Run::Mood(i) => sign(&nav::MOODS[i]),
+            Run::Link(link) => clickable_as(
+                text(link).with_css("color: inherit; text-decoration: underline; cursor: pointer;"),
+                link,
+                AccessibilityRole::Link,
+                RefAny::new(WebLink(link.to_string())),
+                on_link,
+            ),
         })
         .collect();
     if m.edited.is_some() {

@@ -37,6 +37,8 @@ fn full() -> Snapshot {
         peers: 2,
         here: 5,
         writes: 1,
+        frame_us: 900,
+        layout_us: 700,
     }
 }
 
@@ -83,6 +85,8 @@ fn every_field_is_named_once_with_its_value() {
         "\"peers\":2",
         "\"here\":5",
         "\"writes\":1",
+        "\"frame_us\":900",
+        "\"layout_us\":700",
     ] {
         assert_eq!(json.matches(part).count(), 1, "{part} in {json}");
     }

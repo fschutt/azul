@@ -1,7 +1,7 @@
 //! The text fields: a line or a few of plain text on the ground they stand on, without a box of their own (the box around is the
 //! place's). The kit's bare styles keep every theme's paper off them.
 
-use azul::widgets::{TextArea, TextInput};
+use azul::{prelude::*, widgets::{TextArea, TextInput}};
 use azul_appkit::{
     edit_line::{bare_style, bare_style_with_hint},
     l10n::label,
@@ -38,16 +38,33 @@ pub(crate) fn line(s: &ChatApp, typed: &str, hint: &str, rem: f32) -> TextInput 
         .with_label_style(bare_style_with_hint(&letters(ink, rem), &format!("color: {pale};")))
 }
 
-/// A field that grows with its text, up to half a dozen lines; then it scrolls.
-pub(crate) fn lines(s: &ChatApp, typed: &str, hint: azul::str::String) -> TextArea {
+/// The least and the most a field of several lines is tall, px, and what of it is not text (over and under it).
+const TALL: (f32, f32) = (46.0, 190.0);
+const AROUND: f32 = 22.0;
+const LINES_REM: f32 = 0.9375;
+
+/// How tall the field for `typed` is where it is `width` px wide: as tall as its text, up to seven lines; then it scrolls.
+pub(crate) fn height_for(info: &CallbackInfo, typed: &str, width: f32) -> f32 {
+    // an empty last line is a line: the caret stands in it
+    let shown = if typed.ends_with('\n') || typed.is_empty() { format!("{typed}x") } else { typed.to_string() };
+    let css = format!("white-space: pre-wrap; overflow-wrap: anywhere; {}", letters("#000000", LINES_REM));
+    let text = Dom::create_div().with_css(css).with_child(Dom::create_span_with_text(shown));
+    let measured = info.measure_dom(text, LogicalSize::create((width - 12.0).max(40.0), f32::INFINITY));
+    (measured.height + AROUND).clamp(TALL.0, TALL.1).round()
+}
+
+/// A field `height` px tall ([`height_for`]) for several lines.
+pub(crate) fn lines(s: &ChatApp, typed: &str, hint: azul::str::String, height: f32) -> TextArea {
     let (ink, pale) = inks(s.dark);
-    let rem = 0.9375;
+    let rem = LINES_REM;
+    let height = height.clamp(TALL.0, TALL.1);
     TextArea::create()
         .with_text(typed)
         .with_placeholder(hint.clone())
         .with_accessibility_name(hint)
         .with_container_style(bare_style(&format!(
-            "{BARE} box-sizing: border-box; padding: 11px 6px 11px 6px; flex-grow: 1; min-width: 0px; min-height: 46px; max-height: 172px; height: auto; overflow-y: auto; \
+            "{BARE} box-sizing: border-box; padding: 11px 6px 11px 6px; flex-grow: 1; min-width: 0px; height: {height}px; overflow-x: hidden; overflow-y: auto; \
+             scrollbar-width: thin; \
              white-space: pre-wrap; {}",
             letters(ink, rem)
         )))

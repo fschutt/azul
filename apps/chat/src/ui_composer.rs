@@ -67,7 +67,7 @@ fn writer(s: &ChatApp, app: &RefAny, space: &Space) -> Vec<Dom> {
     let title = s.title_of(space);
     let place = if space.kind == SpaceKind::Channel { format!("#{title}") } else { title };
     let hint = AzString::from(t_args("azchat-message-to", &[("name", Arg::from(place))]).as_str());
-    let input = field::lines(s, &s.draft, hint)
+    let input = field::lines(s, &s.draft, hint, s.draft_height)
         .with_on_text_input(app.clone(), on_text as TextAreaOnTextInputCallbackType)
         .with_on_virtual_key_down(app.clone(), on_key as TextAreaOnVirtualKeyDownCallbackType)
         .dom()
@@ -170,8 +170,9 @@ pub(crate) fn notice(s: &ChatApp) -> Dom {
 
 /// The field was typed in: the text is kept, the others are told that somebody writes. The window is rebuilt when the mention list or
 /// the Send button changes, and when a line begins.
-extern "C" fn on_text(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+extern "C" fn on_text(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     let mut rebuild = false;
+    let app = data.clone();
     if let Some(mut guard) = data.downcast_mut::<ChatApp>() {
         let s = &mut *guard;
         let typed: String = state.get_text().as_str().to_string();
@@ -181,6 +182,11 @@ extern "C" fn on_text(mut data: RefAny, _info: CallbackInfo, state: TextAreaStat
         s.draft = typed;
         if !s.draft.trim().is_empty() && s.editing.is_none() {
             crate::peer_link::say_typing(s);
+        }
+        if ui::fit_fields(s, &info) {
+            rebuild = true;
+            ui::stay_at_end(s);
+            ui::scroll_later(&mut info, &app);
         }
     }
     OnTextInputReturn { update: if rebuild { Update::RefreshDom } else { Update::DoNothing }, valid: TextInputValid::Yes }
