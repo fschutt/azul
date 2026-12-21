@@ -5,8 +5,9 @@ import { join, resolve } from "node:path";
 
 import { compareBindings } from "../cloudflare.mjs";
 import { migrate, query } from "../database.mjs";
-import { namesOf, startTurso } from "../local.mjs";
-import { dnsRecords, keyOfRecords, publicOf } from "../signer_key.mjs";
+import { localFiles, namesOf, startTurso } from "../local.mjs";
+import { dnsRecords, generateKey, isPublishedKey, keyOfRecords, publicOf } from "../signer_key.mjs";
+import { readBundle } from "../../../doc/workers/downloads/list.js";
 import { WORKERS } from "../workers.mjs";
 import { ACCOUNT, openWorld } from "./world.mjs";
 
@@ -228,10 +229,113 @@ it("a rollback goes to the last version that passed, and checks it", async () =>
   assert.match((await world.deploy("signer", "--rollback", "--to", "x; rm")).text, /a version looks like/);
 });
 
+it("a second rollback never goes forward to the version that was left", async () => {
+  world.dns.TXT["_dcpubkeyv1.azlin.io"] = [];
+  const versions = [];
+  for (let n = 0; n < 3; n += 1) {
+    await good();
+    versions.push(liveOf(SIGNER));
+  }
+  const back = async () => (await world.deploy("signer", "--rollback")).text;
+  await back();
+  assert.equal(liveOf(SIGNER), versions[1]);
+  await back();
+  assert.equal(liveOf(SIGNER), versions[0]);
+  assert.match(await back(), /no older version of signer passed the check/);
+  assert.equal(liveOf(SIGNER), versions[0]);
+  // The next deploy goes back to the version it came from, not to one that was left.
+  await good();
+  await back();
+  assert.equal(liveOf(SIGNER), versions[0]);
+});
+
+it("an environment of the shell does not change which Worker is deployed", async () => {
+  await good();
+  world.env = { CLOUDFLARE_ENV: "trial", WRANGLER_CI_OVERRIDE_NAME: "other" };
+  await good();
+  for (const { args, env } of world.calls.filter((c) => c.name === "npx" && c.args[2] === "deploy")) {
+    assert.equal(args[args.indexOf("--env") + 1], "");
+    assert.deepEqual([env.CLOUDFLARE_ENV, env.WRANGLER_CI_OVERRIDE_NAME], [undefined, undefined]);
+  }
+  world.env = {};
+  world.forgetCalls();
+  world.otherName = "azlin-workspace-signer-trial";
+  await stops(world.deploy("signer"), /Wrangler would deploy azlin-workspace-signer-trial, not azlin-workspace-signer/);
+});
+
+it("when Cloudflare does not answer on the way back, the last words say what is live and what to run", async () => {
+  await good();
+  const first = liveOf(SIGNER);
+  world.fault = "code";
+  world.apiFault = (method) => (method === "POST" ? 500 : null);
+  const { code, text } = await world.deploy("signer");
+  assert.equal(code, 1);
+  assert.notEqual(liveOf(SIGNER), first);
+  assert.match(text, new RegExp(`probably LIVE, and it did NOT pass the check[^]*deploy\\.sh signer --rollback --to ${first}\\s*$`));
+  world.apiFault = null;
+  world.fault = null;
+  await world.deploy("signer", "--rollback", "--to", first);
+  assert.equal(liveOf(SIGNER), first);
+});
+
+it("a Cloudflare that fails for a moment takes no good version back", async () => {
+  await good();
+  const first = liveOf(SIGNER);
+  world.forgetCalls();
+  let fails = 0;
+  world.apiFault = (method, path) => (world.deploys().length > 0 && path.endsWith("/deployments") && (fails += 1) <= 2 ? 403 : null);
+  await good();
+  assert.equal(fails, 3);
+  assert.notEqual(liveOf(SIGNER), first);
+  assert.deepEqual(world.posts(), []);
+});
+
+it("Ctrl-C after the deploy goes back first", async () => {
+  await good();
+  const first = liveOf(SIGNER);
+  world.fault = "slow";
+  const { code, text } = await world.deploy("signer");
+  assert.equal(code, 1);
+  assert.match(text, /stopped at the terminal[^]*is live again/);
+  assert.equal(liveOf(SIGNER), first);
+});
+
+it("a key that does not fit the records of a signer that works is not deployed", async () => {
+  await good();
+  world.dns.TXT["_dcpubkeyv1.azlin.io"] = dnsRecords(world.keychain.get(KEY_ENTRY));
+  world.keychain.set(KEY_ENTRY, generateKey(2048));
+  world.forgetCalls();
+  await stops(world.deploy("signer"), /hold another key than the keychain of this Mac/);
+});
+
+it("what worked before the deploy and is open after it is a failure", async () => {
+  await good();
+  const first = liveOf(SIGNER);
+  world.dns.TXT["_dcpubkeyv1.azlin.io"] = dnsRecords(world.keychain.get(KEY_ENTRY));
+  world.forgetCalls();
+  // The records go away while the new version is being deployed.
+  world.apiFault = () => (world.deploys().length > 0 && delete world.dns.TXT["_dcpubkeyv1.azlin.io"], null);
+  const { code, text } = await world.deploy("signer");
+  assert.equal(code, 1);
+  assert.match(text, /this worked before the deploy, and does not now: The TXT records/);
+  assert.equal(liveOf(SIGNER), first);
+});
+
+it("the throw-away keys of the repository are not deployed", async () => {
+  const source = readFileSync(join(world.azul, "apps/workspace-signer/src/throwaway.rs"), "utf8");
+  for (const name of ["KEY_ONE", "KEY_TWO"]) {
+    const key = [...source.split(`pub const ${name}`)[1].split(");")[0].matchAll(/"([^"]+)"/g)].map((m) => m[1]).join("");
+    assert.ok(isPublishedKey(key), name);
+    world.keychain.set(KEY_ENTRY, key);
+    await stops(world.deploy("signer"), /throw-away key/);
+  }
+  assert.ok(!isPublishedKey(generateKey(2048)));
+});
+
 it("without another good version there is no rollback", async () => {
   await good();
   world.forgetCalls();
-  await stops(world.deploy("signer", "--rollback"), /no other version of signer passed the check/);
+  await stops(world.deploy("signer", "--rollback"), /no older version of signer passed the check/);
 });
 
 it("a dry run asks nobody and changes nothing", async () => {
@@ -271,7 +375,7 @@ it("the second deploy keeps the token, and --rotate makes a new one", async () =
   await good("notify");
   assert.ok(!world.deploys()[0].args.includes("--secrets-file"));
   assert.equal(world.rights.size, before + 1, "only the token of the script itself");
-  await good("notify", "--rotate");
+  assert.match((await good("notify", "--rotate")).text, /the old token stays valid[^]*turso db tokens invalidate azul-notify/);
   assert.equal([...world.rights.values()].filter((r) => r.startsWith("subscribers:")).length, 2);
 });
 
@@ -280,6 +384,20 @@ it("a token that cannot do the work is found before the deploy", async () => {
   await stops(world.deploy("notify"), /cannot do what the Worker does: not authorized[^]*--full-access-token/);
   await good("notify", "--full-access-token");
   assert.equal(JSON.parse(world.deploys()[0].input).TURSO_AUTH_TOKEN, [...world.rights].at(-1)[0]);
+});
+
+it("--ask tries the database that was typed", async () => {
+  world.turso.token.push("typed-token-0123456789");
+  const refused = await world.deployAtTerminal([world.turso.url, "wrong-token-0123456789"], "notify", "--ask");
+  assert.match(refused.text, /the database answered 401/);
+  const empty = await world.deployAtTerminal([world.turso.url, "typed-token-0123456789"], "notify", "--ask");
+  assert.match(empty.text, /no such table: subscribers[^]*doc\/workers\/notify\/migrations/);
+  assert.equal(world.deploys().length, 0);
+  world.turso.db.exec(readFileSync(join(world.azul, "doc/workers/notify/migrations/0001_subscribers.sql"), "utf8"));
+  const { code, text } = await world.deployAtTerminal([world.turso.url, "typed-token-0123456789"], "notify", "--ask");
+  assert.equal(code, 0, text);
+  assert.ok(!text.includes("typed-token"));
+  assert.equal(world.turso.db.prepare("SELECT count(*) AS n FROM subscribers").get().n, 0, "the try is taken back");
 });
 
 it("without a login to Turso nothing is deployed, and the check says what it left out", async () => {
@@ -342,6 +460,10 @@ test("a migration that breaks in the middle leaves the tables as they were, and 
   }
 });
 
+test("the list of the local run is one the Worker takes", () => {
+  assert.equal(readBundle(localFiles().bundle, new Set(["fschutt/azul"])).files.size, 2);
+});
+
 test("the stand-ins of a test can only be on this computer", async () => {
   const world2 = await openWorld();
   try {
@@ -349,6 +471,9 @@ test("the stand-ins of a test can only be on this computer", async () => {
     const { code, text } = await world2.deploy("signer");
     assert.equal(code, 1);
     assert.match(text, /not an address of this computer/);
+    world2.env = { AZLIN_WORKERS_TEST_PROGRAMS: "" };
+    assert.match((await world2.deploy("signer")).text, /this is not a test. Unset it/);
+    assert.deepEqual([world2.calls.filter((c) => !c.args.includes("--dry-run")), world2.api], [[], []]);
   } finally {
     await world2.close();
   }

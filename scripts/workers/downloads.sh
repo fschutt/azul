@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # downloads.sh: the signed list of the files that azlin.io/dl offers, and the files themselves.
 #
-#   1.  scripts/workers/downloads.sh make DIR                  writes DIR/list.json from the releases that
-#                                                              doc/workers/downloads/sources.json names
+#   1.  scripts/workers/downloads.sh make DIR                  writes DIR/list.json, and where each file comes from
+#                                                              (DIR/origins.json), from doc/workers/downloads/sources.json
 #   2.  sign it with the release key: the signature goes into DIR/list.json.sig
 #   3.  scripts/workers/downloads.sh upload DIR --verify PROGRAM --public-key FILE
 #                                                              checks the signature, takes each file from its release, compares its

@@ -41,7 +41,7 @@ async function no(run, words) {
   assert.match(text, words);
 }
 const sign = (dir = folder) => writeFileSync(join(dir, "list.json.sig"), `signed ${readFileSync(join(dir, "list.json"), "utf8").length}`);
-const puts = () => world.calls.filter((c) => c.name === "npx" && c.args.includes("put")).map((c) => c.args[5].replace("azlin-downloads/", ""));
+const puts = () => world.calls.filter((c) => c.name === "npx" && c.args[4] === "put").map((c) => c.args[5].replace("azlin-downloads/", ""));
 
 it("a list is made, signed, uploaded and served, and every file is compared", async () => {
   assert.match(await ok(world.deploy("downloads")), /There is no list of files yet/);
@@ -49,6 +49,7 @@ it("a list is made, signed, uploaded and served, and every file is compared", as
   assert.match(await ok(world.downloads("make", folder)), /ci: the release fschutt\/azul@not-yet does not exist yet/);
   const list = JSON.parse(readFileSync(join(folder, "list.json"), "utf8"));
   assert.deepEqual(Object.keys(list.files), ["docs/AzWriter-linux.tar.gz", "docs/AzWriter-macos.tar.gz"]);
+  assert.ok(!/github|fschutt/i.test(JSON.stringify(list)), "the signed list, which is served, names no other host");
   sign();
   await ok(world.downloads("upload", folder, ...flags));
   const order = puts();
@@ -88,7 +89,7 @@ it("a release with other bytes, and a bucket that fails, leave the live list as 
   await no(world.downloads("upload", folder, ...flags), /other bytes than the signed list/);
   assert.ok(!puts().includes("list/current.json"));
   world.release.set("AzWriter-macos.tar.gz", Buffer.from("the bytes of AzWriter-macos.tar.gz"));
-  world.putFails = (key) => key.startsWith("list/");
+  world.putFails = (key) => key.startsWith("list/") && key !== "list/current.json";
   await no(world.downloads("upload", folder, ...flags), /the bucket did not take list/);
   assert.ok(!world.bucket.objects.has("list/current.json"));
 });

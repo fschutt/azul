@@ -4,6 +4,8 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 
+import { KIND, SCHEMA, makeBundle } from "../list.js";
+
 export const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 globalThis.FixedLengthStream ??= class extends TransformStream {
@@ -70,7 +72,9 @@ export async function fakeRelease(files) {
   return { origin: `http://127.0.0.1:${server.address().port}`, seen, state, close: () => new Promise((r) => server.close(r)) };
 }
 
-/** The object `list/current.json` for these files. */
+/** The object `list/current.json` for files that are given with their origins. */
 export function bundle(files, serial = 1, sig = "signature") {
-  return Buffer.from(JSON.stringify({ list: JSON.stringify({ kind: "azlin-downloads", schema: 1, serial, files }), sig: Buffer.from(sig).toString("base64") }));
+  const signed = Object.fromEntries(Object.entries(files).map(([path, { size, sha256 }]) => [path, { size, sha256 }]));
+  const origins = Object.fromEntries(Object.entries(files).map(([path, { r2, github }]) => [path, { r2, github }]));
+  return Buffer.from(makeBundle(JSON.stringify({ kind: KIND, schema: SCHEMA, serial, files: signed }), Buffer.from(sig), origins));
 }

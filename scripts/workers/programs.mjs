@@ -27,9 +27,32 @@ export function run(program, args, { input, cwd, env = {}, timeout = 15 * 60_000
 
 /** The pinned Wrangler. `token` and `account` go into its environment. */
 export function wrangler(args, { cloudflare, ...options } = {}) {
-  const env = { WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNER: "true", NO_COLOR: "1", FORCE_COLOR: "0", ...options.env };
+  const env = {
+    WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNER: "true", NO_COLOR: "1", FORCE_COLOR: "0",
+    // Both change the name of the Worker, and with it the one that gets our address.
+    CLOUDFLARE_ENV: undefined, WRANGLER_CI_OVERRIDE_NAME: undefined,
+    ...options.env,
+  };
   if (cloudflare) env.CLOUDFLARE_ACCOUNT_ID = cloudflare.account;
   return run("npx", ["--yes", WRANGLER, ...args], { ...options, env });
+}
+
+// ---- a stop by the person at the terminal ---------------------------------------------------------
+
+/** From here on Ctrl-C does not end the program: the next `pause` or `goOn` throws, and the deploy goes back first. */
+export function holdInterrupts() {
+  const state = { asked: false };
+  const note = () => {
+    say(state.asked ? "  still going back: please wait" : "\n  stopping: first the version before goes live again");
+    state.asked = true;
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, note);
+  return {
+    goOn() {
+      if (state.asked) throw new Error("stopped at the terminal");
+    },
+    release: () => ["SIGINT", "SIGTERM", "SIGHUP"].forEach((signal) => process.off(signal, note)),
+  };
 }
 
 // ---- the terminal ------------------------------------------------------------------------------
@@ -119,6 +142,11 @@ export function openNotes(folder = process.env.AZLIN_WORKERS_NOTES || join(homed
   return {
     file,
     good: (name) => of(name).good,
+    /** Takes a version out of the list: somebody went back from it. */
+    dropGood(name, version) {
+      of(name).good = of(name).good.filter((g) => g.version !== version);
+      save();
+    },
     addGood(name, entry) {
       const known = of(name).good.filter((g) => g.version !== entry.version);
       of(name).good = [entry, ...known].slice(0, MAX_GOOD);

@@ -7,10 +7,15 @@ import { readFileSync } from "node:fs";
 
 export const ZONE = "azlin.io";
 
-/** The address of the stand-ins of a test: the loopback only, so that no setting can send a token elsewhere. */
+/**
+ * The address of the stand-ins of a test: the loopback only, so that no setting can send a token elsewhere. The programs must be
+ * stand-ins as well: with the real Wrangler behind it, a setting that was left over would turn off the checks of a real deploy.
+ */
 export function testOrigin() {
   const value = process.env.AZLIN_WORKERS_TEST;
   if (!value) return null;
+  const programs = process.env.AZLIN_WORKERS_TEST_PROGRAMS;
+  if (!programs || process.env.PATH.split(":")[0] !== programs) throw new Stop("AZLIN_WORKERS_TEST is set, and this is not a test. Unset it");
   if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(value)) throw new Stop("AZLIN_WORKERS_TEST is not an address of this computer");
   return value;
 }
@@ -34,7 +39,19 @@ export async function openCloudflare() {
   const base = testOrigin() ? `${testOrigin()}/client/v4` : "https://api.cloudflare.com/client/v4";
   const token = login();
 
-  async function call(method, path, body) {
+  /** Asks again when nobody answered, or when the answer says "later". A refusal is an answer. */
+  async function call(method, path, body, whole = false) {
+    for (let n = 1; ; n += 1) {
+      try {
+        return await once(method, path, body, whole);
+      } catch (error) {
+        const later = error.status === undefined || error.status === 429 || error.status >= 500;
+        if (n >= 4 || !later) throw error;
+        await new Promise((done) => setTimeout(done, testOrigin() ? 5 : n * 3000));
+      }
+    }
+  }
+  async function once(method, path, body, whole) {
     let answer;
     try {
       answer = await fetch(base + path, {
@@ -48,7 +65,7 @@ export async function openCloudflare() {
       throw new Stop(`Cloudflare did not answer (${error.cause?.code ?? error.name})`);
     }
     const data = await answer.json().catch(() => null);
-    if (answer.ok && data?.success) return data.result;
+    if (answer.ok && data?.success) return whole ? data : data.result;
     const why = (data?.errors ?? []).map((e) => `${e.message} [${e.code}]`).join("; ") || `HTTP ${answer.status}`;
     throw Object.assign(new Stop(`Cloudflare refused ${method} ${path.replace(/accounts\/[0-9a-f]+/, "accounts/...")}: ${why}`), { status: answer.status });
   }
@@ -74,10 +91,10 @@ export async function openCloudflare() {
     async domains() {
       const found = new Map();
       for (let page = 1; page <= 20; page += 1) {
-        const part = await call("GET", `/accounts/${account}/workers/domains/records?page=${page}&per_page=50`);
-        const fresh = part.filter((d) => !found.has(d.hostname));
+        const { result, result_info: info } = await call("GET", `/accounts/${account}/workers/domains/records?page=${page}&per_page=50`, null, true);
+        const fresh = result.filter((d) => !found.has(d.hostname));
         for (const d of fresh) found.set(d.hostname, d.service);
-        if (part.length < 50 || fresh.length === 0) break;
+        if (fresh.length === 0 || (info?.total_pages !== undefined && page >= info.total_pages)) break;
       }
       return found;
     },

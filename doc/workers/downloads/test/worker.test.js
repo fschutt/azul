@@ -2,7 +2,7 @@ import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 
 import worker, { clientKey } from "../worker.js";
-import { parseRange, problems } from "../list.js";
+import { originProblems, parseRange, problems } from "../list.js";
 import { bundle, fakeBucket, fakeRelease, sha256 } from "./fakes.js";
 
 const HOST = "https://azlin.io";
@@ -159,7 +159,9 @@ test("only GET and HEAD", async () => {
 
 test("the signed list and its signature are served byte for byte", async () => {
   const signed = JSON.parse(bucket.objects.get("list/current.json").toString()).list;
-  assert.equal((await call("/dl/list.json")).body.toString(), signed);
+  const served = await call("/dl/list.json");
+  assert.equal(served.body.toString(), signed);
+  assert.ok(!/github|fschutt|r2/i.test(signed + JSON.stringify([...served.headers])), "the list names no other host");
   assert.equal((await call("/dl/list.json.sig")).body.toString(), "signature");
   const health = JSON.parse((await call("/health")).body);
   assert.deepEqual(health, { ok: true, service: "downloads", release: "r1", list: 7 });
@@ -212,16 +214,21 @@ test("a client over the limit gets 429, and a broken limiter lets it pass", asyn
 
 test("the checks of a list", () => {
   const repos = new Set(["fschutt/azul"]);
-  const ok = { kind: "azlin-downloads", schema: 1, serial: 1, files: FILES };
-  assert.deepEqual(problems(ok, repos), []);
-  const entry = FILES["ui/azul.lib"];
-  const with1 = (path, change) => problems({ ...ok, files: { [path]: { ...entry, ...change } } }, repos).length;
-  assert.equal(with1("ui/azul.lib", {}), 0);
+  const entry = { size: 5, sha256: "ab".repeat(32) };
+  const ok = { kind: "azlin-downloads", schema: 1, serial: 1, files: { "ui/azul.lib": entry } };
+  assert.deepEqual(problems(ok), []);
+  const with1 = (path, change) => problems({ ...ok, files: { [path]: { ...entry, ...change } } }).length;
   assert.equal(with1("ui/azul.lib", { size: 0 }), 1);
   assert.equal(with1("ui/azul.lib", { sha256: "AB" }), 1);
-  assert.equal(with1("ui/azul.lib", { github: undefined }), 1, "no copy anywhere");
-  assert.equal(with1("ui/azul.lib", { github: { repo: "other/repo", tag: "1", name: "x" } }), 1);
-  assert.equal(with1("ui/azul.lib", { github: { repo: "fschutt/azul", tag: "../x", name: "x" } }), 1);
   assert.equal(with1("ui/a b", {}), 1);
-  for (const list of [null, [], {}, { ...ok, kind: "tools" }, { ...ok, schema: 2 }, { ...ok, serial: 0 }, { ...ok, files: undefined }]) assert.ok(problems(list, repos).length > 0);
+  for (const list of [null, [], {}, { ...ok, kind: "tools" }, { ...ok, schema: 2 }, { ...ok, serial: 0 }, { ...ok, files: undefined }]) assert.ok(problems(list).length > 0);
+
+  const origin = (from) => originProblems(ok, { "ui/azul.lib": from }, repos);
+  assert.deepEqual(origin({ r2: true }), []);
+  assert.deepEqual(origin({ github: github("azul.lib") }), []);
+  assert.match(origin({})[0], /no copy anywhere/);
+  assert.match(origin(undefined)[0], /no copy anywhere/);
+  assert.match(origin({ r2: true, github: { repo: "other/repo", tag: "1", name: "x" } })[0], /not one of our repositories/);
+  assert.match(origin({ github: { repo: "fschutt/azul", tag: "../x", name: "x" } })[0], /not repo, tag and name/);
+  assert.match(originProblems(ok, null, repos)[0], /no origins/);
 });

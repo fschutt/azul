@@ -218,10 +218,9 @@ async function checkDownloads({ send, say, todo, local }) {
   }
   const files = Object.entries(listed.json?.files ?? {}).sort((a, b) => a[1].size - b[1].size);
   expect(listed.status === 200 && files.length > 0, "the list names files", listed);
-  // The smallest file of each origin: the bucket, and the release behind it.
-  const fromBucket = files.find(([, f]) => f.r2 === true);
-  const fromRelease = files.find(([, f]) => f.r2 !== true);
-  for (const [path, file] of [fromBucket, fromRelease].filter(Boolean)) {
+  expect(!/github/i.test(listed.text), "the list names no other host");
+  // The two smallest. `downloads.sh check` compares all of them.
+  for (const [path, file] of files.slice(0, 2)) {
     const whole = await send(`/dl/${path}`, { timeout: 300_000 });
     expect(whole.status === 200, `${path} is served`, { status: whole.status, text: "" });
     expect(whole.bytes.length === file.size && sha256(whole.bytes) === file.sha256, `${path} has the bytes of the list`);

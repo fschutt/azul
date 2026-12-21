@@ -3,10 +3,10 @@
 // The live addresses run the real code of the Workers, with the settings and secrets of the version that was deployed.
 
 import { spawn } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { startTurso } from "../local.mjs";
@@ -26,7 +26,7 @@ export const ACCOUNT = "a".repeat(32);
 const RELAY = `#!${process.execPath}
 const { readFileSync, writeFileSync } = require("node:fs");
 const input = process.stdin.isTTY ? "" : readFileSync(0, "utf8");
-const env = Object.fromEntries(["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "WRANGLER_OUTPUT_FILE_PATH"].map((k) => [k, process.env[k]]));
+const env = Object.fromEntries(["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ENV", "WRANGLER_CI_OVERRIDE_NAME", "WRANGLER_OUTPUT_FILE_PATH"].map((k) => [k, process.env[k]]));
 fetch(process.env.AZLIN_WORKERS_TEST + "/program", { method: "POST", body: JSON.stringify({ program: require("node:path").basename(process.argv[1]), args: process.argv.slice(2), input, env }) })
   .then((r) => r.json())
   .then(({ code = 0, out = "", err = "", files = {} }) => {
@@ -34,7 +34,7 @@ fetch(process.env.AZLIN_WORKERS_TEST + "/program", { method: "POST", body: JSON.
     process.stdout.write(out);
     process.stderr.write(err);
     process.exitCode = code;
-  });
+  }, () => (process.exitCode = 1));
 `;
 
 export async function openWorld() {
@@ -82,12 +82,19 @@ export async function openWorld() {
     if (args[0] === "r2") {
       const [bucket, ...key] = args[3].split("/");
       if (!world.buckets.has(bucket) || !has("--remote") || world.putFails?.(key.join("/"))) return { code: 1, err: "the bucket failed" };
+      if (args[2] === "get") {
+        const found = world.bucket.objects.get(key.join("/"));
+        return found ? { files: { [after("--file")]: found.toString("utf8") } } : { code: 1, err: "The specified key does not exist." };
+      }
       world.bucket.objects.set(key.join("/"), readFileSync(after("--file")));
       return {};
     }
     if (args[0] !== "deploy") return { code: 1, err: `the stand-in does not know ${args.join(" ")}` };
     const vars = Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === "--var" ? [[a.slice(0, a.indexOf(":")), a.slice(a.indexOf(":") + 1)]] : [])));
+    // As Wrangler names it: the environment is a part of the name, and `--env ""` says that there is none.
+    const chosen = has("--env") ? after("--env") : env.CLOUDFLARE_ENV;
     const script = world.building;
+    const worker_name = env.WRANGLER_CI_OVERRIDE_NAME ?? `${script}${chosen ? `-${chosen}` : ""}`;
     const toml = readFileSync(join(azul, FOLDERS[script], "wrangler.toml"), "utf8");
     const plain = Object.fromEntries([...toml.split("[vars]")[1].matchAll(/^([A-Z_]+) = "([^"]*)"/gm)].map((m) => [m[1], m[2]]));
     const bindings = [
@@ -96,7 +103,7 @@ export async function openWorld() {
       ...[...toml.matchAll(/^\[\[r2_buckets\]\]\nbinding = "(\w+)"\nbucket_name = "([\w-]+)"/gm)].map((m) => ({ name: m[1], type: "r2_bucket", bucket_name: m[2] })),
       ...(toml.includes("[assets]") ? [{ name: "SITE", type: "assets" }] : []),
     ].filter((b) => !world.unbuilt?.includes(b.name));
-    if (has("--dry-run")) return { out: world.warning, files: { [after("--outfile")]: `--x\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${JSON.stringify({ bindings })}\r\n--x--` } };
+    if (has("--dry-run")) return { out: world.warning, files: { [env.WRANGLER_OUTPUT_FILE_PATH]: `${JSON.stringify({ type: "deploy", worker_name: world.otherName ?? worker_name, version_id: null })}\n`, [after("--outfile")]: `--x\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${JSON.stringify({ bindings })}\r\n--x--` } };
     if (world.fault === "refused") return { code: 1, err: "A request to the Cloudflare API failed." };
     const known = world.scripts.get(script) ?? { versions: new Map(), live: null };
     const before = known.versions.get(known.live);
@@ -108,7 +115,7 @@ export async function openWorld() {
     world.domains.set(HOSTS[script], script);
     world.dns.A[HOSTS[script]] = ["192.0.2.1"];
     if (world.fault === "wrangler") return { code: 1, err: "Publishing to Custom Domain was skipped" };
-    return { out: `Deployed ${script}`, files: { [env.WRANGLER_OUTPUT_FILE_PATH]: `${JSON.stringify({ type: "wrangler-session" })}\n${JSON.stringify({ type: "deploy", version_id: id })}\n` } };
+    return { out: `Deployed ${script}`, files: { [env.WRANGLER_OUTPUT_FILE_PATH]: `${JSON.stringify({ type: "wrangler-session" })}\n${JSON.stringify({ type: "deploy", worker_name, version_id: id })}\n` } };
   }
 
   function program({ program: name, args, input, env }) {
@@ -156,7 +163,8 @@ export async function openWorld() {
     const version = versionOf(script);
     if (!version) return res.writeHead(530).end();
     const fault = version.fault ?? (world.broken.has(world.scripts.get(script).live) ? "code" : null);
-    if (fault === "silent") return res.writeHead(502).end();
+    if (fault === "slow") world.child.kill("SIGINT");
+    if (fault === "silent" || fault === "slow") return res.writeHead(502).end();
     const path = `/${rest.join("/")}`;
     if (fault === "code" && !path.startsWith("/health")) return res.writeHead(200, { "Content-Type": "application/json" }).end("{}");
     const site = { "/logo.svg": ["image/svg+xml", "logo.svg"], "/domainconnect/done": ["text/html", "domainconnect/done.html"] }[path];
@@ -173,9 +181,15 @@ export async function openWorld() {
   function cloudflare(req, body) {
     const path = req.url.slice("/client/v4".length);
     world.api.push({ method: req.method, path, body: body.length > 0 ? JSON.parse(body) : null });
+    const fault = world.apiFault?.(req.method, path, world.api);
+    if (fault) return [fault, null];
     if (req.headers.authorization !== `Bearer ${world.login?.token}`) return [403, null];
     if (path === "/zones?name=azlin.io") return [200, world.zones];
-    if (path.startsWith(`/accounts/${ACCOUNT}/workers/domains/records`)) return [200, [...world.domains].map(([hostname, service]) => ({ hostname, service }))];
+    if (path.startsWith(`/accounts/${ACCOUNT}/workers/domains/records`)) {
+      // One address on a page, whatever was asked for: the pages are counted by `total_pages`.
+      const page = Number(/page=(\d+)/.exec(path)[1]);
+      return [200, [...world.domains].slice(page - 1, page).map(([hostname, service]) => ({ hostname, service })), { page, total_pages: Math.max(1, world.domains.size) }];
+    }
     const m = new RegExp(`^/accounts/${ACCOUNT}/workers/scripts/([a-z-]+)/(deployments|secrets|versions)(?:/([0-9a-f-]+))?(\\?force=true)?$`).exec(path);
     const script = m && world.scripts.get(m[1]);
     if (!script) return [404, null];
@@ -201,8 +215,8 @@ export async function openWorld() {
       if (req.url === "/program") return json(200, program(JSON.parse(body)));
       if (req.url.startsWith("/dns/")) return json(200, world.dns[req.url.split("/")[2]][req.url.split("/")[3]] ?? null);
       if (req.url.startsWith("/host/")) return await live(req, res, body);
-      const [status, result] = cloudflare(req, body);
-      return json(status, { success: status === 200, result, errors: status === 200 ? [] : [{ code: status, message: "refused" }] });
+      const [status, result, result_info] = cloudflare(req, body);
+      return json(status, { success: status === 200, result, result_info, errors: status === 200 ? [] : [{ code: status, message: "refused" }] });
     } catch (error) {
       world.crash = error;
       json(500, { success: false, errors: [{ code: 1, message: String(error.stack) }] });
@@ -213,7 +227,7 @@ export async function openWorld() {
 
   const env = () => ({
     PATH: `${bin}:${process.env.PATH}`, HOME: root, TMPDIR: root,
-    AZLIN_WORKERS_TEST: world.url, AZLIN_WORKERS_NOTES: world.notes,
+    AZLIN_WORKERS_TEST: world.url, AZLIN_WORKERS_TEST_PROGRAMS: bin, AZLIN_WORKERS_NOTES: world.notes,
     ...world.env,
   });
   const collect = (child) =>
@@ -227,7 +241,9 @@ export async function openWorld() {
   /** Runs deploy.sh without a terminal. */
   world.deploy = async (name, ...args) => {
     world.building = SCRIPTS[name];
-    const done = await collect(spawn(join(azul, "scripts/workers/deploy.sh"), [name, ...args], { env: env(), stdio: ["ignore", "pipe", "pipe"] }));
+    const child = spawn(join(azul, "scripts/workers/deploy.sh"), [name, ...args], { env: env(), stdio: ["ignore", "pipe", "pipe"] });
+    world.child = child;
+    const done = await collect(child);
     if (world.crash) throw world.crash;
     return done;
   };
@@ -282,6 +298,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
     await turso.close();
+    if (basename(root).startsWith("azlin-deploy-test-")) rmSync(root, { recursive: true, force: true });
   };
 
   await world.git("init", "-q");

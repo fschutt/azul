@@ -1,6 +1,6 @@
 // The RSA key of the Domain Connect signer: made on this Mac, kept in its keychain, sent to the Worker as a secret, never shown.
 
-import { createPrivateKey, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { Stop, keychainAdd, keychainGet, say } from "./programs.mjs";
 
 export const KEY_NAME = "_dcpubkeyv1";
@@ -52,6 +52,12 @@ export function keyOfRecords(records) {
     throw new Stop("the parts together are not a public key");
   }
 }
+
+/** The SHA-256 of the public halves of the two keys in apps/workspace-signer/src/throwaway.rs (a test reads them there). */
+const PUBLISHED = new Set(["7acea3ff587602eaaac15e587a18eed81428addc36b11b0280a6860fcc0ef8c5", "680410e2653dfd9bf18084c67827d565919e29c18783394f69dc98e7e7e60e85"]);
+
+/** Whether everybody knows this key, because it is printed in the repository. */
+export const isPublishedKey = (privateKey) => PUBLISHED.has(createHash("sha256").update(createPublicKey(read(privateKey)).export({ format: "der", type: "spki" })).digest("hex"));
 
 export const publicOf = (privateKey) => createPublicKey(read(privateKey));
 export const verifies = (publicKey, message, base64) => verify("RSA-SHA256", Buffer.from(message), publicKey, Buffer.from(base64, "base64"));

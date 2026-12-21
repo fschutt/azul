@@ -9,13 +9,25 @@ import { parseArgs } from "node:util";
 import { ZONE, builtBindings, compareBindings, openCloudflare, testOrigin } from "./cloudflare.mjs";
 import { endpoint, migrate, openTurso, probe, query, tursoToken } from "./database.mjs";
 import { openClient, openDns } from "./net.mjs";
-import { Stop, ask, keychainAdd, keychainGet, openNotes, run, say, step, wrangler } from "./programs.mjs";
+import { Stop, ask, holdInterrupts, keychainAdd, keychainGet, openNotes, run, say, step, wrangler } from "./programs.mjs";
 import { applySchema } from "./schema.mjs";
-import { signerKey } from "./signer_key.mjs";
+import { KEY_NAME, isPublishedKey, keyOfRecords, publicOf, signerKey } from "./signer_key.mjs";
 import { WORKERS } from "./workers.mjs";
 
 const AZUL = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const sleep = (ms) => new Promise((done) => setTimeout(done, testOrigin() ? Math.min(ms, 20) : ms));
+/** Tries again whatever the reason was: for the steps that decide what stays live. */
+async function insist(action, tries = 6) {
+  for (let n = 1; ; n += 1) {
+    try {
+      return await action();
+    } catch (error) {
+      if (n >= tries) throw error;
+      say(`  again: ${error.message}`);
+      await sleep(10_000);
+    }
+  }
+}
 const minutes = (n) => (testOrigin() ? 600 : n * 60_000);
 
 function options() {
@@ -85,16 +97,27 @@ function runTests(worker, dir) {
   say(`  ${count("pass")} passed`);
 }
 
-const envFlags = (worker) => (worker.env ? ["--env", worker.env] : []);
+// Always said, also when it is none: Wrangler would take it from CLOUDFLARE_ENV, and add it to the name of the Worker.
+const envFlags = (worker) => ["--env", worker.env ?? ""];
 const varFlags = (vars) => Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`]);
+
+/** What Wrangler wrote down about its deploy: `worker_name`, `version_id`. */
+function deployed(record) {
+  if (!existsSync(record)) return null;
+  const lines = readFileSync(record, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return lines.find((line) => line.type === "deploy") ?? null;
+}
 
 /** Builds as a deploy would, without a login, and gives the bindings. */
 function build(worker, dir, vars, temp) {
   const file = join(temp, "upload.form");
-  const done = wrangler(["deploy", "--dry-run", "--outfile", file, ...envFlags(worker), ...varFlags(vars)], { cwd: dir });
+  const record = join(temp, "build.ndjson");
+  const done = wrangler(["deploy", "--dry-run", "--outfile", file, ...envFlags(worker), ...varFlags(vars)], { cwd: dir, env: { WRANGLER_OUTPUT_FILE_PATH: record } });
   if (!done.ok || !existsSync(file)) throw new Stop(`the build failed:\n${(done.err || done.out).trim().slice(-1500)}`);
   // Wrangler goes on after a field it does not know, and the binding is not there.
   if (/Unexpected fields found/i.test(done.out + done.err)) throw new Stop("wrangler.toml has a field that Wrangler does not know, and a binding would be lost");
+  const name = deployed(record)?.worker_name;
+  if (name !== worker.script) throw new Stop(`Wrangler would deploy ${name}, not ${worker.script}`);
   const bindings = builtBindings(readFileSync(file));
   for (const [name, value] of Object.entries(worker.must ?? {})) {
     const found = bindings.find((b) => b.name === name)?.text;
@@ -125,10 +148,12 @@ function printPlan(worker, o) {
 
 /** Stops when the address belongs to something else. Without a terminal Wrangler would replace it and not ask. */
 async function checkAddress(cloudflare, dns, worker) {
+  // Also proves, before anything changes, that this network lets the check ask the name servers.
+  const known = await dns.exists(worker.host);
   const domains = await cloudflare.domains();
   const owner = domains.get(worker.host) ?? null;
   if (owner !== null && owner !== worker.script) throw new Stop(`${worker.host} belongs to the Worker ${owner}. Take it away there first`);
-  if (owner === null && (await dns.exists(worker.host))) throw new Stop(`${worker.host} has a DNS record already, and the deploy would replace it. Look at it in the dashboard, and delete it when nothing needs it`);
+  if (owner === null && known) throw new Stop(`${worker.host} has a DNS record already, and the deploy would replace it. Look at it in the dashboard, and delete it when nothing needs it`);
   const lost = [...domains].filter(([host, script]) => script === worker.script && host !== worker.host).map(([host]) => host);
   if (lost.length > 0) throw new Stop(`${worker.script} also has the address ${lost.join(", ")}, and the deploy would take it away`);
   say(owner ? `  ${worker.host} belongs to ${worker.script}` : `  ${worker.host} is free`);
@@ -154,7 +179,11 @@ async function prepareDatabase(worker, repo, dir, have, o) {
   if (o.ask) {
     if (complete && !o.rotate) return { db: null, secrets: {} };
     const url = await ask(`${d.url}, the address of the database (libsql://... or https://...)`, { check: (v) => { try { endpoint(v); return null; } catch (e) { return e.message; } } });
-    return { db: null, secrets: { [d.url]: url, [d.token]: await ask(`${d.token}, its token`, { hidden: true }) } };
+    const token = await ask(`${d.token}, its token`, { hidden: true });
+    const refused = await probe({ url, token }, d.probe);
+    if (refused) throw new Stop(`the database does not do what the Worker needs: ${refused}. Are its tables there (${d.migrations ? join(worker.dir, d.migrations) : "azctl schema apply"})?`);
+    say("  the database does what the Worker needs");
+    return { db: null, secrets: { [d.url]: url, [d.token]: token } };
   }
   const db = openTurso(d.name);
   if (d.migrations) await migrate(db, join(dir, d.migrations));
@@ -168,18 +197,38 @@ async function prepareDatabase(worker, repo, dir, have, o) {
   const refused = await probe({ url: db.url, token }, d.probe);
   if (refused) throw new Stop(`the token with the rights ${flags.join(" ") || "all"} cannot do what the Worker does: ${refused}\nTry again with --full-access-token`);
   say("  the token for the Worker does what it must");
+  if (complete) say(`  the old token stays valid. When it leaked, end all tokens, and make a new one at once:\n    turso db tokens invalidate ${d.name} && scripts/workers/deploy.sh ${o.name} --rotate`);
   return { db, secrets: { [d.url]: db.url, [d.token]: token } };
 }
 
-async function ownSecrets(worker, have, o) {
+/** A key that DNS providers would refuse from the first minute does not go live. */
+async function checkSignerKey(key, dns, replaces) {
+  if (isPublishedKey(key)) throw new Stop("this is the throw-away key of the tests. It is printed in the repository, so everybody could sign with it");
+  const records = replaces ? await dns.txt(`${KEY_NAME}.${ZONE}`) : null;
+  if (!records) return;
+  let published;
+  try {
+    published = keyOfRecords(records);
+  } catch {
+    return; // records that nobody can read protect nothing
+  }
+  if (!published.equals(publicOf(key))) {
+    throw new Stop(`the records of ${KEY_NAME}.${ZONE} hold another key than the keychain of this Mac, and the live Worker signs already. With this key every link would be refused.\nDeploy from the Mac that has the right key. To change the key on purpose: npx wrangler@4.168.0 secret delete SIGNER_KEY_V1 --name azlin-workspace-signer, then deploy, then replace the records`);
+  }
+}
+
+async function ownSecrets(worker, have, o, dns) {
   const secrets = {};
   for (const secret of worker.secrets ?? []) {
     if (o.ask) {
-      if (!have.includes(secret.name)) secrets[secret.name] = await ask(secret.name, { hidden: true });
+      if (have.includes(secret.name)) continue;
+      secrets[secret.name] = await ask(secret.name, { hidden: true });
+      if (secret.from === "signer-key") await checkSignerKey(secrets[secret.name], dns, false);
     } else if (secret.from === "signer-key") {
       // Sent with every deploy: the check compares the signature with it.
       secrets[secret.name] = signerKey({ create: !have.includes(secret.name) });
       if (secrets[secret.name] === null) throw new Stop("the Worker has a key, and the keychain of this Mac has none. Deploy from the Mac that made it");
+      await checkSignerKey(secrets[secret.name], dns, have.includes(secret.name));
     } else if (!have.includes(secret.name)) {
       const entry = `${worker.script}/${secret.name}`;
       let value = keychainGet(entry);
@@ -205,10 +254,11 @@ function prepareBucket(worker, cloudflare) {
 }
 
 /** Asks the live address until the new version answers. */
-async function waitFor(send, worker, release, limit) {
+async function waitFor(send, worker, release, limit, goOn) {
   const until = Date.now() + limit;
   let last = "";
   for (let n = 0; ; n += 1) {
+    goOn();
     try {
       const answer = await send(worker.health, { timeout: 10_000 });
       last = `HTTP ${answer.status}`;
@@ -230,8 +280,9 @@ async function waitFor(send, worker, release, limit) {
 }
 
 /** The check of the Worker, up to three times: for a moment some requests still reach the version before. */
-async function runCheck(worker, context, tries) {
+async function runCheck(worker, context, tries, goOn = () => {}) {
   for (let n = 1; ; n += 1) {
+    goOn();
     const todo = [];
     try {
       await worker.check({ say, ...context, todo: (line) => todo.push(line) });
@@ -313,6 +364,20 @@ async function deploy(o, repo, dir, temp) {
   for (const change of changes) say(`  ${change}`);
   say(`  ${built.length} bindings, none lost`);
 
+  // What works now must work afterwards: a point that is still open is no reason to go back, a point that was closed is.
+  const send = openClient(`https://${worker.host}`, { dns });
+  let nothingOpen = false;
+  if (before) {
+    step("The live version, before");
+    try {
+      const open = await runCheck(worker, { send, db: null, dns, secrets: {}, local: false, say: () => {} }, 2);
+      nothingOpen = open.length === 0;
+      say(nothingOpen ? "  passes its check" : `  passes its check, and this is open: ${open[0]}`);
+    } catch (error) {
+      say(`  does not pass its check: ${error.message}`);
+    }
+  }
+
   const have = before ? await cloudflare.secrets(worker.script) : [];
   let db = null;
   let secrets = {};
@@ -321,7 +386,7 @@ async function deploy(o, repo, dir, temp) {
     ({ db, secrets } = await prepareDatabase(worker, repo, dir, have, o));
   }
   if (worker.bucket) prepareBucket(worker, cloudflare);
-  Object.assign(secrets, await ownSecrets(worker, have, o));
+  Object.assign(secrets, await ownSecrets(worker, have, o, dns));
   const missing = secretNames.filter((s) => !have.includes(s) && !secrets[s]);
   if (missing.length > 0) throw new Stop(`the Worker still misses ${missing.join(", ")}`);
 
@@ -329,35 +394,35 @@ async function deploy(o, repo, dir, temp) {
   const record = join(temp, "deploy.ndjson");
   const names = Object.keys(secrets);
   if (names.length > 0) say(`  with the secrets ${names.join(", ")} (not shown)`);
-  const done = wrangler(
-    ["deploy", ...envFlags(worker), ...varFlags(vars), "--tag", commit.slice(0, 25), "--message", `deploy.sh ${name} ${release}`, ...(names.length > 0 ? ["--secrets-file", "/dev/stdin"] : [])],
-    { cwd: dir, cloudflare, input: names.length > 0 ? JSON.stringify(secrets) : "", env: { WRANGLER_OUTPUT_FILE_PATH: record } },
-  );
+  // From here every way out goes through `goBack`, or notes the version as good.
+  const hold = holdInterrupts();
   let version = null;
-  let failure = null;
-  if (!done.ok) failure = `Wrangler stopped:\n${(done.err || done.out).trim().slice(-1200)}`;
-  else {
-    const line = readFileSync(record, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === "deploy");
-    version = line?.version_id ?? null;
-    if (!version) failure = "Wrangler did not say which version it deployed";
-  }
-
   let todo = [];
-  if (!failure) {
+  try {
+    const done = wrangler(
+      ["deploy", ...envFlags(worker), ...varFlags(vars), "--tag", commit.slice(0, 25), "--message", `deploy.sh ${name} ${release}`, ...(names.length > 0 ? ["--secrets-file", "/dev/stdin"] : [])],
+      { cwd: dir, cloudflare, input: names.length > 0 ? JSON.stringify(secrets) : "", env: { WRANGLER_OUTPUT_FILE_PATH: record } },
+    );
+    if (!done.ok) throw new Error(`Wrangler stopped:\n${(done.err || done.out).trim().slice(-1200)}`);
+    const wrote = deployed(record);
+    version = wrote?.version_id ?? null;
+    if (!version) throw new Error("Wrangler did not say which version it deployed");
+    if (wrote.worker_name !== worker.script) throw new Error(`Wrangler deployed ${wrote.worker_name}, not ${worker.script}. Look at ${worker.host} in the dashboard`);
     say(`  version ${version}`);
+
     step("The check of the live Worker");
     if (!before) say("  a new address takes a few minutes: the DNS record and the certificate are being made");
-    try {
-      const send = openClient(`https://${worker.host}`, { dns, headers: worker.noRelease ? { "Cloudflare-Workers-Version-Overrides": `${worker.script}="${version}"` } : {} });
-      const now = await cloudflare.live(worker.script);
-      if (now !== version) throw new Error(`${now} is live, not the new version`);
-      await waitFor(send, worker, release, minutes(before ? 4 : 15));
-      todo = await runCheck(worker, { send, db, dns, secrets, local: false }, 3);
-    } catch (error) {
-      failure = error.message;
-    }
+    const now = await insist(() => cloudflare.live(worker.script));
+    if (now !== version) throw new Error(`${now} is live, not the new version`);
+    const client = worker.noRelease ? openClient(`https://${worker.host}`, { dns, headers: { "Cloudflare-Workers-Version-Overrides": `${worker.script}="${version}"` } }) : send;
+    await waitFor(client, worker, release, minutes(before ? 4 : 15), hold.goOn);
+    todo = await runCheck(worker, { send: client, db, dns, secrets, local: false }, 3, hold.goOn);
+    if (nothingOpen && todo.length > 0) throw new Error(`this worked before the deploy, and does not now: ${todo[0]}`);
+  } catch (error) {
+    return await goBack({ cloudflare, dns, worker, name, before, version, failure: error.message, db });
+  } finally {
+    hold.release();
   }
-  if (failure) return goBack({ cloudflare, dns, worker, name, before, failure, db });
 
   notes.addGood(name, { version, release, at: new Date().toISOString() });
   step("Done");
@@ -366,16 +431,20 @@ async function deploy(o, repo, dir, temp) {
   printTodo(todo);
 }
 
-/** After a failure: the version from before gets all requests again. */
-async function goBack({ cloudflare, dns, worker, name, before, failure, db }) {
+/** After a failure: the version from before gets all requests again. The last line always says what is live. */
+async function goBack({ cloudflare, dns, worker, name, before, version, failure, db }) {
   say(`\nThe deploy failed: ${failure}`);
-  const live = await cloudflare.live(worker.script);
+  const stuck = (error) => {
+    const command = before ? `--rollback --to ${before}` : "--check";
+    return new Stop(`it was not possible to go back: ${error.message}\nThe new version ${version ?? ""} is probably LIVE, and it did NOT pass the check. As soon as Cloudflare answers, run:\n  scripts/workers/deploy.sh ${name} ${command}`);
+  };
+  const live = await insist(() => cloudflare.live(worker.script)).catch((error) => Promise.reject(stuck(error)));
   if (live === before) throw new Stop(before ? `the version before (${before}) is still live. Nothing changed for anybody` : "nothing is live");
   if (!before) {
-    throw new Stop(`this was the first deploy of ${worker.script}, so there is no version to go back to. It stays at https://${worker.host}, and nothing uses that address yet.\nRun the command again, or look at it with: scripts/workers/deploy.sh ${name} --check`);
+    throw new Stop(`this was the first deploy of ${worker.script}, so there is no version to go back to. Version ${live} stays at https://${worker.host}. It did NOT pass the check, and nothing uses that address yet.\nRun the command again, or look at it with: scripts/workers/deploy.sh ${name} --check`);
   }
   step(`Going back to ${before}`);
-  await cloudflare.goTo(worker.script, before, "deploy.sh: the check of the new version failed");
+  await insist(() => cloudflare.goTo(worker.script, before, "deploy.sh: the check of the new version failed")).catch((error) => Promise.reject(stuck(error)));
   await sleep(15_000);
   try {
     await runCheck(worker, { send: openClient(`https://${worker.host}`, { dns }), db, dns, secrets: {}, local: false }, 3);
@@ -390,13 +459,16 @@ async function rollback(o) {
   const cloudflare = await openCloudflare();
   const live = await cloudflare.live(worker.script);
   if (!live) throw new Stop(`${worker.script} does not exist`);
-  const good = openNotes().good(name);
-  const target = o.to ?? good.find((g) => g.version !== live)?.version;
-  if (!target) throw new Stop(`no other version of ${name} passed the check on this computer. Name one: --to VERSION (npx wrangler@4.168.0 versions list --name ${worker.script})`);
+  const notes = openNotes();
+  const good = notes.good(name);
+  // The list has the newest first. Back is always older: a version that somebody left does not come again.
+  const target = o.to ?? good[good.findIndex((g) => g.version === live) + 1]?.version;
+  if (!target) throw new Stop(`no older version of ${name} passed the check on this computer. Name one: --to VERSION (npx wrangler@4.168.0 versions list --name ${worker.script})`);
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(target)) throw new Stop("a version looks like 01234567-89ab-cdef-0123-456789abcdef");
   if (target === live) throw new Stop(`${target} is live already`);
   say(`  live now: ${live}\n  going to: ${target}${good.some((g) => g.version === target) ? " (it passed the check)" : ""}`);
-  await cloudflare.goTo(worker.script, target, "deploy.sh --rollback");
+  await insist(() => cloudflare.goTo(worker.script, target, "deploy.sh --rollback"));
+  if (!o.to) notes.dropGood(name, live);
   await sleep(15_000);
   await check(o, cloudflare);
 }

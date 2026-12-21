@@ -8,6 +8,7 @@ import http from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { KIND, LIST_KEY, SCHEMA, makeBundle, objectKey } from "../../doc/workers/downloads/list.js";
 import { migrate } from "./database.mjs";
 import { openClient } from "./net.mjs";
 import { Stop, WRANGLER, say, step, wrangler } from "./programs.mjs";
@@ -82,23 +83,27 @@ const freePort = () =>
     });
   });
 
-/** A list of two files for the downloads: one in the bucket, one only at the (local) release. */
-async function fillBucket(worker, dir, temp) {
+/** Two files for the downloads, one in the bucket and one only at the (local) release, and the list of them. */
+export function localFiles() {
   const inBucket = Buffer.from("the file of the bucket ".repeat(40_000));
   const atRelease = Buffer.from("the file of the release ".repeat(30_000));
-  const sha = (b) => createHash("sha256").update(b).digest("hex");
-  const files = {
-    "check/bucket.bin": { size: inBucket.length, sha256: sha(inBucket), r2: true },
-    "check/release.bin": { size: atRelease.length, sha256: sha(atRelease), r2: false, github: { repo: "fschutt/azul", tag: "check", name: "release.bin" } },
-  };
+  const entry = (bytes) => ({ size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+  const files = { "check/bucket.bin": entry(inBucket), "check/release.bin": entry(atRelease) };
+  const origins = { "check/bucket.bin": { r2: true }, "check/release.bin": { github: { repo: "fschutt/azul", tag: "check", name: "release.bin" } } };
+  const bundle = makeBundle(JSON.stringify({ kind: KIND, schema: SCHEMA, serial: 1, files }), Buffer.from("local"), origins);
+  return { inBucket, atRelease, bundle, key: objectKey(files["check/bucket.bin"].sha256) };
+}
+
+async function fillBucket(worker, dir, temp) {
+  const { inBucket, atRelease, bundle, key: object } = localFiles();
   const put = (key, bytes) => {
     const file = join(temp, "object");
     writeFileSync(file, bytes);
     const done = wrangler(["r2", "object", "put", `${worker.bucket}/${key}`, "--file", file, "--local", "--persist-to", join(temp, "state")], { cwd: dir });
     if (!done.ok) throw new Stop(`the local bucket did not take ${key}: ${(done.err || done.out).slice(-400)}`);
   };
-  put(`sha256/${sha(inBucket)}`, inBucket);
-  put("list/current.json", JSON.stringify({ list: JSON.stringify({ schema: 1, serial: 1, files }), sig: "Y2hlY2s=" }));
+  put(object, inBucket);
+  put(LIST_KEY, bundle);
   // The release: it redirects to another path, like GitHub does, and says who it is in its headers.
   const release = http.createServer((req, res) => {
     if (req.url === "/fschutt/azul/releases/download/check/release.bin") return res.writeHead(302, { Location: "/asset" }).end();
@@ -114,10 +119,10 @@ async function fillBucket(worker, dir, temp) {
 /** Starts the Worker in workerd and runs `use(address)`. */
 async function inWorkerd(worker, dir, temp, vars, use) {
   const port = await freePort();
-  const args = ["--yes", WRANGLER, "dev", "--port", String(port), "--ip", "127.0.0.1", "--inspector-port", "0", "--persist-to", join(temp, "state"), "--show-interactive-dev-session=false", ...(worker.env ? ["--env", worker.env] : [])];
+  const args = ["--yes", WRANGLER, "dev", "--port", String(port), "--ip", "127.0.0.1", "--inspector-port", "0", "--persist-to", join(temp, "state"), "--show-interactive-dev-session=false", "--env", worker.env ?? ""];
   for (const [k, v] of Object.entries(vars)) args.push("--var", `${k}:${v}`);
   // A group of its own, so that npx, Wrangler and workerd all end with it.
-  const child = spawn("npx", args, { cwd: dir, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false", NO_COLOR: "1", CI: "1", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false" } });
+  const child = spawn("npx", args, { cwd: dir, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false", NO_COLOR: "1", CI: "1", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false", CLOUDFLARE_ENV: undefined, WRANGLER_CI_OVERRIDE_NAME: undefined } });
   let log = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (d) => (log = (log + d).slice(-20_000)));
   const ended = new Promise((done) => child.on("exit", done));

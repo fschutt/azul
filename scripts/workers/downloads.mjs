@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { KIND, LIST_KEY, SCHEMA, isPath, objectKey, parseRepos, problems } from "../../doc/workers/downloads/list.js";
+import { KIND, LIST_KEY, SCHEMA, isPath, makeBundle, objectKey, originProblems, parseRepos, problems, readBundle } from "../../doc/workers/downloads/list.js";
 import { openCloudflare } from "./cloudflare.mjs";
 import { openClient, openDns } from "./net.mjs";
 import { Stop, run, say, step, wrangler } from "./programs.mjs";
@@ -41,6 +41,7 @@ const matcher = (pattern) => new RegExp(`^${pattern.split("*").map((p) => p.repl
 function make(folder) {
   const { sources } = JSON.parse(readFileSync(join(FOLDER, "sources.json"), "utf8"));
   const files = {};
+  const origins = {};
   const known = new Map();
   for (const source of sources) {
     const key = `${source.repo}@${source.tag}`;
@@ -57,13 +58,14 @@ function make(folder) {
       const hash = /^sha256:([0-9a-f]{64})$/.exec(digest ?? "")?.[1];
       if (state !== "uploaded" || !hash) throw new Stop(`${path}: the release has no finished file with a SHA-256`);
       if (!isPath(path)) throw new Stop(`${path}: the Worker does not take this name`);
-      files[path] = { size, sha256: hash, r2: size <= MAX_OBJECT, github: { repo: source.repo, tag: source.tag, name } };
+      files[path] = { size, sha256: hash };
+      origins[path] = { r2: size <= MAX_OBJECT, github: { repo: source.repo, tag: source.tag, name } };
     }
     say(`  ${source.app}: ${chosen.length} files of ${key}`);
   }
   // The time in seconds: a later list always has a higher number.
   const list = { kind: KIND, schema: SCHEMA, serial: Math.floor(Date.now() / 1000), files: Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))) };
-  const wrong = problems(list, repos());
+  const wrong = [...problems(list), ...originProblems(list, origins, repos())];
   if (wrong.length > 0) throw new Stop(wrong.join("\n"));
   const file = join(folder, "list.json");
   if (existsSync(file)) throw new Stop(`${file} exists. Name a new folder`);
@@ -71,8 +73,9 @@ function make(folder) {
   if (text.length > MAX_LIST) throw new Stop("the list is larger than what azlin_verify reads (1 MiB)");
   mkdirSync(folder, { recursive: true });
   writeFileSync(file, text);
-  const entries = Object.values(files);
-  say(`\n${file}: ${entries.length} files, ${(entries.filter((f) => f.r2).reduce((n, f) => n + f.size, 0) / 1e9).toFixed(2)} GB for the bucket`);
+  writeFileSync(join(folder, "origins.json"), `${JSON.stringify(origins, null, 1)}\n`);
+  const size = Object.entries(files).filter(([path]) => origins[path].r2).reduce((n, [, f]) => n + f.size, 0);
+  say(`\n${file}: ${Object.keys(files).length} files, ${(size / 1e9).toFixed(2)} GB for the bucket`);
   say(`Sign it now: the signature goes into ${file}.sig`);
 }
 
@@ -85,16 +88,25 @@ function verifySignature(file, sig, o) {
 
 function readList(text) {
   const list = JSON.parse(text);
-  const wrong = problems(list, repos());
+  const wrong = problems(list);
   if (wrong.length > 0) throw new Stop(wrong.join("\n"));
   return list;
 }
 
-async function liveClient(nameServers = NAME_SERVERS) {
-  const dns = await openDns(nameServers);
+async function liveClient() {
+  const dns = await openDns(NAME_SERVERS);
   const host = WORKERS.downloads.host;
   if (!(await dns.exists(host))) throw new Stop(`https://${host} is not online yet. First: scripts/workers/deploy.sh downloads`);
   return openClient(`https://${host}`, { dns });
+}
+
+/** The object the Worker reads now, or null when there is none. Any other failure stops: it must not look like an empty bucket. */
+function currentBundle(cloudflare, temp) {
+  const file = join(temp, "current.json");
+  const got = wrangler(["r2", "object", "get", `${WORKERS.downloads.bucket}/${LIST_KEY}`, "--file", file, "--remote"], { cwd: FOLDER, cloudflare });
+  if (got.ok) return readBundle(readFileSync(file, "utf8"), repos());
+  if (/specified key does not exist/i.test(got.out + got.err)) return null;
+  throw new Stop(`the bucket did not give the list:\n${(got.err || got.out).trim().slice(-600)}\nIs the Worker deployed? scripts/workers/deploy.sh downloads`);
 }
 
 async function upload(folder, o, temp) {
@@ -105,19 +117,19 @@ async function upload(folder, o, temp) {
   verifySignature(file, sig, o);
   const text = readFileSync(file, "utf8");
   const list = readList(text);
-  const wanted = Object.entries(list.files).filter(([, f]) => f.r2);
+  const origins = JSON.parse(readFileSync(join(folder, "origins.json"), "utf8"));
+  const wrong = originProblems(list, origins, repos());
+  if (wrong.length > 0) throw new Stop(wrong.join("\n"));
+  const wanted = Object.entries(list.files).filter(([path]) => origins[path].r2 === true);
 
   if (o["dry-run"]) {
     for (const [path, f] of wanted) say(`  would put ${path} (${f.size} bytes)`);
     return say("\nNothing was changed.");
   }
   const cloudflare = await openCloudflare();
-  const send = await liveClient(cloudflare.nameServers);
-  const answer = await send("/dl/list.json");
-  if (answer.status !== 200 && answer.status !== 404) throw new Stop(`the live list cannot be read: ${answer.status}`);
-  const live = answer.status === 200 ? answer.json : null;
+  const live = currentBundle(cloudflare, temp);
   if (live && live.serial >= list.serial) throw new Stop(`the live list has the number ${live.serial}, this one ${list.serial}: it is not newer`);
-  const there = new Set(o.all || !live ? [] : Object.values(live.files).filter((f) => f.r2).map((f) => f.sha256));
+  const there = new Set(o.all || !live ? [] : [...live.files.values()].filter((f) => f.r2).map((f) => f.sha256));
 
   step("The files");
   const put = (key, path, type) => {
@@ -129,7 +141,7 @@ async function upload(folder, o, temp) {
       say(`  ${path}: there already`);
       continue;
     }
-    const { repo, tag, name } = f.github;
+    const { repo, tag, name } = origins[path].github;
     const got = run("gh", ["release", "download", tag, "--repo", repo, "--pattern", name, "--dir", temp, "--clobber"]);
     if (!got.ok) throw new Stop(`${path}: ${got.err.trim().slice(0, 300)}`);
     const local = join(temp, name);
@@ -142,7 +154,7 @@ async function upload(folder, o, temp) {
 
   step("The list");
   const bundle = join(temp, "bundle.json");
-  writeFileSync(bundle, JSON.stringify({ list: text, sig: readFileSync(sig).toString("base64") }));
+  writeFileSync(bundle, makeBundle(text, readFileSync(sig), origins));
   // First under its number, to have it later, then in the place the Worker reads.
   put(`list/${list.serial}.json`, bundle, "application/json");
   put(LIST_KEY, bundle, "application/json");
