@@ -666,7 +666,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             let (new_name, old_name) = (format!("v{version}"), version_word(old_number));
             if result != exit::OK {
                 remember(job, target, standing, err);
-                return not_everywhere(host, &scope, out).map(|()| result);
+                return not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {version}"), scoped, out).map(|()| result);
             }
             say(
                 out,
@@ -2222,7 +2222,8 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     let aims = aims_of("deploy", parsed, &home)?;
     let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old, percent }], false, out, err)?;
     if status != exit::OK && parsed.value("out").is_none() {
-        return not_everywhere(&host, &scope_words(told), out).map(|()| status);
+        let version = new_number.map_or_else(String::new, |number| format!(" --version {number}"));
+        return not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, out).map(|()| status);
     }
     if parsed.value("out").is_none() {
         let version = |number: Option<u64>| number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"));
@@ -2245,10 +2246,15 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
 }
 
 /// What is said when a rollout or a rollback did not reach every server. The sentence of one that did (`everybody is back on v3`) would be
-/// read in the middle of an incident, while the servers that refused still show the version that has to go.
-fn not_everywhere(host: &str, scope: &str, out: &mut dyn Write) -> Result<(), Failure> {
+/// read in the middle of an incident, while the servers that refused still show the version that has to go. `again` is the command for one
+/// of them: the same command for the whole network is refused from now on, because its servers do not agree.
+fn not_everywhere(host: &str, again: &str, parsed: &Parsed, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("{host}: not done on every server. The ones named above show what they showed before\n"))?;
-    next_line(out, &format!("azproxy site list{scope}"))
+    if parsed.value("network").is_some() {
+        next_line(out, &format!("{again} --proxy NAME   (once for each server named above)"))
+    } else {
+        next_line(out, &format!("azproxy site list{}", scope_words(parsed)))
+    }
 }
 
 fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -2267,7 +2273,7 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     let aims = aims_of("rollback", parsed, &home)?;
     let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old: Some(old), percent: 0 }], false, out, err)?;
     if status != exit::OK && parsed.value("out").is_none() {
-        return not_everywhere(&host, &scope_words(told), out).map(|()| status);
+        return not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, out).map(|()| status);
     }
     if parsed.value("out").is_none() {
         say(out, &format!("{}\n", back.words(&host)))?;

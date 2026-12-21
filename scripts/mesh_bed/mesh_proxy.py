@@ -479,9 +479,9 @@ def t_rollback(rows):
     got = state(MAIN)
     last = next((l.strip() for l in out.splitlines() if l.startswith(MAIN)), "")
     rows.add("a rollback while one server is not reached", "the others go back; the command does not say that everybody is back", f"exit {code}; {got}; it says: {last[:200]}", "everybody is back" not in out and code != 0 and got["n1"] == got["n3"] != f"mesh v{v}")
-    code, out = az("rollback", "--site", MAIN, "--network", "bed", may_fail=True)
-    same = until(lambda: len(set(state(MAIN).values())) == 1, 30)
-    rows.add("the same command again when the server is there", "all three on the old version", f"exit {code}: {state(MAIN)}: {next((l.strip() for l in out.splitlines() if l.startswith(MAIN) or 'rollback:' in l), '')[:200]}", same is not None and set(state(MAIN).values()) != {f"mesh v{v}"})
+    code, out = az("rollback", "--site", MAIN, "--proxy", "n2", may_fail=True)
+    same = until(lambda: len(set(state(MAIN).values())) == 1, 20)
+    rows.add("rollback --proxy n2 when it is there again", "all three on the old version", f"exit {code}: {state(MAIN)}", same is not None and set(state(MAIN).values()) != {f"mesh v{v}"})
 
 
 def t_strangers(rows):
