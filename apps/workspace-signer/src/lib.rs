@@ -35,6 +35,8 @@ mod http_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
+mod policy_vectors_tests;
+#[cfg(test)]
 mod rs256_fixed_keys_tests;
 #[cfg(test)]
 mod rs256_tests;

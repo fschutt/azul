@@ -96,7 +96,7 @@ done
 BT="$ANDROID_HOME/build-tools/34.0.0"
 PLATFORM="$ANDROID_HOME/platforms/android-34"
 
-for need in "$BT/aapt2" "$BT/zipalign" "$BT/apksigner" "$PLATFORM/android.jar"; do
+for need in "$BT/aapt" "$BT/aapt2" "$BT/zipalign" "$BT/apksigner" "$PLATFORM/android.jar"; do
     [[ -e "$need" ]] || { echo "missing $need — run sdkmanager 'build-tools;34.0.0' 'platforms;android-34'" >&2; exit 3; }
 done
 
@@ -384,12 +384,13 @@ echo "==> add lib/$ABI/*.so to APK"
 # stripped it, shipping the .so at <abi>/... where Android never looks —
 # every published APK crashed on launch with "Unable to find native
 # library" while installing fine (install does not read native lib paths).
-zip -r base.apk "lib/$ABI/" >/dev/null
+# aapt (build-tools) adds the files: a host needs no zip program.
+"$BT/aapt" add base.apk "lib/$ABI/"*.so >/dev/null
 
 # Ship classes.dex inside the APK (at the root, where Android expects it).
 if [[ -n "$DEX_FILE" ]]; then
     echo "==> add classes.dex to APK"
-    ( cd dex && zip -r ../base.apk classes.dex >/dev/null )
+    ( cd dex && "$BT/aapt" add ../base.apk classes.dex >/dev/null )
 fi
 
 echo "==> zipalign"
@@ -417,7 +418,8 @@ if [[ ! -f "$KS" ]]; then
 fi
 
 echo "==> apksigner sign"
-"$BT/apksigner" sign \
+# v2 alone. No v1 (JAR) signature: it stands inside the ZIP, minSdk 24 reads none, and scripts/android/release_sign.py replaces only the signing block.
+"$BT/apksigner" sign --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false \
     --ks "$KS" --ks-key-alias androiddebugkey \
     --ks-pass pass:android \
     aligned.apk

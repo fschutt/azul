@@ -366,7 +366,7 @@ class BuildScriptTest(unittest.TestCase):
     def test_the_android_script_puts_the_library_in_the_folder_of_the_abi_under_the_name_the_app_looks_for(self):
         text = (ROOT / "scripts" / "build-android.sh").read_text(encoding="utf-8")
         self.assertIn('cp "$AZ_ANDROID_LOCALAI_RUNTIME" "$BUILD_DIR/lib/$ABI/libazul_localai_candle.so"', text)
-        self.assertLess(text.index("AZ_ANDROID_LOCALAI_RUNTIME\" \"$BUILD_DIR"), text.index('zip -r base.apk "lib/$ABI/"'))
+        self.assertLess(text.index("AZ_ANDROID_LOCALAI_RUNTIME\" \"$BUILD_DIR"), text.index('"$BT/aapt" add base.apk "lib/$ABI/"'))
 
     def test_the_ios_script_puts_the_library_in_frameworks_and_signs_it_before_the_app(self):
         text = (ROOT / "scripts" / "build-ios.sh").read_text(encoding="utf-8")

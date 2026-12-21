@@ -359,6 +359,15 @@ test("only POST and OPTIONS on /subscribe are served", async () => {
   }
 });
 
+test("the health answer names the deploy and asks no database", async () => {
+  const { status, json, response } = await call(new Request("https://notify.example.workers.dev/health"), env({ RELEASE: "abc-1" }));
+  assert.equal(status, 200);
+  assert.deepEqual(json, { ok: true, service: "notify", release: "abc-1" });
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), null);
+  assert.equal(fake.requests.length, 0);
+  assert.equal((await call(new Request("https://notify.example.workers.dev/health", { method: "POST" }))).status, 404);
+});
+
 // ---- a plain HTML form ----------------------------------------------------------------------
 
 test("a plain form signup is stored and redirected to the form page", async () => {

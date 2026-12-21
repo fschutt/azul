@@ -14,9 +14,9 @@ import java.util.ArrayList;
  * a read grant, and no FLAG_ACTIVITY_NEW_TASK (the activity of the receiving app starts in the task of the sender unless its
  * launch mode says otherwise: the proof that it does not start a second copy of the app).
  *
- *   am start -n com.azul.sharelab/.SendActivity --es to com.azul.AzSelfTest --es action VIEW --es docs hello.md [--es mime text/markdown]
- *   am start -n com.azul.sharelab/.SendActivity --es to com.azul.AzSelfTest --es action SEND_MULTIPLE --es docs hello.md,plain.txt
- *   am start -n com.azul.sharelab/.SendActivity --es to com.azul.AzSelfTest --es action EDIT --es docs edit.md --es mime text/markdown   (with a write grant)
+ *   am start -n com.azul.sharelab/.SendActivity --es to io.azlin.selftest --es action VIEW --es docs hello.md [--es mime text/markdown]
+ *   am start -n com.azul.sharelab/.SendActivity --es to io.azlin.selftest --es action SEND_MULTIPLE --es docs hello.md,plain.txt
+ *   am start -n com.azul.sharelab/.SendActivity --es to io.azlin.selftest --es action EDIT --es docs edit.md --es mime text/markdown   (with a write grant)
  *   (--ez newtask true adds FLAG_ACTIVITY_NEW_TASK; --es text 'a line' adds EXTRA_TEXT; --es link 'https://example.org/x' for a link)
  */
 public final class SendActivity extends Activity {
