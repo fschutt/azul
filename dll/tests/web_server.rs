@@ -6,9 +6,10 @@
 
 use std::{
     collections::HashMap,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -459,4 +460,112 @@ fn the_paths_of_the_config_are_the_files_that_are_read() {
     assert!(WebTls::of(&config, 0).is_err());
     let config = parse_web_config("web://127.0.0.1:0").unwrap();
     assert!(WebTls::of(&config, 0).unwrap().is_none());
+}
+
+/// The address of the app that [`the_app`] runs as, in the environment of its process.
+static APP_ADDRESS: &str = "AZUL_WEB_SERVER_TEST_ADDRESS";
+
+extern "C" fn state_as_json(_: RefAny) -> azul_core::json::Json {
+    azul_core::json::Json::integer(0)
+}
+
+/// No test: a whole app on the web backend, as `App::run` starts it, in a process of its own.
+#[test]
+#[ignore = "the program that the tests of a start run"]
+fn the_app() {
+    let address = std::env::var(APP_ADDRESS).expect("started by a test");
+    let mut data = RefAny::new(0u32);
+    data.set_serialize_fn(state_as_json as usize);
+    let window = azul_layout::window_state::WindowCreateOptions::create(
+        layout as azul_core::callbacks::LayoutCallbackType,
+    );
+    let config = parse_web_config(&address).unwrap();
+    let ended = azul::web::run_web(data, AppConfig::create(), Arc::default(), None, window, config);
+    panic!("the server ended: {ended:?}");
+}
+
+/// The process of [`the_app`], ended with the test.
+struct App(Child);
+
+impl App {
+    fn start(address: &str) -> Self {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "the_app", "--nocapture"])
+            .env(APP_ADDRESS, address)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self(child)
+    }
+
+    /// What the app says until a line holds `until`, or until it ends.
+    fn said(&mut self, until: &str) -> String {
+        let mut said = String::new();
+        for line in BufReader::new(self.0.stderr.as_mut().unwrap()).lines() {
+            let line = line.unwrap();
+            said.push_str(&line);
+            said.push('\n');
+            if line.contains(until) {
+                break;
+            }
+        }
+        said
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn free_port() -> SocketAddr {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+}
+
+#[test]
+fn an_app_with_a_certificate_answers_over_https() {
+    let files = Files::new("app");
+    let pki = long(&["example.test"], 1);
+    files.put(&pki);
+    let at = free_port();
+    let mut app = App::start(&format!(
+        "web://{at}?tls_cert={}&tls_key={}",
+        files.cert().display(),
+        files.key().display()
+    ));
+    let said = app.said("Listening on");
+    assert!(said.contains(&format!("Listening on https://{at}")), "{said}");
+    let mut stream = (0..200)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            TcpStream::connect(at).ok()?;
+            secure(at, &pki, "example.test").ok()
+        })
+        .expect("the server answers");
+    let (head, body) = ask(&mut stream, &get("example.test"));
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(String::from_utf8_lossy(&body).contains("<html"), "a page of the app");
+}
+
+/// The start ends with an error and an exit code, before anything listens.
+#[test]
+fn an_app_with_a_certificate_that_cannot_be_used_does_not_start() {
+    let files = Files::new("app-refused");
+    files.put(&long(&["example.test"], 1));
+    std::fs::write(files.key(), &long(&["example.test"], 9).key_pem).unwrap();
+    let at = free_port();
+    let mut app = App::start(&format!(
+        "web://{at}?tls_cert={}&tls_key={}",
+        files.cert().display(),
+        files.key().display()
+    ));
+    let said = app.said("does not start");
+    assert!(said.contains("the private key is not the key of the certificate"), "{said}");
+    assert!(!said.contains("Listening"), "{said}");
+    assert_eq!(app.0.wait().unwrap().code(), Some(1));
+    assert!(TcpStream::connect(at).is_err(), "nothing listens");
 }
