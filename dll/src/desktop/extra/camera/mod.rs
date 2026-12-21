@@ -8,6 +8,9 @@
 
 #[cfg(all(target_os = "android", feature = "ndk-sys"))]
 mod android;
+/// Which camera, which size, how far to turn: the Android backend's arithmetic.
+#[cfg(any(test, all(target_os = "android", feature = "ndk-sys")))]
+mod geometry;
 /// TCC authorization gate shared by the AVFoundation camera + mic backends
 /// and the macOS permission manager (`extra/permission/macos.rs`).
 #[cfg(all(

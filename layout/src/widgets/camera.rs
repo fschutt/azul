@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 
 use azul_core::{
     callbacks::Update,
-    camera::CameraConfig,
+    camera::{CameraConfig, CameraFacing},
     dom::{ComponentEventFilter, DatasetMergeCallbackType, Dom, EventFilter},
     refany::{OptionRefAny, RefAny},
     resources::{ImageRef, RawImageFormat},
@@ -51,6 +51,8 @@ use crate::{
 struct CameraThreadInit {
     /// Camera device index.
     index: u32,
+    /// The side asked for (`CameraConfig::facing`).
+    facing: CameraFacing,
     /// Requested frame rate (0 = backend default).
     fps: u32,
     /// The size to capture when nothing else is known (`frame_dims`).
@@ -71,6 +73,7 @@ impl CameraThreadInit {
     const fn sized(width: u32, height: u32) -> Self {
         Self {
             index: 0,
+            facing: CameraFacing::Back,
             fps: 0,
             width,
             height,
@@ -350,6 +353,7 @@ extern "C" fn camera_on_after_mount(mut data: RefAny, mut info: CallbackInfo) ->
         let (width, height) = frame_dims(&s.config);
         CameraThreadInit {
             index: 0,
+            facing: s.config.facing,
             fps: s.config.fps,
             width,
             height,
@@ -408,19 +412,26 @@ extern "C" fn camera_worker(mut init: RefAny, mut sender: ThreadSender, mut recv
     let (targets, session) = match init.downcast_ref::<CameraThreadInit>() {
         Some(i) => (
             i.targets.clone(),
-            camera_session(i.index, i.fps, (i.width, i.height), i.floor, i.format),
+            camera_session((i.index, i.facing), i.fps, (i.width, i.height), i.floor, i.format),
         ),
         None => (
             CaptureTargets::default(),
-            camera_session(0, 0, (640, 480), None, RawImageFormat::BGRA8),
+            camera_session(
+                (0, CameraFacing::Back),
+                0,
+                (640, 480),
+                None,
+                RawImageFormat::BGRA8,
+            ),
         ),
     };
     run_capture_loop(session, targets, &mut sender, &mut recv);
 }
 
-/// The camera's capture session: platform backend + colour-cycle fallback.
+/// The camera's capture session: platform backend + colour-cycle fallback. A person's own picture
+/// (the front camera) stands in the tile as in a mirror.
 fn camera_session(
-    index: u32,
+    (index, facing): (u32, CameraFacing),
     fps: u32,
     fallback: (u32, u32),
     floor: Option<(u32, u32)>,
@@ -431,6 +442,7 @@ fn camera_session(
         test_pattern: test_pattern_vtable(TestPattern::ColourCycle),
         request: CaptureRequest {
             index,
+            facing,
             window: 0,
             width: 0,
             height: 0,
@@ -444,6 +456,7 @@ fn camera_session(
         floor,
         fallback,
         writeback: camera_writeback,
+        mirror_preview: facing == CameraFacing::Front,
         resample: frame_resampler(),
         reopen_cooldown_ms: REOPEN_COOLDOWN_MS,
     }

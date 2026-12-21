@@ -40,6 +40,8 @@ pub(crate) enum ChunkError {
 pub(crate) struct H264Index {
     pub width: u32,
     pub height: u32,
+    /// Quarter turns clockwise that put a decoded picture upright ([`quarters_of`]).
+    pub quarters: u8,
     pub fps: f32,
     pub sps: Vec<u8>,
     pub pps: Vec<u8>,
@@ -111,10 +113,11 @@ impl H264Index {
                 track.frame_rate() as f32,
                 !track.trafs.is_empty(),
                 table,
+                quarters_of(track.trak.tkhd.matrix.a, track.trak.tkhd.matrix.b),
             ));
             break;
         }
-        let (track_id, width, height, sps, pps, sample_count, timescale, fps, fragmented, table) =
+        let (track_id, width, height, sps, pps, sample_count, timescale, fps, fragmented, table, quarters) =
             found.ok_or_else(|| String::from("no H.264/AVC video track in MP4"))?;
         if sps.is_empty() || pps.is_empty() {
             return Err(String::from("H.264 track has no SPS/PPS in its avcC box"));
@@ -147,6 +150,7 @@ impl H264Index {
             return Ok(H264Index {
                 width,
                 height,
+                quarters,
                 fps,
                 sps,
                 pps,
@@ -159,6 +163,7 @@ impl H264Index {
         Ok(H264Index {
             width,
             height,
+            quarters,
             fps,
             sps,
             pps,
@@ -344,6 +349,8 @@ pub struct DemuxedH264 {
     pub width: u32,
     /// Coded picture height in pixels.
     pub height: u32,
+    /// Quarter turns clockwise that put a decoded picture upright ([`quarters_of`]).
+    pub quarters: u8,
     /// Nominal frame rate (fps), best-effort from the track.
     pub fps: f32,
     /// Sequence parameter set (raw NAL bytes, no start code).
@@ -384,10 +391,11 @@ pub fn demux_mp4_h264(mp4_bytes: &[u8]) -> Result<DemuxedH264, String> {
             track.sample_count(),
             track.timescale(),
             track.frame_rate() as f32,
+            quarters_of(track.trak.tkhd.matrix.a, track.trak.tkhd.matrix.b),
         ));
         break;
     }
-    let (track_id, width, height, sps, pps, sample_count, timescale, fps) =
+    let (track_id, width, height, sps, pps, sample_count, timescale, fps, quarters) =
         found.ok_or_else(|| String::from("no H.264/AVC video track in MP4"))?;
     if sps.is_empty() || pps.is_empty() {
         return Err(String::from("H.264 track has no SPS/PPS in its avcC box"));
@@ -422,11 +430,21 @@ pub fn demux_mp4_h264(mp4_bytes: &[u8]) -> Result<DemuxedH264, String> {
     Ok(DemuxedH264 {
         width,
         height,
+        quarters,
         fps,
         sps,
         pps,
         chunks,
     })
+}
+
+/// The quarter turns clockwise a track's matrix (`tkhd`, its `a` and `b` in 16.16 fixed point) asks
+/// for: a phone held upright films with its sensor lying and writes a quarter turn here. An angle
+/// between two is the nearer quarter turn; a matrix of zeros turns nothing.
+fn quarters_of(a: i32, b: i32) -> u8 {
+    let degrees = f64::from(b).atan2(f64::from(a)).to_degrees();
+    #[allow(clippy::cast_possible_truncation)] // -180 to 180
+    azul_core::image_turn::quarter_turns(degrees.round() as i32)
 }
 
 /// Computes presentation timestamp in milliseconds from decode time, `ctts` offset, and `timescale`.
@@ -452,6 +470,46 @@ mod demux_tests {
                 0, 0, 0, 1, 0xDD, 0xEE, // second NAL
             ]
         );
+    }
+
+    /// A track's matrix as the phones write it: `[a b; c d]` with `1.0` as `0x10000`.
+    #[test]
+    fn a_tracks_matrix_says_how_the_picture_is_turned() {
+        const ONE: i32 = 0x1_0000;
+        for ((a, b), quarters) in [
+            ((ONE, 0), 0),
+            ((0, ONE), 1),
+            ((-ONE, 0), 2),
+            ((0, -ONE), 3),
+            ((0, 0), 0),
+            ((i32::MIN, 0), 2),
+            ((ONE, ONE / 100), 0),
+        ] {
+            assert_eq!(quarters_of(a, b), quarters, "{a:#x} {b:#x}");
+        }
+    }
+
+    /// A film whose track asks for a quarter turn is indexed and demuxed with it.
+    #[test]
+    fn a_film_made_upright_on_a_phone_names_its_quarter_turn() {
+        let mut file = twelve_frames();
+        let source = |file: &[u8]| {
+            let bytes: Arc<dyn ByteSource> =
+                Arc::new(crate::desktop::extra::byte_source::MemorySource::new(file.to_vec()));
+            H264Index::read(SourceReader::new(bytes, Wait::Yes), file.len() as u64).expect("indexed")
+        };
+        assert_eq!(source(&file).quarters, 0, "the muxer's own films are not turned");
+        // The matrix of the only track header (version 0: 40 bytes after the box's version).
+        let tkhd = file.windows(4).position(|w| w == b"tkhd").expect("a track header");
+        let at = tkhd + 4 + if file[tkhd + 4] == 1 { 52 } else { 40 };
+        assert_eq!(file[at..at + 4], [0, 1, 0, 0], "the matrix starts with 1.0");
+        file[at..at + 4].fill(0);
+        file[at + 4..at + 8].copy_from_slice(&[0, 1, 0, 0]);
+        file[at + 12..at + 16].copy_from_slice(&[0xff, 0xff, 0, 0]);
+        file[at + 16..at + 20].fill(0);
+        let index = source(&file);
+        assert_eq!((index.width, index.height, index.quarters), (320, 180, 1));
+        assert_eq!(demux_mp4_h264(&file).expect("demuxed").quarters, 1);
     }
 
     /// Verifies `ctts` composition offsets adjust presentation time relative to decode time for B-frames.

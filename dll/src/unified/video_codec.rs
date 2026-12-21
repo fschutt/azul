@@ -445,6 +445,9 @@ impl Mp4Demuxer {
     pub fn height(&self) -> u32 {
         0
     }
+    pub fn rotation(&self) -> u32 {
+        0
+    }
     pub fn fps(&self) -> f32 {
         0.0
     }

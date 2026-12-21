@@ -551,12 +551,12 @@ impl NotificationRecorder {
 
 /// Notifications with a delivery time ([`Notification::deliver_at`]) that the
 /// PROCESS keeps until they are due, for the backends that cannot schedule:
-/// freedesktop and the portal (neither has a delivery time), Android (until
-/// its alarm receiver exists) and the Windows balloon. The dll's service
+/// freedesktop and the portal (neither has a delivery time), the Windows balloon
+/// and an Android APK without the alarm receiver. The dll's service
 /// holds them here, wakes the run loop at the earliest due time and posts
 /// them through the backend then - so they show only while the app runs
-/// (`AzClock` stays resident on Linux for that). macOS / iOS and Windows toasts
-/// hand the time to the OS instead.
+/// (`AzClock` stays resident on Linux for that). macOS / iOS, Windows toasts and
+/// Android's alarms hand the time to the OS instead.
 ///
 /// One entry per id (scheduling an id again replaces it, as a post does),
 /// soonest first, bounded by [`ScheduledNotifications::MAX_HELD`].
