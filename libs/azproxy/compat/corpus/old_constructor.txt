@@ -1,0 +1,6 @@
+one:4
+square:4
+triangle:3
+hexagon:6
+triangle:3
+new way
