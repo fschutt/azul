@@ -2822,6 +2822,7 @@ azdrive-page-key-closed = Der Schlüsselbund ist geschlossen. Versuchen Sie es e
 azdrive-page-key-failed = Der Schlüsselbund ist fehlgeschlagen: { $why }
 azdrive-page-key-damaged = Der Eigentümerschlüssel im Schlüsselbund lässt sich nicht lesen: { $why } Er bleibt, wie er ist.
 azdrive-page-key-not-kept = Der neue Eigentümerschlüssel ließ sich nicht im Schlüsselbund behalten. Es wurde keine Seite gemacht.
+azdrive-page-key-not-shown = Der Schlüsselbund dieses Computers enthält den Eigentümerschlüssel und zeigt ihn gerade nicht. Vielleicht ist er gesperrt. Es wurden kein neuer Schlüssel und keine Seite gemacht.
 azdrive-page-old-key-file = Ein früheres azproxy hält den Eigentümerschlüssel in der Datei { $file }. Führen Sie dort einmal "azproxy package ORDNER DATEI.sdt" aus: Es verschiebt den Schlüssel in den Schlüsselbund. Versuchen Sie es dann erneut.
 azdrive-page-err-too-large = Der Ordner ist zu groß für eine Seite. { $detail } Die Kommandozeile von azproxy kann eine Grenze mit --limit anheben.
 azdrive-page-err-secret = Der Ordner enthält eine Datei, die wie ein Geheimnis aussieht. Nehmen Sie sie aus dem Ordner, oder tragen Sie ihren Pfad in die Erlaubnisliste (allow) von sdt.toml ein. { $detail }
