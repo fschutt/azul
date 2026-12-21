@@ -59,14 +59,11 @@ Event callbacks receive your `RefAny` state (see [architecture](../architecture.
 - `with_on_viewport_changed(data, cb)`: fires on pan/zoom with the updated [`MapViewport`].
 
 ```rust
-use azul::dom::MapPinTapCallback;
-use azul::option::OptionRefAny;
-
 let map = MapWidget::create(layer)
     .with_viewport(viewport)
     .with_on_pin_tap(
         state.clone(),
-        MapPinTapCallback { cb: on_pin_tap, callable: OptionRefAny::None },
+        on_pin_tap,
     )
     .dom();
 
@@ -104,7 +101,6 @@ to render dropped pins + a coordinate readout.
 By default, each map opens connections and worker threads independently. For persistent or multi-pane maps, share an `HttpClient` and `ThreadPool` created alongside app state by configuring `MapSetup` in `on_mount`:
 
 ```rust
-use azul::dom::MapMountCallback;
 use azul::http::{HttpClient, HttpClientConfig};
 use azul::task::ThreadPool;
 use azul::widgets::MapSetup;
@@ -120,7 +116,7 @@ let map = MapWidget::create(layer)
     .with_viewport(viewport)
     .with_on_mount(
         state.clone(),
-        MapMountCallback { cb: on_map_mount, callable: OptionRefAny::None },
+        on_map_mount,
     )
     .dom();
 
