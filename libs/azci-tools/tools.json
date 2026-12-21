@@ -3901,6 +3901,175 @@
         ],
         "expect": "cmake 4.5.1 a,b,c exec 0 child 42"
       }
+    },
+    {
+      "name": "wasix-m4",
+      "version": "1.4.21",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      },
+      "needed_by": "autoconf, bison and flex, which run m4 by name: GNU m4 1.4.21 built by libs/azci-tools/m4-wasix/build.sh. It has no mount of /bin, so /bin/sh of the shell package stays in place next to it (the registry package m4 hides it)",
+      "get": "build",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz",
+        "sha256": "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/m4-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "m4"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/m4\"",
+        "version = \"1.4.21\"",
+        "description = \"GNU m4 1.4.21 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/m4\" = \"m4\"",
+        "",
+        "[[module]]",
+        "name = \"m4\"",
+        "source = \"m4/bin/m4\"",
+        "",
+        "[[command]]",
+        "name = \"m4\"",
+        "module = \"m4\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "m4"
+      ],
+      "smoke": {
+        "entrypoint": "m4",
+        "mount_source": true,
+        "args": [
+          "/src/libs/azci-tools/m4-wasix/smoke.m4"
+        ],
+        "expect": "m4 42 b"
+      }
+    },
+    {
+      "name": "wasix-make",
+      "version": "4.4.1",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "e79e9c8a0c85d735ff98185918ec94ed7d175efc377012787aebcf3b80f0d90b"
+        }
+      },
+      "needed_by": "make steps of CI jobs: GNU make 4.4.1 built by libs/azci-tools/make-wasix/build.sh. It has no mount of /bin, so /bin/sh of the shell package stays in place next to it (the registry package make hides it)",
+      "get": "build",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz",
+        "sha256": "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/make-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "make"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/make\"",
+        "version = \"4.4.1\"",
+        "description = \"GNU make 4.4.1 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/make\" = \"make\"",
+        "",
+        "[[module]]",
+        "name = \"make\"",
+        "source = \"make/bin/make\"",
+        "",
+        "[[command]]",
+        "name = \"make\"",
+        "module = \"make\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"gmake\"",
+        "module = \"make\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "make",
+        "gmake"
+      ],
+      "smoke": {
+        "entrypoint": "make",
+        "mount_source": true,
+        "args": [
+          "-n",
+          "-f",
+          "/src/libs/azci-tools/make-wasix/smoke.mk"
+        ],
+        "expect": "echo made 42"
+      }
+    },
+    {
+      "name": "wasix-gawk",
+      "version": "5.4.2",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        }
+      },
+      "needed_by": "awk and gawk calls in CI scripts and configure: GNU awk 5.4.2 built by libs/azci-tools/gawk-wasix/build.sh, without MPFR, readline and extension libraries. It has no mount of /bin, so /bin/sh of the shell package stays in place next to it (the registry package gawk hides it)",
+      "get": "build",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/gawk/gawk-5.4.2.tar.xz",
+        "sha256": "b95e4909533b5f988c6b5e5539b3b3ddf76e7d7df02ca2e5b5b7d6f62db78e6a"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gawk-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "gawk"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/gawk\"",
+        "version = \"5.4.2\"",
+        "description = \"GNU awk 5.4.2 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/gawk\" = \"gawk\"",
+        "",
+        "[[module]]",
+        "name = \"gawk\"",
+        "source = \"gawk/bin/gawk\"",
+        "",
+        "[[command]]",
+        "name = \"gawk\"",
+        "module = \"gawk\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"awk\"",
+        "module = \"gawk\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "gawk",
+        "awk"
+      ],
+      "smoke": {
+        "entrypoint": "gawk",
+        "args": [
+          "BEGIN { n = split(\"a b c\", x); printf \"gawk %d %s\\n\", 6 * 7, toupper(x[n]) }"
+        ],
+        "expect": "gawk 42 C"
+      }
     }
   ]
 }
