@@ -195,6 +195,35 @@ fn a_preview_runs_on_its_own_copy_and_ends_when_nobody_asks_for_it() {
     runner.shutdown();
 }
 
+/// A machine that starts anew: the proxy announces the live version and right behind it the one of a preview link. The live one is not
+/// ready yet, and the preview worked on its database.
+#[test]
+fn a_preview_beside_a_live_version_that_is_still_starting_gets_its_own_copy() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let live = crate::mounts::live_folder(&rig.ctx.home, "blog.test", "db", 1, false);
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("data.txt"), "from before the restart").unwrap();
+    runner.add(plan_full(&rig, 1, Mode::Live, "memory_mb = 64", "", "")).unwrap();
+    runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    let host = |version: u64| runner.lookup("blog.test", Some(version)).unwrap().mounts().iter().find(|path| path.persist.is_some()).unwrap().host.clone();
+    assert_eq!((host(1), host(2)), (live, crate::mounts::preview_folder(&rig.ctx.home, "blog.test", 2, "db")));
+    assert_eq!(std::fs::read_to_string(host(2).join("data.txt")).unwrap(), "from before the restart");
+    runner.shutdown();
+}
+
+/// Before there is a live version the installer runs behind a preview link, and what it writes is the site.
+#[test]
+fn a_preview_of_a_site_that_was_never_live_works_on_the_folders_that_stay() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    runner.add(plan_full(&rig, 1, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    let preview = runner.lookup("blog.test", Some(1)).unwrap();
+    let host = preview.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.clone();
+    assert_eq!(host, crate::mounts::live_folder(&rig.ctx.home, "blog.test", "db", 1, false));
+    runner.shutdown();
+}
+
 #[test]
 fn the_state_and_the_log_of_an_unknown_site_are_404() {
     let rig = rig(test_limits());
