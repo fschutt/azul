@@ -235,26 +235,28 @@ pub fn remove_member(store: &Store, home: &Home, key: &str) -> Result<RemovedMem
     let mut list = signed.list.clone();
     let gone = list.remove(key)?;
     let committed = devices::commit(home, &owner, &list)?;
-    let relay = settings::load(store).relay;
-    let handed_to = if committed.list.devices.len() > 1 {
-        let identity = keys::load_or_create(home)?;
-        let skip = vec![identity.id_hex(), gone.id.clone()];
-        let remaining = committed.list.devices.iter().any(|d| !skip.contains(&d.id));
-        if remaining {
-            let rt = runtime()?;
-            rt.block_on(async {
-                let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
-                let pushed = client::push_list(&bound.endpoint, home, &committed, &skip).await;
-                bound.endpoint.close().await;
-                Ok::<_, String>(pushed)
-            })?
-        } else {
-            Vec::new()
-        }
-    } else {
+    // the member is out from here on: what fails now is told for each machine that still has the old list, never as a removal that failed
+    let founder = committed.list.devices.iter().find(|d| d.role == devices::ROLE_FOUNDER).map(|d| d.id.clone());
+    let others: Vec<String> = committed.list.devices.iter().filter(|d| Some(&d.id) != founder.as_ref()).map(|d| d.name.clone()).collect();
+    let handed_to = if others.is_empty() {
         Vec::new()
+    } else {
+        push_to_others(store, home, &committed, &gone.id).unwrap_or_else(|why| others.into_iter().map(|name| (name, Err(why.clone()))).collect())
     };
     Ok(RemovedMember { name: gone.name, id: gone.id, network: committed.list.name, epoch: committed.list.epoch, handed_to })
+}
+
+/// Hands the list to every member but this machine and `gone`: one outcome for each. `Err` when this machine cannot open a connection at all.
+fn push_to_others(store: &Store, home: &Home, signed: &devices::Signed, gone: &str) -> Result<Vec<(String, Result<(), String>)>, String> {
+    let relay = settings::load(store).relay;
+    let identity = keys::load_or_create(home)?;
+    let skip = vec![identity.id_hex(), gone.to_string()];
+    runtime()?.block_on(async {
+        let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
+        let pushed = client::push_list(&bound.endpoint, home, signed, &skip).await;
+        bound.endpoint.close().await;
+        Ok(pushed)
+    })
 }
 
 /// `azci network remove MACHINE [--json]`: the machine that holds the owner key takes a machine out of the list and hands the new list to the others.
@@ -489,7 +491,8 @@ fn direct_over_ssh(login: &str, port: u16, key: Option<&str>) -> Result<(Direct,
         return Err(format!("there is no key file {}", key.display()));
     }
     let host = login.split_once('@').map_or(login, |(_, host)| host).to_string();
-    let node = Node { name: host.clone(), login: login.to_string(), port, key, control: None, kex: crate::ssh_kex::Kex::of_this_computer(false)? };
+    let pins = Store::default_root().ok().and_then(|root| crate::node::pins_for(&root, login, port));
+    let node = Node { name: host.clone(), login: login.to_string(), port, key, control: None, pins, kex: crate::ssh_kex::Kex::of_this_computer(false)? };
     let out = node.azci(&["network".to_string(), "--json".to_string()]).stdin(std::process::Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
