@@ -151,7 +151,7 @@ StyleOverflowWrap::Anywhere // break anywhere to prevent overflow
 StyleOverflowWrap::BreakWord
 ```
 
-`hyphens: none | manual | auto` enables soft-hyphen breaking (`auto` uses hyphenation data for `hyphenation-language`).
+`hyphens: none | manual | auto` enables soft-hyphen breaking (`auto` uses the hyphenation data of the nearest `lang` attribute, or of `-azul-hyphenation-language` where it is set).
 
 ## Direction and writing mode
 
