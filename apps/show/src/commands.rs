@@ -163,6 +163,7 @@ pub fn save_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: u
     d.editor.dirty = false;
     d.saving = true;
     d.save_failed = false;
+    d.autosaved = false;
     spawn(info, app, s, Job::Save { deck: Box::new(deck) });
 }
 
@@ -175,6 +176,47 @@ pub fn save_all(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         .collect();
     for index in due {
         save_at(s, info, app, index);
+    }
+}
+
+/// The seconds between two writes that come by themselves.
+pub const AUTOSAVE_SECS: u32 = 15;
+
+/// Called once a second: every [`AUTOSAVE_SECS`] the decks with changes are written without being asked, so that a crash or an empty
+/// battery costs seconds of work and not all of it. The text being edited is written as far as it is typed.
+pub fn autosave(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    s.autosave_secs = s.autosave_secs.saturating_add(1);
+    if s.autosave_secs < AUTOSAVE_SECS {
+        return;
+    }
+    s.autosave_secs = 0;
+    let before: Vec<bool> = s.open.iter().map(|d| d.saving).collect();
+    save_all(s, info, app);
+    for (d, was_saving) in s.open.iter_mut().zip(before) {
+        d.autosaved = d.saving && (!was_saving || d.autosaved);
+    }
+}
+
+/// The write of deck `id` was answered: a deck that waited for it to close goes, or is written once more when it was edited meanwhile.
+pub fn finish_closing(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str) {
+    let Some(index) = s.index_of(id) else {
+        return;
+    };
+    if s.may_go(index) {
+        take_away(s, index);
+    } else if s.open[index].closing && s.open[index].editor.dirty && !s.open[index].saving {
+        save_at(s, info, app, index);
+    }
+}
+
+/// Takes open deck `index` out of the window; the last one leaves File > New.
+fn take_away(s: &mut AppState, index: usize) {
+    let _ = s.remove_deck(index);
+    if s.open.is_empty() {
+        s.screen = Screen::Backstage;
+        s.page = BackstagePage::New;
+    } else if s.screen != Screen::Show {
+        s.screen = Screen::Editor;
     }
 }
 
@@ -224,8 +266,8 @@ fn switch_to(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     Update::RefreshDom
 }
 
-/// Closes open deck `index` (written first when it has changes); the deck that takes the screen
-/// is the neighbour that slid into its place. Closing the last deck leaves File > New.
+/// Closes open deck `index`. One with changes is written first and goes when the write has landed ([`finish_closing`]); the deck that
+/// takes the screen is the neighbour that slid into its place. Closing the last deck leaves File > New.
 fn close_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
     if index >= s.open.len() {
         return Update::DoNothing;
@@ -243,13 +285,12 @@ fn close_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usiz
     if s.open.get(index).is_some_and(|d| d.editor.dirty && !d.saving) {
         save_at(s, info, app, index);
     }
-    let _ = s.remove_deck(index);
-    if s.open.is_empty() {
-        s.screen = Screen::Backstage;
-        s.page = BackstagePage::New;
-    } else {
+    if s.open[index].saving {
+        s.open[index].closing = true;
         s.screen = Screen::Editor;
+        return Update::RefreshDom;
     }
+    take_away(s, index);
     Update::RefreshDom
 }
 
@@ -338,7 +379,10 @@ pub fn format(s: &mut AppState, info: &mut CallbackInfo, format: RichFormat) -> 
 
 /// Starts the show from the first slide or the current one: the window goes
 /// full screen and stays awake, the presenter view opens in a second window.
-pub fn start_show(s: &mut AppState, info: &mut CallbackInfo, from_current: bool) -> Update {
+pub fn start_show(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, from_current: bool) -> Update {
+    if s.show.is_some() {
+        return Update::DoNothing;
+    }
     sync_editing(s, info);
     let Some(ed) = s.editor_mut() else {
         return Update::DoNothing;
@@ -347,7 +391,18 @@ pub fn start_show(s: &mut AppState, info: &mut CallbackInfo, from_current: bool)
     let from = if from_current { ed.current } else { 0 };
     let state = ShowState::start(&ed.deck, from);
     s.preview = None;
-    let presenter = !s.args.no_presenter;
+    // On a screen of its own, or the one picked under Slide Show > Monitors.
+    let monitors: Vec<u32> = crate::app::PresenterMonitor::choices(&info.get_monitors())
+        .into_iter()
+        .map(|(index, _)| index)
+        .collect();
+    let show_monitor = info
+        .get_current_monitor()
+        .into_option()
+        .map(|m| m.monitor_id.index as u32);
+    let presenter_on = s.presenter_monitor.resolve(&monitors, show_monitor);
+    let presenter = !s.args.no_presenter && crate::app::presenter_has_room(monitors.len(), presenter_on);
+    let mut ws = info.get_current_window_state();
     s.show = Some(ShowRuntime {
         state,
         started: std::time::Instant::now(),
@@ -355,9 +410,9 @@ pub fn start_show(s: &mut AppState, info: &mut CallbackInfo, from_current: bool)
         play: None,
         typed: String::new(),
         return_view: s.view,
+        return_frame: ws.flags.frame,
     });
     s.screen = Screen::Show;
-    let mut ws = info.get_current_window_state();
     ws.flags.frame = WindowFrame::Fullscreen;
     ws.flags.prevent_system_sleep = true;
     info.modify_window_state(ws);
@@ -370,27 +425,22 @@ pub fn start_show(s: &mut AppState, info: &mut CallbackInfo, from_current: bool)
         options.create_callback = Some(Callback::create(crate::on_presenter_created)).into();
         // The presenter's console belongs to the show: it closes with it.
         options.owned = true;
-        // On a screen of its own, or the one picked under Slide Show > Monitors.
-        let monitors: Vec<u32> = crate::app::PresenterMonitor::choices(&info.get_monitors())
-            .into_iter()
-            .map(|(index, _)| index)
-            .collect();
-        let show_monitor = info
-            .get_current_monitor()
-            .into_option()
-            .map(|m| m.monitor_id.index as u32);
-        if let Some(index) = s.presenter_monitor.resolve(&monitors, show_monitor) {
+        if let Some(index) = presenter_on {
             options.window_state.monitor_id = OptionU32::Some(index);
             println!("AZSHOW_PRESENTER_ON {index}");
         }
         info.create_window(options);
     }
+    // the show can end in the presenter's window, which cannot reach this one: this window leaves full screen by itself
+    let timer = Timer::create(app.clone(), crate::on_show_watch, info.get_system_time_fn())
+        .with_interval(Duration::System(SystemTimeDiff::from_millis(150)));
+    info.add_timer(TimerId::unique(), timer);
     println!("AZSHOW_SHOW {} {}", state.slide + 1, state.step);
     Update::RefreshDomAllWindows
 }
 
 /// Ends the show: the window comes back from full screen on the slide the
-/// show was on.
+/// show was on. The callback can be one of the presenter's window: the window of the show is watched (`crate::on_show_watch`).
 pub fn end_show(s: &mut AppState, info: &mut CallbackInfo) -> Update {
     let Some(rt) = s.show.take() else {
         return Update::DoNothing;
@@ -400,12 +450,22 @@ pub fn end_show(s: &mut AppState, info: &mut CallbackInfo) -> Update {
     }
     s.screen = Screen::Editor;
     s.view = rt.return_view;
-    let mut ws = info.get_current_window_state();
-    ws.flags.frame = WindowFrame::Normal;
-    ws.flags.prevent_system_sleep = false;
-    info.modify_window_state(ws);
+    s.return_frame = rt.return_frame;
+    leave_full_screen(s.return_frame, info);
     println!("AZSHOW_SHOW_CLOSED");
     Update::RefreshDomAllWindows
+}
+
+/// Takes the window of this callback out of full screen, back to `frame`, and lets the system sleep again. A window that is not in full
+/// screen (the presenter's) stays as it is.
+pub fn leave_full_screen(frame: WindowFrame, info: &mut CallbackInfo) {
+    let mut ws = info.get_current_window_state();
+    if ws.flags.frame != WindowFrame::Fullscreen {
+        return;
+    }
+    ws.flags.frame = frame;
+    ws.flags.prevent_system_sleep = false;
+    info.modify_window_state(ws);
 }
 
 /// Arms the timer that plays `play` frame by frame (`on_play_tick`): every
@@ -1022,7 +1082,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             }
             return Update::RefreshDom;
         }
-        C::StartShow { from_current } => return start_show(s, info, from_current),
+        C::StartShow { from_current } => return start_show(s, info, app, from_current),
         C::PreviewTransition => {
             preview_transition(s, app, info);
             return Update::RefreshDom;

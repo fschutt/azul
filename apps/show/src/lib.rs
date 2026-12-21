@@ -264,6 +264,25 @@ extern "C" fn presenter_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> T
     }
 }
 
+/// The window of the show looks whether the show is over: it may have ended in the presenter's window.
+pub extern "C" fn on_show_watch(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let frame = data.downcast_ref::<AppState>().and_then(|st| st.show.is_none().then_some(st.return_frame));
+    let Some(frame) = frame else {
+        return TimerCallbackReturn { should_update: Update::DoNothing, should_terminate: TerminateTimer::Continue };
+    };
+    commands::leave_full_screen(frame, &mut info.callback_info);
+    TimerCallbackReturn { should_update: Update::DoNothing, should_terminate: TerminateTimer::Terminate }
+}
+
+/// Once a second: the decks with changes are written when it is time (`commands::autosave`).
+extern "C" fn on_autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let app = data.clone();
+    if let Some(mut guard) = data.downcast_mut::<AppState>() {
+        commands::autosave(&mut guard, &mut info.callback_info, &app);
+    }
+    TimerCallbackReturn { should_update: Update::DoNothing, should_terminate: TerminateTimer::Continue }
+}
+
 /// The build / transition player (`commands::armed`): rebuilds the windows
 /// (the show and its presenter, or the editor with its preview) every frame
 /// until its play is done; stops when another play took its place. On the
@@ -406,13 +425,18 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
     match outcome {
         Outcome::Saved(Ok(id)) => {
             // the deck may have been closed while its write was on the way
+            let mut quiet = false;
             if let Some(d) = st.open.iter_mut().find(|d| d.editor.deck.id == id) {
                 d.saving = false;
                 d.save_failed = false;
                 d.written = true;
+                quiet = d.autosaved;
             }
-            st.message = t("azshow-saved");
+            if !quiet {
+                st.message = t("azshow-saved");
+            }
             println!("AZSHOW_SAVED {id}");
+            commands::finish_closing(st, &mut info, &handle, &id);
             // "Save" in the close question: the window goes once the last write is answered.
             commands::finish_close(st, &mut info, &handle);
         }
@@ -421,6 +445,7 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             if let Some(d) = st.open.iter_mut().find(|d| d.editor.deck.id == id) {
                 d.saving = false;
                 d.save_failed = true;
+                d.closing = false;
                 d.editor.dirty = true;
             }
             st.close_after_save = false;
@@ -504,17 +529,14 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
 
 // ==== Keys ====
 
-/// Whether the keyboard is on the canvas or the rail (or nowhere), so the
-/// clipboard keys are the slide's, not a text field's.
+/// Whether the keyboard is on the canvas, the rail, a button or nowhere, so the
+/// clipboard keys and Undo are the slide's, not a text field's. A button of the ribbon keeps the focus after a click: Undo right after
+/// it takes back what the button did.
 fn canvas_has_focus(info: &CallbackInfo) -> bool {
     let Some(node) = info.get_focused_node().into_option() else {
         return true;
     };
-    let classes = info.get_node_classes(node);
-    classes.as_ref().iter().any(|c| {
-        let c = c.as_str();
-        c == "__azul-native-selection-adorner" || c.starts_with("__azul-native-thumbnail-strip")
-    })
+    !info.get_node_attribute(node, "contenteditable").into_option().is_some_and(|v| v.as_str() == "true")
 }
 
 /// The editor's shortcuts.
@@ -534,6 +556,11 @@ fn editor_shortcut(
         K::S if primary => Command::Save,
         K::M if primary => Command::NewSlide(NEW_SLIDE_LAYOUT),
         K::N if primary && shift => Command::ToggleNotes,
+        K::N if primary => Command::NewDeck,
+        K::O if primary => Command::OpenBackstage(BackstagePage::Open),
+        K::W if primary => Command::CloseDeck,
+        K::P if primary => Command::ExportPdf,
+        K::Z if primary && shift && slide_keys => Command::Redo,
         K::Z if primary && slide_keys => Command::Undo,
         K::Y if primary && slide_keys => Command::Redo,
         K::D if primary && slide_keys => Command::Duplicate,
@@ -561,6 +588,11 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     if let Some(kit_ref) = kit_ref.filter(kit::settings_open) {
         return kit::handle_key(&kit_ref, &mut info).unwrap_or(Update::DoNothing);
     }
+    // The kit's keys outside the show: Mod+, opens the settings, F1 the shortcuts.
+    let kit_ref = data.downcast_ref::<AppState>().filter(|st| st.screen != Screen::Show).and_then(|st| st.kit.clone());
+    if let Some(update) = kit_ref.and_then(|kit_ref| kit::handle_key(&kit_ref, &mut info)) {
+        return update;
+    }
     let ks = info.get_current_keyboard_state();
     let Some(key) = ks.current_virtual_keycode.into_option() else {
         return Update::DoNothing;
@@ -572,13 +604,16 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
             return Update::DoNothing;
         };
         if st.screen == Screen::Show {
+            let last = st.editor().map_or(0, |e| e.deck.shown_slides().last().copied().unwrap_or(0));
             match st.show.as_mut() {
+                Some(_) if key == VirtualKeyCode::End => Some(Command::ShowGoto(last)),
                 Some(rt) => show::show_key_command(key, &mut rt.typed),
                 None => None,
             }
         } else {
             let editing = st.editor().is_some_and(|e| e.editing.is_some());
-            let slide_keys = !editing && canvas_has_focus(&info);
+            // the pages of File cover the slide: no key changes it under them
+            let slide_keys = !editing && st.screen == Screen::Editor && canvas_has_focus(&info);
             let cmd = editor_shortcut(key, primary, mods.shift, slide_keys, editing, st.screen);
             // Ctrl+B / I / U in the text being edited are the shared
             // editor's own keys (its selection, its history); the window's
@@ -613,11 +648,15 @@ pub const ABOUT: AboutInfo = AboutInfo {
 /// The keys AzShow answers, as the settings page lists them (`Mod` = Cmd
 /// on macOS, Ctrl elsewhere). The window's and the canvas's handlers act;
 /// this table is what they do.
-pub const SHORTCUTS: [Shortcut; 17] = [
+pub const SHORTCUTS: [Shortcut; 21] = [
     Shortcut::new("azshow-shortcuts-file", "Mod+S", "azshow-shortcut-save"),
+    Shortcut::new("azshow-shortcuts-file", "Mod+N", "azshow-shortcut-new"),
+    Shortcut::new("azshow-shortcuts-file", "Mod+O", "azshow-shortcut-open"),
+    Shortcut::new("azshow-shortcuts-file", "Mod+W", "azshow-shortcut-close"),
+    Shortcut::new("azshow-shortcuts-file", "Mod+P", "azshow-shortcut-pdf"),
     Shortcut::new("azshow-shortcuts-slides", "Mod+M", "azshow-shortcut-new-slide"),
     Shortcut::new("azshow-shortcuts-slides", "Mod+D", "azshow-shortcut-duplicate"),
-    Shortcut::new("azshow-shortcuts-edit", "Mod+Z / Mod+Y", "azshow-shortcut-undo"),
+    Shortcut::new("azshow-shortcuts-edit", "Mod+Z / Mod+Y / Mod+Shift+Z", "azshow-shortcut-undo"),
     Shortcut::new("azshow-shortcuts-edit", "Mod+C / Mod+X / Mod+V", "azshow-shortcut-clipboard"),
     Shortcut::new("azshow-shortcuts-edit", "Mod+A", "azshow-shortcut-select-all"),
     Shortcut::new("azshow-shortcuts-edit", "Mod+G / Mod+Shift+G", "azshow-shortcut-group"),
@@ -661,13 +700,16 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     }
     match st.args.screen {
         StartScreen::BackstageOpen => commands::spawn(&mut info, &handle, st, Job::List),
-        StartScreen::Show if st.editor().is_some() => update = commands::start_show(st, &mut info, false),
+        StartScreen::Show if st.editor().is_some() => update = commands::start_show(st, &mut info, &handle, false),
         _ => {}
     }
     // What the system hands to the app (a `.show` file shared to it, "Open with"): the files open like a file the person picked.
     info.set_open_handler(handle.clone(), on_open);
     // What the app said stays for the time its length asks, then the timer takes it away.
     azul_appkit::notice::watch::<AppState>(&handle, &mut info);
+    let timer = Timer::create(handle.clone(), on_autosave_tick, info.get_system_time_fn())
+        .with_interval(Duration::System(SystemTimeDiff::from_millis(1_000)));
+    info.add_timer(TimerId::unique(), timer);
     // The app's life: a deck with changes is written when the app leaves the foreground.
     info.set_lifecycle_handler(handle, on_lifecycle);
     println!("AZSHOW_READY");

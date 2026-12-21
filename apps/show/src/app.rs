@@ -9,6 +9,7 @@ use azul::{
     image::ImageRef,
     option::OptionString,
     vec::MonitorVec,
+    window::WindowFrame,
     widgets::{AdornerFrame, AdornerGuide, SidebarState},
 };
 use azul_appkit::{
@@ -226,6 +227,8 @@ pub struct ShowRuntime {
     pub typed: String,
     /// The view to go back to.
     pub return_view: View,
+    /// The frame of the window before the show: a maximized window is maximized again.
+    pub return_frame: WindowFrame,
 }
 
 /// Where the presenter view opens (PowerPoint's Slide Show > Monitors): on a
@@ -301,6 +304,13 @@ impl PresenterMonitor {
     }
 }
 
+/// Whether the presenter's window opens: on the monitor it has (`on`), or when nobody can say how many there are. With one screen it would
+/// stand in front of the slides.
+#[must_use]
+pub const fn presenter_has_room(monitors: usize, on: Option<u32>) -> bool {
+    monitors == 0 || on.is_some()
+}
+
 /// What an export writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Export {
@@ -348,6 +358,10 @@ pub struct OpenDeck {
     pub saving: bool,
     /// The last write of the deck failed.
     pub save_failed: bool,
+    /// The deck closes as soon as its write has landed: on a full disk it stays, with everything in it.
+    pub closing: bool,
+    /// The write on its way came by itself (`commands::autosave`): nothing is said when it lands.
+    pub autosaved: bool,
     /// The deck has a file: it was opened from one, or written once.
     pub written: bool,
     /// The window's view when the deck was last left (`AppState::show_deck` hands it back).
@@ -369,6 +383,8 @@ impl OpenDeck {
             collab: false,
             saving: false,
             save_failed: false,
+            closing: false,
+            autosaved: false,
             written,
             view: View::Normal,
             zoom: None,
@@ -480,10 +496,14 @@ pub struct AppState {
     pub find: Option<crate::find::FindState>,
     /// The window is asking "save changes?" (the close guard).
     pub asking_close: bool,
+    /// Seconds since the decks with changes were last written by themselves.
+    pub autosave_secs: u32,
     /// The window closes once every write in flight is done and nothing is left to write.
     pub close_after_save: bool,
     /// Where the presenter view opens (remembered in settings.json).
     pub presenter_monitor: PresenterMonitor,
+    /// The frame the window goes back to after the last show.
+    pub return_frame: WindowFrame,
     /// The jobs of the files that are opening: the status bar says "Opening ..." with the progress of the one in front, and Cancel stops it.
     pub board: Board,
     /// The PowerPoint files that are opening, each with its jobs and the first slides its deck shows meanwhile.
@@ -567,13 +587,21 @@ impl AppState {
             find: None,
             asking_close: false,
             close_after_save: false,
+            autosave_secs: 0,
             presenter_monitor: PresenterMonitor::Automatic,
+            return_frame: WindowFrame::Normal,
             board: Board::default(),
             opening: Vec::new(),
             next_opening: 0,
             pictures: Vec::new(),
             password_ask: None,
         }
+    }
+
+    /// Whether the deck `index` waits for its write to close and it landed: it goes now, unless it was edited again meanwhile.
+    #[must_use]
+    pub fn may_go(&self, index: usize) -> bool {
+        self.open.get(index).is_some_and(|d| d.closing && !d.saving && !d.save_failed && !d.editor.dirty)
     }
 
     /// Whether the shown deck is the first slides of a file that is still opening: it is read-only (`crate::opening`).

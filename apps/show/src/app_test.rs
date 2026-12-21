@@ -284,3 +284,31 @@ fn the_ribbon_has_the_five_tabs_of_the_card_and_every_tab_names_an_icon() {
 fn a_new_slide_from_the_ribbon_the_key_and_the_rail_is_the_same_command() {
     assert_eq!(Command::NewSlide(NEW_SLIDE_LAYOUT), Command::NewSlide(LayoutKind::TitleAndContent));
 }
+
+#[test]
+fn a_deck_that_closes_goes_when_its_write_landed_and_stays_when_it_did_not() {
+    let mut st = AppState::new(Args::default(), std::path::PathBuf::from("data"));
+    let deck = Deck::new("a", "Alpha", crate::model::Theme::office(), crate::model::SlideSize::Wide);
+    st.open.push(OpenDeck::new(deck, HashMap::new(), true));
+    assert!(!st.may_go(0), "nobody closed it");
+    st.open[0].closing = true;
+    st.open[0].saving = true;
+    assert!(!st.may_go(0), "its write is on the way");
+    st.open[0].saving = false;
+    assert!(st.may_go(0));
+    st.open[0].save_failed = true;
+    assert!(!st.may_go(0), "a full disk: the deck stays open");
+    st.open[0].save_failed = false;
+    st.open[0].editor.dirty = true;
+    assert!(!st.may_go(0), "it was edited while it was written");
+    assert!(!st.may_go(7));
+}
+
+#[test]
+fn the_presenters_window_opens_only_where_it_does_not_cover_the_slides() {
+    let on = |monitors: &[u32], choice: PresenterMonitor| presenter_has_room(monitors.len(), choice.resolve(monitors, Some(0)));
+    assert!(!on(&[0], PresenterMonitor::Automatic), "one screen");
+    assert!(on(&[0, 1], PresenterMonitor::Automatic));
+    assert!(on(&[0], PresenterMonitor::Monitor(0)), "the person chose the screen");
+    assert!(presenter_has_room(0, None), "nobody knows how many there are");
+}
