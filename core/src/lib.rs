@@ -376,6 +376,8 @@ pub mod keyring;
 pub mod layout_inputs;
 /// Runtime log filtering via per-level and per-category atomics parsed from `AZ_LOG`.
 pub mod log_filter;
+/// The `RUST_LOG` filter string, for a run that sets no `AZ_LOG`.
+pub mod rust_log;
 /// Media playback POD types (`PlaybackState` and media playback event descriptors).
 pub mod media_player;
 /// System media session integration types for desktop media controls.

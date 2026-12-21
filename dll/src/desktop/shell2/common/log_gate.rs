@@ -113,7 +113,7 @@ pub fn stderr_writer_count(level: LogLevel) -> u8 {
 }
 
 /// `AZ_LOG_STDERR=0`-style opt-out, as the app's settings said ([`install`]).
-fn stderr_explicitly_disabled() -> bool {
+pub(crate) fn stderr_explicitly_disabled() -> bool {
     #[cfg(feature = "std")]
     {
         return STDERR_OFF.get().copied().unwrap_or(false);
@@ -572,7 +572,10 @@ mod tests {
         );
         settings.install_libraries();
         install(&settings.shell);
-        crate::desktop::logging::init_default_logger(settings.shell.no_color);
+        crate::desktop::logging::init_default_logger(
+            settings.shell.no_color,
+            settings.shell.rust_log.as_ref(),
+        );
     }
 
     /// Unique needle so the parent can count the child's lines without being
@@ -630,7 +633,7 @@ mod tests {
     #[test]
     fn at_most_one_stderr_writer_claims_a_record() {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        crate::desktop::logging::init_default_logger(false);
+        crate::desktop::logging::init_default_logger(false, None);
         log_filter::set_stderr_echo(true);
         for level in [
             LogLevel::Trace,
@@ -693,7 +696,7 @@ mod tests {
     #[test]
     fn a_record_is_handed_to_stderr_as_one_line() {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        crate::desktop::logging::init_default_logger(false);
+        crate::desktop::logging::init_default_logger(false, None);
         log_filter::set_min_level(Some(Level::Trace));
         log_filter::set_stderr_echo(true);
         let capture = stderr_capture::Capture::start();
@@ -793,6 +796,12 @@ mod tests {
             (&[("AZ_LOG_STDERR", "1")], &["debug", "info", "warn", "error"]),
             // Off is off.
             (&[("AZ_LOG", "off")], &[]),
+            // RUST_LOG where AZ_LOG says nothing, by target: the probe's is `azul::..`.
+            (&[("RUST_LOG", "warn")], &["warn", "error"]),
+            (&[("RUST_LOG", "turso=trace,azul=info")], &["info", "warn", "error"]),
+            (&[("RUST_LOG", "turso=trace")], &["error"]),
+            (&[("RUST_LOG", "off")], &[]),
+            (&[("RUST_LOG", "trace"), ("AZ_LOG", "warn")], &["warn", "error"]),
         ];
         for (env, want) in cases {
             let stderr = run(env);
@@ -801,6 +810,65 @@ mod tests {
                 *want,
                 "environment {env:?}; the child's stderr:\n{stderr}"
             );
+        }
+    }
+
+    const HOST_PROBE: &str = "AZ-HOST-LOG-PROBE-91d4";
+    const HOST_TEST_PATH: &str =
+        "desktop::shell2::common::log_gate::tests::rust_log_leaves_a_run_with_a_logger_of_the_host_alone";
+
+    /// A logger as `env_logger` is one: installed by the host before the app, it takes every record.
+    struct HostLogger;
+
+    impl log::Log for HostLogger {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            eprintln!("host {} {}", record.level(), record.args());
+        }
+        fn flush(&self) {}
+    }
+
+    /// With a logger of the host `RUST_LOG` is that logger's: the engine prints and forwards what it does
+    /// without the variable, no record twice as often and no error lost.
+    #[test]
+    fn rust_log_leaves_a_run_with_a_logger_of_the_host_alone() {
+        if std::env::var_os("AZ_HOST_PROBE_CHILD").is_some() {
+            static HOST: HostLogger = HostLogger;
+            log::set_logger(&HOST).expect("the first logger of this process");
+            log::set_max_level(log::LevelFilter::Trace);
+            start_like_an_app();
+            crate::log_debug!(LogCategory::Layout, "{HOST_PROBE} debug");
+            crate::log_warn!(LogCategory::Layout, "{HOST_PROBE} warn");
+            crate::log_error!(LogCategory::Layout, "{HOST_PROBE} error");
+            return;
+        }
+        let lines = |rust_log: Option<&str>| -> Vec<String> {
+            let mut child = std::process::Command::new(
+                std::env::current_exe().expect("the test binary must have a path"),
+            );
+            child
+                .args([HOST_TEST_PATH, "--exact", "--nocapture", "--test-threads=1"])
+                .env_clear()
+                .env("AZ_HOST_PROBE_CHILD", "1")
+                .env("NO_COLOR", "1");
+            if let Some(filter) = rust_log {
+                child.env("RUST_LOG", filter);
+            }
+            let out = child.output().expect("re-running the test binary must succeed");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "the child did not run");
+            // a line of the gate starts with its time
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .filter(|line| line.contains(HOST_PROBE))
+                .map(|line| line.split_once("us]").map_or(line, |(_, rest)| rest).to_owned())
+                .collect()
+        };
+        let without = lines(None);
+        assert!(without.iter().any(|line| line.contains("error")), "{without:?}");
+        for filter in ["debug", "warn", "wgpu=trace"] {
+            assert_eq!(lines(Some(filter)), without, "RUST_LOG={filter}");
         }
     }
 }

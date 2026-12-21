@@ -12,6 +12,7 @@ use crate::{
     log_filter::{Level, LogSettings},
     profile::{ProfileFlags, ProfileSettings},
     resources::{TextAntialiasMode, TextAntialiasing},
+    rust_log::RustLog,
     window::DebugState,
 };
 
@@ -26,6 +27,9 @@ pub static LOG_REQUEST_VARS: [&str; 6] = [
     "AZ_E2E",
     "AZ_RECORD",
 ];
+
+/// The filter string of the `log` crates, read when `AZ_LOG` is unset ([`crate::rust_log`]).
+const RUST_LOG_VAR: &str = "RUST_LOG";
 
 /// One-shot diagnostic tags silenced via `AZ_SUPPRESS` (or its `AZ_SUPRESS` alias),
 /// case-insensitive.
@@ -105,6 +109,18 @@ impl DiagSettings {
                 .var("AZ_FLAT_WIDGETS")
                 .is_some_and(|value| !value.is_empty() && value != "0"),
         }
+    }
+}
+
+impl RustLog {
+    /// The filter `RUST_LOG` asks for: `None` when it is unset or says nothing, and when `AZ_LOG` is
+    /// set, which decides alone.
+    #[must_use]
+    pub fn from_lookup(env: &dyn EnvSource) -> Option<Self> {
+        if env.is_set("AZ_LOG") {
+            return None;
+        }
+        Self::parse(&env.var(RUST_LOG_VAR)?)
     }
 }
 
