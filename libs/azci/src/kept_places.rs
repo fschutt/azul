@@ -98,7 +98,14 @@ pub fn put(store: &Store, place: &Folder, name: &str, file: &Path, bytes: u64) -
                 // a tenth of what is there each time, at least the size of the file
                 let want = (mine.iter().map(|note| note.bytes).sum::<u64>() / 10).max(bytes);
                 let mut room = 0;
-                let oldest: Vec<Note> = mine.into_iter().take_while(|note| std::mem::replace(&mut room, room + note.bytes) < want).collect();
+                let oldest: Vec<Note> = mine
+                    .into_iter()
+                    .take_while(|note| {
+                        let enough = room >= want;
+                        room += note.bytes;
+                        !enough
+                    })
+                    .collect();
                 let gone = if when_full == WhenFull::Evict && round < ROUNDS { remove(store, &oldest, Some(place)) } else { Kept::default() };
                 let said = if gone.count > 0 { format!("{} old files of azci went", gone.count) } else { "new files stay on this machine".to_string() };
                 let _ = crate::fsio::write_whole(&store.root.join(FULL), format!("{}\t{}\t{said}", now_ms(), place.name()));

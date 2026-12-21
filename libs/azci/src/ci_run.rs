@@ -1546,14 +1546,15 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     spawner.jobserver = host.as_ref().map(|h| h.auth());
     // the values of the secrets, once for each machine that may run a job
     let runners: Vec<String> = std::iter::once("local".to_string()).chain(mesh.members().iter().map(|m| m.name.clone())).collect();
-    let mut hidden: Vec<String> = Vec::new();
-    let mut held = crate::secrets::for_runners(&options.wanted, &runners)?.into_iter().map(|got| match got {
-        Ok(values) => ci_secrets::Held::new(values),
-        Err(why) => ci_secrets::Held::refused(&why),
-    })
-    .collect::<Vec<_>>()
-    .into_iter()
-    .inspect(|held| hidden.extend(held.hidden()));
+    let held: Vec<ci_secrets::Held> = crate::secrets::for_runners(&options.wanted, &runners)?
+        .into_iter()
+        .map(|got| match got {
+            Ok(values) => ci_secrets::Held::new(values),
+            Err(why) => ci_secrets::Held::refused(&why),
+        })
+        .collect();
+    let mut hidden: Vec<String> = held.iter().flat_map(ci_secrets::Held::hidden).collect();
+    let mut held = held.into_iter();
     spawner.secrets = held.next().unwrap_or_default();
     let snapshot = if mesh.members().is_empty() { None } else { Some(Rc::new(Snapshot::new(root, dir, options.reference.is_some())?)) };
     let attempts = Rc::default();
