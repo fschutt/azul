@@ -58,11 +58,11 @@ fn a_line_is_one_short_sentence() {
 }
 
 #[test]
-fn only_the_front_page_has_the_cards_and_it_has_them_at_its_end() {
+fn only_the_front_page_has_the_cards_and_it_has_them_above_the_questions() {
     let template = include_str!("../../templates/azlin-index.template.html");
     assert_eq!(template.matches(MARKER).count(), 1);
-    assert!(template.find("id=\"faq\"").unwrap() < template.find(MARKER).unwrap(), "the cards stand under the questions");
-    assert!(template.find(MARKER).unwrap() < template.find("<!-- FOOTER -->").unwrap(), "the cards stand above the footer");
+    assert!(template.find(MARKER).unwrap() < template.find("id=\"faq\"").unwrap(), "the cards stand above the questions");
+    assert!(template.find("id=\"apps\"").unwrap() < template.find(MARKER).unwrap(), "the cards stand under the apps");
     let map = map();
     for (path, html) in crate::docgen::product_page::pages_for(&map, None) {
         assert!(!html.contains("story-heading"), "{path}: the cards of the other products are on the front page only");
