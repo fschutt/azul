@@ -76,7 +76,7 @@ mod ci_run;
 mod ci_watch;
 mod https;
 mod keychain;
-#[cfg(feature = "mesh")]
+#[cfg(all(feature = "mesh", any(test, not(feature = "gui"))))]
 mod login_keychain;
 mod location;
 mod loopback;
