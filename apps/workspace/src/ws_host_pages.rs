@@ -90,7 +90,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     match view {
         View::PagesVms => ws_pages_ui::pages_vms(&ws.workspace, &f, app),
         View::Links => ws_pages_ui::links(&ws.workspace, &f, app),
-        _ => ws_pages_ui::pages(&ws.pages_ui, &ws.workspace, &ws.deploy_ui, &f, app),
+        _ => ws_pages_ui::pages(&ws.pages_ui, &ws.workspace, &ws.deploy_ui, &ws.file_ui, &f, app),
     }
 }
 
@@ -99,14 +99,14 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
 pub(crate) fn page_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, ws.view() == View::Pages);
-    ws_pages_ui::page_card(&ws.workspace, &ws.deploy_ui, &f, app, id)
+    ws_pages_ui::page_card(&ws.workspace, &ws.deploy_ui, &ws.file_ui, &f, app, id)
 }
 
 /// The title (a key) and the content of a sheet of the pages.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &PageSheet) -> (&'static str, Dom) {
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, ws.view() == View::Pages);
-    ws_page_sheets::sheet(&ws.pages_ui, &ws.workspace, &ws.deploy_ui, &f, app, sheet)
+    ws_page_sheets::sheet(&ws.pages_ui, &ws.workspace, &ws.deploy_ui, &ws.file_ui, &f, app, sheet)
 }
 
 #[cfg(test)]

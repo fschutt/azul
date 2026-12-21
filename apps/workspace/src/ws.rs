@@ -259,6 +259,8 @@ pub(crate) enum Field {
     GroupQuery,
     /// The name of a group being made or renamed.
     GroupName,
+    /// A text of the sheet of an opened `.sdt` file.
+    File(crate::ws_openfile::FileField),
     /// A text of the pages (the file, the name and the address of a page, a share link being pasted).
     Pages(crate::ws_pages::PageField),
     /// A text of the Sending tab of Mail.
@@ -372,7 +374,7 @@ impl Drafts {
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
             Field::Runners(_) | Field::Ssh(_) => "",
             // the texts of the pages are kept by their screen (`Ws::draft`)
-            Field::Pages(_) => "",
+            Field::Pages(_) | Field::File(_) => "",
         }
     }
 
@@ -424,7 +426,7 @@ impl Drafts {
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
             Field::Runners(_) | Field::Ssh(_) => return,
             // the texts of the pages are kept by their screen (`Ws::keep_draft`)
-            Field::Pages(_) => return,
+            Field::Pages(_) | Field::File(_) => return,
         };
         *slot = text.to_string();
     }
@@ -553,6 +555,8 @@ pub(crate) enum Sheet {
     Databases(crate::ws_databases::DatabaseSheet),
     /// A call to the machines that serve a page: deploy, roll out, roll back, preview, the links.
     Deploy(crate::ws_deploy::DeploySheet),
+    /// The `.sdt` file that was opened, and where it goes.
+    File(crate::ws_openfile::FileSheet),
     /// The question before servers go back, or before imported key files are deleted.
     Fleet(crate::ws_fleet::FleetSheet),
     /// A request to join the mesh of the runners, or the question before a machine leaves it.
@@ -735,6 +739,8 @@ pub(crate) struct Ws {
     pub(crate) mesh_ui: crate::ws_mesh::MeshUi,
     /// The versions of the servers and the update that runs.
     pub(crate) fleet_ui: crate::ws_fleet::FleetUi,
+    /// The `.sdt` file that is open, and how the files of the pages stand on the disk.
+    pub(crate) file_ui: crate::ws_openfile::FileUi,
     /// The SSH keys: the company of the steps, the audit, the keys being moved.
     pub(crate) ssh_ui: crate::ws_sshkeys::SshUi,
     /// "Connect" of a page while its sheets are open (the token in memory only).
@@ -902,6 +908,7 @@ impl Ws {
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             fleet_ui: crate::ws_fleet::FleetUi::default(),
+            file_ui: crate::ws_openfile::FileUi::default(),
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
             connect_ui: crate::ws_connect::ConnectUi::default(),
             outbox: Vec::new(),

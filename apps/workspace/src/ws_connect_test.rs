@@ -140,7 +140,7 @@ fn open_sheet(ws: &Ws) -> ConnectSheet {
 fn the_card_has_the_button_and_it_opens_the_host_of_the_page() {
     let _words = crate::l10n::in_english();
     let (mut ws, page, _, _) = shop();
-    let card = crate::ws_pages_ui::page_card(&ws.workspace, &ws.deploy_ui, &crate::screen::Stage::new("").facts(), &RefAny::new(()), &page);
+    let card = crate::ws_pages_ui::page_card(&ws.workspace, &ws.deploy_ui, &ws.file_ui, &crate::screen::Stage::new("").facts(), &RefAny::new(()), &page);
     assert!(has_id(&card, "workspace-page-connect"));
     go(&mut ws, ConnectAct::Open { page: page.clone() });
     assert_eq!(ws.sheet, Sheet::PageConnect(ConnectSheet::Domain { page: page.clone() }));

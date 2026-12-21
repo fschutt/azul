@@ -160,6 +160,8 @@ pub(crate) enum Act {
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
     Mesh(crate::ws_mesh::MeshAct),
+    /// "Open .sdt file".
+    File(crate::ws_openfile::FileAct),
     /// The updates of the servers, and what is taken over.
     Fleet(crate::ws_fleet::FleetAct),
     /// A button of the login screen: "Create Account", "Sign in".
@@ -225,6 +227,8 @@ pub(crate) enum Effect {
     OpenUrl(String),
     /// The folder dialog of the system, for the folder of an azproxy command line.
     PickFolder,
+    /// The file dialog of the system, for a `.sdt` file.
+    PickSdt,
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -692,6 +696,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Site(act) => crate::ws_host_site::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
+        Act::File(act) => crate::ws_host_openfile::reduce(ws, act, &mut out),
         Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
         Act::PageConnect(act) => crate::ws_host_connect::reduce(ws, act, &mut out),
@@ -1084,6 +1089,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
         Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
+        Field::File(_) => Some(Act::File(crate::ws_openfile::FileAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
         Field::Drive(field) => crate::ws_drive::enter(*field),
         Field::VmToken => Some(Act::Vm(crate::ws_vm_picker::VmAct::TokenSave)),
@@ -1151,6 +1157,11 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 if let Ok(url) = azul::url::Url::parse(url.as_str()).into_result() {
                     let _opened = url.open();
                 }
+            }
+            Effect::PickSdt => {
+                let title = azul_appkit::l10n::label("azworkspace-file-open");
+                let kinds = azul::dialog::FileTypeList { document_types: vec![AzString::from("*.sdt")].into(), document_descriptor: AzString::from(".sdt") };
+                let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::Some(kinds), handle.clone(), crate::ws_host_openfile::on_picked);
             }
             Effect::PickFolder => {
                 let title = azul_appkit::l10n::label("azworkspace-fleet-import");
@@ -1260,7 +1271,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
-    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect, fleet) = match app.downcast_ref::<Manager>() {
+    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect, fleet, file) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
             health_due(&m.ws, now()),
@@ -1277,6 +1288,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             crate::ws_host_mesh::due(&m.ws, now()),
             crate::ws_host_connect::due(&m.ws, now()),
             crate::ws_host_fleet::due(&m.ws, now()),
+            crate::ws_host_openfile::due(&m.ws, now()),
         ),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
@@ -1323,6 +1335,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     if let Some(act) = secrets {
         let _updated = run_timed(app, &mut info.callback_info, Act::Secrets(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = file {
+        let _updated = run_timed(app, &mut info.callback_info, Act::File(act));
+        return TimerCallbackReturn::continue_unchanged();
     }
     if let Some(act) = fleet {
         let _updated = run_timed(app, &mut info.callback_info, Act::Fleet(act));

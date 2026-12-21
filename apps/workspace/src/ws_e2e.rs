@@ -354,6 +354,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Check { .. } => "check",
         Sheet::Password { .. } => "password",
         Sheet::Question(_) => "question",
+        Sheet::File(sheet) => crate::ws_openfile::name(sheet),
         Sheet::Fleet(sheet) => crate::ws_fleet::name(sheet),
         Sheet::Groups(sheet) => crate::ws_group_sheets::name(sheet),
         Sheet::Runners(sheet) => crate::ws_runners::name(sheet),

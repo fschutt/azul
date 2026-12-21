@@ -90,13 +90,15 @@ fn page_row(app: &RefAny, row: &PageRow, index: usize, selected: bool) -> Dom {
 }
 
 /// The tab of the pages: the list, and the open page beside it (a phone shows it as a sheet).
-pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny) -> Dom {
+pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, f: &Facts<'_>, app: &RefAny) -> Dom {
     let add = if f.may_manage_servers(model) {
-        primary(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)))
+        button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)))
     } else {
         idle_button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)), "azworkspace-pages-not-allowed")
     };
-    let mut children = vec![controls(vec![add])];
+    let open = Act::File(crate::ws_openfile::FileAct::Pick);
+    let open = if f.may_manage_servers(model) { primary(app, "azworkspace-file-open", "workspace-page-open-file", open) } else { idle_button(app, "azworkspace-file-open", "workspace-page-open-file", open, "azworkspace-pages-not-allowed") };
+    let mut children = vec![controls(vec![open, add])];
     let rows = model.page_rows(f.today);
     if rows.is_empty() {
         children.push(muted(&t("azworkspace-pages-empty")).with_id("workspace-pages-empty"));
@@ -107,7 +109,7 @@ pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, f: &Fact
     match open {
         Some(id) if !f.phone => children.push(pieces::flex_row(
             "gap: 14px; align-items: flex-start; min-width: 0px;",
-            vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![page_card(model, deploy, f, app, &id)])],
+            vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![page_card(model, deploy, files, f, app, &id)])],
         )),
         _ => children.push(list),
     }
@@ -121,7 +123,7 @@ pub(crate) fn has_older(page: &Page) -> bool {
 
 /// One page: how it is served, its address and machines or its share link, its versions, and what
 /// can be done with it.
-pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Dom {
+pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Dom {
     let (Some(page), Some(row)) = (model.page(id), model.page_rows(f.today).into_iter().find(|r| r.id == id)) else {
         return card("workspace-page-detail", vec![muted(&t("azworkspace-pages-none-open"))]);
     };
@@ -134,6 +136,7 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app
     if !may {
         rows.push(muted(&t("azworkspace-pages-not-allowed")).with_id("workspace-page-not-allowed"));
     }
+    rows.extend(crate::ws_openfile_ui::part(files, model, f, app, page));
     // how it is served
     rows.push(heading(&t("azworkspace-pages-detail-mode")));
     let chips: Vec<Dom> = PageMode::ALL

@@ -9,10 +9,11 @@
 //! key of the records) are azproxy's, in the keyring of its own service; no key is ever made here. Every call blocks: only a job
 //! makes it.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
+    page_file::{PageFile, PushPlan, PushStep},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
@@ -164,6 +165,46 @@ pub(crate) fn link_of(out: &[u8], version: u64) -> Option<Zeroizing<String>> {
 impl PagesBackend for AzproxyPages {
     fn is_sample(&self) -> bool {
         false
+    }
+
+    fn read_file(&self, path: &str) -> Result<PageFile, PagesError> {
+        let file = azproxy::pagefile::read(Path::new(path)).map_err(|failure| {
+            let key = match failure.code.as_str() {
+                "file-missing" => "azworkspace-file-missing",
+                "sdt-old-form" => "azworkspace-file-old-form",
+                "sdt-toml-version" => "azworkspace-fleet-needs-newer",
+                code if code.starts_with("sdt-reject") || code.starts_with("sdt-sig") => "azworkspace-file-not-signed",
+                _ => "azworkspace-file-damaged",
+            };
+            PagesError::Refused(Words::new(key).arg("path", path))
+        })?;
+        Ok(PageFile { path: path.to_string(), name: file.name, hosts: file.hosts, version: file.version, publisher: file.publisher, bytes: file.bytes, modified: file.modified, needs_runner: file.needs_runner, needs_database: file.needs_database })
+    }
+
+    fn stamp(&self, path: &str) -> Option<(u64, u64)> {
+        azproxy::pagefile::stamp(Path::new(path)).ok()
+    }
+
+    fn push_file(&self, plan: &PushPlan, on: &(dyn Fn(&str, PushStep) + Sync)) -> Result<Delivery, PagesError> {
+        let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
+        let proxies: Vec<(String, String)> = plan.proxies.iter().filter_map(|name| Some((home.record(name).ok()?.login.split_once('@')?.1.to_string(), name.clone()))).collect();
+        // the calls to the servers say where the file is: the copy, then the script that checks it and makes it live
+        let (say, heard) = std::sync::mpsc::channel::<(String, PushStep)>();
+        let args: Vec<String> = ["deploy", &plan.path, "--site", &plan.host, "--network", &plan.network].iter().map(ToString::to_string).collect();
+        let keychain = self.keychain()?;
+        std::thread::scope(|scope| {
+            let sending = scope.spawn(move || {
+                let watched = self.azproxy.watched(proxies, say);
+                let ran = watched.run(keychain, &args, None);
+                let delivery = delivery_of(&ran, &plan.proxies);
+                drop(watched);
+                delivery
+            });
+            while let Ok((name, step)) = heard.recv() {
+                on(&name, step);
+            }
+            sending.join().unwrap_or_else(|_| Err(PagesError::Failed("the push ended early".to_string())))
+        })
     }
 
     fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError> {

@@ -24,7 +24,7 @@ fn id_of(model: &Workspace, name: &str) -> String {
 fn the_pages_tab_lists_every_page_and_shows_the_open_one_beside_the_list() {
     let _words = crate::l10n::in_english();
     let (model, stage) = world();
-    let dom = pages(&PagesUi::default(), &model, &DeployUi::default(), &stage.facts(), &app());
+    let dom = pages(&PagesUi::default(), &model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app());
     for id in ["workspace-page-pages", "workspace-page-add", "workspace-page-row-0", "workspace-page-row-5", "workspace-page-detail"] {
         assert!(has_id(&dom, id), "{id}");
     }
@@ -37,7 +37,7 @@ fn on_a_phone_the_list_is_the_page_and_the_page_is_a_sheet() {
     let _words = crate::l10n::in_english();
     let (model, mut stage) = world();
     stage.phone = true;
-    let dom = pages(&PagesUi::default(), &model, &DeployUi::default(), &stage.facts(), &app());
+    let dom = pages(&PagesUi::default(), &model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-page-row-0"));
     assert!(!has_id(&dom, "workspace-page-detail"));
 }
@@ -47,7 +47,7 @@ fn a_workspace_with_no_page_says_so_and_still_offers_the_button() {
     let _words = crate::l10n::in_english();
     let (mut model, stage) = world();
     model.pages.list.clear();
-    let dom = pages(&PagesUi::default(), &model, &DeployUi::default(), &stage.facts(), &app());
+    let dom = pages(&PagesUi::default(), &model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-pages-empty"));
     assert!(has_id(&dom, "workspace-page-add"));
     assert!(!has_id(&dom, "workspace-page-detail"));
@@ -57,7 +57,7 @@ fn a_workspace_with_no_page_says_so_and_still_offers_the_button() {
 fn the_card_of_a_proxy_page_has_its_address_machines_dns_versions_and_buttons() {
     let _words = crate::l10n::in_english();
     let (model, stage) = world();
-    let card = page_card(&model, &DeployUi::default(), &stage.facts(), &app(), &id_of(&model, "Company site"));
+    let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app(), &id_of(&model, "Company site"));
     for id in [
         "workspace-page-detail",
         "workspace-page-mode-link",
@@ -86,7 +86,7 @@ fn the_card_of_a_proxy_page_has_its_address_machines_dns_versions_and_buttons() 
 fn the_card_of_a_link_page_has_its_link_and_no_address_or_machine() {
     let _words = crate::l10n::in_english();
     let (model, stage) = world();
-    let card = page_card(&model, &DeployUi::default(), &stage.facts(), &app(), &id_of(&model, "Product launch"));
+    let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app(), &id_of(&model, "Product launch"));
     for id in ["workspace-page-link-visible", "workspace-page-link-paste", "workspace-page-link-remove", "workspace-page-roll-back"] {
         assert!(has_id(&card, id), "{id}");
     }
@@ -99,7 +99,7 @@ fn the_card_of_a_link_page_has_its_link_and_no_address_or_machine() {
 fn a_link_page_with_no_link_says_so_and_offers_to_paste_one() {
     let _words = crate::l10n::in_english();
     let (model, stage) = world();
-    let card = page_card(&model, &DeployUi::default(), &stage.facts(), &app(), &id_of(&model, "Handbook"));
+    let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app(), &id_of(&model, "Handbook"));
     assert!(has_id(&card, "workspace-page-link-none"));
     assert!(has_id(&card, "workspace-page-link-paste"));
     assert!(!has_id(&card, "workspace-page-link-remove"));
@@ -112,7 +112,7 @@ fn a_member_sees_the_card_with_the_reason_and_the_buttons_dim() {
     let _words = crate::l10n::in_english();
     let (model, mut stage) = world();
     stage.actor = "clara@example.org".to_string();
-    let card = page_card(&model, &DeployUi::default(), &stage.facts(), &app(), &id_of(&model, "Company site"));
+    let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app(), &id_of(&model, "Company site"));
     assert!(has_id(&card, "workspace-page-not-allowed"));
     assert!(has_id(&card, "workspace-page-vm-0"), "the switch is there, dim");
     assert!(has_id(&card, "workspace-page-mode-proxy"));
@@ -123,7 +123,7 @@ fn a_member_sees_the_card_with_the_reason_and_the_buttons_dim() {
 fn a_page_that_is_gone_says_nobody_is_open() {
     let _words = crate::l10n::in_english();
     let (model, stage) = world();
-    let card = page_card(&model, &DeployUi::default(), &stage.facts(), &app(), "pag-gone");
+    let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app(), "pag-gone");
     assert!(has_id(&card, "workspace-page-detail"));
     assert!(!has_id(&card, "workspace-page-mode-link"));
 }

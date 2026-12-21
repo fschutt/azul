@@ -15,6 +15,7 @@ use std::{
 use crate::{
     admin_model::Workspace,
     networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
+    page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
@@ -78,6 +79,8 @@ struct World {
     machines: BTreeMap<String, Machine>,
     fail: Option<PagesError>,
     calls: Vec<String>,
+    /// The files on the disk that a test changed: the size and the version (which is also the time of the change).
+    files: BTreeMap<String, (u64, u64)>,
 }
 
 /// The stand-in machines. The world is behind one lock inside the struct; nothing is global.
@@ -95,6 +98,16 @@ impl FakePages {
     #[must_use]
     pub fn new(now: u64) -> FakePages {
         FakePages { world: Mutex::new(World { now, ..World::default() }) }
+    }
+
+    /// The file at `path` is now `version`.
+    pub fn set_file(&self, path: &str, version: u64) {
+        self.world().files.insert(path.to_string(), (1_000, version));
+    }
+
+    /// The stamp of a file nobody changed: what [`PagesBackend::read_file`] says of it.
+    fn read_file_stamp(&self, path: &str) -> Option<(u64, u64)> {
+        self.read_file(path).ok().map(|file| (file.bytes, file.modified))
     }
 
     fn world(&self) -> MutexGuard<'_, World> {
@@ -269,6 +282,53 @@ fn no_version(number: u64) -> PagesError {
 impl PagesBackend for FakePages {
     fn is_sample(&self) -> bool {
         true
+    }
+
+    fn read_file(&self, path: &str) -> Result<PageFile, PagesError> {
+        let version = match self.world().files.get(path) {
+            Some((_, version)) => *version,
+            None if path.contains("gone") => return Err(PagesError::Refused(Words::new("azworkspace-file-missing").arg("path", path))),
+            None => 7,
+        };
+        let app = path.contains("wordpress");
+        Ok(PageFile {
+            path: path.to_string(),
+            name: if app { "WordPress".to_string() } else { "Company site".to_string() },
+            hosts: vec![if app { "wp.example.org".to_string() } else { "www.example.org".to_string() }],
+            version,
+            publisher: "4b3b8ada7d365bab9353a7945e0497c5".repeat(2),
+            bytes: if app { 85_349_911 } else { 119_287 },
+            modified: version,
+            needs_runner: app,
+            needs_database: app,
+        })
+    }
+
+    fn stamp(&self, path: &str) -> Option<(u64, u64)> {
+        if path.contains("gone") {
+            return None;
+        }
+        let changed = self.world().files.get(path).copied();
+        changed.or_else(|| self.read_file_stamp(path))
+    }
+
+    fn push_file(&self, plan: &PushPlan, on: &(dyn Fn(&str, PushStep) + Sync)) -> Result<Delivery, PagesError> {
+        let version = self.read_file(&plan.path)?.version;
+        let mut world = self.world();
+        world.start(format!("push {} to {} on {}", plan.path, plan.host, plan.network))?;
+        world.networks.entry(plan.network.clone()).or_insert_with(|| plan.proxies.clone());
+        let host = plan.host.clone();
+        for proxy in &plan.proxies {
+            on(proxy, PushStep::Copying);
+            on(proxy, PushStep::Checking);
+        }
+        world.fan_out(&plan.network, |machine, now| {
+            let site = machine.sites.entry(host.clone()).or_default();
+            site.versions.insert(version);
+            site.live = Some(version);
+            site.changed = now;
+            Ok(())
+        })
     }
 
     fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError> {

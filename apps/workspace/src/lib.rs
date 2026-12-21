@@ -94,6 +94,7 @@ mod ws_host_login;
 mod ws_host_mesh;
 mod ws_host_databases;
 mod ws_host_networks;
+mod ws_host_openfile;
 mod ws_host_pages;
 mod ws_host_programs;
 mod ws_host_runners;
@@ -134,6 +135,8 @@ mod ws_notify;
 mod ws_onboard;
 mod ws_onboard_ui;
 mod ws_overview;
+mod ws_openfile;
+mod ws_openfile_ui;
 mod ws_page_sheets;
 mod ws_pages;
 mod ws_pages_ui;
@@ -517,7 +520,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if shows(m) == Shows::Login {
         return ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key);
     }
-    ws_frame::window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key)
+    ws_frame::window(m, &app, &info)
+        .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
+        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app, ws_host_openfile::on_dropped)
 }
 
 // ==== Callbacks ====

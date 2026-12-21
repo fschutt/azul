@@ -11,7 +11,8 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{mpsc::Sender, Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use azproxy::{
@@ -23,9 +24,10 @@ use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     connect::{cert_args, deploy_args, ConnectBackend, Points, Proof, Serve, NO_OWNER_KEY},
     secret_stores::Zeroizing,
-    ssh::SshTransport,
+    page_file::PushStep,
+    ssh::{HostKey, Output, SshTransport, Target},
     stalwart_plan::Secret,
-    words::{redact, Words},
+    words::{redact, Outcome, Words},
 };
 
 /// The most characters of what azproxy said that the words of a failure carry.
@@ -82,6 +84,12 @@ impl AzproxyConnect {
     /// The same, reaching servers through `ssh`.
     pub(crate) fn with_ssh(self, ssh: Arc<dyn SshTransport>) -> AzproxyConnect {
         AzproxyConnect { ssh: Some(ssh), ..self }
+    }
+
+    /// The same, saying on `say` where each server is while a file goes to it. `proxies` names the proxy of each host.
+    pub(crate) fn watched(&self, proxies: Vec<(String, String)>, say: Sender<(String, PushStep)>) -> AzproxyConnect {
+        let inner = self.ssh.clone().unwrap_or_else(|| Arc::new(crate::ws_keyssh::KeySsh::new(None)));
+        AzproxyConnect { home: self.home.clone(), ssh_dir: self.ssh_dir.clone(), exe_dir: self.exe_dir.clone(), keyring: self.keyring.clone(), ssh: Some(Arc::new(WatchedSsh { inner, proxies, say: Mutex::new(say) })) }
     }
 
     /// The keychain azproxy gets for one command: the keyring, never a file.
@@ -161,6 +169,39 @@ impl AzproxyConnect {
     /// The home of azproxy's records, when there is one.
     pub(crate) fn home(&self) -> Option<Home> {
         self.home.clone().map(Home::new)
+    }
+}
+
+/// A transport that says when a file starts to go to a server and when it is there.
+struct WatchedSsh {
+    inner: Arc<dyn SshTransport>,
+    /// The host and the name of the proxy on it.
+    proxies: Vec<(String, String)>,
+    say: Mutex<Sender<(String, PushStep)>>,
+}
+
+impl WatchedSsh {
+    fn say(&self, host: &str, step: PushStep) {
+        for (_, name) in self.proxies.iter().filter(|(known, _)| known == host) {
+            let _ = self.say.lock().unwrap_or_else(PoisonError::into_inner).send((name.clone(), step));
+        }
+    }
+}
+
+impl SshTransport for WatchedSsh {
+    fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
+        self.inner.scan_host_key(host, port)
+    }
+
+    fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
+        self.inner.run(target, script, timeout)
+    }
+
+    fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
+        self.say(&target.host, PushStep::Copying);
+        let done = self.inner.copy_file(target, local, remote, timeout);
+        self.say(&target.host, if done.is_ok() { PushStep::Checking } else { PushStep::Failed });
+        done
     }
 }
 

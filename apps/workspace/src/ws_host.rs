@@ -89,7 +89,7 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::Copy(text) => next.copy.push(text),
             Effect::Say(line) => println!("{line}"),
             // only a button opens a dialog
-            Effect::PickFolder => {}
+            Effect::PickFolder | Effect::PickSdt => {}
         }
     }
     next
@@ -106,6 +106,7 @@ impl Ws {
             Field::Runners(field) => self.runners_ui.drafts.set(*field, text),
             Field::Ssh(field) => self.ssh_ui.agent.drafts.set(*field, text),
             Field::Pages(field) => self.pages_ui.drafts.set(*field, text),
+            Field::File(crate::ws_openfile::FileField::Host) => self.file_ui.host = text.chars().take(253).collect(),
             Field::PageConnect(field) => self.connect_ui.drafts.set(*field, text),
             other => self.drafts.set(other, text),
         }
@@ -122,6 +123,7 @@ impl Ws {
             Field::Runners(field) => self.runners_ui.drafts.get(*field),
             Field::Ssh(field) => self.ssh_ui.agent.drafts.get(*field),
             Field::Pages(field) => self.pages_ui.drafts.get(*field),
+            Field::File(crate::ws_openfile::FileField::Host) => &self.file_ui.host,
             Field::PageConnect(field) => self.connect_ui.drafts.get(*field),
             other => self.drafts.get(other),
         }
