@@ -19,23 +19,14 @@ use azul_storage_sdk::{
     SyncFolder,
 };
 
-/// A server without a keyring names a file for the keys of its device here. Whoever runs the program
-/// chooses it: the keys are in the file as they are, and only this user reads it.
-#[cfg(feature = "storage")]
-const KEY_FILE_VAR: &str = "AZLIN_KEY_FILE";
-
 /// The seams of this library: the sync state under the data root the Azlin apps share, the keys in
-/// the keyring of the system, in the entries of this program.
+/// the keyring of the system, in the entries of this program, or in the file a server names for them.
 #[cfg(feature = "storage")]
 fn seams() -> azul_storage_sdk::Seams {
     let os_data_dir = azul_layout::file::FilePath::get_data_dir()
         .map(|dir| std::path::PathBuf::from(dir.inner.as_str()))
         .filter(|dir| !dir.as_os_str().is_empty());
-    let seams = azul_storage_sdk::Seams::host(os_data_dir);
-    match std::env::var_os(KEY_FILE_VAR).filter(|file| !file.is_empty()) {
-        Some(file) => seams.with_key_file(file),
-        None => seams.with_system_keyring(SystemKeyring),
-    }
+    azul_storage_sdk::Seams::host(os_data_dir).with_host_keyring(SystemKeyring)
 }
 
 /// The keyring of the system for the engine. Every call of the SDK blocks and belongs on a worker

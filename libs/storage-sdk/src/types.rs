@@ -674,6 +674,28 @@ impl_vec_clone!(StorageSpaceMember, StorageSpaceMemberVec, StorageSpaceMemberVec
 impl_vec_partialeq!(StorageSpaceMember, StorageSpaceMemberVec);
 impl_option!(StorageSpaceMember, OptionStorageSpaceMember, copy = false, [Debug, Clone, PartialEq]);
 
+/// A join code that nobody has used yet. The code itself is in no list.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageInvitation {
+    /// The id, for `SyncClient.withdraw_invitation`.
+    pub id: AzString,
+    /// The member who joins with it.
+    pub member: AzString,
+    /// The member who made it.
+    pub created_by: AzString,
+    /// When it was made, Unix seconds.
+    pub created: i64,
+    /// Until when it works, Unix seconds.
+    pub expires: i64,
+}
+
+impl_vec!(StorageInvitation, StorageInvitationVec, StorageInvitationVecDestructor, StorageInvitationVecDestructorType, StorageInvitationVecSlice, OptionStorageInvitation);
+impl_vec_debug!(StorageInvitation, StorageInvitationVec);
+impl_vec_clone!(StorageInvitation, StorageInvitationVec, StorageInvitationVecDestructor);
+impl_vec_partialeq!(StorageInvitation, StorageInvitationVec);
+impl_option!(StorageInvitation, OptionStorageInvitation, copy = false, [Debug, Clone, PartialEq]);
+
 /// A line of a log.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1064,6 +1086,7 @@ impl_result!(StorageFileVersionVec, SyncError, ResultStorageFileVersionVecSyncEr
 impl_result!(StorageLink, SyncError, ResultStorageLinkSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageLinkVec, SyncError, ResultStorageLinkVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageSpaceMemberVec, SyncError, ResultStorageSpaceMemberVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageInvitationVec, SyncError, ResultStorageInvitationVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageLogLineVec, SyncError, ResultStorageLogLineVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageAccountInfo, SyncError, ResultStorageAccountInfoSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageSyncReport, SyncError, ResultStorageSyncReportSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);

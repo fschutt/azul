@@ -3,8 +3,8 @@
 
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
-use azlin_space_kit::Host;
-use azul_storage::{keyring::KeyringStore, meta::RestoreSource, LocalDrive};
+use azlin_space_kit::{Host, ServiceFolder};
+use azul_storage::{keyring::KeyringStore, meta::RestoreSource};
 
 use crate::{
     limits,
@@ -48,12 +48,12 @@ pub(crate) fn folder_host(seams: &Seams, root: &Path) -> Result<Host, SyncError>
     let root = fs::canonicalize(root)?;
     let service = format!("folder:{}", root.display());
     Ok(Host {
-        drive: Arc::new(LocalDrive::new(&root)),
+        drive: Arc::new(ServiceFolder::new(&root)),
         keyring: keyring(seams)?,
-        state: seams.own_dir(),
+        state: seams.spaces_dir(),
         service: service.clone(),
         device: seams.device.clone(),
-        cache: Some(seams.own_dir().join("index")),
+        cache: Some(seams.spaces_dir().join("index")),
         // gate:restore-none allow: a folder has no token server that announces a restore [X-DELTA-AZDRIVE-SYNC-3]
         restore: RestoreSource::none("a folder has no token server to ask"),
         link_base: service,

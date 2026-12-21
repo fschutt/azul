@@ -31,7 +31,7 @@ use azcloud_kit::{
         session::{FileState, Resolution, SyncSession, SyncSetup},
     },
 };
-use azlin_space_kit::Role;
+use azlin_space_kit::Stamp;
 use azul_css::{AzString, StringVec};
 use azul_storage::Drive;
 
@@ -55,7 +55,7 @@ type MakeSession = Box<dyn Fn(Arc<dyn Drive>) -> SyncSession + Send + Sync>;
 /// The session, and the key and role of the space it was opened for.
 #[derive(Clone)]
 struct Opened {
-    stamp: Option<(u32, Role)>,
+    stamp: Option<Stamp>,
     session: Arc<SyncSession>,
 }
 

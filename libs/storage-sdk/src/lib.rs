@@ -85,12 +85,15 @@ mod stub {
         pub fn list_spaces(&self) -> Result<StringVec, SyncError> { no_engine() }
         pub fn invite(&self) -> Result<AzString, SyncError> { no_engine() }
         pub fn invite_member(&self, _name: AzString) -> Result<AzString, SyncError> { no_engine() }
-        pub fn remove_member(&self, _name: AzString) -> Result<(), SyncError> { no_engine() }
-        pub fn create_recovery_code(&self, _old_code: OptionString) -> Result<AzString, SyncError> { no_engine() }
+        pub fn remove_member(&self, _name: AzString) -> Result<StringVec, SyncError> { no_engine() }
+        pub fn invitations(&self) -> Result<StorageInvitationVec, SyncError> { no_engine() }
+        pub fn withdraw_invitation(&self, _id: AzString) -> Result<StringVec, SyncError> { no_engine() }
+        pub fn create_recovery_code(&self) -> Result<AzString, SyncError> { no_engine() }
+        pub fn confirm_recovery_code(&self, _code: AzString, _old_code: OptionString) -> Result<StringVec, SyncError> { no_engine() }
         pub fn open_link(&self, _url: AzString, _password: OptionString, _agree_to_log: bool) -> Result<StorageSharedLink, SyncError> { no_engine() }
         pub fn ask_for_link(&self, _url: AzString) -> Result<(), SyncError> { no_engine() }
         pub fn info(&self) -> Result<StorageAccountInfo, SyncError> { no_engine() }
-        pub fn lockdown(&self) -> Result<(), SyncError> { no_engine() }
+        pub fn lockdown(&self) -> Result<StringVec, SyncError> { no_engine() }
         pub fn lockdown_cancel(&self, _recovery_code: AzString) -> Result<(), SyncError> { no_engine() }
     }
 

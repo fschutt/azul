@@ -119,6 +119,7 @@ struct_layout!(storage_file_version, StorageFileVersion { version_id: AzString, 
 struct_layout!(storage_link, StorageLink { id: AzString, url: AzString, access: StorageLinkAccess, expires: OptionI64, created_by: AzString, downloads: u64, waiting: StringVec });
 struct_layout!(storage_link_options, StorageLinkOptions { access: StorageLinkAccess, audience: StorageLinkAudience, people: StringVec, password: OptionString, not_before: OptionI64, expires: OptionI64, expires_after_open_seconds: u64, idle_seconds: u64, one_time: bool, max_downloads: u32, max_bytes: u64, max_devices: u16, preview_only: bool, allow_reshare: bool, watermark: bool, notify: StorageLinkNotify, open_log: bool, title: OptionString, message: OptionString });
 struct_layout!(storage_space_member, StorageSpaceMember { name: AzString, role: StorageSpaceRole });
+struct_layout!(storage_invitation, StorageInvitation { id: AzString, member: AzString, created_by: AzString, created: i64, expires: i64 });
 struct_layout!(storage_log_line, StorageLogLine { number: u64, time: i64, member: AzString, text: AzString });
 struct_layout!(storage_account_info, StorageAccountInfo { drive_id: AzString, name: AzString, tier: AzString, bytes_used: u64, bytes_quota: u64, member: AzString, locked_down: bool });
 struct_layout!(storage_sync_plan, StorageSyncPlan { up_files: u64, up_bytes: u64, down_files: u64, down_bytes: u64 });
@@ -197,6 +198,7 @@ tagged_layout!(result_get_report, ResultStorageGetReportSyncError, [of!(StorageG
 tagged_layout!(result_remove_report, ResultStorageRemoveReportSyncError, [of!(StorageRemoveReport), of!(SyncError)]);
 tagged_layout!(result_link, ResultStorageLinkSyncError, [of!(StorageLink), of!(SyncError)]);
 tagged_layout!(result_space_member_vec, ResultStorageSpaceMemberVecSyncError, [of!(StorageSpaceMemberVec), of!(SyncError)]);
+tagged_layout!(result_invitation_vec, ResultStorageInvitationVecSyncError, [of!(StorageInvitationVec), of!(SyncError)]);
 tagged_layout!(result_log_line_vec, ResultStorageLogLineVecSyncError, [of!(StorageLogLineVec), of!(SyncError)]);
 tagged_layout!(result_account_info, ResultStorageAccountInfoSyncError, [of!(StorageAccountInfo), of!(SyncError)]);
 tagged_layout!(result_sync_report, ResultStorageSyncReportSyncError, [of!(StorageSyncReport), of!(SyncError)]);

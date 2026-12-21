@@ -12,6 +12,10 @@ use azul_storage::{
     lock::{HeldLock, LockDir},
 };
 
+/// A server without a keyring names a file for the keys of its device here. Whoever runs the program
+/// chooses it: the keys are in the file as they are, and only this user reads it.
+const KEY_FILE_VAR: &str = "AZLIN_KEY_FILE";
+
 /// The default wait between two passes of a started synced folder.
 pub const DEFAULT_POLL_MS: u64 = 15_000;
 
@@ -73,8 +77,18 @@ impl Seams {
     /// folder, so that two programs that share the folder take turns.
     #[must_use]
     pub fn with_system_keyring(self, system: impl KeyringStore + 'static) -> Seams {
-        let locks = self.own_dir().join("locks");
+        let locks = self.spaces_dir().join("locks");
         self.with_keyring(Arc::new(TakesTurns { system, locks }))
+    }
+
+    /// The same seams with the place the host has for keys: the file `AZLIN_KEY_FILE` names, else the
+    /// keyring of the system ([`Seams::with_system_keyring`]).
+    #[must_use]
+    pub fn with_host_keyring(self, system: impl KeyringStore + 'static) -> Seams {
+        match std::env::var_os(KEY_FILE_VAR).filter(|file| !file.is_empty()) {
+            Some(file) => self.with_key_file(file),
+            None => self.with_system_keyring(system),
+        }
     }
 
     /// The same seams with a file for the keys of this device, which only this user reads. For a server
@@ -86,7 +100,7 @@ impl Seams {
 
     /// Where the SDK keeps what is not the state of one synced folder: what this device has seen of
     /// its accounts and the sealed copies of the spaces' indexes.
-    pub(crate) fn own_dir(&self) -> PathBuf {
+    pub(crate) fn spaces_dir(&self) -> PathBuf {
         self.state_root.join(".spaces")
     }
 

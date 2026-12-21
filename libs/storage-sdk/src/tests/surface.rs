@@ -10,7 +10,7 @@ use crate::{
     StorageFileVersionVec, StorageGetReport, StorageHeldConflictVec, StorageLink, StorageLinkAccess,
     StorageLinkOptions, StorageLinkVec, StorageListPage, StorageLog, StorageLogLineVec, StorageObjectInfo, StorageObjectInfoVec,
     StoragePutOptions, StorageRemoveReport, StorageRetryPolicy, StorageSharedLink,
-    StorageSpace, StorageSpaceMemberVec, StorageSpaceRole,
+    StorageSpace, StorageSpaceMemberVec, StorageSpaceRole, StorageInvitationVec,
     StorageSyncConfig, StorageSyncEventResult, StorageSyncReport, StorageVerifyReport, SyncClient,
     SyncError, SyncFolder, SyncMode, SyncProblemVec, SyncResolution, SyncStatus,
 };
@@ -23,12 +23,15 @@ fn every_method_of_the_c_surface_has_its_type() {
     let _: fn(&SyncClient) -> Result<StringVec, SyncError> = SyncClient::list_spaces;
     let _: fn(&SyncClient) -> Result<AzString, SyncError> = SyncClient::invite;
     let _: fn(&SyncClient, AzString) -> Result<AzString, SyncError> = SyncClient::invite_member;
-    let _: fn(&SyncClient, AzString) -> Result<(), SyncError> = SyncClient::remove_member;
-    let _: fn(&SyncClient, OptionString) -> Result<AzString, SyncError> = SyncClient::create_recovery_code;
+    let _: fn(&SyncClient, AzString) -> Result<StringVec, SyncError> = SyncClient::remove_member;
+    let _: fn(&SyncClient) -> Result<StorageInvitationVec, SyncError> = SyncClient::invitations;
+    let _: fn(&SyncClient, AzString) -> Result<StringVec, SyncError> = SyncClient::withdraw_invitation;
+    let _: fn(&SyncClient) -> Result<AzString, SyncError> = SyncClient::create_recovery_code;
+    let _: fn(&SyncClient, AzString, OptionString) -> Result<StringVec, SyncError> = SyncClient::confirm_recovery_code;
     let _: fn(&SyncClient, AzString, OptionString, bool) -> Result<StorageSharedLink, SyncError> = SyncClient::open_link;
     let _: fn(&SyncClient, AzString) -> Result<(), SyncError> = SyncClient::ask_for_link;
     let _: fn(&SyncClient) -> Result<StorageAccountInfo, SyncError> = SyncClient::info;
-    let _: fn(&SyncClient) -> Result<(), SyncError> = SyncClient::lockdown;
+    let _: fn(&SyncClient) -> Result<StringVec, SyncError> = SyncClient::lockdown;
     let _: fn(&SyncClient, AzString) -> Result<(), SyncError> = SyncClient::lockdown_cancel;
     let _: fn(&StorageDrive, AzString, bool) -> Result<StorageDrive, SyncError> = StorageDrive::scoped;
     let _: fn(&StorageDrive, StorageRetryPolicy) -> StorageDrive = StorageDrive::with_retries;

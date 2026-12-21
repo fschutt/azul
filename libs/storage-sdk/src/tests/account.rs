@@ -159,7 +159,7 @@ fn a_member_gets_a_role_and_loses_it_with_the_key() {
     assert_eq!(kind(space.revoke(az("anna"))), SyncErrorKind::NotFound);
 
     // Out of the account: she has to join again.
-    me.remove_member(az("anna")).unwrap();
+    assert_eq!(me.remove_member(az("anna")).unwrap().as_ref().len(), 0, "no space waits");
     assert_eq!(kind(anna.list_spaces()), SyncErrorKind::SignInAgain);
     let log = space.open_log(az("audit")).unwrap().read(1, 100).unwrap();
     let texts: Vec<_> = log.as_ref().iter().map(|l| l.text.as_str().to_string()).collect();
@@ -174,11 +174,14 @@ fn a_lockdown_stops_the_other_devices_until_the_code_cancels_it() {
     let space = me.create_space(az("docs")).unwrap();
     put(&space, "a.txt", "one");
     assert_eq!(kind(me.lockdown()), SyncErrorKind::Denied, "nobody could cancel it");
-    let code = me.create_recovery_code(OptionString::None).unwrap();
-    assert_eq!(kind(me.create_recovery_code(OptionString::None)), SyncErrorKind::Conflict);
+    let code = me.create_recovery_code().unwrap();
+    assert_eq!(kind(me.lockdown()), SyncErrorKind::Denied, "a code nobody confirmed is none");
+    me.confirm_recovery_code(code.clone(), OptionString::None).unwrap();
+    let other = me.create_recovery_code().unwrap();
+    assert_eq!(kind(me.confirm_recovery_code(other, OptionString::None)), SyncErrorKind::Conflict);
     let phone = join(root.path(), "phone", &me.invite().unwrap());
     let there = phone.open_space(az("docs")).unwrap();
-    me.lockdown().unwrap();
+    assert_eq!(me.lockdown().unwrap().as_ref().len(), 0);
     assert!(me.info().unwrap().locked_down && phone.info().unwrap().locked_down);
     put(&space, "b.txt", "two");
     assert_eq!(kind(get(&there, "a.txt")), SyncErrorKind::Denied);
@@ -187,6 +190,22 @@ fn a_lockdown_stops_the_other_devices_until_the_code_cancels_it() {
     phone.lockdown_cancel(code).unwrap();
     assert!(!me.info().unwrap().locked_down);
     assert_eq!(get(&there, "b.txt").unwrap(), "two");
+}
+
+#[test]
+fn a_join_code_is_listed_and_taken_back() {
+    let root = TempDir::new("sdk-invitations");
+    let me = owner(root.path());
+    let code = me.invite_member(az("anna")).unwrap();
+    let open = me.invitations().unwrap();
+    let [one] = open.as_ref() else { panic!("{open:?}") };
+    assert_eq!((one.member.as_str(), one.created_by.as_str(), one.expires - one.created), ("anna", "me", 7 * 86_400));
+    assert_eq!(me.withdraw_invitation(one.id.clone()).unwrap().as_ref().len(), 0);
+    assert_eq!(me.invitations().unwrap().as_ref().len(), 0);
+    assert_eq!(kind(me.withdraw_invitation(one.id.clone())), SyncErrorKind::Conflict);
+    assert_eq!(kind(me.withdraw_invitation(az("x"))), SyncErrorKind::InvalidConfig);
+    let late = SyncClient::join_with(seams(root.path(), "anna-pc"), &service(root.path()), code.as_str());
+    assert_eq!(kind(late), SyncErrorKind::Denied);
 }
 
 #[test]

@@ -2,10 +2,9 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use azlin_space_kit::{Host, LinkDesk, Service, SharedLink, Visitor};
+use azlin_space_kit::{Host, LinkDesk, Service, ServiceFolder, SharedLink, Visitor};
 use azul_core::json::OptionI64;
 use azul_css::{corety::OptionString, AzString, StringVec};
-use azul_storage::LocalDrive;
 
 use crate::{
     backend::{self, check_space_name},
@@ -13,7 +12,7 @@ use crate::{
     handles::{StorageSharedLink, StorageSpace, SyncClient},
     limits,
     seams::Seams,
-    types::{StorageAccountInfo, SyncError, SyncErrorKind},
+    types::{StorageAccountInfo, StorageInvitation, StorageInvitationVec, SyncError, SyncErrorKind},
 };
 
 pub(crate) struct ClientInner {
@@ -138,7 +137,8 @@ impl SyncClient {
         inner.service.space_names().map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
-    /// A code that lets one more device of this member join. It works once, for seven days.
+    /// A code that lets one more device of this member join. It works once, for seven days. A code that
+    /// nobody uses in that time costs every space of the member a new key.
     ///
     /// # Errors
     ///
@@ -159,15 +159,52 @@ impl SyncClient {
         inner.service.invite_member(name.as_str()).map(|code| string(&code)).map_err(|e| of_service(&inner.service, e))
     }
 
-    /// Takes the member called `name` out of the account. Its devices are refused, and every space
-    /// it could read gets a new key.
+    /// Takes the member called `name` out of the account. Its devices are refused, its links and join
+    /// codes end, and every space it could read gets a new key.
+    ///
+    /// The answer names the spaces that wait for their new key, because this member does not manage them.
+    /// Nobody writes there until one of their managers has opened the space. Call it again for the same
+    /// name to go on after an error, or to ask what still waits.
     ///
     /// # Errors
     ///
-    /// `NotFound` for a name that is no member, `Denied` for a member that is no owner.
-    pub fn remove_member(&self, name: AzString) -> Result<(), SyncError> {
+    /// `NotFound` for a name that never was a member, `Denied` for a member that is no owner.
+    pub fn remove_member(&self, name: AzString) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
-        inner.service.remove_member(name.as_str()).map_err(|e| of_service(&inner.service, e))
+        inner.service.remove_member(name.as_str()).map(strings).map_err(|e| of_service(&inner.service, e))
+    }
+
+    /// The join codes that nobody has used and that can still be used.
+    ///
+    /// # Errors
+    ///
+    /// What the service says.
+    pub fn invitations(&self) -> Result<StorageInvitationVec, SyncError> {
+        let inner = self.parts()?;
+        let open = inner.service.invitations().map_err(|e| of_service(&inner.service, e))?;
+        Ok(open
+            .into_iter()
+            .map(|i| StorageInvitation {
+                id: AzString::from(i.id),
+                member: AzString::from(i.member),
+                created_by: AzString::from(i.by),
+                created: i64::try_from(i.made).unwrap_or(i64::MAX),
+                expires: i64::try_from(i.until).unwrap_or(i64::MAX),
+            })
+            .collect::<Vec<_>>()
+            .into())
+    }
+
+    /// Takes the join code with the id `id` (`StorageInvitation.id`) back: nobody joins with it any more,
+    /// and the spaces whose keys it carries get new ones. Answers as `remove_member`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an id that is no invitation, `Conflict` for one that was used or is over.
+    pub fn withdraw_invitation(&self, id: AzString) -> Result<StringVec, SyncError> {
+        let inner = self.parts()?;
+        limits::text("the id of the invitation", id.as_str(), limits::PATH_BYTES_MAX)?;
+        inner.service.withdraw(id.as_str()).map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
     /// What the account says of itself.
@@ -189,14 +226,28 @@ impl SyncClient {
         })
     }
 
-    /// Makes the recovery code of the account: the one thing that cancels a lockdown. It is shown
-    /// once and kept nowhere. `old_code` is the code the account has, to replace it.
+    /// A new recovery code: the one thing that cancels a lockdown. It is shown once and kept nowhere, and
+    /// it counts only after `confirm_recovery_code`: ask the user to write it down and to type it.
     ///
     /// # Errors
     ///
-    /// `Conflict` when the account has a code and `old_code` is none, `Denied` for a wrong one.
-    pub fn create_recovery_code(&self, old_code: OptionString) -> Result<AzString, SyncError> {
+    /// Without random bytes.
+    pub fn create_recovery_code(&self) -> Result<AzString, SyncError> {
+        self.parts()?;
+        Ok(Service::new_recovery_code().map(|code| string(&code))?)
+    }
+
+    /// Makes `code` the recovery code of the account. `old_code` is the code the account has, to replace
+    /// it: then every space gets a new key, which the old code does not open. Answers as
+    /// `remove_member`. Call it again with the same code to go on after an error.
+    ///
+    /// # Errors
+    ///
+    /// `Conflict` when the account has another code and `old_code` is none, `Denied` for a wrong one and for
+    /// a member that is no owner, `InvalidConfig` for a text that is no recovery code.
+    pub fn confirm_recovery_code(&self, code: AzString, old_code: OptionString) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
+        limits::text("the recovery code", code.as_str(), limits::LOGIN_BYTES_MAX)?;
         let old = match &old_code {
             OptionString::Some(code) => {
                 limits::text("the recovery code", code.as_str(), limits::LOGIN_BYTES_MAX)?;
@@ -204,21 +255,24 @@ impl SyncClient {
             }
             OptionString::None => None,
         };
-        inner.service.new_recovery_code(old).map(|code| string(&code)).map_err(|e| of_service(&inner.service, e))
+        inner.service.set_recovery_code(code.as_str(), old).map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
     /// Locks the account down: every device but this one is refused until the lockdown is
-    /// cancelled with the recovery code, and every space gets a new key.
+    /// cancelled with the recovery code, every open join code ends, and every space this member manages
+    /// gets a new key. Answers as `remove_member`. Call it again on the same device to go on after an
+    /// error.
     ///
     /// # Errors
     ///
-    /// `Denied` for an account without a recovery code, `Conflict` while one is on.
-    pub fn lockdown(&self) -> Result<(), SyncError> {
+    /// `Denied` for an account without a recovery code and for a member that is no owner.
+    pub fn lockdown(&self) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
-        inner.service.lockdown().map_err(|e| of_service(&inner.service, e))
+        inner.service.lockdown().map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
-    /// Cancels a lockdown with the recovery code. Works on a device the lockdown refuses.
+    /// Cancels a lockdown with the recovery code. Works on a device the lockdown refuses. Call it again to go
+    /// on after an error.
     ///
     /// # Errors
     ///
@@ -268,7 +322,7 @@ fn desk_of(url: &AzString) -> Result<LinkDesk, SyncError> {
     let address = url.as_str().trim().split('#').next().unwrap_or_default();
     let base = address.rsplit_once("/l/").map_or("", |(base, _)| base);
     match folder_of(base) {
-        Some(root) if root.is_dir() => Ok(LinkDesk::new(Arc::new(LocalDrive::new(root)))),
+        Some(root) if root.is_dir() => Ok(LinkDesk::new(Arc::new(ServiceFolder::new(root)))),
         Some(_) => Err(SyncError::new(SyncErrorKind::NotFound, "the folder of this link is not there")),
         None if base.is_empty() => Err(SyncError::new(SyncErrorKind::InvalidConfig, "this is not a link")),
         None => Err(SyncError::unsupported(&format!("a link of {base}"))),
