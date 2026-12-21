@@ -418,10 +418,9 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         for (_, bytes) in sources() {
             old_php.facts.add(&bytes);
         }
-        let stock = frameworks::own_files(&detection.framework);
         for (path, bytes) in sources() {
             let inside = path.strip_prefix(&served).unwrap_or(path);
-            if !inside.starts_with("vendor/") && !inside.contains("/vendor/") && !stock.iter().any(|start| inside.starts_with(start)) {
+            if !inside.starts_with("vendor/") && !inside.contains("/vendor/") && !frameworks::is_own_file(&detection.framework, inside) {
                 old_php.review.file(path, &bytes, &old_php.facts, request.lenient);
             }
         }
