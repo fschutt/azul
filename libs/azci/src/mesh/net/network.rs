@@ -55,7 +55,10 @@ impl Summary {
 /// The network of this machine, read from its list; `None` when the machine is in no network.
 pub fn summary(home: &Home) -> Result<Option<Summary>, String> {
     let Some(signed) = devices::load(home)? else { return Ok(None) };
-    let this_id = keys::load_or_create(home)?.id_hex();
+    let this_id = match keys::own_id(home)? {
+        Some(id) => id,
+        None => keys::load_or_create(home)?.id_hex(),
+    };
     let list = &signed.list;
     let keeper = list.founder();
     Ok(Some(Summary {

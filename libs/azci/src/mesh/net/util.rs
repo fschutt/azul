@@ -2,8 +2,14 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
+    sync::Arc,
 };
+
+use azul_storage::{key_file::NoKeyring, keyring::KeyringStore};
+
+use super::custody;
+use crate::keychain::Dialogs;
 
 /// An error of any library as the text the commands of AzCI pass on.
 pub fn s<E: std::fmt::Display>(e: E) -> String {
@@ -30,26 +36,99 @@ pub fn unhex32(text: &str) -> Result<[u8; 32], String> {
 }
 
 /// The folder of the mesh's files: `$AZCI_MESH_HOME`, else the node folder.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Home {
     pub dir: PathBuf,
+    /// Where the keys of this machine are ([`super::custody`]).
+    keys: Arc<dyn KeyringStore>,
+    /// A key file moves into the keyring when it is read: a command of the person, where the rule says so.
+    moves: bool,
+    /// A new key goes into the keyring: where the rule says so.
+    stores: bool,
+    /// A key that is not there is made: azci, and no other program.
+    makes: bool,
+}
+
+impl std::fmt::Debug for Home {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Home").field("dir", &self.dir).finish_non_exhaustive()
+    }
 }
 
 impl Home {
+    /// The home of a command the person typed: the keyring may ask them.
     pub fn open() -> Result<Home, String> {
-        Home::open_in(&|name| std::env::var(name).ok())
+        Home::open_for(Dialogs::Allowed)
     }
 
-    pub fn open_in(get: &dyn Fn(&str) -> Option<String>) -> Result<Home, String> {
-        if let Some(dir) = get("AZCI_MESH_HOME").filter(|v| !v.is_empty()) {
-            return Ok(Home { dir: std::path::absolute(dir).map_err(s)? });
+    /// The home of the listener and of the follower of a job: the keyring never asks, and no key moves.
+    pub fn open_quietly() -> Result<Home, String> {
+        Home::open_for(Dialogs::Never)
+    }
+
+    fn open_for(dialogs: Dialogs) -> Result<Home, String> {
+        let get = |name: &str| std::env::var(name).ok();
+        let dir = Home::dir_in(&get)?;
+        let home = Home::by_rule(dir, crate::keychain::machine_keys(dialogs), custody::rule_here(&get));
+        Ok(if dialogs == Dialogs::Allowed { home } else { home.quiet() })
+    }
+
+    /// The home in `dir` with the keyring `system`. `files`: why no key goes into it (`custody::file_rule`). The keys that are there already are
+    /// read there all the same.
+    pub fn by_rule(dir: PathBuf, system: Arc<dyn KeyringStore>, files: Option<&'static str>) -> Home {
+        let keys = if files.is_none() || custody::has_reference(&dir) { system } else { Arc::new(NoKeyring) };
+        Home { moves: files.is_none(), stores: files.is_none(), ..Home::with_keys(dir, keys) }
+    }
+
+    /// This home for work that no person watches: no key moves.
+    pub fn quiet(self) -> Home {
+        Home { moves: false, ..self }
+    }
+
+    /// The folder of the mesh's files as the environment `get` names it.
+    pub fn dir_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+        match get("AZCI_MESH_HOME").filter(|v| !v.is_empty()) {
+            Some(dir) => std::path::absolute(dir).map_err(s),
+            None => crate::nodehome::node_dir_in(get),
         }
-        Ok(Home { dir: crate::nodehome::node_dir_in(get)? })
+    }
+
+    /// The home in `dir` with its keys in the keyring `keys`. An entry is asked of the system once per home.
+    pub fn with_keys(dir: PathBuf, keys: Arc<dyn KeyringStore>) -> Home {
+        Home { dir, keys: Arc::new(custody::Once::new(keys)), moves: true, stores: true, makes: true }
+    }
+
+    /// The home in `dir` for another program than azci (AzWorkspace): it reads the keys in the keyring `keys` and in the files,
+    /// and moves none, because the azci of this computer may have no keyring.
+    pub fn for_reading(dir: PathBuf, keys: Arc<dyn KeyringStore>) -> Home {
+        Home { moves: false, makes: false, ..Home::with_keys(dir, crate::keychain::keys_for_another_program(keys)) }
+    }
+
+    pub(super) fn moves_keys(&self) -> bool {
+        self.moves
+    }
+
+    pub(super) fn stores_keys(&self) -> bool {
+        self.stores
+    }
+
+    pub(super) fn makes_keys(&self) -> bool {
+        self.makes
+    }
+
+    /// The home in `dir` on a machine without a keyring.
+    pub fn without_keyring(dir: PathBuf) -> Home {
+        Home::with_keys(dir, Arc::new(NoKeyring))
     }
 
     #[cfg(test)]
     pub fn at(dir: PathBuf) -> Home {
-        Home { dir }
+        Home::without_keyring(dir)
+    }
+
+    /// The keyring of the keys of this machine.
+    pub(super) fn keyring(&self) -> &dyn KeyringStore {
+        self.keys.as_ref()
     }
 
     /// The device key: the id on the network and the key that signs.
@@ -123,22 +202,6 @@ impl Home {
         }
         Ok(())
     }
-}
-
-/// A file that holds a key is for this user alone: on Unix an error names the file and its mode when a bit of the group or of
-/// the others is set.
-pub fn check_private(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(format!("{} has the mode {mode:04o}: a key file is for this user alone (`chmod 600 {}` closes it)", path.display(), path.display()));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 /// Whether a path of a tree is a plain relative path: no root, no `..`, no empty part, no NUL, not too long.

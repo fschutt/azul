@@ -77,6 +77,9 @@ mod ci_run;
 mod ci_watch;
 mod https;
 mod keychain;
+#[cfg(feature = "mesh")]
+#[cfg_attr(feature = "gui", allow(dead_code))]
+mod login_keychain;
 mod location;
 mod loopback;
 mod lost;

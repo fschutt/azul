@@ -31,6 +31,7 @@
 pub mod blobs;
 pub mod cli;
 pub mod client;
+pub mod custody;
 pub mod devices;
 pub mod endpoint;
 pub mod exec;

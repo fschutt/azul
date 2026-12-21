@@ -64,6 +64,8 @@ pub struct Settings {
     pub notify: Option<bool>,
     /// `[mesh] port`: the UDP port of the listener service.
     pub port: Option<u16>,
+    /// `[mesh] keys`: where the person wants the keys of this machine (see `net::custody`).
+    pub keys: Option<KeysIn>,
     /// `[jobs] keep_failed`: how many failed jobs keep their work folder.
     pub jobs_keep_failed: Option<u64>,
     /// `[jobs] max_mb`: the size the work folders of finished jobs stay under.
@@ -101,6 +103,29 @@ pub struct Settings {
     pub logs_important: Vec<String>,
     /// `[logs] shorten`: how many of its last lines a finished log keeps; 0 keeps the whole log.
     pub logs_shorten: Option<u64>,
+}
+
+/// Where the keys of a machine are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeysIn {
+    /// In the keyring of the system.
+    Keyring,
+    /// In files with mode 0600.
+    File,
+}
+
+impl KeysIn {
+    #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+    pub fn name(self) -> &'static str {
+        match self {
+            KeysIn::Keyring => "keyring",
+            KeysIn::File => "file",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<KeysIn> {
+        [KeysIn::Keyring, KeysIn::File].into_iter().find(|place| place.name() == name)
+    }
 }
 
 /// What happens when the files of finished jobs are over `[jobs] max_mb`.
@@ -323,6 +348,11 @@ pub fn parse(text: &str, name: &str) -> Settings {
             Some(_) => eprintln!("AzCI: {name}: [mesh] port must be a whole number from {LEAST_PORT} to {}, ignored", u16::MAX),
             None => {}
         }
+        match mesh.get("keys").map(|v| v.as_str().and_then(KeysIn::parse)) {
+            Some(Some(place)) => settings.keys = Some(place),
+            Some(None) => eprintln!("AzCI: {name}: [mesh] keys is keyring or file, ignored"),
+            None => {}
+        }
         if let Some(relay) = mesh.get("relay").and_then(toml::Value::as_str) {
             if relay.is_empty() {
                 // `relay = ""` is how `azci mesh set relay off` says no relay
@@ -377,6 +407,17 @@ pub fn load(store: &Store) -> Settings {
     match fs::read_to_string(&path) {
         Ok(text) => parse(&text, &path.display().to_string()),
         Err(_) => Settings::default(),
+    }
+}
+
+/// Where the person wants the keys of this machine. A `ci.toml` that is there and cannot be read may say `file`, so it does.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+pub fn keys_choice(store: &Store) -> Option<KeysIn> {
+    let path = file(store);
+    match fs::read_to_string(&path) {
+        Ok(text) if text.parse::<toml::Table>().is_ok() => parse(&text, &path.display().to_string()).keys,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(_) | Err(_) => Some(KeysIn::File),
     }
 }
 

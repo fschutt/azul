@@ -276,10 +276,23 @@ pub fn owner_of_repo(repo: Option<&str>, owners: &[String]) -> JobOwner {
     }
 }
 
+/// The key files of the mesh in the folder of `node_key`: the key of this machine, and the owner keys of its network and of
+/// earlier ones (`owner.key`, `owner-NAME-ID.key`).
+pub fn machine_keys_beside(node_key: &Path) -> Vec<PathBuf> {
+    let Some(entries) = node_key.parent().and_then(|folder| std::fs::read_dir(folder).ok()) else { return Vec::new() };
+    let mut keys: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name == "node.key" || (name.starts_with("owner") && name.ends_with(".key"))))
+        .map(|entry| entry.path())
+        .collect();
+    keys.sort();
+    keys
+}
+
 /// The jail for the steps of one job. The jobs of the owner run as they did (`Ok(None)`). A third-party job needs a node whose `ci.toml`
 /// takes such jobs (`accepts`, `[jobs] third_party = true`), else it is refused with one line; and it needs a mode that keeps the
 /// cache signing key apart ([`require_isolation`]), else it is refused with the line that names the blocker. In mode A the job runs
-/// under a jail that hides the folder of the key and `node.key`; in mode B the key folder belongs to another user already.
+/// under a jail that hides the folder of the key and the keys of the mesh; in mode B the key folder belongs to another user already.
 pub fn jail_for_job(owner: JobOwner, accepts: bool, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Jail>, String> {
     if owner == JobOwner::Own {
         return Ok(None);
@@ -293,7 +306,7 @@ pub fn jail_for_job(owner: JobOwner, accepts: bool, get: &dyn Fn(&str) -> Option
         Isolation::Landlock(_) => {
             let mut hidden: Vec<PathBuf> = Vec::new();
             hidden.extend(key.parent().map(Path::to_path_buf).filter(|p| p.exists()));
-            hidden.extend(crate::cache_trust::node_key_path(get).filter(|p| p.exists()));
+            hidden.extend(crate::cache_trust::node_key_path(get).map(|p| machine_keys_beside(&p)).unwrap_or_default());
             if hidden.is_empty() {
                 return Ok(None);
             }

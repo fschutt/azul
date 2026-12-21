@@ -43,7 +43,7 @@ pub struct Setup {
 
 /// `azci __remote CODE`.
 pub fn follow(store: &Store, job: &Job) -> Result<(), String> {
-    let home = Home::open()?;
+    let home = Home::open_quietly()?;
     let identity = keys::load_or_create(&home)?;
     let relay = crate::mesh::settings::load(store).relay;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;

@@ -34,7 +34,7 @@ use crate::{
 use super::{
     blobs::BlobStore,
     network,
-    client,
+    client, custody,
     devices::{self, clean_name},
     endpoint::{self, Lan},
     exec::{Executor, RunnerExecutor},
@@ -189,7 +189,7 @@ fn found_here(home: &Home, identity: &Identity, name: &str) -> Result<Owner, Str
 }
 
 fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
-    let home = Home::open()?;
+    let home = if how.console { Home::open()? } else { Home::open_quietly()? };
     let identity = keys::load_or_create(&home)?;
     let conf = settings::load(store);
     let wanted_name = clean_name(&how.name.clone().unwrap_or_else(client::hostname));
@@ -457,8 +457,10 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
 /// The mesh rooted at `home`, or `None` when it is in no mesh (nothing is made then: no key, no endpoint).
 pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
     let Some(signed) = devices::load(home)? else { return Ok(None) };
-    let identity = keys::load_or_create(home)?;
-    let me = identity.id_hex();
+    let me = match keys::own_id(home)? {
+        Some(id) => id,
+        None => keys::load_or_create(home)?.id_hex(),
+    };
     let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
     let fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
     let mut machines: Vec<Value> = Vec::new();
@@ -476,6 +478,16 @@ pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
     }
     let targets = client::targets(home, &me)?;
     if !targets.is_empty() {
+        // without its key this machine cannot ask the others: they are listed as the file names them, with the reason
+        let identity = match keys::load_or_create(home) {
+            Ok(identity) => identity,
+            Err(why) => {
+                machines.extend(targets.iter().map(|target| json!({
+                    "kind": "mesh", "name": target.name, "id": target.id, "role": target.role, "this_machine": false, "online": false, "why": why,
+                })));
+                return Ok(Some(View { founder, epoch: signed.list.epoch, fingerprint, machines }));
+            }
+        };
         let relay = settings::load(store).relay;
         let rt = runtime()?;
         let asked = rt.block_on(async {
@@ -595,7 +607,7 @@ pub(super) fn role_word(role: &str) -> &str {
 pub fn member_names() -> Vec<String> {
     let Ok(home) = Home::open() else { return Vec::new() };
     let Ok(Some(signed)) = devices::load(&home) else { return Vec::new() };
-    let me = keys::load_or_create(&home).map(|identity| identity.id_hex()).unwrap_or_default();
+    let me = keys::own_id(&home).ok().flatten().unwrap_or_default();
     signed.list.devices.iter().filter(|d| d.id != me).map(|d| d.name.clone()).collect()
 }
 
@@ -603,7 +615,7 @@ pub fn member_names() -> Vec<String> {
 pub fn own_name() -> Option<String> {
     let home = Home::open().ok()?;
     let signed = devices::load(&home).ok()??;
-    let me = keys::load_or_create(&home).ok()?.id_hex();
+    let me = keys::own_id(&home).ok()??;
     signed.list.devices.iter().find(|d| d.id == me).map(|d| d.name.clone())
 }
 
@@ -692,6 +704,32 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             } else {
                 crate::say(&format!("listener port: UDP {port} (written to {})", settings::file(store).display()));
                 crate::say(&restarted.unwrap_or_else(|| "the listener uses it when it starts: `azci join NAME` installs it".to_string()));
+            }
+            Ok(0)
+        }
+        [key, value] if key == "keys" => {
+            let place = settings::KeysIn::parse(value).ok_or("keys is keyring or file")?;
+            if place == settings::KeysIn::Keyring && !crate::keychain::HAS_KEYRING {
+                return Err("this build of azci reaches no keyring; the keys stay in their files".to_string());
+            }
+            // back into the files first: a setting that says `file` while the keys are not there would mislead
+            if place == settings::KeysIn::File {
+                keys::settle(&Home::open()?, place)?;
+            }
+            settings::set(store, "mesh", "keys", &format!("\"{}\"", place.name()))?;
+            let home = Home::open()?;
+            if place == settings::KeysIn::Keyring {
+                keys::settle(&home, place)?;
+            }
+            let state = custody::state(&home);
+            if json_out {
+                let shown = state.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence}));
+                crate::say(&json!({"v": 1, "ok": true, "key": "keys", "value": place.name(), "keys": shown, "file": settings::file(store).display().to_string()}).to_string());
+            } else {
+                crate::say(&format!("keys: {} (written to {})", place.name(), settings::file(store).display()));
+                if let Some((_, sentence)) = &state {
+                    crate::say(&format!("key of this machine: {sentence}"));
+                }
             }
             Ok(0)
         }
@@ -802,7 +840,8 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return Err(format!("`status` takes --json only, not {extra:?}"));
     }
     let home = Home::open()?;
-    let id = if home.key_file().is_file() { Some(keys::load_or_create(&home)?.id_hex()) } else { None };
+    let id = keys::own_id(&home)?;
+    let custody = custody::state(&home);
     let signed = devices::load(&home)?;
     let founder_here = home.owner_key_file().is_file();
     let limit = crate::cache::default_limit(&home.dir);
@@ -820,6 +859,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         });
         crate::say(&json!({
             "v": 1, "folder": home.dir.display().to_string(), "id": id, "mesh": mesh,
+            "keys": custody.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence})),
             "disk_max_mb": limit >> 20, "disk_max_source": source, "disk_floor_mb": settings::MIN_DISK_MB, "disk_ceiling_percent": settings::MAX_DISK_PERCENT,
             "relay": conf.relay, "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
             "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port})),
@@ -832,6 +872,9 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     match &id {
         Some(id) => crate::say(&format!("id of this machine:  {id}")),
         None => crate::say("id of this machine:  none yet (made by the first `mesh serve` or `join`)"),
+    }
+    if let Some((_, sentence)) = &custody {
+        crate::say(&format!("key of this machine: {sentence}"));
     }
     match &signed {
         Some(signed) => {

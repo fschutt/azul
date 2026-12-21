@@ -73,7 +73,7 @@ fn every_file_of_the_node_is_below_azci_home_when_it_is_set() {
         crate::compiled::cache_dir(&get).unwrap(),
         crate::nodehome::wasmer_cache_in(&get).unwrap(),
         #[cfg(feature = "mesh")]
-        crate::mesh::net::util::Home::open_in(&get).unwrap().dir,
+        crate::mesh::net::util::Home::dir_in(&get).unwrap(),
     ];
     for place in places {
         assert!(place.starts_with(&node), "{} is not below {}", place.display(), node.display());

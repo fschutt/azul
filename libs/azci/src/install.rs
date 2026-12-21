@@ -747,9 +747,17 @@ fn os_arch_of_target(target: &str) -> (&'static str, &'static str) {
     (os, arch)
 }
 
+/// The mesh folder of this machine and the keyring of its keys; in a build without the mesh a folder only.
+#[cfg(feature = "mesh")]
+pub type MeshHome = crate::mesh::net::util::Home;
+#[cfg(not(feature = "mesh"))]
+pub type MeshHome = Path;
+
 /// Lists SSH nodes (with `seen.tsv`/`ignored.tsv`) and, when feature `mesh` is enabled, mesh members via `cli::view_at`.
 /// Never creates folders, keys, or endpoints when empty.
-pub fn list_machines(store_root: &Path, home: &Path) -> MachineList {
+///
+/// `home` has the keyring of the caller. A keyring that is not open yet leaves the other members offline with the reason.
+pub fn list_machines(store_root: &Path, home: &MeshHome) -> MachineList {
     let store = Store { root: store_root.to_path_buf() };
     let seen = update::load_seen(&store).unwrap_or_default();
     let ignores = update::load_ignores(&store).unwrap_or_default();
@@ -806,8 +814,7 @@ pub fn list_machines(store_root: &Path, home: &Path) -> MachineList {
     }
     #[cfg(feature = "mesh")]
     let mesh_error = {
-        let mesh_home = crate::mesh::net::util::Home { dir: home.to_path_buf() };
-        match crate::mesh::net::cli::view_at(&store, &mesh_home) {
+        match crate::mesh::net::cli::view_at(&store, home) {
             Ok(Some(view)) => {
                 let states = crate::mesh::net::release::states(&view.machines);
                 for (m, st) in view.machines.iter().zip(states.iter()) {
@@ -859,17 +866,14 @@ pub fn list_machines(store_root: &Path, home: &Path) -> MachineList {
 /// - Both SSH and mesh: returns [`RemoveError::Ambiguous`].
 /// - Founder / missing owner key: returns [`RemoveError::Refused`].
 /// - Missing or invalid name: returns [`RemoveError::NotFound`].
-pub fn remove_machine(store_root: &Path, home: &Path, name: &str) -> Result<RemoveOutcome, RemoveError> {
+pub fn remove_machine(store_root: &Path, home: &MeshHome, name: &str) -> Result<RemoveOutcome, RemoveError> {
     if !node::valid_name(name) {
         return Err(RemoveError::NotFound(format!("there is no machine {name:?} here, see `azci list`")));
     }
     let store = Store { root: store_root.to_path_buf() };
     let is_ssh = node::names(&store).iter().any(|n| n == name);
     #[cfg(feature = "mesh")]
-    let is_mesh = {
-        let mesh_home = crate::mesh::net::util::Home { dir: home.to_path_buf() };
-        crate::mesh::net::cli::is_member_at(&mesh_home, name)
-    };
+    let is_mesh = crate::mesh::net::cli::is_member_at(home, name);
     #[cfg(not(feature = "mesh"))]
     let is_mesh = {
         let _ = home;
@@ -886,8 +890,7 @@ pub fn remove_machine(store_root: &Path, home: &Path, name: &str) -> Result<Remo
         (false, true) => {
             #[cfg(feature = "mesh")]
             {
-                let mesh_home = crate::mesh::net::util::Home { dir: home.to_path_buf() };
-                match crate::mesh::net::network::remove_member(&store, &mesh_home, name) {
+                match crate::mesh::net::network::remove_member(&store, home, name) {
                     Ok(removed) => Ok(RemoveOutcome::Mesh {
                         name: removed.name,
                         epoch: removed.epoch,

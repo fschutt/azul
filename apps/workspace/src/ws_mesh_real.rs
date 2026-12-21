@@ -44,6 +44,8 @@ pub(crate) struct AzciMesh {
     exe_dir: Option<PathBuf>,
     /// The keyring of the SSH keys the app keeps, for an SSH node whose key is `store:NAME`.
     keyring: Option<Arc<dyn KeyringStore>>,
+    /// The same keyring for the keys of azci, which are not the entries of this app: it never asks the person.
+    quiet: Option<Arc<dyn KeyringStore>>,
     /// The transport of a test; none: OpenSSH for a key file, `StoreSsh` for `store:NAME`.
     ssh: Option<Arc<dyn SshTransport>>,
     /// Optional release key hex override for tests.
@@ -63,12 +65,13 @@ fn variable(name: &str) -> Option<String> {
 impl AzciMesh {
     /// The mesh folder and store folder as azci finds them (`AZCI_MESH_HOME`, `AZCI_NODE_HOME`, `AZCI_HOME`, `HOME`).
     /// Reads the environment only; creates no folders.
-    pub(crate) fn of_this_computer(keyring: Option<Arc<dyn KeyringStore>>) -> AzciMesh {
+    pub(crate) fn of_this_computer(keyring: Option<Arc<dyn KeyringStore>>, quiet: Option<Arc<dyn KeyringStore>>) -> AzciMesh {
         AzciMesh {
-            dir: Home::open_in(&variable).ok().map(|home| home.dir),
+            dir: Home::dir_in(&variable).ok(),
             store_root: azci::job::store_root_in(&variable).ok(),
             exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
             keyring,
+            quiet,
             ssh: None,
             #[cfg(test)]
             release_key: None,
@@ -86,6 +89,7 @@ impl AzciMesh {
             dir: Some(dir),
             exe_dir: None,
             keyring: None,
+            quiet: None,
             ssh: None,
             release_key: None,
             wait,
@@ -121,6 +125,14 @@ impl AzciMesh {
         let store_root = self.store_root.as_deref().ok_or_else(|| MeshError::Failed("no home folder: set AZCI_HOME".to_string()))?;
         let home = self.dir.as_deref().ok_or_else(|| MeshError::Failed("no home folder: set AZCI_HOME".to_string()))?;
         Ok((store_root, home))
+    }
+
+    /// The mesh folder with the keyring `keys`: the key of this machine and the owner key of its network are there.
+    fn mesh_home(dir: &Path, keys: Option<&Arc<dyn KeyringStore>>) -> Home {
+        match keys {
+            Some(keys) => Home::for_reading(dir.to_path_buf(), keys.clone()),
+            None => Home::without_keyring(dir.to_path_buf()),
+        }
     }
 
     fn transport_for_key(&self, key: &Path) -> Result<Arc<dyn SshTransport>, MeshError> {
@@ -232,7 +244,7 @@ impl MeshBackend for AzciMesh {
 
     fn machines(&self) -> Result<Vec<Machine>, MeshError> {
         let (store_root, home) = self.store_and_home()?;
-        let listed = install::list_machines(store_root, home);
+        let listed = install::list_machines(store_root, &Self::mesh_home(home, self.quiet.as_ref()));
         if listed.machines.is_empty() {
             if let Some(why) = listed.mesh_error {
                 return Err(MeshError::Failed(why));
@@ -275,7 +287,7 @@ impl MeshBackend for AzciMesh {
         let (store_root, home) = self.store_and_home()?;
         let node_file = store_root.join("nodes").join(name);
         let is_ssh = node_file.is_file();
-        let is_mesh = azci::mesh::net::cli::is_member_at(&Home { dir: home.to_path_buf() }, name);
+        let is_mesh = azci::mesh::net::cli::is_member_at(&Self::mesh_home(home, None), name);
         match (is_ssh, is_mesh) {
             (false, true) => Err(MeshError::Refused(Words::new("azworkspace-mesh-update-pull-only").arg("name", name))),
             (false, false) => Err(no_machine()),
@@ -323,7 +335,7 @@ impl MeshBackend for AzciMesh {
 
     fn remove(&self, name: &str) -> Result<(), MeshError> {
         let (store_root, home) = self.store_and_home()?;
-        match install::remove_machine(store_root, home, name) {
+        match install::remove_machine(store_root, &Self::mesh_home(home, self.quiet.as_ref()), name) {
             Ok(_) => Ok(()),
             Err(RemoveError::NotFound(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name))),
             Err(RemoveError::Ambiguous(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-ambiguous").arg("name", name))),
