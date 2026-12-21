@@ -54,6 +54,8 @@ azwriter-info-counts-unsaved = { $words } words, { $pages ->
    *[other] { $pages } pages
  } - unsaved changes
 azwriter-delete = Delete
+azwriter-delete-question = Delete “{ $title }”?
+azwriter-delete-forever = The document cannot be restored.
 azwriter-new-what = A blank document, or a Markdown, Word or OpenDocument file to import as a new document.
 azwriter-import-file = Import a file
 azwriter-no-documents = There are no documents yet.

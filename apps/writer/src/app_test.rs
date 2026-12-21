@@ -160,3 +160,44 @@ fn dont_save_on_the_only_document_leaves_nothing_open() {
     assert!(!st.any_dirty());
     assert_eq!(st.active, 0);
 }
+
+#[test]
+fn a_newer_text_waits_for_the_write_of_the_same_document_that_is_on_its_way() {
+    let mut st = state();
+    st.open.push(typed("a", "# Alpha\n\nolder words\n"));
+    assert!(!st.queue_save("a", "older", 3), "nothing is on its way: it is written now");
+    st.pending_saves.push(("a".to_string(), "older".to_string()));
+    assert!(st.queue_save("a", "older", 3), "the same text is on its way already");
+    assert!(st.take_queued("a").is_none(), "and needs no second write");
+    assert!(st.queue_save("a", "newer", 3));
+    assert!(st.queue_save("a", "newest", 3), "the newest text takes the place of the one that waited");
+    st.pending_saves.clear();
+    assert!(st.is_saving(), "a write that waits is a write to wait for");
+    assert_eq!(st.take_queued("a"), Some(("a".to_string(), "newest".to_string(), 3)));
+    assert!(!st.is_saving());
+}
+
+#[test]
+fn the_close_question_is_about_changes_that_no_write_carries() {
+    let mut st = state();
+    st.open.push(typed("a", "# Alpha\n\nunsaved words\n"));
+    assert!(st.has_unwritten_changes());
+    let now = st.open[0].markdown();
+    st.pending_saves.push(("a".to_string(), now.clone()));
+    assert!(st.any_dirty() && !st.has_unwritten_changes(), "the window only waits for the write");
+    st.pending_saves[0].1 = "# Alpha\n".to_string();
+    assert!(st.has_unwritten_changes(), "an older text is on its way: closing now would lose the rest");
+    st.queued_saves.push(("a".to_string(), now, 3));
+    assert!(!st.has_unwritten_changes());
+}
+
+#[test]
+fn a_text_is_written_by_itself_when_it_rests_and_at_the_latest_after_half_a_minute() {
+    assert!(!autosave_due(AUTOSAVE_TICKS - 1, AUTOSAVE_REST_TICKS, false), "not so soon after the last time");
+    assert!(autosave_due(AUTOSAVE_TICKS, AUTOSAVE_REST_TICKS, false));
+    assert!(!autosave_due(AUTOSAVE_TICKS, 1, false), "the person is typing");
+    assert!(autosave_due(AUTOSAVE_LATEST_TICKS, 0, false), "and has been typing for half a minute");
+    assert!(!autosave_due(AUTOSAVE_LATEST_TICKS, AUTOSAVE_LATEST_TICKS + 1, false), "nothing changed since the last time");
+    assert!(!autosave_due(AUTOSAVE_TICKS, AUTOSAVE_REST_TICKS, true), "a full disk is not asked every ten seconds");
+    assert!(autosave_due(AUTOSAVE_LATEST_TICKS, 500, true), "a write that failed is tried again, whether or not the text changed");
+}

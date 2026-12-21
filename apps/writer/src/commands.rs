@@ -67,18 +67,49 @@ pub(crate) fn save_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
     let Some(doc) = st.open.get(index).filter(|d| !d.is_read_only()) else {
         return;
     };
-    let markdown = doc.markdown();
-    let job = storage::save_job(&doc.id, &markdown);
-    st.pending_saves.push((doc.id.clone(), markdown));
+    let (id, markdown) = (doc.id.clone(), doc.markdown());
+    write(st, info, app, id, markdown, tag);
+}
+
+/// Writes `markdown` as document `id`. One write of a document is on its way at a time: a newer text waits for it
+/// (`AppState::queue_save`).
+fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, markdown: String, tag: u64) {
+    if st.queue_save(&id, &markdown, tag) {
+        return;
+    }
+    let job = storage::save_job(&id, &markdown);
+    st.pending_saves.push((id, markdown));
     spawn(st, info, app, vec![job], tag);
 }
 
-/// Writes every open document that has changes and is not being written already; `tag` says what
+/// The write of document `id` was answered: the newer text that waited for it goes now. A document that was deleted meanwhile is deleted
+/// again, because the write brought its file back.
+pub(crate) fn after_write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str) {
+    let next = st.take_queued(id);
+    if st.deleted.iter().any(|gone| gone == id) {
+        spawn(st, info, app, vec![storage::delete_job(id)], storage::tag::DELETE);
+    } else if let Some((id, markdown, tag)) = next {
+        write(st, info, app, id, markdown, tag);
+    }
+}
+
+/// The documents with changes are written by themselves when they are due (`crate::app::autosave_due`), once per tick of the
+/// pagination timer.
+pub(crate) fn autosave(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    st.autosave_ticks = st.autosave_ticks.saturating_add(1);
+    let failed = st.open.iter().any(|d| d.save_failed);
+    if crate::app::autosave_due(st.autosave_ticks, st.quiet_ticks, failed) {
+        st.autosave_ticks = 0;
+        save_all(st, info, app, storage::tag::SAVE);
+    }
+}
+
+/// Writes every open document that has changes; `tag` says what
 /// follows each write (the window closes after the last when it is `SAVE_AND_CLOSE`).
 pub fn save_all(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tag: u64) {
     sync_doc(st, info);
     let dirty: Vec<usize> = (0..st.open.len())
-        .filter(|&i| st.open[i].is_dirty() && !st.is_saving_doc(&st.open[i].id))
+        .filter(|&i| st.open[i].is_dirty())
         .collect();
     for index in dirty {
         save_at(st, info, app, index, tag);
@@ -116,7 +147,7 @@ fn toggle_collab(st: &mut AppState) -> Update {
 fn save_if_dirty(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     sync_doc(st, info);
     let index = st.active;
-    if st.is_dirty() && !st.doc().is_some_and(|d| st.is_saving_doc(&d.id)) {
+    if st.is_dirty() {
         save_at(st, info, app, index, storage::tag::SAVE);
     }
 }
@@ -232,11 +263,44 @@ pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<crate::docx::Imported, S
         crate::docx::from_docx_bytes(bytes)
     } else {
         Ok(crate::docx::Imported {
-            doc: azul::widgets::RichTextDoc::create_from_markdown(String::from_utf8_lossy(bytes).into_owned()),
+            doc: azul::widgets::RichTextDoc::create_from_markdown(text_of(bytes)),
             pictures: Vec::new(),
             original: None,
             lost: None,
         })
+    }
+}
+
+/// The text of a Markdown file. The mark some Windows editors put in front of UTF-8 is no text (it kept the first heading from being one),
+/// a file in UTF-16 is read by its own mark, and a file that is no UTF-8 is read as Windows-1252, the old German and Western files, so its
+/// umlauts are letters.
+#[must_use]
+pub fn text_of(bytes: &[u8]) -> String {
+    let wide = |rest: &[u8], big: bool| {
+        let units: Vec<u16> =
+            rest.chunks_exact(2).map(|pair| if big { u16::from_be_bytes([pair[0], pair[1]]) } else { u16::from_le_bytes([pair[0], pair[1]]) }).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => return wide(rest, false),
+        [0xFE, 0xFF, rest @ ..] => return wide(rest, true),
+        _ => {}
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    std::str::from_utf8(bytes).map_or_else(|_| bytes.iter().map(|b| windows_1252(*b)).collect(), str::to_string)
+}
+
+/// The letter of a byte in Windows-1252: Latin-1 but for 0x80 to 0x9F, where the euro sign, the dashes and the quotation marks are.
+const fn windows_1252(byte: u8) -> char {
+    const HIGH: [char; 32] = [
+        '\u{20ac}', '\u{fffd}', '\u{201a}', '\u{0192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02c6}', '\u{2030}', '\u{0160}',
+        '\u{2039}', '\u{0152}', '\u{fffd}', '\u{017d}', '\u{fffd}', '\u{fffd}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}',
+        '\u{2013}', '\u{2014}', '\u{02dc}', '\u{2122}', '\u{0161}', '\u{203a}', '\u{0153}', '\u{fffd}', '\u{017e}', '\u{0178}',
+    ];
+    if byte >= 0x80 && byte <= 0x9F {
+        HIGH[(byte - 0x80) as usize]
+    } else {
+        byte as char
     }
 }
 
@@ -494,12 +558,21 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             export(st, info, handle, kind)
         }
         Command::DeleteDocument => {
+            st.asking_delete = st.doc().is_some();
+            Update::RefreshDom
+        }
+        Command::DeleteConfirmed => {
+            st.asking_delete = false;
             if st.doc().is_none() {
                 return Update::DoNothing;
             }
             let removed = st.open.remove(st.active);
             st.active = docs::active_after_close(st.open.len() + 1, st.active, st.active).unwrap_or(0);
             st.drop_drafts();
+            st.queued_saves.retain(|(id, ..)| *id != removed.id);
+            if st.is_saving_doc(&removed.id) {
+                st.deleted.push(removed.id.clone());
+            }
             spawn(
                 st,
                 info,
@@ -671,7 +744,7 @@ fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     if index == st.active {
         sync_doc(st, info);
     }
-    if st.open[index].is_dirty() && !st.is_saving_doc(&st.open[index].id) {
+    if st.open[index].is_dirty() {
         save_at(st, info, app, index, storage::tag::SAVE);
     }
     let before = st.open.len();

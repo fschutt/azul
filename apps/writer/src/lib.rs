@@ -54,7 +54,8 @@ mod ui_words;
 use azul::{
     app::App,
     callbacks::{
-        CallbackInfo, LayoutCallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update,
+        CallbackInfo, CloseGuardDirtyCheckCallbackType, LayoutCallbackInfo, RefAny, StandardDialogOnEventCallbackType,
+        TimerCallbackInfo, TimerCallbackReturn, Update,
     },
     css::EventFilter,
     dom::{Dom, LifecycleEvent, VirtualKeyCode},
@@ -65,8 +66,8 @@ use azul::{
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     widgets::{
-        AboutDialog, CloseGuardEvent, CloseGuardEventKind, Modal, ModalState,
-        StandardDialogEvent,
+        AboutDialog, CloseGuardDocumentState, CloseGuardEvent, CloseGuardEventKind, MessageBox, MessageBoxKind, Modal, ModalState,
+        StandardDialogEvent, StandardDialogEventKind,
     },
     window::WindowEventFilter,
 };
@@ -157,8 +158,8 @@ pub fn start() {
         .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let mut st = AppState::new(kit_ref.clone(), data_root, args.sample);
     st.open.push(DocumentModel::untitled(model::new_document_id()));
-    // A file named on the command line opens like a file the person picked, once the window is up: it is never read before the window.
-    st.start_file = args.files.first().cloned();
+    // The files named on the command line open like files the person picked, once the window is up: they are never read before the window.
+    st.start_files = args.files.clone();
     match args.screen.as_deref() {
         Some("open") => {
             st.screen = Screen::Backstage;
@@ -214,6 +215,49 @@ fn about_modal(app: &RefAny, st: &AppState) -> Dom {
         .dom()
 }
 
+/// "Delete the document?": there is no way back from it, so it is asked.
+fn delete_question(app: &RefAny, st: &AppState) -> Dom {
+    let title = st.doc().map(DocumentModel::title).unwrap_or_default();
+    let question = MessageBox::create(
+        MessageBoxKind::Warning,
+        AzString::from(azul_appkit::l10n::t_args("azwriter-delete-question", &[("title", azul_appkit::l10n::Arg::from(title.as_str()))])),
+        azul_appkit::l10n::label("azwriter-delete-forever"),
+    )
+    .with_buttons(vec![azul_appkit::l10n::label("azwriter-delete"), azul_appkit::l10n::label("kit-button-cancel")], 1)
+    .with_destructive_button(0, azul_appkit::l10n::label("azwriter-delete-forever"))
+    .with_on_event(app.clone(), on_delete_answer as StandardDialogOnEventCallbackType);
+    Modal::create(question.dom())
+        .with_title("AzWriter")
+        .with_open(true)
+        .with_on_close(app.clone(), on_modal_close)
+        .dom()
+}
+
+extern "C" fn on_delete_answer(mut data: RefAny, mut info: CallbackInfo, event: StandardDialogEvent) -> Update {
+    if matches!((event.kind, event.index), (StandardDialogEventKind::Button, 0)) {
+        return commands::run(&mut data, Command::DeleteConfirmed, &mut info);
+    }
+    if let Some(mut st) = data.downcast_mut::<AppState>() {
+        st.asking_delete = false;
+    }
+    Update::RefreshDom
+}
+
+/// The close guard asks this when a close request arrives: what is typed and not reported yet counts, and so does a write on its way (a
+/// window that goes takes its threads with it).
+extern "C" fn dirty_now(mut data: RefAny, mut info: CallbackInfo) -> CloseGuardDocumentState {
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return CloseGuardDocumentState::Saved;
+    };
+    let st = &mut *guard;
+    commands::sync_doc(st, &mut info);
+    if st.any_dirty() || st.is_saving() {
+        CloseGuardDocumentState::Unsaved
+    } else {
+        CloseGuardDocumentState::Saved
+    }
+}
+
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The layout's language says the words (a switch of it too).
     // Reading the mode and the theme makes a switch of either rebuild the window.
@@ -255,7 +299,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let content = ui_frame::editor_frame(st, &app, &info, phone);
     let document_name = st.doc().map_or_else(|| "AzWriter".to_string(), DocumentModel::title);
     let guarded = kit::close_guard(content, &document_name)
-        .with_dirty(st.any_dirty())
+        .with_dirty_check(app.clone(), dirty_now as CloseGuardDirtyCheckCallbackType)
         .with_asking(st.asking_close)
         .with_on_event(app.clone(), on_close_guard)
         .dom();
@@ -263,6 +307,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let mut children: Vec<Dom> = azul_appkit::update::app::banner(&st.kit).into_iter().collect();
     children.push(guarded);
     children.push(about_modal(&app, st));
+    if st.asking_delete {
+        children.push(delete_question(&app, st));
+    }
     // A protected file asks for its password in a dialog over the window (`opening::ask_for_password`).
     if let Some(ask) = &st.password_ask {
         children.push(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
@@ -288,7 +335,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let st = &mut *guard;
     kit::on_window_created(&st.kit, &mut info);
     commands::list_documents(st, &mut info, &app);
-    if let Some(path) = st.start_file.take() {
+    for path in std::mem::take(&mut st.start_files) {
         commands::open_external(st, &mut info, &app, &path);
     }
     // The pagination keeps up with the document (one at a time).
@@ -354,6 +401,7 @@ extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> 
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.quiet_ticks = st.quiet_ticks.saturating_add(1);
         paginate::ensure_when_due(&mut st, &mut info.callback_info, &app);
+        commands::autosave(&mut st, &mut info.callback_info, &app);
     }
     TimerCallbackReturn::continue_unchanged()
 }
@@ -411,6 +459,12 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
             FileOutcome::Got { key, result } => match result {
                 Ok(Some(bytes)) => {
                     let id = storage::id_of_key(&key).unwrap_or_default().to_string();
+                    // asked for twice (a double click): the one that is open may have new text by now
+                    if let Some(at) = st.index_of(&id) {
+                        st.active = at;
+                        st.screen = Screen::Editor;
+                        continue;
+                    }
                     let text = String::from_utf8_lossy(&bytes).into_owned();
                     commands::show_document(st, DocumentModel::from_markdown(id, &text));
                 }
@@ -435,7 +489,8 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             }
                         }
                         println!("AZWRITER_SAVED {id}");
-                        close |= reply.tag == storage::tag::SAVE_AND_CLOSE;
+                        close = true;
+                        commands::after_write(st, &mut info, &handle, &id);
                     }
                     (Some(id), Err(e)) => {
                         st.pending_saves.retain(|(i, _)| *i != id);
@@ -447,6 +502,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             "azwriter-doc-unsaved",
                             &[("why", azul_appkit::l10n::Arg::from(e.to_string()))],
                         );
+                        commands::after_write(st, &mut info, &handle, &id);
                     }
                     (None, Ok(())) => {
                         st.notice = commands::share_out(st, &mut info, &key);
@@ -497,12 +553,21 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
     match event.kind {
         CloseGuardEventKind::Ask => {
             commands::sync_doc(st, &mut info);
-            st.asking_close = true;
+            // everything is on its way to its file: the window goes when the last write lands
+            if st.has_unwritten_changes() {
+                st.asking_close = true;
+            } else {
+                st.close_after_save = true;
+            }
         }
         CloseGuardEventKind::Save => {
             st.asking_close = false;
             st.close_after_save = true;
             commands::save_all(st, &mut info, &handle, storage::tag::SAVE_AND_CLOSE);
+            // the last write landed while the question stood: there is no answer to wait for
+            if !st.is_saving() {
+                info.close_window();
+            }
         }
         // The guard closes the window itself.
         CloseGuardEventKind::Discard => st.discard_document(),
@@ -521,6 +586,7 @@ extern "C" fn on_about(mut data: RefAny, _info: CallbackInfo, _event: StandardDi
 extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.about_open = false;
+        st.asking_delete = false;
     }
     Update::RefreshDom
 }
@@ -528,12 +594,16 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
 /// The window's keys: the kit's first (settings, F1), then the document's.
 /// The text's keys (formats, undo) are the editor's.
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((kit_ref, screen, about_open)) = data
+    let Some((kit_ref, screen, about_open, asking_delete)) = data
         .downcast_ref::<AppState>()
-        .map(|s| (s.kit.clone(), s.screen, s.about_open))
+        .map(|s| (s.kit.clone(), s.screen, s.about_open, s.asking_delete))
     else {
         return Update::DoNothing;
     };
+    // the question is about the document that is shown: no key changes which one that is under it
+    if asking_delete {
+        return Update::DoNothing;
+    }
     if let Some(update) = kit::handle_key(&kit_ref, &mut info) {
         return update;
     }

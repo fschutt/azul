@@ -192,3 +192,15 @@ fn what_is_typed_in_the_title_line_or_the_first_line_stays_with_its_document() {
     assert!(show_document(&mut st, saved("a", "# Alpha, read again\n")));
     assert_eq!(st.title_draft, None, "a document that was open and is shown again");
 }
+
+#[test]
+fn a_text_file_is_read_in_the_encoding_it_was_written_in() {
+    assert_eq!(text_of("# Größe\n".as_bytes()), "# Größe\n");
+    assert_eq!(text_of(b"\xEF\xBB\xBF# Title\n"), "# Title\n", "the mark of a Windows editor is no text");
+    assert_eq!(text_of(b"Gr\xF6\xDFe 5 \x80"), "Größe 5 \u{20ac}", "an old Western file");
+    assert_eq!(text_of(b"\xFF\xFEh\x00i\x00"), "hi");
+    assert_eq!(text_of(b"\xFE\xFF\x00h\x00i"), "hi");
+    assert_eq!(text_of(b""), "");
+    let doc = import_bytes("notes.md", b"\xEF\xBB\xBF# Hello\n\nworld\n").expect("markdown").doc;
+    assert_eq!(crate::model::title_of(&doc), "Hello");
+}

@@ -65,14 +65,13 @@ impl DocumentModel {
         Self::from_doc(id, RichTextDoc::create(), String::new())
     }
 
-    /// A document read from its file's Markdown.
+    /// A document read from its file's Markdown. It is clean: a file another editor wrote spells the same document another way
+    /// (`*` for `-`, two blank lines), and that is no change of the person who opened it.
     #[must_use]
     pub fn from_markdown(id: String, markdown: &str) -> Self {
-        Self::from_doc(
-            id,
-            RichTextDoc::create_from_markdown(markdown),
-            markdown.to_string(),
-        )
+        let doc = RichTextDoc::create_from_markdown(markdown);
+        let saved = doc.to_markdown().as_str().to_string();
+        Self::from_doc(id, doc, saved)
     }
 
     /// A document showing `doc`; `saved` is what its file holds.

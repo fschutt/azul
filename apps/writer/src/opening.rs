@@ -213,6 +213,7 @@ pub fn needs_whole_document(cmd: &Command) -> bool {
             | Command::SaveCopyWord
             | Command::ExportOf(..)
             | Command::DeleteDocument
+            | Command::DeleteConfirmed
     )
 }
 

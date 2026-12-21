@@ -54,6 +54,8 @@ azwriter-info-counts-unsaved = { $words } Wörter, { $pages ->
    *[other] { $pages } Seiten
  } - nicht gespeicherte Änderungen
 azwriter-delete = Löschen
+azwriter-delete-question = „{ $title }“ löschen?
+azwriter-delete-forever = Das Dokument lässt sich nicht wiederherstellen.
 azwriter-new-what = Ein leeres Dokument, oder eine Markdown-, Word- oder OpenDocument-Datei, die als neues Dokument importiert wird.
 azwriter-import-file = Eine Datei importieren
 azwriter-no-documents = Es gibt noch keine Dokumente.

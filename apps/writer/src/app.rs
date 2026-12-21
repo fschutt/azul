@@ -180,14 +180,23 @@ pub struct AppState {
     /// The saves on the way: `(document id, the Markdown it writes)`; a
     /// document is clean at that text once its save answers.
     pub pending_saves: Vec<(String, String)>,
+    /// Saves that wait for the one of the same document on its way: `(document id, the Markdown, what follows)`. Two writes of one file
+    /// at the same time could land in the wrong order, and the older text would stay.
+    pub queued_saves: Vec<(String, String, u64)>,
+    /// The documents the person deleted in this session: a write that was on its way when the file went is taken back when it lands.
+    pub deleted: Vec<String>,
+    /// Ticks of the pagination timer since the documents were last written by themselves ([`autosave_due`]).
+    pub autosave_ticks: u32,
     /// The sample document was made (`--sample`, once).
     pub sample_done: bool,
-    /// A file named on the command line: it opens like a file the person picked, once the window is up (`crate::opening`).
-    pub start_file: Option<PathBuf>,
+    /// The files named on the command line: they open like files the person picked, once the window is up (`crate::opening`).
+    pub start_files: Vec<PathBuf>,
     /// The window closes once the save on the way is done.
     pub close_after_save: bool,
     /// The "Save changes?" question is showing.
     pub asking_close: bool,
+    /// The "Delete the document?" question is showing.
+    pub asking_delete: bool,
     pub about_open: bool,
     /// Fill an empty data folder with the sample document (`--sample`).
     pub sample: bool,
@@ -278,10 +287,14 @@ impl AppState {
             format_menu: false,
             notice: String::new(),
             pending_saves: Vec::new(),
+            queued_saves: Vec::new(),
+            deleted: Vec::new(),
+            autosave_ticks: 0,
             sample_done: false,
-            start_file: None,
+            start_files: Vec::new(),
             close_after_save: false,
             asking_close: false,
+            asking_delete: false,
             about_open: false,
             sample,
             word_count_marker: azul::uuid::Uuid::short(),
@@ -323,10 +336,42 @@ impl AppState {
         self.open.iter().position(|d| d.id == id)
     }
 
-    /// A save is on the way.
+    /// A save is on the way, or waits for one.
     #[must_use]
     pub fn is_saving(&self) -> bool {
-        !self.pending_saves.is_empty()
+        !self.pending_saves.is_empty() || !self.queued_saves.is_empty()
+    }
+
+    /// Whether the write of `markdown` as document `id` has to wait for the write of that document on its way: it is kept, in place of
+    /// one that waited already. A text that is on its way needs no second write.
+    pub fn queue_save(&mut self, id: &str, markdown: &str, tag: u64) -> bool {
+        let Some((_, on_its_way)) = self.pending_saves.iter().find(|(i, _)| i == id) else {
+            return false;
+        };
+        let same = on_its_way == markdown;
+        self.queued_saves.retain(|(i, ..)| i != id);
+        if !same {
+            self.queued_saves.push((id.to_string(), markdown.to_string(), tag));
+        }
+        true
+    }
+
+    /// The write of document `id` that waited, now that the one before it was answered.
+    pub fn take_queued(&mut self, id: &str) -> Option<(String, String, u64)> {
+        let at = self.queued_saves.iter().position(|(i, ..)| i == id)?;
+        Some(self.queued_saves.remove(at))
+    }
+
+    /// Some open document has changes that no file has and no write carries: what the close question is about. Changes that are being
+    /// written only need the window to wait for them.
+    #[must_use]
+    pub fn has_unwritten_changes(&self) -> bool {
+        self.open.iter().filter(|d| d.is_dirty()).any(|doc| {
+            let markdown = doc.markdown();
+            let queued = self.queued_saves.iter().find(|(i, ..)| *i == doc.id).map(|(_, text, _)| text);
+            let sent = self.pending_saves.iter().find(|(i, _)| *i == doc.id).map(|(_, text)| text);
+            queued.or(sent) != Some(&markdown)
+        })
     }
 
     /// A save of document `id` is on the way.
@@ -408,6 +453,24 @@ impl AppState {
     }
 }
 
+/// Ticks of the pagination timer (400 ms each) the text rests before it is written: nobody waits for a write between two words.
+pub const AUTOSAVE_REST_TICKS: u32 = 5;
+/// The ticks between two writes of a text that rests, about 10 s.
+pub const AUTOSAVE_TICKS: u32 = 25;
+/// The ticks after which a text is written while the person goes on typing, about 30 s. A write that failed is tried again after them.
+pub const AUTOSAVE_LATEST_TICKS: u32 = 75;
+
+/// Whether the documents with changes are written now, without being asked: a crash or an empty battery then costs seconds of work and
+/// not all of it. `since` are the ticks since the last time, `quiet` the ticks since the text last changed, `failed` says that the last
+/// write of a document did not land.
+#[must_use]
+pub const fn autosave_due(since: u32, quiet: u32, failed: bool) -> bool {
+    if since >= AUTOSAVE_LATEST_TICKS {
+        return failed || quiet <= since;
+    }
+    !failed && since >= AUTOSAVE_TICKS && quiet <= since && quiet >= AUTOSAVE_REST_TICKS
+}
+
 /// What an export writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Export {
@@ -455,8 +518,10 @@ pub enum Command {
     SaveCopyWord,
     /// Exports open document `index` (the document's row of the sidebar: it is shown first, the pages are laid out for the shown one).
     ExportOf(usize, Export),
-    /// Deletes the shown document's file (the document closes).
+    /// Asks whether to delete the shown document.
     DeleteDocument,
+    /// Deletes the shown document's file (the document closes): the question was answered.
+    DeleteConfirmed,
     CloseDocument,
     /// Opens the word count pane of the shown document.
     WordCount,

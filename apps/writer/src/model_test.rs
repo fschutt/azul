@@ -111,3 +111,10 @@ fn an_empty_title_and_the_title_the_document_has_change_nothing() {
     assert!(retitled(doc.doc(), "Quarterly report").is_none());
     assert!(retitled(doc.doc(), " Quarterly report \n second line").is_none(), "one line, trimmed");
 }
+
+#[test]
+fn a_document_spelled_another_way_by_another_editor_is_clean_until_it_is_changed() {
+    let doc = DocumentModel::from_markdown("e".to_string(), "Title\n=====\n\n\n\n* one\n* two\n");
+    assert!(!doc.is_dirty(), "opening a file is no change of it");
+    assert_eq!(doc.saved, doc.markdown());
+}

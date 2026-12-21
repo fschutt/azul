@@ -131,6 +131,7 @@ fn the_commands_that_change_or_write_the_document_wait_for_the_whole_file() {
         Command::SaveCopyWord,
         Command::ExportOf(0, crate::app::Export::Pdf),
         Command::DeleteDocument,
+        Command::DeleteConfirmed,
         // a jump by page or heading asks the pages of the whole file: while it opens, the answer is the notice that says why
         Command::Jump(String::from("p3")),
     ] {
