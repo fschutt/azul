@@ -20,7 +20,7 @@ AzWorkspace copies the file, compares it with the hash in the request, checks th
 
 From the second version on, the screen compares the page with the version that is live: what is new is marked, and the files and packages that changed are named.
 
-Approve signs an approval for your servers. From then on a server takes only the approved build for this address, whatever way a file comes. A build that the admin deploys or previews is taken too.
+Approve signs an approval for your servers. From then on a server takes only the approved build for this address, whatever way a file comes. An admin who deploys a build of their own to this address approves it first with `azproxy site approve`.
 
 A new sender shows a code of 20 digits. The admin compares it with you once. AzDrive shows your code in Sent pages.
 
