@@ -103,9 +103,13 @@ fn a_statement_goes_out_with_typed_parameters_and_the_rows_come_back() {
     let request = seen.join().unwrap();
     assert!(request.starts_with("POST /v2/pipeline HTTP/1.1"), "{request:.80}");
     assert!(request.to_ascii_lowercase().contains("authorization: bearer the-secret-token"));
-    for part in ["\"type\":\"integer\",\"value\":\"-3\"", "\"type\":\"text\",\"value\":\"a\\\"b\"", "\"base64\":\"Zm9v\",\"type\":\"blob\"", "{\"type\":\"close\"}"] {
-        assert!(request.contains(part), "{part} is not in {request}");
-    }
+    // the order of the keys of an object is not part of the protocol (and depends on the features of the build): read the body
+    let body: serde_json::Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).expect("a body")).expect("a JSON body");
+    let args = &body["requests"][0]["stmt"]["args"];
+    assert_eq!(args[0], json!({ "type": "integer", "value": "-3" }));
+    assert_eq!(args[1], json!({ "type": "text", "value": "a\"b" }));
+    assert_eq!(args[2], json!({ "type": "blob", "base64": "Zm9v" }));
+    assert_eq!(body["requests"][2], json!({ "type": "close" }));
 }
 
 #[test]
