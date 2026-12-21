@@ -17,7 +17,10 @@
 //! a window's logical one is meant, nor a logical one where the native API wants pixels.
 //! The functions only compute, they never ask the system anything.
 
-use azul_core::geom::{LogicalPosition, LogicalRect, LogicalSize, PhysicalPositionI32};
+use azul_core::{
+    geom::{LogicalPosition, LogicalRect, LogicalSize, PhysicalPositionI32},
+    window::MouseCursorType,
+};
 
 /// One end of an axis: the left or top end (`Start`), the middle, or the right or bottom
 /// end (`End`).
@@ -215,6 +218,46 @@ impl FloatingPlacement {
             AxisRule::start_aligned(true),
             AxisRule::after(true).with_resize(),
         )
+    }
+
+    /// A tooltip for a control the keyboard is on: [`Self::tooltip`], [`TOOLTIP_GAP`] clear of
+    /// the control on whichever side it opens.
+    #[must_use]
+    pub const fn tooltip_beside(control: LogicalRect) -> Self {
+        Self::tooltip(LogicalRect::new(
+            LogicalPosition::new(control.origin.x, control.origin.y - TOOLTIP_GAP),
+            LogicalSize::new(
+                control.size.width,
+                control.size.height + TOOLTIP_GAP + TOOLTIP_GAP,
+            ),
+        ))
+    }
+
+    /// A tooltip for the element under the pointer: [`TOOLTIP_GAP`] under the cursor's `image`
+    /// and starting at its left edge, above it when there is no room below, and to the left when there is none
+    /// to the right. `control` is the element's box: under (or over) a control up to
+    /// [`TOOLTIP_CONTROL_HEIGHT`] high it leaves the whole control free to read, and stays
+    /// at the pointer along x. A larger element - a card, a map - has no edge near the pointer.
+    #[must_use]
+    pub fn tooltip_at_pointer(
+        pointer: LogicalPosition,
+        image: CursorImage,
+        control: Option<LogicalRect>,
+    ) -> Self {
+        let mut top = pointer.y - image.above;
+        let mut bottom = pointer.y + image.below;
+        if let Some(control) = control {
+            let end = control.origin.y + control.size.height;
+            let holds_the_pointer = control.origin.y <= pointer.y && pointer.y <= end;
+            if control.size.height <= TOOLTIP_CONTROL_HEIGHT && holds_the_pointer {
+                top = top.min(control.origin.y);
+                bottom = bottom.max(end);
+            }
+        }
+        Self::tooltip_beside(LogicalRect::new(
+            LogicalPosition::new(pointer.x - image.left, top),
+            LogicalSize::new(image.left + image.right, bottom - top),
+        ))
     }
 
     /// Where the top-left of a surface of `size` goes before the screen has a say.
@@ -493,6 +536,42 @@ pub const fn floating_frame(
     LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(width, height))
 }
 
+/// The space between a tooltip and what it must leave free (the cursor's image, a control), in
+/// logical px.
+pub const TOOLTIP_GAP: f32 = 4.0;
+
+/// The tallest control a tooltip opens under instead of under the pointer, in logical px: two
+/// lines of a button. The bottom of anything taller can be far from the pointer.
+pub const TOOLTIP_CONTROL_HEIGHT: f32 = 48.0;
+
+/// How far the picture of a mouse cursor reaches from its hot spot, in logical px.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct CursorImage {
+    pub left: f32,
+    pub right: f32,
+    pub above: f32,
+    pub below: f32,
+}
+
+/// The reach of the system's cursor of this type (the arrow for none), as the desktops draw them
+/// at their usual size.
+#[must_use]
+pub const fn cursor_image(cursor: Option<MouseCursorType>) -> CursorImage {
+    use MouseCursorType as C;
+    let (left, right, above, below) = match cursor {
+        None | Some(C::Default | C::Arrow) => (0.0, 12.0, 0.0, 19.0),
+        Some(C::Hand) => (6.0, 12.0, 1.0, 19.0),
+        Some(C::Text | C::VerticalText) => (5.0, 5.0, 10.0, 10.0),
+        // An arrow with a badge beside it, and the hourglass on it.
+        Some(C::Alias | C::Copy | C::ContextMenu | C::Help | C::NoDrop | C::NotAllowed | C::Progress) => {
+            (2.0, 22.0, 2.0, 24.0)
+        }
+        // The hot spot in the middle: crosses, hands that grab, double arrows, glasses.
+        Some(_) => (12.0, 12.0, 12.0, 12.0),
+    };
+    CursorImage { left, right, above, below }
+}
+
 /// The widest a tooltip's text runs before it wraps, in logical px: about fifty
 /// characters, where the platforms' own tooltips wrap.
 pub const TOOLTIP_MAX_WIDTH: f32 = 360.0;
@@ -617,6 +696,59 @@ mod tests {
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> LogicalRect {
         LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(w, h))
+    }
+
+    #[test]
+    fn a_tooltip_at_the_pointer_stands_under_the_cursor_and_clear_of_it() {
+        let size = LogicalSize::new(200.0, 24.0);
+        let arrow = cursor_image(None);
+        let open = |x, y, control| {
+            floating_frame(
+                &FloatingPlacement::tooltip_at_pointer(LogicalPosition::new(x, y), arrow, control),
+                size,
+                SCREEN,
+            )
+        };
+        // On a card 540 px high: at the pointer, not under the card.
+        let card = Some(rect(100.0, 100.0, 960.0, 540.0));
+        assert_eq!(open(400.0, 300.0, card), rect(400.0, 300.0 + 19.0 + 4.0, 200.0, 24.0));
+        // On a button: under the button, near the pointer along x.
+        let button = Some(rect(380.0, 290.0, 500.0, 40.0));
+        assert_eq!(open(700.0, 295.0, button), rect(700.0, 334.0, 200.0, 24.0));
+        // The pointer low on the button: its image reaches past the edge, and stays free too.
+        assert_eq!(open(700.0, 328.0, button), rect(700.0, 351.0, 200.0, 24.0));
+        // At the screen's edges: above, and to the left.
+        assert_eq!(open(400.0, 1070.0, None), rect(400.0, 1042.0, 200.0, 24.0));
+        let low_button = Some(rect(380.0, 1040.0, 500.0, 30.0));
+        assert_eq!(open(700.0, 1050.0, low_button), rect(700.0, 1012.0, 200.0, 24.0));
+        assert_eq!(open(1900.0, 300.0, None), rect(1712.0, 323.0, 200.0, 24.0));
+    }
+
+    /// Wherever the pointer is on the screen, and whatever cursor it wears.
+    #[test]
+    fn a_tooltip_is_never_under_the_pointer() {
+        for cursor in [None, Some(MouseCursorType::Hand), Some(MouseCursorType::Text), Some(MouseCursorType::Move)] {
+            for x in (0..1920).step_by(60) {
+                for y in (0..1080).step_by(36) {
+                    #[allow(clippy::cast_precision_loss)]
+                    let at = LogicalPosition::new(x as f32, y as f32);
+                    let button = rect(at.x - 20.0, at.y - 8.0, 80.0, 28.0);
+                    for control in [None, Some(button)] {
+                        let frame = floating_frame(
+                            &FloatingPlacement::tooltip_at_pointer(at, cursor_image(cursor), control),
+                            LogicalSize::new(360.0, 120.0),
+                            SCREEN,
+                        );
+                        assert!(!frame.contains(at), "{cursor:?} at {at:?}: under the tooltip {frame:?}");
+                        assert!(
+                            frame.origin.y >= at.y + TOOLTIP_GAP
+                                || frame.origin.y + frame.size.height <= at.y - TOOLTIP_GAP,
+                            "{cursor:?} at {at:?}: {frame:?} is not clear of it"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The pointer as a tooltip's anchor: its hot spot, and the cursor image below it.
