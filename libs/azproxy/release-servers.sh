@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# release-servers.sh SHA SERIAL OUT_DIR [HOST]
+#
+# Makes a release of the server programs (azproxy and azrun) as far as it goes without the release key. Run it on the computer
+# that holds the key. It
+#   1. checks that AZPROXY_RELEASE_PUBLIC_KEY holds the public release key (5,248 hex digits): a build of AzWorkspace or of the
+#      azproxy command line without it can check no release and update nothing, so there is no release without it;
+#   2. runs build-servers.sh of this folder on HOST (ssh, default azbuild-vps1) for the commit SHA, which must be pushed;
+#   3. brings the four programs to OUT_DIR and compares each with the SHA-256 that the build wrote;
+#   4. writes OUT_DIR/azproxy/manifest with the serial SERIAL, not signed, with OUT_DIR/azproxy/<the programs>;
+#   5. stops, and prints the command that signs it and the ones that check and publish it.
+#
+# SERIAL is higher with every release (a date and a number: 2026122101). The version is the one of the crate azlin-azproxy.
+# AZLIN_MANIFEST_NEEDS_CLIENT is the least client level that can update a server to this release (default: the level of the
+# commit, see CLIENT_LEVEL in src/server_program.rs). AZLIN_MANIFEST_WORKSPACE names the AzWorkspace that goes with it.
+set -euo pipefail
+export LC_ALL=C
+
+die() { printf 'release-servers.sh: %s\n' "$*" >&2; exit 2; }
+[ $# -ge 3 ] || die "usage: release-servers.sh SHA SERIAL OUT_DIR [HOST]"
+SHA="$1" SERIAL="$2" HOST="${4:-azbuild-vps1}"
+key="$(printf '%s' "${AZPROXY_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')"
+case "$key" in *[!0-9a-fA-F]*) die "AZPROXY_RELEASE_PUBLIC_KEY is not hex" ;; esac
+[ "${#key}" = 5248 ] || die "AZPROXY_RELEASE_PUBLIC_KEY must hold the public release key (5248 hex digits, got ${#key}): programs built without it can check no release"
+[ "${#SHA}" = 40 ] || die "SHA is the full id of a pushed commit"
+case "$SERIAL" in '' | *[!0-9]*) die "SERIAL is a number, higher with every release" ;; esac
+[ ! -e "$3" ] || die "$3 exists: give a new folder"
+mkdir -p "$3/build"
+OUT="$(cd "$3" && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "[1/3] building $SHA on $HOST"
+REMOTE="azproxy-release-$SHA-$SERIAL"
+ssh "$HOST" "mkdir -p jobs/$REMOTE"
+scp -q "$HERE/build-servers.sh" "$HOST:jobs/$REMOTE/build-servers.sh"
+# the build runs on when this connection ends; run the command again to go on waiting
+ssh "$HOST" "cd jobs/$REMOTE && { [ -e started ] || { touch started; setsid -f nohup bash -c 'bash build-servers.sh $SHA out; echo \"exit \$?\" > ended' > log 2>&1 < /dev/null; }; }; while [ ! -e ended ]; do sleep 15; done; tail -n 8 log; grep -qx 'exit 0' ended" || die "the build failed: ssh $HOST cat jobs/$REMOTE/log"
+
+echo "[2/3] collecting"
+scp -q "$HOST:jobs/$REMOTE/out/*" "$OUT/build/"
+grep -qx "commit $SHA" "$OUT/build/built.txt" || die "the build is of another commit"
+entries=()
+while read -r _ name sha size; do
+  [ "$(shasum -a 256 "$OUT/build/$name" | cut -d' ' -f1)" = "$sha" ] && [ "$(wc -c < "$OUT/build/$name" | tr -d ' ')" = "$size" ] || die "$name arrived damaged"
+  entries+=("${name#azproxy-}=$OUT/build/$name")
+done < <(grep '^file ' "$OUT/build/built.txt")
+[ "${#entries[@]}" = 4 ] || die "the build has ${#entries[@]} programs, not 4"
+version="$(sed -n 's/^version //p' "$OUT/build/built.txt")"
+level="$(sed -n 's/^client-level //p' "$OUT/build/built.txt")"
+
+echo "[3/3] the manifest"
+AZLIN_MANIFEST_NEEDS_CLIENT="${AZLIN_MANIFEST_NEEDS_CLIENT:-$level}" bash "$HERE/../azci-tools/install/make-manifest.sh" "$OUT" azproxy "$version" "$SERIAL" "azproxy --help" - "${entries[@]}"
+cat "$OUT/azproxy/manifest"
+cat << NEXT
+
+Nothing is signed or published yet. With the release key:
+  azlin_sign sign SECRET_FILE $OUT/azproxy/manifest $OUT/azproxy/manifest.sig
+Then upload the folder $OUT/azproxy as the rows
+  (azproxy-install, $SERIAL, manifest) and (azproxy-install, $SERIAL, manifest.sig)
+$(sed -n 's/^file \([^ ]*\) \([^ ]*\) .*/\1 \2/p' "$OUT/azproxy/manifest" | while read -r platform name; do node --input-type=module -e "import { rowTarget } from '$HERE/../azci-tools/worker/install-names.mjs'; console.log('  (azproxy, $SERIAL, ' + rowTarget('azproxy', '$name') + ')  $name')"; done)
+deploy the Worker (libs/azci-tools/worker/deploy.sh: it learned the names of these files), and check:
+  curl -fsS https://tools.azlin.io/install/azproxy/manifest
+NEXT
