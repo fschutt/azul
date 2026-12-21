@@ -109,6 +109,7 @@ fn bounded_a_full_project_limit_refuses_with_its_numbers() {
             limit: DEFAULT_LIMIT,
             month: DAY.month(),
             project: "azul".into(),
+            member: None,
         }
     );
     assert_eq!(r.exit_code(), 9);
@@ -152,7 +153,7 @@ fn settle_charges_the_cost_and_releases_the_rest_in_one_row() {
     let id = hold_id(&applied(hold(&mut l, "h1", "azul", 100_000)));
     let rows = applied(l.apply(Event::Settle { source: src("s1"), hold: id, cost: Micros(12_300) }, DAY));
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].kind, RowKind::Settle { hold: id, released: Micros(137_700) });
+    assert_eq!(rows[0].kind, RowKind::Settle { hold: id, job: "job-h1".into(), project: "azul".into(), released: Micros(137_700) });
     assert_eq!(l.balance(), Micros(9_987_700));
     assert_eq!(l.status(DAY).account.used, Micros(12_300));
     let again = refused(l.apply(Event::Settle { source: src("s2"), hold: id, cost: Micros(1) }, DAY));
@@ -164,7 +165,7 @@ fn release_gives_the_whole_hold_back() {
     let mut l = funded(10);
     let id = hold_id(&applied(hold(&mut l, "h1", "azul", 100_000)));
     let rows = applied(l.apply(Event::Release { source: src("r1"), hold: id }, DAY));
-    assert_eq!(rows[0].kind, RowKind::Release { hold: id });
+    assert_eq!(rows[0].kind, RowKind::Release { hold: id, job: "job-h1".into() });
     assert_eq!(l.balance(), units(10));
     assert_eq!(l.available(), units(10));
     assert_eq!(l.status(DAY).account.used, Micros::ZERO);
