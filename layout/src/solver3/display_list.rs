@@ -11741,8 +11741,11 @@ where
                         element_size,
                         self.ctx.viewport_size,
                     );
-                    // Store the ImageRef directly in the display list
-                    builder.push_image(paint_rect, image_ref, border_radius);
+                    if svg_image {
+                        builder.push_image(paint_rect, image_ref, border_radius);
+                    } else {
+                        self.push_fitted_image(builder, dom_id, paint_rect, image_ref, border_radius);
+                    }
                 }
             }
         }
@@ -13893,6 +13896,32 @@ where
         }
     }
 
+    /// Paints the picture of the image node `dom_id` in `rect`, the box of its content, as its `object-fit` and `object-position`
+    /// say: in a box of its own, clipped to `rect` when it is another one.
+    fn push_fitted_image(
+        &self,
+        builder: &mut DisplayListBuilder,
+        dom_id: NodeId,
+        rect: LogicalRect,
+        image_ref: ImageRef,
+        border_radius: BorderRadius,
+    ) {
+        let state = self.get_styled_node_state(dom_id);
+        let drawn = super::object_fit::object_fit_rect(
+            rect,
+            image_ref.get_size(),
+            super::getters::get_object_fit_property(self.ctx.styled_dom, dom_id, &state).unwrap_or_default(),
+            super::getters::get_object_position_property(self.ctx.styled_dom, dom_id, &state).unwrap_or_default(),
+        );
+        if super::object_fit::same_box(drawn, rect) {
+            builder.push_image(rect, image_ref, border_radius);
+        } else {
+            builder.push_clip(rect, border_radius);
+            builder.push_image(drawn, image_ref, BorderRadius::default());
+            builder.pop_clip();
+        }
+    }
+
     /// Paints a single inline object (image, shape, or inline-block)
     fn paint_inline_object(
         &self,
@@ -13931,7 +13960,7 @@ where
                     {
                         let prev_node = builder.current_node();
                         builder.set_current_node(Some(*image_node));
-                        builder.push_image(object_bounds, image_ref, BorderRadius::default());
+                        self.push_fitted_image(builder, *image_node, object_bounds, image_ref, BorderRadius::default());
                         builder.set_current_node(prev_node);
                     }
                 } else if let Some(image_ref) = get_image_ref_for_image_source(
