@@ -20,7 +20,7 @@ fn id_of(model: &Workspace, name: &str) -> String {
 
 /// The content of a sheet, for the state the form holds.
 fn show(st: &PagesUi, model: &Workspace, stage: &Stage, which: &PageSheet) -> (&'static str, Dom) {
-    sheet(st, model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &stage.facts(), &app(), which)
+    sheet(st, model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &crate::ws_connect::ConnectUi::default(), &stage.facts(), &app(), which)
 }
 
 #[test]
