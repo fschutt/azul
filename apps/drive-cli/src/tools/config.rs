@@ -41,6 +41,8 @@ pub struct Settings {
     pub prom_dir: Option<PathBuf>,
     /// Put in front of every remote name; empty or ending in `/`.
     pub prefix: String,
+    /// The folder of the backups; `None`: `backups`.
+    pub folder: Option<String>,
     pub system: bool,
     pub config_dir: PathBuf,
     pub state_dir: PathBuf,
@@ -217,6 +219,7 @@ pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
         ping_url: pick("ping-url", "AZDRIVE_PING_URL"),
         prom_dir: pick("prom-dir", "AZDRIVE_PROM_DIR").map(PathBuf::from),
         prefix,
+        folder: pick("folder", "AZDRIVE_FOLDER"),
         system,
         config_dir,
         state_dir,

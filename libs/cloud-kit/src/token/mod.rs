@@ -34,6 +34,10 @@
 //! | `POST /v1/drives/{id}/members`        | a token family for another device to join with    |
 //! | `POST /v1/drives/{id}/claim`          | a picked-up paid drive's own token family, by the |
 //! |                                       | sealed sign-up's ticket (3 within 30 days)        |
+//! | `POST /v1/drives/{id}/keys`           | a key for a server that makes backups: it adds    |
+//! |                                       | new objects in one folder and does nothing else   |
+//! | `GET /v1/drives/{id}/keys`            | the keys that work, without secrets               |
+//! | `DELETE /v1/drives/{id}/keys/{key}`   | one key ended                                     |
 //! | `POST /v1/drives/{id}/lockdown`       | every other device, key and link revoked at once  |
 //! |                                       | (or by the recovery key: a fresh nonce, 48 h)     |
 //! | `POST /v1/drives/{id}/lockdown/cancel`| a pending recovery-key lockdown called off        |
@@ -74,6 +78,7 @@ mod action;
 mod archive;
 mod checkout;
 mod close;
+mod keys;
 mod members;
 mod money;
 mod period;
@@ -88,6 +93,10 @@ pub use checkout::{
     VoucherRedeemed,
 };
 pub use close::RunningPlan;
+pub use keys::{
+    host_files, host_folder, provider_policy, DriveKey, HostFiles, HostKey, BACKUPS,
+    CREDENTIALS_FILE, HOST_NAME_CHARS, KEY_DAYS_MAX, LINK_FILE,
+};
 pub use members::ClaimedFamily;
 pub use money::{page_is, pay_page, Charge, OrderFor, PriceChanged, Quote};
 pub use period::{BlindSignatures, IssueAnswer, MAX_BLINDED};

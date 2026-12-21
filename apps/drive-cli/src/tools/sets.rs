@@ -21,7 +21,7 @@ pub fn status(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if !cx.parsed.positionals.is_empty() {
         return Err(Failure::usage("backup status: takes no arguments. The backups of one set: azdrive backup list SET"));
     }
-    let folder = backup::folder_of(cx.parsed)?;
+    let folder = backup::folder_of(cx.settings)?;
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     let mut text = String::new();

@@ -563,6 +563,8 @@ pub(crate) enum Job {
         member: String,
         keyring: SharedKeyring,
     },
+    /// "Backup servers...": the list, a server added or removed.
+    Hosts(crate::backup_host::HostJob),
     /// The folder sync: a pass, a file opened through it, pins, "Free up space", an answer.
     Sync(crate::sync_jobs::SyncJob),
     /// A round of drives' keyring entries, read one after the other (`unlock.rs`): quietly for
@@ -661,6 +663,7 @@ impl Job {
             | Job::BucketSpace { .. }
             | Job::ReadKeys(_) => false,
             Job::Sync(job) => job.cuts_data(),
+            Job::Hosts(job) => job.cuts_data(),
             Job::Page(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::Encryption(_) => false,
@@ -710,6 +713,8 @@ impl Job {
             Job::Encryption(job) => job.keyring_use(keyrings),
             Job::Page(job) if job.needs_owner_key() => KeyringUse::Person("package a page"),
             Job::Page(_) => KeyringUse::None,
+            Job::Hosts(job) if job.asks_keyring() => KeyringUse::Person("give a server a backup key"),
+            Job::Hosts(_) => KeyringUse::None,
             Job::Scan { .. }
             | Job::Stat { .. }
             | Job::Count { .. }
@@ -1071,6 +1076,8 @@ pub(crate) enum Outcome {
         member: String,
         result: Result<(), Text>,
     },
+    /// What the work of "Backup servers..." came to.
+    Hosts(crate::backup_host::HostOutcome),
     /// What a sync job did (a pass's progress while it runs).
     Sync(crate::sync_jobs::SyncOutcome),
     /// What a [`Job::ReadKeys`] round read, drive by drive.
@@ -4695,6 +4702,7 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
                 result,
             }
         }
+        Job::Hosts(job) => Outcome::Hosts(crate::backup_host::run(job)),
         Job::Sync(job) => {
             let mut emit = |outcome: Outcome| send(sender, outcome);
             crate::sync_jobs::run(job, &mut emit)

@@ -43,6 +43,34 @@ fn marked(bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+/// The lines of the config file for a login: what goes in front of every remote name, and the folder
+/// of the backups when it is not `backups`. A key that is held to a folder (`held`, as the link says)
+/// decides both: `backups/web1/` is the folder of the backups, any other folder goes in front of
+/// every name. `asked` is the user's own `--prefix`.
+///
+/// # Errors
+///
+/// A failure (64) for a prefix outside the folder of the key: the drive would refuse every backup.
+pub(super) fn place_lines(held: &str, asked: &str) -> Result<Vec<(&'static str, String)>, Failure> {
+    let held = match held.trim_matches('/') {
+        "" => String::new(),
+        folder => format!("{folder}/"),
+    };
+    if !asked.is_empty() {
+        if !asked.starts_with(&held) {
+            return Err(Failure::usage(format!(
+                "login: this key works only below {held}. Leave --prefix out, or name a folder in it"
+            )));
+        }
+        return Ok(vec![("AZDRIVE_PREFIX", asked.to_string())]);
+    }
+    Ok(match held.trim_end_matches('/') {
+        "" | "backups" => Vec::new(),
+        folder if folder.starts_with("backups/") => vec![("AZDRIVE_FOLDER", folder.to_string())],
+        _ => vec![("AZDRIVE_PREFIX", held)],
+    })
+}
+
 /// `azdrive login --from-link FILE`
 ///
 /// # Errors
@@ -90,12 +118,26 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         Some(path) => Some(keys::load_recipient(&path)?),
         None => None,
     };
-    let prefix = cx.settings.prefix.clone();
-    if prefix.chars().any(|c| c.is_control() || c == '=') {
+    let dir = cx.settings.config_dir.clone();
+    let config_path = dir.join("config");
+    let existing = std::fs::read_to_string(&config_path).ok();
+    let ours = existing.as_ref().is_some_and(|text| text.starts_with(CONFIG_MARKER));
+    // a prefix that an earlier login wrote was for the earlier link
+    let asked = if link.prefix.is_empty() || !ours || cx.parsed.value("prefix").is_some() {
+        cx.settings.prefix.clone()
+    } else {
+        String::new()
+    };
+    if asked.chars().any(|c| c.is_control() || c == '=') {
         return Err(Failure::usage("login: the prefix holds no control characters and no ="));
     }
+    let lines = place_lines(&link.prefix, &asked)?;
+    // what the check lists: a key that is held to a folder may look nowhere else
+    let look = lines.iter().map(|(_, value)| format!("{}/", value.trim_end_matches('/'))).next().unwrap_or_default();
 
-    let check = !cx.parsed.has("no-check");
+    // a key that only adds may ask the drive nothing, and a file to try it with could not be
+    // deleted again: the first backup is the check
+    let check = !cx.parsed.has("no-check") && !link.only_adds();
     if check {
         let resume = cx.settings.state_dir.join("resume");
         let handle = cx
@@ -103,36 +145,35 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             .opener
             .open(&link, credentials, &resume)
             .map_err(|code| session::link_failure(&code, from))?;
-        verbs::list(handle.drive(), &prefix, false, 1).map_err(|e| from_ops(&e, "login"))?;
+        verbs::list(handle.drive(), &look, false, 1).map_err(|e| from_ops(&e, "login"))?;
     }
 
-    let dir = cx.settings.config_dir.clone();
     let link_path = dir.join("link.json");
     let recipient_path = dir.join("recipient.pub");
-    let config_path = dir.join("config");
     let guard = |failure: Failure| need_root(failure, &dir);
-    let config_text = format!("{CONFIG_MARKER}\nAZDRIVE_PREFIX={prefix}\n");
-    if !prefix.is_empty() {
-        if let Ok(existing) = std::fs::read_to_string(&config_path) {
-            if !existing.starts_with(CONFIG_MARKER) {
-                return Err(Failure::new(
-                    exit::CANNOT_CREATE,
-                    "exists",
-                    format!(
-                        "login: {} is there and was not written by azdrive login. Add AZDRIVE_PREFIX={prefix} to it by hand",
-                        config_path.display()
-                    ),
-                ));
-            }
-        }
+    let wanted: Vec<String> = lines.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    if !wanted.is_empty() && existing.is_some() && !ours {
+        return Err(Failure::new(
+            exit::CANNOT_CREATE,
+            "exists",
+            format!(
+                "login: {} is there and was not written by azdrive login. Add {} to it by hand",
+                config_path.display(),
+                wanted.join(" and ")
+            ),
+        ));
     }
     perm::write_file(&link_path, link_text.as_bytes(), 0o600, true).map_err(guard)?;
     if let Some(public) = &recipient {
         let text = keys::public_file_text(public)?;
         perm::write_file(&recipient_path, text.as_bytes(), 0o644, true).map_err(guard)?;
     }
-    if !prefix.is_empty() {
-        perm::write_file(&config_path, config_text.as_bytes(), 0o644, true).map_err(guard)?;
+    if !wanted.is_empty() {
+        let text = format!("{CONFIG_MARKER}\n{}\n", wanted.join("\n"));
+        perm::write_file(&config_path, text.as_bytes(), 0o644, true).map_err(guard)?;
+    } else if ours {
+        // the place of the login before this one
+        std::fs::remove_file(&config_path).map_err(|e| Failure::io(&config_path.display().to_string(), &e))?;
     }
 
     if cx.settings.json {
@@ -147,6 +188,8 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "bucket": link.bucket,
             "expires": expires,
             "checked": check,
+            "folder": link.prefix,
+            "rights": link.rights,
         }));
     }
     cx.note(&format!(
@@ -162,7 +205,13 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if let Some(at) = expires {
         cx.note(&format!("login: the credential ends {} UTC", timefmt::utc(at)));
     }
-    cx.note(if check { "login: the storage answered" } else { "login: the storage was not asked (--no-check)" });
+    cx.note(if check {
+        "login: the storage answered"
+    } else if link.only_adds() {
+        "login: this key only adds backups. Make one now to see that it works"
+    } else {
+        "login: the storage was not asked (--no-check)"
+    });
     Ok(())
 }
 

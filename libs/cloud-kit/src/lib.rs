@@ -166,8 +166,8 @@ pub use shared::{
 pub use state::StateDir;
 pub use store::RemoteStore;
 pub use token::{
-    page_is, pay_page, Ban, BlindSignatures, Charge, Checkout, CheckoutFor, CheckoutStatus,
-    CheckoutVia, ClaimedFamily, DriveStatus, FoundDrive, IssueAnswer, OptionsQuery, OrderFor,
+    host_files, host_folder, page_is, pay_page, provider_policy, Ban, BlindSignatures, Charge, Checkout, CheckoutFor, CheckoutStatus,
+    CheckoutVia, ClaimedFamily, DriveKey, DriveStatus, FoundDrive, HostFiles, HostKey, IssueAnswer, OptionsQuery, OrderFor,
     PriceChanged, ProofAnswer, Quote, RecoveryKeyInfo, RecoveryLockdown, Refusal, Tier, TierNews,
     Tiers, TokenError, TokenServer, VoucherRedeemed,
 };

@@ -97,23 +97,45 @@ azctl backup restore --from <export> --into-env <env>
 
 **Backups of your own servers.**
 
-Make a key pair on your own computer. Copy only the public key to each backup host:
+1. Make a key pair on your own computer. Keep `backups.key` off servers. If it is lost, nobody can read the backups.
+
+   ```bash
+   azdrive keygen backups
+   ```
+
+2. In AzDrive, right-click the drive and choose **Backup servers**. Enter the name of the server and choose a folder. AzDrive writes `drive.json` and `credentials.json` into it. The operator of the storage can write the same files:
+
+   ```bash
+   azctl key create --bucket <bucket> --perms wo --prefix backups/web1 --backup-host ./web1
+   ```
+
+3. Copy both files and `backups.pub` to the server, and sign in there:
+
+   ```bash
+   azdrive login --from-link ./drive.json --credentials ./credentials.json --recipient ./backups.pub
+   ```
+
+The key in these files adds new backups to the folder `backups/web1/` and does nothing else. The storage servers refuse to read, list, replace or delete with it. To end it, choose **Remove** beside the server in the same dialog.
+
+Old backups are removed from your own computer, because the server's key cannot:
 
 ```bash
-azdrive keygen backups
-azdrive login --from-link ./drive.json --credentials ./credentials.json --recipient ./backups.pub
-azdrive whoami
+azdrive backup prune web1-3f9a2c-postgres-shop --folder backups/web1 --keep-daily 7 --keep-weekly 4
 ```
 
-Keep `backups.key` off servers. If the key is lost, nobody can read the backups. Give the host a write-only credential, turn on versions in the bucket, and prune from another computer.
+At another S3 provider the same dialog shows the policy for a key that you make there. Turn on versions in that bucket: other providers let the key write over a backup.
 
 Back up a database. `azdrive backup db` runs the dump tool that is installed on the host and uploads its output. Passwords come from a file (`--password-file`) or from the tool's own config such as `.pgpass`, never from the command line:
 
 ```bash
-azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4
-azdrive backup list postgres-shop
-azdrive backup verify postgres-shop --secret-file backups.key
-azdrive backup prune postgres-shop --keep-last 1 --dry-run
+azdrive backup db postgres shop --user shop
+```
+
+On your own computer, look at the backups and check them:
+
+```bash
+azdrive backup list web1-3f9a2c-postgres-shop --folder backups/web1
+azdrive backup verify web1-3f9a2c-postgres-shop --folder backups/web1 --secret-file backups.key
 ```
 
 `backup verify` runs where `backups.key` lives and checks every chunk. `backup prune` removes only backups that `azdrive` made.
@@ -121,7 +143,7 @@ azdrive backup prune postgres-shop --keep-last 1 --dry-run
 Restore into a new database. The restore reads and checks the backup first. An existing target is refused with exit status 73 unless you add `--overwrite-confirm <name>`:
 
 ```bash
-azdrive restore db postgres postgres-shop --to shop_sample --user restorer --secret-file backups.key
+azdrive restore db postgres web1-3f9a2c-postgres-shop --folder backups/web1 --to shop_sample --user restorer --secret-file backups.key
 ```
 
 The SQL of a backup runs with the rights of the database user. So the restore wants a user for the restored database alone, and refuses one that reaches other databases. On PostgreSQL, `CREATE ROLE restorer LOGIN CREATEDB` is enough. On MySQL and MariaDB, `GRANT ALL ON shop_sample.*` is enough. `--with-access-to-other-databases` restores as an administrator, for a backup from a computer you trust.
@@ -129,14 +151,14 @@ The SQL of a backup runs with the rights of the database user. So the restore wa
 Prove that a backup restores. The backup goes into a scratch database that is counted and removed:
 
 ```bash
-azdrive backup verify postgres-shop --restore-test --user tester --secret-file backups.key
+azdrive backup verify web1-3f9a2c-postgres-shop --folder backups/web1 --restore-test --user tester --secret-file backups.key
 ```
 
-Back up a folder. Only new and changed files are uploaded:
+Back up a folder. Only new and changed files are uploaded. The second command runs on your own computer:
 
 ```bash
-azdrive backup dir /srv/www --set www --keep-daily 7 --keep-weekly 4
-azdrive restore dir www --to /srv/www-restored --secret-file backups.key
+azdrive backup dir /srv/www --set www
+azdrive restore dir www --folder backups/web1 --to /srv/www-restored --secret-file backups.key
 ```
 
 `restore dir` compares every file with its SHA-256 before the folder gets its name. A folder that is there is refused unless you add `--force`, which renames the old one and keeps it. `--at 2026-12-20` restores the state of that day.
@@ -145,7 +167,7 @@ Find the databases on a host and schedule a nightly job:
 
 ```bash
 azdrive backup detect
-azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
+azdrive hook install nightly --at 03:15 -- backup db postgres shop
 sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop
 azdrive hook status
 ```
@@ -171,7 +193,7 @@ pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
 ## Limits
 
 - `backup dir` keeps files, folders, links, modes, owners and times. For a folder that changes all the time, back up a snapshot of the file system. Scheduling uses launchd, systemd or cron.
-- A compromised backup host can still use its storage credential. Give it write-only rights, and enable versions.
+- Whoever breaks into a backup host can add objects with its key until you remove it, and so fill the drive.
 - `azdrive backup verify` checks every chunk with its SHA-256. `--restore-test` also puts the backup back into a scratch copy.
 - `backup restore` into an environment that already holds rows needs `--force`.
 

@@ -457,6 +457,7 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
         #[cfg(feature = "encryption")]
         Popup::Encryption(dialog) => crate::encryption::dialog_parts(dialog, s, app),
         Popup::Sync(dialog) => crate::sync_view::dialog_parts(dialog, s, app),
+        Popup::BackupHosts(dialog) => crate::backup_host::dialog_parts(dialog, s, app),
         Popup::Restore {
             drive_id,
             text,

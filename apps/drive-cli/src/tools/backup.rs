@@ -121,8 +121,8 @@ pub(super) struct Common {
     pub(super) set_is_default: bool,
 }
 
-pub(super) fn folder_of(parsed: &Parsed) -> Result<String, Failure> {
-    let folder = parsed.value("folder").unwrap_or(FOLDER_DEFAULT).trim_matches('/').to_string();
+pub(super) fn folder_of(settings: &Settings) -> Result<String, Failure> {
+    let folder = settings.folder.as_deref().unwrap_or(FOLDER_DEFAULT).trim_matches('/').to_string();
     if folder.is_empty() {
         return Err(Failure::usage("--folder is not empty"));
     }
@@ -135,7 +135,7 @@ pub(super) fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Resul
             "\"{set}\" is not a name for a set. Use letters, digits, . _ - (at most 64, no leading dot). Give --set NAME"
         )));
     }
-    let folder = folder_of(cx.parsed)?;
+    let folder = folder_of(cx.settings)?;
     Ok(Common {
         name,
         place: place_of(cx.settings, &folder, &set)?,
@@ -937,7 +937,7 @@ fn source_of(cx: &Ctx<'_, '_>, engine: &str, database: Option<&str>) -> String {
 /// The set `what` as this server's own: it stored a good backup of `source` there before sets had the
 /// name of their server in them.
 fn settled(cx: &Ctx<'_, '_>, what: &str, source: &str) -> Result<bool, Failure> {
-    let folder = folder_of(cx.parsed)?;
+    let folder = folder_of(cx.settings)?;
     let file = cx.settings.state_dir.join("status").join(format!("{what}.json"));
     Ok(status::kept_here(&file, &place_of(cx.settings, &folder, what)?, source))
 }
@@ -1101,7 +1101,7 @@ fn servers_in(found: &[retention::Candidate]) -> usize {
 
 /// The names of the sets in the folder of the backups.
 pub(super) fn sets_in(cx: &Ctx<'_, '_>, drive: &dyn azul_storage::Drive, what: &str) -> Result<Vec<String>, Failure> {
-    let base = session::remote_key(cx.settings, &folder_of(cx.parsed)?)?;
+    let base = session::remote_key(cx.settings, &folder_of(cx.settings)?)?;
     let found = verbs::list(drive, &format!("{base}/"), false, LS_MAX).map_err(|e| from_ops(&e, what))?;
     Ok(found
         .entries
@@ -1123,7 +1123,7 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if !status::valid_set(&set) {
         return Err(Failure::usage(format!("\"{set}\" is not a name for a set")));
     }
-    let base = set_base(cx.settings, &folder_of(cx.parsed)?, &set)?;
+    let base = set_base(cx.settings, &folder_of(cx.settings)?, &set)?;
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     let mut found = retention::list_backups(drive, &base).map_err(|e| from_ops(&e, "backup list"))?;
@@ -1171,7 +1171,7 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         ));
     }
     let dry = cx.parsed.has("dry-run");
-    let base = set_base(cx.settings, &folder_of(cx.parsed)?, &set)?;
+    let base = set_base(cx.settings, &folder_of(cx.settings)?, &set)?;
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     // A run of `backup dir` on this computer keeps the prune out. Without a state folder there is none.
@@ -1252,7 +1252,7 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
     if !status::valid_set(target) {
         return Err(Failure::usage(format!("\"{target}\" is not a name for a set or an object")));
     }
-    let folder = folder_of(cx.parsed)?;
+    let folder = folder_of(cx.settings)?;
     // The last good backup, the last copy of a damaged database, and how many servers there are.
     type Newest = (Option<retention::Candidate>, Option<retention::Candidate>, usize);
     let settings = cx.settings;

@@ -30,7 +30,7 @@ use crate::{
     lock::{HeldLock, LockDir},
     outbox::Outbox,
     session::{AzlinSession, DriveToken},
-    token::{check_id, TokenError, TokenServer},
+    token::{check_id, DriveKey, HostKey, TokenError, TokenServer},
 };
 
 /// How long a change waits for another process's change of the same entry: a refresh holds the
@@ -587,6 +587,60 @@ impl SharedKeyring {
             outbox.send(IdempotentScope::RemoveMember, drive_id, member, |key| {
                 server.until_final(|| server.remove_member(drive_id, token, member, key))
             })
+        })??;
+        Ok(())
+    }
+
+    /// A key of the drive `drive_id` for the backup host whose folder is `prefix`, for `days` days
+    /// ([`TokenServer::create_backup_key`]). Asked once: after a lost answer there may be a key
+    /// nobody has the secret of, which [`SharedKeyring::drive_keys`] shows and
+    /// [`SharedKeyring::remove_key`] ends.
+    ///
+    /// # Errors
+    ///
+    /// The lock, no session of the drive, the token server's refusal or no answer.
+    pub fn create_backup_key(
+        &self,
+        server: &TokenServer<'_>,
+        drive_id: &str,
+        prefix: &str,
+        days: u32,
+    ) -> CloudResult<HostKey> {
+        let made = self.with_drive_token(drive_id, |token| {
+            server.create_backup_key(drive_id, token, prefix, days)
+        })?;
+        Ok(made?)
+    }
+
+    /// The keys of the drive `drive_id` that work ([`TokenServer::drive_keys`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedKeyring::create_backup_key`].
+    pub fn drive_keys(
+        &self,
+        server: &TokenServer<'_>,
+        drive_id: &str,
+    ) -> CloudResult<Vec<DriveKey>> {
+        let keys = self.with_drive_token(drive_id, |token| {
+            server.until_final(|| server.drive_keys(drive_id, token))
+        })?;
+        Ok(keys?)
+    }
+
+    /// Ends the key `key_id` of the drive `drive_id` ([`TokenServer::remove_key`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedKeyring::create_backup_key`].
+    pub fn remove_key(
+        &self,
+        server: &TokenServer<'_>,
+        drive_id: &str,
+        key_id: &str,
+    ) -> CloudResult<()> {
+        self.with_drive_token(drive_id, |token| {
+            server.until_final(|| server.remove_key(drive_id, token, key_id))
         })??;
         Ok(())
     }

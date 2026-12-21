@@ -1513,6 +1513,7 @@ The same keys work as `AZDRIVE_KEY=value` lines in a config file. Keys and crede
 | `AZDRIVE_RECIPIENT` | the public key file to seal to |
 | `AZDRIVE_SECRET_FILE` | the secret key file that opens sealed objects (for get and restore) |
 | `AZDRIVE_PREFIX` | put this in front of every remote name |
+| `AZDRIVE_FOLDER` | the folder of the backups (backups) |
 | `AZDRIVE_JSON` | 1: print JSON, as --json |
 | `AZDRIVE_QUIET` | 1: print the result only, as --quiet |
 | `AZDRIVE_PING_URL` | a healthchecks.io style URL: /start, the URL itself and /fail are called around a backup. It is a secret: keep it in the config file (mode 0600) |

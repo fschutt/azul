@@ -2844,3 +2844,32 @@ azdrive-page-warnings-more = { $count ->
        *[other] And { $count } more notes. Package the folder with azproxy package to read them all.
     }
 azdrive-page-builds-not-kept = The build is not in the list of builds of { $host } ({ $why }): azproxy deploy cannot name it by its number.
+
+# Backup servers of a drive (its menu)
+azdrive-side-backup-hosts = Backup servers…
+azdrive-hosts-title = Backup servers of "{ $name }"
+azdrive-hosts-name = Name of the server
+azdrive-hosts-term = The key works for
+azdrive-hosts-term-year = 1 year
+azdrive-hosts-term-quarter = 90 days
+azdrive-hosts-term-month = 30 days
+azdrive-hosts-policy = Policy for a new key at your provider
+azdrive-hosts-key-id = Access key ID
+azdrive-hosts-secret = Secret access key
+azdrive-hosts-save = Save in folder…
+azdrive-hosts-busy = Saving…
+azdrive-hosts-where = Folder for the files of the server
+azdrive-hosts-saved = Copy the files in { $folder } to the server, with backups.pub from "azdrive keygen backups". Then run there:
+azdrive-hosts-until = { $name }, until { $day }
+azdrive-hosts-last = Last backup: { $when } UTC
+azdrive-hosts-no-backup = No backup yet
+azdrive-hosts-remove = Remove
+azdrive-hosts-remove-sure = Remove now
+azdrive-hosts-remove-named = Remove { $name }
+azdrive-hosts-bad-name = Use letters, digits, dots, dashes and underscores, 40 at most.
+azdrive-hosts-name-taken = This server has a key already. Remove it first, or choose another name.
+azdrive-hosts-key-missing = Enter the access key ID and the secret access key.
+azdrive-hosts-folder-there = This folder already has a folder with the name of the server.
+azdrive-hosts-not-written = The files could not be written.
+azdrive-hosts-key-left = The new key is still in the list. Remove it.
+azdrive-hosts-failed = Backup servers:

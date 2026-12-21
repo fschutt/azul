@@ -42,6 +42,7 @@ pub fn link_failure(code: &str, path: &Path) -> Failure {
         ),
         "link-bad:region" => (exit::CONFIG, "has no usable region".to_string()),
         "link-bad:bucket" => (exit::CONFIG, "has no usable bucket name".to_string()),
+        "link-bad:prefix" => (exit::CONFIG, "names a folder that is no plain path".to_string()),
         "link-bad:credentials" => (
             exit::CONFIG,
             "has no usable credentials (inline, or an absolute path in credentials_file)".to_string(),

@@ -2842,3 +2842,32 @@ azdrive-page-warnings-more = { $count ->
        *[other] Dazu kommen { $count } weitere Hinweise. Verpacken Sie den Ordner mit azproxy package, um alle zu lesen.
     }
 azdrive-page-builds-not-kept = Der Build steht nicht in der Liste der Builds von { $host } ({ $why }): azproxy deploy kann ihn nicht mit seiner Nummer nennen.
+
+# Backup-Server eines Laufwerks (sein Menü)
+azdrive-side-backup-hosts = Backup-Server…
+azdrive-hosts-title = Backup-Server von „{ $name }“
+azdrive-hosts-name = Name des Servers
+azdrive-hosts-term = Der Schlüssel gilt
+azdrive-hosts-term-year = 1 Jahr
+azdrive-hosts-term-quarter = 90 Tage
+azdrive-hosts-term-month = 30 Tage
+azdrive-hosts-policy = Richtlinie für einen neuen Schlüssel bei Ihrem Anbieter
+azdrive-hosts-key-id = Zugriffsschlüssel-ID
+azdrive-hosts-secret = Geheimer Zugriffsschlüssel
+azdrive-hosts-save = In Ordner speichern…
+azdrive-hosts-busy = Speichere…
+azdrive-hosts-where = Ordner für die Dateien des Servers
+azdrive-hosts-saved = Kopieren Sie die Dateien in { $folder } auf den Server, dazu backups.pub aus „azdrive keygen backups“. Führen Sie dort aus:
+azdrive-hosts-until = { $name }, bis { $day }
+azdrive-hosts-last = Letztes Backup: { $when } UTC
+azdrive-hosts-no-backup = Noch kein Backup
+azdrive-hosts-remove = Entfernen
+azdrive-hosts-remove-sure = Jetzt entfernen
+azdrive-hosts-remove-named = { $name } entfernen
+azdrive-hosts-bad-name = Erlaubt sind Buchstaben ohne Umlaute, Ziffern, Punkt, Binde- und Unterstrich, höchstens 40 Zeichen.
+azdrive-hosts-name-taken = Dieser Server hat schon einen Schlüssel. Entfernen Sie ihn zuerst, oder wählen Sie einen anderen Namen.
+azdrive-hosts-key-missing = Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein.
+azdrive-hosts-folder-there = In diesem Ordner gibt es schon einen Ordner mit dem Namen des Servers.
+azdrive-hosts-not-written = Die Dateien konnten nicht geschrieben werden.
+azdrive-hosts-key-left = Der neue Schlüssel steht noch in der Liste. Entfernen Sie ihn.
+azdrive-hosts-failed = Backup-Server:

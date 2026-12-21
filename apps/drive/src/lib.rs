@@ -216,6 +216,8 @@ mod options_cancel_tests;
 mod stop_jobs_tests;
 /// What a drive's state takes (the contract's table): the window's refusals, the sync's passes.
 mod access;
+/// A drive's servers that make backups: a key that only adds, and its two files.
+mod backup_host;
 /// A banned Azlin drive (ban contract v1): the banner, the refusals, Copy everything, closed.
 mod ban;
 #[cfg(test)]
@@ -1189,6 +1191,8 @@ pub(crate) enum Popup {
         error: azul_appkit::l10n::Text,
         busy: bool,
     },
+    /// "Backup servers..." of a drive.
+    BackupHosts(backup_host::HostsDialog),
     /// The folder sync's dialogs: pairing a drive with a folder, a conflict (D52), stopping.
     Sync(sync_view::SyncDialog),
     /// "Restore as of..." of an Azlin drive: the time typed, why not, a restore on its way.
@@ -4067,6 +4071,7 @@ pub(crate) extern "C" fn on_job_done(
             member,
             result,
         } => devices::removed(&mut info, &handle, s, &drive_id, &member, result),
+        Outcome::Hosts(outcome) => backup_host::finished(&mut info, &handle, s, outcome),
         Outcome::Sync(outcome) => {
             refresh = sync_jobs::on_outcome(&mut info, &handle, s, outcome);
         }
