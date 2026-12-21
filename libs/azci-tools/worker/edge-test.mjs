@@ -106,7 +106,7 @@ async function putObject(world, bytes, { encoding = "identity", key, stored = by
 }
 
 async function putTool(world, name, version, target, object, size = object.size) {
-  const provenance = JSON.stringify({ base: {}, patches: [{ file: "a.patch", sha384: "ab".repeat(48), upstream: null, why: "private reason" }] });
+  const provenance = JSON.stringify({ base: {}, patches: [{ file: "a.patch", sha384: "ab".repeat(48), upstream: null, why: "private reason" }], crate_patches: [{ crate: "c", version: "1", file: "c.patch", sha384: "ab".repeat(48), upstream: null, why: "private reason" }], added: [{ file: "f", sha384: "ab".repeat(48), to: "t", why: "private reason" }] });
   await world.sql([
     [
       "INSERT INTO tools (name, version, target, digest, size, chunks, file, source, smoke, provenance, encoding, stored_size) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'f', 'src', 'smoke', ?7, ?8, ?9)",
@@ -323,7 +323,7 @@ async function run(world) {
   const text = await counted(world, TOOLS, "/tools.txt");
   assert.equal(text.answer.headers.get("cache-control"), "public, max-age=60");
   assert.ok(text.body.toString().includes(`(ETag ${etag})`), "tools.txt names the tag of the list it was made from");
-  for (const path of ["/", "/tools.txt"]) {
+  for (const path of ["/", "/tools.txt", "/v1/index.json"]) {
     const head = await counted(world, TOOLS, path, {}, { method: "HEAD" });
     assert.equal(head.body.length, 0, `HEAD ${path}: a body`);
     assert.ok(head.answer.headers.get("etag"), `HEAD ${path}: the etag`);
@@ -478,6 +478,12 @@ async function run(world) {
   assert.equal(list7sig.statements, 0, "the signature comes from the pair that is kept");
   assert.ok(list7sig.body.equals(fx.list7.sig));
   assert.equal(list7sig.answer.headers.get("x-azci-serial"), "7");
+  for (const path of ["/v1/tools-list", "/v1/tools-list.sig"]) {
+    const head = await counted(world, TOOLS, path, {}, { method: "HEAD" });
+    assert.equal(head.answer.status, 200, `HEAD ${path}`);
+    assert.equal(head.body.length, 0, `HEAD ${path}: a body`);
+    assert.ok(head.answer.headers.get("etag"), `HEAD ${path}: the etag`);
+  }
   const heldList = await counted(world, TOOLS, "/v1/tools-list", { "if-none-match": list7.answer.headers.get("etag") });
   assert.equal(heldList.answer.status, 304);
   assert.equal(heldList.statements, 0);

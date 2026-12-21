@@ -620,7 +620,7 @@ function publicRow(row) {
   shown.stored_size ??= shown.size;
   try {
     const provenance = JSON.parse(shown.provenance);
-    for (const patch of provenance.patches ?? []) delete patch.why;
+    for (const list of [provenance.patches, provenance.crate_patches, provenance.added]) for (const entry of list ?? []) delete entry.why;
     shown.provenance = JSON.stringify(provenance);
   } catch {
     shown.provenance = JSON.stringify({ base: {}, patches: [] });
