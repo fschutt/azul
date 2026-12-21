@@ -52,6 +52,11 @@ azchat-send = Senden
 azchat-attach = Datei anhängen
 azchat-attach-title = Datei anhängen
 azchat-attach-failed = Die Datei konnte nicht gelesen werden: { $why }
+azchat-file-save = { $name } speichern
+azchat-file-saved = Gespeichert als { $name }.
+azchat-file-save-failed = Die Datei konnte nicht gespeichert werden: { $why }
+azchat-file-not-sent = Diese Datei kam nicht mit der Nachricht an.
+azchat-file-in-drive = Die Datei liegt im Team-Laufwerk: { $name }
 azchat-delete = Löschen
 azchat-keep = Behalten
 azchat-load-earlier = Frühere Nachrichten zeigen
@@ -69,6 +74,7 @@ azchat-new-messages = { $count ->
  }
 azchat-deleted = Diese Nachricht wurde gelöscht
 azchat-edited = (bearbeitet)
+azchat-sending = Noch nicht gesendet
 azchat-editing = Nachricht wird bearbeitet
 azchat-edit-cancel = Bearbeiten abbrechen
 azchat-replies = { $count ->
@@ -141,6 +147,7 @@ azchat-no-server = Kein Meeting-Dienst eingestellt. Die Unterhaltung bleibt auf 
 azchat-joined-link = Der Unterhaltung beigetreten.
 azchat-no-random = Es gibt keine Zufallszahlen, um einen Schlüssel zu erzeugen.
 azchat-call-needs-connection = Ein Anruf braucht einen Meeting-Dienst. Einen in den Azlin-Einstellungen einstellen.
+azchat-call-not-opened = AzMeet konnte nicht geöffnet werden. AzMeet installieren, um am Anruf teilzunehmen.
 
 ## People of a conversation
 
@@ -149,6 +156,7 @@ azchat-invite-note = Jede Person mit diesem Link kann beitreten.
 azchat-copy-link = Link kopieren
 azchat-link-copied = Link kopiert
 azchat-leave = Unterhaltung verlassen
+azchat-leave-ask = Diese Unterhaltung verlassen? Ihre Nachrichten werden von diesem Gerät entfernt.
 azchat-leave-note = Beim Verlassen verschwindet die Unterhaltung von diesem Gerät. Kopien in der Sicherung des Team-Laufwerks bleiben.
 
 ## Report
@@ -230,7 +238,7 @@ azchat-shortcut-panes-next = Nächster oder voriger Bereich
 
 ## Limits and problems
 
-azchat-limit-message = Eine Nachricht darf höchstens { $limit } Bytes lang sein. Der Text wurde gekürzt.
+azchat-limit-message = Eine Nachricht darf höchstens { $limit } Bytes lang sein. Diese wurde nicht gesendet.
 azchat-limit-file = Eine Datei in einer Nachricht darf höchstens { $limit } groß sein. Größere Dateien über das Team-Laufwerk teilen.
 azchat-limit-name = Ein Name darf höchstens { $limit } Bytes lang sein. Er wurde gekürzt.
 azchat-limit-group-people = Eine Gruppe fasst höchstens { $limit } Personen.

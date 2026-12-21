@@ -11,7 +11,7 @@
 //! `AZCHAT_IDENTITY <device> <keyring|file|session>`, `AZCHAT_LOADED <spaces>`, `AZCHAT_OPEN <space>`, `AZCHAT_SENT <id>`,
 //! `AZCHAT_THREAD <root>`, `AZCHAT_REACTED <id> <name>`, `AZCHAT_EDITED <id>`, `AZCHAT_DELETED <id>`, `AZCHAT_CALL <link>`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use azul::{
@@ -19,7 +19,7 @@ use azul::{
         SwitchOnToggleCallbackType, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType, TimerCallbackInfo,
         TimerCallbackReturn,
     },
-    dom::{DomId, DomNodeId, ScrollIntoViewOptions},
+    dom::{DomId, DomNodeId, NodeId, ScrollIntoViewOptions},
     prelude::*,
     str::String as AzString,
     time::{Duration, SystemTimeDiff},
@@ -200,10 +200,23 @@ pub struct ChatApp {
     pub editing: Option<String>,
     pub draft: String,
     pub thread_draft: String,
+    /// What the composer held before a message was edited in it: it is there again after the edit.
+    pub(crate) before_edit: String,
+    /// What was typed and not sent, while another conversation (or another thread) is open: by the conversation's id, and by the id
+    /// of the message a thread is about.
+    pub(crate) drafts: HashMap<String, String>,
+    /// The state changed the text of the composer, of the thread's field or of the search: the live fields are set to it.
+    pub(crate) fields_changed: bool,
+    /// The records of this device that have not left it, by conversation (their ids are kept in the store).
+    pub(crate) unsent: BTreeMap<String, Vec<Record>>,
+    /// Where the line of the new messages stands in the open conversation: how far it was read when it was opened.
+    pub(crate) line: Marker,
     pub query: String,
     pub(crate) reading: Reading,
     pub reaction_picker: bool,
     pub confirm_delete: Option<String>,
+    /// The people's screen asks whether the conversation is left.
+    pub(crate) confirm_leave: bool,
     /// The sidebar's three sections: requests, channels, direct messages.
     pub nav_open: [bool; 3],
     pub notice: String,
@@ -236,6 +249,8 @@ pub struct ChatApp {
     pub visible: usize,
     /// Where the list is scrolled to after the next rebuild.
     pub(crate) scroll: Option<ScrollTo>,
+    /// The field that takes the keys after the next rebuild.
+    pub(crate) focus: Option<AzString>,
 }
 
 /// The time now, milliseconds since 1970.
@@ -328,10 +343,16 @@ impl ChatApp {
             editing: None,
             draft: String::new(),
             thread_draft: String::new(),
+            before_edit: String::new(),
+            drafts: HashMap::new(),
+            fields_changed: false,
+            unsent: BTreeMap::new(),
+            line: Marker::default(),
             query: String::new(),
             reading: Reading::Conversation,
             reaction_picker: false,
             confirm_delete: None,
+            confirm_leave: false,
             nav_open: [true, true, true],
             notice: String::new(),
             link_copied: false,
@@ -353,6 +374,7 @@ impl ChatApp {
             gate: azul_storage::keyring::KeyringGate::closed(),
             visible: PAGE_ROWS,
             scroll: None,
+            focus: None,
         }
     }
 
@@ -399,40 +421,94 @@ impl ChatApp {
     }
 
     /// Opens a conversation: it is read (its unread line stands over the first new message), the thread and the chosen message close.
+    /// What was typed into the one before and not sent is kept for its next visit; what was typed into this one is there again.
     pub(crate) fn open(&mut self, id: &str) {
-        if self.index.find(id).is_none() {
-            return;
+        let Some(line) = self.index.find(id).map(|sp| sp.read.clone()) else { return };
+        self.end_edit();
+        self.show_thread(None);
+        if let Some(before) = self.current.clone() {
+            let text = std::mem::take(&mut self.draft);
+            self.keep_draft(&before, text);
         }
+        self.draft = self.drafts.remove(id).unwrap_or_default();
         self.current = Some(id.to_string());
         self.reading = Reading::Conversation;
-        self.thread = None;
         self.chosen = None;
-        self.editing = None;
         self.reaction_picker = false;
         self.confirm_delete = None;
+        self.confirm_leave = false;
         self.query.clear();
-        self.draft.clear();
-        self.thread_draft.clear();
+        self.fields_changed = true;
+        self.focus = (!self.phone).then_some(ids::COMPOSER_FIELD);
         self.visible = PAGE_ROWS;
         self.scroll = Some(ScrollTo::End);
+        self.keep_read();
+        self.line = line;
         crate::engine::track(self, id, false);
         println!("AZCHAT_OPEN {id}");
     }
 
-    /// Marks everything of the open conversation read (when the person leaves it, or sends into it).
-    pub(crate) fn mark_read(&mut self) {
-        let Some(id) = self.current.clone() else { return };
-        let Some(end) = self.logs.get(&id).map(Log::marker_at_end) else { return };
-        if let Some(sp) = self.index.find_mut(&id) {
-            if (end.ts, end.id.as_str()) > (sp.read.ts, sp.read.id.as_str()) {
-                sp.read = end;
-            }
+    /// The text typed into the conversation (or the thread) `id` is kept for its next visit; a blank one is not.
+    fn keep_draft(&mut self, id: &str, text: String) {
+        if text.trim().is_empty() {
+            self.drafts.remove(id);
+        } else {
+            self.drafts.insert(id.to_string(), text);
         }
     }
 
-    /// Whether the unread line of the open conversation shows: it goes when the conversation is left (`mark_read`).
+    /// Opens the thread of message `root` (none: closes it). An answer begun in the thread before stays with that thread.
+    pub(crate) fn show_thread(&mut self, root: Option<String>) {
+        if self.thread == root {
+            return;
+        }
+        if let Some(before) = self.thread.take() {
+            let text = std::mem::take(&mut self.thread_draft);
+            self.keep_draft(&before, text);
+        }
+        self.thread_draft = root.as_ref().and_then(|id| self.drafts.remove(id)).unwrap_or_default();
+        self.thread = root;
+        self.fields_changed = true;
+    }
+
+    /// The edit in the composer ends (sent, given up, or the conversation is left): what was typed before it is there again.
+    pub(crate) fn end_edit(&mut self) {
+        if self.editing.take().is_some() {
+            self.draft = std::mem::take(&mut self.before_edit);
+            self.fields_changed = true;
+        }
+    }
+
+    /// Everything of the open conversation is read; the line of the new messages goes (the person left it, sent into it, or asked).
+    pub(crate) fn mark_read(&mut self) {
+        self.keep_read();
+        self.line = self.current_space().map(|s| s.read.clone()).unwrap_or_default();
+    }
+
+    /// Moves the read marker of the open conversation to its end and keeps it, so that a restart does not count what was read as new.
+    /// The line of the new messages stays where it is.
+    pub(crate) fn keep_read(&mut self) {
+        let Some(id) = self.current.clone() else { return };
+        let Some(end) = self.logs.get(&id).map(Log::marker_at_end) else { return };
+        let Some(sp) = self.index.find_mut(&id) else { return };
+        if (end.ts, end.id.as_str()) > (sp.read.ts, sp.read.id.as_str()) {
+            sp.read = end;
+            actions::save_index(self);
+        }
+    }
+
+    /// Whether the person reads the open conversation now: it is what the window shows, and the window is in front.
+    pub(crate) fn is_reading(&self, room: &str, window_in_front: bool) -> bool {
+        window_in_front
+            && self.current.as_deref() == Some(room)
+            && matches!(self.reading, Reading::Conversation)
+            && self.query.trim().is_empty()
+            && !kit::settings_open(&self.kit)
+    }
+
+    /// Where the line of the new messages stands: it goes when the conversation is left (`mark_read`).
     pub(crate) fn read_marker(&self) -> Marker {
-        self.current_space().map(|s| s.read.clone()).unwrap_or_default()
+        self.line.clone()
     }
 
     /// Writes an entry into the open conversation: applied to its log at once (it is on its way), kept in the store.
@@ -446,11 +522,16 @@ impl ChatApp {
         // A conversation kept up to date with the service dates and numbers what it sends (the room's clock): that record is the one
         // that is listed and kept, and it goes out as soon as the room holds a key. Without one the record stays on this device.
         let sent = self.identity.as_ref().and_then(|me| self.net.send(&room, me, entry.clone(), now));
+        let goes_out = sent.is_some();
         let record = match sent {
             Some(sent) => Record::of(&sent),
             None => Record { id: azul_room_core::crypto::new_message_id().ok()?, sender: self.me.clone(), entry },
         };
         let id = record.id.clone();
+        if goes_out {
+            self.unsent.entry(room.clone()).or_default().push(record.clone());
+            self.keep_unsent();
+        }
         self.logs.entry(room.clone()).or_default().apply(&record);
         if let Some(sp) = self.index.find_mut(&room) {
             sp.active = sp.active.max(record.entry.ts);
@@ -460,6 +541,21 @@ impl ChatApp {
             self.scroll = Some(ScrollTo::End);
         }
         Some(id)
+    }
+
+    /// The ids of what has not left this device are kept: a restart sends it (`engine::send_unsent`).
+    pub(crate) fn keep_unsent(&mut self) {
+        let Some(store) = self.store.as_ref() else { return };
+        let ids: BTreeMap<String, Vec<String>> =
+            self.unsent.iter().map(|(room, records)| (room.clone(), records.iter().map(|r| r.id.clone()).collect())).collect();
+        if let Err(e) = store.write_unsent(&ids) {
+            self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
+        }
+    }
+
+    /// Whether this device's record `id` of the open conversation has not left it yet.
+    pub(crate) fn is_unsent(&self, id: &str) -> bool {
+        self.current.as_ref().and_then(|room| self.unsent.get(room)).is_some_and(|records| records.iter().any(|r| r.id == id))
     }
 
     pub(crate) fn name_for_records(&self) -> String {
@@ -510,6 +606,7 @@ pub(crate) fn load_sample(s: &mut ChatApp) {
     s.fixed_now = Some(now);
     s.offset_secs = 0;
     s.current = Some(sample::room_id(1));
+    s.line = s.current_space().map(|sp| sp.read.clone()).unwrap_or_default();
     s.reading = Reading::Conversation;
     s.scroll = Some(ScrollTo::End);
     println!("AZCHAT_LOADED {}", s.index.spaces.len());
@@ -590,6 +687,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     crate::net_http::start_tick(&mut info, &data);
     crate::peer_link::start_pump(&mut info, &data);
     crate::backup_run::start_timer(&mut info, &data);
+    azul_appkit::notice::watch::<ChatApp>(&data, &mut info);
     let Some(mut s) = data.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
@@ -603,6 +701,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     }
     drop(s);
     crate::identity::load_identity(&mut data, &mut info);
+    scroll_later(&mut info, &data);
     Update::RefreshDom
 }
 
@@ -638,7 +737,30 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_css(WINDOW_BODY_CSS)
         .with_child(ui_frame::window(s, &app, &info))
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
+        .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_window_in_front)
         .with_callback(EventFilter::Window(WindowEventFilter::KeyringResult), app, crate::identity::on_keyring_result)
+}
+
+/// The window comes to the front: what arrived in the open conversation meanwhile is read now (its line stays).
+extern "C" fn on_window_in_front(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_app_if(&mut data, &mut info, |s, _info, _| {
+        let Some(room) = s.current.clone() else { return false };
+        let before = s.current_space().map(|sp| sp.read.clone());
+        if s.is_reading(&room, true) {
+            s.keep_read();
+        }
+        s.current_space().map(|sp| sp.read.clone()) != before
+    })
+}
+
+impl azul_appkit::notice::NoticeHost for ChatApp {
+    fn notice(&self) -> &str {
+        &self.notice
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice.clear();
+    }
 }
 
 /// Runs `f` on the app's state; the window is rebuilt afterwards.
@@ -659,8 +781,14 @@ pub(crate) fn with_app_if(
     let Some(mut guard) = app.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
-    if f(&mut guard, info, &handle) {
-        if guard.scroll.is_some() {
+    let changed = f(&mut guard, info, &handle);
+    if std::mem::take(&mut guard.fields_changed) {
+        actions::set_composer_text(info, ids::COMPOSER_FIELD, &guard.draft);
+        actions::set_composer_text(info, ids::THREAD_FIELD, &guard.thread_draft);
+        actions::set_composer_text(info, ids::SEARCH, &guard.query);
+    }
+    if changed {
+        if guard.scroll.is_some() || guard.focus.is_some() {
             scroll_later(info, &handle);
         }
         Update::RefreshDom
@@ -669,7 +797,7 @@ pub(crate) fn with_app_if(
     }
 }
 
-/// Scrolls the message list a moment after the window is rebuilt (`ChatApp::scroll` says where to).
+/// Scrolls the message list and moves the focus a moment after the window is rebuilt (`ChatApp::scroll`, `ChatApp::focus`).
 pub(crate) fn scroll_later(info: &mut CallbackInfo, app: &RefAny) {
     let timer = Timer::create(app.clone(), on_scroll, info.get_system_time_fn())
         .with_delay(Duration::System(SystemTimeDiff::from_millis(SCROLL_DELAY_MS)));
@@ -677,7 +805,13 @@ pub(crate) fn scroll_later(info: &mut CallbackInfo, app: &RefAny) {
 }
 
 extern "C" fn on_scroll(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let target = data.downcast_mut::<ChatApp>().and_then(|mut s| s.scroll.take());
+    let (target, focus) = data.downcast_mut::<ChatApp>().map(|mut s| (s.scroll.take(), s.focus.take())).unwrap_or_default();
+    if let Some(id) = focus {
+        let node = info.callback_info.get_node_id_by_id_attribute(ROOT, id);
+        if let Some(index) = node.into_raw().checked_sub(1) {
+            info.callback_info.set_focus_to_node(ROOT, NodeId::create(index));
+        }
+    }
     let id = match target {
         Some(ScrollTo::End) => Some((ids::MESSAGES_END, ScrollIntoViewOptions::end())),
         Some(ScrollTo::Row(i)) => Some((ids::message_row(i), ScrollIntoViewOptions::nearest())),
@@ -690,6 +824,22 @@ extern "C" fn on_scroll(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
         }
     }
     TimerCallbackReturn::terminate_unchanged()
+}
+
+/// How near its end the message list is taken to be read to the end, px (the last message is in view).
+const AT_END_PX: f32 = 80.0;
+
+/// Whether the message list stands at its end (a list that is not there, or does not scroll, does).
+pub(crate) fn list_at_end(info: &CallbackInfo) -> bool {
+    let node = info.get_node_id_by_id_attribute(ROOT, ids::MESSAGES);
+    let Some(index) = node.into_raw().checked_sub(1) else { return true };
+    info.get_scroll_node_info(ROOT, NodeId::create(index))
+        .into_option()
+        .is_none_or(|list| at_end(list.current_offset.y, list.max_scroll_y))
+}
+
+fn at_end(offset: f32, furthest: f32) -> bool {
+    furthest - offset <= AT_END_PX
 }
 
 pub(crate) fn remember_sidebar(s: &ChatApp, info: &mut CallbackInfo) {

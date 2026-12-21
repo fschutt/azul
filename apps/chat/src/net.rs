@@ -121,9 +121,21 @@ impl Net {
         !self.server.is_empty()
     }
 
-    #[cfg(test)]
+    /// Whether the conversation is kept up to date now.
     pub(crate) fn is_live(&self, room: &str) -> bool {
         self.slots.contains_key(room)
+    }
+
+    /// Whether this device's record `id` of `room` has not left it yet (a conversation that is not kept up to date sends nothing).
+    pub(crate) fn is_waiting(&self, room: &str, id: &str) -> bool {
+        self.slots.get(room).is_none_or(|slot| slot.chat.is_waiting(id))
+    }
+
+    /// Puts a record an earlier run could not send back on its way.
+    pub(crate) fn requeue(&mut self, room: &str, record: &Record) {
+        if let Some(slot) = self.slots.get_mut(room) {
+            slot.chat.requeue(&record.id, record.entry.clone());
+        }
     }
 
     pub(crate) fn live_count(&self) -> usize {

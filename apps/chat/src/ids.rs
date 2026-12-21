@@ -84,6 +84,8 @@ names! {
     MEMBERS_LINK = "members-link";
     MEMBERS_COPY = "members-copy";
     MEMBERS_LEAVE = "members-leave";
+    MEMBERS_LEAVE_NOW = "members-leave-now";
+    MEMBERS_LEAVE_KEEP = "members-leave-keep";
     REPORT_SCREEN = "report-screen";
     REPORT_REASON = "report-reason";
     REPORT_SEND = "report-send";

@@ -52,6 +52,11 @@ azchat-send = Send
 azchat-attach = Attach a file
 azchat-attach-title = Attach a file
 azchat-attach-failed = The file could not be read: { $why }
+azchat-file-save = Save { $name }
+azchat-file-saved = Saved as { $name }.
+azchat-file-save-failed = The file could not be saved: { $why }
+azchat-file-not-sent = This file did not come with the message.
+azchat-file-in-drive = The file is in the team drive: { $name }
 azchat-delete = Delete
 azchat-keep = Keep
 azchat-load-earlier = Show earlier messages
@@ -69,6 +74,7 @@ azchat-new-messages = { $count ->
  }
 azchat-deleted = This message was deleted
 azchat-edited = (edited)
+azchat-sending = Not sent yet
 azchat-editing = Editing the message
 azchat-edit-cancel = Cancel the edit
 azchat-replies = { $count ->
@@ -141,6 +147,7 @@ azchat-no-server = No meeting service is set. The conversation stays on this dev
 azchat-joined-link = You joined the conversation.
 azchat-no-random = No random numbers are available to make a key.
 azchat-call-needs-connection = A call needs a meeting service. Set one in the Azlin settings.
+azchat-call-not-opened = AzMeet could not be opened. Install AzMeet to join the call.
 
 ## People of a conversation
 
@@ -149,6 +156,7 @@ azchat-invite-note = Anyone with this link can join.
 azchat-copy-link = Copy link
 azchat-link-copied = Link copied
 azchat-leave = Leave conversation
+azchat-leave-ask = Leave this conversation? Its messages are removed from this device.
 azchat-leave-note = Leaving removes the conversation from this device. Copies in the team drive backup stay.
 
 ## Report
@@ -230,7 +238,7 @@ azchat-shortcut-panes-next = Next or previous pane
 
 ## Limits and problems
 
-azchat-limit-message = Messages are limited to { $limit } bytes; extra text was trimmed.
+azchat-limit-message = Messages are limited to { $limit } bytes. This one was not sent.
 azchat-limit-file = Message attachments are limited to { $limit }. Share larger files via your team drive.
 azchat-limit-name = Names are limited to { $limit } bytes; extra text was trimmed.
 azchat-limit-group-people = A group can have at most { $limit } people.

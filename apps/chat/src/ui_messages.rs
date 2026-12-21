@@ -222,8 +222,8 @@ pub(crate) fn message_block(s: &ChatApp, app: &RefAny, m: &Message, head: bool, 
         content.push(body_text(m));
     }
     if !m.deleted {
-        for file in &m.files {
-            content.push(file_row(file));
+        if m.call.is_none() && s.is_unsent(&m.id) {
+            content.push(block(SECONDARY, text(t("azchat-sending"))));
         }
     }
     // the root of a thread, drawn at the top of its pane, is no target: its tools are in the list
@@ -241,6 +241,12 @@ pub(crate) fn message_block(s: &ChatApp, app: &RefAny, m: &Message, head: bool, 
         text_block
     };
     let mut body = vec![text_block];
+    // the files hang under the text: each is a target of its own, never inside the text's click
+    if !m.deleted {
+        for (i, file) in m.files.iter().enumerate() {
+            body.push(file_row(app, m, file, i));
+        }
+    }
     if m.call.is_some() {
         body.push(call_card(app, m, &name, index));
     }
@@ -311,15 +317,23 @@ fn body_text(m: &Message) -> Dom {
     Dom::create_div().with_css("font-size: 0.9375rem; overflow-wrap: anywhere;").with_children(DomVec::from_vec(kids))
 }
 
-fn file_row(file: &Attachment) -> Dom {
+/// A file of a message: a tap saves it (or says where it is in the team drive).
+fn file_row(app: &RefAny, m: &Message, file: &Attachment, index: usize) -> Dom {
     let size = if file.size > 0 { nav::size_text(file.size) } else { String::new() };
-    flex_row(
+    let row = flex_row(
         &format!("align-self: flex-start; max-width: 100%; margin-top: 4px; padding: 4px 10px; border-radius: 6px; {OUTLINE}"),
         vec![
             Dom::create_icon(AzString::from("attach_file")).with_css("font-size: 18px; flex-shrink: 0; margin-right: 6px;"),
             block("font-size: 0.8125rem; overflow-wrap: anywhere;", text(file.name.as_str())),
             block(&format!("{SECONDARY} margin-left: 8px; flex-shrink: 0;"), text(size)),
         ],
+    );
+    clickable_as(
+        row,
+        &t_args("azchat-file-save", &[("name", Arg::from(file.name.clone()))]),
+        AccessibilityRole::PushButton,
+        actions::msg_ref(app, &m.id, MsgAction::OpenFile(index)),
+        actions::on_message_action,
     )
 }
 

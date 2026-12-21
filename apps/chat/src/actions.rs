@@ -3,12 +3,13 @@
 //! (`MsgRef`). Both end in `run_on`, which changes the state; the window is built again afterwards.
 
 use azul::{
-    dialog::{FileDialog, FileOpenResult},
+    dialog::{ExportResult, FileDialog, FileOpenResult},
     dom::{DomId, DomNodeId},
     menu::{Menu, MenuItem, MenuItemState, MenuPopupPosition, StringMenuItem},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
+    vec::U8Vec,
     widgets::{SidebarState, TextInput},
 };
 use azul_appkit::l10n::{label, t, t_args, Arg};
@@ -59,7 +60,11 @@ pub(crate) enum Action {
     SendThread,
     CloseThread,
     MarkRead,
+    /// Asks whether the open conversation is left.
     Leave,
+    /// The question's answers: left (its messages go from this device), or kept.
+    LeaveNow,
+    LeaveKeep,
     AcceptRequest,
     DeleteRequest,
     BlockRequest,
@@ -110,6 +115,8 @@ pub(crate) enum MsgAction {
     Report,
     /// A call card's Join: AzMeet opens the link.
     OpenCall,
+    /// A file of the message (its place among them): saved where the person chooses, or found in the team drive's folder.
+    OpenFile(usize),
     /// A search hit: the search closes and the message is shown.
     Jump,
 }
@@ -152,7 +159,7 @@ pub(crate) extern "C" fn on_message_action(mut data: RefAny, mut info: CallbackI
     let Some((mut app, id, action)) = data.downcast_ref::<MsgRef>().map(|r| (r.app.clone(), r.id.clone(), r.action.clone())) else {
         return Update::DoNothing;
     };
-    ui::with_app(&mut app, &mut info, |s, info, _| run_message(s, info, &id, action))
+    ui::with_app(&mut app, &mut info, |s, info, app| run_message(s, info, app, &id, action))
 }
 
 /// Runs `action` on the app `data`.
@@ -199,6 +206,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
         Action::NewConversation => {
             s.mark_read();
             s.reading = Reading::New(NewForm { kind: SpaceKind::Channel, name: String::new(), picked: Default::default(), query: String::new() });
+            s.focus = Some(ids::NEW_NAME);
             s.close_drawer();
         }
         Action::Unlock => crate::identity::unlock(s, info),
@@ -224,6 +232,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
         Action::JoinByLink => {
             s.mark_read();
             s.reading = Reading::Join(String::new());
+            s.focus = Some(ids::JOIN_FIELD);
             s.close_drawer();
         }
         Action::RunJoin => join_by_link(s),
@@ -231,6 +240,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
             if s.current.is_some() {
                 s.reading = Reading::Members;
                 s.link_copied = false;
+                s.confirm_leave = false;
             }
         }
         Action::CopyLink => {
@@ -242,9 +252,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
         Action::Call => {
             // A meeting is made through the room's service: a card with its link goes into the conversation, and AzMeet opens it.
             if let Some(link) = crate::engine::start_call(s) {
-                if let Ok(url) = azul::url::Url::parse(link.as_str()).into_result() {
-                    let _ = url.open();
-                }
+                open_meeting(s, &link);
             }
         }
         Action::ToggleMute => {
@@ -276,16 +284,14 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
         Action::Escape => escape(s),
         Action::BackToConversation => s.reading = Reading::Conversation,
         Action::StepConversation(forward) => step(s, forward),
-        Action::Send => send_draft(s, info),
-        Action::CancelContext => {
-            s.editing = None;
-            s.draft.clear();
-            set_composer_text(info, ids::COMPOSER_FIELD, "");
-        }
-        Action::SendThread => send_thread(s, info),
-        Action::CloseThread => s.thread = None,
+        Action::Send => send_draft(s),
+        Action::CancelContext => s.end_edit(),
+        Action::SendThread => send_thread(s),
+        Action::CloseThread => s.show_thread(None),
         Action::MarkRead => s.mark_read(),
-        Action::Leave => leave(s),
+        Action::Leave => s.confirm_leave = true,
+        Action::LeaveKeep => s.confirm_leave = false,
+        Action::LeaveNow => delete_current(s),
         Action::AcceptRequest => {
             if let Some(id) = s.current.clone() {
                 s.index.accept(&id);
@@ -355,18 +361,25 @@ fn escape(s: &mut ChatApp) {
     if s.chosen.take().is_some() {
         return;
     }
-    if s.editing.take().is_some() {
-        s.draft.clear();
+    if s.editing.is_some() {
+        s.end_edit();
+        return;
+    }
+    if std::mem::take(&mut s.confirm_leave) {
         return;
     }
     if !matches!(s.reading, Reading::Conversation) {
         s.reading = Reading::Conversation;
         return;
     }
-    if s.thread.take().is_some() {
+    if s.thread.is_some() {
+        s.show_thread(None);
         return;
     }
-    s.query.clear();
+    if !s.query.is_empty() {
+        s.query.clear();
+        s.fields_changed = true;
+    }
 }
 
 /// The ids of the conversations in the order the sidebar lists them.
@@ -479,17 +492,27 @@ fn join_by_link(s: &mut ChatApp) {
     s.logs.insert(room.clone(), Log::new());
     save_index(s);
     s.open(&room);
-    s.notice = t("azchat-joined-link");
+    // a link without its key, or no meeting service: nothing was joined, and the notice says why
+    if !s.net.enabled() {
+        s.notice = t("azchat-no-server");
+    } else if s.notice.is_empty() {
+        s.notice = t("azchat-joined-link");
+    }
 }
 
-/// The open conversation is left: its space and its segments go from this device (the backup keeps them).
-fn leave(s: &mut ChatApp) {
-    delete_current(s);
-}
-
+/// The open conversation goes: its space, its segments and what was begun in it leave this device (the backup keeps its copies).
 fn delete_current(s: &mut ChatApp) {
+    s.confirm_leave = false;
+    s.end_edit();
+    s.show_thread(None);
     let Some(id) = s.current.take() else { return };
+    s.draft.clear();
+    s.fields_changed = true;
+    s.drafts.remove(&id);
     s.net.leave(&id, s.now_ms());
+    if s.unsent.remove(&id).is_some() {
+        s.keep_unsent();
+    }
     s.index.remove(&id);
     s.logs.remove(&id);
     if let Some(store) = s.store.as_mut() {
@@ -498,7 +521,6 @@ fn delete_current(s: &mut ChatApp) {
         }
     }
     save_index(s);
-    s.thread = None;
     s.reading = Reading::Conversation;
     let next = listed_ids(s).into_iter().next();
     if let Some(next) = next {
@@ -506,60 +528,64 @@ fn delete_current(s: &mut ChatApp) {
     }
 }
 
-/// The composer's Send: a new message, or the edit of one.
-fn send_draft(s: &mut ChatApp, info: &mut CallbackInfo) {
-    let (text, cap) = limits::cap_message(&s.draft);
+/// The text a field holds as a message. None: there is nothing to send, or it is too long: it stays in the field and the notice says
+/// so (it is never cut).
+fn sendable(s: &mut ChatApp, typed: &str) -> Option<String> {
+    let (text, cap) = limits::cap_message(typed);
     if let Some(cap) = cap {
         s.notice = t_args(cap.limit.key(), &[("limit", Arg::from(cap.allowed))]);
+        return None;
     }
-    if text.is_empty() {
-        return;
-    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// The composer's Send: a new message, or the edit of one.
+pub(crate) fn send_draft(s: &mut ChatApp) {
+    let typed = s.draft.clone();
+    let Some(text) = sendable(s, &typed) else { return };
     let people_here: Vec<Person> = s.current_space().map(|sp| sp.people.clone()).unwrap_or_default();
-    let id = match s.editing.take() {
+    let id = match s.editing.clone() {
         Some(target) => {
             let id = s.write(Entry::edit(&target, &text, 0));
             if id.is_some() {
                 println!("AZCHAT_EDITED {target}");
+                s.end_edit();
             }
-            id
+            id.map(|id| (id, true))
         }
         None => {
             let mut entry = Entry::message(&text, None, 0);
             entry.mentions = people::mentions_in(&text, &people_here);
-            s.write(entry)
+            s.write(entry).map(|id| (id, false))
         }
     };
-    if let Some(id) = id {
+    if let Some((id, edited)) = id {
         println!("AZCHAT_SENT {id}");
-        s.draft.clear();
-        set_composer_text(info, ids::COMPOSER_FIELD, "");
+        if !edited {
+            s.draft.clear();
+            s.fields_changed = true;
+        }
         s.mark_read();
     }
 }
 
 /// The thread's Send: an answer to the open thread's message.
-fn send_thread(s: &mut ChatApp, info: &mut CallbackInfo) {
+pub(crate) fn send_thread(s: &mut ChatApp) {
     let Some(root) = s.thread.clone() else { return };
-    let (text, cap) = limits::cap_message(&s.thread_draft);
-    if let Some(cap) = cap {
-        s.notice = t_args(cap.limit.key(), &[("limit", Arg::from(cap.allowed))]);
-    }
-    if text.is_empty() {
-        return;
-    }
+    let typed = s.thread_draft.clone();
+    let Some(text) = sendable(s, &typed) else { return };
     let people_here: Vec<Person> = s.current_space().map(|sp| sp.people.clone()).unwrap_or_default();
     let mut entry = Entry::message(&text, Some(&root), 0);
     entry.mentions = people::mentions_in(&text, &people_here);
     if let Some(id) = s.write(entry) {
         println!("AZCHAT_SENT {id}");
         s.thread_draft.clear();
-        set_composer_text(info, ids::THREAD_FIELD, "");
+        s.fields_changed = true;
     }
 }
 
 /// One message's command.
-fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, id: &str, action: MsgAction) {
+fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str, action: MsgAction) {
     let message = s.current_log().and_then(|l| l.get(id)).cloned();
     let Some(message) = message else { return };
     let mine = message.sender == s.me;
@@ -570,8 +596,9 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, id: &str, action: MsgAc
             s.confirm_delete = None;
         }
         MsgAction::Thread => {
-            s.thread = Some(id.to_string());
+            s.show_thread(Some(id.to_string()));
             s.preview_open = true;
+            s.focus = (!s.phone).then_some(ids::THREAD_FIELD);
             println!("AZCHAT_THREAD {id}");
         }
         MsgAction::React(name) => {
@@ -584,10 +611,7 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, id: &str, action: MsgAc
         MsgAction::ReactionPicker => s.reaction_picker = !s.reaction_picker,
         MsgAction::Edit => {
             if mine && !message.deleted && message.call.is_none() {
-                s.editing = Some(id.to_string());
-                s.draft = message.text.clone();
-                set_composer_text(info, ids::COMPOSER_FIELD, &message.text);
-                s.reaction_picker = false;
+                begin_edit(s, id, &message.text);
             }
         }
         MsgAction::AskDelete => {
@@ -611,31 +635,97 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, id: &str, action: MsgAc
         }
         MsgAction::Jump => {
             s.query.clear();
-            let root = message.reply_to.clone();
-            match root {
-                // an answer is shown in its thread, the thread's message is the one in the list
+            s.fields_changed = true;
+            // an answer is shown in its thread, the thread's message is the one in the list
+            let listed = match message.reply_to.clone() {
                 Some(root) => {
-                    s.thread = Some(root);
+                    s.show_thread(Some(root.clone()));
                     s.preview_open = true;
+                    root
                 }
-                None => s.chosen = Some(id.to_string()),
-            }
-            let index = s.current_log().and_then(|l| l.top_level(s.visible).iter().position(|m| m.id == id));
-            if let Some(i) = index {
-                s.scroll = Some(ui::ScrollTo::Row(i));
-            }
+                None => {
+                    s.chosen = Some(id.to_string());
+                    id.to_string()
+                }
+            };
+            show_row(s, &listed);
         }
         MsgAction::OpenCall => {
             if let Some(link) = message.call.as_ref() {
                 println!("AZCHAT_CALL {link}");
-                if let Ok(url) = azul::url::Url::parse(link.as_str()).into_result() {
-                    // AzMeet registers the `azlin://meet` links: it opens the meeting.
-                    let _ = url.open();
-                }
-                let _ = info;
+                open_meeting(s, link);
+            }
+        }
+        MsgAction::OpenFile(i) => {
+            if let Some(file) = message.files.get(i) {
+                open_file(s, app, file);
             }
         }
     }
+}
+
+/// The message `id` is edited in the composer; what was typed there is kept until the edit ends.
+pub(crate) fn begin_edit(s: &mut ChatApp, id: &str, text: &str) {
+    if s.editing.is_none() {
+        s.before_edit = std::mem::take(&mut s.draft);
+    }
+    s.editing = Some(id.to_string());
+    s.draft = text.to_string();
+    s.fields_changed = true;
+    s.focus = Some(ids::COMPOSER_FIELD);
+    s.reaction_picker = false;
+}
+
+/// Scrolls the list to the message `id`; the list shows more of the older messages when it is one of them.
+pub(crate) fn show_row(s: &mut ChatApp, id: &str) {
+    let Some((all, at)) = s.current_log().and_then(|l| {
+        let rows = l.top_level(limits::MAX_LISTED);
+        rows.iter().position(|m| m.id == id).map(|at| (rows.len(), at))
+    }) else {
+        return;
+    };
+    let from_end = all - at;
+    while s.visible < from_end {
+        s.visible = (s.visible + ui::PAGE_ROWS).min(limits::MAX_LISTED);
+    }
+    s.scroll = Some(ui::ScrollTo::Row(at - all.saturating_sub(s.visible)));
+}
+
+/// AzMeet opens the meeting of `link` (it registers the `azlin://meet` links); the notice says it when nothing opened.
+fn open_meeting(s: &mut ChatApp, link: &str) {
+    let opened = azul::url::Url::parse(link).into_result().is_ok_and(|url| url.open());
+    if !opened {
+        s.notice = t("azchat-call-not-opened");
+    }
+}
+
+/// A file of a message: one that came inside it is saved where the person chooses; one of the team drive is found by its place there.
+fn open_file(s: &mut ChatApp, app: &RefAny, file: &Attachment) {
+    if file.data.is_empty() {
+        s.notice = if file.link.is_empty() {
+            t("azchat-file-not-sent")
+        } else {
+            t_args("azchat-file-in-drive", &[("name", Arg::from(file.link.clone()))])
+        };
+        return;
+    }
+    let Some(bytes) = azul_pim::data_uri::decode_base64(&file.data) else {
+        s.notice = t("azchat-file-not-sent");
+        return;
+    };
+    let _request = FileDialog::export_bytes(attach::save_name(&file.name).as_str(), "", U8Vec::from(bytes), app.clone(), on_file_saved);
+}
+
+extern "C" fn on_file_saved(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let Some(saved) = ExportResult::downcast(result).into_option() else {
+        return Update::DoNothing;
+    };
+    let notice = match (saved.saved_as.into_option(), saved.error.into_option()) {
+        (Some(name), _) => t_args("azchat-file-saved", &[("name", Arg::from(name.as_str().to_string()))]),
+        (None, Some(why)) => t_args("azchat-file-save-failed", &[("why", Arg::from(why.as_str().to_string()))]),
+        (None, None) => return Update::DoNothing, // cancelled
+    };
+    ui::with_app(&mut data, &mut info, |s, _info, _| s.notice = notice)
 }
 
 /// The report of a message is made: kept on this device in `chat/reports.jsonl` (ids and the reason, no text); the sender is blocked

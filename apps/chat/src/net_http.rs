@@ -16,7 +16,7 @@ use azul::{
 use crate::{
     engine,
     net::{Job, What},
-    ui::{wall_ms, ChatApp},
+    ui::{scroll_later, wall_ms, ChatApp},
 };
 
 /// How often the conversations are asked for a request to send (ms).
@@ -99,6 +99,7 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
         return Update::DoNothing;
     };
     let (status, body) = reply_of(result);
+    let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
@@ -107,8 +108,13 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
         return Update::DoNothing;
     };
     let changes = s.net.answer(me, &room, &what, status, &body, wall_ms());
+    let sent = engine::settle_unsent(s, &room);
     s.net.reap();
-    if engine::apply(s, &mut info, &room, &changes) {
+    let changed = engine::apply(s, &mut info, &room, &changes) || sent;
+    if s.scroll.is_some() {
+        scroll_later(&mut info, &handle);
+    }
+    if changed {
         Update::RefreshDom
     } else {
         Update::DoNothing

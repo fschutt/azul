@@ -286,10 +286,23 @@ fn members_screen(s: &ChatApp, app: &RefAny) -> Dom {
             ButtonType::Default,
         )]));
     }
-    parts.push(buttons(vec![
-        action_button(app, "azchat-leave", ids::MEMBERS_LEAVE, Action::Leave, ButtonType::Danger),
-        action_button(app, "azchat-back", ids::NEW_CANCEL, Action::BackToConversation, ButtonType::Default),
-    ]));
+    parts.push(if s.confirm_leave {
+        column(
+            "margin-top: 16px;",
+            vec![
+                block("font-size: 0.875rem; font-weight: 600;", text(t("azchat-leave-ask"))),
+                buttons(vec![
+                    action_button(app, "azchat-leave", ids::MEMBERS_LEAVE_NOW, Action::LeaveNow, ButtonType::Danger),
+                    action_button(app, "azchat-cancel", ids::MEMBERS_LEAVE_KEEP, Action::LeaveKeep, ButtonType::Default),
+                ]),
+            ],
+        )
+    } else {
+        buttons(vec![
+            action_button(app, "azchat-leave", ids::MEMBERS_LEAVE, Action::Leave, ButtonType::Danger),
+            action_button(app, "azchat-back", ids::NEW_CANCEL, Action::BackToConversation, ButtonType::Default),
+        ])
+    });
     parts.push(kit::note(&t("azchat-leave-note")));
     screen(ids::MEMBERS_SCREEN, "azchat-people", parts)
 }

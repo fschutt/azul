@@ -182,6 +182,10 @@ extern "C" fn pump(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
     if let Some(mut s) = data.downcast_mut::<ChatApp>() {
         refresh |= flush(&mut s, &endpoint);
     }
+    let scrolls = data.downcast_ref::<ChatApp>().is_some_and(|s| s.scroll.is_some());
+    if scrolls {
+        crate::ui::scroll_later(&mut info.callback_info, &data);
+    }
     if refresh {
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {

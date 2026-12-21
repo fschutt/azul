@@ -15,7 +15,7 @@ use azul_room_core::chatroom::Changes;
 
 use crate::{
     net::{self, Net, Tracking},
-    ui::{ChatApp, ScrollTo},
+    ui::{self, ChatApp, ScrollTo},
 };
 
 /// The environment variable that names the meeting service for this run.
@@ -69,7 +69,30 @@ pub(crate) fn start(s: &mut ChatApp) {
     let name = s.name_for_records();
     for space in spaces.iter().take(limits::MAX_LIVE_ROOMS) {
         s.net.track(space, &name, false, now);
+        send_unsent(s, &space.id);
     }
+}
+
+/// What this device wrote into `room` and could not send in an earlier run goes on its way.
+fn send_unsent(s: &mut ChatApp, room: &str) {
+    for record in s.unsent.get(room).map(Vec::as_slice).unwrap_or_default() {
+        s.net.requeue(room, record);
+    }
+}
+
+/// Forgets the records of `room` that left this device. Whether some did (their line "Not sent yet" goes).
+pub(crate) fn settle_unsent(s: &mut ChatApp, room: &str) -> bool {
+    let Some(records) = s.unsent.get_mut(room) else { return false };
+    let before = records.len();
+    records.retain(|r| s.net.is_waiting(room, &r.id));
+    let left = records.len();
+    if left == 0 {
+        s.unsent.remove(room);
+    }
+    if left != before {
+        s.keep_unsent();
+    }
+    left != before
 }
 
 /// Keeps conversation `room` up to date (opened, made here, or joined by a link). A `fresh` one is registered with the service first.
@@ -77,8 +100,12 @@ pub(crate) fn track(s: &mut ChatApp, room: &str, fresh: bool) {
     let Some(space) = s.index.find(room).cloned() else { return };
     let now = s.now_ms();
     let name = s.name_for_records();
+    let live_before = s.net.is_live(room);
     let (how, evicted) = s.net.track(&space, &name, fresh, now);
-    if evicted {
+    if !live_before {
+        send_unsent(s, room);
+    }
+    if evicted && s.notice.is_empty() {
         s.notice = t_args(limits::Limit::LiveRooms.key(), &[("limit", Arg::from(limits::MAX_LIVE_ROOMS))]);
     }
     match how {
@@ -122,15 +149,21 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
         sp.active = sp.active.max(landed.newest);
     }
     s.keep(room, &landed.records);
-    let is_open = s.current.as_deref() == Some(room);
-    if is_open {
-        if !landed.fresh.is_empty() {
-            s.scroll = Some(ScrollTo::End);
-        }
+    let reading = s.is_reading(room, info.get_current_window_flags().has_focus);
+    if !landed.fresh.is_empty() {
+        follow(s, reading, ui::list_at_end(info));
+    }
+    notify(s, info, room, &landed.fresh, reading);
+    shown
+}
+
+/// Messages of others arrived in a conversation the person is reading (or not: `reading`). A list that stands at its end follows them
+/// and they are read; one the person scrolled up in stays where it is, and they count as new.
+pub(crate) fn follow(s: &mut ChatApp, reading: bool, at_end: bool) {
+    if reading && at_end {
+        s.scroll = Some(ScrollTo::End);
         s.mark_read();
     }
-    notify(s, info, room, &landed.fresh, is_open);
-    shown
 }
 
 /// A notification for the messages of others that arrived, unless the person is reading that conversation, muted it, or switched
