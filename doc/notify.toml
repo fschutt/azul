@@ -10,4 +10,4 @@ consent_version = "2"
 
 # A site path such as "/privacy". The form links its privacy line to it. Leave it empty until
 # the site has such a page: the form then shows no link.
-privacy_href = ""
+privacy_href = "/legal/privacy"

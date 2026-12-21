@@ -31,4 +31,10 @@ keys = [
   "pp-storage-f6-alt",
   "pp-storage-f6-name",
   "pp-storage-f6-text",
+  "app-workspace-s6-text-1",
+  "app-drive-strip-desktop-tabs",
+  "app-mail-strip-desktop-html-mail",
+  "app-sheets-strip-desktop-sidebar",
+  "front-faq-3-a",
+  "front-faq-5-a",
 ]
