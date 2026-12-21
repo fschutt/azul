@@ -1,0 +1,61 @@
+--- a/redir.c
++++ b/redir.c
+@@ -784,6 +784,31 @@
+   return 1;
+ }
+ 
++/* dup2 () for a redirection.  The engine of the guest keeps some descriptors
++   (3 to 5) for itself and says ENOTSUP, which no other system does.  The
++   script ends here: one that went on would skip `while read -u 3 ...' and
++   pass. */
++static int
++dup2_or_end (
++     int from,
++     int to
++)
++{
++  int r;
++
++  r = dup2 (from, to);
++#if defined (__wasm__)
++  if (r < 0 && errno == ENOTSUP)
++    {
++      extern void end_script PARAMS((void));
++
++      report_error (_("the engine keeps file descriptor %d for itself: use 6 to 9"), to);
++      end_script ();
++    }
++#endif
++  return (r);
++}
++
+ /* Do the specific redirection requested.  Returns errno or one of the
+    special redirection errors (*_REDIRECT) in case of error, 0 on success.
+    If flags & RX_ACTIVE is zero, then just do whatever is necessary to
+@@ -994,7 +1019,7 @@
+ 		  return (r);	/* XXX */
+ 		}
+ 	    }
+-	  else if ((fd != redirector) && (dup2 (fd, redirector) < 0))
++	  else if ((fd != redirector) && (dup2_or_end (fd, redirector) < 0))
+ 	    {
+ 	      close (fd);	/* dup2 failed? must be fd limit issue */
+ 	      return (errno);
+@@ -1094,7 +1119,7 @@
+ 		      return (r);	/* XXX */
+ 		    }
+ 		}
+-	      else if (fd != redirector && dup2 (fd, redirector) < 0)
++	      else if (fd != redirector && dup2_or_end (fd, redirector) < 0)
+ 		{
+ 		  r = errno;
+ 		  close (fd);
+@@ -1166,7 +1191,7 @@
+ 		}
+ 	    }
+ 	  /* This is correct.  2>&1 means dup2 (1, 2); */
+-	  else if (dup2 (redir_fd, redirector) < 0)
++	  else if (dup2_or_end (redir_fd, redirector) < 0)
+ 	    return (errno);
+ 
+ #if defined (BUFFERED_INPUT)

@@ -1,0 +1,1140 @@
+--- a/nojobs.c
++++ b/nojobs.c
+@@ -51,6 +51,7 @@
+ 
+ #include "builtins/builtext.h"	/* for wait_builtin */
+ #include "builtins/common.h"
++#include "builtins/bashgetopt.h"
+ 
+ #define DEFAULT_CHILD_MAX 4096
+ 
+@@ -111,6 +112,8 @@
+ #define PROC_NOTIFIED	0x02
+ #define PROC_ASYNC	0x04
+ #define PROC_SIGNALED	0x10
++#define PROC_INHERITED	0x20	/* a child of the parent shell */
++#define PROC_DISOWNED	0x40	/* `disown': `wait' does not wait for it */
+ 
+ /* Return values from find_status_by_pid */
+ #define PROC_BAD	 -1
+@@ -158,9 +161,36 @@
+ static void pl_wait PARAMS((struct pipeline *));
+ static int pl_finish PARAMS((struct pipeline *, int));
+ static int pl_result PARAMS((struct pipeline *, int));
++static struct pipeline *pl_in_background PARAMS((pid_t));
+ static void pl_settle PARAMS((struct pipeline *));
+ static struct pipeline *pl_ending_with PARAMS((pid_t));
+ 
++/* The commands in the background that nobody waited for yet, the newest first,
++   for `jobs', `disown', `wait -n' and the words %1, %+ and so on. */
++struct bgjob {
++  int number;
++  pid_t first, last;	/* of the pipeline: one process is both */
++  char *command;
++  int inherited;	/* of the parent shell: for `jobs' in $(...) only */
++  int ran;		/* INHERITED: it ran when this shell was started */
++  int wanted;		/* `wait -n' was given this one */
++  int over;		/* another command ran after it had ended */
++  struct bgjob *next;
++};
++
++static struct bgjob *bg_jobs = (struct bgjob *)NULL;
++extern int startup_state;
++static int bg_of_script = 0;	/* started by a script and not by the text of -c or of $(...) */
++static char *bg_command = (char *)NULL;		/* the one that is being started */
++
++static void bg_name PARAMS((char *));
++static void bg_add PARAMS((pid_t, pid_t));
++static void bg_drop PARAMS((struct bgjob *));
++static void bg_forget PARAMS((pid_t));
++static void bg_drop_ended PARAMS((pid_t));
++static void bg_notified PARAMS((int));
++static int bg_running PARAMS((struct bgjob *));
++
+ static void alloc_pid_list PARAMS((void));
+ static int find_proc_slot PARAMS((pid_t));
+ static int find_index_by_pid PARAMS((pid_t));
+@@ -270,13 +300,14 @@
+ }
+ 
+ /* When every process of a pipeline in the background has ended, PID_LIST gets
+-   the status of the whole for the last one: that is the PID of $!. */
++   the status of the whole for each of them: `wait' may be given any (the PID
++   of $! is the last one, `jobs -p' prints the first). */
+ static void
+ pl_settle (
+      struct pipeline *pl
+ )
+ {
+-  int i, slot;
++  int i, slot, result;
+ 
+   if (pl->async == 0 || pl->stopped == 0 || pl->done)
+     return;
+@@ -284,11 +315,31 @@
+     if (pl->procs[i].running)
+       return;
+   pl->done = 1;
+-  slot = find_index_by_pid (pl->procs[pl->nprocs - 1].pid);
+-  if (slot != NO_PID && (pid_list[slot].flags & PROC_RUNNING) == 0)
+-    pid_list[slot].status = pl_result (pl, pid_list[slot].status);
++  result = pl_result (pl, pl->procs[pl->nprocs - 1].status);
++  for (i = 0; i < pl->nprocs; i++)
++    {
++      slot = find_index_by_pid (pl->procs[i].pid);
++      if (slot != NO_PID && (pid_list[slot].flags & PROC_RUNNING) == 0)
++	pid_list[slot].status = result;
++    }
+ }
+ 
++/* The pipeline in the background that PID belongs to, while it runs. */
++static struct pipeline *
++pl_in_background (
++     pid_t pid
++)
++{
++  struct pipeline *pl;
++  int i;
++
++  for (pl = pl_list; pl; pl = pl->next)
++    for (i = 0; pl->async && pl->done == 0 && i < pl->nprocs; i++)
++      if (pl->procs[i].pid == pid)
++	return (pl);
++  return ((struct pipeline *)NULL);
++}
++
+ /* The completed pipeline whose last process is PID. */
+ static struct pipeline *
+ pl_ending_with (
+@@ -317,7 +368,7 @@
+     while (pl->procs[i].running)
+       {
+ 	waiting_for_child = 1;
+-	got_pid = WAITPID (-1, &status, 0);
++	got_pid = WAITPID (pl->procs[i].pid, &status, 0);
+ 	waiting_for_child = 0;
+ 	CHECK_TERMSIG;
+ 	if (pl->async)
+@@ -766,13 +817,21 @@
+ reap_zombie_children ()
+ {
+ #  if defined (WNOHANG)
+-  pid_t pid;
+-  WAIT status;
++  WAIT status;
++  int i;
+ 
+   CHECK_TERMSIG;
+   CHECK_WAIT_INTR;
+-  while ((pid = waitpid (-1, (int *)&status, WNOHANG)) > 0)
+-    set_pid_status (pid, status);
++  /* This shell asks for each child by its pid, here and wherever it waits.
++     Asked for any (-1), the engine waits for one that ends, WNOHANG or not: a
++     shell with a server in the background stood still after its next command,
++     and a loop started one child at a time.  And once a running child was
++     asked for by its pid, -1 does not find it any more (ECHILD). */
++  for (i = 0; i < pid_list_size; i++)
++    if (pid_list[i].pid != NO_PID && (pid_list[i].flags & PROC_RUNNING) && (pid_list[i].flags & PROC_INHERITED) == 0)
++      if (waitpid (pid_list[i].pid, (int *)&status, WNOHANG) == pid_list[i].pid)
++	set_pid_status (pid_list[i].pid, status);
++  end_with_child ();
+ #  endif /* WNOHANG */
+   CHECK_TERMSIG;
+   CHECK_WAIT_INTR;
+@@ -815,14 +874,17 @@
+ )
+ {
+   pid_t pid;
+-  int async_p, forksleep;
++  int async_p, forksleep, i;
++  struct bgjob *j;
+   sigset_t set, oset;
+ 
++  async_p = (flags & FORK_ASYNC);
++  if (async_p)
++    bg_name (command);
++
+   /* Discard saved memory. */
+   if (command)
+     free (command);
+-
+-  async_p = (flags & FORK_ASYNC);
+   start_pipeline ();
+ 
+ #if defined (BUFFERED_INPUT)
+@@ -900,8 +962,16 @@
+       default_tty_job_signals ();
+ 
+       /* The pipelines are the parent's. */
++      for (j = bg_jobs; j; j = j->next)
++	{
++	  j->ran = bg_running (j);	/* asks for its pipeline */
++	  j->inherited = 1;
++	}
+       pl_current = pl_list = (struct pipeline *)NULL;
+       making_async_pipeline = 0;
++      /* The processes too.  Their list stays, `jobs' shows it. */
++      for (i = 0; i < pid_list_size; i++)
++	pid_list[i].flags |= PROC_INHERITED;
+     }
+   else
+     {
+@@ -990,9 +1060,9 @@
+   int pstatus;
+   struct pipeline *pl;
+ 
+-  /* $! is the last process of a pipeline: the others belong to it. */
+-  pl = pl_ending_with (pid);
+-  if (pl && pl->async)
++  /* The processes of a pipeline belong together. */
++  pl = pl_in_background (pid);
++  if (pl)
+     {
+       siginterrupt (SIGINT, 1);
+       pl_wait (pl);
+@@ -1001,6 +1071,8 @@
+     }
+ 
+   pstatus = find_status_by_pid (pid);
++  if (pstatus != PROC_BAD && (pid_list[find_index_by_pid (pid)].flags & PROC_INHERITED))
++    pstatus = PROC_BAD;
+ 
+   if (pstatus == PROC_BAD)
+     {
+@@ -1012,6 +1084,7 @@
+     {
+       if (pstatus > 128)
+ 	last_command_exit_signal = find_termsig_by_pid (pid);
++      bg_forget (pid);
+       return (pstatus);
+     }
+ 
+@@ -1020,9 +1093,11 @@
+     {
+       CHECK_TERMSIG;
+       CHECK_WAIT_INTR;
++      if (got_pid < 0 && errno == EINTR)
++	continue;	/* a trap leaves through CHECK_WAIT_INTR */
+       if (got_pid < 0)
+ 	{
+-	  if (errno != EINTR && errno != ECHILD)
++	  if (errno != ECHILD)
+ 	    {
+ 	      siginterrupt (SIGINT, 0);
+ 	      sys_error ("wait");
+@@ -1036,8 +1111,9 @@
+   if (got_pid > 0)
+     {
+       set_pid_status (got_pid, status);
+-      set_pid_flags (got_pid, PROC_NOTIFIED);
++      bg_forget (got_pid);	/* the status stays: `wait' may ask for it again */
+     }
++  end_with_child ();
+ 
+   siginterrupt (SIGINT, 0);
+   QUIT;
+@@ -1072,7 +1148,7 @@
+ 
+   reap_zombie_children ();
+   for (i = 0; i < pid_list_size; i++)
+-    if (pid_list[i].pid != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_ASYNC)) == (PROC_RUNNING|PROC_ASYNC))
++    if (pid_list[i].pid != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_ASYNC|PROC_INHERITED)) == (PROC_RUNNING|PROC_ASYNC))
+       return (1);
+   return (0);
+ }
+@@ -1087,6 +1163,7 @@
+ {
+   pid_t got_pid;
+   WAIT status;
++  int i;
+ 
+   /* If we aren't using job control, we let the kernel take care of the
+      bookkeeping for us.  wait () will return -1 and set errno to ECHILD
+@@ -1095,34 +1172,36 @@
+ 
+   siginterrupt (SIGINT, 1);
+ 
+-  /* Wait for ECHILD */
+-  waiting_for_child = 1;
+-  while ((got_pid = WAITPID (-1, &status, 0)) != -1)
+-    {
+-      waiting_for_child = 0;
+-      set_pid_status (got_pid, status);
+-      if (ps)
+-	{
+-	  ps->pid = got_pid;
+-	  ps->status = process_exit_status (status);
+-	}
+-      waiting_for_child = 1;
+-      CHECK_WAIT_INTR;
+-    }
+-  waiting_for_child = 0;
+-
+-  if (errno != EINTR && errno != ECHILD)
+-    {
+-      siginterrupt (SIGINT, 0);
+-      sys_error("wait");
+-    }
++  /* The ones that were disowned are left alone. */
++  for (i = 0; i < pid_list_size; i++)
++    while (pid_list[i].pid != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_INHERITED|PROC_DISOWNED)) == PROC_RUNNING)
++      {
++	waiting_for_child = 1;
++	got_pid = WAITPID (pid_list[i].pid, &status, 0);
++	waiting_for_child = 0;
++	CHECK_TERMSIG;
++	CHECK_WAIT_INTR;
++	if (got_pid > 0)
++	  {
++	    set_pid_status (got_pid, status);
++	    if (ps)
++	      {
++		ps->pid = got_pid;
++		ps->status = process_exit_status (status);
++	      }
++	  }
++	else if (errno != EINTR)
++	  break;
++      }
+ 
+   siginterrupt (SIGINT, 0);
+   QUIT;
+   CHECK_WAIT_INTR;
+ 
++  end_with_child ();
+   mark_dead_jobs_as_notified (1);
+   cleanup_dead_jobs ();
++  bg_drop_ended (NO_PID);
+ }
+ 
+ void
+@@ -1218,9 +1297,12 @@
+     {
+       /* It ended while the shell waited for another child. */
+       pl_wait (pl);
++      end_with_child ();
+       if (pstatus == PROC_BAD)
+ 	pstatus = pl->procs[pl->nprocs - 1].status;
+-      return (pl_finish (pl, pstatus));
++      pstatus = pl_finish (pl, pstatus);
++      bg_notified (1);
++      return (pstatus);
+     }
+ 
+   if (pstatus == PROC_BAD)
+@@ -1241,24 +1323,20 @@
+ 
+   waiting_for_child = 1;  
+   CHECK_WAIT_INTR;
+-  while ((got_pid = WAITPID (-1, &status, 0)) != pid) /* XXX was pid now -1 */
++  while ((got_pid = WAITPID (pid, &status, 0)) != pid)
+     {
+       waiting_for_child = 0;
+       CHECK_TERMSIG;
+       CHECK_WAIT_INTR;
+-      if (got_pid < 0 && errno == ECHILD)
++      if (got_pid < 0 && errno != EINTR)
+ 	{
+-#if !defined (_POSIX_VERSION)
+-	  status.w_termsig = status.w_retcode = 0;
+-#else
+-	  status = 0;
+-#endif /* _POSIX_VERSION */
++	  if (errno != ECHILD)
++	    programming_error ("wait_for(%ld): %s", (long)pid, strerror(errno));
++	  /* Nobody knows how it ended: that is no success. */
++	  status = 127 << 8;
++	  set_pid_status (pid, status);
+ 	  break;
+ 	}
+-      else if (got_pid < 0 && errno != EINTR)
+-	programming_error ("wait_for(%ld): %s", (long)pid, strerror(errno));
+-      else if (got_pid > 0)
+-	set_pid_status (got_pid, status);
+       waiting_for_child = 1;
+     }
+   waiting_for_child = 0;
+@@ -1335,6 +1413,7 @@
+ 
+   if (pl)
+     return_val = pl_finish (pl, return_val);
++  bg_notified (pl != 0);
+ 
+   return (return_val);
+ }
+@@ -1348,14 +1427,542 @@
+      int group
+ )
+ {
+-  int result;
++  int result, i;
++  pid_t got_pid;
++  WAIT status;
+ 
+   if (pid < -1)
+     {
+       pid = -pid;
+       group = 1;
+     }
++  /* A process that has ended is there for the engine until its parent waits
++     for it, and kill () says 0.  Another shell hears of it at once (SIGCHLD).
++     Here waitpid () answers for every process, also for one of another. */
++  if (group == 0 && pid > 0 && pid != getpid ())
++    {
++      got_pid = waitpid (pid, (int *)&status, WNOHANG);
++      if (got_pid == pid)
++	{
++	  i = find_index_by_pid (pid);
++	  if (i != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_INHERITED)) == PROC_RUNNING)
++	    set_pid_status (pid, status);
++	}
++      if (got_pid == pid || (got_pid < 0 && errno == ECHILD))
++	{
++	  errno = ESRCH;
++	  return (-1);
++	}
++    }
++  /* The engine delivers signal 0: a shell that waits ends with 27. */
++  if (group == 0 && pid > 0 && signal == 0)
++    return (0);
+   result = group ? killpg (pid, signal) : kill (pid, signal);
++  return (result);
++}
++
++/* **************************************************************** */
++/*								    */
++/*	The commands in the background, without job control	    */
++/*								    */
++/* **************************************************************** */
++
++/* COMMAND is started in the background; the elements of a pipeline come one
++   by one. */
++static void
++bg_name (
++     char *command
++)
++{
++  char *text;
++
++  if (command == 0)
++    command = "";
++  if (making_async_pipeline && pl_current && bg_command)
++    {
++      text = (char *)xmalloc (strlen (bg_command) + strlen (command) + 4);
++      sprintf (text, "%s | %s", bg_command, command);
++    }
++  else
++    text = savestring (command);
++  FREE (bg_command);
++  bg_command = text;
++}
++
++static void
++bg_add (
++     pid_t first,
++     pid_t last
++)
++{
++  struct bgjob *j, *next;
++
++  for (j = bg_jobs; j; j = next)
++    {
++      next = j->next;
++      if (j->inherited)
++	bg_drop (j);
++    }
++  j = (struct bgjob *)xmalloc (sizeof (struct bgjob));
++  j->number = bg_jobs ? bg_jobs->number + 1 : 1;
++  j->first = first;
++  j->last = last;
++  j->command = bg_command ? bg_command : savestring ("");
++  j->wanted = j->inherited = j->ran = j->over = 0;
++  bg_of_script = (startup_state == 0);
++  j->next = bg_jobs;
++  bg_jobs = j;
++  bg_command = (char *)NULL;
++}
++
++static void
++bg_drop (
++     struct bgjob *job
++)
++{
++  struct bgjob **p;
++
++  for (p = &bg_jobs; *p; p = &(*p)->next)
++    if (*p == job)
++      {
++	*p = job->next;
++	free (job->command);
++	free (job);
++	return;
++      }
++}
++
++static struct bgjob *
++bg_with (
++     pid_t pid
++)
++{
++  struct bgjob *j;
++
++  for (j = bg_jobs; j; j = j->next)
++    if (j->inherited == 0 && (j->first == pid || j->last == pid))
++      return (j);
++  return ((struct bgjob *)NULL);
++}
++
++/* Somebody waited for PID. */
++static void
++bg_forget (
++     pid_t pid
++)
++{
++  struct bgjob *j;
++
++  if (j = bg_with (pid))
++    bg_drop (j);
++}
++
++static int
++bg_running (
++     struct bgjob *job
++)
++{
++  if (job->inherited)
++    return (job->ran);
++  return (pl_in_background (job->last) || find_status_by_pid (job->last) == PROC_STILL_ALIVE);
++}
++
++/* The jobs that are over leave the list, but not the one that ends with
++   KEEP. */
++static void
++bg_drop_ended (
++     pid_t keep
++)
++{
++  struct bgjob *j, *next;
++
++  for (j = bg_jobs; j; j = next)
++    {
++      next = j->next;
++      if (j->inherited == 0 && (keep == NO_PID || j->last != keep) && bg_running (j) == 0)
++	bg_drop (j);
++    }
++}
++
++/* A command in the foreground ended.  A shell with job control takes the jobs
++   that are over from its table now, all but the one of $!, when it runs the
++   text of -c.  In a script they stay for `wait -n', and `jobs' does not show
++   them any more: a loop that waits until it prints less than N lines comes to
++   an end.  One that ended a moment ago is shown: a child starts slower in the
++   guest than elsewhere, so in `cmd & for p in $(jobs -p)' it often is over
++   when the $(...) starts. */
++static void
++bg_notified (
++     int foreground
++)
++{
++  struct bgjob *j;
++
++  if (bg_of_script == 0)
++    {
++      if (foreground)
++	bg_drop_ended (last_asynchronous_pid);
++      return;
++    }
++  for (j = bg_jobs; j; j = j->next)
++    if (j->inherited == 0 && bg_running (j) == 0)
++      j->over = 1;
++}
++
++static int
++bg_shown (
++     struct bgjob *job
++)
++{
++  return (bg_of_script == 0 || job->over == 0 || job->last == last_asynchronous_pid);
++}
++
++/* A ( ... ) and a command in the background have no jobs yet. */
++void
++bg_start_empty ()
++{
++  while (bg_jobs)
++    bg_drop (bg_jobs);
++}
++
++/* The job of the word WORD: %N, %% and %+ (the newest), %- (the one before),
++   %text (its command begins with it) or the pid of one of its processes. */
++static struct bgjob *
++bg_find (
++     char *word
++)
++{
++  struct bgjob *j;
++  intmax_t n;
++
++  if (bg_jobs && bg_jobs->inherited)
++    return ((struct bgjob *)NULL);
++  if (*word != '%')
++    return ((legal_number (word, &n) && n == (pid_t)n) ? bg_with ((pid_t)n) : (struct bgjob *)NULL);
++  word++;
++  if (*word == '\0' || ((*word == '%' || *word == '+') && word[1] == '\0'))
++    return (bg_jobs);
++  if (*word == '-' && word[1] == '\0')
++    return ((bg_jobs && bg_jobs->next) ? bg_jobs->next : bg_jobs);
++  if (legal_number (word, &n))
++    {
++      for (j = bg_jobs; j; j = j->next)
++	if (j->number == n)
++	  return (j);
++      return ((struct bgjob *)NULL);
++    }
++  for (j = bg_jobs; j; j = j->next)
++    if (strncmp (j->command, word, strlen (word)) == 0)
++      return (j);
++  return ((struct bgjob *)NULL);
++}
++
++static void
++bg_bad (
++     char *word
++)
++{
++  builtin_error (_("%s: no such job"), word);
++}
++
++/* For `wait %1': the process to wait for, or NO_PID. */
++pid_t
++bg_pid_of (
++     char *word
++)
++{
++  struct bgjob *j;
++
++  if (j = bg_find (word))
++    return (j->last);
++  bg_bad (word);
++  return (NO_PID);
++}
++
++/* For `kill %1': the signal goes to every process of the job. */
++int
++bg_kill (
++     char *word,
++     int sig
++)
++{
++  struct bgjob *j;
++  struct pipeline *pl;
++  int i, r;
++
++  if ((j = bg_find (word)) == 0)
++    {
++      bg_bad (word);
++      errno = 0;
++      return (-1);
++    }
++  pl = pl_in_background (j->last);
++  if (pl == 0)
++    return (kill_pid (j->last, sig, 0));
++  for (i = 0, r = -1; i < pl->nprocs; i++)
++    if (kill_pid (pl->procs[i].pid, sig, 0) == 0)
++      r = 0;
++  return (r);
++}
++
++/* `wait -n': the next job that ends, of all or of those in LIST.  Returns its
++   status, or -1 when there is none to wait for. */
++int
++bg_wait_for_any (
++     WORD_LIST *list,
++     struct procstat *ps
++)
++{
++  struct bgjob *j, *found;
++  WORD_LIST *l;
++  int some, status;
++  useconds_t pause = 1000;
++
++  for (j = bg_jobs; j; j = j->next)
++    j->wanted = (list == 0 && j->inherited == 0);
++  for (l = list; l; l = l->next)
++    if (j = bg_find (l->word->word))
++      j->wanted = 1;
++    else
++      bg_bad (l->word->word);
++
++  siginterrupt (SIGINT, 1);
++  while (1)
++    {
++      reap_zombie_children ();
++      for (j = bg_jobs, found = 0, some = 0; j; j = j->next)
++	if (j->wanted)
++	  {
++	    some = 1;
++	    if (bg_running (j) == 0)
++	      found = j;	/* the oldest of them */
++	  }
++      if (found || some == 0)
++	break;
++      CHECK_TERMSIG;
++      CHECK_WAIT_INTR;
++      usleep (pause);
++      if (pause < 50000)
++	pause *= 2;
++    }
++  siginterrupt (SIGINT, 0);
++  QUIT;
++
++  if (found == 0)
++    return (-1);
++  status = find_status_by_pid (found->last);
++  if (ps)
++    {
++      ps->pid = found->last;
++      ps->status = status;
++    }
++  bg_drop (found);
++  return (status < 0 ? 127 : status);
++}
++
++char * const jobs_doc[] = {
++  N_("Show the commands in the background.\n\
++    \n\
++    -p prints the process ID of each one only, -l adds it, -r shows the ones\n\
++    that run and -s the stopped ones: there are none.  A JOBSPEC (%1, %+, %-,\n\
++    %text) or a process ID shows one job."),
++  (char *)NULL
++};
++
++int
++jobs_builtin (
++     WORD_LIST *list
++)
++{
++  struct bgjob *j, *next, *only;
++  struct bgjob **all;
++  int opt, pids, running, none, longform, n, i, result, state;
++  char what[32];
++
++  pids = running = none = longform = 0;
++  reset_internal_getopt ();
++  while ((opt = internal_getopt (list, "lpnrs")) != -1)
++    {
++      switch (opt)
++	{
++	case 'l':
++	  longform = 1;
++	  break;
++	case 'p':
++	  pids = 1;
++	  break;
++	case 'r':
++	  running = 1;
++	  break;
++	case 'n':
++	case 's':
++	  none = 1;
++	  break;
++	CASE_HELPOPT;
++	default:
++	  builtin_usage ();
++	  return (EX_USAGE);
++	}
++    }
++  list = loptend;
++  result = EXECUTION_SUCCESS;
++  reap_zombie_children ();
++
++  for (j = bg_jobs; j; j = next)
++    {
++      next = j->next;
++      if (j->inherited == 0 && bg_shown (j) == 0)
++	bg_drop (j);
++    }
++
++  /* $(jobs -p) and `jobs | wc -l' ask for the jobs of the shell above. */
++  for (j = bg_jobs, n = 0; j; j = j->next)
++    if (bg_shown (j))
++      n++;
++  all = (struct bgjob **)xmalloc ((n + 1) * sizeof (struct bgjob *));
++  for (j = bg_jobs, i = n; j; j = j->next)
++    if (bg_shown (j))
++      all[--i] = j;	/* the oldest first */
++
++  do
++    {
++      only = (struct bgjob *)NULL;
++      if (list)
++	{
++	  only = bg_find (list->word->word);
++	  if (only == 0)
++	    {
++	      bg_bad (list->word->word);
++	      result = EXECUTION_FAILURE;
++	      list = list->next;
++	      continue;
++	    }
++	  list = list->next;
++	}
++      for (i = 0; i < n && none == 0; i++)
++	{
++	  j = all[i];
++	  if ((only && j != only) || (running && bg_running (j) == 0))
++	    continue;
++	  if (pids)
++	    {
++	      printf ("%ld\n", (long)j->first);
++	      continue;
++	    }
++	  if (bg_running (j))
++	    strcpy (what, "Running");
++	  else
++	    {
++	      state = find_status_by_pid (j->last);
++	      if (state <= 0)
++		strcpy (what, "Done");
++	      else
++		sprintf (what, "Exit %d", state);
++	    }
++	  printf ("[%d]%c  ", j->number, j == bg_jobs ? '+' : (j == bg_jobs->next ? '-' : ' '));
++	  if (longform)
++	    printf ("%ld ", (long)j->first);
++	  printf ("%-24s%s%s\n", what, j->command, bg_running (j) ? " &" : "");
++	}
++    }
++  while (list);
++
++  free (all);
++  /* What was shown as ended is not shown again. */
++  if (pids == 0 && none == 0 && running == 0 && only == 0)
++    bg_drop_ended (NO_PID);
++  return (sh_chkwrite (result));
++}
++
++char * const disown_doc[] = {
++  N_("Take a command in the background from the list of `jobs'.\n\
++    \n\
++    `wait' does not wait for it.  -a means all, -r the ones that run; without\n\
++    a word it is the newest one.  -h does nothing: the shell sends no SIGHUP."),
++  (char *)NULL
++};
++
++static void
++bg_disown (
++     struct bgjob *j
++)
++{
++  struct pipeline *pl;
++  int i;
++
++  if (pl = pl_in_background (j->last))
++    for (i = 0; i < pl->nprocs; i++)
++      set_pid_flags (pl->procs[i].pid, PROC_DISOWNED);
++  else
++    set_pid_flags (j->last, PROC_DISOWNED);
++  bg_drop (j);
++}
++
++int
++disown_builtin (
++     WORD_LIST *list
++)
++{
++  struct bgjob *j, *next;
++  int opt, all, running, keep, result;
++
++  all = running = keep = 0;
++  reset_internal_getopt ();
++  while ((opt = internal_getopt (list, "ahr")) != -1)
++    {
++      switch (opt)
++	{
++	case 'a':
++	  all = 1;
++	  break;
++	case 'h':
++	  keep = 1;
++	  break;
++	case 'r':
++	  running = 1;
++	  break;
++	CASE_HELPOPT;
++	default:
++	  builtin_usage ();
++	  return (EX_USAGE);
++	}
++    }
++  list = loptend;
++  result = EXECUTION_SUCCESS;
++  reap_zombie_children ();
++
++  if (list == 0 && (all || running))
++    {
++      for (j = bg_jobs; j; j = next)
++	{
++	  next = j->next;
++	  if (keep == 0 && j->inherited == 0 && (running == 0 || bg_running (j)))
++	    bg_disown (j);
++	}
++      return (result);
++    }
++  if (list == 0)
++    {
++      if (bg_jobs == 0 || bg_jobs->inherited)
++	{
++	  bg_bad ("current");
++	  return (EXECUTION_FAILURE);
++	}
++      if (keep == 0)
++	bg_disown (bg_jobs);
++      return (result);
++    }
++  for (; list; list = list->next)
++    if (j = bg_find (list->word->word))
++      {
++	if (keep == 0)
++	  bg_disown (j);
++      }
++    else
++      {
++	bg_bad (list->word->word);
++	result = EXECUTION_FAILURE;
++      }
+   return (result);
+ }
+ 
+@@ -1427,6 +2034,7 @@
+       if (making_async_pipeline == 0)
+ 	pl_dispose (pl_current);	/* PID_LIST says everything about it */
+       making_async_pipeline = 0;
++      bg_add (pl_current ? pl_current->procs[0].pid : last_made_pid, last_made_pid);
+     }
+   if (pl_current)
+     {
+--- a/flags.c
++++ b/flags.c
+@@ -34,6 +34,11 @@
+ 
+ #if defined (JOB_CONTROL)
+ extern int set_job_control PARAMS((int));
++#else
++/* -b and -m are taken and do nothing: `set -em' as an error of its own left
++   -e out as well, and the script went on after a failure. */
++static int notify_without_job_control = 0;
++static int monitor_without_job_control = 0;
+ #endif
+ 
+ /* **************************************************************** */
+@@ -167,6 +172,8 @@
+   { 'a', &mark_modified_vars },
+ #if defined (JOB_CONTROL)
+   { 'b', &asynchronous_notification },
++#else
++  { 'b', &notify_without_job_control },
+ #endif /* JOB_CONTROL */
+   { 'e', &errexit_flag },
+   { 'f', &disallow_filename_globbing },
+@@ -175,6 +182,8 @@
+   { 'k', &place_keywords_in_env },
+ #if defined (JOB_CONTROL)
+   { 'm', &jobs_m_flag },
++#else
++  { 'm', &monitor_without_job_control },
+ #endif /* JOB_CONTROL */
+   { 'n', &read_but_dont_execute },
+   { 'p', &privileged_mode },
+--- a/execute_cmd.c
++++ b/execute_cmd.c
+@@ -1473,6 +1473,9 @@
+   volatile int user_subshell, user_coproc, invert;
+   int return_code, function_value, should_redir_stdin, ois, result;
+   volatile COMMAND *tcom;
++#if !defined (JOB_CONTROL)
++  extern void bg_start_empty PARAMS((void));
++#endif
+ 
+   USE_VAR(user_subshell);
+   USE_VAR(user_coproc);
+@@ -1595,6 +1598,9 @@
+   /* Delete all traces that there were any jobs running.  This is
+      only for subshells. */
+   without_job_control ();
++#if !defined (JOB_CONTROL)
++  bg_start_empty ();
++#endif
+ 
+   if (fds_to_close)
+     close_fd_bitmap (fds_to_close);
+@@ -5288,6 +5294,13 @@
+ )
+ {
+   int result, r, funcvalue;
++#if !defined (JOB_CONTROL)
++  extern void bg_start_empty PARAMS((void));
++
++  /* Allow the output of `jobs' to be piped. */
++  if (builtin != jobs_builtin || ((subshell_environment & SUBSHELL_ASYNC) && pipe_out == NO_PIPE))
++    bg_start_empty ();
++#endif
+ #if defined (JOB_CONTROL)
+   int jobs_hack;
+ 
+--- a/builtins/set.c
++++ b/builtins/set.c
+@@ -85,18 +85,14 @@
+   { "ignoreeof", '\0', &ignoreeof, set_ignoreeof, (setopt_get_func_t *)NULL },
+   { "interactive-comments", '\0', &interactive_comments, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL },
+   { "keyword",    'k', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL  },
+-#if defined (JOB_CONTROL)
+   { "monitor",	  'm', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL  },
+-#endif
+   { "noclobber",  'C', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL  },
+   { "noexec",	  'n', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL  },
+   { "noglob",	  'f', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL  },
+ #if defined (HISTORY)
+   { "nolog",     '\0', &dont_save_function_defs, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL },
+ #endif
+-#if defined (JOB_CONTROL)
+   { "notify",	  'b', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL  },
+-#endif /* JOB_CONTROL */
+   { "nounset",	  'u', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL  },
+   { "onecmd",	  't', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL },
+   { "physical",   'P', (int *)NULL, (setopt_set_func_t *)NULL, (setopt_get_func_t *)NULL  },
+--- a/builtins/wait.c
++++ b/builtins/wait.c
+@@ -24,8 +24,13 @@
+ procenv_t wait_intr_buf;
+ int wait_intr_flag;
+ 
++#if defined (JOB_CONTROL)
+ static int set_waitlist PARAMS((WORD_LIST *));
+ static void unset_waitlist PARAMS((void));
++#else
++extern int bg_wait_for_any PARAMS((WORD_LIST *, struct procstat *));
++extern pid_t bg_pid_of PARAMS((char *));
++#endif
+ 
+ /* Wait for the pid in LIST to stop or die.  If no arguments are given, then
+    wait for all of the active background processes of the shell and return
+@@ -62,7 +67,6 @@
+     {
+       switch (opt)
+ 	{
+-#if defined (JOB_CONTROL)
+ 	case 'n':
+ 	  nflag = 1;
+ 	  break;
+@@ -72,7 +76,6 @@
+ 	case 'p':
+ 	  vname = list_optarg;
+ 	  break;	
+-#endif
+ 	CASE_HELPOPT;
+ 	default:
+ 	  builtin_usage ();
+@@ -162,6 +165,14 @@
+ 	unset_waitlist ();
+       WAIT_RETURN (status);
+     }
++#else
++  if (nflag)
++    {
++      status = bg_wait_for_any (list, &pstat);
++      if (vname && status >= 0)
++	bind_var_to_int (vname, pstat.pid);
++      WAIT_RETURN (status < 0 ? 127 : status);
++    }
+ #endif
+       
+   /* But wait without any arguments means to wait for all of the shell's
+@@ -225,6 +236,14 @@
+ 	  UNBLOCK_CHILD (oset);
+ 	  status = wait_for_job (job, wflags, &pstat);
+ 	}
++#else
++      else if (*w && *w == '%')
++	{
++	  pid = bg_pid_of (w);
++	  status = pid == NO_PID ? 127 : wait_for_single_pid (pid, wflags|JWAIT_PERROR);
++	  pstat.pid = pid;
++	  pstat.status = status;
++	}
+ #endif /* JOB_CONTROL */
+       else
+ 	{
+--- a/builtins/kill.c
++++ b/builtins/kill.c
+@@ -25,6 +25,9 @@
+ #endif /* !errno */
+ 
+ static void kill_error PARAMS((pid_t, int));
++#if !defined (JOB_CONTROL)
++extern int bg_kill PARAMS((char *, int));
++#endif
+ 
+ #if !defined (CONTINUE_AFTER_KILL_ERROR)
+ #  define CONTINUE_OR_FAIL return (EXECUTION_FAILURE)
+@@ -204,6 +207,20 @@
+ 	  else
+ 	    any_succeeded++;
+ 	}
++#else
++      else if (*list->word->word == '%')
++	{
++	  if (bg_kill (list->word->word, sig) < 0)
++	    {
++	      if (errno == EINVAL)
++		sh_invalidsig (sigspec);
++	      else if (errno)
++		builtin_error ("(%s) - %s", list->word->word, strerror (errno));
++	      CONTINUE_OR_FAIL;
++	    }
++	  else
++	    any_succeeded++;
++	}
+ #endif /* !JOB_CONTROL */
+       else
+ 	{
+--- a/builtins/builtins.c
++++ b/builtins/builtins.c
+@@ -129,6 +129,11 @@
+ #if defined (JOB_CONTROL)
+   { "disown", disown_builtin, BUILTIN_ENABLED | STATIC_BUILTIN, disown_doc,
+      N_("disown [-h] [-ar] [jobspec ... | pid ...]"), (char *)NULL },
++#else
++  { "jobs", jobs_builtin, BUILTIN_ENABLED | STATIC_BUILTIN | POSIX_BUILTIN, jobs_doc,
++     N_("jobs [-lnprs] [jobspec ...]"), (char *)NULL },
++  { "disown", disown_builtin, BUILTIN_ENABLED | STATIC_BUILTIN, disown_doc,
++     N_("disown [-h] [-ar] [jobspec ... | pid ...]"), (char *)NULL },
+ #endif /* JOB_CONTROL */
+   { "kill", kill_builtin, BUILTIN_ENABLED | STATIC_BUILTIN | POSIX_BUILTIN, kill_doc,
+      N_("kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]"), (char *)NULL },
+@@ -178,7 +183,7 @@
+ #endif /* JOB_CONTROL */
+ #if !defined (JOB_CONTROL)
+   { "wait", wait_builtin, BUILTIN_ENABLED | STATIC_BUILTIN | POSIX_BUILTIN, wait_doc,
+-     N_("wait [pid ...]"), (char *)NULL },
++     N_("wait [-fn] [-p var] [id ...]"), (char *)NULL },
+ #endif /* !JOB_CONTROL */
+   { "for", (sh_builtin_func_t *)0x0, BUILTIN_ENABLED | STATIC_BUILTIN, for_doc,
+      N_("for NAME [in WORDS ... ] ; do COMMANDS; done"), (char *)NULL },
+--- a/builtins/builtext.h
++++ b/builtins/builtext.h
+@@ -81,14 +81,10 @@
+ extern int history_builtin PARAMS((WORD_LIST *));
+ extern char * const history_doc[];
+ #endif /* HISTORY */
+-#if defined (JOB_CONTROL)
+ extern int jobs_builtin PARAMS((WORD_LIST *));
+ extern char * const jobs_doc[];
+-#endif /* JOB_CONTROL */
+-#if defined (JOB_CONTROL)
+ extern int disown_builtin PARAMS((WORD_LIST *));
+ extern char * const disown_doc[];
+-#endif /* JOB_CONTROL */
+ extern int kill_builtin PARAMS((WORD_LIST *));
+ extern char * const kill_doc[];
+ extern int let_builtin PARAMS((WORD_LIST *));
