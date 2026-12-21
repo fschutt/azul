@@ -143,7 +143,7 @@ fn remove(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failur
     }
     home.save_network(&network)?;
     say(out, &format!("network {name}: took out {}. {} now, epoch {}.\n", taken.join(", "), plural(network.members.len(), "proxy", "proxies"), network.epoch))?;
-    say(out, "A proxy that is out gets no further file. It keeps the files it has and still answers with them. To stop that: azproxy site remove HOST --proxy NAME.\n")?;
+    say(out, "A proxy that is out gets no further file, and the others take nothing from it and send it no visitor once they have the new list. It keeps the files it has and still answers with them. To stop that: azproxy site remove HOST --proxy NAME.\n")?;
     say(out, &format!("Next: azproxy site list --network {name}\n"))?;
     if crate::acme::acme_dir(home).is_dir() {
         say(out, &crate::cli::acme_key_left(&taken.join(", "), &format!("azproxy cert HOST --acme --network {name} --new-account")))?;

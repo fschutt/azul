@@ -1146,6 +1146,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         say(&mut lines, &format!("network {network}: {name} left, {count} server{} now\n", if count == 1 { "" } else { "s" }))?;
         let done = network_changed(&home, &ssh, env, network, &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err)?;
         status = if status == exit::OK { done } else { status };
+        say(&mut lines, &secrets_left(&home, network, name))?;
     }
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
     if json {
@@ -1487,6 +1488,42 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         }
     }
     Ok(status)
+}
+
+/// `network`: a server that joins or leaves is one for the others only by the list the owner signs, so the list is signed and given with
+/// the same command. A server that is out would else keep its links to the others, with their files and their visitors.
+#[cfg(feature = "install")]
+fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let done = networks::run(parsed, &home, out)?;
+    let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
+    let (["create" | "add" | "remove", network, servers @ ..], exit::OK) = (words.as_slice(), done) else { return Ok(done) };
+    if servers.is_empty() {
+        return Ok(done);
+    }
+    let given = network_changed(&home, &CliSsh::of(env), env, network, &crate::steer::DnsAsk::default(), None, out, err)?;
+    if words[0] == "remove" {
+        say(out, &secrets_left(&home, network, &servers.join(", ")))?;
+    }
+    Ok(given)
+}
+
+#[cfg(not(feature = "install"))]
+fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    networks::run(parsed, &home_of(env)?, out)
+}
+
+/// A line for each app of `network` that was built on this computer and has secrets: `server`, which is out now, knows them.
+#[cfg(feature = "install")]
+fn secrets_left(home: &Home, network: &str, server: &str) -> String {
+    let mut text = String::new();
+    for binding in folders::of_network(home, network).unwrap_or_default() {
+        let Ok(Subject::File(opened)) = look_at(&home.build_file(&binding.host).display().to_string(), &Limits::default()) else { continue };
+        for name in opened.meta.run.as_ref().map(|run| run.secrets.clone()).unwrap_or_default() {
+            text.push_str(&format!("Next: azproxy set --site {} --secret {name} --network {network}   ({server} knows the secret the app had; a new one makes it good for nothing, and visitors log in again)\n", binding.host));
+        }
+    }
+    text
 }
 
 /// After a server joined or left `network`: the signed proxy list goes to every server of it, and the DNS line says which addresses the
@@ -2695,7 +2732,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out, err),
         "check" => check_command(&parsed, env, out),
-        "network" => networks::run(&parsed, &home_of(env)?, out),
+        "network" => network_command(&parsed, env, out, err),
         "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(&parsed, env, out),
         "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out, err),

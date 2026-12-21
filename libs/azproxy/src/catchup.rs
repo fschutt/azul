@@ -11,6 +11,9 @@
 //! ([`crate::push::accept`]): the signature, and the publisher that the site is pinned to. A peer can hold a server back by not
 //! answering, never give it a file that the owner's publisher did not sign. Only sites that the asking server holds are taken, only a
 //! version newer than its live one, and never for a site that follows a link (it asks the link itself).
+//!
+//! That is what a server can do with its key by this way. What the servers of a network trust each other with besides is in
+//! [`crate::peers`].
 
 use std::{
     fs,

@@ -2,9 +2,11 @@
 //! visitor who is logged in on one is a stranger on the next.
 //!
 //! The first server that needs one makes it; the others fetch it over the link before they start the app. Two servers that made their own
-//! while they could not reach each other end with the one that was made first. A secret that a person set (`azproxy set --secret`) or that
-//! an older azproxy made is never replaced: two of those that differ are said in `azproxy status`. The password of a database is never
-//! handed out: it is set on each server.
+//! while they could not reach each other end with the one that was made first.
+//!
+//! Only secrets that azproxy made, and marked, travel. One that a person set (`azproxy set --secret`: a mail password, a key of a service, a
+//! database) stays on its server, and so does one that an azproxy before 0.3.0 made, because nothing tells the two apart. An app that
+//! misses such a secret here does not start here; the server that has it runs the app, and `azproxy status` says what to set.
 
 use std::{fs, path::Path, time::UNIX_EPOCH};
 
@@ -21,7 +23,7 @@ pub const MOST_VALUE: usize = 4096;
 /// The secrets of an app on this server.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Held {
-    /// When the first of them was made here (seconds since 1970); 0 when one of them was set by a person.
+    /// When the first of them was made (seconds since 1970); 0 when one of them has no mark of azproxy: these are never handed out.
     pub made: u64,
     pub values: Vec<(String, String)>,
 }
@@ -90,7 +92,7 @@ impl Held {
     /// Whether the secrets of another server (when they were made, their digest) take the place of these.
     #[must_use]
     pub fn gives_way_to(&self, theirs: (u64, [u8; 16])) -> bool {
-        self.made > 0 && theirs.1 != self.digest() && theirs < (self.made, self.digest())
+        self.made > 0 && theirs.0 > 0 && theirs.1 != self.digest() && theirs < (self.made, self.digest())
     }
 
     #[must_use]
@@ -102,11 +104,14 @@ impl Held {
         text
     }
 
-    /// Reads what [`Held::to_text`] wrote, for exactly the secrets `names`.
+    /// Reads what [`Held::to_text`] wrote at the time `now`, for exactly the secrets `names`. A date that is none or lies ahead is refused.
     #[must_use]
-    pub fn parse(text: &str, names: &[String]) -> Option<Held> {
+    pub fn parse(text: &str, names: &[String], now: u64) -> Option<Held> {
         let mut lines = text.lines();
         let mut held = Held { made: lines.next()?.strip_prefix("made ")?.parse().ok()?, values: Vec::new() };
+        if held.made == 0 || held.made > now.saturating_add(86_400) {
+            return None;
+        }
         for name in names {
             let (have, value) = lines.next()?.split_once(' ')?;
             let value = String::from_utf8(unhex_vec(value)?).ok()?;
@@ -129,13 +134,10 @@ impl Held {
         for (name, value) in &self.values {
             let file = folder(root, app).join(name);
             perm::write_file(&file, value.as_bytes(), 0o600, true).map_err(|failure| failure.message)?;
-            if self.made > 0 {
-                let at = UNIX_EPOCH + std::time::Duration::from_secs(self.made);
+            if let Some(at) = UNIX_EPOCH.checked_add(std::time::Duration::from_secs(self.made)) {
                 let _ = fs::OpenOptions::new().write(true).open(&file).and_then(|file| file.set_modified(at));
-                mark_made(root, app, name, value);
-            } else {
-                let _ = fs::remove_file(mark(root, app, name));
             }
+            mark_made(root, app, name, value);
         }
         Ok(())
     }
@@ -150,6 +152,8 @@ pub enum Missing {
     Make,
     /// Another server has it or makes it: the app starts when it came.
     Wait,
+    /// The server of that name has one that no azproxy marked: it stays there, and a person sets it here.
+    Set(String),
 }
 
 #[cfg(test)]

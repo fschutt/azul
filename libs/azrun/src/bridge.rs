@@ -313,6 +313,8 @@ pub struct Relayed {
     pub refused: bool,
     /// The body of the request was read to its end.
     pub body_read: bool,
+    /// The answer came to its end. One that did not may be kept for nobody else, and the visitor's connection is broken off, not closed.
+    pub whole: bool,
 }
 
 fn drop_from_request(name: &str) -> bool {
@@ -384,26 +386,6 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     head
 }
 
-/// Writes what it is given as chunks of a chunked body.
-struct Chunker<'a> {
-    inner: &'a mut dyn Write,
-}
-
-impl Write for Chunker<'_> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if !buffer.is_empty() {
-            write!(self.inner, "{:x}\r\n", buffer.len())?;
-            self.inner.write_all(buffer)?;
-            self.inner.write_all(b"\r\n")?;
-        }
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
 fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
     match visit.error_page {
         Some(page) if matches!(status, 502..=504) => {
@@ -417,7 +399,7 @@ fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u
             let _ = http::write_text(writer, status, text, retry_after);
         }
     }
-    Relayed { status, bytes: 0, refused: true, body_read: false }
+    Relayed { status, bytes: 0, refused: true, body_read: false, whole: true }
 }
 
 /// Passes one request of a visitor to the runner and writes the answer to `writer`. `reader` holds the body of the request.
@@ -445,7 +427,7 @@ fn refuse_as(marked: bool, writer: &mut dyn Write, status: u16, text: &str, retr
         headers.push(("Retry-After", seconds.to_string()));
     }
     let _ = http::write_answer(writer, status, &headers, text.as_bytes());
-    Relayed { status, bytes: 0, refused: true, body_read: false }
+    Relayed { status, bytes: 0, refused: true, body_read: false, whole: true }
 }
 
 fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
@@ -476,8 +458,8 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
         Framing::None => Ok(()),
         Framing::Fixed(length) => http::copy_fixed(reader, length, &mut out),
         Framing::Chunked => {
-            let mut chunker = Chunker { inner: &mut out };
-            http::read_chunked(reader, visit.body_cap, &mut chunker).and_then(|_| out.write_all(b"0\r\n\r\n").map_err(ReadError::Io))
+            let mut chunks = http::Chunks::new(&mut out);
+            http::read_chunked(reader, visit.body_cap, &mut chunks).and_then(|_| chunks.end().map_err(ReadError::Io))
         }
     };
     match sent {
@@ -504,7 +486,7 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
     }
     let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", answer.status, if answer.reason.is_empty() { http::reason(answer.status) } else { &answer.reason });
     for (name, value) in &answer.headers {
-        if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") || name.eq_ignore_ascii_case(REFUSAL_HEADER) {
+        if ["connection", "keep-alive", "transfer-encoding", REFUSAL_HEADER].iter().any(|own| name.eq_ignore_ascii_case(own)) {
             continue;
         }
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -514,25 +496,40 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
     }
     head.push_str("\r\n");
     if writer.write_all(head.as_bytes()).is_err() {
-        return Relayed { status: answer.status, bytes: 0, refused, body_read: true };
+        return Relayed { status: answer.status, bytes: 0, refused, body_read: true, whole: false };
     }
-    let mut bytes = 0u64;
-    if request.method != "HEAD" && !matches!(answer.status, 204 | 304) {
-        let mut buffer = [0u8; 16 * 1024];
-        loop {
-            match answers.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(count) => {
-                    if writer.write_all(&buffer[..count]).is_err() {
-                        break;
-                    }
-                    bytes += count as u64;
-                }
-            }
+    let mut sink = Counted { inner: writer, count: 0 };
+    let copied = if request.method == "HEAD" || matches!(answer.status, 204 | 304) {
+        Ok(())
+    } else {
+        match http::framing(&answer.headers) {
+            Ok(Framing::Fixed(length)) => http::copy_fixed(&mut answers, length, &mut sink),
+            Ok(Framing::Chunked) => http::read_chunked(&mut answers, u64::MAX, &mut sink).map(|_| ()),
+            // An older runner ends such an answer with the connection, whole or not.
+            Ok(Framing::None) => io::copy(&mut answers, &mut sink).map(|_| ()).map_err(ReadError::Io),
+            Err(why) => Err(ReadError::Bad(why)),
         }
+    };
+    let whole = copied.is_ok() && sink.flush().is_ok();
+    Relayed { status: answer.status, bytes: sink.count, refused, body_read: true, whole }
+}
+
+/// A writer that counts the bytes it passes on.
+struct Counted<'a> {
+    inner: &'a mut dyn Write,
+    count: u64,
+}
+
+impl Write for Counted<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buffer)?;
+        self.count += written as u64;
+        Ok(written)
     }
-    let _ = writer.flush();
-    Relayed { status: answer.status, bytes, refused, body_read: true }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 #[cfg(test)]

@@ -673,3 +673,13 @@ fn a_state_that_cannot_be_written_is_said_once_and_again_after_it_worked() {
     sync(&store, &shared, 7, &mut last, &mut |line| said.push(line.to_string()));
     assert_eq!(count(&said), 2, "{said:?}");
 }
+
+#[test]
+fn a_path_that_the_version_that_runs_keeps_from_visitors_is_denied_whoever_asks() {
+    let dir = TempDir::new("app-denied");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let asked = |target: &str| raw::read_request(&mut Cursor::new(format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n\r\n")), 4096).unwrap();
+    assert!(is_denied(&shared, None, &asked("/xmlrpc.php"), 100) && is_denied(&shared, Some(1), &asked("/xmlrpc.php?a=1"), 100));
+    assert!(!is_denied(&shared, None, &asked("/index.php"), 100) && !is_denied(&shared, Some(1), &asked("/any/page"), 100));
+    assert!(is_denied(&shared, Some(9), &asked("/index.php"), 100), "a version that nobody is shown");
+}

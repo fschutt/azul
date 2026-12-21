@@ -88,13 +88,13 @@ impl Index {
             if before.is_some_and(|entry| entry.file == Some(*file)) {
                 continue;
             }
-            let stamp = if self.seen { now.max(before.map_or(0, |entry| entry.stamp + 1)) } else { (file.1 / 1_000_000).min(now) };
+            let stamp = if self.seen { now.max(before.map_or(0, |entry| entry.stamp.saturating_add(1))) } else { (file.1 / 1_000_000).min(now) };
             self.entries.insert((*path).to_string(), Entry { stamp, by: own.to_string(), file: Some(*file) });
             changed = true;
         }
         for (path, entry) in &mut self.entries {
             if entry.file.is_some() && !there.contains_key(path.as_str()) {
-                *entry = Entry { stamp: now.max(entry.stamp + 1), by: own.to_string(), file: None };
+                *entry = Entry { stamp: now.max(entry.stamp.saturating_add(1)), by: own.to_string(), file: None };
                 changed = true;
             }
         }
@@ -135,8 +135,10 @@ impl Index {
         text
     }
 
+    /// Reads what [`Index::to_text`] wrote, at `now` (milliseconds). A change that lies more than a day ahead is none that a clock makes: it
+    /// would win over every later one, so the index is refused.
     #[must_use]
-    pub fn parse(text: &str) -> Option<Index> {
+    pub fn parse(text: &str, now: u64) -> Option<Index> {
         let mut lines = text.lines();
         if lines.next() != Some(HEADER) {
             return None;
@@ -149,7 +151,8 @@ impl Index {
                 return None;
             }
             let file = if *size == "-" { None } else { Some((size.parse().ok()?, modified.parse().ok()?)) };
-            index.entries.insert((*path).to_string(), Entry { stamp: stamp.parse().ok()?, by: (*by).to_string(), file });
+            let stamp = stamp.parse::<u64>().ok().filter(|stamp| *stamp <= now.saturating_add(86_400_000))?;
+            index.entries.insert((*path).to_string(), Entry { stamp, by: (*by).to_string(), file });
         }
         Some(index)
     }
@@ -242,7 +245,7 @@ impl Folders {
                 return Err(reply.text().trim().to_string());
             }
             let file = index_file(hub.store_root(), app, name);
-            let index = folders.entry(name.clone()).or_insert_with(|| perm::read_capped(&file, MOST_INDEX as u64).ok().and_then(|bytes| Index::parse(&String::from_utf8_lossy(&bytes))).unwrap_or_default());
+            let index = folders.entry(name.clone()).or_insert_with(|| perm::read_capped(&file, MOST_INDEX as u64).ok().and_then(|bytes| Index::parse(&String::from_utf8_lossy(&bytes), hub.now().saturating_mul(1000))).unwrap_or_default());
             if index.see(&reply.text(), hub.own(), hub.now().saturating_mul(1000)) {
                 changed = true;
                 let _ = perm::write_file(&file, index.to_text().as_bytes(), 0o600, true);
@@ -275,7 +278,7 @@ impl Folders {
             if word != "ok" {
                 return Err(format!("{} has no folder {name} for {app}", peer.name));
             }
-            let index = Index::parse(&String::from_utf8_lossy(&body)).ok_or_else(|| format!("the index of {} cannot be read", peer.name))?;
+            let index = Index::parse(&String::from_utf8_lossy(&body), hub.now().saturating_mul(1000)).ok_or_else(|| format!("the index of {} cannot be read", peer.name))?;
             let work = self.index(name).unwrap_or_default().later_in(&index);
             count += work.len();
             self.take(hub, peer, app, name, &work)?;
@@ -296,31 +299,36 @@ impl Folders {
     fn take(&self, hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, folder: &str, work: &[(String, Entry)]) -> Result<(), String> {
         let next = AtomicUsize::new(0);
         let failed: Mutex<Option<String>> = Mutex::new(None);
-        thread::scope(|scope| {
-            for _ in 0..FETCHES.min(work.len()) {
-                scope.spawn(|| {
-                    while let Some((path, entry)) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        if lock(&failed).is_some() {
-                            return;
-                        }
-                        let done = match entry.file {
-                            Some(file) => fetch(hub, peer, app, folder, path, file),
-                            None => remove(hub, app, folder, path),
-                        };
-                        match done {
-                            Ok(()) => {
-                                if let Some(index) = lock(&self.folders).get_mut(folder) {
-                                    index.entries.insert(path.clone(), entry.clone());
-                                }
-                            }
-                            Err(why) => {
-                                lock(&failed).get_or_insert(format!("{path}: {why}"));
-                                return;
-                            }
+        let fetch_some = || {
+            while let Some((path, entry)) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if lock(&failed).is_some() {
+                    return;
+                }
+                let done = match entry.file {
+                    // A server that was taken off the list says nothing any more, not even that a file is gone.
+                    _ if peer.is_gone() => Err(format!("{} is no server of the network any more", peer.name)),
+                    Some(file) => fetch(hub, peer, app, folder, path, file),
+                    None => remove(hub, app, folder, path),
+                };
+                match done {
+                    Ok(()) => {
+                        if let Some(index) = lock(&self.folders).get_mut(folder) {
+                            index.entries.insert(path.clone(), entry.clone());
                         }
                     }
-                });
+                    Err(why) => {
+                        lock(&failed).get_or_insert(format!("{path}: {why}"));
+                        return;
+                    }
+                }
             }
+        };
+        thread::scope(|scope| {
+            for _ in 1..FETCHES.min(work.len()) {
+                // A system that gives no thread makes it slower, not impossible: this one works in any case.
+                let _ = thread::Builder::new().name("azproxy-files".to_string()).spawn_scoped(scope, fetch_some);
+            }
+            fetch_some();
         });
         if let Some(index) = lock(&self.folders).get(folder).filter(|_| !work.is_empty()) {
             let _ = perm::write_file(&index_file(hub.store_root(), app, folder), index.to_text().as_bytes(), 0o600, true);

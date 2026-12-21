@@ -5,7 +5,7 @@ use std::{
     io,
     net::{IpAddr, Shutdown, SocketAddr, TcpStream},
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, PoisonError, RwLock,
     },
     time::{Duration, Instant},
@@ -53,6 +53,10 @@ pub struct Peer {
     running: Mutex<BTreeMap<String, u32>>,
     all_running: AtomicU32,
     idle: Mutex<Vec<(u64, Channel, Instant)>>,
+    /// The signed list names it no more: no link is opened to it again.
+    gone: AtomicBool,
+    /// Something on a link to it went wrong: it is asked how it stands at once, not at the next turn.
+    soon: AtomicBool,
     /// The sockets of all links, to end them when the server is down or no member any more.
     open: Mutex<HashMap<u64, TcpStream>>,
     numbers: AtomicU64,
@@ -122,6 +126,8 @@ impl Peer {
             running: Mutex::default(),
             all_running: AtomicU32::new(0),
             idle: Mutex::default(),
+            gone: AtomicBool::new(false),
+            soon: AtomicBool::new(false),
             open: Mutex::default(),
             numbers: AtomicU64::new(0),
             passed: AtomicU64::new(0),
@@ -195,6 +201,29 @@ impl Peer {
         changed
     }
 
+    /// It is no server of the network any more: its links end, and none is opened again, also by a request or a copy that is on its way.
+    pub fn dismiss(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        self.cut();
+    }
+
+    #[must_use]
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    /// Has it asked how it stands at once. What happens to one request never counts against a server by itself: a visitor would take servers
+    /// out of the network with requests that fail.
+    pub fn look_soon(&self) {
+        self.soon.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether it is to be asked now; asking takes the wish away.
+    #[must_use]
+    pub fn takes_look(&self) -> bool {
+        self.soon.swap(false, Ordering::SeqCst)
+    }
+
     /// Ends all links.
     pub fn cut(&self) {
         lock(&self.idle).clear();
@@ -242,6 +271,10 @@ impl Peer {
     ///
     /// The error of the connection or of the handshake.
     pub fn lease(self: &Arc<Peer>, own: &BridgeKey, fresh: bool) -> io::Result<Lease> {
+        let dismissed = || io::Error::new(io::ErrorKind::PermissionDenied, "it is no server of the network any more");
+        if self.is_gone() {
+            return Err(dismissed());
+        }
         while !fresh {
             // The one that waited the shortest is taken, so that the others run out of their time when there is little to do.
             let Some((number, mut channel, since)) = lock(&self.idle).pop() else { break };
@@ -270,6 +303,11 @@ impl Peer {
         match opened {
             Ok(channel) => {
                 self.links.fetch_add(1, Ordering::Relaxed);
+                // Taken off the list while the link was opened: `cut` may have run before this socket was there.
+                if self.is_gone() {
+                    lock(&self.open).remove(&number);
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "it is no server of the network any more"));
+                }
                 Ok(Lease { peer: Arc::clone(self), number, channel: Some(channel), reused: false })
             }
             Err(error) => {

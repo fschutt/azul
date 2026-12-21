@@ -217,7 +217,15 @@ azproxy status --network main
 * Each proxy follows the same public link on its own, or gets the same file from a deploy. A new file reaches them within
   `poll-seconds` of each other, not at one moment. Each proxy switches at once and whole, so a visitor sees one version at a
   time from one proxy. Two proxies may show two versions for up to that long.
-* The proxies of a network share one thing: the signed proxy list (`proxylist.rs`). It names each server with the id of its
+* **The servers of a network trust each other with the visitors, the files and the secrets of all apps.** They run the app requests of
+  each other, keep the files an app stores the same on every server (uploads, plugins with their PHP code), and hand each other the secrets
+  that azproxy made for an app (the key of its login cookies). Whoever takes over one server of the network can use all of that on every
+  other one. Not among it: secrets that a person set, passwords of databases, the keys of the certificates, and new versions, which only
+  the publisher can sign. A server that has to be kept apart goes into another network, or none. A server that is in two networks runs its
+  apps by itself: it does not know which network a site belongs to.
+* `network remove` and `remove` sign a new list, and the others refuse the server that is out from the moment they have it. It still
+  knows the secrets that the apps had; the command names them and how to set new ones.
+* The proxies of a network have one text of the owner in common: the signed proxy list (`proxylist.rs`). It names each server with the id of its
   key, its addresses and its place, has a serial, and is signed with the owner's control key (suite 3). `install --network`
   and `remove` sign a new one, keep it on this computer (`lists/NETWORK.txt`) and give it to every server over ssh. Each
   server keeps the list with the highest serial (`<state>/proxylist/NETWORK.txt`), answers it on port 80 at

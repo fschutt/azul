@@ -259,7 +259,8 @@ fn bodies_end_by_their_length_or_with_the_connection_and_a_head_request_has_none
     let (head, body, _) = visit(&runner, &request("GET", "/big?n=100000", &[]), b"");
     assert!(head.contains("Content-Length: 100000\r\n") && body.len() == 100_000, "{head}");
     let (head, body, _) = visit(&runner, &request("GET", "/nolen?n=1000", &[]), b"");
-    assert!(!head.contains("Content-Length") && body.len() == 1000, "{head}");
+    assert!(!head.contains("Content-Length") && head.contains("Transfer-Encoding: chunked\r\n"), "{head}");
+    assert!(body.starts_with(b"3e8\r\nyyy") && body.ends_with(b"\r\n0\r\n\r\n"), "a body without a length goes in chunks, and the last one says that it is whole");
     let (head, body, _) = visit(&runner, &request("HEAD", "/big?n=10", &[]), b"");
     assert!(status_of(&head) == 200 && body.is_empty(), "{head}");
     runner.shutdown();

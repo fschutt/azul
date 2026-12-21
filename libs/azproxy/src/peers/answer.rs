@@ -2,7 +2,7 @@
 //! request of an app. What it passes runs here or is refused; it is never passed on.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io::{self, BufReader, Cursor, Read, Write},
     net::{IpAddr, Ipv4Addr, TcpStream},
     sync::{atomic::Ordering, Arc},
@@ -17,7 +17,7 @@ use azlin_sdt::text::unhex;
 use azul_crypto::rng::OsRng;
 
 use super::{
-    channel::{self, Channel, Kind, PIECE},
+    channel::{self, Channel, Kind, MOST_QUESTION, PIECE},
     files,
     hub::Hub,
     pass::{run_here, status_of, Refused},
@@ -45,10 +45,20 @@ pub fn wanted(request: &http::Request, head: &[u8]) -> Option<String> {
 /// Takes a link on `wire` and answers its questions until it ends. `rest` is what came after the request.
 pub(crate) fn serve(hub: &Arc<Hub>, network: &str, wire: Wire, rest: Vec<u8>, limits: &Limits) {
     let Wire::Plain(mut stream) = wire else { return };
-    let known = hub.roster().lists.iter().any(|list| list.network == network);
-    let busy = hub.handshakes.fetch_add(1, Ordering::SeqCst) >= MOST_HANDSHAKES;
-    let opened = if known && !busy { open(hub, network, stream, rest) } else { let _ = http::write_response(&mut stream, &http::plain(if known { 503 } else { 404 }, "no link", hub.now()), None); None };
-    hub.handshakes.fetch_sub(1, Ordering::SeqCst);
+    let from = stream.peer_addr().ok().map(|peer| peer.ip().to_canonical());
+    // Only an address of the signed list gets as far as the handshake, as with the other questions of servers. The same words for a network
+    // that is not here: a stranger learns nothing from them.
+    let expected = from.map(|from| hub.roster().at(Some(network), from, hub.own())).unwrap_or_default();
+    if expected.is_empty() {
+        let words = format!("no link: {} is no other server of that network", from.map_or_else(|| "this address".to_string(), |from| from.to_string()));
+        let _ = http::write_response(&mut stream, &http::plain(403, &words, hub.now()), None);
+        return;
+    }
+    let place = Cell::new(false);
+    let opened = open(hub, &expected, stream, network, rest, &place);
+    if place.get() {
+        hub.handshakes.fetch_sub(1, Ordering::SeqCst);
+    }
     let Some(mut channel) = opened else { return };
     let _ = channel.set_write_time(Duration::from_secs(limits.write_seconds));
     let own = hub.own().to_string();
@@ -64,10 +74,18 @@ pub(crate) fn serve(hub: &Arc<Hub>, network: &str, wire: Wire, rest: Vec<u8>, li
     }
 }
 
-fn open(hub: &Arc<Hub>, network: &str, mut stream: TcpStream, rest: Vec<u8>) -> Option<Channel> {
+/// The handshake with a caller whose key is one of `expected`. A place among the handshakes that run is taken once the caller has named
+/// such a key (`place` says so), so connections that say nothing keep nobody out.
+fn open(hub: &Arc<Hub>, expected: &[String], mut stream: TcpStream, network: &str, rest: Vec<u8>, place: &Cell<bool>) -> Option<Channel> {
     stream.write_all(channel::accepted().as_bytes()).ok()?;
-    let roster = hub.roster();
-    channel::answer(stream, rest, network, hub.key(), &|id| roster.is_member(network, id, hub.own()), &mut OsRng, Instant::now() + HANDSHAKE_TIME).ok()
+    let mut admit = |id: &str| {
+        if !expected.iter().any(|have| have == id) {
+            return false;
+        }
+        place.set(true);
+        hub.handshakes.fetch_add(1, Ordering::SeqCst) < MOST_HANDSHAKES
+    };
+    channel::answer(stream, rest, network, hub.key(), &mut admit, &mut OsRng, Instant::now() + HANDSHAKE_TIME).ok()
 }
 
 /// A short answer: its first record, its body, the end.
@@ -99,7 +117,7 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
             None => say(channel, "none", b"", ""),
         },
         ["file", app, folder, path] if hub.shares(app, folder) => files::send(hub, channel, app, folder, path),
-        ["secrets", app] => match hub.held_secrets(app) {
+        ["secrets", app] => match hub.secrets_for_others(app) {
             Some(held) => say(channel, "ok", held.to_text().as_bytes(), ""),
             None => say(channel, "none", b"", ""),
         },
@@ -116,15 +134,19 @@ struct Passed {
     https: bool,
     body_cap: u64,
     wait: Duration,
-    offer: bool,
     add: Vec<(String, String)>,
     request: Request,
 }
 
-fn read_pass(text: &str, head_bytes: usize) -> Option<Passed> {
+/// Whether the question offers the request and waits for `go`. Asked first and by itself: the other side goes on by it whatever the rest is.
+fn is_offer(text: &str) -> bool {
+    text.lines().take_while(|line| !line.is_empty()).any(|line| line == "offer")
+}
+
+fn read_pass(text: &str) -> Option<Passed> {
     let (lines, head) = text.split_once("\n\n")?;
-    let request = raw::read_request(&mut Cursor::new(head), head_bytes.saturating_add(4096)).ok()?;
-    let mut passed = Passed { version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), offer: false, add: Vec::new(), request };
+    let request = raw::read_request(&mut Cursor::new(head), MOST_QUESTION).ok()?;
+    let mut passed = Passed { version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), add: Vec::new(), request };
     for line in lines.lines() {
         match line.split_once(' ').unwrap_or((line, "")) {
             ("version", number) => passed.version = Some(number.parse().ok()?),
@@ -132,7 +154,6 @@ fn read_pass(text: &str, head_bytes: usize) -> Option<Passed> {
             ("https", word) => passed.https = word == "1",
             ("body", bytes) => passed.body_cap = bytes.parse().ok()?,
             ("wait", seconds) => passed.wait = Duration::from_secs(seconds.parse::<u64>().ok()?.min(MOST_WAIT)),
-            ("offer", _) => passed.offer = true,
             ("add", header) if passed.add.len() < raw::MAX_HEADERS => {
                 let (name, value) = header.split_once(": ")?;
                 passed.add.push((name.to_string(), value.to_string()));
@@ -201,51 +222,83 @@ fn refuse(channel: &mut Channel, refused: &Refused, load: &str) -> io::Result<()
     say(channel, &format!("refused {} {retry} {}\n{}", refused.status, u8::from(refused.again), refused.text), b"", load)
 }
 
+/// Whether this server runs the request, or with what it refuses it. The caps are the lower ones of both sides: the site here has its own.
+fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
+    let refused = |status: u16, text: &str, again: bool| Refused { status, text: text.to_string(), retry_after: again.then_some(5), again };
+    let Some(mut passed) = read_pass(text) else { return Err(refused(431, "the request cannot be read on the other server", true)) };
+    let not_here = || refused(503, "the app is not ready here", true);
+    let shared = hub.site(app).filter(|_| hub.shares_apps()).ok_or_else(not_here)?;
+    let state = hub.app(app).state();
+    let version = passed.version.or(state.live).filter(|version| state.is_ready(*version)).ok_or_else(not_here)?;
+    if hub.waits_for_database(app).is_some() {
+        return Err(not_here());
+    }
+    if crate::app::is_denied(&shared, passed.version, &passed.request, hub.now()) {
+        return Err(refused(403, "this path is not public", false));
+    }
+    if let Some(limits) = shared.get().and_then(|live| live.meta.as_ref().and_then(|meta| meta.run.as_ref().map(|run| run.limits.clone()))) {
+        passed.body_cap = passed.body_cap.min(limits.body_mb.saturating_mul(1024 * 1024));
+        passed.wait = passed.wait.min(Duration::from_secs(limits.request_seconds.saturating_add(5)));
+    }
+    // The live version is asked for by no number, as for a visitor of this server.
+    passed.version = Some(version).filter(|version| state.live != Some(*version));
+    Ok(passed)
+}
+
 /// Runs a request that another server passed, or refuses it.
 fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &Limits) -> io::Result<()> {
-    let refused = |status: u16, text: &str| Refused { status, text: text.to_string(), retry_after: Some(5), again: status == 503 };
-    let Some(passed) = read_pass(text, limits.header_bytes) else { return Err(io::ErrorKind::InvalidData.into()) };
-    let state = hub.app(app).state();
-    let version = passed.version.or(state.live);
-    let ready = version.is_some_and(|version| state.is_ready(version)) && hub.waits_for_database(app).is_none();
-    if passed.offer {
-        if !ready {
-            return refuse(channel, &refused(503, "the app is not ready here"), &hub.load_words(app));
+    let time = || Instant::now() + Duration::from_secs(limits.read_seconds.saturating_add(5));
+    let mut admitted = admit(hub, app, text);
+    let offer = is_offer(text);
+    if offer {
+        if let Err(refused) = &admitted {
+            return refuse(channel, refused, &hub.load_words(app));
         }
         channel.send(Kind::Reply, b"go")?;
     }
+    // The app starts when the other side has the `go`: the first piece of the body, or the end, says so. Until then it may ask elsewhere.
+    let (first, only) = match channel.receive(time())? {
+        (Kind::Data, piece) => (piece, false),
+        (Kind::End, _) => (Vec::new(), true),
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
     let link = RefCell::new(channel);
-    let ended = RefCell::new(false);
-    let mut reader = BufReader::new(Body { channel: &link, held: Cursor::new(Vec::new()), ended: &ended, wait: Duration::from_secs(limits.read_seconds.saturating_add(5)) });
+    let ended = RefCell::new(only);
+    let mut reader = BufReader::new(Body { channel: &link, held: Cursor::new(first), ended: &ended, wait: Duration::from_secs(limits.read_seconds.saturating_add(5)) });
     let mut back = Back { channel: &link, started: false, failed: false };
-    let outcome = if ready {
-        let visit = Visit { site: app, version: passed.version.filter(|version| state.live != Some(*version)), peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None };
-        hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
-        run_here(hub, app, &passed.request, &mut reader, &mut back, &visit)
-    } else {
-        Err(refused(503, "the app is not ready here"))
+    let outcome = match &mut admitted {
+        Ok(passed) => {
+            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None };
+            hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
+            run_here(hub, app, &passed.request, &mut reader, &mut back, &visit)
+        }
+        Err(refused) => Err(refused.clone()),
     };
     if back.failed {
         return Err(io::ErrorKind::BrokenPipe.into());
     }
+    let started = back.started;
+    // An answer that broke off gets no end: the other side sees the link break and knows that it has a part.
+    if outcome.as_ref().is_ok_and(|relayed| started && !relayed.whole) {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     // What is left of the body: the end alone, or the body of a request that was refused before it was read.
     let mut left = MOST_DRAINED;
     while !*ended.borrow() {
-        let received = link.borrow_mut().receive(Instant::now() + Duration::from_secs(limits.read_seconds.saturating_add(5)))?;
+        let received = link.borrow_mut().receive(time())?;
         match received {
             (Kind::End, _) => *ended.borrow_mut() = true,
             (Kind::Data, piece) if piece.len() as u64 <= left => left -= piece.len() as u64,
             _ => return Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    let started = back.started;
     let channel = link.into_inner();
     let load = hub.load_words(app);
     match outcome {
         Err(refused) => refuse(channel, &refused, &load),
         Ok(_) if started => channel.send(Kind::End, load.as_bytes()),
         // The app gave no byte at all.
-        Ok(_) => refuse(channel, &Refused { again: false, ..refused(502, "the app gave no answer") }, &load),
+        Ok(_) => refuse(channel, &Refused { status: 502, text: "the app gave no answer".to_string(), retry_after: Some(5), again: false }, &load),
     }
 }
 

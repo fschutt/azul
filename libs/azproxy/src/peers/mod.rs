@@ -9,6 +9,12 @@
 //!
 //! - [`files`] and [`secrets`]: what an app needs to be the same on every server.
 //!
+//! **Trust.** The servers of one network trust each other with everything an app has: its visitors, its files and the secrets that azproxy
+//! made for it. A server that is taken over can say it is ready and idle and get visitors of the others, can change files the app stores,
+//! and can say that it had a database first. It cannot get secrets that a person set, the password of a database or a key of a
+//! certificate, and cannot bring a version that the publisher did not sign. That is why a server in two networks shares no apps
+//! ([`hub::Roster::shares_apps`]), and why the owner's list is the only way in.
+//!
 //! A request goes over a link once: the server that takes it runs it or refuses it, and never passes it on, so there is no loop to break.
 
 use azdrive_cli::tools::perm;

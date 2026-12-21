@@ -158,6 +158,9 @@ fn serve_one(mut stream: TcpStream) {
         }
         "/big" => respond(&mut stream, "200 OK", &[("Content-Type", "text/plain")], &vec![b'x'; number("n")], true),
         "/nolen" => respond(&mut stream, "200 OK", &[("Content-Type", "text/plain")], &vec![b'y'; number("n")], false),
+        // Answers that the app breaks off: ten bytes of a hundred, and chunks without the last one.
+        "/half" => drop(stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\n0123456789")),
+        "/halfchunks" => drop(stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n")),
         "/die" => std::process::exit(3),
         "/hang" => thread::sleep(Duration::from_secs(3600)),
         "/headers" => respond(&mut stream, "200 OK", &[("X-Powered-By", "fake"), ("Server", "fake"), ("Set-Cookie", "a=b; Path=/"), ("Set-Cookie", "c=d"), ("X-Kept", "yes")], b"headers", true),

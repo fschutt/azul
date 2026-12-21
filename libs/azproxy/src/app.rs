@@ -176,6 +176,7 @@ fn secrets_of(root: &Path, host: &str, names: &[String], hub: Option<&Hub>) -> R
                     out.push((name.clone(), value.trim().to_string()));
                     continue;
                 }
+                Missing::Set(server) => return Err(format!("the secret {name} of {host} was set on {server} and is not here: azproxy set --site {host} --secret {name} --network NETWORK; until then {server} runs the app")),
                 Missing::Wait => return Err(format!("the app of {host} waits for its secrets from another server of the network")),
                 Missing::Make => {}
             }
@@ -490,7 +491,7 @@ fn warm_paths(cache: &appcache::Cache, socket: &Path, site: &Site, host: &str, r
         let passed = Passed { site: host, version: None, peer: IpAddr::V4(Ipv4Addr::LOCALHOST), https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None };
         let mut keep = appcache::Keep::new(None, cap);
         let relayed = bridge::relay(&Link::new(socket.to_path_buf()), &request, &mut io::empty(), &mut keep, &passed);
-        if relayed.status == 200 && !relayed.refused && !keep.over && cache.store_live(rule, &key, keep.copy, clock()) {
+        if relayed.status == 200 && relayed.whole && !relayed.refused && !keep.over && cache.store_live(rule, &key, keep.copy, clock()) {
             kept += 1;
         } else {
             failed.push(format!("{path} answered {} and was not kept", relayed.status));
@@ -610,28 +611,28 @@ fn error_page(site: &Site) -> Option<Arc<[u8]>> {
 
 /// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
 /// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one the rollout picks
-/// for this visitor, as it is for a file.
-pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
+/// for this visitor, as it is for a file. Returns whether the answer came to its end: the connection of one that did not is broken off.
+pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) -> bool {
     claim.shared.touch(now);
     let extras = http::extras(head);
     let visit = Visit { address, extras: &extras, secure };
     let (site, cookies, between) = match rollout::choose(&claim.shared, &claim.probe, &visit, now) {
         Chosen::Answer(response) => {
             let _ = http::write_response(wire, &response, None);
-            return;
+            return true;
         }
         Chosen::Serve { site: Some(site), cookies, between, .. } => (site, cookies, between),
         Chosen::Serve { site: None, .. } => {
             let _ = http::write_response(wire, &http::plain(503, "this site has no version that can answer yet", now), None);
-            return;
+            return true;
         }
     };
     let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else {
         let response = http::respond(Some(&*site), &claim.probe, now);
         let _ = http::write_response(wire, &response, Some(&*site));
-        return;
+        return true;
     };
-    let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return };
+    let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return true };
     let live = claim.shared.get().map(|live| live.version);
     // A page that the proxy keeps answers at once; a stale one starts one request in the background for a new one.
     let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && cookies.is_empty());
@@ -641,14 +642,14 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         match cache.look(rule, key, now) {
             Look::Fresh { bytes, age } => {
                 let _ = wire.write_all(&appcache::with_age(&bytes, age));
-                return;
+                return true;
             }
             Look::Stale { bytes, age, refresh } => {
                 if refresh {
                     refresh_in_background(claim, &site, &host, (*rule).clone(), key.clone(), address, secure, live, now);
                 }
                 let _ = wire.write_all(&appcache::with_age(&bytes, age));
-                return;
+                return true;
             }
             Look::Miss => {}
         }
@@ -680,7 +681,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let purges = claim.shared.app_cache.purges();
     let relayed = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, &mut reader, &mut keep, &passed);
     if let Some((rule, key)) = &kept {
-        if relayed.status == 200 && !relayed.refused && !keep.over {
+        if relayed.status == 200 && relayed.whole && !relayed.refused && !keep.over {
             let copy = std::mem::take(&mut keep.copy);
             claim.shared.app_cache.store(rule, key, copy, now);
             if claim.shared.app_cache.purges() != purges {
@@ -692,7 +693,22 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     } else if appcache::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         claim.shared.app_cache.purge();
     }
+    relayed.whole
 }
+
+/// Whether the version of the site of `shared` that runs a request (`version`, or the live one) keeps its path from visitors. A server that
+/// passed the request looked at its own version, which may be another one. A path of `preview_only` is open to a visitor with a preview link.
+#[must_use]
+pub fn is_denied(shared: &Shared, version: Option<u64>, request: &raw::Request, now: u64) -> bool {
+    let picture = shared.picture();
+    let mut all: Vec<Arc<Site>> = shared.get().into_iter().collect();
+    all.extend(picture.split.iter().flat_map(|split| [Arc::clone(&split.new), Arc::clone(&split.old)]));
+    all.extend(picture.previews.iter().map(|preview| Arc::clone(&preview.site)));
+    let Some(site) = all.iter().find(|site| version.is_none_or(|version| site.version == version)) else { return true };
+    let Ok(probe) = http::parse(format!("GET {} HTTP/1.1\r\nHost: x", request.target).as_bytes()) else { return true };
+    matches!(site.route(&probe.path, probe.query.as_deref()), FileRoute::Denied(_)) && !(site.preview_only(&probe.path) && rollout::holds_preview(shared, request.header("Cookie"), now))
+}
+
 
 /// Asks the app for a new page of `key` in a thread of its own, with the request of this visitor and no body, and keeps the answer when it
 /// may be kept. At most one runs for a key at a time ([`Look::Stale`] says which request starts it).
@@ -713,7 +729,7 @@ fn refresh_in_background(claim: &Claim, site: &Arc<Site>, host: &str, rule: azli
         let mut keep = appcache::Keep::new(None, cap);
         let purges = shared.app_cache.purges();
         let relayed = run_app(hub.as_ref(), &socket, &site, &request, &mut io::empty(), &mut keep, &passed);
-        if relayed.status == 200 && !relayed.refused && !keep.over {
+        if relayed.status == 200 && relayed.whole && !relayed.refused && !keep.over {
             shared.app_cache.store(&rule, &key, keep.copy, now);
             if shared.app_cache.purges() != purges {
                 shared.app_cache.purge();

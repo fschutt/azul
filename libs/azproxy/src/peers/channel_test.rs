@@ -27,7 +27,7 @@ fn ends(caller: &BridgeKey, answerer: &BridgeKey, networks: (&str, &str), wanted
     let side = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream.write_all(accepted().as_bytes()).unwrap();
-        answer(stream, Vec::new(), &network, &secret, &|id| id == taken, &mut OsRng, soon())
+        answer(stream, Vec::new(), &network, &secret, &mut |id| id == taken, &mut OsRng, soon())
     });
     let called = call(TcpStream::connect(address).unwrap(), b"", networks.0, caller, wanted, &mut OsRng, soon());
     (called, side.join().unwrap())
@@ -80,7 +80,7 @@ fn a_caller_that_shows_the_public_key_of_a_member_and_does_not_hold_it_gets_noth
     let (secret, taken) = (BridgeKey::from_text(&answerer.to_text()).unwrap(), id(&member));
     let side = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        answer(stream, Vec::new(), "main", &secret, &|id| id == taken, &mut OsRng, soon()).and_then(|mut channel| channel.receive(soon()))
+        answer(stream, Vec::new(), "main", &secret, &mut |id| id == taken, &mut OsRng, soon()).and_then(|mut channel| channel.receive(soon()))
     });
     let mut stream = TcpStream::connect(address).unwrap();
     let mut first = member.announced_public().unwrap();
@@ -97,7 +97,55 @@ fn a_caller_that_shows_the_public_key_of_a_member_and_does_not_hold_it_gets_noth
 }
 
 #[test]
-fn a_changed_or_repeated_record_does_not_open() {
+fn a_record_with_one_bit_changed_or_cut_short_does_not_open() {
+    for change in 0..3 {
+        let (one, two) = (key(), key());
+        let (called, answered) = ends(&one, &two, ("main", "main"), &id(&two), &id(&one));
+        let (mut called, mut answered) = (called.unwrap(), answered.unwrap());
+        let nonce = called.out.nonce().unwrap();
+        let mut sealed = Suite::DEFAULT.seal(&called.out.key, &nonce, &[], b"\x01hello").unwrap();
+        match change {
+            0 => sealed[0] ^= 1,
+            1 => *sealed.last_mut().unwrap() ^= 0x80,
+            _ => drop(sealed.pop()),
+        }
+        called.stream.write_all(&u32::try_from(sealed.len()).unwrap().to_be_bytes()).unwrap();
+        called.stream.write_all(&sealed).unwrap();
+        assert!(answered.receive(soon()).unwrap_err().to_string().contains("does not open"), "change {change}");
+    }
+}
+
+#[test]
+fn a_caller_sends_nothing_to_a_server_that_cannot_open_its_secret() {
+    // The impostor knows the public key of the member it stands for, and not the secret: it can send message 2 and no record.
+    let (caller, member) = (key(), key());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let public = member.announced_public().unwrap();
+    let side = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(accepted().as_bytes()).unwrap();
+        let mut first = vec![0u8; sizes().0];
+        stream.read_exact(&mut first).unwrap();
+        let (theirs, once) = first.split_at(Suite::DEFAULT.slot_public_bytes());
+        let mut second = public;
+        let to_theirs = Suite::DEFAULT.wrap_key(theirs, &bound("main", "a", &[&first, &second]), &[1; 32], &mut OsRng).unwrap();
+        let to_once = Suite::DEFAULT.wrap_key(once, &bound("main", "b", &[&first, &second, &to_theirs]), &[2; 32], &mut OsRng).unwrap();
+        second.extend_from_slice(&to_theirs);
+        second.extend_from_slice(&to_once);
+        stream.write_all(&second).unwrap();
+        stream.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+        let mut got = Vec::new();
+        let _ = stream.read_to_end(&mut got);
+        got.len()
+    });
+    let called = call(TcpStream::connect(address).unwrap(), b"", "main", &caller, &id(&member), &mut OsRng, soon());
+    assert!(called.is_err());
+    assert_eq!(side.join().unwrap(), Suite::DEFAULT.wrap_bytes(), "message 3 and nothing after it");
+}
+
+#[test]
+fn a_repeated_record_does_not_open() {
     let (one, two) = (key(), key());
     let (called, answered) = ends(&one, &two, ("main", "main"), &id(&two), &id(&one));
     let (mut called, mut answered) = (called.unwrap(), answered.unwrap());

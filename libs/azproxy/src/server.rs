@@ -798,8 +798,10 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
         if let Ok(head) = &head {
             if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), now) {
-                crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now);
-                wire.finish();
+                // An answer that broke off ends without the closing message of TLS, so the visitor does not take a part for the whole.
+                if crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now) {
+                    wire.finish();
+                }
                 return;
             }
         }
@@ -1000,6 +1002,14 @@ impl Server {
                 thread::sleep(Duration::from_millis(50));
                 continue;
             };
+            let peer = stream.peer_addr().ok().map(|peer| peer.ip());
+            // The links of the other servers of the network are not visitors: they have caps of their own, and a flood of visitors on this
+            // port does not keep them out.
+            if matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip))) {
+                let (mode, sites, limits, clock, check) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock), Arc::clone(&self.host_check));
+                let _ = self.pool.run(Box::new(move || answer(stream, &mode, &sites, &limits, &clock, None, &check)));
+                continue;
+            }
             let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             let slot = Slot(Arc::clone(&self.active));
             if count > self.limits.connections {
@@ -1010,7 +1020,6 @@ impl Server {
                 drop(slot);
                 continue;
             }
-            let peer = stream.peer_addr().ok().map(|peer| peer.ip());
             // A balancer's own address is not a visitor: its connections are counted by the address in their PROXY header, in the thread
             // of the connection (the header has not arrived yet).
             let behind = peer.is_some_and(|ip| self.trusted.contains(ip)).then(|| Arc::clone(&self.per_address));

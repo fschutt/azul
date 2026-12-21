@@ -12,11 +12,14 @@
 //! caller    1: its public key, a public key made for this connection
 //! answerer  2: its public key, secret A wrapped to the caller, secret B wrapped to the key of this connection
 //! caller    3: secret C wrapped to the answerer
+//! answerer  4: the first record of its direction
 //! ```
 //!
 //! Every wrap is bound to the network and to all bytes sent before it, and the two keys of the records (one for each direction) come from
 //! A, B, C and all three messages. Only the caller can open A, only the answerer can open C, and B is gone when the connection ends, so a
-//! key that is stolen later opens no old connection. The first record that opens proves the other side.
+//! key that is stolen later opens no old connection. The first record that opens proves the other side: the caller sends nothing before
+//! record 4 opened, so an impostor who only knows public keys never gets a question to keep, and the answerer acts on nothing before the
+//! first question opened.
 //!
 //! A record is its length (4 bytes), then the sealed bytes; the number of the record is the nonce, so a record that is dropped, repeated
 //! or moved does not open. The first byte of the plain text says what the record is.
@@ -39,6 +42,8 @@ pub static PROTOCOL: &str = "azproxy-link-1";
 pub static PATH_PREFIX: &str = "/.well-known/azproxy-link/";
 /// The most plain bytes of one record.
 pub const MAX_RECORD: usize = 160 * 1024;
+/// The most bytes of a question, whatever the caps of the servers for the head of a visitor are: both sides know this one.
+pub const MOST_QUESTION: usize = 128 * 1024;
 /// The bytes of a body that go into one record.
 pub const PIECE: usize = 32 * 1024;
 const KEY: usize = azlin_sdt::suite::KEY_BYTES;
@@ -206,8 +211,15 @@ pub fn call(mut stream: TcpStream, request: &[u8], network: &str, own: &BridgeKe
     let third = crypto(suite.wrap_key(theirs, &bound(network, "c", &[&first, &second]), &c, rng))?;
     let (from_caller, to_caller) = record_keys(network, [&a, &b, &c], &[&first, &second, &third])?;
     stream.write_all(&third)?;
-    Ok(Channel { stream, out: Side { key: from_caller, next: 0 }, back: Side { key: to_caller, next: 0 }, held, peer: wanted.to_string() })
+    let mut channel = Channel { stream, out: Side { key: from_caller, next: 0 }, back: Side { key: to_caller, next: 0 }, held, peer: wanted.to_string() };
+    match channel.receive(deadline)? {
+        (Kind::Reply, word) if word == READY => Ok(channel),
+        _ => Err(bad("the server did not prove its answer")),
+    }
 }
+
+/// What the answerer sends first: only the server that opened secret C can seal it.
+const READY: &[u8] = b"ready";
 
 /// Reads the head of the answer to the request for the upgrade.
 fn read_upgrade(stream: &mut TcpStream, held: &mut Vec<u8>, deadline: Instant) -> io::Result<()> {
@@ -225,7 +237,7 @@ fn read_upgrade(stream: &mut TcpStream, held: &mut Vec<u8>, deadline: Instant) -
         Ok(())
     } else {
         let line = String::from_utf8_lossy(&head);
-        Err(bad(&format!("the server takes no link: {}", line.lines().next().unwrap_or_default())))
+        Err(bad(&format!("it takes no link ({}): its azproxy is older than 0.3.0, or its list does not name this server at this address", line.lines().next().unwrap_or_default())))
     }
 }
 
@@ -236,13 +248,13 @@ pub fn accepted() -> String {
 }
 
 /// Answers the handshake on `stream` (the head that takes the upgrade is sent already). `held` is what the caller sent after its
-/// request. `member` says whether a fingerprint is another server of the network; it is asked before any key is used, so a stranger costs
-/// one hash.
+/// request. `member` says whether a fingerprint is another server of the network, and may refuse it when too much is going on; it is asked
+/// once the caller has named its key and before any key is used, so a stranger costs one hash.
 ///
 /// # Errors
 ///
 /// The error of the connection, `PermissionDenied` for a caller that is no member.
-pub fn answer(mut stream: TcpStream, mut held: Vec<u8>, network: &str, own: &BridgeKey, member: &dyn Fn(&str) -> bool, rng: &mut dyn Rng, deadline: Instant) -> io::Result<Channel> {
+pub fn answer(mut stream: TcpStream, mut held: Vec<u8>, network: &str, own: &BridgeKey, member: &mut dyn FnMut(&str) -> bool, rng: &mut dyn Rng, deadline: Instant) -> io::Result<Channel> {
     let suite = Suite::DEFAULT;
     let mut first = vec![0u8; sizes().0];
     fill(&mut stream, &mut held, &mut first, deadline)?;
@@ -263,7 +275,9 @@ pub fn answer(mut stream: TcpStream, mut held: Vec<u8>, network: &str, own: &Bri
     fill(&mut stream, &mut held, &mut third, deadline)?;
     let c = suite.unwrap_key(&own.slot_secret, &bound(network, "c", &[&first, &second]), &third).map_err(|_| bad("the caller did not prove its answer"))?;
     let (from_caller, to_caller) = record_keys(network, [&a, &b, &c], &[&first, &second, &third])?;
-    Ok(Channel { stream, out: Side { key: to_caller, next: 0 }, back: Side { key: from_caller, next: 0 }, held, peer })
+    let mut channel = Channel { stream, out: Side { key: to_caller, next: 0 }, back: Side { key: from_caller, next: 0 }, held, peer };
+    channel.send(Kind::Reply, READY)?;
+    Ok(channel)
 }
 
 impl Channel {

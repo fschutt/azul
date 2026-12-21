@@ -18,7 +18,10 @@ use azrun::http as raw;
 use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
-use super::hub::Hub;
+use super::{
+    hub::Hub,
+    secrets::{Held, Missing},
+};
 use crate::{
     fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE},
     limits::Limits,
@@ -41,7 +44,34 @@ struct FakeRunner {
     refuses: Arc<Mutex<bool>>,
 }
 
+/// The calls for files, on a real folder, by the code of azrun.
+fn answer_file(stream: &mut std::os::unix::net::UnixStream, request: &raw::Request, body: &[u8], files: &Path) {
+    let folder = azrun::files::Folder { path: files.to_path_buf(), quota_mb: 10, exclusive: false };
+    let asked = |key: &str| request.query_value(key).and_then(raw::percent_decode).unwrap_or_default();
+    let (path, ok) = (asked("path"), |stream: &mut std::os::unix::net::UnixStream| drop(raw::write_answer(stream, 200, &[], b"{}")));
+    match (request.path(), request.method.as_str()) {
+        ("/v1/files", _) => drop(raw::write_answer(stream, 200, &[], azrun::files::list(files).unwrap().as_bytes())),
+        (_, "GET") => match std::fs::read(files.join(&path)) {
+            Ok(bytes) => {
+                let modified = azrun::files::modified(&std::fs::metadata(files.join(&path)).unwrap());
+                let _ = raw::write_answer(stream, 200, &[("X-Modified", modified.to_string())], &bytes);
+            }
+            Err(_) => drop(raw::write_answer(stream, 404, &[], b"none")),
+        },
+        (_, "PUT") => {
+            azrun::files::put(&folder, &path, asked("modified").parse().unwrap(), body.len() as u64, &mut std::io::Cursor::new(body.to_vec()), 1).unwrap();
+            ok(stream);
+        }
+        _ => {
+            azrun::files::remove(&folder, &path).unwrap();
+            ok(stream);
+        }
+    }
+}
+
 fn fake_runner(name: &str, socket: &Path, folders: &str) -> FakeRunner {
+    let files = socket.with_file_name("files");
+    std::fs::create_dir_all(&files).unwrap();
     let fake = FakeRunner { seen: Arc::default(), word: Arc::new(Mutex::new("ready".to_string())), refuses: Arc::default() };
     let listener = UnixListener::bind(socket).unwrap();
     let (seen, word, refuses, name, folders) = (Arc::clone(&fake.seen), Arc::clone(&fake.word), Arc::clone(&fake.refuses), name.to_string(), folders.to_string());
@@ -49,7 +79,7 @@ fn fake_runner(name: &str, socket: &Path, folders: &str) -> FakeRunner {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let (seen, word, refuses, name, folders, count) = (Arc::clone(&seen), Arc::clone(&word), Arc::clone(&refuses), name.clone(), folders.clone(), Arc::clone(&count));
+            let (seen, word, refuses, name, folders, count, files) = (Arc::clone(&seen), Arc::clone(&word), Arc::clone(&refuses), name.clone(), folders.clone(), Arc::clone(&count), files.clone());
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let Ok(request) = raw::read_request(&mut reader, 65536) else { return };
@@ -64,6 +94,10 @@ fn fake_runner(name: &str, socket: &Path, folders: &str) -> FakeRunner {
                     let live = if word == "ready" { "1" } else { "null" };
                     let json = format!("{{\"version\":\"0.1.0\",\"sites\":{{\"{HOST}\":{{\"live\":{live},\"versions\":[{{\"version\":1,\"state\":\"{word}\"}}],\"folders\":[{folders}],\"gate\":{{\"places\":2,\"free\":2,\"waiting\":0}}}}}}}}");
                     let _ = raw::write_answer(&mut stream, 200, &[], json.as_bytes());
+                    return;
+                }
+                if request.target.starts_with("/v1/file") {
+                    answer_file(&mut stream, &request, &body, &files);
                     return;
                 }
                 if request.target.starts_with("/v1/") {
@@ -82,8 +116,14 @@ fn fake_runner(name: &str, socket: &Path, folders: &str) -> FakeRunner {
                     "/moved" => (302, vec![("Location", "/there".to_string()), ("Set-Cookie", "a=1".to_string()), ("Set-Cookie", "b=2".to_string())]),
                     _ => (200, vec![("Content-Type", "text/html".to_string())]),
                 };
-                if request.path() == "/break" {
-                    return;
+                match request.path() {
+                    "/break" => return,
+                    // Ten bytes of a hundred, then the app is gone.
+                    "/half" => return drop(stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\n0123456789")),
+                    "/slow" => thread::sleep(Duration::from_millis(1500)),
+                    "/write" => std::fs::write(files.join("new.txt"), &body).unwrap(),
+                    "/drop" => std::fs::remove_file(files.join("new.txt")).unwrap(),
+                    _ => {}
                 }
                 if request.path() == "/big" {
                     let _ = raw::write_answer(&mut stream, 200, &headers, &vec![b'z'; 300_000]);
@@ -140,7 +180,7 @@ fn node(dir: &TempDir, name: &str, runner: bool, folders: &str) -> Node {
     let key = BridgeKey::generate(azlin_sdt::Suite::DEFAULT, &mut OsRng).unwrap();
     azdrive_cli::tools::perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, true).unwrap();
     let text = format!(
-        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n{CACHE}",
+        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\nsecrets = [\"APP_SECRET\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n{CACHE}",
         "f2".repeat(32)
     );
     let keys = keyset();
@@ -404,12 +444,186 @@ fn the_status_of_a_server_names_the_others_and_ends_when_the_proxy_does() {
     assert!(super::status(&a.store, now + 60).is_none(), "a proxy that stopped has no state");
 }
 
+const UPLOADS: &str = "{\"name\":\"uploads\",\"exclusive\":false,\"made\":1}";
+
 #[test]
-fn a_secret_is_made_by_one_server_and_fetched_by_the_other() {
+fn a_secret_that_one_server_made_is_fetched_by_the_other_and_one_that_a_person_set_is_not() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    let made = Held { made: 1_700_000_000, values: vec![("APP_SECRET".to_string(), "of-b".to_string())] };
+    made.keep(b.store.root(), HOST).unwrap();
+    start(&mut [&mut a, &mut b]);
+    assert_eq!(a.hub().missing_secret(HOST), Missing::Fetched);
+    assert_eq!(a.hub().held_secrets(HOST), Some(made));
+    a.look();
+    b.look();
+    assert_eq!(a.hub().status()["peers"][0]["sites"][0]["secrets"], "same");
+    assert!(!a.hub().status().to_string().contains("of-b"));
+    // Set by a person on b: a neither gets it nor makes another one.
+    std::fs::write(b.store.root().join("secrets").join(HOST).join("APP_SECRET"), "a mail password").unwrap();
+    std::fs::remove_dir_all(a.store.root().join("secrets")).unwrap();
+    a.look();
+    b.look();
+    a.look();
+    assert_eq!(a.hub().missing_secret(HOST), Missing::Set("b".to_string()));
+    let (word, body) = a.hub().peers()[0].ask(a.hub().key(), &format!("secrets {HOST}"), 4096, Duration::from_secs(10)).unwrap();
+    assert_eq!((word.as_str(), body.len()), ("none", 0));
+    let said = a.hub().status()["problems"].to_string();
+    assert!(said.contains("azproxy set --site") && said.contains("APP_SECRET") && !said.contains("mail password"), "{said}");
+}
+
+#[test]
+fn files_that_the_app_wrote_or_took_away_on_one_server_follow_on_the_other() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, UPLOADS), node(&dir, "b", true, UPLOADS));
+    start(&mut [&mut a, &mut b]);
+    let post = |node: &Node, path: &str, body: &str| talk(node.addr, format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    let files = |node: &Node| node.store.root().join("files").join("new.txt");
+    let wait = |what: &dyn Fn() -> bool| (0..200).any(|_| what() || { thread::sleep(Duration::from_millis(50)); false });
+    assert!(post(&b, "/write", "hello").starts_with("HTTP/1.1 200"));
+    assert!(wait(&|| std::fs::read_to_string(files(&a)).is_ok_and(|text| text == "hello")), "{}", a.hub().status());
+    assert!(wait(&|| !a.hub().report().sites[0].behind));
+    // Changed on a now, then taken away there.
+    assert!(post(&a, "/write", "again").starts_with("HTTP/1.1 200"));
+    assert!(wait(&|| std::fs::read_to_string(files(&b)).is_ok_and(|text| text == "again")));
+    assert!(wait(&|| !b.hub().report().sites[0].behind));
+    assert!(post(&a, "/drop", "").starts_with("HTTP/1.1 200"));
+    assert!(wait(&|| !files(&b).exists()), "{}", b.hub().status());
+    // A server that is off the list brings nothing: its files stay where they are.
+    list(&[&a], &[&a], 2);
+    a.hub().look_at_lists();
+    assert!(post(&b, "/write", "late").starts_with("HTTP/1.1 200"));
+    thread::sleep(Duration::from_millis(500));
+    assert!(!files(&a).exists());
+}
+
+#[test]
+fn what_a_visitor_sends_never_takes_a_server_out() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let mut odd = format!("GET /x HTTP/1.1\r\nHost: {HOST}\r\nX-A: ").into_bytes();
+    odd.extend_from_slice(&[0xFF; 6000]);
+    odd.extend_from_slice(b"\r\n\r\n");
+    for _ in 0..4 {
+        assert!(talk(a.addr, &odd).starts_with("HTTP/1.1 200"));
+    }
+    for _ in 0..4 {
+        assert!(get(&a, "/break").starts_with("HTTP/1.1 502"), "the app breaks off, the server does not");
+    }
+    assert!(a.hub().peers()[0].is_up() && !a.hub().peers()[0].is_doubtful());
+    assert!(get(&a, "/x").starts_with("HTTP/1.1 200"));
+}
+
+#[test]
+fn connections_that_say_nothing_keep_no_server_out() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let silent: Vec<TcpStream> = (0..60)
+        .map(|_| {
+            let mut stream = TcpStream::connect(b.peer_addr).unwrap();
+            stream.write_all(b"GET /.well-known/azproxy-link/main HTTP/1.1\r\nHost: main\r\nUpgrade: azproxy-link-1\r\n\r\n").unwrap();
+            stream
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(300));
+    a.hub().peers()[0].cut();
+    assert!(get(&a, "/x").starts_with("HTTP/1.1 200"), "a needs a new link, and gets one");
+    drop(silent);
+    // A network that is not here and one that is look the same to a caller who is no server of it.
+    list(&[&b], &[&b], 2);
+    b.hub().look_at_lists();
+    let ask = |network: &str| talk(b.peer_addr, format!("GET /.well-known/azproxy-link/{network} HTTP/1.1\r\nHost: x\r\nUpgrade: azproxy-link-1\r\n\r\n").as_bytes());
+    assert!(ask("main").starts_with("HTTP/1.1 403"));
+    assert_eq!(ask("main"), ask("nope"));
+}
+
+#[test]
+fn a_part_of_an_answer_is_kept_for_nobody() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let page = |node: &Node, path: &str| talk(node.addr, format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes());
+    let kept = |node: &Node| node.sites.get(HOST).unwrap().app_cache.size().0;
+    for node in [&a, &b] {
+        for _ in 0..2 {
+            let half = page(node, "/half");
+            assert!(half.ends_with("\r\n\r\n0123456789") && !half.contains("\r\nAge: "), "{half}");
+        }
+        assert_eq!(kept(node), 0);
+        page(node, "/page");
+        assert_eq!(kept(node), 1, "a whole one is kept");
+    }
+}
+
+#[test]
+fn a_request_that_runs_on_a_server_that_leaves_ends_and_is_not_sent_there_again() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let addr = a.addr;
+    let running = thread::spawn(move || talk(addr, format!("GET /slow HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()));
+    while b.seen().is_empty() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let gone = Arc::clone(&a.hub().peers()[0]);
+    list(&[&a], &[&a], 2);
+    a.hub().look_at_lists();
+    let answer = running.join().unwrap();
+    assert!(answer.starts_with("HTTP/1.1 50"), "{answer}");
+    assert_eq!(b.seen().len(), 1);
+    assert_eq!(gone.lease(a.hub().key(), true).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let request = raw::read_request(&mut std::io::Cursor::new(format!("POST /order HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\n\r\n")), 65536).unwrap();
+    let visit = azrun::bridge::Visit { site: HOST, version: None, peer: a.addr.ip(), https: false, body_cap: 100, wait: Duration::from_secs(5), add_headers: &[], error_page: None };
+    let text = super::pass::question(HOST, Some(1), &request, &visit, true);
+    let peer = Arc::clone(&a.hub().peers()[0]);
+    // The `go` arrives and the asker is cut off before it could say another word: it will ask elsewhere.
+    let mut lease = peer.lease(a.hub().key(), true).unwrap();
+    let channel = lease.channel().unwrap();
+    channel.send(super::channel::Kind::Ask, text.as_bytes()).unwrap();
+    assert_eq!(channel.receive(std::time::Instant::now() + Duration::from_secs(10)).unwrap().1, b"go");
+    peer.cut();
+    drop(lease);
+    thread::sleep(Duration::from_millis(400));
+    assert!(b.seen().is_empty(), "{:?}", b.seen());
+    assert!(talk(a.addr, format!("POST /order HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\n\r\n").as_bytes()).starts_with("HTTP/1.1 200"));
+    assert_eq!(b.seen().len(), 1);
+}
+
+#[test]
+fn a_server_in_two_networks_runs_its_apps_by_itself() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    assert!(get(&a, "/x").starts_with("HTTP/1.1 200"));
+    let second = std::fs::read_to_string(dir_of(&b).join("main.txt")).unwrap().replace("network main", "network test");
+    std::fs::write(dir_of(&b).join("test.txt"), second).unwrap();
+    b.hub().look_at_lists();
+    assert!(get(&a, "/x").starts_with("HTTP/1.1 503"), "b refuses, whatever a knew of it");
+    a.look();
+    assert!(get(&a, "/x").starts_with("HTTP/1.1 503"));
+    assert!(b.hub().status()["problems"].to_string().contains("2 networks"));
+    let (word, _) = a.hub().peers()[0].ask(a.hub().key(), &format!("secrets {HOST}"), 4096, Duration::from_secs(10)).unwrap();
+    assert_eq!(word, "none");
+}
+
+fn dir_of(node: &Node) -> std::path::PathBuf {
+    dir(node.store.root())
+}
+
+#[test]
+fn a_secret_is_made_by_one_server_while_the_other_waits() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
-    use super::secrets::Missing;
     let said = [a.hub().missing_secret(HOST), b.hub().missing_secret(HOST)];
     assert!(said == [Missing::Make, Missing::Wait] || said == [Missing::Wait, Missing::Make], "{said:?}");
 }

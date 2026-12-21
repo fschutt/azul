@@ -7,6 +7,9 @@
 //!   app sees the old file or the new one.
 //! - `DELETE /v1/file?...`: takes a file away.
 //!
+//! While a folder is over its quota (the runner puts the mark `.azrun-full` there, [`crate::quota`]) no file is taken that is larger than the
+//! one it replaces. The mark itself belongs to its server and is never named.
+//!
 //! A path is written with percent escapes. A folder that is `exclusive` (a database file) is never handed out or written: two copies of a
 //! database that is in use are two databases. Links are passed by.
 
@@ -21,7 +24,7 @@ use std::{
 
 use crate::{
     http::{self, Framing, ReadError, Request},
-    mounts,
+    mounts, quota,
     runner::{ApiError, Runner},
 };
 
@@ -56,14 +59,19 @@ pub fn encode(text: &str) -> String {
     out
 }
 
-/// The parts of a path inside a folder; `None` for one that could leave it.
+/// Whether the runner of each server keeps a file of this name for itself.
+fn is_own(name: &str) -> bool {
+    name.starts_with(PART) || name == quota::FULL_MARKER
+}
+
+/// The parts of a path inside a folder; `None` for one that could leave it, and for the runner's own files.
 fn parts_of(path: &str) -> Option<Vec<&str>> {
     if path.len() > MOST_PATH {
         return None;
     }
     let parts: Vec<&str> = path.split('/').collect();
     let fine = parts.iter().all(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains(['\\', '\0', '\n', '\r']));
-    (fine && !parts.last().is_some_and(|name| name.starts_with(PART))).then_some(parts)
+    (fine && !parts.last().is_some_and(|name| is_own(name))).then_some(parts)
 }
 
 /// When a file was changed last, in nanoseconds since 1970.
@@ -109,8 +117,11 @@ fn open(folder: &Path, path: &str) -> Option<File> {
     if !real.starts_with(fs::canonicalize(folder).ok()?) {
         return None;
     }
+    let looked_at = fs::metadata(&real).ok()?;
     let file = File::open(&real).ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
+    let opened = file.metadata().ok()?;
+    // The file that was looked at is the one that is open: a link that is put in place between the two steps changes nothing.
+    (opened.is_file() && (opened.dev(), opened.ino()) == (looked_at.dev(), looked_at.ino())).then_some(file)
 }
 
 /// The place of a file that is written: its folders are made, and none of them is a link.
@@ -134,27 +145,37 @@ fn place(folder: &Path, path: &str, make: bool) -> Result<PathBuf, ApiError> {
 ///
 /// # Errors
 ///
-/// 400 for a path that is none, 409 where a folder or a link is in the way, 413 over the cap or the quota, 500 for a write that fails.
+/// 400 for a path that is none, 409 where a folder or a link is in the way, 413 for one file over the cap or the quota, 500 for a write that fails, 507 while
+/// the folder is over its quota.
 pub fn put<R: Read>(folder: &Folder, path: &str, modified: u64, length: u64, reader: &mut R, number: u64) -> Result<(), ApiError> {
     if length > MOST_BYTES || length > folder.quota_mb.saturating_mul(1024 * 1024) {
         return Err(ApiError::new(413, "the file is over the quota of the folder"));
     }
     let target = place(&folder.path, path, true)?;
-    if fs::symlink_metadata(&target).is_ok_and(|meta| !meta.is_file()) {
+    let before = fs::symlink_metadata(&target).ok();
+    if before.as_ref().is_some_and(|meta| !meta.is_file()) {
         return Err(ApiError::new(409, "a folder or a link of that name is here"));
     }
+    if folder.path.join(quota::FULL_MARKER).exists() && length > before.map_or(0, |meta| meta.len()) {
+        return Err(ApiError::new(507, "the folder is over its quota"));
+    }
+    let inside = |path: &Path| fs::canonicalize(path).ok().zip(fs::canonicalize(&folder.path).ok()).is_some_and(|(real, root)| real.starts_with(root));
     let part = folder.path.join(format!("{PART}{}-{number}", std::process::id()));
     let failed = |error: std::io::Error| ApiError::new(500, format!("the file cannot be written: {error}"));
     let written = (|| {
-        let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o640).open(&part).map_err(failed)?;
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o640).open(&part).map_err(failed)?;
         http::copy_fixed(reader, length, &mut file).map_err(|error| match error {
             ReadError::Io(error) => failed(error),
             _ => ApiError::new(400, "the file did not come whole"),
         })?;
         file.set_modified(UNIX_EPOCH + Duration::from_nanos(modified)).map_err(failed)?;
         drop(file);
+        if !target.parent().is_some_and(inside) {
+            return Err(ApiError::new(409, "the folder of the file leads out of the folder of the app"));
+        }
         fs::rename(&part, &target).map_err(failed)
     })();
+    // The name holds the number of the process, so a part that is here already is of this call or of nobody.
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }

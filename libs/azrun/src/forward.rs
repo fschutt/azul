@@ -7,8 +7,8 @@
 //! proxy needs: `Host` as the visitor wrote it, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For` as the proxy set it and an
 //! `X-Request-Id`. Hop-by-hop headers and the `X-Azrun-` headers stay behind.
 //!
-//! The answer goes back with `Connection: close`: a body with a length keeps it, a chunked body is decoded and ends with the
-//! connection. `Server` and `X-Powered-By` of the app are dropped. An app that does not answer within `request_seconds` gets a 504
+//! The answer goes back with `Connection: close`: a body with a length keeps it, any other goes in chunks, so the proxy can tell a
+//! whole answer from one that the app broke off (the last chunk is missing then). `Server` and `X-Powered-By` of the app are dropped. An app that does not answer within `request_seconds` gets a 504
 //! for the visitor and is restarted, because a thread of PHP cannot be interrupted.
 //!
 //! The log gets one line for each request: the id, the method, the path (never the query, a cookie or an address), the status, the
@@ -241,6 +241,20 @@ enum Body {
     UntilClose,
 }
 
+/// Copies the body of an answer; how that ended, and the bytes of the body that went out.
+fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write) -> (Result<(), ReadError>, u64) {
+    let mut sink = Counting { inner: writer, count: 0 };
+    let copied = match body {
+        Body::None => Ok(()),
+        Body::Fixed(length) => http::copy_fixed(app, *length, &mut sink),
+        Body::Chunked => http::read_chunked(app, u64::MAX, &mut sink).map(|_| ()),
+        Body::UntilClose => io::copy(app, &mut sink).map(|_| ()).map_err(ReadError::Io),
+    };
+    let _ = sink.flush();
+    (copied, sink.count)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool, port: u16, writer: &mut dyn Write, deadline: Instant, head_bytes: usize, head_sent: &mut bool) -> Result<Done, Failure> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(|error| Failure::new(502, format!("the app does not accept a connection: {error}")))?;
@@ -293,23 +307,29 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
         }
         head.push_str(&format!("{name}: {value}\r\n"));
     }
+    let in_chunks = matches!(body, Body::Chunked | Body::UntilClose);
+    if in_chunks {
+        head.push_str("Transfer-Encoding: chunked\r\n");
+    }
     head.push_str("\r\n");
     *head_sent = true;
     writer.write_all(head.as_bytes()).map_err(|error| Failure::new(499, format!("the visitor went away: {error}")))?;
-    let mut sink = Counting { inner: writer, count: 0 };
-    let copied: Result<(), ReadError> = match body {
-        Body::None => Ok(()),
-        Body::Fixed(length) => http::copy_fixed(&mut app, length, &mut sink),
-        Body::Chunked => http::read_chunked(&mut app, u64::MAX, &mut sink).map(|_| ()),
-        Body::UntilClose => io::copy(&mut app, &mut sink).map(|_| ()).map_err(ReadError::Io),
+    let (copied, sent_bytes) = if in_chunks {
+        let mut chunks = http::Chunks::new(&mut *writer);
+        let done = send_body(&mut app, &body, &mut chunks);
+        if done.0.is_ok() {
+            let _ = chunks.end();
+        }
+        done
+    } else {
+        send_body(&mut app, &body, writer)
     };
-    let _ = sink.flush();
     let (note, restart) = match copied {
         Ok(()) => (None, false),
         Err(error) if Instant::now() >= deadline || error.is_timeout() => (Some(format!("the app did not finish its answer within {} seconds", instance.plan.run.limits.request_seconds)), true),
         Err(error) => (Some(format!("the answer ended early: {error:?}")), false),
     };
-    Ok(Done { status: answer.status, bytes: sink.count, note, restart })
+    Ok(Done { status: answer.status, bytes: sent_bytes, note, restart })
 }
 
 /// The names that PHP runs: a file of a persistent folder with one of these extensions is never sent as bytes.
