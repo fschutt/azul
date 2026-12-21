@@ -204,6 +204,11 @@ pub trait ShardRepo {
     /// [`StoreError::Backend`].
     fn fetch(&mut self, remote: &str) -> Result<Vec<(String, CommitId)>, StoreError>;
 
+    /// Why the last fetch brought only a part: the files did not all come, everything else did.
+    fn shortfall(&mut self) -> Option<StoreError> {
+        None
+    }
+
     /// Pushes these local refs to the remote and returns the ones it refused (not a fast-forward).
     ///
     /// # Errors
@@ -259,6 +264,8 @@ const OWN_REFS: &str = "refs/azlin/";
 pub const IDENTITIES_REF: &str = "refs/azlin/identities";
 /// The refs of the drain state of each source start with this (also merged by union).
 pub const SOURCES_PREFIX: &str = "refs/azlin/sources/";
+/// The refs of the copied files start with this ([`crate::files`]; also merged by union).
+pub const FILES_PREFIX: &str = "refs/azlin/files/";
 /// The ref of the keys and the rules that say whose signatures count (also merged by union).
 pub const POLICY_REF: &str = "refs/azlin/policy";
 
@@ -271,6 +278,7 @@ pub fn is_union_ref(name: &str) -> bool {
         || name == IDENTITIES_REF
         || name == POLICY_REF
         || name.starts_with(SOURCES_PREFIX)
+        || name.starts_with(FILES_PREFIX)
 }
 
 /// The path of a pack in a shard's tree: `<entity id>/<pack id>.cbor`.
@@ -564,7 +572,7 @@ impl<R: ShardRepo> ShardStore<R> {
     }
 
     /// Writes files into shard refs, one commit per shard; the shared part of the two appends.
-    fn write_groups(
+    pub(crate) fn write_groups(
         &mut self,
         groups: BTreeMap<String, Vec<(String, &[u8])>>,
         what: &str,
@@ -909,6 +917,7 @@ impl<R: ShardRepo> ShardStore<R> {
         for _ in 0..MAX_SYNC_ROUNDS {
             total.rounds += 1;
             let theirs = self.repo.fetch(remote)?;
+            let short = self.repo.shortfall();
             self.follow_numbers(&theirs)?;
             let step = self.merge(&theirs)?;
             total.fast_forwarded += step.fast_forwarded;
@@ -922,15 +931,17 @@ impl<R: ShardRepo> ShardStore<R> {
                 .into_iter()
                 .filter(|(name, _)| is_union_ref(name))
                 .filter(|(name, tip)| theirs.get(name.as_str()).is_none_or(|t| *t != tip))
+                .filter(|(name, _)| short.is_none() || !name.starts_with(FILES_PREFIX))
                 .map(|(name, _)| name)
                 .collect();
             if ahead.is_empty() {
-                return Ok(total);
+                return short.map_or(Ok(total), Err);
             }
             let refused = self.repo.push(remote, &ahead)?;
             total.pushed += ahead.len() - refused.len();
             if refused.is_empty() {
-                return Ok(total);
+                // The issues are merged and sent. The files that did not come are said.
+                return short.map_or(Ok(total), Err);
             }
         }
         Err(StoreError::Busy(remote.to_string()))

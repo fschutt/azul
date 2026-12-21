@@ -336,6 +336,18 @@ impl Store {
         self.state_dir().join("plan.txt")
     }
 
+    /// What the visitors of this site met in the last 24 hours, as sums ([`crate::traffic`]).
+    #[must_use]
+    pub fn traffic_file(&self) -> PathBuf {
+        self.state_dir().join("traffic.txt")
+    }
+
+    /// Why this proxy took a new version back by itself ([`crate::autoback`]).
+    #[must_use]
+    pub fn back_file(&self) -> PathBuf {
+        self.state_dir().join("rolledback.txt")
+    }
+
     /// The file that is locked while the plan is changed.
     #[must_use]
     pub fn plan_lock_file(&self) -> PathBuf {

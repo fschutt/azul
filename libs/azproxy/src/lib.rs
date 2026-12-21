@@ -27,6 +27,7 @@ pub mod acme_serve;
 pub mod acme_site;
 pub mod adopt;
 pub mod app;
+pub mod autoback;
 pub mod appcache;
 pub mod args;
 pub mod bring;
@@ -107,6 +108,7 @@ pub mod streams;
 pub mod strict;
 pub mod sync;
 pub mod tls;
+pub mod traffic;
 pub mod unit;
 pub mod unknown;
 

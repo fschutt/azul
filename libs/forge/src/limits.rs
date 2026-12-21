@@ -35,6 +35,8 @@ pub const MAX_MESSAGE_LEN: usize = 300;
 pub const MAX_HEADERS: usize = 200;
 /// A comment or issue body kept in the model (1 MiB).
 pub const MAX_BODY_LEN: usize = 1024 * 1024;
+/// A name inside a record (a tag, a file name, an identity id).
+pub const MAX_NAME_IN_RECORD: usize = 1024;
 /// A title.
 pub const MAX_TITLE_LEN: usize = 1024;
 /// One signature. ML-DSA-87 signs in 4,627 bytes and SLH-DSA-SHAKE-256s in 29,792; the cap leaves

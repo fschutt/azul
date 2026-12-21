@@ -36,6 +36,32 @@ pub fn encode_component(text: &str) -> String {
     out
 }
 
+/// The text behind a percent-encoded one. What is no encoding stays as it is; bytes that are no
+/// UTF-8 become replacement characters.
+#[must_use]
+pub fn decode(text: &str) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((first, tail)) = rest.split_first() {
+        let pair = tail
+            .get(..2)
+            .filter(|p| *first == b'%' && p.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|p| std::str::from_utf8(p).ok())
+            .and_then(|p| u8::from_str_radix(p, 16).ok());
+        match pair {
+            Some(byte) => {
+                out.push(byte);
+                rest = tail.get(2..).unwrap_or_default();
+            }
+            None => {
+                out.push(*first);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 #[path = "urlenc_test.rs"]
 mod urlenc_test;

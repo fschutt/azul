@@ -10,11 +10,14 @@ use crate::{
     error::ForgeError,
     limits::{cap_text, Notes, MAX_MESSAGE_LEN, MAX_PAGES, MAX_REPLY_BYTES},
     link,
-    transport::{ApiReply, ApiRequest, ApiRoot, ApiTransport},
+    transport::{ApiReply, ApiRequest, ApiRoot, ApiTransport, TransportKind},
 };
 
 /// How many cached answers a session keeps before it starts again.
 const MAX_CACHE_ENTRIES: usize = 512;
+/// How many bytes the cached answers may have together, and one of them.
+const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CACHED_ANSWER: usize = 4 * 1024 * 1024;
 
 /// What the last answers said about the limits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -176,6 +179,7 @@ pub struct Session {
     root: ApiRoot,
     rate: RateState,
     cache: BTreeMap<String, Cached>,
+    cached_bytes: usize,
     notes: Notes,
 }
 
@@ -188,6 +192,7 @@ impl Session {
             root,
             rate: RateState::default(),
             cache: BTreeMap::new(),
+            cached_bytes: 0,
             notes: Notes::default(),
         }
     }
@@ -202,6 +207,12 @@ impl Session {
     #[must_use]
     pub fn notes(&self) -> &Notes {
         &self.notes
+    }
+
+    /// Which door the calls go through.
+    #[must_use]
+    pub fn kind(&self) -> TransportKind {
+        self.transport.kind()
     }
 
     /// The API root of the host.
@@ -259,10 +270,16 @@ impl Session {
                 ))),
             };
         }
-        if let Some(etag) = reply.header("etag") {
-            if self.cache.len() >= MAX_CACHE_ENTRIES {
+        if let Some(old) = self.cache.remove(&key) {
+            self.cached_bytes = self.cached_bytes.saturating_sub(old.reply.body.len());
+        }
+        let size = reply.body.len();
+        if let Some(etag) = reply.header("etag").filter(|_| size <= MAX_CACHED_ANSWER) {
+            if self.cache.len() >= MAX_CACHE_ENTRIES || self.cached_bytes + size > MAX_CACHE_BYTES {
                 self.cache.clear();
+                self.cached_bytes = 0;
             }
+            self.cached_bytes += size;
             self.cache.insert(
                 key,
                 Cached {

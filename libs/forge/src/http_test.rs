@@ -208,3 +208,28 @@ fn json_reads_a_body_as_a_type_or_says_why_not() {
     let bad: Result<Vec<u32>, _> = json(&api_reply(200, &[], "{"));
     assert!(matches!(bad, Err(ForgeError::Parse(_))));
 }
+
+#[test]
+fn the_cached_answers_have_a_bound_in_bytes() {
+    let api = std::sync::Arc::new(crate::testkit::ScriptedApi::new(crate::transport::TransportKind::Http));
+    struct Shared(std::sync::Arc<crate::testkit::ScriptedApi>);
+    impl ApiTransport for Shared {
+        fn kind(&self) -> crate::transport::TransportKind {
+            self.0.kind()
+        }
+        fn send(&self, request: &ApiRequest) -> Result<ApiReply, ForgeError> {
+            self.0.send(request)
+        }
+    }
+    let mut session = Session::new(Box::new(Shared(std::sync::Arc::clone(&api))), ApiRoot::github_com());
+    let page = "x".repeat(MAX_CACHED_ANSWER);
+    for n in 0..40 {
+        api.push(Ok(crate::testkit::api_reply(200, &[("ETag", "\"1\"")], &page)));
+        session.get(&ApiRequest::get(&format!("p{n}")).listing()).expect("page");
+        let held: usize = session.cache.values().map(|c| c.reply.body.len()).sum();
+        assert!(held <= MAX_CACHE_BYTES && held == session.cached_bytes, "{held}");
+    }
+    api.push(Ok(crate::testkit::api_reply(200, &[("ETag", "\"1\"")], &format!("{page}x"))));
+    session.get(&ApiRequest::get("big").listing()).expect("page");
+    assert!(!session.cache.keys().any(|k| k.starts_with("big")), "a very long answer is not kept");
+}

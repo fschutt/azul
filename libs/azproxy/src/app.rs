@@ -43,6 +43,7 @@ use crate::{
     site::{Route as FileRoute, Site},
     sites::{Route, Sites},
     store::Store,
+    traffic::{Fault, Way},
 };
 
 /// The names of the runner that goes with the proxy whose state folder is `root`: the default one, or the instance of the folder
@@ -580,11 +581,22 @@ fn error_page(site: &Site) -> Option<Arc<[u8]>> {
     site.pinned(file).identity.clone()
 }
 
+/// Whose failure an answer of the runner is. A request whose body did not come to its end was broken off by the visitor, or never reached
+/// the runner: no version is at fault.
+fn fault_of(relayed: &bridge::Relayed) -> Fault {
+    match (relayed.status >= 500, relayed.body_read, relayed.refused) {
+        (_, true, true) => Fault::Runner,
+        (true, true, false) => Fault::Version,
+        _ => Fault::None,
+    }
+}
+
 /// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
 /// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one the rollout picks
 /// for this visitor, as it is for a file.
 pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
     claim.shared.touch(now);
+    let started = Instant::now();
     let extras = http::extras(head);
     let visit = Visit { address, extras: &extras, secure };
     let (site, cookies, between) = match rollout::choose(&claim.shared, &claim.probe, &visit, now) {
@@ -623,6 +635,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         return;
     }
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return };
+    let count = |status: u16, way: Way, fault: Fault| claim.shared.traffic.count(site.version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
     // A page that the proxy keeps answers at once; a stale one starts one request in the background for a new one.
     let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && cookies.is_empty());
@@ -631,10 +644,12 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         let cache = &claim.shared.app_cache;
         match cache.look(rule, key, now) {
             Look::Fresh { bytes, age } => {
+                count(200, Way::Cache, Fault::None);
                 let _ = wire.write_all(&appcache::with_age(&bytes, age));
                 return;
             }
             Look::Stale { bytes, age, refresh } => {
+                count(200, Way::Cache, Fault::None);
                 if refresh {
                     refresh_in_background(claim, &site, &host, (*rule).clone(), key.clone(), address, secure, live, now);
                 }
@@ -670,6 +685,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let cap = kept.as_ref().map_or(0, |(rule, _)| usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX));
     let mut keep = appcache::Keep::new(Some(&mut writer as &mut dyn Write), cap);
     let relayed = bridge::relay(&link, &claim.request, &mut reader, &mut keep, &passed);
+    count(relayed.status, Way::App { asked: kept.is_some() }, fault_of(&relayed));
     if let Some((rule, key)) = &kept {
         if relayed.status == 200 && !relayed.refused && !keep.over {
             let copy = std::mem::take(&mut keep.copy);

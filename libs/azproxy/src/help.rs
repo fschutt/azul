@@ -166,7 +166,7 @@ static SET_FLAGS: [Flag; 10] = [
     JSON_FLAG,
 ];
 
-static RELAY_FLAGS: [Flag; 21] = [
+static RELAY_FLAGS: [Flag; 25] = [
     Flag { name: "site", value: Some("HOST"), help: "the site" },
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
@@ -182,6 +182,10 @@ static RELAY_FLAGS: [Flag; 21] = [
     Flag { name: "until", value: Some("SEQ"), help: "audit --export: up to this entry" },
     Flag { name: "part", value: Some("N"), help: "audit --export: one part of the text as JSON, for a program that reads it over ssh" },
     Flag { name: "id", value: Some("ID"), help: "the statement ID to approve or disable" },
+    Flag { name: "file", value: Some("PATH"), help: "topology set: read the topology from this file and not from the standard input" },
+    Flag { name: "admin", value: Some("USER"), help: "promote: an administrator of the database, who closes and opens the servers; the password comes from the standard input and is kept nowhere" },
+    Flag { name: "moved", value: None, help: "topology set: the rows were moved by hand, so another primary or another shard map is right" },
+    Flag { name: "lost", value: None, help: "promote: the primary is gone for good, and the writes that only it had are lost" },
     Flag { name: "manifest", value: Some("PATH"), help: "path to handle-only statements.toml (push-statements)" },
     Flag { name: "text-store", value: Some("PATH"), help: "path to server-side statements.text.toml (push-statements)" },
     Flag { name: "limit", value: Some("N"), help: "maximum number of audit entries to return" },
@@ -410,10 +414,10 @@ pub static COMMANDS: [Command; 36] = [
     Command {
         name: "relay",
         summary: "the database of a site: where it is, who may use it, its approved statements and its audit log",
-        usage: "relay (bind | unbind | check | statements | approve | disable | audit | push-statements) --site HOST (--proxy NAME | --network NAME | --root DIR) [...]",
-        details: "The app of a site and the browsers of its visitors reach the database through the relay of the proxy, which alone knows the password. Write the password first: azproxy set --site HOST --secret NAME --network NAME < FILE. bind then says where the database is; it changes what is given and leaves the rest. The proxy takes a change within a second and starts the app again when its database is another one. check signs in from each server, because most databases take connections from the servers only. unbind takes the database and its password away.\n\nThe app sends the SQL it is written with. A browser sends the handle of an approved statement and its values, never SQL. statements lists the approved ones, disable refuses one from now on, approve lets it run again. audit shows, verifies or exports the log of what ran.\n\nThe certificate of the database is checked, by the authorities the server trusts or by the one of --ca.",
+        usage: "relay (bind | unbind | check | statements | approve | disable | audit | push-statements | settings [NAME=VALUE...] | topology [set | remove] | nodes | promote NAME) --site HOST (--proxy NAME | --network NAME | --root DIR) [...]",
+        details: "The app of a site and the browsers of its visitors reach the database through the relay of the proxy, which alone knows the password. Write the password first: azproxy set --site HOST --secret NAME --network NAME < FILE. bind then says where the database is; it changes what is given and leaves the rest. The proxy takes a change within a second and starts the app again when its database is another one. check signs in from each server, because most databases take connections from the servers only. unbind takes the database and its password away.\n\nThe app sends the SQL it is written with. A browser sends the handle of an approved statement and its values, never SQL. statements lists the approved ones, disable refuses one from now on, approve lets it run again. audit shows, verifies or exports the log of what ran.\n\nThe certificate of the database is checked, by the authorities the server trusts or by the one of --ca.\n\nsettings shows the caps of the relay, or sets the ones that are named. A site has one database unless it has a topology: topology shows it, topology set reads it from the standard input (kind, epoch and one [[node]] for each server), topology remove goes back to one database, the primary of now. A topology that would leave rows behind is refused. nodes says how the servers stand. promote makes a replica the primary on every server of the network: the old primary is closed for writes first, and nothing is switched when the replica lacks a write. The user of the site must not be able to write to a closed server; an administrator closes and opens (--admin USER).",
         flags: &RELAY_FLAGS,
-        positionals: 4,
+        positionals: 32,
         examples: &["azproxy relay bind --site wp.azlin.io --network main --engine mysql --url mysql://wp@db.example.org:3306/wp --access rw --secret DB_PASSWORD", "azproxy relay check --site wp.azlin.io --network main", "azproxy relay audit --site wp.azlin.io --proxy web1 --verify"],
     },
     Command {

@@ -532,40 +532,66 @@ fn a_ref_is_set_with_the_old_value_and_a_missing_commit_says_so() {
 }
 
 #[test]
-fn a_fetch_names_the_tips_as_local_shard_refs() {
+fn a_fetch_names_the_tips_as_local_shard_refs_and_asks_only_for_those_that_moved() {
     let (mut repo, spawner) = scripted();
-    spawner.push_output(0, "", "");
+    let theirs = |refs: &[(&str, &str)]| refs.iter().map(|(o, n)| format!("{o}\trefs/azlin/{n}\n")).collect::<String>();
     spawner.push_output(
         0,
-        &format!(
-            "{OID_A} refs/azlin-remote/origin/meta/issues/ab\n{OID_B} refs/azlin-remote/origin/meta/pulls/00\n{OID_C} refs/azlin-remote/origin/numbers\n"
-        ),
+        &theirs(&[
+            (OID_A, "files/00"),
+            (OID_B, "files/01"),
+            (OID_C, "files/index"),
+            (OID_A, "meta/issues/ab"),
+            (OID_B, "meta/pulls/00"),
+            (OID_C, "bad..name"),
+        ]),
+        "",
+    );
+    spawner.push_output(
+        0,
+        &format!("{OID_A} refs/azlin-remote/origin/files/00\n{OID_A} refs/azlin-remote/origin/meta/issues/ab\n"),
+        "",
+    );
+    spawner.push_output(0, "", "");
+    // The blocks do not come: the list that names them is not asked for either.
+    spawner.push_output(128, "", "fatal: the remote end hung up\n");
+    spawner.push_output(
+        0,
+        &format!("{OID_A} refs/azlin-remote/origin/meta/issues/ab\n{OID_B} refs/azlin-remote/origin/meta/pulls/00\n"),
         "",
     );
     let tips = repo.fetch("origin").unwrap();
     assert_eq!(
         tips,
         vec![
-            (
-                String::from("refs/azlin/meta/issues/ab"),
-                String::from(OID_A)
-            ),
-            (
-                String::from("refs/azlin/meta/pulls/00"),
-                String::from(OID_B)
-            ),
-            (String::from("refs/azlin/numbers"), String::from(OID_C)),
+            (String::from("refs/azlin/meta/issues/ab"), String::from(OID_A)),
+            (String::from("refs/azlin/meta/pulls/00"), String::from(OID_B)),
         ]
     );
+    assert!(matches!(repo.shortfall(), Some(StoreError::Backend(_))), "the files that are missing are said");
     let jobs = spawner.jobs();
-    let args = args_of(&jobs[0]);
-    assert!(has_run(&args, &["fetch", "--quiet", "--no-tags"]));
-    assert_eq!(
-        args.last(),
-        Some(&"+refs/azlin/*:refs/azlin-remote/origin/*")
-    );
-    assert_eq!(jobs[0].timeout, Duration::from_secs(NETWORK_TIMEOUT_SECS));
+    assert!(has_run(&args_of(&jobs[0]), &["ls-remote", "origin", "refs/azlin/*"]));
     assert_eq!(args_of(&jobs[1]).last(), Some(&"refs/azlin-remote/origin"));
+    let args = args_of(&jobs[2]);
+    assert!(has_run(&args, &["fetch", "--quiet", "--no-tags"]));
+    assert!(has_run(&args, &["origin", "+refs/azlin/meta/pulls/00:refs/azlin-remote/origin/meta/pulls/00"]));
+    assert_eq!(args.last(), Some(&"+refs/azlin/meta/pulls/00:refs/azlin-remote/origin/meta/pulls/00"));
+    assert_eq!(jobs[2].timeout, Duration::from_secs(NETWORK_TIMEOUT_SECS));
+    assert_eq!(args_of(&jobs[3]).last(), Some(&"+refs/azlin/files/01:refs/azlin-remote/origin/files/01"));
+    assert_eq!(jobs[3].timeout, Duration::from_secs(FILES_TIMEOUT_SECS));
+    assert_eq!(jobs.len(), 5, "the index was not fetched without its blocks");
+}
+
+#[test]
+fn a_push_sends_the_issues_first_and_the_list_of_the_files_last() {
+    let (mut repo, spawner) = scripted();
+    for _ in 0..3 {
+        spawner.push_output(0, "To x\nDone\n", "");
+    }
+    let refs = ["refs/azlin/files/00", "refs/azlin/files/index", "refs/azlin/sources/gitlab.com/group+sub/x"].map(String::from);
+    assert!(repo.push("origin", &refs).unwrap().is_empty());
+    let last: Vec<String> = spawner.jobs().iter().filter_map(|j| j.args.last().cloned()).collect();
+    assert_eq!(last, [&refs[2], &refs[0], &refs[1]].map(|r| format!("{r}:{r}")));
 }
 
 #[test]
