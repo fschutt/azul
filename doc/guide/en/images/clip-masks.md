@@ -33,12 +33,13 @@ Clip masks apply at paint time without altering layout geometry: raster masks cl
 
 ```rust,no_run
 use azul::prelude::*;
+use azul::image::ImageMask;
 
 let mask = ImageMask {
     image: mask_image,                       // alpha is what counts
-    rect: LogicalRect::new(
-        LogicalPosition::new(0.0, 0.0),
-        LogicalSize::new(200.0, 200.0),
+    rect: LogicalRect::create(
+        LogicalPosition::create(0.0, 0.0),
+        LogicalSize::create(200.0, 200.0),
     ),
     repeat: false,
 };
