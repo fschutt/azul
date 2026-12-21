@@ -156,10 +156,22 @@ names! {
     SET_FACE_DROP = "set-face-drop";
 }
 
-/// A tool of message `row` (`more`, `react`, `quote`, `thread`), shown while the pointer is on it.
+/// A tool of the message the pointer is on (`more`, `react`, `quote`, `thread`), in the list or in the open thread.
 #[must_use]
-pub fn message_tool(thread: bool, tool: &str, row: usize) -> AzString {
-    AzString::from(format!("__azchat_{}{tool}-{row}", if thread { "thread-" } else { "" }))
+pub fn tool(thread: bool, tool: &str) -> AzString {
+    AzString::from(format!("__azchat_{}tool-{tool}", if thread { "thread-" } else { "" }))
+}
+
+/// The bar with those tools, and the time in it.
+#[must_use]
+pub fn tools(thread: bool) -> AzString {
+    AzString::from(if thread { "__azchat_thread-tools" } else { "__azchat_tools" })
+}
+
+/// See [`tools`].
+#[must_use]
+pub fn tools_time(thread: bool) -> AzString {
+    AzString::from(if thread { "__azchat_thread-tools-time" } else { "__azchat_tools-time" })
 }
 
 /// A row of the open menu, by the key of its words (`azchat-edit` is `item-edit`).

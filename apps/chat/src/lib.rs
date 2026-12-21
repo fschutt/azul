@@ -36,6 +36,7 @@ mod over;
 mod peer_link;
 mod pictures;
 mod snapshot;
+mod tool_bar;
 mod ui_channels;
 mod ui_composer;
 mod ui_frame;

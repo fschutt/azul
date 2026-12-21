@@ -1,4 +1,4 @@
-//! Which rows of the message list are built. A conversation can hold thousands of messages; the window holds a hundred rows of them,
+//! Which rows of the message list are built. A conversation can hold thousands of messages; the window holds some dozens of them,
 //! one block of empty room over them and one under them, so the scroll bar is the whole list's and a scroll costs the same however
 //! long the list is. Plain Rust, tested without a window.
 //!
@@ -7,11 +7,11 @@
 //! by what they took.
 
 /// The rows a list holds when it is opened or jumps somewhere.
-pub(crate) const BUILT: usize = 80;
+pub(crate) const BUILT: usize = 48;
 /// The rows put in when the edge comes near.
-pub(crate) const STEP: usize = 40;
+pub(crate) const STEP: usize = 16;
 /// The most rows a list holds: past it the far end is let go.
-pub(crate) const MOST: usize = 140;
+pub(crate) const MOST: usize = 72;
 
 /// What a scroll asks of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 [
   {
     "name": "azchat_desktop_ten_thousand_messages",
-    "description": "A conversation with ten thousand messages more: a hundred rows are built, wherever the list is scrolled.",
+    "description": "A conversation with ten thousand messages more: some dozen rows are built, wherever the list is scrolled.",
     "only_on": [
       "linux",
       "windows",
@@ -80,7 +80,7 @@
       {
         "op": "assert_response",
         "path": "result.built",
-        "at_most": 150
+        "at_most": 80
       },
       {
         "op": "assert_response",
@@ -254,7 +254,7 @@
       {
         "op": "assert_response",
         "path": "result.built",
-        "at_most": 180
+        "at_most": 80
       },
       {
         "op": "print",
@@ -581,7 +581,7 @@
       {
         "op": "assert_response",
         "path": "result.built",
-        "at_most": 180
+        "at_most": 80
       },
       {
         "op": "assert_response",

@@ -62,6 +62,8 @@ pub(crate) enum Action {
     Create,
     /// A person of the picker: put in or taken out.
     PickPerson(usize),
+    /// A tool of the bar: for the message the pointer is on.
+    OnHovered(Box<MsgAction>),
     JoinByLink,
     RunJoin,
     /// The dialog with the invite link.
@@ -144,6 +146,9 @@ pub(crate) enum Action {
 /// A command that is about one message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MsgAction {
+    /// The pointer is on it, in the list or in the open thread (`tool_bar.rs`).
+    Hover,
+    HoverInThread,
     /// Everything that can be done with it: a menu beside it, a sheet on a phone.
     More,
     /// The composer answers it: it is quoted.
@@ -275,6 +280,7 @@ fn beside(info: &CallbackInfo) -> At {
 /// What a click on the reading of a conversation leaves: menus, the drawer and the people of a phone.
 fn put_away(s: &mut ChatApp) {
     s.over = Over::Nothing;
+    s.hover = None;
     s.people_over = false;
     s.close_drawer();
 }
@@ -344,6 +350,11 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
                         form.picked.insert(c.id.clone());
                     }
                 }
+            }
+        }
+        Action::OnHovered(action) => {
+            if let Some(id) = s.hover.as_ref().map(|h| h.id.clone()) {
+                run_message(s, info, app, &id, *action);
             }
         }
         Action::Create => create(s),
@@ -1034,6 +1045,7 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
     let Some(message) = message else { return };
     let mine = message.sender == s.me;
     match action {
+        MsgAction::Hover | MsgAction::HoverInThread => {}
         MsgAction::More => {
             let at = beside(info);
             s.over = Over::Menu { of: MenuOf::Message(id.to_string()), at };

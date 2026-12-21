@@ -206,7 +206,7 @@ fn a_blocked_person_is_not_heard_in_a_channel_and_is_again_when_unblocked() {
 }
 
 #[test]
-fn a_long_list_builds_a_hundred_rows_however_long_it_is() {
+fn a_long_list_builds_some_dozen_rows_however_long_it_is() {
     let mut app = sample_app();
     assert_eq!(crate::e2e_ops::fill(&mut app, 10_000).map(|n| n > 10_000), Some(true));
     app.prepare();

@@ -228,6 +228,8 @@ pub struct ChatApp {
     pub thread: Option<String>,
     /// The message the list jumped to: it is lit.
     pub hit: Option<String>,
+    /// The message the pointer is on: the tools stand at it.
+    pub(crate) hover: Option<crate::tool_bar::Hover>,
     /// The message the keys are on; none: the last one.
     pub(crate) lit: Option<String>,
     /// The message the composer's text answers (it is quoted).
@@ -420,6 +422,7 @@ impl ChatApp {
             current: None,
             thread: None,
             hit: None,
+            hover: None,
             lit: None,
             quote: None,
             team: None,
@@ -603,6 +606,7 @@ impl ChatApp {
         self.current = Some(id.to_string());
         self.reading = Reading::Conversation;
         self.hit = None;
+        self.hover = None;
         self.lit = None;
         self.quote = None;
         self.over = Over::Nothing;
@@ -664,6 +668,10 @@ impl ChatApp {
     pub(crate) fn line_row(&self) -> Option<usize> {
         let log = self.current_log()?;
         let line = &self.line;
+        // nothing new: the list is not gone through for it
+        if log.unread(line, &self.me).count == 0 {
+            return None;
+        }
         log.top_level(limits::MAX_LISTED)
             .iter()
             .position(|m| (m.ts, m.id.as_str()) > (line.ts, line.id.as_str()) && m.sender != self.me && !m.deleted)
@@ -1213,6 +1221,7 @@ pub(crate) extern "C" fn on_list_scroll(mut data: RefAny, mut info: CallbackInfo
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<ChatApp>() else { return Update::DoNothing };
     let s = &mut *guard;
+    crate::tool_bar::hide(s, &mut info);
     // a list that is on its way to its end (`on_look`) is left alone until it is there
     if s.end_tries == 0 && tend_list(s, &app, &mut info) {
         Update::RefreshDom

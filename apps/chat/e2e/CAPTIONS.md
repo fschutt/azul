@@ -110,7 +110,7 @@ While a voice message is recorded the composer shows how loud and how long; it c
 
 ## chat_desktop_long_list
 
-A conversation with ten thousand messages more: a hundred rows are built, wherever the list is scrolled.
+A conversation with ten thousand messages more: some dozen rows are built, wherever the list is scrolled.
 
 1. Some screens up: the list is filled
 2. Further up

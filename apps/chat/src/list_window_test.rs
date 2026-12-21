@@ -14,7 +14,7 @@ fn sum(from: usize, to: usize) -> f32 {
 }
 
 #[test]
-fn a_list_opens_at_its_end_with_a_hundred_rows_at_most() {
+fn a_list_opens_at_its_end_with_some_dozen_rows() {
     let ids = ids(10_000);
     let mut w = ListWindow::at_end();
     w.fit(ids.len(), |i| ids[i].as_str(), |_| 50.0);

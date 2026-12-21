@@ -1,6 +1,6 @@
 //! The messages of the open conversation, the newest at the bottom. A run of one writer shares one name line, a new day has its line, and
-//! a red line stands over the first message the person has not read. While the pointer is on a message its tools stand at its corner; the
-//! rest is behind "more", behind the other mouse button and, on a phone, behind a long press.
+//! a red line stands over the first message the person has not read. While the pointer is on a message its tools stand at its corner
+//! (`tool_bar.rs`); the rest is behind "more", behind the other mouse button and, on a phone, behind a long press.
 //!
 //! Only the rows around what is seen are built (`list_window.rs`): one room over them and one under them stand for the others.
 
@@ -172,7 +172,8 @@ pub(crate) fn list(s: &ChatApp, app: &RefAny) -> Dom {
         );
         parts.push(div("c-pillbar", vec![pill]).with_css("bottom: 10px;"));
     }
-    div("c-talk", parts)
+    parts.extend(crate::tool_bar::bar(s, app, false));
+    div("c-talk", parts).with_callback(Events::Hover(HoverEventFilter::MouseLeave), app.clone(), crate::tool_bar::on_left)
 }
 
 /// Over the list when the first new message is above what is seen: it leads there, or reads everything.
@@ -229,12 +230,7 @@ fn spoken(s: &ChatApp, m: &Message, name: &str) -> String {
     format!("{name}, {time}: {said}")
 }
 
-fn msg_button(app: &RefAny, m: &Message, name: &str, key: &str, id: AzString, action: MsgAction) -> Dom {
-    look::icon_button_with(name, key, "", id, actions::msg_ref(app, &m.id, action), actions::on_message_action)
-}
-
-/// One message of the list or of the thread: the face and the name of the first of a run, the time of the others while the pointer is on
-/// them, the text, what hangs on it, its tools.
+/// One message of the list or of the thread: the face, the name and the time of the first of a run, the text, what hangs on it.
 pub(crate) fn message(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: Pane, index: usize) -> Dom {
     let name = s.shown_name(m);
     let thread = pane == Pane::Thread;
@@ -244,7 +240,7 @@ pub(crate) fn message(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: 
     let quotes = quote.is_some();
     said.extend(quote);
     if head {
-        let mut line = vec![words(&format!("c-name c-ink{}", tone_of(&m.sender)), name.as_str()), words("c-time", time.as_str())];
+        let mut line = vec![text(name.as_str()).with_class("c-name").with_class(format!("c-ink{}", tone_of(&m.sender))), text(time.as_str()).with_class("c-time")];
         if s.is_unsent(&m.id) {
             line.push(words("c-time", t("azchat-sending")));
         }
@@ -280,7 +276,7 @@ pub(crate) fn message(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: 
         let face = face(s.pictures.face(&m.sender), &name, &m.sender, 40);
         div("c-gut", vec![if quotes { face.with_css("margin-top: 22px;") } else { face }])
     } else {
-        div("c-gut", vec![words("c-late", time)])
+        div("c-gut", Vec::new())
     };
     let mut class = String::from("c-msg");
     if head {
@@ -291,13 +287,9 @@ pub(crate) fn message(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: 
     } else if m.mentions.contains(&s.me) && !m.deleted {
         class.push_str(" me");
     }
-    let mut parts = vec![gutter, div("c-said", said)];
     let live = !m.deleted && s.current_space().is_some_and(|sp| sp.state == azul_chat_core::space::SpaceState::Active);
-    if live && !s.phone {
-        parts.push(tools(s, app, m, thread, index));
-    }
     let id = if thread { ids::thread_row(index) } else { ids::message_row(index) };
-    let mut row = div(&class, parts).with_id(id).with_accessibility_info(AccessibilityInfo::named(spoken(s, m, &name), AccessibilityRole::ListItem));
+    let mut row = div(&class, vec![gutter, div("c-said", said)]).with_id(id).with_accessibility_info(AccessibilityInfo::named(spoken(s, m, &name), AccessibilityRole::ListItem));
     if live {
         let last = || s.current_log().and_then(|l| l.latest()).is_some_and(|last| last.id == m.id);
         let lit = !thread && s.lit.as_deref().map_or_else(last, |lit| lit == m.id);
@@ -309,26 +301,11 @@ pub(crate) fn message(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: 
             .with_callback(Events::Hover(HoverEventFilter::RightMouseUp), more.clone(), actions::on_message_action)
             .with_callback(Events::Hover(HoverEventFilter::LongPress), more, actions::on_message_action);
     }
+    if live && !s.phone {
+        let here = actions::msg_ref(app, &m.id, if thread { MsgAction::HoverInThread } else { MsgAction::Hover });
+        row = row.with_callback(Events::Hover(HoverEventFilter::MouseEnter), here, crate::tool_bar::on_row_entered);
+    }
     row
-}
-
-/// The tools at the corner of a message.
-fn tools(s: &ChatApp, app: &RefAny, m: &Message, thread: bool, index: usize) -> Dom {
-    let id = |tool: &str| ids::message_tool(thread, tool, index);
-    let mut all = vec![msg_button(app, m, "add_reaction", "azchat-tool-react", id("react"), MsgAction::ReactionPicker)];
-    if !thread {
-        all.push(msg_button(app, m, "reply", "azchat-tool-quote", id("quote"), MsgAction::Quote));
-        all.push(msg_button(app, m, "forum", "azchat-tool-reply", id("thread"), MsgAction::Thread));
-    }
-    if m.sender == s.me && m.call.is_none() && !m.text.is_empty() {
-        all.push(msg_button(app, m, "edit", "azchat-tool-edit", id("edit"), MsgAction::Edit));
-    }
-    all.push(msg_button(app, m, "more_horiz", "azchat-more", id("more"), MsgAction::More));
-    let open = match &s.over {
-        crate::over::Over::Menu { of: crate::over::MenuOf::Message(of), .. } | crate::over::Over::React { message: of, .. } => *of == m.id,
-        _ => false,
-    };
-    div(if open { "c-tools on" } else { "c-tools" }, all)
 }
 
 /// The line over an answer: whom and what it answers. A click goes there.

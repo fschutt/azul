@@ -285,7 +285,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_quote-12"
+        "selector": "#__azchat_tool-quote"
       },
       {
         "op": "wait_frame"

@@ -62,7 +62,9 @@ fn inside(s: &ChatApp, app: &RefAny, root: &Message) -> Vec<Dom> {
     for (m, p) in answers.iter().zip(plan.iter()) {
         rows.push(message(s, app, m, p.head, Pane::Thread, p.index + 1));
     }
-    let list = div("c-panelist flush", rows).with_id(ids::THREAD);
+    let mut talk = vec![div("c-panelist flush", rows).with_id(ids::THREAD)];
+    talk.extend(crate::tool_bar::bar(s, app, true));
+    let list = div("c-talk", talk).with_callback(crate::tool_bar::LEFT, app.clone(), crate::tool_bar::on_left);
     let field = field::lines(s, &s.thread_draft, AzString::from(t("azchat-thread-placeholder").as_str()), s.thread_height)
         .with_on_text_input(app.clone(), on_text as TextAreaOnTextInputCallbackType)
         .with_on_virtual_key_down(app.clone(), on_key as TextAreaOnVirtualKeyDownCallbackType)

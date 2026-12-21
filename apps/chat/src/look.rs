@@ -189,14 +189,13 @@ const SHEET: &str = r"
   font-size: 0.8125rem; font-weight: 600; color: $muted; background: $rail; }
 .c-barface { width: 18px; height: 18px; border-radius: 5px; margin-right: 8px; font-size: 0.5625rem; }
 .c-frame { display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px; }
-.c-ic { font-size: 20px; line-height: 1; color: $muted; }
+.c-ic { font-size: 20px; line-height: 1; }
 .c-ib { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 7px; flex-shrink: 0;
-  cursor: pointer; }
-.c-ib:hover { background: $picked; }
-.c-ib:hover .c-ic { color: $strong; }
-.c-ib.on .c-ic { color: $strong; }
-.c-ib.red .c-ic { color: $red; }
-.c-ib.lit .c-ic { color: $accent; }
+  cursor: pointer; color: $muted; }
+.c-ib:hover { background: $picked; color: $strong; }
+.c-ib.on { color: $strong; }
+.c-ib.red { color: $red; }
+.c-ib.lit { color: $accent; }
 .c-ib.small { width: 24px; height: 24px; border-radius: 5px; }
 .c-ib.small .c-ic { font-size: 18px; }
 .c-ib.idle { opacity: 0.45; }
@@ -220,13 +219,11 @@ const SHEET: &str = r"
 .c-mark.tall { top: 8px; height: 36px; }
 .c-team { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 14px; cursor: pointer;
   color: #ffffff; font-weight: 700; font-size: 1rem; }
-.c-team.plain { background: $column; }
-.c-team.plain:hover { background: $accent; }
-.c-team.plain:hover .c-ic { color: #ffffff; }
+.c-team.plain { background: $column; color: $muted; }
+.c-team.add { color: $green; }
+.c-team.plain:hover { background: $accent; color: #ffffff; }
 .c-team.plain .c-ic { font-size: 24px; }
-.c-team.home.on { background: $accent; }
-.c-team.home.on .c-ic { color: #ffffff; }
-.c-team.add .c-ic { color: $green; }
+.c-team.home.on { background: $accent; color: #ffffff; }
 .c-railcount { display: flex; height: 22px; box-sizing: border-box; padding: 2px; margin-top: 30px; margin-left: -20px; border-radius: 11px; background: $rail; flex-shrink: 0; }
 .c-railline { width: 32px; height: 2px; border-radius: 1px; background: $line; margin: 4px 0px; flex-shrink: 0; }
 
@@ -283,11 +280,11 @@ const SHEET: &str = r"
 .c-head { display: flex; flex-direction: row; align-items: center; height: 48px; flex-shrink: 0; padding: 0px 10px 0px 16px;
   border-bottom: 1px solid $line; min-width: 0px; }
 .c-headname { font-weight: 700; color: $strong; white-space: nowrap; }
-.c-headic { margin-right: 8px; }
+.c-headic { margin-right: 8px; color: $faint; }
 .c-topic { color: $muted; font-size: 0.8125rem; margin-left: 12px; padding-left: 12px; border-left: 1px solid $line; flex-grow: 1; flex-shrink: 1; }
 .c-headtools { display: flex; flex-direction: row; align-items: center; flex-shrink: 0; margin-left: 8px; }
 .c-search { display: flex; flex-direction: row; align-items: center; width: 172px; height: 28px; margin-left: 8px; padding: 0px 6px;
-  border-radius: 6px; background: $field; flex-shrink: 0; }
+  border-radius: 6px; background: $field; color: $muted; flex-shrink: 0; }
 .c-search .c-ic { font-size: 17px; }
 
 .c-talk { display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: 0px; min-height: 0px; position: relative; }
@@ -302,8 +299,6 @@ const SHEET: &str = r"
 .c-msg.me { background: $mention; border-left: 3px solid $mentionedge; padding-left: 13px; }
 .c-gut { width: 40px; margin-right: 14px; flex-shrink: 0; display: flex; justify-content: center; }
 .c-gut.side { justify-content: flex-start; }
-.c-late { font-size: 0.6875rem; color: $faint; padding-top: 3px; opacity: 0; }
-.c-msg:hover .c-late { opacity: 1; }
 .c-said { display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: 0px; align-items: flex-start; }
 .c-who { display: flex; flex-direction: row; align-items: baseline; }
 .c-name { font-weight: 600; font-size: 0.9375rem; }
@@ -330,11 +325,9 @@ const SHEET: &str = r"
 .c-newline { flex-grow: 1; height: 1px; background: $red; }
 .c-newtag { background: $red; color: #ffffff; font-size: 0.6875rem; font-weight: 700; border-radius: 5px; padding: 1px 6px; margin-left: 4px; }
 
-.c-tools { display: none; flex-direction: row; align-items: center; position: absolute; right: 18px; top: -13px; height: 34px; padding: 0px 2px;
+.c-tools { display: none; flex-direction: row; align-items: center; position: absolute; right: 26px; top: 0px; height: 34px; padding: 0px 2px;
   border-radius: 9px; background: $raised; border: 1px solid $line; box-shadow: 0px 2px 8px $shadow; }
-.c-msg:hover .c-tools { display: flex; }
-.c-tools.on { display: flex; }
-.c-msg:focus-visible .c-tools { display: flex; }
+.c-toolstime { font-size: 0.6875rem; color: $faint; padding: 0px 5px 0px 8px; }
 .c-msg:focus-visible { background: $hover; }
 .c-tools .c-ib { width: 30px; height: 28px; }
 .c-pills { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 4px; }
@@ -445,7 +438,7 @@ const SHEET: &str = r"
 .c-over.dim { background: $scrim; }
 .c-box { display: flex; flex-direction: column; position: absolute; padding: 6px; border-radius: 10px; background: $raised; border: 1px solid $line;
   box-shadow: 0px 6px 24px $shadow; }
-.c-item { display: flex; flex-direction: row; align-items: center; height: 34px; padding: 0px 10px; border-radius: 6px; cursor: pointer; font-size: 0.875rem; flex-shrink: 0; }
+.c-item { display: flex; flex-direction: row; align-items: center; color: $ink; height: 34px; padding: 0px 10px; border-radius: 6px; cursor: pointer; font-size: 0.875rem; flex-shrink: 0; }
 .c-item:hover { background: $picked; color: $strong; }
 .c-item .c-ic { font-size: 18px; margin-right: 10px; }
 .c-item.red { color: $red; }
