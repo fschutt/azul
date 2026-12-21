@@ -451,6 +451,7 @@ def planned(out):
     spec = policy()
     items = []
     for t in json.loads((out / "ingest.json").read_text())["tools"]:
+        t["version"] = store_version(t)
         label = f"{t['name']} {t['version']}"
         if not t["ok"]:
             print(f"skip {label}: its smoke test did not pass")
@@ -479,6 +480,15 @@ def patch_set_of(spec):
     """The patch set of the wasmer row: sha384 of the sha384 of each patch, one per line, in order (the key that store-join.py gives the artifacts)."""
     row = next((p for p in spec["tools"] if p["name"] == "wasmer"), {})
     return "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in row.get("patches", [])).encode()).hexdigest()
+
+
+def store_version(t):
+    """The version of a tool in the store. The engine has one for each set of patches (engines.<target>.store_version of tools.json), and says 7.6.0 of
+    itself in all of them: an azci from before asks for the version it knows and still finds the file that it pins."""
+    if t["name"] != "wasmer" or t.get("source") != "build":
+        return t["version"]
+    row = next((p for p in tools_spec()["tools"] if p["name"] == "wasmer"), {})
+    return row.get("engines", {}).get(t.get("target", TARGET), {}).get("store_version", t["version"])
 
 
 def check_engine(t, data):

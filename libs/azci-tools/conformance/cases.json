@@ -5209,13 +5209,7 @@
    "script": "echo a > f; exec 3< f; while read -r -u 3 l; do echo got $l; done; echo end",
    "want": 0,
    "programs": [],
-   "says": "got a\nend",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
-   "today": "keeps file descriptor 3 for itself",
-   "today_code": [
-    2,
-    127
-   ]
+   "says": "got a\nend"
   },
   {
    "id": "bash-return-after-a-substitution",
@@ -5386,13 +5380,7 @@
    "script": "echo a > l; ( while read -r x <&3; do echo got $x; done 3< l ); echo ok; exit 0",
    "want": 0,
    "programs": [],
-   "stdout": "got a\nok\n",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
-   "today": "keeps file descriptor 3 for itself",
-   "today_code": [
-    2,
-    127
-   ]
+   "stdout": "got a\nok\n"
   },
   {
    "id": "bash-procsub-leaves-a-server",
@@ -5507,10 +5495,7 @@
    "files": {
     "in.sh": "echo a > l\nx=$( ( cat <&3 ) 3< l )\n[ \"$x\" = a ]\n"
    },
-   "stdout": "",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
-   "today": "keeps file descriptor 3 for itself",
-   "today_code": 2
+   "stdout": ""
   },
   {
    "id": "bash-refused-descriptor-in-a-pipeline",
@@ -5526,10 +5511,7 @@
    "files": {
     "in.sh": "echo a > l\necho b | while read -r y; do while read -r x <&3; do echo $x; done 3< l; done\necho reached\n"
    },
-   "stdout": "a\nreached\n",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
-   "today": "keeps file descriptor 3 for itself",
-   "today_code": 2
+   "stdout": "a\nreached\n"
   },
   {
    "id": "bash-script-wait-n-finds-every-ended-job",
@@ -5586,9 +5568,7 @@
    ],
    "programs": [],
    "script": "read a <<X\n1\n2\nX\nread b <<X\nsecond\nX\n[ \"$a $b\" = '1 second' ]",
-   "want": 0,
-   "gap": "the second read gets the rest of the first here-document (engine: seek-pipe-espipe.patch and stdio-isatty.patch, not in the store engine of 15 December)",
-   "today_code": 1
+   "want": 0
   },
   {
    "id": "perl-system-status",
@@ -5606,10 +5586,7 @@
    "files": {
     "a.pl": "for my $n (0,1,2,127) { my $r = system('/bin/sh','-c',\"exit $n\"); print \"$n: r=$r exit=\", $?>>8, \" sig=\", $?&127, \"\\n\" }\n"
    },
-   "says": "127: r=32512 exit=127 sig=0",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: r=20224 exit=79 sig=0",
-   "today_code": 0
+   "says": "127: r=32512 exit=127 sig=0"
   },
   {
    "id": "perl-system-shell-string",
@@ -5627,10 +5604,7 @@
    "files": {
     "a.pl": "for my $n (0,1,2,127) { my $r = system(\"true; exit $n\"); print \"$n: r=$r exit=\", $?>>8, \"\\n\" }\n"
    },
-   "says": "127: r=32512 exit=127",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: r=20224 exit=79",
-   "today_code": 0
+   "says": "127: r=32512 exit=127"
   },
   {
    "id": "perl-system-signal",
@@ -5649,8 +5623,8 @@
     "a.pl": "for my $s (qw(TERM KILL ABRT)) { system('/bin/sh','-c',\"kill -$s \\$\\$; exit 9\"); print \"$s: exit=\", $?>>8, \" sig=\", $?&127, \"\\n\" }\n"
    },
    "says": "TERM: exit=0 sig=15\nKILL: exit=0 sig=9\nABRT: exit=0 sig=6",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "TERM: exit=79 sig=0\nKILL: exit=79 sig=0\nABRT: exit=79 sig=0",
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
+   "today": "TERM: exit=127 sig=0\nKILL: exit=127 sig=0\nABRT: exit=127 sig=0",
    "today_code": 0
   },
   {
@@ -5688,8 +5662,8 @@
     "a.pl": "for my $n (0,1,2,127) { my $o = `echo out$n; exit $n`; chomp $o; print \"$o exit=\", $?>>8, \"\\n\" }\nmy $o = `echo k; kill -TERM \\$\\$`; chomp $o; print \"$o sig=\", $?&127, \"\\n\";\n"
    },
    "says": "out127 exit=127\nk sig=15",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23); the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "out2 exit=2\nout127 exit=79\nk sig=0",
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
+   "today": "out127 exit=127\nk sig=0",
    "today_code": 0
   },
   {
@@ -5708,10 +5682,7 @@
    "files": {
     "a.pl": "for my $n (0,1,2,127) { open(my $f, '-|', '/bin/sh','-c',\"echo x; exit $n\") or die; my @l = <$f>; my $c = close($f) ? 1 : 0; print \"$n: lines=\", scalar(@l), \" close=$c exit=\", $?>>8, \"\\n\" }\n"
    },
-   "says": "127: lines=1 close=0 exit=127",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: lines=1 close=0 exit=79",
-   "today_code": 0
+   "says": "127: lines=1 close=0 exit=127"
   },
   {
    "id": "perl-exec-1",
@@ -5798,10 +5769,7 @@
    "files": {
     "a.pl": "$| = 1; for my $n (0,1,2,127) { my $p = fork; die unless defined $p; if (!$p) { exit $n } my $w = waitpid($p,0); print \"$n: same=\", ($w==$p?1:0), \" exit=\", $?>>8, \"\\n\" }\n"
    },
-   "says": "127: same=1 exit=127",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: same=1 exit=79",
-   "today_code": 0
+   "says": "127: same=1 exit=127"
   },
   {
    "id": "ninja-ok",
@@ -5873,10 +5841,7 @@
    "files": {
     "build.ninja": "rule r\n  command = no-such-command-x\n  description = R\nbuild o: r\n"
    },
-   "says": "FAILED: [code=127]",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "FAILED: [code=79]\nno-such-command-x: command not found",
-   "today_code": 79
+   "says": "FAILED: [code=127]"
   },
   {
    "id": "ninja-signal",
@@ -5895,9 +5860,9 @@
     "build.ninja": "rule r\n  command = kill -TERM $$$$\n  description = R\nbuild o: r\n"
    },
    "says": "interrupted by user",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "FAILED: [code=79]\nninja: build stopped: subcommand failed.",
-   "today_code": 79
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
+   "today": "FAILED: [code=127]",
+   "today_code": 127
   },
   {
    "id": "ninja-keep-going",
@@ -5933,10 +5898,7 @@
    "files": {
     "a.cmake": "foreach(n 0 1 2 127)\n  execute_process(COMMAND /bin/sh -c \"echo o${n}; exit ${n}\" OUTPUT_VARIABLE o RESULT_VARIABLE r OUTPUT_STRIP_TRAILING_WHITESPACE)\n  message(NOTICE \"${n}: ${r} ${o}\")\nendforeach()\n"
    },
-   "says": "127: 127 o127",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: 79 o127\n2: 2 o2",
-   "today_code": 0
+   "says": "127: 127 o127"
   },
   {
    "id": "cmake-execute-process-signal",
@@ -5955,8 +5917,8 @@
     "a.cmake": "execute_process(COMMAND /bin/sh -c \"kill -TERM $$\" RESULT_VARIABLE r)\nmessage(NOTICE \"r=${r}\")\n"
    },
    "says": "r=Subprocess terminated",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "r=79",
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
+   "today": "r=127",
    "today_code": 0
   },
   {
@@ -6252,8 +6214,8 @@
     "gawk"
    ],
    "says": "127 271",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23); the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "79 79",
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
+   "today": "127 127",
    "today_code": 0
   },
   {
@@ -6361,9 +6323,7 @@
    "files": {
     "configure.ac": "AC_INIT([probe],[1.0])\nAS_IF([sh -c 'exit 2'],[echo yes],[echo \"no $?\"])\nAC_CHECK_PROG([HAVE_X],[no-such-tool-x],[yes],[no])\nAS_IF([test \"$HAVE_X\" = no],[AC_MSG_ERROR([tool is missing],[7])])\nAC_OUTPUT\n"
    },
-   "says": "no 2",
-   "gap": "the engine refuses dup2 onto the fds 3 to 5, and every generated configure starts with exec 3>&2 (dup2-onto-preopen.patch, fork PR #13)",
-   "today": "2: Not supported"
+   "says": "no 2"
   },
   {
    "id": "postgres-initdb-single",
@@ -6631,9 +6591,7 @@
     "configure.ac": "AC_INIT([probe],[1.0])\nAC_CONFIG_FILES([out])\nAC_OUTPUT\n",
     "out.in": "name @PACKAGE_NAME@\n"
    },
-   "says": "name probe",
-   "gap": "the engine refuses dup2 onto the fds 3 to 5, and every generated configure starts with exec 3>&2 (dup2-onto-preopen.patch, fork PR #13)",
-   "today": "2: Not supported"
+   "says": "name probe"
   },
   {
    "id": "autoreconf-broken-automake",
@@ -6834,12 +6792,7 @@
    "script": "echo a | { [ ! -t 0 ] && echo pipe; }; [ ! -t 0 ] < /dev/null && echo null; { [ ! -t 1 ] && echo out >&2; } | cat",
    "want": 0,
    "programs": [],
-   "says": "pipe\nnull\nout",
-   "gap": "the engine calls every stdin and stdout a terminal (stdio-isatty.patch, fork PR #20)",
-   "today_code": [
-    0,
-    1
-   ]
+   "says": "pipe\nnull\nout"
   },
   {
    "id": "dash-script-on-stdin",

@@ -97,7 +97,7 @@ pub static BASE: [BasePackage; 2] = [
         tool: "azci-bash",
         package: "wasmer/bash",
         version: "1.0.26",
-        digest: "sha384:11f2bd55e90a64cfbf58dda205e46e47d87453f3b87b8f9363be7a1e262638ef7c32b1cce29f5a6899e64f8e57e1866d",
+        digest: "sha384:d795972e30f53684ceb1f63a9e215fa579f6aa4f94519b33225db88e3402f0414e6ff9b294c17f366b5ab68b6783cd57",
     },
     BasePackage {
         tool: "coreutils",

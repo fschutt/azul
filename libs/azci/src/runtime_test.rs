@@ -136,6 +136,14 @@ fn a_store_row_for_a_target_without_a_pin_is_refused_before_anything_is_fetched(
     let manifest = r#"{"tools": [{"name": "wasmer", "version": "7.6.0", "engines": {}}]}"#;
     let why = of_pinned(&store, &setup, "aarch64-apple-darwin", manifest).err().unwrap();
     assert_eq!(why, "no pinned engine for aarch64-apple-darwin: build one with azci (macOS build + upload)");
+    // an engine with a store version is asked for by it, and one without by the version of Wasmer
+    let manifest = |more: &str| format!(r#"{{"tools": [{{"name": "wasmer", "version": "7.6.0", "engines": {{"aarch64-apple-darwin": {{"sha384": "{}"{more}}}}}}}]}}"#, "cd".repeat(48));
+    let new = manifest(r#", "store_version": "7.6.0-p99""#);
+    assert_eq!(store_version_in(&new, "aarch64-apple-darwin"), "7.6.0-p99");
+    assert_eq!(of_pinned(&store, &setup, "aarch64-apple-darwin", &new).err().unwrap(), "the tool store has no Wasmer 7.6.0-p99 for aarch64-apple-darwin");
+    assert_eq!(store_version_in(&manifest(""), "aarch64-apple-darwin"), WASMER_VERSION);
+    let _ = fs::remove_dir_all(store.root.join("tools"));
+    let _ = fs::remove_dir_all(base.join("cache"));
     // nothing was laid out for it
     assert!(!store.root.join("tools").exists());
     assert!(!base.join("cache").exists());

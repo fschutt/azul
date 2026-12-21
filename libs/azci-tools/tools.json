@@ -212,7 +212,7 @@
       "binary": "release/wasmer",
       "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
       "engines": {
-        "x86_64-unknown-linux-gnu": { "size": 133336240, "sha384": "b0ebb7529ddacb2aa77bd8dde18ac3f62b16d9515bffaecf6243a6284f93400e4a455906211a3038463629066b3dd5f0", "patch_set": "sha384:10fc0183c3235ecfd15a6b8e8eeadc80f8089f271c300b61300924f0af73d59062fc1c90e56f243c7e344699449d8e35", "stale": true, "built_in_run": 49397929632, "regress_run": 49400371401 },
+        "x86_64-unknown-linux-gnu": { "size": 133324784, "sha384": "5a6bdf052a574903e78451c1811cae5dd0b8b00ff5eeaf5b671bad0a2bb355bb945623cab9653cffd9b967a4aa08a995", "patch_set": "sha384:3457438cbfb7dc00517b28e5d3f4889db08f466074478dd55ff84cb23eddb3d626c96ce577ec83ba21c497778eebfeb3", "store_version": "7.6.0-p23", "built_in_run": "vps2 T-engine 2026-12-21, commit 97e6a6f2d077", "regress_run": "vps3 T-lead 2026-12-22: conformance suite and the engine cases of regress/" },
         "aarch64-unknown-linux-gnu": { "size": 75781224, "sha384": "882eb5ff37c361e17959008fbcd6c3a7248bacbf543cb4299329770d9ccd36738de612db574938f6033cdc8b06409175", "patch_set": "sha384:10fc0183c3235ecfd15a6b8e8eeadc80f8089f271c300b61300924f0af73d59062fc1c90e56f243c7e344699449d8e35", "stale": true, "built_in_run": 49385372055, "regress_run": 49387206036 },
         "aarch64-apple-darwin": { "size": 116517600, "sha384": "750af6c76b3344d72e469e20e815d1c718e43810487056d7f9c37afba4ca45292aaaf0e98865dc4e5ccd7e796857f801", "patch_set": null, "stale": true, "note": "the engine row of 2026-12-12 with five of the ten patches (spawn-open-fd, host-hard-link, arm64-far-call, napi-thread-env-ids, napi-busy-thread); no build run is recorded for it" }
       },
