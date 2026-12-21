@@ -34,6 +34,10 @@
 //! scatter keeps one dot per occupied cell ([`thin_scatter`]). The pointer
 //! asks the FULL data: the nearest point by binary search on a sorted x.
 //!
+//! GAPS: a point whose y is not a number (`f64::NAN`) stands for a time
+//! nobody measured. A line and an area stop before it and begin again after
+//! it; the pointer and the keys pass over it.
+//!
 //! HOVER: the tooltip, the crosshair and one marker per series live in the
 //! plot's overlay from the start, hidden; the pointer moves them with
 //! `set_css_property` and rewrites the tip with `change_node_text` - a hover
@@ -2042,6 +2046,8 @@ mod math_tests {
 
 /// The least a plot is, in px, however small the chart.
 const MIN_PLOT_PX: f32 = 20.0;
+/// Half the length of the dash that stands for a point between two gaps.
+const LONE_POINT_PX: f32 = 1.5;
 /// Air around a pie inside its frame.
 const PIE_PAD: f32 = 8.0;
 /// An arc is drawn in steps of at most 3 degrees.
@@ -2369,19 +2375,58 @@ fn kept_px(points: &[ChartPoint], kept: &[usize], frame: &PlotFrame) -> Vec<SvgP
         .collect()
 }
 
+/// The kept points of a line in runs: a point whose y is no number, between
+/// two of them, ends one. Nobody measured there, and a line across it would
+/// say somebody did.
+fn runs<'a>(points: &[ChartPoint], kept: &'a [usize]) -> Vec<&'a [usize]> {
+    let is_gap = |from: usize, to: usize| {
+        points
+            .get(from + 1..to)
+            .is_some_and(|between| between.iter().any(|p| !p.y.is_finite()))
+    };
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..kept.len() {
+        if is_gap(kept[i - 1], kept[i]) {
+            out.push(&kept[start..i]);
+            start = i;
+        }
+    }
+    if start < kept.len() {
+        out.push(&kept[start..]);
+    }
+    out
+}
+
+/// The points of a run in px. A point between two gaps is a short dash:
+/// a line through one point would not be seen.
+fn run_px(points: &[ChartPoint], run: &[usize], frame: &PlotFrame) -> Vec<SvgPoint> {
+    let mut px = kept_px(points, run, frame);
+    if let [only] = px[..] {
+        px = alloc::vec![pt(only.x - LONE_POINT_PX, only.y), pt(only.x + LONE_POINT_PX, only.y)];
+    }
+    px
+}
+
 /// A series' line through its kept points (indices into `points`): one
-/// open ring, stroked.
+/// open ring for every run between two gaps, stroked.
 #[must_use]
 pub(crate) fn line_shape(
     points: &[ChartPoint],
     kept: &[usize],
     frame: &PlotFrame,
 ) -> SvgMultiPolygon {
-    shape_of(alloc::vec![ring(&kept_px(points, kept, frame), false)])
+    shape_of(
+        runs(points, kept)
+            .into_iter()
+            .map(|run| ring(&run_px(points, run, frame), false))
+            .collect(),
+    )
 }
 
 /// The area under a series' line, closed along the baseline at `base` px:
-/// one closed ring, filled with a wash of the series colour.
+/// one closed ring for every run between two gaps, filled with a wash of
+/// the series colour.
 #[must_use]
 pub(crate) fn area_shape(
     points: &[ChartPoint],
@@ -2389,14 +2434,15 @@ pub(crate) fn area_shape(
     frame: &PlotFrame,
     base: f32,
 ) -> SvgMultiPolygon {
-    let mut pts = kept_px(points, kept, frame);
-    if pts.len() < 2 {
-        return shape_of(Vec::new());
-    }
-    let (first, last) = (pts[0], pts[pts.len() - 1]);
-    pts.push(pt(last.x, base));
-    pts.push(pt(first.x, base));
-    shape_of(alloc::vec![ring(&pts, true)])
+    let under = |run: &[usize]| {
+        let mut pts = run_px(points, run, frame);
+        if let [first, .., last] = pts[..] {
+            pts.push(pt(last.x, base));
+            pts.push(pt(first.x, base));
+        }
+        ring(&pts, true)
+    };
+    shape_of(runs(points, kept).into_iter().map(under).collect())
 }
 
 /// A scatter's dots at its kept points, `radius` px each: closed rings,
@@ -5467,6 +5513,9 @@ mod chart_support_test;
 #[cfg(test)]
 #[path = "chart_time_test.rs"]
 mod chart_time_test;
+#[cfg(test)]
+#[path = "chart_gap_test.rs"]
+mod chart_gap_test;
 #[cfg(test)]
 #[path = "chart_guide_test.rs"]
 mod chart_guide_test;
