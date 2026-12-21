@@ -3582,6 +3582,118 @@
         ],
         "expect": "GNU gperf 3.3"
       }
+    },
+    {
+      "name": "wasix-nasm",
+      "version": "3.02",
+      "license": {
+        "spdx": "BSD-2-Clause",
+        "files": "LICENSE of the release",
+        "sha256": {
+          "LICENSE": "7436a7c46b6e4d969b41e1ce387885ae4ced25710662189ff2983665253729ac"
+        }
+      },
+      "needed_by": "CI jobs that build codecs and crypto libraries with assembly (ffmpeg, x264, libvpx, openssl, dav1d): NASM 3.02 (nasm.us, released 2026-06-28; upstream publishes no checksum, the sha256 is computed on the download) built by libs/azci-tools/nasm-wasix/build.sh into a tree (bin/nasm, bin/ndisasm) that the package mounts at /nasm",
+      "get": "build",
+      "source": {
+        "url": "https://www.nasm.us/pub/nasm/releasebuilds/3.02/nasm-3.02.tar.xz",
+        "sha256": "87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/nasm-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "nasm"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/nasm\"",
+        "version = \"3.2.0\"",
+        "description = \"NASM 3.02 as WebAssembly (WASIX), built from the release of nasm.us with wasixcc 0.4.7: nasm and ndisasm\"",
+        "",
+        "[fs]",
+        "\"/nasm\" = \"nasm\"",
+        "",
+        "[[module]]",
+        "name = \"nasm\"",
+        "source = \"nasm/bin/nasm\"",
+        "",
+        "[[command]]",
+        "name = \"nasm\"",
+        "module = \"nasm\"",
+        "runner = \"wasi\"",
+        "",
+        "[[module]]",
+        "name = \"ndisasm\"",
+        "source = \"nasm/bin/ndisasm\"",
+        "",
+        "[[command]]",
+        "name = \"ndisasm\"",
+        "module = \"ndisasm\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "nasm",
+        "ndisasm"
+      ],
+      "smoke": {
+        "entrypoint": "nasm",
+        "args": [
+          "-v"
+        ],
+        "expect": "NASM version 3.02"
+      }
+    },
+    {
+      "name": "wasix-re2c",
+      "version": "4.6",
+      "license": {
+        "spdx": "Public-Domain",
+        "files": "LICENSE of the release",
+        "sha256": {
+          "LICENSE": "a198b90b930ac528161193ec9f5537ecb5a9f569ec99c6130c95a12190936b36"
+        }
+      },
+      "needed_by": "build steps that generate lexers with re2c (PHP, Ninja, many parsers; php-src needs re2c to build from git): re2c 4.6 (github.com/skvadrik/re2c release, 2026-08-29, digest of the release asset) built by libs/azci-tools/re2c-wasix/build.sh into a tree (bin/re2c) that the package mounts at /re2c",
+      "get": "build",
+      "source": {
+        "url": "https://github.com/skvadrik/re2c/releases/download/4.6/re2c-4.6.tar.xz",
+        "sha256": "75bf2696445e831d0d44e0d9f2909eeffc18c09757f222b2fb025f7e59fe130b"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/re2c-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "re2c"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/re2c\"",
+        "version = \"4.6.0\"",
+        "description = \"re2c 4.6 as WebAssembly (WASIX), built from the release of skvadrik/re2c with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/re2c\" = \"re2c\"",
+        "",
+        "[[module]]",
+        "name = \"re2c\"",
+        "source = \"re2c/bin/re2c\"",
+        "",
+        "[[command]]",
+        "name = \"re2c\"",
+        "module = \"re2c\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "re2c"
+      ],
+      "smoke": {
+        "entrypoint": "re2c",
+        "args": [
+          "--version"
+        ],
+        "expect": "re2c 4.6"
+      }
     }
   ]
 }
