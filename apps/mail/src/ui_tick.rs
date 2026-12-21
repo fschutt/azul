@@ -62,6 +62,9 @@ pub(crate) struct Clock {
     /// Accounts whose secret the clock asked the keyring for already: once per run, so a locked
     /// keyring is not asked again every five minutes.
     asked: BTreeSet<String>,
+    /// Accounts whose Send / Receive the user's own Send needs now: mail waits in their Outbox for a
+    /// password only the keyring has.
+    wanted: Vec<String>,
     /// When each command on a server that runs now started (a move, a delete, a push of marks).
     running: Vec<Instant>,
 }
@@ -82,6 +85,7 @@ impl Clock {
             next_auto: now + FIRST_SYNC,
             next_account: 0,
             asked: BTreeSet::new(),
+            wanted: Vec::new(),
             running: Vec::new(),
         }
     }
@@ -94,6 +98,14 @@ impl Clock {
             self.dirty.push(entry);
         }
         self.marks_due = Some(now + MARKS_DELAY);
+    }
+
+    /// Send / Receive of `account` runs at the next tick that has nothing else on the server to wait for,
+    /// whether or not it reads the keyring: the user pressed Send.
+    pub(crate) fn want(&mut self, account: &str) {
+        if !self.wanted.iter().any(|a| a == account) {
+            self.wanted.push(account.to_string());
+        }
     }
 
     /// The watch saw `folder` of `account` change: it is brought up to date at the next tick that has
@@ -125,6 +137,11 @@ impl Clock {
         self.running.retain(|since| now.saturating_duration_since(*since) < COMMAND_LIMIT);
         if syncing || !self.running.is_empty() {
             return Tick::Nothing;
+        }
+        if !self.wanted.is_empty() {
+            return Tick::SendReceive {
+                account: self.wanted.remove(0),
+            };
         }
         if self.marks_due.is_some_and(|due| now >= due) {
             if !self.dirty.is_empty() {

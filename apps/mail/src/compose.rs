@@ -152,6 +152,12 @@ pub fn reply_fields(original: &MessageView, me: &str, all: bool) -> StartFields 
     };
     let to = keep(to);
     let cc = keep(cc);
+    // A note to oneself (or a Reply-To that is me) leaves nobody: the answer goes where it says.
+    let to = if to.is_empty() && cc.is_empty() {
+        split_addresses(&original.from)
+    } else {
+        to
+    };
     let (in_reply_to, references) = thread_of(original);
     StartFields {
         to: to.join(", "),
@@ -457,6 +463,50 @@ pub fn draft_mail(fields: &ComposeFields, attachments: Vec<Attachment>) -> Outgo
     }
 }
 
+/// What Send asks about before the mail goes: easy to forget, and not to be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendDoubt {
+    /// The subject is empty.
+    NoSubject,
+    /// The text speaks of an attachment and none is attached.
+    NoAttachment,
+}
+
+/// Words that say a file comes with the mail, in English and German (lower case).
+const ATTACHMENT_WORDS: &[&str] = &[
+    "attached", "attachment", "attachments", "enclosed", "anbei", "anhang", "angehängt", "angehängte",
+    "angehängten", "beigefügt", "beigefügte", "beigefügten",
+];
+
+/// The first doubt about sending `fields` with `attachments` files that is not in `accepted` (what the
+/// user sent anyway).
+#[must_use]
+pub fn send_doubt(fields: &ComposeFields, attachments: usize, accepted: &[SendDoubt]) -> Option<SendDoubt> {
+    let asked = |doubt: SendDoubt| !accepted.contains(&doubt);
+    if fields.subject.trim().is_empty() && asked(SendDoubt::NoSubject) {
+        return Some(SendDoubt::NoSubject);
+    }
+    if attachments == 0 && asked(SendDoubt::NoAttachment) && speaks_of_an_attachment(&fields.body) {
+        return Some(SendDoubt::NoAttachment);
+    }
+    None
+}
+
+/// Whether the user's own words name an attachment: not the quoted ones, nor what stands under the
+/// signature's mark or in a forwarded message.
+fn speaks_of_an_attachment(body: &RichTextDoc) -> bool {
+    let separator = t("azmail-forward-separator");
+    body.blocks
+        .iter()
+        .map(|block| (block.quote_depth, block.get_text().as_str().to_lowercase()))
+        .take_while(|(_, line)| line.trim_end() != "--" && line.trim() != separator.trim().to_lowercase())
+        .filter(|(depth, _)| *depth == 0)
+        .any(|(_, line)| {
+            line.split(|c: char| !c.is_alphanumeric())
+                .any(|word| ATTACHMENT_WORDS.contains(&word))
+        })
+}
+
 /// The media type of a file by its extension (`application/octet-stream` for anything unknown).
 pub fn mime_type_for(file_name: &str) -> &'static str {
     let extension = file_name
@@ -533,6 +583,25 @@ pub fn save_draft(
         }
     }
     Ok(filed)
+}
+
+/// The draft a message window has open, as the Drafts folder names it now. Send / Receive files a draft
+/// written here on the server and takes the server's copy with ITS UID: the draft is then the entry with
+/// the same Message-ID. Without this the old UID named nothing, and a sent mail stayed a draft, ready to
+/// be sent twice. `uid` as it is while its entry is there (or nothing better is).
+#[must_use]
+pub fn current_draft(store: &MailStore, uid: Option<u32>, message_id: &str) -> Option<u32> {
+    let uid = uid?;
+    // collapse-ok: an index that cannot be read stops the save and the delete that follow.
+    let index = read_drafts_index(store).unwrap_or_default();
+    if index.iter().any(|entry| entry.uid == uid) {
+        return Some(uid);
+    }
+    index
+        .iter()
+        .find(|entry| !message_id.is_empty() && entry.message_id == message_id)
+        .map(|entry| entry.uid)
+        .or(Some(uid))
 }
 
 /// Removes a draft (once it is sent): its file and its index line.
@@ -1105,3 +1174,7 @@ mod tests {
 #[cfg(test)]
 #[path = "compose_signature_test.rs"]
 mod compose_signature_test;
+
+#[cfg(test)]
+#[path = "compose_send_test.rs"]
+mod compose_send_test;

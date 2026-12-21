@@ -124,6 +124,11 @@ azmail-notice-outbox-waiting = Only messages marked “Not sent” can be remove
 azmail-notice-outbox-busy = Send/Receive is using the Outbox: try again in a moment.
 azmail-notice-outbox-remove-failed = A mail could not be removed from the Outbox: { $why }
 azmail-notice-select-first = Select a message first.
+azmail-notice-draft-open = This draft is already open in a message window.
+azmail-notice-recovered = { $count ->
+    [one] A message that was not saved is in Drafts.
+   *[other] { $count } messages that were not saved are in Drafts.
+ }
 azmail-error-download = Could not download this message: { $why }
 azmail-notice-marks-wait = The read and flag marks wait for the next Send/Receive: { $why }
 azmail-notice-keywords-not-set = The server did not take the mark: { $why }
@@ -559,6 +564,11 @@ azmail-compose-insert-link = Insert Link
 azmail-compose-save-question = Do you want to save changes to this message?
 azmail-compose-save-question-detail = A saved message is kept in Drafts.
 azmail-compose-dont-save = Don't Save
+azmail-compose-ask-no-subject = Send without a subject?
+azmail-compose-ask-no-subject-detail = The subject line is empty.
+azmail-compose-ask-no-attachment = Send without an attachment?
+azmail-compose-ask-no-attachment-detail = The text mentions an attachment, but none is attached.
+azmail-compose-send-anyway = Send Anyway
 azmail-compose-attached = Attached:
 azmail-compose-remove = Remove
 azmail-compose-body = Message body
@@ -689,6 +699,11 @@ azmail-ask-delete-all = { $count ->
  }
 azmail-ask-delete-all-to-trash = They move to the Trash.
 azmail-ask-delete-all-for-good = They are deleted for good.
+azmail-ask-delete-chosen = { $count ->
+    [one] Delete this message for good?
+   *[other] Delete these { $count } messages for good?
+ }
+azmail-ask-delete-chosen-detail = This cannot be undone.
 azmail-ask-button-delete = Delete
 azmail-ask-folder-name = Name (write Work/2027 for a folder inside Work):
 azmail-ask-new-folder = New folder
@@ -699,11 +714,6 @@ azmail-notice-folder-has-a-task = The Inbox, Sent, Drafts, Trash, Junk and Archi
 azmail-notice-folder-is-empty = The folder is empty.
 azmail-notice-folder-made = Folder made
 azmail-notice-folder-not-made = Could not make the folder: { $why }
-azmail-ask-delete-chosen = { $count ->
-    [one] Delete this message for good?
-   *[other] Delete these { $count } messages for good?
- }
-azmail-ask-delete-chosen-detail = This cannot be undone.
 azmail-notice-folder-renamed = Folder renamed
 azmail-notice-folder-not-renamed = Could not rename the folder: { $why }
 azmail-notice-folder-deleted = Folder deleted
