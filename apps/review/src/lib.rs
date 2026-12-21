@@ -72,6 +72,7 @@ pub mod agent_window;
 pub mod column;
 pub mod companion_cmd;
 pub mod companion_io;
+pub mod companion_key;
 pub mod companion_pen;
 pub mod companion_plug;
 pub mod companion_store;

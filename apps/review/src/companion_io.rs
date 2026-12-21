@@ -1,7 +1,8 @@
 //! The companion's file, read and written on a Thread of its own so that the window never waits for a disk: what is kept at the start
 //! (a few hundred bytes: the switch, the key, the paired phones) and what a change of it writes.
 //!
-//! The file holds a secret (this computer's key) and the list of who may command it, so it is written for the user only: the folders
+//! The file holds the list of who may command this computer, so it is written for the user only (this computer's key is in the
+//! keyring, `companion_key`): the folders
 //! this makes are `0700` and the file `0600` (on a system that has such modes), through a file of its own beside it that is renamed
 //! over it, so that a crash leaves the old file or the new one, never half of one. The same shape as `whiteboard_io`'s Threads (a
 //! Thread given a job, a write-back with the answer in an `Option` that the UI thread takes out whole).
@@ -16,7 +17,9 @@ use azul::{
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
 
-use crate::companion_store::MAX_FILE_BYTES;
+use azul_storage::keyring::KeyringStore;
+
+use crate::{companion_key, companion_store::MAX_FILE_BYTES};
 
 /// What reading the file came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +102,32 @@ fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
 }
 
+/// [`look`], with this computer's key from the keyring in the text. A key that an earlier version kept in the file moves there.
+#[must_use]
+pub fn look_with_key(ring: &dyn KeyringStore, path: &Path) -> Loaded {
+    let seen = look(path);
+    let Some(text) = &seen.text else { return seen };
+    match companion_key::fill_in(ring, path, text) {
+        Ok((text, back)) => {
+            // the key is in the keyring now: the file loses it, and a write that fails is tried again at the next start
+            let problem = back.and_then(|back| write_private(path, back.as_bytes()).err());
+            Loaded { text: Some(text), problem }
+        }
+        Err((text, why)) => Loaded { text: Some(text), problem: Some(why) },
+    }
+}
+
+/// [`write_private`] of the companion's text without this computer's key, which goes to the keyring.
+///
+/// # Errors
+/// The keyring did not take the key (the rest is written), or what the file system said.
+pub fn write_without_key(ring: &dyn KeyringStore, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "the companion's file is not text".to_string())?;
+    let (text, kept) = companion_key::take_out(ring, path, look(path).text.as_deref(), text);
+    write_private(path, text.as_bytes())?;
+    kept
+}
+
 // ---- the Threads
 
 struct LoadInit {
@@ -110,7 +139,7 @@ extern "C" fn load_worker(mut init: RefAny, mut sender: ThreadSender, _receiver:
     let Some((path, on_done)) = init.downcast_mut::<LoadInit>().and_then(|mut i| Some((i.path.take()?, i.on_done))) else {
         return;
     };
-    let answer = look(&path);
+    let answer = look_with_key(companion_key::ring().as_ref(), &path);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_done, RefAny::new(Some(answer)))));
 }
 
@@ -141,7 +170,7 @@ extern "C" fn save_worker(mut init: RefAny, mut sender: ThreadSender, _receiver:
     let Some(((path, bytes), on_done)) = init.downcast_mut::<SaveInit>().and_then(|mut i| Some((i.job.take()?, i.on_done))) else {
         return;
     };
-    let answer = Saved { error: write_private(&path, &bytes).err() };
+    let answer = Saved { error: write_without_key(companion_key::ring().as_ref(), &path, &bytes).err() };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_done, RefAny::new(Some(answer)))));
 }
 
