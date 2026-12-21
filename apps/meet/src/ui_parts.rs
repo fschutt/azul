@@ -76,7 +76,7 @@ pub(crate) static STAGE_GROUND: Ground = Ground {
     line: "#43474d",
     field: "#33363b",
     ink: INK,
-    bars: "scrollbar-color: #5c6167 #1f2226;",
+    bars: "scrollbar-color: #5c6167 #1f2226; -azul-scrollbar-button: #1f2226;",
 };
 
 impl Ground {
@@ -312,7 +312,8 @@ pub(crate) const PANEL: &str = "#1f2226";
 
 /// The plate of a menu.
 pub(crate) const MENU_CSS: &str = "display: flex; flex-direction: column; box-sizing: border-box; padding: 8px 0px; border-radius: \
-     16px; background: #26292d; color: #eceef0; box-shadow: 0px 8px 28px rgba(0, 0, 0, 0.5); overflow-y: auto; scrollbar-color: #5c6167 #26292d;";
+     16px; background: #26292d; color: #eceef0; box-shadow: 0px 8px 28px rgba(0, 0, 0, 0.5); overflow-y: auto; scrollbar-color: #5c6167 #26292d; \
+     -azul-scrollbar-button: #26292d;";
 
 /// A title in a menu.
 #[must_use]
