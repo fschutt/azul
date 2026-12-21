@@ -220,11 +220,23 @@ diff --git a/src/net/tcpsockopt_unix.go b/src/net/tcpsockopt_unix.go
  
  package net
  
+diff --git a/src/os/exec/lookpath.go b/src/os/exec/lookpath.go
+--- a/src/os/exec/lookpath.go
++++ b/src/os/exec/lookpath.go
+@@ -24,7 +24,7 @@ package exec
+ //   - On Plan 9, LookPath consults the path environment variable.
+ //     If file begins with "/", "#", "./", or "../", it is tried
+ //     directly and the path is not consulted.
+-//   - On Wasm, LookPath always returns an error.
++//   - On js/wasm, LookPath always returns an error.
+ func LookPath(file string) (string, error) {
+ 	return lookPath(file)
+ }
 diff --git a/src/os/exec/lp_wasip1.go b/src/os/exec/lp_wasip1.go
 new file mode 100644
 --- /dev/null
 +++ b/src/os/exec/lp_wasip1.go
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,74 @@
 +// Copyright 2010 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -255,15 +267,7 @@ new file mode 100644
 +	return nil // WASI has no permission bits
 +}
 +
-+// LookPath searches for an executable named file in the
-+// directories named by the PATH environment variable.
-+// If file contains a slash, it is tried directly and the PATH is not consulted.
-+// Otherwise, on success, the result is an absolute path.
-+//
-+// In older versions of Go, LookPath could return a path relative to the current directory.
-+// As of Go 1.19, LookPath will instead return that path along with an error satisfying
-+// [errors.Is](err, [ErrDot]). See the package documentation for more details.
-+func LookPath(file string) (string, error) {
++func lookPath(file string) (string, error) {
 +	// NOTE(rsc): I wish we could use the Plan 9 behavior here
 +	// (only bypass the path if file begins with / or ./ or ../)
 +	// but that would not match all the Unix shells.
@@ -445,7 +449,7 @@ new file mode 100644
 diff --git a/src/runtime/lock_wasip1.go b/src/runtime/lock_wasip1.go
 --- a/src/runtime/lock_wasip1.go
 +++ b/src/runtime/lock_wasip1.go
-@@ -90,18 +90,24 @@ func notetsleepg(n *note, ns int64) bool {
+@@ -92,18 +92,24 @@ func notetsleepg(n *note, ns int64) bool {
  		throw("notetsleepg on g0")
  	}
  
@@ -476,7 +480,7 @@ diff --git a/src/runtime/lock_wasip1.go b/src/runtime/lock_wasip1.go
  	}
  }
  
-@@ -110,6 +116,3 @@ func beforeIdle(int64, int64) (*g, bool) {
+@@ -112,6 +118,3 @@ func beforeIdle(int64, int64) (*g, bool) {
  }
  
  func checkTimeouts() {}

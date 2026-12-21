@@ -516,7 +516,8 @@ def patch_modules(t, folder, work, go, env):
             for name in files:
                 os.chmod(os.path.join(root, name), 0o644)
         apply_patches(t, copy, [m])
-        ask("mod", "edit", f"-replace={m['module']}@{m['version']}={copy}", str(modfile))
+        # the program carries this path: a relative one gives the same bytes on every machine
+        ask("mod", "edit", f"-replace={m['module']}@{m['version']}={os.path.relpath(copy, folder)}", str(modfile))
     return [f"-modfile={modfile}"]
 
 

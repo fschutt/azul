@@ -96,6 +96,8 @@ assert calls[0].endswith("PROXY=https://proxy.golang.org") and calls[2].endswith
 overlay = {"repo": pins["source_url"], "ref": "go1.25.5", "commit": None}
 assert got["a"]["provenance"] == {"base": {"repo": source.as_uri(), "ref": "v1.0.0", "commit": commit, "overlay": overlay}, "patches": [std]}, got["a"]["provenance"]
 assert got["b"]["provenance"]["patches"] == [own, std], got["b"]["provenance"]
+proof = {n: {"sha384": "sha384:" + hashlib.sha384((out / got[n]["file"]).read_bytes()).hexdigest(), "proven": True, "cases": {}} for n in "ab"}
+(out / "conformance.json").write_text(json.dumps({"tools": proof}))  # upload.py asks for the record of the conformance suite; that one is not the matter here
 identity = work / "policy.json"
 identity.write_text(json.dumps({"default": "identity", "kinds": {}}))
 env = {k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}

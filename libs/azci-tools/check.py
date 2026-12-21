@@ -320,6 +320,14 @@ for t in archived:
         fail(f"{label}: released {found}, {age} days ago: younger than {FLOOR_DAYS} days, and cooldown-approved.toml has no entry for {t['name']} {t.get('version')} {sha[:12]}")
 print(f"tools.json: {len(archived) - len(undated)} archives with a release date past the {FLOOR_DAYS}-day floor or approved; {len(undated)} without a date in the row: {', '.join(undated) or 'none'}")
 
+if go_pins:  # the Go release that builds the go rows keeps the same floor
+    try:
+        go_age = (today - datetime.date.fromisoformat(go_pins.get("released", ""))).days
+        if go_age < FLOOR_DAYS:
+            fail(f"tools.json go_build: Go {go_pins.get('version')} was released {go_age} days ago: younger than {FLOOR_DAYS} days")
+    except ValueError:
+        fail(f"tools.json go_build: released {go_pins.get('released')!r} is not a date")
+
 r = subprocess.run([sys.executable, str(here / "regress" / "gen_tool_cases.py"), "--check"], capture_output=True, text=True)
 if r.returncode:
     fail("gen_tool_cases.py --check: " + r.stdout.strip().replace("\n", "; "))

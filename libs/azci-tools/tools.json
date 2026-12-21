@@ -39,22 +39,22 @@
     "cpanm_checked_against": "the release API of metacpan and the CHECKSUMS file of the author on cpan.metacpan.org"
   },
   "go_build": {
-    "version": "1.25.5",
-    "released": "2025-12-02",
+    "version": "1.27.5",
+    "released": "2026-12-08",
     "license": "BSD-3-Clause",
-    "source_url": "https://go.dev/dl/go1.25.5.src.tar.gz",
-    "source_sha256": "22a5fd0a91efcd28a1b0537106b9959b2804b61f59c3758b51e8e5429c1a954f",
-    "linux_amd64_url": "https://go.dev/dl/go1.25.5.linux-amd64.tar.gz",
-    "linux_amd64_sha256": "9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b",
-    "linux_aarch64_url": "https://go.dev/dl/go1.25.5.linux-arm64.tar.gz",
-    "linux_aarch64_sha256": "b00b694903d126c588c378e72d3545549935d3982635ba3f7a964c9fa23fe3b9",
-    "darwin_arm64_url": "https://go.dev/dl/go1.25.5.darwin-arm64.tar.gz",
-    "darwin_arm64_sha256": "bed8ebe824e3d3b27e8471d1307f803fc6ab8e1d0eb7a4ae196979bd9b801dd3",
+    "source_url": "https://go.dev/dl/go1.27.5.src.tar.gz",
+    "source_sha256": "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779",
+    "linux_amd64_url": "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
+    "linux_amd64_sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+    "linux_aarch64_url": "https://go.dev/dl/go1.27.5.linux-arm64.tar.gz",
+    "linux_aarch64_sha256": "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb",
+    "darwin_arm64_url": "https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz",
+    "darwin_arm64_sha256": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0",
     "checked_against": "the download list of go.dev (https://go.dev/dl/?mode=json&include=all)",
     "patches": [
       {
         "file": "libs/azci-tools/go-wasip1/0001-wasix-std.patch",
-        "sha384": "fbf2983ba314d0ee7b51be66e04f0d324ee1e839148f926ba77c9237fddf894184f027fb9a0949fe35ec04fc20d7fdd6",
+        "sha384": "95518edfe2a5ae8daa12073ec5408e8bd048dee8c2710bbf5279846179830ef5d18f658c803f38af0dfb833d19a4b2ff",
         "upstream": null,
         "why": "The standard library of Go has no child processes, no pipes and no outgoing sockets on wasip1. The patch adds them on the calls of WASIX. It started from the sources in the package icedcoffee/go 1.25.8 (BSD-3-Clause) and corrects them: the exit status of a child was always 0, cmd.Dir was ignored, an argument with a newline became two, a wait for a child stopped every goroutine, a program that waits for signals read no pipe, sockets were blocking and had no address, and debug text went to stdout."
       }
@@ -3796,7 +3796,7 @@
     },
     {
       "name": "wasix-yq",
-      "version": "4.53.6",
+      "version": "4.54.3",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -3804,13 +3804,13 @@
           "LICENSE": "697db34dabb21562fe84487a2ccd031fbd45382b89c2cbdec8ef31682c486040"
         }
       },
-      "needed_by": "workflows that read or edit YAML, JSON, TOML and XML files in a step: yq in the engine (4.54 needs Go 1.26, the pinned Go is 1.25.5)",
+      "needed_by": "workflows that read or edit YAML, JSON, TOML and XML files in a step: yq in the engine (4.55.1 is too young for the cooldown)",
       "why": "The engine says that a pipe is a terminal until fschutt/wasmer#20 is in it, so yq writes colour codes into piped output: a step sets NO_COLOR=1, as the smoke does (ledger L-STDIO-ISATTY).",
       "get": "build",
       "base": {
         "repo": "https://github.com/mikefarah/yq",
-        "ref": "v4.53.6",
-        "commit": "c14f446382944492701b16c1ddb48bb9dbe683e3"
+        "ref": "v4.54.3",
+        "commit": "f2944b823f84906a127dbd29e4c2a3e60c4e550e"
       },
       "go": {
         "package": ".",
@@ -3867,7 +3867,7 @@
     },
     {
       "name": "wasix-shfmt",
-      "version": "3.13.1",
+      "version": "3.15.0",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -3875,17 +3875,17 @@
           "LICENSE": "ce63850f77649f00d1394045e2794ffb09a5596beabac51c9548edd958845d7c"
         }
       },
-      "needed_by": "repositories that check the format of their shell scripts (shfmt -d): shfmt in the engine (3.14 needs Go 1.26)",
+      "needed_by": "repositories that check the format of their shell scripts (shfmt -d): shfmt in the engine",
       "get": "build",
       "base": {
         "repo": "https://github.com/mvdan/sh",
-        "ref": "v3.13.1",
-        "commit": "2f3f5e36d9b0f8f14c998d50aa20a28832205ae8"
+        "ref": "v3.15.0",
+        "commit": "967d10da4ad3279b595dfe8cb514839b2c443314"
       },
       "go": {
         "package": "./cmd/shfmt",
         "flags": [
-          "-ldflags=-s -w -X main.version=v3.13.1"
+          "-ldflags=-s -w -X main.version=v3.15.0"
         ]
       },
       "smoke": {
@@ -3899,7 +3899,7 @@
     },
     {
       "name": "wasix-gofumpt",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -3908,29 +3908,29 @@
           "LICENSE.google": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
         }
       },
-      "needed_by": "Go projects that check their format with gofumpt as a CI step (0.12 needs Go 1.26)",
+      "needed_by": "Go projects that check their format with gofumpt as a CI step",
       "get": "build",
       "base": {
         "repo": "https://github.com/mvdan/gofumpt",
-        "ref": "v0.11.0",
-        "commit": "5dca7d819315c5c6338d290ad2e7847f07438693"
+        "ref": "v0.12.0",
+        "commit": "3e07e7e70ac93761d8e79ca0083a19e3d59f753d"
       },
       "go": {
         "package": ".",
         "flags": [
-          "-ldflags=-s -w -X main.version=v0.11.0"
+          "-ldflags=-s -w -X main.version=v0.12.0"
         ]
       },
       "smoke": {
         "args": [
           "-version"
         ],
-        "expect": "v0.11.0 (go1.25.5)"
+        "expect": "v0.12.0 (go1.27.5)"
       }
     },
     {
       "name": "wasix-go",
-      "version": "1.25.5",
+      "version": "1.27.5",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "LICENSE and PATENTS of the release, in the package as /goroot/LICENSE and /goroot/PATENTS"
@@ -3978,7 +3978,7 @@
       "manifest": [
         "[package]",
         "name = \"azlin/go\"",
-        "version = \"1.25.5\"",
+        "version = \"1.27.5\"",
         "description = \"Go\"",
         "license = \"BSD-3-Clause\"",
         "entrypoint = \"go\"",
@@ -4054,7 +4054,7 @@
     },
     {
       "name": "wasix-staticcheck",
-      "version": "2026.1",
+      "version": "2026.2.2",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -4063,13 +4063,13 @@
           "LICENSE-THIRD-PARTY": "3e7ed5dc00f1b3518b99284123bfc3e3c65b82c62988c0dcda5c86c13d913f7c"
         }
       },
-      "needed_by": "Go projects that run staticcheck as a CI step (2026.2 needs Go 1.26; the store go is 1.25.5)",
+      "needed_by": "Go projects that run staticcheck as a CI step",
       "why": "It starts `go list` to load the packages. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders.",
       "get": "build",
       "base": {
         "repo": "https://github.com/dominikh/go-tools",
-        "ref": "2026.1",
-        "commit": "ff63afafc529279f454e02f1d060210bd4263951"
+        "ref": "2026.2.2",
+        "commit": "54455593555daf6bfcf3c480faaada7de3145357"
       },
       "patches": [
         {
@@ -4089,12 +4089,12 @@
         "args": [
           "-version"
         ],
-        "expect": "2026.1 (v0.7.0)"
+        "expect": "2026.2.2 (0.8.2)"
       }
     },
     {
       "name": "wasix-govulncheck",
-      "version": "1.7.0",
+      "version": "1.10.0",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -4102,13 +4102,13 @@
           "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       },
-      "needed_by": "Go projects that check their dependencies against the Go vulnerability database as a CI step (1.8 needs Go 1.26)",
+      "needed_by": "Go projects that check their dependencies against the Go vulnerability database as a CI step (1.11.0 is too young for the cooldown)",
       "why": "It starts `go list` and reads https://vuln.go.dev, or a copy of the database with -db=file://<folder>. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders.",
       "get": "build",
       "base": {
         "repo": "https://github.com/golang/vuln",
-        "ref": "v1.7.0",
-        "commit": "617f44b718537dccdea1915395650e0529e3b72e"
+        "ref": "v1.10.0",
+        "commit": "ef4cb2f7cae47fe3e21fc596455f694951867b29"
       },
       "go": {
         "package": "./cmd/govulncheck",
@@ -4125,7 +4125,7 @@
     },
     {
       "name": "wasix-goimports",
-      "version": "0.49.0",
+      "version": "0.53.0",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -4133,12 +4133,12 @@
           "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       },
-      "needed_by": "Go projects that check their imports and format with goimports as a CI step (0.50 needs Go 1.26)",
+      "needed_by": "Go projects that check their imports and format with goimports as a CI step (0.54.0 is too young for the cooldown)",
       "get": "build",
       "base": {
         "repo": "https://github.com/golang/tools",
-        "ref": "v0.49.0",
-        "commit": "18332fec72972efbb8ab9881984fec2d8cfc2b58"
+        "ref": "v0.53.0",
+        "commit": "611c7a41af35fc968bbb59e3b70933d90a04624c"
       },
       "go": {
         "package": "./cmd/goimports",
@@ -4203,7 +4203,7 @@
     },
     {
       "name": "wasix-golangci-lint",
-      "version": "2.12.2",
+      "version": "2.15.0",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "the licence files of the tag",
@@ -4211,13 +4211,13 @@
           "LICENSE": "8b1ba204bb69a0ade2bfcf65ef294a920f6bb361b317dba43c7ef29d96332b9b"
         }
       },
-      "needed_by": "Go projects that run golangci-lint as a CI step (2.13 needs Go 1.26; the store go is 1.25.5)",
+      "needed_by": "Go projects that run golangci-lint as a CI step (2.16.0 is too young for the cooldown)",
       "why": "It starts `go list` to load the packages. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders. Two runs at the same time need a GOLANGCI_LINT_CACHE each: the engine has no file locks.",
       "get": "build",
       "base": {
         "repo": "https://github.com/golangci/golangci-lint",
-        "ref": "v2.12.2",
-        "commit": "c0d3ddc9cf3faa61a4e378e879ece580256d76e5"
+        "ref": "v2.15.0",
+        "commit": "25c5369a93aacb8cccea0d46e1569ca4a194564d"
       },
       "module_patches": [
         {
@@ -4230,8 +4230,8 @@
         },
         {
           "module": "github.com/rogpeppe/go-internal",
-          "version": "v1.14.1",
-          "file": "libs/azci-tools/golangci-lint/patches/go-internal-1.14.1-no-file-locks-on-wasip1.patch",
+          "version": "v1.16.0",
+          "file": "libs/azci-tools/golangci-lint/patches/go-internal-1.16.0-no-file-locks-on-wasip1.patch",
           "sha384": "92b7057a727d0db7aec8abcbfd54477192e6e8e866046540e3a4f14ba54f41ff37f64353b3d95f8695ae337602c92065",
           "upstream": null,
           "why": "it returns an error where the system has no file locks, and golangci-lint then ended a run without findings with exit 7 (cache close: Lock trim.txt). A lock is taken as given, as in the go command."
@@ -4248,14 +4248,14 @@
       "go": {
         "package": "./cmd/golangci-lint",
         "flags": [
-          "-ldflags=-s -w -X main.version=2.12.2 -X main.commit=c0d3ddc9 -X main.date=2026-05-06"
+          "-ldflags=-s -w -X main.version=2.15.0 -X main.commit=25c5369a -X main.date=2026-10-16"
         ]
       },
       "smoke": {
         "args": [
           "--version"
         ],
-        "expect": "golangci-lint has version 2.12.2"
+        "expect": "golangci-lint has version 2.15.0"
       }
     }
   ]
