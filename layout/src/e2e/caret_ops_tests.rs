@@ -210,3 +210,31 @@ fn a_word_step_starts_at_the_end_of_typing() {
     }
     let _ = played(&serde_json::from_value(test).expect("a scenario"));
 }
+
+/// A key that moves the caret shows it for a whole period of the blink, also when it was pressed in the
+/// dark half of it.
+#[test]
+fn a_key_that_moves_the_caret_shows_it() {
+    let waits = |n: usize| {
+        (0..n).flat_map(|_| {
+            [serde_json::json!({ "op": "wait", "ms": 100 }), serde_json::json!({ "op": "wait_frame" })]
+        })
+    };
+    let press = |key: &str| {
+        [
+            serde_json::json!({ "op": "key_down", "key": key }),
+            serde_json::json!({ "op": "wait_frame" }),
+            serde_json::json!({ "op": "key_up", "key": key }),
+        ]
+    };
+    let shown = |steps: Vec<serde_json::Value>| {
+        let runner = played(&self::steps(&["'abc"], serde_json::Value::Array(steps)));
+        runner.layout_window.text_edit_manager.blink.is_visible
+    };
+    let dark: Vec<_> = waits(7).collect();
+    assert!(!shown(dark.clone()), "premise: 700 ms after the typing the caret is dark");
+    for key in ["Left", "Backspace"] {
+        let steps: Vec<_> = dark.iter().cloned().chain(press(key)).chain(waits(3)).collect();
+        assert!(shown(steps), "300 ms after {key}");
+    }
+}

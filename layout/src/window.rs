@@ -20232,9 +20232,19 @@ impl LayoutWindow {
         target: DomNodeId,
         op: &azul_core::events::SelectionOp,
     ) -> bool {
+        let primary = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
+        // A key that moves the caret or deletes at it shows it, as typing does: an arrow pressed in
+        // the dark half of the blink moved a caret nobody saw. Set before the op, which builds the
+        // list; a key that did nothing leaves the blink alone, for its list shows the old phase.
+        let blink = primary.then(|| self.text_edit_manager.blink.clone());
+        if primary && self.text_edit_manager.has_active_editing() {
+            self.text_edit_manager.blink.reset_blink_on_input(Instant::now());
+        }
         let applied = self.apply_selection_op_for_seat_unrevealed(seat_id, target, op);
-        if applied && seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.request_session_reveal();
+        match blink {
+            Some(blink) if !applied => self.text_edit_manager.blink = blink,
+            Some(_) => self.request_session_reveal(),
+            None => {}
         }
         applied
     }
