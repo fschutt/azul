@@ -1181,6 +1181,11 @@ fn hide_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     };
     let mut renamed = 0;
     for entry in entries {
+        // The trash is found by its name: shown under another one, every delete in it is lost to
+        // Restore and to Undo.
+        if fileops::is_in_trash(&entry.key) {
+            continue;
+        }
         let name = if unhide {
             entry.name.trim_start_matches('.').to_string()
         } else if entry.is_hidden() {
@@ -1398,6 +1403,13 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
         return Update::DoNothing;
     }
     if s.renaming.is_some() {
+        // The field lost the keyboard with a name that was refused: Escape gives the name up from
+        // anywhere, or the window would take no key until the field is clicked again.
+        if command == Command::Escape {
+            s.renaming = None;
+            info.prevent_default();
+            return Update::RefreshDom;
+        }
         return Update::DoNothing;
     }
     // The repository's page over the rows takes Escape (it closes) and F5 (it reads again); the keys of the rows wait,
@@ -2823,18 +2835,20 @@ pub(crate) fn commit_rename(info: &mut CallbackInfo, app: &RefAny, s: &mut Drive
     let Some(entry) = s.entry(&renaming.key).cloned() else {
         return;
     };
-    let mut name = renaming.text.trim().to_string();
-    if !s.settings.show_extensions && !entry.is_folder {
-        if let Some(ext) = browse::extension_of(&entry.name) {
-            name = format!("{name}.{ext}");
+    let name = match fileops::typed_name(
+        &entry.name,
+        entry.is_folder,
+        &renaming.text,
+        s.settings.show_extensions,
+    ) {
+        Ok(name) => name,
+        Err(why) => {
+            s.error(why);
+            s.renaming = Some(renaming);
+            return;
         }
-    }
+    };
     if name == entry.name {
-        return;
-    }
-    if let Err(why) = fileops::check_name(&name) {
-        s.error(why);
-        s.renaming = Some(renaming);
         return;
     }
     let parent = fileops::parent_of(&entry.key);
