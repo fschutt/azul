@@ -26,7 +26,7 @@ use crate::{
     rd::distance,
     sitekeys::{Key, Shape, FORMAT, KINDS, ROOT},
     sitemeta::{self, version_of, Mode, Options, SiteMeta},
-    sitemeta_web::WEB_SINCE,
+    sitemeta_web::{WEB_KEYS, WEB_SINCE},
     source::read_plain_file,
     tomlite::{self, Table, Value},
 };
@@ -75,6 +75,8 @@ struct Place {
 struct Places<'a> {
     text: &'a str,
     list: Vec<Place>,
+    /// The file says `"kind": "php"`, which the checks know as `wasix`.
+    php: bool,
 }
 
 impl Places<'_> {
@@ -123,7 +125,17 @@ impl Places<'_> {
         let Some(rest) = error.detail.strip_prefix(OLD_FILE) else { return SdtError { detail: reword(&error.detail), ..error } };
         let (head, message) = rest.split_once(": ").unwrap_or(("", rest));
         let place = head.rsplit_once("line ").and_then(|(_, number)| number.parse::<u32>().ok()).unwrap_or(0);
-        let message = reword(message);
+        let mut message = reword(message);
+        if self.php {
+            message = message.replace("\"kind\": \"wasix\"", "\"kind\": \"php\"");
+        }
+        // `mount is a list` starts with the name of the key in the tree.
+        if let Some(Name::Key(name)) = self.get(place).map(|place| &place.name) {
+            let rest = message.split_once(' ').filter(|(old, _)| old != name && renamed(old) == Some(name.as_str())).map(|(_, rest)| rest.to_string());
+            if let Some(rest) = rest {
+                message = format!("{name} {rest}");
+            }
+        }
         if place == 0 && !head.trim().is_empty() {
             return SdtError { detail: format!("{FILE} {}: {message}", reword(head.trim())), ..error };
         }
@@ -283,7 +295,7 @@ fn lift<'a>(text: &'a str, program_version: &str) -> Result<(Table, Places<'a>)>
         let (line, column) = line_column(text, error.at);
         SdtError::input("sdt-toml-syntax", format!("{FILE} line {line}, column {column}: {}", error.what))
     })?;
-    let mut lift = Lift { places: Places { text, list: Vec::new() }, web: Vec::new(), php: None };
+    let mut lift = Lift { places: Places { text, list: Vec::new(), php: false }, web: Vec::new(), php: None };
     let Node::Obj(members) = top.node else { return Err(lift.places.fail("sdt-toml-syntax", 0, "the file is one object: it starts with { and ends with }")) };
     check_head(&members, &mut lift.places, program_version)?;
     let members: Vec<Member> = members.into_iter().filter(|member| member.key != "$schema").collect();
@@ -292,7 +304,10 @@ fn lift<'a>(text: &'a str, program_version: &str) -> Result<(Table, Places<'a>)>
     if let Some(Value::Table(site)) = root.get_mut("site") {
         lift.kind(site)?;
         let mut web = Table::at(0);
-        for (key, place, value) in std::mem::take(&mut lift.web) {
+        let mut all = std::mem::take(&mut lift.web);
+        all.sort_by_key(|(key, ..)| WEB_KEYS.iter().position(|(known, _)| known == key).unwrap_or(WEB_KEYS.len()));
+        lift.places.php = lift.php.is_some();
+        for (key, place, value) in all {
             web.put(key, place, value).map_err(|error| lift.places.fail("sdt-toml-key", place, error.what))?;
         }
         if let Some(place) = lift.php.filter(|_| web.get("php").is_none()) {

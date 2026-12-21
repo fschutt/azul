@@ -64,7 +64,7 @@ fn one_page_is_a_pattern_without_a_name_and_a_star() {
 
 #[test]
 fn covers_says_whether_every_path_of_the_other_is_taken() {
-    let paths = ["/", "/a", "/a/", "/b", "/a/b", "/a/c", "/b/c", "/a/b/c", "/x/y/z/w"];
+    let paths = ["/", "/a", "/a/", "/b", "/a/b", "/a/c", "/b/c", "/x/b", "/a/b/c", "/x/y/z/w"];
     let patterns = ["/", "/*", "/a", "/a/*", "/:p", "/:p/*", "/a/b", "/a/:q", "/:p/b", "/:p/:q", "/a/b/*"];
     for left in patterns {
         for right in patterns {
