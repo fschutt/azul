@@ -19,7 +19,7 @@ use azul_css::{
     props::{
         basic::{color::ColorU, PixelValue},
         layout::{
-            LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
+            LayoutAlignItems, LayoutAlignSelf, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
             LayoutHeight, LayoutPaddingBottom, LayoutPaddingLeft, LayoutPaddingRight,
             LayoutPaddingTop, LayoutWidth,
         },
@@ -227,6 +227,8 @@ pub(crate) fn track_face(checked: bool, dark: bool) -> StyleBackgroundContentVec
 pub fn build_track_style(checked: bool) -> CssPropertyWithConditionsVec {
     let bg = if checked { TRACK_ON_BG } else { TRACK_OFF_BG };
     CssPropertyWithConditionsVec::from_vec(alloc::vec![
+        // The track's 36 x 20 px hold its padding: the knob travels from one end to the other.
+        CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
         CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
         CssPropertyWithConditions::simple(CssProperty::const_flex_direction(
             LayoutFlexDirection::Row,

@@ -21,7 +21,10 @@ use azul_css::{
     *,
 };
 
-use super::system_palette;
+use super::{
+    control_size::{self, NORMAL, SMALL},
+    system_palette,
+};
 use crate::widgets::button::{Button, ButtonOnClick, OptionButtonOnClick};
 
 // ---------------------------------------------------------------------------
@@ -1074,6 +1077,11 @@ pub fn text_input(mut ti: TextInput) -> Dom {
         resolved_container_style.as_slice().to_vec();
     super::decl::push_dark_twin(&mut container_style, system_palette::DARK_CONTROL_BACKGROUND);
     super::decl::push_dark_twin(&mut container_style, system_palette::DARK_TEXT);
+    if owns_container {
+        // The hairline and the corners of every flat control.
+        container_style.extend(super::decl::border(1));
+        container_style.extend(super::decl::radius(NORMAL.radius));
+    }
 
     // The interactive states the widget no longer declares. Appended LAST —
     // after the base style and after the theme's own dark resting colours —
@@ -1700,6 +1708,7 @@ pub fn text_area(mut ta: crate::widgets::text_area::TextArea) -> Dom {
     // Resolved before `ta.text_area_state` is moved out below, and through the
     // widget's resolver rather than a second copy of its default.
     let resolved_container_style = ta.resolved_container_style();
+    let owns_container = ta.container_style.as_ref().is_none();
 
     let label_text: String = ta
         .text_area_state
@@ -1724,6 +1733,11 @@ pub fn text_area(mut ta: crate::widgets::text_area::TextArea) -> Dom {
         resolved_container_style.as_slice().to_vec();
     super::decl::push_dark_twin(&mut container_style, system_palette::DARK_CONTROL_BACKGROUND);
     super::decl::push_dark_twin(&mut container_style, system_palette::DARK_TEXT);
+    if owns_container {
+        // The hairline and the corners of every flat control.
+        container_style.extend(super::decl::border(1));
+        container_style.extend(super::decl::radius(NORMAL.radius));
+    }
 
     let mut label_style: Vec<CssPropertyWithConditions> = match &ta.label_style {
         azul_css::dynamic_selector::OptionCssPropertyWithConditionsVec::Some(s) => {
@@ -1816,20 +1830,8 @@ const FLAT_BORDER_NORMAL: ColorU = LIGHT_BD;
 
 /// Flat's trigger skin, after `drop_down::DROPDOWN_WRAPPER_BASE` (R5).
 static FLAT_DROPDOWN_WRAPPER_STYLE: &[CssPropertyWithConditions] = &[
-    CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(13))),
+    super::decl::font_size(NORMAL.font),
     CssPropertyWithConditions::simple(CssProperty::const_font_family(SYSTEM_UI_FAMILY)),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-        LayoutPaddingLeft::const_px(4),
-    )),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-        LayoutPaddingRight::const_px(4),
-    )),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        2,
-    ))),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(2),
-    )),
     CssPropertyWithConditions::simple(CssProperty::const_border_top_width(
         LayoutBorderTopWidth::const_px(1),
     )),
@@ -1905,7 +1907,7 @@ const FLAT_DROPDOWN_LABEL_STYLE: &[CssPropertyWithConditions] = &[
 
 /// Flat's arrow skin, after `drop_down::DROPDOWN_ARROW_BASE` (R5).
 const FLAT_DROPDOWN_ARROW_STYLE: &[CssPropertyWithConditions] = &[
-    CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(18))),
+    super::decl::font_size(NORMAL.icon),
     CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor {
         inner: LIGHT_FG,
     })),
@@ -1948,6 +1950,9 @@ pub fn drop_down(dd: crate::widgets::drop_down::DropDown) -> Dom {
 
     // A finger needs room: a drop-down is 48 dp tall on Android and 44 pt on iOS, nothing on a desktop.
     let mut wrapper_style = [DROPDOWN_WRAPPER_BASE, FLAT_DROPDOWN_WRAPPER_STYLE].concat();
+    wrapper_style.push(NORMAL.min_height());
+    wrapper_style.extend(NORMAL.field_padding());
+    wrapper_style.extend(super::decl::radius(NORMAL.radius));
     wrapper_style.extend(super::decl::touch_target_floor());
 
     Dom::create_div()
@@ -3341,6 +3346,7 @@ fn pagination_button(
     use crate::widgets::pagination::{button_style, PageFace};
 
     let mut v = button_style(face, is_first, is_last).into_library_owned_vec();
+    v.extend(decl::touch_target_floor());
     if face == PageFace::Neutral {
         v.extend(decl::hover_fill(LIGHT_HT, DARK_HT));
         v.extend(decl::active_fill(LIGHT_PT, DARK_PT));
@@ -3905,10 +3911,10 @@ pub fn datetime_local(date: Dom, time: Dom) -> Dom {
             LayoutPaddingRight::const_px(4),
         )),
         CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-            2,
+            0,
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-            LayoutPaddingBottom::const_px(2),
+            LayoutPaddingBottom::const_px(0),
         )),
     ]);
     style.extend(outline_pairs(LIGHT_BD, system_palette::SEPARATOR));
@@ -4350,12 +4356,13 @@ pub(crate) fn combobox_skin() -> crate::widgets::combobox::ComboBoxSkin {
     // States last: the hover wash (and its dark twin) is already declared.
     option.extend(decl::focus_halo_inset_stacked(FIELD_RING, DARK_ACC));
 
+    let mut field = [c::COMBOBOX_FIELD_BASE, c::COMBOBOX_INPUT_STYLE].concat();
+    field.extend(decl::touch_target_floor());
+
     c::ComboBoxSkin {
         theme: super::UiTheme::Flat,
         wrapper: CssPropertyWithConditionsVec::from_const_slice(c::COMBOBOX_WRAPPER_STYLE),
-        field: CssPropertyWithConditionsVec::from_vec(
-            [c::COMBOBOX_FIELD_BASE, c::COMBOBOX_INPUT_STYLE].concat(),
-        ),
+        field: CssPropertyWithConditionsVec::from_vec(field),
         text: CssPropertyWithConditionsVec::from_const_slice(c::COMBOBOX_TEXT_STYLE),
         arrow: CssPropertyWithConditionsVec::from_const_slice(c::COMBOBOX_ARROW_STYLE),
         option: CssPropertyWithConditionsVec::from_vec(option),
@@ -4988,12 +4995,12 @@ pub(crate) fn address_bar_look() -> crate::widgets::address_bar::AddressBarLook 
     // Back and Forward: Windows 8's round arrows, the raised face in a grey
     // ring; they light and press like every button of the bar.
     let mut round = vec![
-        C::simple(CssProperty::const_width(LayoutWidth::const_px(24))),
-        C::simple(CssProperty::const_height(LayoutHeight::const_px(24))),
+        C::simple(CssProperty::const_width(LayoutWidth::const_px(NORMAL.height))),
+        C::simple(CssProperty::const_height(LayoutHeight::const_px(NORMAL.height))),
     ];
     round.extend(decl::border(1));
     round.extend(decl::themed_border_color(LIGHT_BD3, DARK_BD3));
-    round.extend(decl::radius(12));
+    round.extend(decl::radius(NORMAL.height / 2));
     round.extend(decl::themed_layers(
         vec![decl::face(LIGHT_RT, LIGHT_RB)],
         vec![decl::face(DARK_RT, DARK_RB)],
@@ -5009,12 +5016,13 @@ pub(crate) fn address_bar_look() -> crate::widgets::address_bar::AddressBarLook 
 
     // The breadcrumb box: a white field in the field rule, ringed by the
     // field ring under the pointer.
-    let mut field_box = vec![C::simple(CssProperty::const_height(LayoutHeight::const_px(24)))];
+    let mut field_box =
+        vec![C::simple(CssProperty::const_height(LayoutHeight::const_px(NORMAL.height)))];
     field_box.extend(decl::padding(0, 0, 0, 2));
     field_box.extend(decl::margin(0, 8, 0, 6));
     field_box.extend(decl::border(1));
     field_box.extend(decl::themed_border_color(LIGHT_BD3, DARK_BD3));
-    field_box.extend(decl::radius(2));
+    field_box.extend(decl::radius(NORMAL.radius));
     field_box.extend(decl::themed_fill(LIGHT_FLD, DARK_FLD));
     field_box.extend(decl::hover_border_color(FIELD_RING, DARK_ACC));
 
@@ -5022,7 +5030,7 @@ pub(crate) fn address_bar_look() -> crate::widgets::address_bar::AddressBarLook 
     icon.extend(decl::padding(0, 4, 0, 3));
     icon.extend(decl::themed_ink(LIGHT_ICON, DARK_ICON));
 
-    let mut crumb = address_bar_control(None, 20);
+    let mut crumb = address_bar_control(None, SMALL.height);
     crumb.extend(decl::padding(0, 5, 0, 5));
 
     // A segment's name in the house ink at the bar's size: the path, not a
@@ -5041,7 +5049,7 @@ pub(crate) fn address_bar_look() -> crate::widgets::address_bar::AddressBarLook 
     // and keeps its rule, so it takes no rim of its own.
     let mut refresh = vec![
         C::simple(CssProperty::const_width(LayoutWidth::const_px(24))),
-        C::simple(CssProperty::const_height(LayoutHeight::const_px(22))),
+        C::simple(CssProperty::const_height(LayoutHeight::const_px(NORMAL.height - 2 * control_size::BORDER))),
     ];
     refresh.extend(decl::border_left(1));
     refresh.extend(decl::themed_border_left_color(LIGHT_SEP, DARK_SEP));
@@ -6850,7 +6858,7 @@ pub(crate) fn toolbar_look() -> crate::widgets::toolbar::ToolbarLook {
     bar.extend(decl::themed_border_bottom_color(LIGHT_SEP, DARK_SEP));
 
     let mut item = decl::themed_ink(LIGHT_INK, DARK_INK).to_vec();
-    item.extend(decl::radius(2));
+    item.extend(decl::radius(NORMAL.radius));
     item.push(CssPropertyWithConditions::simple(decl::fill(ColorU::TRANSPARENT)));
     item.extend(decl::border_colors(ColorU::TRANSPARENT).map(CssPropertyWithConditions::simple));
     flat_toolbar_key_states(&mut item);
