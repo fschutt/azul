@@ -269,6 +269,40 @@ jobs:
           fi
           echo "shell2 backends keep blocking waits off the UI thread"
 
+  # The Cloudflare Workers of this repository and the scripts that deploy them, against stand-ins: no login, no account, nothing is
+  # deployed. The mail Worker has its tests in azlin_tests, because they need its WebAssembly module.
+  worker_tests:
+    needs: [supply_chain_preflight]
+    name: Cloudflare Workers (node tests)
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+
+      - name: The signing service of AzWorkspace
+        working-directory: apps/workspace-signer/worker
+        run: npm test
+
+      - name: The downloads
+        working-directory: doc/workers/downloads
+        run: npm test
+
+      - name: The news form
+        working-directory: doc/workers/notify
+        run: npm test
+
+      - name: The scripts that deploy them
+        working-directory: scripts/workers
+        run: node --test test/*.test.mjs
+
   documentation_paths:
     # Checks documented paths using docproof.
     needs: [supply_chain_preflight]
@@ -1483,6 +1517,12 @@ jobs:
           set -o pipefail
           cargo test -p azlin-search-index --no-fail-fast 2>&1 | tee azul-search-index-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-search-index-tests.txt
+
+      - name: Run azlin-spell tests
+        run: |
+          set -o pipefail
+          cargo test --locked -p azlin-spell --no-fail-fast 2>&1 | tee azul-spell-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-spell-tests.txt
 
       - name: Run azlin-termkit tests
         env:
@@ -6194,6 +6234,7 @@ jobs:
       - supply_chain_preflight
       - docs_lock
       - content_state_lint
+      - worker_tests
       - documentation_paths
       - codegen_linux
       - bindings_syntax_linux

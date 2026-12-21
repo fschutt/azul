@@ -33,7 +33,7 @@ export const WORKERS = {
       rights: ["-p", "subscribers:data_read,data_add"],
       probe: ["SELECT count(*) FROM subscribers", "INSERT INTO subscribers (email, product, created_at, consent_version) VALUES ('probe@example.invalid', 'blog', 'x', 'x')"],
     },
-    tests: ["test/"],
+    tests: ["test/*.test.js"],
     writesAddress: { file: "doc/notify.toml", key: "worker_url" },
     check: checkNotify,
   },
@@ -73,7 +73,7 @@ export const WORKERS = {
     bindings: ["LIMITER", "SITE"],
     secrets: [{ name: "SIGNER_KEY_V1", from: "signer-key" }],
     localSecrets: () => ({ SIGNER_KEY_V1: generateKey(2048) }),
-    tests: ["test/"],
+    tests: ["test/*.test.js"],
     check: checkSigner,
   },
   downloads: {
@@ -85,7 +85,7 @@ export const WORKERS = {
     health: "/health",
     bindings: ["FILES", "LIMITER", "RELEASE_REPOS"],
     bucket: "azlin-downloads",
-    tests: ["test/"],
+    tests: ["test/*.test.js"],
     check: checkDownloads,
   },
   token: {

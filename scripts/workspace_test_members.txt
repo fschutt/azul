@@ -89,6 +89,7 @@ tested: azlin-pay-methods     # dll_tests (the registry parses and keeps its rul
 tested: azlin-pay-sandbox     # dll_tests (loopback only, test data only, never in a release, the provider-shaped flows and their signed webhooks)
 tested: azlin-search          # dll_tests (names, contents, regexes, globs, binary files, ignore files, filters, limits, cancellation)
 tested: azlin-search-index    # dll_tests (the text of each kind, a build, words / half typed words / phrases below a folder, updates, cancel)
+tested: azlin-spell           # app_tests (dictionaries, affixes, German compounds, suggestions, the personal word list, the session; no libazul)
 tested: azlin-termkit         # dll_tests (the VT parser, panes, sessions, the sample screens)
 tested: azlin-builder            # dll_tests (its lib; its page is also tested by scripts/debugger-ui/builder-dnd-*.mjs)
 tested: azlin-widgets            # dll_tests (the video page's helpers)
