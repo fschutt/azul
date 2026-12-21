@@ -118,6 +118,13 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
         }
         Action::Edit => {
             if let Some(i) = s.selected_index() {
+                // Pressed again in the form (Mod+E), it stays as it is; a new contact's form with
+                // something in it asks first.
+                let here = matches!(&s.reading, Reading::Edit(form)
+                    if form.original.as_ref().is_some_and(|c| c.uid == s.book[i].uid));
+                if here || !ui::leave_reading(s) {
+                    return;
+                }
                 s.reading = Reading::edit(Some(&s.book[i]));
                 s.close_drawer();
             }

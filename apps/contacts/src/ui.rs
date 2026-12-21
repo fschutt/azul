@@ -290,6 +290,9 @@ pub struct ContactsApp {
     pub(crate) pending_open: Vec<azul_appkit::arrive::Opened>,
     /// The bar's state: the text, the popup, the history (azlin-appkit's `command_bar`).
     pub(crate) bar: azul_appkit::command_bar::BarState,
+    /// Contacts a merge took the place of: the file of the merged contact, and the file to delete once
+    /// that one is written (a merge whose file cannot be written must leave both contacts on disk).
+    pub(crate) merged_away: Vec<(String, String)>,
     /// An action the bar left to run once its own call is over (a PDF renders with the state let go).
     pub(crate) deferred: Option<Action>,
 }
@@ -455,6 +458,7 @@ impl ContactsApp {
             can_share: false,
             pending_open: Vec::new(),
             bar: azul_appkit::command_bar::BarState::default(),
+            merged_away: Vec::new(),
             deferred: None,
         }
     }
@@ -1486,6 +1490,11 @@ extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Up
     let Some(mut s) = data.downcast_mut::<ContactsApp>() else {
         return Update::DoNothing;
     };
+    if holds_unsaved_form(&mut s) {
+        println!("AZCONTACTS_CLOSE_ASKS");
+        info.prevent_window_close();
+        return Update::RefreshDom;
+    }
     match s.writes.close_requested() {
         MainClose::Close => Update::DoNothing,
         MainClose::Wait => {
@@ -1873,6 +1882,7 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
         }
         TAG_SAMPLE | TAG_WRITE => {
             let mut failed = 0;
+            let mut replaced = Vec::new();
             for outcome in &reply.outcomes {
                 if let Some(e) = outcome.error() {
                     failed += 1;
@@ -1881,6 +1891,8 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
                 }
                 match outcome {
                     FileOutcome::Put { key, .. } if reply.tag == TAG_WRITE => {
+                        // The merged contact is on disk: the one it took in goes now.
+                        replaced.extend(take_merged_away(s, key).map(|key| FileJob::Delete { key }));
                         if let Some(uid) = key.strip_prefix("contacts/").and_then(|k| k.strip_suffix(".vcf")) {
                             println!("AZCONTACTS_SAVED {uid}");
                         } else {
@@ -1905,6 +1917,8 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             if failed > 0 {
                 s.notice = t_args("azcontacts-not-written", &[("count", Arg::from(failed))]);
             }
+            // Before the answer is counted: a held close waits for these too.
+            write_files(s, info, handle, replaced, TAG_WRITE);
             match s.writes.answered(&reply.outcomes) {
                 Some(MainClose::Close) => {
                     println!("AZCONTACTS_CLOSED_AFTER_WRITES");
@@ -1921,6 +1935,13 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
     })
 }
 
+/// The file of the contact the merged one written as `key` took in (the oldest merge first), taken off
+/// the list of what waits to be deleted.
+fn take_merged_away(s: &mut ContactsApp, key: &str) -> Option<String> {
+    let at = s.merged_away.iter().position(|(kept, _)| kept == key)?;
+    Some(s.merged_away.remove(at).1)
+}
+
 // ==== The list, the settings ====
 
 /// Leaves the reading pane's form or screen for the card; `false` when the
@@ -1934,6 +1955,18 @@ pub(crate) fn leave_reading(s: &mut ContactsApp) -> bool {
     }
     s.reading = Reading::Card;
     true
+}
+
+/// Whether the edit form has changes a close of the window would lose: the form asks about them, as
+/// its Cancel does.
+pub(crate) fn holds_unsaved_form(s: &mut ContactsApp) -> bool {
+    match &mut s.reading {
+        Reading::Edit(form) if form.changed() => {
+            form.confirm_discard = true;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The list shows `shown` (a smart list or a group); the selection goes to its first contact when
@@ -1962,6 +1995,10 @@ pub(crate) fn remember_sidebar(s: &ContactsApp, info: &mut CallbackInfo) {
 /// The window is closed by the menu or a key: it waits for the contact files on their way (their
 /// answer closes it, `on_files_done`), and says once what could not be written.
 pub(crate) fn request_close(s: &mut ContactsApp, info: &mut CallbackInfo) {
+    if holds_unsaved_form(s) {
+        println!("AZCONTACTS_CLOSE_ASKS");
+        return;
+    }
     match s.writes.close_requested() {
         MainClose::Close => info.close_window(),
         MainClose::Wait => println!("AZCONTACTS_CLOSE_WAITS"),
@@ -2637,13 +2674,9 @@ extern "C" fn on_merge_run(mut data: RefAny, mut info: CallbackInfo) -> Update {
         s.book[pair.a] = merged.clone();
         s.book.remove(pair.b);
         let (key, bytes) = store::file_of(&merged);
-        write_files(
-            s,
-            info,
-            handle,
-            vec![FileJob::Put { key, bytes }, FileJob::Delete { key: store::contact_key(&gone) }],
-            TAG_WRITE,
-        );
+        // The other file goes once this one is written (`on_files_done`).
+        s.merged_away.push((key.clone(), store::contact_key(&gone)));
+        write_files(s, info, handle, vec![FileJob::Put { key, bytes }], TAG_WRITE);
         println!("AZCONTACTS_MERGED {}", merged.uid);
         s.notice = t_args("azcontacts-merged", &[("name", Arg::from(shown_name(&merged)))]);
         s.selected = Some(merged.uid.clone());

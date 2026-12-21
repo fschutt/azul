@@ -267,3 +267,29 @@ fn a_file_with_no_folder_and_a_path_with_no_name_are_shown_whole() {
     st.path = String::new();
     assert_eq!(import_field_text(&st), "");
 }
+
+#[test]
+fn a_close_of_the_window_asks_about_an_unsaved_form() {
+    let mut s = sample_app();
+    assert!(!holds_unsaved_form(&mut s), "the list");
+    s.reading = Reading::edit(Some(&s.book[0].clone()));
+    assert!(!holds_unsaved_form(&mut s), "nothing was changed");
+    if let Reading::Edit(form) = &mut s.reading {
+        form.draft.notes.push_str("met at the fair");
+    }
+    assert!(holds_unsaved_form(&mut s));
+    assert!(matches!(&s.reading, Reading::Edit(form) if form.confirm_discard), "the form asks");
+}
+
+#[test]
+fn a_merge_deletes_the_other_file_only_once_the_merged_one_is_written() {
+    let mut s = empty_app();
+    s.merged_away = vec![
+        ("contacts/a.vcf".into(), "contacts/b.vcf".into()),
+        ("contacts/a.vcf".into(), "contacts/c.vcf".into()),
+    ];
+    assert_eq!(take_merged_away(&mut s, "contacts/x.vcf"), None);
+    assert_eq!(take_merged_away(&mut s, "contacts/a.vcf").as_deref(), Some("contacts/b.vcf"));
+    assert_eq!(take_merged_away(&mut s, "contacts/a.vcf").as_deref(), Some("contacts/c.vcf"));
+    assert_eq!(take_merged_away(&mut s, "contacts/a.vcf"), None);
+}
