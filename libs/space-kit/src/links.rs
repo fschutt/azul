@@ -44,7 +44,7 @@ use azul_storage::{
     },
     limits::named::SHARE_MANIFEST,
     ops::list_all,
-    sharing::{open_shared_entry, revoke_share, share, NewShare, Presigner},
+    sharing::{open_shared_entry, revoke_share, share, NewShare},
     Drive, DriveError, Limit, ScopedDrive,
 };
 use serde::{Deserialize, Serialize};
@@ -779,14 +779,14 @@ impl Space {
     }
 
     /// The share of a file or folder (`path` ending in `/`), for a link.
-    fn share_of(&self, ready: &Ready, path: &str, presign: Option<(&dyn Presigner, u64)>) -> Result<NewShare> {
+    fn share_of(&self, ready: &Ready, path: &str) -> Result<NewShare> {
         if path.trim_matches('/').is_empty() {
             return Err(invalid("a link is for a file or a folder of the space, not for the whole space"));
         }
         if !path.ends_with('/') {
             ready.files.entry(path)?;
         }
-        share(ready.files.as_ref(), &[path], None, presign.map(|(_, until)| until), presign.map(|(p, _)| p))
+        share(ready.files.as_ref(), &[path], None, None, None)
     }
 
     /// Makes a link to the file or the folder (ending in `/`) `path`. A link to a folder has the files
@@ -831,7 +831,7 @@ impl Space {
                 return Err(invalid(format!("the {name} of a link has at most {max} bytes")));
             }
         }
-        let shared = self.share_of(&ready, path, None)?;
+        let shared = self.share_of(&ready, path)?;
         let sealed_text = |name: &str, text: &Option<String>| -> Result<Option<String>> {
             text.as_deref()
                 .map(|text| seal(what, shared.key.as_bytes(), &text_context(&id, name), text.as_bytes()).map(|s| b64(&s)))
@@ -1008,51 +1008,6 @@ impl Space {
             doc.record(id)?;
             Ok((to_bytes(&doc)?, ()))
         })
-    }
-
-    /// A read-only link that a bucket serves by itself, without a desk: every request is signed in
-    /// advance, for at most seven days. No option but the end date can be kept that way.
-    ///
-    /// # Errors
-    ///
-    /// `Unsupported` naming an option that needs a server.
-    pub fn create_presigned_link(&self, path: &str, until: u64, viewer: &str, bucket: &dyn Presigner) -> Result<(String, Zeroizing<String>)> {
-        struct InSpace<'a>(&'a dyn Presigner, String);
-        impl Presigner for InSpace<'_> {
-            fn presigned_get(&self, key: &str, expires_secs: u64) -> Result<String> {
-                self.0.presigned_get(&format!("{}{key}", self.1), expires_secs)
-            }
-        }
-        let ready = self.ready()?;
-        self.may_share(&ready)?;
-        let signer = InSpace(bucket, format!("s/{}/", hex(self.id.as_bytes())));
-        let shared = self.share_of(&ready, path, Some((&signer, until)))?;
-        let manifest = shared.manifest_url.as_deref().ok_or_else(|| corrupt("a link", "it was not signed"))?;
-        Ok((shared.id.to_hex(), azul_storage::sharing::share_link(viewer, manifest, &shared.key)))
-    }
-
-    /// The ids of the links of [`Space::create_presigned_link`].
-    ///
-    /// # Errors
-    ///
-    /// What the drive says.
-    pub fn presigned_links(&self) -> Result<Vec<String>> {
-        self.ready()?;
-        Ok(azul_storage::sharing::list_shares(self.bucket.as_ref())?.iter().map(ShareId::to_hex).collect())
-    }
-
-    /// Ends a link of [`Space::create_presigned_link`]: it opens nothing for a new visitor. A visitor
-    /// who has the list of files already can fetch them until the links in it end.
-    ///
-    /// # Errors
-    ///
-    /// `NotFound` for an id that is none.
-    pub fn revoke_presigned_link(&self, id: &str) -> Result<()> {
-        let ready = self.ready()?;
-        self.may_share(&ready)?;
-        let share = ShareId::from_hex(id).ok_or_else(|| missing(format!("the link {id}")))?;
-        self.bucket.head(&manifest_key(&share))?;
-        revoke_share(self.bucket.as_ref(), &share)
     }
 }
 
