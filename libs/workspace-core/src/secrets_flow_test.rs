@@ -628,3 +628,20 @@ fn a_secret_is_kept_for_a_runner_under_the_name_its_azci_goes_by() {
         assert!(valid_target(ScopeKind::Runner, target, &caps), "{name}: {target}");
     }
 }
+
+#[test]
+fn a_runner_is_refused_a_secret_until_it_may_see_it() {
+    let mut ws = sample_with_runners();
+    let actor = owner(&ws);
+    let limits = Limits::default();
+    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let (name, target) = ws.runner_targets().remove(0);
+    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), Some(name.clone()), "no list names it");
+    let added = ws.add_secret(&c, "GH_TOKEN").expect("a name");
+    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), Some(name), "a new name is seen by nobody");
+    let server = ws.runner_servers()[0].id.clone();
+    ws.set_secret_access(&c, &server, &added.id, true).expect("access");
+    assert_eq!(ws.runner_refused(&target, "gh_token"), None);
+    assert_eq!(ws.runner_refused(LOCAL_RUNNER, "OTHER"), None, "this computer");
+    assert_eq!(ws.runner_refused("a-machine-of-the-terminal", "OTHER"), None, "a machine the workspace does not know");
+}

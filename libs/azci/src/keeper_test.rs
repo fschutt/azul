@@ -41,14 +41,18 @@ fn the_values_are_the_ones_of_the_narrowest_scope_and_what_is_missing_gives_none
     store.put(LOCAL_STORE, &Scope::Repo("me/ci".to_string()), "GH_TOKEN", "for the repository").unwrap();
     let mut out = Vec::new();
     let question = request_of(&wanted(&["GH_TOKEN"]), "local").to_string();
-    serve(&dir, Box::new(keyring.clone()), question.as_bytes(), &mut out).unwrap();
+    serve(&dir, Box::new(keyring.clone()), &|_, _| None, question.as_bytes(), &mut out).unwrap();
     let values = secrets::unpack(&out).unwrap();
     assert_eq!(values["GH_TOKEN"].as_str(), "for the repository");
     let mut none = Vec::new();
     let question = request_of(&wanted(&["NOT_THERE"]), "local").to_string();
-    let why = serve(&dir, Box::new(keyring.clone()), question.as_bytes(), &mut none).unwrap_err();
+    let why = serve(&dir, Box::new(keyring.clone()), &|_, _| None, question.as_bytes(), &mut none).unwrap_err();
     assert!(why.contains("NOT_THERE") && none.is_empty(), "{why}");
-    assert!(serve(&dir, Box::new(keyring), &b"no question"[..], &mut none).is_err());
+    let question = request_of(&wanted(&["GH_TOKEN"]), "build-1").to_string();
+    let no = |runner: &str, name: &str| (runner == "build-1").then(|| format!("{runner} may not have {name}"));
+    let why = serve(&dir, Box::new(keyring.clone()), &no, question.as_bytes(), &mut none).unwrap_err();
+    assert!(why == "build-1 may not have GH_TOKEN" && none.is_empty(), "{why}");
+    assert!(serve(&dir, Box::new(keyring), &|_, _| None, &b"no question"[..], &mut none).is_err());
 }
 
 #[cfg(unix)]

@@ -58,7 +58,7 @@ azci secret store use team
 
 Open Runners, then Stores, and choose New secret. Enter the name and the value, and pick what the secret applies to: the whole organization, a repository, an environment or a runner. AzWorkspace and `azci` use the same stores on this computer, so the next job can name the secret. Each secret in the list shows the `azci run` line for it. Edit replaces the value, New value makes a random one, and Delete removes the secret.
 
-The keys of the stores are in the keyring of your system. An `azci` without a window asks AzWorkspace for the secrets a job names, and gets them for that job only.
+The keys of the stores are in the keyring of your system. An `azci` without a window asks AzWorkspace for the secrets a job names, and gets them for that job only. For a job on a runner of your workspace, AzWorkspace gives only the secrets that runner may see: tick them on the runner, under Runners.
 
 ## Reference
 

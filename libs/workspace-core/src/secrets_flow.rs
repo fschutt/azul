@@ -137,6 +137,16 @@ impl Workspace {
         self.runner_servers().into_iter().map(|server| (server.name.clone(), self.program_name(&server.id, Program::Azci))).collect()
     }
 
+    /// Whether a job on the runner that AzCI calls `runner` is refused the secret `name`: the name of the server when it is a runner
+    /// of this workspace that may not see it. A machine the workspace does not know is not its to refuse, and neither is this
+    /// computer.
+    #[must_use]
+    pub fn runner_refused(&self, runner: &str, name: &str) -> Option<String> {
+        let server = self.runner_servers().into_iter().find(|server| self.program_name(&server.id, Program::Azci) == runner)?;
+        let seen = self.runners.secrets.iter().any(|s| same_name(&s.name, name) && self.runners.setting(&server.id).secrets.contains(&s.id));
+        (!seen).then(|| server.name.clone())
+    }
+
     /// The names of the runners that may see the secret with this name, in the order of the
     /// servers.
     #[must_use]
