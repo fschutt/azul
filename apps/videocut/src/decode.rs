@@ -114,6 +114,48 @@ fn canvas_of(frame: VideoFrame) -> Option<Canvas> {
     })
 }
 
+/// A film's size as it is seen: a phone held upright films with its sensor lying, and the file says
+/// how to turn the frames ([`Mp4Demuxer::rotation`]).
+fn upright_size(demuxer: &Mp4Demuxer) -> (u32, u32) {
+    turned_size(demuxer.width(), demuxer.height(), demuxer.rotation())
+}
+
+/// `width` x `height` after a turn of `degrees`.
+fn turned_size(width: u32, height: u32, degrees: u32) -> (u32, u32) {
+    if degrees % 180 == 90 {
+        (height, width)
+    } else {
+        (width, height)
+    }
+}
+
+/// `picture` turned clockwise by `degrees` (0, 90, 180 or 270).
+fn turned(picture: Canvas, degrees: u32) -> Canvas {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    let degrees = degrees % 360;
+    if !matches!(degrees, 90 | 180 | 270) || picture.rgba.len() != w * h * 4 {
+        return picture;
+    }
+    let (width, height) = turned_size(picture.width, picture.height, degrees);
+    let mut rgba = Vec::with_capacity(picture.rgba.len());
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let (sx, sy) = match degrees {
+                90 => (y, h - 1 - x),
+                180 => (w - 1 - x, h - 1 - y),
+                _ => (w - 1 - y, x),
+            };
+            let at = (sy * w + sx) * 4;
+            rgba.extend_from_slice(&picture.rgba[at..at + 4]);
+        }
+    }
+    Canvas {
+        width,
+        height,
+        rgba,
+    }
+}
+
 /// One open MP4: its demuxer, a decoder and where the decoder is.
 pub struct ClipReader {
     demuxer: Mp4Demuxer,
@@ -125,7 +167,7 @@ pub struct ClipReader {
 
 impl ClipReader {
     /// A reader of the MP4 in `bytes` handing frames out at `width` x
-    /// `height` (0 x 0: the stream's size; the decoder scales).
+    /// `height`, upright (0 x 0: the stream's size; the decoder scales).
     pub fn open(bytes: &[u8], width: u32, height: u32) -> Result<Self, String> {
         let demuxer = Mp4Demuxer::create(U8Vec::from_vec(bytes.to_vec()));
         if !demuxer.is_open() {
@@ -136,6 +178,7 @@ impl ClipReader {
             return Err(t("azvideocut-no-decoder"));
         }
         decoder.set_output_format(RawImageFormat::RGBA8);
+        let (width, height) = turned_size(width, height, demuxer.rotation());
         decoder.set_output_size(width, height);
         Ok(Self {
             demuxer,
@@ -148,9 +191,10 @@ impl ClipReader {
     /// The stream's size and rate and its length in milliseconds.
     #[must_use]
     pub fn info(&self) -> (u32, u32, f32, f64) {
+        let (width, height) = upright_size(&self.demuxer);
         (
-            self.demuxer.width(),
-            self.demuxer.height(),
+            width,
+            height,
             self.demuxer.fps(),
             self.demuxer.duration_ms(),
         )
@@ -174,7 +218,8 @@ impl ClipReader {
                 got = Some(frame);
             }
             self.next = Some(i + 1);
-            if let Some(picture) = got.and_then(canvas_of) {
+            let degrees = self.demuxer.rotation();
+            if let Some(picture) = got.and_then(canvas_of).map(|c| turned(c, degrees)) {
                 if i + READER_CACHE > target {
                     self.cache.put(i, picture.clone());
                 }
@@ -283,13 +328,14 @@ pub fn probe(bytes: &[u8], thumb_w: u32, thumb_h: u32) -> Result<Probe, String> 
     if !demuxer.is_open() {
         return Err(t("azvideocut-not-h264"));
     }
-    let (w, h) = fit_within(demuxer.width(), demuxer.height(), thumb_w, thumb_h);
+    let (width, height) = upright_size(&demuxer);
+    let (w, h) = fit_within(width, height, thumb_w, thumb_h);
     let thumbnail = ClipReader::open(bytes, w, h)
         .ok()
         .and_then(|mut r| r.picture_at_ms(0.0));
     Ok(Probe {
-        width: demuxer.width(),
-        height: demuxer.height(),
+        width,
+        height,
         fps: demuxer.fps(),
         duration_ms: demuxer.duration_ms(),
         thumbnail,

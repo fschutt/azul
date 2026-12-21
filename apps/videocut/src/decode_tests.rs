@@ -35,3 +35,23 @@ fn the_frame_cache_keeps_the_last_few_frames_and_finds_them_by_index() {
     assert!(cache.get(2).is_some() && cache.get(4).is_some());
     assert_eq!(cache.len(), 3);
 }
+
+#[test]
+fn a_film_made_upright_on_a_phone_is_turned_clockwise() {
+    let px = |v: u8| [v, v, v, 255];
+    // 1 2 3
+    // 4 5 6
+    let lying = Canvas {
+        width: 3,
+        height: 2,
+        rgba: [1, 2, 3, 4, 5, 6].into_iter().flat_map(px).collect(),
+    };
+    let reds = |c: &Canvas| c.rgba.chunks(4).map(|p| p[0]).collect::<Vec<u8>>();
+    let up = turned(lying.clone(), 90);
+    assert_eq!((up.width, up.height), (2, 3));
+    assert_eq!(reds(&up), [4, 1, 5, 2, 6, 3]);
+    assert_eq!(reds(&turned(lying.clone(), 180)), [6, 5, 4, 3, 2, 1]);
+    assert_eq!(reds(&turned(up, 270)), reds(&lying));
+    assert_eq!(turned(lying.clone(), 0), lying);
+    assert_eq!(turned_size(1920, 1080, 90), (1080, 1920));
+}

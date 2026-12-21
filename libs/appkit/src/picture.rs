@@ -1,14 +1,12 @@
-//! A picture file as the pixels an app paints with (feature `azul`): straight RGBA8 rows, upright.
-//! The decoder answers the format the file has (a JPEG is RGB8) and the rows as the camera wrote
-//! them ([`crate::orientation`]).
+//! A picture file as the pixels an app paints with (feature `azul`): straight RGBA8 rows. The
+//! decoder answers the format the file has (a JPEG is RGB8), upright as the file's EXIF
+//! orientation says.
 
 use azul::{
     error::ResultRawImageDecodeImageError,
     image::{RawImage, RawImageData, RawImageFormat},
     vec::U8VecRef,
 };
-
-use crate::orientation;
 
 /// An image file of any format azul reads as (`width`, `height`, straight RGBA8 rows), upright;
 /// `None` for a file that is none.
@@ -17,8 +15,7 @@ pub fn decode_upright(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let ResultRawImageDecodeImageError::Ok(image) = RawImage::decode_image_bytes_any(U8VecRef::from(bytes)) else {
         return None;
     };
-    let (w, h, rgba) = to_rgba8(&image)?;
-    Some(orientation::upright(w, h, rgba, orientation::of(bytes)))
+    to_rgba8(&image)
 }
 
 /// Any decoded `RawImage` as straight RGBA8 rows.

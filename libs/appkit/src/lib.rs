@@ -155,7 +155,6 @@ pub mod migrate;
 pub mod notice_rules;
 pub mod oauth_clients;
 pub mod options;
-pub mod orientation;
 pub mod qr;
 pub mod rail_budget_rules;
 pub mod settings;
