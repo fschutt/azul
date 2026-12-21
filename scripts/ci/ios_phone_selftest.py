@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ios_phone_selftest.py: the capabilities the Simulator cannot show, on YOUR iPhone, with one command (standard library only).
 
-    python3 scripts/ci/ios_phone_selftest.py <device> [--bundle com.azul.AzSelfTest] [--app AzSelfTest.app] [--attended] [--seconds 120] [--out ios-phone-selftest]
+    python3 scripts/ci/ios_phone_selftest.py <device> [--bundle io.azlin.selftest] [--app AzSelfTest.app] [--attended] [--seconds 120] [--out ios-phone-selftest]
 
 The Simulator has NO accelerometer, gyroscope, magnetometer, barometer, camera or Taptic Engine: the rows for them stay
 "wired, not proven" until a real phone runs them. This installs the self-test app on the phone, starts it, tells you in plain
@@ -152,7 +152,7 @@ def launch(device, bundle, seconds, attended):
     return "".join(lines)
 
 
-DEFAULT_BUNDLE = "com.azul.AzSelfTest"
+DEFAULT_BUNDLE = "io.azlin.selftest"
 
 
 def bundle_of(app, explicit):
@@ -173,7 +173,7 @@ def bundle_of(app, explicit):
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("device", help="the phone: its name or identifier from `xcrun devicectl list devices`")
-    ap.add_argument("--bundle", help="the app's bundle identifier (default: the one of --app's Info.plist, else com.azul.AzSelfTest)")
+    ap.add_argument("--bundle", help="the app's bundle identifier (default: the one of --app's Info.plist, else io.azlin.selftest)")
     ap.add_argument("--app", help="a signed AzSelfTest.app to install first")
     ap.add_argument("--attended", action="store_true", help="show the list and wait for a person (press Run all)")
     ap.add_argument("--seconds", type=int, default=120, help="how long to keep the console")

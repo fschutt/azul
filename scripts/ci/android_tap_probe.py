@@ -202,7 +202,7 @@ def main(argv):
     out.mkdir(parents=True, exist_ok=True)
     run = q.Run(args.out, "android", {"label": "tap probe"})
     pkg, act = package_and_activity(args.apk)
-    pkg = pkg or "com.azul.AzWidgets"
+    pkg = pkg or "io.azlin.widgets"
     dev = q.Android(run, pkg, act, args.serial)
     srv = Server(PORT)
     steps = []

@@ -40,7 +40,7 @@ from pathlib import Path
 REPORT_PREFIX = "AZ_SELFTEST_REPORT"
 PART_PREFIX = REPORT_PREFIX + "_PART"
 PART_LINE = re.compile(re.escape(PART_PREFIX) + r" (\d+)/(\d+) (.*)$", re.S)
-PACKAGE = "com.azul.AzSelfTest"
+PACKAGE = "io.azlin.selftest"
 ACTIVITY = "com.azul.app.AzulActivity"
 PERMISSIONS = (
     "android.permission.ACCESS_FINE_LOCATION",

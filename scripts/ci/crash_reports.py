@@ -20,7 +20,7 @@ A report is the APP's when
 Every other report is a SYSTEM report: copied to crash-system/ and named in an information line, never part of the verdict. The app's own
 reports of every kind (a crash, a hang, a resource event of its process) stay a verdict: copied to crash/.
 
-    crash_reports.py --exe AzMail --id com.azul.AzMail --since <marker file> --out <dir> [--wait 20] [--shell] <reports dir> [...]
+    crash_reports.py --exe AzMail --id io.azlin.mail --since <marker file> --out <dir> [--wait 20] [--shell] <reports dir> [...]
 
 --since is a file (the boot test touches one before it launches the app): the reports whose modification time is newer than it count,
 looked for in the folders below the given ones as well (macOS moves old reports to Retired/). --wait N waits up to N seconds for the
