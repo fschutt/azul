@@ -56,6 +56,8 @@ fn main() {
         stdin: Some(cli::Input::new(read_stdin)),
         allow_classical_kex: false,
         cloudflare_api: None,
+        #[cfg(feature = "install")]
+        ssh: None,
     };
     let (mut out, mut err) = standard_streams();
     let code = cli::run(&args, &env, &mut out, &mut err);
