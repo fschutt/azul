@@ -351,6 +351,7 @@ azmail-reading-server-password = Reading the mailbox password from the system ke
 azmail-keyring-no-server-password = The system keyring has no mailbox password for this account ({ $outcome }): mail waits in the Outbox until you enter it under Account Settings, Sending.
 azmail-acct-saved = The account settings are saved.
 azmail-acct-added = { $address } was added
+azmail-acct-exists = { $address } is already in AzMail. Change it under Account Settings.
 azmail-acct-enter-address = Enter your email address.
 azmail-acct-enter-token = Enter the drive token, or create a drive.
 azmail-acct-paste-token = Paste your OAuth access token.

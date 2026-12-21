@@ -66,3 +66,15 @@ fn a_route_that_is_no_relay_never_asks_for_a_key() {
     assert!(!e.relay_key_missing());
     assert!(e.relay_key_typed().is_none());
 }
+
+#[test]
+fn an_address_that_has_an_account_is_not_added_a_second_time() {
+    let form = AccountForm {
+        email: String::from("ada@example.org"),
+        ..AccountForm::default()
+    };
+    let accounts = vec![form.to_account().expect("the servers are guessed from the address")];
+    assert!(already_added(&accounts, " Ada@Example.org "), "in any case");
+    assert!(!already_added(&accounts, "ben@example.org"));
+    assert!(!already_added(&accounts, "ada@"), "no address yet");
+}
