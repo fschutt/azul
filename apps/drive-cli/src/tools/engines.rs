@@ -164,6 +164,10 @@ fn short_password(engine: &str, arg: &str) -> bool {
 /// Whether `arg` is `--password` or a beginning of it that mysql's tools take for it (`--passw=SECRET`).
 fn long_password(lower: &str) -> bool {
     let name = lower.split('=').next().unwrap_or(lower);
+    // A file with the password, or a command that prints it, is the right way (restic, borg).
+    if matches!(name, "--password-file" | "--password-command") {
+        return false;
+    }
     lower.starts_with("--password") || (name.len() >= 4 && "--password".starts_with(name))
 }
 
@@ -179,11 +183,44 @@ pub fn engine_of_tool(program: &str) -> &'static str {
     }
 }
 
+/// Whether a word of a command gives a variable a secret: `env PGPASSWORD=SECRET pg_dump`, also inside
+/// the script of `sh -c`. A value that is read when the job runs (`$(cat /etc/pw)`, `$PW`) and the name of
+/// a file are none.
+fn secret_in_a_variable(arg: &str) -> bool {
+    arg.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | '`' | '{'))
+        .filter_map(|word| word.split_once('='))
+        .any(|(name, value)| {
+            let name = name.trim_start_matches(['"', '\'']).to_ascii_uppercase();
+            let value = value.trim_start_matches(['"', '\'']);
+            let is_name = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            let secret = ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].iter().any(|word| name.contains(word))
+                || name.ends_with("_PWD")
+                || name.ends_with("_PASS");
+            let names_a_file = ["_FILE", "_PATH", "_COMMAND"].iter().any(|end| name.ends_with(end));
+            is_name && secret && !names_a_file && !value.is_empty() && !value.starts_with(['$', '`'])
+        })
+}
+
+/// The words of `backup command` for a new job must not carry a password, also not for a variable.
+///
+/// # Errors
+///
+/// A usage failure (64).
+pub fn check_command(words: &[String]) -> Result<(), Failure> {
+    let (Some(program), extra) = (words.first(), words.get(1..).unwrap_or(&[])) else {
+        return Ok(());
+    };
+    if words.iter().any(|word| secret_in_a_variable(word)) {
+        return Err(password_refused());
+    }
+    check_extra(engine_of_tool(program), extra)
+}
+
 fn password_refused() -> Failure {
     Failure::new(
         exit::USAGE,
         "password-on-command-line",
-        "a password is never put on a command line. Give it to azdrive backup db with --password-file".to_string(),
+        "a password is never put on a command line. Give it to azdrive backup db with --password-file, or let the command read it from a file".to_string(),
     )
 }
 

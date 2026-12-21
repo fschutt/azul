@@ -102,6 +102,12 @@ fn a_job_with_a_password_in_it_is_refused() {
             "-pSECRET",
             "shop",
         ],
+        &[
+            "backup", "command", "--set", "shop", "--", "env", "PGPASSWORD=SECRET", "pg_dump", "shop",
+        ],
+        &[
+            "backup", "command", "--set", "shop", "--", "sh", "-c", "export MYSQL_PWD='SECRET'; mysqldump shop",
+        ],
     ] {
         let out = w.run(
             &[&["hook", "print", "nightly", "--"][..], args].concat(),
@@ -119,6 +125,16 @@ fn a_job_with_a_password_in_it_is_refused() {
         0,
         "another program's -p is no password"
     );
+    // A file with the password, or a value that is read when the job runs, is the right way.
+    for right in [
+        &["restic", "--password-file", "/etc/restic.pw", "dump", "latest", "/"][..],
+        &["env", "RESTIC_PASSWORD_FILE=/etc/restic.pw", "restic", "dump", "latest", "/"],
+        &["sh", "-c", "PGPASSWORD=$(cat /etc/shop.pw) pg_dump shop"],
+        &["docker", "exec", "-e", "LANG=C", "db", "pg_dump", "shop"],
+    ] {
+        let out = w.run(&[&["hook", "print", "nightly", "--", "backup", "command", "--set", "shop", "--"][..], right].concat(), b"");
+        assert_eq!(out.code, 0, "{right:?}: {}", out.stderr);
+    }
     // A port is no password.
     let port = [
         "hook", "print", "nightly", "--", "backup", "db", "mysql", "shop", "--", "-P3307",
