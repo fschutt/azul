@@ -57,8 +57,9 @@ repo (AzulMaps, azul-paint, azul-meet, …) is packaged this way.
 | `x86_64-linux-android` | Android emulator |
 
 `rustup target add <triple>` installs each. `bash scripts/mobile-check-all.sh`
-runs `cargo check` across all five **plus** the two desktop cross targets
-(`x86_64-unknown-linux-gnu`, `x86_64-pc-windows-gnu`) — seven in total, and it
+runs `cargo check` across all five **plus** the three desktop cross targets
+(`x86_64-unknown-linux-gnu`, `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc`) —
+eight in total, and it
 needs no SDK for any of them (see [Local testing](#local-testing)).
 
 ## How an Azul app maps onto each platform
@@ -94,7 +95,7 @@ links against it:
   `libazul.dylib` must both be code-signed.
 - **Static (single artifact).** Build with the `link-static` feature so your app
   and azul compile into one `.so` (Android) or binary (iOS). This is what the
-  build scripts and every repo example use, and what the rest of this page shows.
+  rest of this page shows; the apps in the repo link the prebuilt `libazul`.
 
 A mobile `libazul` is per-ABI/arch (`aarch64` for devices, `x86_64` for the
 emulator/simulator) — you bundle the slice(s) you target, not a single file.
@@ -182,16 +183,17 @@ fn main() { start(); }
 fn azul_android_init() { start(); }
 ```
 
-(`azul-maps` / `azul-paint` in the repo are set up exactly like this.) Your crate
+(AzMaps and AzPaint in the repo have the same two entry points.) Your crate
 must build as a `cdylib` for Android, and pulls the android-activity glue + `ctor`
-only on Android:
+only on Android. `../azul` is a checkout in which `azul-doc -- codegen all` has run
+(see [Building from source](../hello-world/rust.md#building-from-source)):
 
 ```toml
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
-azul = { package = "azul-dll", version = "0.2", default-features = false, features = ["link-static", "android-activity"] }
+azul = { package = "azul-dll", path = "../azul/dll", default-features = false, features = ["link-static", "android-activity"] }
 ctor = "0.2"
 ```
 
@@ -291,8 +293,8 @@ The APKs are debug-signed, so they sideload directly.
 
 ```sh
 # Over USB (enable Settings → Developer options → USB debugging first):
-adb install azul-maps-android.apk
-# Replace an existing install: adb install -r …; uninstall: adb uninstall com.azul.azul_maps
+adb install AzNotes-android-arm64.apk
+# Replace an existing install: adb install -r …; uninstall: adb uninstall io.azlin.notes
 ```
 
 Or copy the `.apk` to the phone and tap it (allow "install unknown apps" for the
@@ -315,9 +317,9 @@ The Simulator slice (`<demo>-ios-sim.app.zip`) runs **unsigned** — easiest to 
 on a Mac:
 
 ```sh
-unzip azul-maps-ios-sim.app.zip
+unzip AzNotes-ios-sim.app.zip
 open -a Simulator                              # boot a simulator
-xcrun simctl install booted azul-maps.app
+xcrun simctl install booted AzNotes.app
 xcrun simctl launch --console booted <bundle-id>   # --console streams stdout/stderr
 ```
 
@@ -328,8 +330,8 @@ team works for a 7-day sideload). On a Mac:
 
 ```sh
 codesign --force --sign "Apple Development: you@example.com (TEAMID)" \
-  --entitlements entitlements.plist azul-maps.app
-xcrun devicectl device install app --device <udid> azul-maps.app
+  --entitlements entitlements.plist AzNotes.app
+xcrun devicectl device install app --device <udid> AzNotes.app
 ```
 
 No Mac? `rcodesign` signs an `.app`/`.ipa` from Linux/Windows with a Developer ID
@@ -451,8 +453,8 @@ adb wait-for-device
 # be a minute away. This is the property the platform itself waits on:
 until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 1; done
 
-adb install -r target/android-bundle/AzWriter-arm64-v8a/aligned.apk
-adb shell am start -n com.azul.azwriter/com.azul.app.AzulActivity
+adb install -r target/android-bundle/azlin-writer-arm64-v8a/aligned.apk
+adb shell am start -n io.azlin.docs/com.azul.app.AzulActivity
 adb logcat -d | grep RustStdoutStderr
 ```
 
@@ -500,7 +502,7 @@ xcode-select -p                                   # must NOT be CommandLineTools
 xcrun --sdk iphonesimulator --show-sdk-path       # must resolve
 
 open -a Simulator
-xcrun simctl install booted azul-maps.app
+xcrun simctl install booted AzNotes.app
 xcrun simctl launch --console booted <bundle-id>
 ```
 
