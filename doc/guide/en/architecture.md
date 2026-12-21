@@ -396,16 +396,21 @@ pub struct NumberInput {
 impl NumberInput {
     pub fn dom(self) -> Dom {
         let on_the_fly = RefAny::new(self.internal); // upcast
-        Dom::new().with_callback(private_callback, on_the_fly)
+        Dom::create_div().with_callback(
+            EventFilter::Hover(HoverEventFilter::MouseUp), 
+            on_the_fly, 
+            private_callback
+        )
     }
 }
 
-extern „C“
-fn private_callback(data: RefAny, info: CallbackInfo) -> Update {
+extern "C"
+fn private_callback(mut data: RefAny, info: CallbackInfo) -> Update {
     // downcast - as NumberInputInternal is private to this module,
     // only code in this module can downcast to NumberInputInternal
     // external code can't even name the type, so no downcast error
-    let d = data.downcast::<NumberInputInternal>().unwrap();
+    let d = data.downcast_mut::<NumberInputInternal>().unwrap();
+    Update::DoNothing
 }
 ```
 
