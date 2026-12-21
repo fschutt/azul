@@ -80,7 +80,8 @@ impl Doc {
             })
             .collect();
         let title = pdf.get_title().as_str().trim().to_string();
-        let title = if title.is_empty() {
+        // the name the engine gives every PDF it writes says nothing about the document
+        let title = if title.is_empty() || title == "AzulDoc" {
             file_title(path)
         } else {
             title
