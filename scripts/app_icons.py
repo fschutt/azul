@@ -1621,9 +1621,10 @@ def render(meta, jobs=ALL_JOBS, made=None, tool=None):
             raise IconError(f"{meta.package}: the {variant} icon of {size} px is not {size}x{size}")
         if variant == "bleed" and head[25] != 2:
             raise IconError(f"{meta.package}: the {variant} icon of {size} px has an alpha channel, which iOS refuses")
-    smallest = min(jobs, key=lambda j: (j[1] < 32, j[1]))
-    if is_blank(png_read(out[smallest])[2]):
-        raise IconError(f"{meta.package}: the icon comes out empty")
+    for variant in sorted({v for v, _ in jobs}):        # each variant is drawn from another part of the drawing: one of each is looked at
+        smallest = min((j for j in jobs if j[0] == variant), key=lambda j: (j[1] < 32, j[1]))
+        if is_blank(png_read(out[smallest])[2]):
+            raise IconError(f"{meta.package}: the {variant} icon comes out empty")
     return out
 
 

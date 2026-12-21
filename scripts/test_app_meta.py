@@ -177,6 +177,49 @@ class TextTest(unittest.TestCase):
         self.assertEqual(texts["NSSpeechRecognitionUsageDescription"], purposes["speech_recognition"]["en"])
 
 
+class WrittenOutTest(unittest.TestCase):
+    """What the systems ask for, word by word: a table of the scripts that loses a line must not take its test along."""
+
+    def app(self, *kinds):
+        meta = app_meta.of("AzCalculator")
+        return changed(meta, permission=[{"kind": k, "purpose": {"en": f"{k} in English.", "de": f"{k} auf Deutsch."}} for k in kinds])
+
+    def test_the_android_permissions_of_each_kind(self):
+        always = ["INTERNET", "ACCESS_NETWORK_STATE", "VIBRATE"]
+        for kind, asked in {
+            "camera": ["CAMERA"], "microphone": ["RECORD_AUDIO"], "speech_recognition": ["RECORD_AUDIO"],
+            "location": ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"], "biometric": ["USE_BIOMETRIC"],
+            "local_network": ["ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE"], "motion": ["ACTIVITY_RECOGNITION"],
+            "notifications": ["POST_NOTIFICATIONS"], "screen_capture": [],
+        }.items():
+            self.assertEqual(app_meta.android_permissions(self.app(kind)), ["android.permission." + p for p in always + asked], kind)
+
+    def test_the_apple_keys_of_each_kind(self):
+        location = ["NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"]
+        for kind, ios, macos in (
+            ("camera", ["NSCameraUsageDescription"], ["NSCameraUsageDescription"]),
+            ("microphone", ["NSMicrophoneUsageDescription"], ["NSMicrophoneUsageDescription"]),
+            ("speech_recognition", ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"],
+             ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"]),
+            ("location", location[1:], location),
+            ("biometric", ["NSFaceIDUsageDescription"], []),
+            ("local_network", ["NSLocalNetworkUsageDescription"], ["NSLocalNetworkUsageDescription"]),
+            ("motion", ["NSMotionUsageDescription"], []),
+            ("notifications", [], []), ("screen_capture", [], []),
+        ):
+            for system, keys in (("ios", ios), ("macos", macos)):
+                self.assertEqual(app_meta.usage_texts(self.app(kind), system, "de"), {k: f"{kind} auf Deutsch." for k in keys}, (kind, system))
+
+    def test_the_reasons_of_the_privacy_manifest(self):
+        plist = plistlib.loads(app_meta.privacy_manifest())
+        self.assertEqual((plist["NSPrivacyTracking"], plist["NSPrivacyTrackingDomains"], plist["NSPrivacyCollectedDataTypes"]), (False, [], []))
+        self.assertEqual({a["NSPrivacyAccessedAPIType"]: a["NSPrivacyAccessedAPITypeReasons"] for a in plist["NSPrivacyAccessedAPITypes"]}, {
+            "NSPrivacyAccessedAPICategoryFileTimestamp": ["C617.1", "3B52.1"],
+            "NSPrivacyAccessedAPICategorySystemBootTime": ["35F9.1"],
+            "NSPrivacyAccessedAPICategoryDiskSpace": ["E174.1"],
+        })
+
+
 class IconTest(WithIcons):
     def test_a_png_is_read_back_as_it_was_written(self):
         rows = [bytes((x * 7 + y * 13) & 255 for x in range(40)) for y in range(10)]
@@ -199,6 +242,15 @@ class IconTest(WithIcons):
                         picture.write_bytes(data)
                     with self.assertRaises(app_icons.IconError, msg=system):
                         app_icons.icon_files(meta, system, d)
+                # an empty picture of ANY variant is one too many: the layer of an adaptive icon is drawn from another part of the drawing
+                for variant in {v for v, _ in app_icons.JOBS[system]}:
+                    for v, z in app_icons.JOBS[system]:
+                        (made / f"{v}-{z}.png").write_bytes((pathlib.Path(self.icons) / "calculator" / f"{v}-{z}.png").read_bytes())
+                        if v == variant:
+                            (made / f"{v}-{z}.png").write_bytes(app_icons.png_write([bytes(4 * z)] * z, alpha=v != "bleed"))
+                    with self.assertRaises(app_icons.IconError, msg=(system, variant)) as caught:
+                        app_icons.icon_files(meta, system, d)
+                    self.assertIn("empty", str(caught.exception))
                 shutil.rmtree(made)
 
     def test_a_computer_without_a_renderer_says_what_to_install(self):
@@ -225,7 +277,9 @@ class IconTest(WithIcons):
             size = struct.unpack(">I", data[at + 4:at + 8])[0]
             seen[data[at:at + 4]] = struct.unpack(">I", data[at + 24:at + 28])[0]
             at += size
-        self.assertEqual(seen, dict(app_icons.ICNS))
+        # the element types of an .icns and their pixels: 16, 32, 128, 256 and 512 points, each at one and two pixels a point
+        self.assertEqual(seen, {b"icp4": 16, b"ic11": 32, b"icp5": 32, b"ic12": 64, b"ic07": 128, b"ic13": 256, b"ic08": 256, b"ic14": 512,
+                                b"ic09": 512, b"ic10": 1024})
 
     def test_the_corners_of_an_ios_icon_are_painted(self):
         clear, red, blue = b"\0\0\0\0", b"\xff\0\0\xff", b"\0\0\xff\xff"
@@ -280,6 +334,7 @@ class BundleTest(WithIcons):
         self.assertIn("share/applications/io.azlin.present.desktop", files)
         self.assertIn("share/icons/hicolor/scalable/apps/io.azlin.present.svg", files)
         self.assertIn("share/icons/hicolor/48x48/apps/io.azlin.present.png", files)
+        self.assertRegex(files["share/metainfo/io.azlin.present.metainfo.xml"].decode("utf-8"), r'<release version="0\.2\.0" date="20\d\d-\d\d-\d\d"/>')
 
     def resources(self, data):
         """[(type, name, language, bytes)] of a .res file."""
@@ -306,6 +361,14 @@ class BundleTest(WithIcons):
         self.assertIn("Azlin Präsentationen".encode("utf-16-le"), versions[0x0407])
         for data in versions.values():
             self.assertEqual(struct.unpack("<H", data[:2])[0], len(data))
+            # one string of the block, read the way Windows does: its length, its value length in characters with the NUL, "text", key, value
+            key = "ProductVersion".encode("utf-16-le") + b"\0\0"
+            at = data.index(key) - 6
+            length, value_length, is_text = struct.unpack("<HHH", data[at:at + 6])
+            value = at + 6 + len(key) + (-(6 + len(key)) % 4)
+            self.assertEqual((is_text, value_length), (1, len("0.2.0") + 1))
+            self.assertEqual(data[value:value + 2 * value_length].decode("utf-16-le"), "0.2.0\0")
+            self.assertEqual(length, value + 2 * value_length - at)
             self.assertEqual(struct.unpack("<II", data[48:56]), (0 << 16 | 2, 0 << 16 | 77))
 
     def test_the_command_line_says_what_is_wrong(self):

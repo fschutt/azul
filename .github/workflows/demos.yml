@@ -594,7 +594,10 @@ jobs:
       # The runtime library of the on-device AI (libs/localai-candle), built once per leg in the job of the first group that holds an
       # app which opens it (`local_ai = true` in scripts/demo_apps.toml). It is built before the apps:
       # the .app of every such app holds it under its signature. The apps with on-device AI are in one group (scripts/demo_apps.py pack).
+      # A build of it that fails leaves the apps that need it failed (scripts/demo_build.py says why) and the others built.
       - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
+        id: runtime
+        continue-on-error: true
         if: ${{ matrix.runtime_column != '' }}
         env:
           RUNTIME_COLUMN: ${{ matrix.runtime_column }}
@@ -633,7 +636,7 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: ${{ matrix.runtime_column != '' }}
+        if: ${{ matrix.runtime_column != '' && steps.runtime.outcome == 'success' }}
         with:
           name: ${{ matrix.runtime_artifact }}
           path: runtime-out

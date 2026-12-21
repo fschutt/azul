@@ -99,9 +99,11 @@ impl AppIdentity {
     }
 }
 
-/// Whether this program has no package that brings its icon: not on a phone, and not inside a `.app`.
+/// Whether this program has nothing that brings its icon: not on a phone, not inside a `.app`, and not a Windows program with the
+/// icon linked into it (`scripts/demo_build.py` says so when it compiles this crate): that one has every size, `icon.png` only one.
 fn shows_its_own_icon() -> bool {
     !cfg!(any(target_os = "android", target_os = "ios"))
+        && !(cfg!(windows) && option_env!("AZ_APP_ICON_LINKED").is_some())
         && std::env::current_exe().map_or(true, |exe| !is_in_macos_app(&exe))
 }
 

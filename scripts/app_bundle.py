@@ -38,6 +38,13 @@ def release_version():
     return found.group(1) if found else "0.0.0"
 
 
+def release_date():
+    """The date of the release in api.json (its first lines), "" without one: a fixed date, so that the same program is the same package."""
+    with open(ROOT / "api.json", encoding="utf-8") as fh:
+        found = re.search(r'"date":\s*"(\d{4}-\d{2}-\d{2})"', fh.read(4096))
+    return found.group(1) if found else ""
+
+
 def made_icons():
     return os.environ.get("AZ_APP_ICONS") or None
 
@@ -139,7 +146,7 @@ def pack_app(app, dst):
 # ---------------------------------------------------------------------------------------------
 def linux_files(meta, program, version="", icons=None):
     """{path under the prefix: bytes}: the desktop file, the metainfo and the icons, all named by the id."""
-    texts = app_meta.linux_files(meta, program, version)
+    texts = app_meta.linux_files(meta, program, version, release_date())
     return {**{k: v.encode("utf-8") for k, v in texts.items()}, **app_icons.icon_files(meta, "linux", icons or made_icons())}
 
 

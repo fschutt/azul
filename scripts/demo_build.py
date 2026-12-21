@@ -346,6 +346,7 @@ def desktop(args, job):
                 res = job.logs.resolve() / f"{tag}.res"
                 res.write_bytes(app_bundle.windows_res(meta, ver["name"], ver["build"]))
                 link_args = app_bundle.windows_link_args(res)
+                env["AZ_APP_ICON_LINKED"] = "1"      # libs/app-identity: the windows keep the icon of the program, which has every size
             elif leg.startswith("macos") and not variant:
                 app_icons.icon_files(meta, "macos", app_bundle.made_icons())
                 if app["local_ai"]:

@@ -449,11 +449,12 @@ pub struct AppTomlIdentity {
 }
 
 /// The identity in the `app.toml` next to a crate's `Cargo.toml` (doc/app_metadata.md), `None` when the crate has none.
+/// Many tools call a file of theirs `app.toml`: only one with `schema` and `[app] slug` is ours, any other is not looked at.
 /// Everything else in the file is read by `scripts/app_meta.py`, the one reader the release builds use.
 ///
 /// # Errors
 ///
-/// An `app.toml` that does not parse, or names no id or no name: an app must not get the default id by a mistake in it.
+/// An `app.toml` of ours that names no id or no name: an app must not get the default id by a mistake in it.
 pub fn app_toml_identity(crate_dir: &Path) -> anyhow::Result<Option<AppTomlIdentity>> {
     let path = crate_dir.join("app.toml");
     let text = match std::fs::read_to_string(&path) {
@@ -461,14 +462,19 @@ pub fn app_toml_identity(crate_dir: &Path) -> anyhow::Result<Option<AppTomlIdent
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => anyhow::bail!("{}: {e}", path.display()),
     };
-    parse_app_toml(&text)
-        .map(Some)
-        .map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))
+    parse_app_toml(&text).map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))
 }
 
 /// [`app_toml_identity`] of the text of the file.
-fn parse_app_toml(text: &str) -> Result<AppTomlIdentity, String> {
-    let file: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+fn parse_app_toml(text: &str) -> Result<Option<AppTomlIdentity>, String> {
+    let Ok(file) = toml::from_str::<toml::Table>(text) else {
+        return Ok(None);
+    };
+    let ours = file.get("schema").is_some_and(toml::Value::is_integer)
+        && file.get("app").and_then(|app| app.get("slug")).is_some_and(toml::Value::is_str);
+    if !ours {
+        return Ok(None);
+    }
     let value = |table: &str, key: &str| {
         file.get(table)
             .and_then(|t| t.get(key))
@@ -478,7 +484,7 @@ fn parse_app_toml(text: &str) -> Result<AppTomlIdentity, String> {
             .map(str::to_string)
             .ok_or_else(|| format!("[{table}] has no {key}"))
     };
-    Ok(AppTomlIdentity { id: value("app", "bundle_id")?, name: value("name", "en")? })
+    Ok(Some(AppTomlIdentity { id: value("app", "bundle_id")?, name: value("name", "en")? }))
 }
 
 /// The default `CFBundleIdentifier`: the crate's configured identifier in
@@ -1581,19 +1587,32 @@ usage = [
 
     #[test]
     fn an_app_toml_gives_the_id_and_the_name_and_a_broken_one_is_an_error() {
-        let text = "[app]\nslug = \"show\"\nbundle_id = \"io.azlin.present\"\n\n[name]\nen = \"Azlin Present\"\nde = \"Azlin Präsentationen\"\n";
+        let text = "schema = 1\n\n[app]\nslug = \"show\"\nbundle_id = \"io.azlin.present\"\n\n[name]\nen = \"Azlin Present\"\nde = \"Azlin Präsentationen\"\n";
         assert_eq!(
             parse_app_toml(text),
-            Ok(AppTomlIdentity { id: "io.azlin.present".to_string(), name: "Azlin Present".to_string() })
+            Ok(Some(AppTomlIdentity { id: "io.azlin.present".to_string(), name: "Azlin Present".to_string() }))
         );
         for (broken, why) in [
             (text.replace("bundle_id", "bundle"), "bundle_id"),
             (text.replace("io.azlin.present", "  "), "bundle_id"),
             (text.replace("en =", "fr ="), "[name] has no en"),
-            (text.replace("[name]", "[name"), ""),
         ] {
             let said = parse_app_toml(&broken).expect_err("no identity in it");
             assert!(said.contains(why), "{said}");
+        }
+    }
+
+    #[test]
+    fn an_app_toml_of_another_tool_is_not_ours() {
+        for other in [
+            "",
+            "not = [ toml",
+            "[app]\nname = \"my editor\"\nport = 80\n",
+            "[app]\nslug = \"editor\"\n",
+            "schema = \"v1\"\n[app]\nslug = \"editor\"\n",
+            "schema = 1\napp = \"editor\"\n",
+        ] {
+            assert_eq!(parse_app_toml(other), Ok(None), "{other}");
         }
     }
 

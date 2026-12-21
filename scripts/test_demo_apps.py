@@ -1351,6 +1351,39 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(demo_build.desktop_command(app, "t", [])[:2], ["cargo", "build"])
         self.assertNotIn("--", demo_build.desktop_command(app, "t", []))
 
+    def test_the_app_of_a_macos_program_holds_the_library_of_its_on_device_ai(self):
+        app = next(a for a in demo_apps.load()["app"] if a["package"] == "AzMail")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(app_bundle.shutil, "which", lambda name: "/bin/true"), \
+                mock.patch.object(app_bundle.subprocess, "run"):
+            folder = pathlib.Path(d)
+            for name in ("AzMail-macos", "localai-runtime-macos-arm64.dylib"):
+                (folder / name).write_bytes(name.encode())
+            packed = folder / demo_apps.macos_app_name(app, "macos-arm64")
+            demo_build.stage_macos_app(app, folder / "AzMail-macos", packed, folder / "localai-runtime-macos-arm64.dylib", "11.0",
+                                       {"name": "0.2.0", "build": "7"})
+            with tarfile.open(packed) as t:
+                held = t.extractfile("Azlin Mail.app/Contents/MacOS/libazul_localai_candle.dylib").read()
+                plist = plistlib.loads(t.extractfile("Azlin Mail.app/Contents/Info.plist").read())
+        self.assertEqual(held, b"localai-runtime-macos-arm64.dylib")
+        self.assertEqual((plist["LSMinimumSystemVersion"], plist["CFBundleVersion"]), ("11.0", "7"))
+
+    def test_the_apps_with_on_device_ai_are_built_in_one_group_and_its_job_builds_their_library(self):
+        plan = demo_apps.plan(demo_apps.load())
+        for key in ("apps_linux", "apps_macos", "apps_windows"):
+            for leg in {e["leg"] for e in plan[key]}:
+                groups = [e for e in plan[key] if e["leg"] == leg and {"AzMail", "AzMeet"} & set(e["apps"].split())]
+                self.assertEqual(len(groups), 1, leg)
+                self.assertEqual(groups[0]["runtime_column"], leg)
+                self.assertEqual([e for e in plan[key] if e["leg"] == leg and e["runtime_column"] and e is not groups[0]], [])
+
+    def test_a_failed_ai_library_does_not_take_the_other_macos_apps_along(self):
+        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
+        job = text[text.index("\n  apps_macos:\n"):text.index("\n  apps_windows:\n")]
+        step = job[job.index("- name: The runtime library"):job.index("- uses:", job.index("- name: The runtime library"))]
+        self.assertIn("continue-on-error: true", step)
+        self.assertLess(job.index("- name: The runtime library"), job.index("- name: Build "))
+        self.assertIn("steps.runtime.outcome == 'success'", job)
+
     def test_every_app_of_a_release_has_one_version_and_the_number_of_the_run(self):
         with mock.patch.dict(os.environ, {"GITHUB_RUN_NUMBER": "77", "GITHUB_SHA": "abcdef0123"}):
             self.assertEqual(demo_build.version_info(), {"name": demo_apps.azul_version(), "build": "77"})
