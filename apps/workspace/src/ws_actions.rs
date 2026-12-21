@@ -787,12 +787,19 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Back => ws.workspace.onboarding.back(),
         Act::Stop => {
             ws.workspace.onboarding.stop();
+            ws.onboarding_open = false;
+            ws.section = Section::Overview;
+            ws.tab = 0;
             out.push(Effect::Save);
         }
-        Act::Resume => ws.workspace.onboarding.stopped = false,
+        Act::Resume => {
+            ws.workspace.onboarding.stopped = false;
+            ws.onboarding_open = true;
+        }
         Act::StartAgain => {
             ws.workspace.onboarding.restart();
             ws.onboard = crate::ws_onboard::Transient::default();
+            ws.onboarding_open = true;
             out.push(Effect::Save);
         }
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),

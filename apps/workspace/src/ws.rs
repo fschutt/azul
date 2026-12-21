@@ -742,14 +742,14 @@ impl Ws {
         ws
     }
 
-    /// A window on `workspace`.
+    /// A window on `workspace`: always opens on the Overview inside the main frame; unfinished
+    /// onboarding is started or continued from the Overview's setup card rather than auto-launching.
     pub(crate) fn with(dir: PathBuf, workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
-        let started = workspace.onboarding.resume_page().is_some() || (workspace.servers.is_empty() && workspace.domains.is_empty());
         let domains = workspace.domains.iter().map(|d| DomainView::new(&d.name)).collect();
         let monitor = crate::ws_monitor::MonitorState::new(&workspace.monitor, services.sample_dns.is_none(), services.http.clone());
         Ws {
             dir,
-            onboarding_open: started && !workspace.onboarding.finished,
+            onboarding_open: false,
             workspace,
             limits,
             services,

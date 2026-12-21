@@ -298,6 +298,8 @@ fn a_person_is_added_with_an_address_and_a_mailbox_to_make() {
 #[test]
 fn looking_around_needs_no_setup_so_the_app_opens() {
     let mut ws = window_on(Workspace::default());
+    assert!(!ws.onboarding_open);
+    reduce(&mut ws, Act::Resume);
     assert!(ws.onboarding_open);
     reduce(&mut ws, Act::Next);
     assert_eq!(ws.workspace.onboarding.page, Page::Goal);
@@ -311,6 +313,8 @@ fn looking_around_needs_no_setup_so_the_app_opens() {
 #[test]
 fn stopping_keeps_every_answer_and_coming_back_continues_or_starts_again() {
     let mut ws = window_on(Workspace::default());
+    reduce(&mut ws, Act::Resume);
+    assert!(ws.onboarding_open);
     reduce(&mut ws, Act::Next);
     reduce(&mut ws, Act::Choose(Goal::Mail));
     reduce(&mut ws, Act::Next);
@@ -318,12 +322,17 @@ fn stopping_keeps_every_answer_and_coming_back_continues_or_starts_again() {
     let effects = reduce(&mut ws, Act::Stop);
     assert!(effects.contains(&Effect::Save));
     assert!(ws.workspace.onboarding.stopped);
+    assert!(!ws.onboarding_open, "stopping returns to the Overview");
+    assert_eq!(ws.section, Section::Overview);
     reduce(&mut ws, Act::Resume);
     assert!(!ws.workspace.onboarding.stopped);
+    assert!(ws.onboarding_open);
     assert_eq!(ws.workspace.onboarding.page, Page::Storage);
     assert_eq!(ws.workspace.onboarding.goal, Some(Goal::Mail));
     reduce(&mut ws, Act::Stop);
+    assert!(!ws.onboarding_open);
     reduce(&mut ws, Act::StartAgain);
+    assert!(ws.onboarding_open);
     assert_eq!(ws.workspace.onboarding.page, Page::Welcome);
     assert_eq!(ws.workspace.onboarding.goal, None);
 }

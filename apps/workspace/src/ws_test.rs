@@ -8,25 +8,31 @@ fn window_on(workspace: Workspace) -> Ws {
 }
 
 #[test]
-fn a_new_workspace_opens_on_the_first_setup_and_a_finished_one_on_the_frame() {
-    assert!(window_on(Workspace::default()).onboarding_open);
-    assert!(!window_on(sample()).onboarding_open);
+fn a_new_and_a_finished_workspace_both_open_on_the_overview_frame() {
+    let fresh = window_on(Workspace::default());
+    assert!(!fresh.onboarding_open);
+    assert_eq!(fresh.section, Section::Overview);
+    let done = window_on(sample());
+    assert!(!done.onboarding_open);
+    assert_eq!(done.section, Section::Overview);
 }
 
 #[test]
-fn a_workspace_with_servers_and_domains_but_not_finished_is_not_thrown_back_to_the_start() {
+fn an_unfinished_workspace_opens_on_the_overview_and_keeps_its_resume_page() {
     let mut workspace = sample();
     workspace.onboarding.finished = false;
     workspace.onboarding.furthest = azworkspace_core::admin_model::Page::Install;
     workspace.onboarding.page = azworkspace_core::admin_model::Page::Install;
     let ws = window_on(workspace);
-    assert!(ws.onboarding_open);
+    assert!(!ws.onboarding_open);
+    assert_eq!(ws.section, Section::Overview);
     assert_eq!(ws.workspace.onboarding.resume_page(), Some(azworkspace_core::admin_model::Page::Install));
 }
 
 #[test]
 fn opening_a_section_goes_to_its_first_tab_and_lets_go_of_the_sheet_and_the_setup() {
     let mut ws = window_on(Workspace::default());
+    ws.onboarding_open = true;
     ws.sheet = Sheet::AddServer;
     ws.tab = 2;
     ws.open_section(Section::Domains);
@@ -35,6 +41,37 @@ fn opening_a_section_goes_to_its_first_tab_and_lets_go_of_the_sheet_and_the_setu
     assert_eq!(ws.sheet, Sheet::None);
     assert!(!ws.onboarding_open);
     assert_eq!(ws.view(), View::Domains);
+}
+
+#[test]
+fn overview_shows_setup_card_until_onboarding_finishes() {
+    let _english = crate::l10n::in_english();
+    let dir = PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json");
+    let updates = azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates;
+
+    // Fresh workspace: card offers to start onboarding.
+    let mut m = crate::Manager::for_test(dir.clone(), updates.clone());
+    m.ws = window_on(Workspace::default());
+    let app = azul::prelude::RefAny::new(0u8);
+    let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());
+    assert!(crate::has_id(&dom, "workspace-setup-card"));
+    assert!(crate::has_id(&dom, "workspace-ob-start"));
+
+    // Mid-way workspace: card offers Continue and Start again.
+    let mut mid = Workspace::default();
+    mid.onboarding.page = azworkspace_core::admin_model::Page::WebAddress;
+    mid.onboarding.furthest = azworkspace_core::admin_model::Page::WebAddress;
+    mid.onboarding.stopped = true;
+    m.ws = window_on(mid);
+    let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());
+    assert!(crate::has_id(&dom, "workspace-setup-card"));
+    assert!(crate::has_id(&dom, "workspace-ob-resume"));
+    assert!(crate::has_id(&dom, "workspace-ob-restart"));
+
+    // Finished workspace: setup card is gone.
+    m.ws = window_on(sample());
+    let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());
+    assert!(!crate::has_id(&dom, "workspace-setup-card"));
 }
 
 #[test]

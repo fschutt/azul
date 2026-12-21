@@ -14,13 +14,13 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::checks::Level;
+use azworkspace_core::{admin_model::Onboarding, checks::Level};
 
 use crate::{
     ws_actions::Act,
     ws_guide::{self, Has, Step},
     ws_lines::{self, fix_label, Line, Tile},
-    ws_look::{self, button, controls, dot, frame_page, heading, idle_button, line_row, primary},
+    ws_look::{self, button, controls, dot, frame_page, heading, idle_button, line_row, muted, primary},
     Manager,
 };
 
@@ -69,6 +69,9 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if crate::can_install(m) && !crate::any_app(m) && !m.ws.phone {
         children.push(cards("workspace-install", vec![install_card(app)]));
     }
+    if !ws.workspace.onboarding.finished {
+        children.push(cards("workspace-setup", vec![setup_card(app, &ws.workspace.onboarding)]));
+    }
     if !left.is_empty() {
         children.push(heading(&t("azworkspace-guide-title")));
         let steps: Vec<Dom> = left.iter().enumerate().map(|(place, step)| guide_card(app, *step, place == 0)).collect();
@@ -88,6 +91,27 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 fn install_card(app: &RefAny) -> Dom {
     pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t("azworkspace-install-none"))), install_button(app)])
         .with_id("workspace-install-card")
+}
+
+/// The card that starts or continues the guided setup flow without hijacking login.
+fn setup_card(app: &RefAny, onboarding: &Onboarding) -> Dom {
+    let rows = if let Some(page) = onboarding.resume_page() {
+        vec![
+            pieces::block("font-weight: bold;", pieces::text(t("azworkspace-ob-back-title"))),
+            muted(&t_args("azworkspace-ob-back-lead", &[("page", Arg::from(page.number()))])),
+            controls(vec![
+                primary(app, "azworkspace-ob-continue", "workspace-ob-resume", Act::Resume),
+                button(app, "azworkspace-ob-again", "workspace-ob-restart", Act::StartAgain),
+            ]),
+        ]
+    } else {
+        vec![
+            pieces::block("font-weight: bold;", pieces::text(t("azworkspace-ob-welcome-title"))),
+            muted(&t("azworkspace-ob-welcome-lead")),
+            primary(app, "azworkspace-ob-begin", "workspace-ob-start", Act::Resume),
+        ]
+    };
+    pieces::column(CARD, rows).with_id("workspace-setup-card")
 }
 
 /// The button that starts the install of apps (the Overview's card, an empty Updates).

@@ -22,6 +22,7 @@ use crate::{
     ws_actions::Act,
     ws_certificate, ws_dns,
     ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, pressable, primary, primary_text},
+    ws_nav::Section,
     ws_onboard::{self, Quick},
     ws_servers, ws_sheet, Manager,
 };
@@ -331,7 +332,9 @@ fn nav(ws: &Ws, app: &RefAny, page: Page) -> Dom {
         (None, Some(text)) => primary_text(app, &text, "workspace-ob-next", Act::Next),
         (None, None) => primary(app, next_label, "workspace-ob-next", Act::Next),
     });
-    if page > Page::Welcome && !last {
+    if page == Page::Welcome {
+        row.push(button(app, "azworkspace-ob-finish", "workspace-ob-back-overview", Act::Open(Section::Overview)));
+    } else if !last {
         row.push(button(app, "azworkspace-ob-stop", "workspace-ob-stop", Act::Stop));
     }
     controls(row).with_id("workspace-ob-nav")
