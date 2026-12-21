@@ -412,6 +412,36 @@ impl Root {
         }
     }
 
+    /// Whether the Mac cannot be reached now; then the line at the bottom says so (a tap that needs the Mac is not swallowed, and is
+    /// not told to have worked).
+    fn says_offline(&mut self, now: Millis) -> bool {
+        let key = match &self.api.view().session {
+            Session::Connected { .. } => return false,
+            Session::Lost { .. } => "remote-lost",
+            _ => "conn-offline",
+        };
+        self.ui.toast = Some((String::from(key), now));
+        true
+    }
+
+    /// The phone's own Back (the engine gives it as Escape): what it does on this screen; none where the system's own is meant (the app
+    /// is left).
+    #[must_use]
+    pub fn back_action(&self) -> Option<Action> {
+        if self.ui.pair_again {
+            return Some(Action::PairBack);
+        }
+        if !matches!(self.api.view().session, Session::Connected { .. } | Session::Lost { .. }) {
+            return matches!(self.api.view().session, Session::Searching { .. } | Session::Pairing { .. }).then_some(Action::PairCancel);
+        }
+        match self.ui.screen {
+            Screen::Settings if self.ui.forget_ask => Some(Action::ForgetNo),
+            Screen::Settings | Screen::Editor => Some(Action::Back),
+            Screen::Files => Some(Action::Tab(Screen::Remote)),
+            Screen::Remote => None,
+        }
+    }
+
     /// Does what a tap asks. True when the DOM must be built again.
     pub fn perform(&mut self, now: Millis, action: Action) -> bool {
         match action {
@@ -460,15 +490,20 @@ impl Root {
                 if index >= azul_review_link::limits::BUTTON_COUNT || now < self.ui.suppress_click_until {
                     return false;
                 }
+                if self.says_offline(now) {
+                    return true;
+                }
                 self.api.press_button(now, index);
                 true
             }
             Action::EditButtons(focus) => {
-                let set = self.api.view().buttons.clone();
-                self.ui.drafts = std::array::from_fn(|i| (set.buttons[i].label.clone(), set.buttons[i].text.clone()));
-                self.ui.draft_cut = Default::default();
+                // what was typed and not saved is still there (the editor was left with Back, or the connection was lost)
+                if !self.ui.editor_dirty {
+                    let set = self.api.view().buttons.clone();
+                    self.ui.drafts = std::array::from_fn(|i| (set.buttons[i].label.clone(), set.buttons[i].text.clone()));
+                    self.ui.draft_cut = Default::default();
+                }
                 self.ui.editor_focus = focus.filter(|i| *i < azul_review_link::limits::BUTTON_COUNT);
-                self.ui.editor_dirty = false;
                 if self.ui.screen != Screen::Editor {
                     self.ui.history.push(self.ui.screen);
                 }
@@ -477,6 +512,10 @@ impl Root {
                 true
             }
             Action::EditorSave => {
+                // nothing is sent and nothing is kept without the Mac: the editor stays open with what was typed
+                if self.says_offline(now) {
+                    return true;
+                }
                 let set = ButtonSet {
                     buttons: std::array::from_fn(|i| QuickButton { label: self.ui.drafts[i].0.clone(), text: self.ui.drafts[i].1.clone() }),
                 };
@@ -503,6 +542,9 @@ impl Root {
             Action::OpenFile(path) => {
                 if !is_safe_relative_path(&path) || path.is_empty() {
                     return false;
+                }
+                if self.says_offline(now) {
+                    return true;
                 }
                 self.api.open_file(now, &path, None);
                 self.ui.opened = Some((path, now));
