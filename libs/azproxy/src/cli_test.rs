@@ -143,7 +143,7 @@ fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_
 }
 
 #[test]
-fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_output() {
+fn package_moves_the_owner_key_into_the_keyring_in_two_commands_and_says_each_on_the_error_output() {
     let dir = TempDir::new("azproxy-cli");
     let files = env(&dir);
     let home = Home::new(files.home.clone().unwrap());
@@ -157,16 +157,21 @@ fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_ou
     let signer = home.owner_keys(false).unwrap().publisher();
     assert!(home.owner_key_file().is_file());
 
-    // a computer with a keyring: the first command that needs the key moves it, and says so
+    // a computer with a keyring: the first command that needs the key puts it there and says so, a later one removes the file
     let memory = Arc::new(azul_storage::keyring::MemoryKeyring::new());
-    let keyring = Env { keychain: Keychain::in_keyring(memory.clone()), ..files.clone() };
+    let kept = Arc::new(crate::keychain::tests::OfTheSystem(memory.clone()));
+    let keyring = Env { keychain: Keychain::in_keyring(kept), ..files.clone() };
     let (code, out, err) = package(&keyring, 2);
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with("packaged "), "{out}");
-    assert!(err.starts_with("azproxy: the owner key moved from ") && err.contains("owner.key") && err.contains("io.azlin.azproxy") && err.lines().count() == 1, "{err}");
-    assert!(!home.owner_key_file().exists());
+    assert!(err.starts_with("azproxy: the owner key is in the keyring") && err.contains("owner.key") && err.contains("io.azlin.azproxy") && err.lines().count() == 1, "{err}");
+    assert!(home.owner_key_file().is_file());
     assert_eq!(memory.names(), ["owner-key"]);
+    crate::keychain::tests::time_passes(&home.owner_key_file());
     let (code, _, err) = package(&keyring, 3);
+    assert!(code == 0 && err.contains("is removed") && err.lines().count() == 1, "{err}");
+    assert!(!home.owner_key_file().exists());
+    let (code, _, err) = package(&keyring, 4);
     assert_eq!((code, err.as_str()), (0, ""), "the move is told once");
     assert_eq!(home_of(&keyring).unwrap().owner_keys(false).unwrap().publisher(), signer, "the same owner as before the move");
 
