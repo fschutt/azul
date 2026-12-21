@@ -40,11 +40,11 @@ def authority():
     """The test authority of the bed: it signs the certificates of the sites. Never trusted outside of the bed."""
     if os.path.exists(CA + ".crt"):
         return
-    code, _, err = sh(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", CA + ".key", "-out", CA + ".crt", "-days", "7", "-subj", "/CN=mesh-bed sites"])
+    code, _, err = sh(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", CA + ".key", "-out", CA + ".crt", "-days", "90", "-subj", "/CN=mesh-bed sites"])
     assert code == 0, err
 
 
-def certificate(host, days=5):
+def certificate(host, days=80):
     authority()
     d = os.path.join(OWNER, "certs")
     os.makedirs(d, exist_ok=True)
@@ -148,8 +148,15 @@ def log(node, since, pattern):
     return on(node, f"journalctl --user -u {UNIT} --since '{since}' --no-pager -o cat | grep -E '{pattern}' | tail -n 5")[1].strip()
 
 
-def fresh():
-    """Three proxies in the network bed with one site at some version, no fault. What most tests start from."""
+def mode(host, word):
+    """`auto`: a new version is live when it arrives. `staged`, what a site has after its first deploy: a rollout of the owner makes it live."""
+    for n in NODES:
+        az("site", "mode", host, word, "--proxy", n)
+
+
+def fresh(how="auto"):
+    """Three proxies in the network bed with one site at some version, no fault. What most tests start from. The mode auto is not the one a
+    site has by itself: with `staged` a version from a peer waits for a rollout (t_push, t_return), and nothing else could be measured."""
     if not all((lists()[n][1] == ("n1", "n2", "n3")) for n in NODES):
         clean()
         for n in NODES:
@@ -159,6 +166,7 @@ def fresh():
     v = next_version(MAIN)
     code, out = deploy(MAIN, v)
     assert code == 0, out[-500:]
+    mode(MAIN, how)
     crt, key = certificate(MAIN)
     cert_all(MAIN, crt, key)
     assert until(lambda: serves(MAIN, v), 60) is not None, f"after the setup: {state(MAIN)}"
@@ -233,15 +241,18 @@ def t_private(rows):
 
 def t_push(rows):
     """A version that reaches one server comes to the others by itself; a deploy to the network reaches all."""
-    for poll in (60, POLL):
-        fresh()
+    for how, poll in (("auto", 60), ("auto", POLL), ("staged", POLL)):
+        fresh(how)
         settings(sites=256, memory_mb=4096, poll_seconds=poll)
         time.sleep(3)
+        since = must("n2", "date '+%F %T'").strip()
         v = next_version(MAIN)
         code, out = deploy(MAIN, v, "--proxy", "n1")
         assert code == 0, out[-400:]
-        when, odd = when_each(MAIN, f"mesh v{v}", NODES, 4 * poll + 30)
-        rows.add(f"a new version given to n1 alone appears on all (poll-seconds {poll})", f"all three within {poll * 1.2 + 5:.0f} s", f"{when}{' other pages seen: ' + ', '.join(odd) if odd else ''}", all(w is not None and w <= poll * 1.2 + 5 for w in when.values()) and not odd)
+        when, odd = when_each(MAIN, f"mesh v{v}", NODES, 2 * poll + 20)
+        took = log("n2", since, "taken from|did not come")
+        rows.add(f"a version made live on n1 alone is live on all (mode {how}{', the default' if how == 'staged' else ''}, poll-seconds {poll})", f"all three within {poll * 1.2 + 5:.0f} s",
+                 f"{when}{'; other pages seen: ' + ', '.join(odd) if odd else ''}{'; log of n2: ' + took.splitlines()[-1][:230] if took and when['n2'] is None else ''}", all(w is not None and w <= poll * 1.2 + 5 for w in when.values()) and not odd)
     v = next_version(MAIN)
     t0 = time.monotonic()
     box = {}
@@ -259,8 +270,10 @@ def t_push(rows):
     az("cert", "--proxy", "n1", "--site", host, "--cert", crt, "--key", key)
     when, _ = when_each(host, f"mesh v{v}", NODES, 40)
     rows.add("a NEW site given to one server appears on all", "all three", f"{when}: exit of the deploy {code}", all(w is not None for w in when.values()))
-    said = az("status", "--network", "bed", may_fail=True)[1]
-    rows.add("status names a site that is on one server only", "a line for two.mesh-bed.test", next((l.strip() for l in said.splitlines() if "two.mesh-bed" in l and ("only" in l or "PROBLEM" in l or "not on" in l or "missing" in l.lower())), "no such line: " + " / ".join(said.splitlines()[-4:])), any("two.mesh-bed" in l and ("only" in l or "PROBLEM" in l or "not on" in l or "missing" in l.lower()) for l in said.splitlines()))
+    code, said = az("status", "--network", "bed", may_fail=True)
+    say("status:\n" + said)
+    about = [l.strip() for l in said.splitlines() if "two.mesh-bed" in l and "agree" in l]
+    rows.add("status says that a site is on one server only", "a sentence that names the site", " / ".join(about)[-300:] or "no such sentence", any("do not agree about two.mesh-bed.test" in l for l in about))
     az("site", "remove", host, "--proxy", "n1", "--yes", may_fail=True)
 
 
@@ -283,7 +296,7 @@ def t_cert(rows):
     want = sh(["openssl", "x509", "-noout", "-serial", "-in", crt])[1].strip()
     az("cert", "--proxy", "n1", "--site", MAIN, "--cert", crt, "--key", key)
     when = until(lambda: all(shown(n) == want for n in NODES), 45)
-    rows.add("a renewed certificate on one server reaches the others", "all (a network that nobody looks after)", {True: f"all after {when} s", False: "after 45 s: " + ", ".join(f"{n} {'new' if shown(n) == want else 'old'}" for n in NODES)}[when is not None], when is not None)
+    rows.add("a renewed certificate FILE on one server reaches the others", "the README says it does not: a file is given to each server; with ACME each server asks by itself", {True: f"all after {when} s", False: "after 45 s: " + ", ".join(f"{n} {'new' if shown(n) == want else 'old'}" for n in NODES)}[when is not None], "NOT BUILT" if when is None else True)
     rows.add("certificates by ACME across three servers", "one server orders, any answers", "not run: the proof needs port 80, and a user without root has none here (smoke-acme.sh does it with two addresses of one runner)", "NOT RUN")
 
 
@@ -369,12 +382,31 @@ def t_split(rows):
 
 def t_return(rows):
     """A member that was off comes back with an old version."""
-    v0 = fresh()
+    for how in ("auto", "staged"):
+        come_back(rows, how)
+
+
+def come_back(rows, how):
+    v0 = fresh(how)
+    default = ", the default" if how == "staged" else ""
+    # the machine is off: its proxy does not run and nobody reaches it, the owner's ssh included. First silent, then refused.
     service("n2", "stop")
-    for _ in range(4):
+    cut(("n1", "n2"), ("n2", "n3"), ssh=True)
+    v = next_version(MAIN)
+    t0 = time.monotonic()
+    code, out = deploy(MAIN, v)
+    silent = time.monotonic() - t0
+    cut(("n1", "n2"), ("n2", "n3"), ssh=True, how="refuse")
+    for _ in range(3):
         v = next_version(MAIN)
         code, out = deploy(MAIN, v)
-    rows.add("a deploy while a member is off", "the two others take it, the command says which one did not", f"exit {code}: {next((l.strip() for l in out.splitlines() if 'n2' in l), out.strip()[-200:])}", "NOTE")
+    there = state(MAIN, ["n1", "n3"])
+    line = next((l.strip() for l in reversed(out.splitlines()) if "n2" in l), out.strip()[-200:])
+    rows.add(f"a deploy while a member is off (mode {how}{default})", "the others take it, the command names the one that did not and does not say 0",
+             f"n1 and n3 {there}; exit {code}: {line[:260]}; with a machine that is silent the command took {silent:.0f} s", there == {"n1": f"mesh v{v}", "n3": f"mesh v{v}"} and code != 0 and "n2" in line)
+    held = must("n2", f"ls ~/{ROOT}/sites/{MAIN}/versions")
+    assert f"{v:020}" not in held, "n2 has the version already: it was not off"
+    faults()
     pages, t, stop = [], tls(), threading.Event()
 
     def look():
@@ -385,11 +417,12 @@ def t_return(rows):
     th.start()
     t0 = time.monotonic()
     service("n2", "start")
-    took = until(lambda: pages and pages[-1][1] == f"mesh v{v}", 90)
+    took = until(lambda: pages and pages[-1][1] == f"mesh v{v}", 45)
     stop.set()
     th.join()
     old = [p for p in pages if p[0] >= t0 and p[1] not in ("down", f"mesh v{v}")]
-    rows.add("a member returns four versions behind", f"it serves v{v} within {POLL * 1.2 + 5:.0f} s", f"v{v} after {took} s; it answered with v{v0} for {old[-1][0] - old[0][0]:.1f} s" if old else f"v{v} after {took} s, no old page", took is not None and took <= POLL * 1.2 + 5)
+    rows.add(f"a member returns four versions behind (mode {how}{default})", f"it serves v{v} within {POLL * 1.2 + 5:.0f} s",
+             (f"v{v} after {took} s" if took is not None else f"never in 45 s: it serves {pages[-1][1]}") + (f"; the page v{v0} for {old[-1][0] - old[0][0]:.1f} s after its start" if old else "; no old page"), took is not None and took <= POLL * 1.2 + 5)
 
 
 def t_remove(rows):

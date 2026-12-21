@@ -57,12 +57,13 @@ def faults(**by_node):
     time.sleep(0.2)
 
 
-def cut(*pairs):
-    """No packet passes between the servers of each pair, both ways."""
+def cut(*pairs, ssh=False, how="stall"):
+    """No packet passes between the servers of each pair, both ways. `ssh`: the owner on n3 does not reach them either. `how="refuse"`: the
+    connection is refused at once instead (the machine answers, the program is not there)."""
     by = {}
     for a, b in pairs:
-        by.setdefault(a, {"stall": []})["stall"].append(b)
-        by.setdefault(b, {"stall": []})["stall"].append(a)
+        by.setdefault(a, {how: [], "ssh": ssh})[how].append(b)
+        by.setdefault(b, {how: [], "ssh": ssh})[how].append(a)
     faults(**by)
 
 

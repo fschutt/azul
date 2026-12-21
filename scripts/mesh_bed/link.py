@@ -11,7 +11,8 @@ It is the place where the bed breaks the network, since nobody is root. FAULTS (
                         name goes, held bytes move on, as TCP sends them again. New connections open and get no byte.
   {"refuse": ["n2"]}    connections to n2 are closed at once: a machine that is there and has no program on the port.
   {"delay_ms": 40}      every piece of bytes waits this long.
-A fault holds for the ports in "faulty" of the config; the ssh ports of the test driver are not in it.
+  {"ssh": true}         the faults hold for the ssh of the owner too (port "ssh" of the config): the whole machine is not there.
+A fault holds for the ports in "faulty" of the config. The ssh port of the test driver never takes one.
 
   link.py CONFIG        runs until it gets SIGTERM
 """
@@ -33,6 +34,7 @@ class Link:
         self.me, self.nodes, self.port = c["me"], c["nodes"], c["port"]
         self.ports, self.faulty = set(c["ports"]), set(c["faulty"])
         self.faults_file = os.path.join(self.dir, "faults.json")
+        self.ssh = c["ssh"]
         self.faults, self.stamp = {}, None
         self.changed = asyncio.Event()
         self.server_tls = self.tls(ssl.PROTOCOL_TLS_SERVER)
@@ -68,8 +70,11 @@ class Link:
                     pass  # half written: the next look reads it again
             await asyncio.sleep(0.05)
 
+    def takes(self, port):
+        return port in self.faulty or (port == self.ssh and self.faults.get("ssh", False))
+
     def is_stalled(self, peer, port):
-        return port in self.faulty and peer in self.faults.get("stall", ())
+        return self.takes(port) and peer in self.faults.get("stall", ())
 
     async def gate(self, peer, port):
         """Waits while the peer is stalled."""
@@ -79,7 +84,7 @@ class Link:
                 self.count["stalled"] += 1
                 said = True
             await self.changed.wait()
-        delay = self.faults.get("delay_ms", 0) if port in self.faulty else 0
+        delay = self.faults.get("delay_ms", 0) if self.takes(port) else 0
         if delay:
             await asyncio.sleep(delay / 1000)
 
@@ -113,7 +118,7 @@ class Link:
     async def outgoing(self, peer, port, reader, writer):
         self.count["out"] += 1
         try:
-            if port in self.faulty and peer in self.faults.get("refuse", ()):
+            if self.takes(port) and peer in self.faults.get("refuse", ()):
                 self.count["refused"] += 1
                 writer.transport.abort()
                 return

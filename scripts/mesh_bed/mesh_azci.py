@@ -199,7 +199,7 @@ def t_dies(rows):
     ssh_nodes("n3")
     must("n3", ENV + REPO + "for i in 1 2 3 4; do echo \"date +%s.%N > began-$i.txt; sleep 25; echo $i > out-$i.txt\"; done > steps.txt; git add steps.txt")
     for how, hit, heal in (("its azci is killed", lambda: must("n2", KILL + "true"), lambda: listener("n2")),
-                           ("its network stops", lambda: cut(("n2", "n3")), lambda: faults())):
+                           ("its network stops", lambda: cut(("n2", "n3"), ssh=True), lambda: faults())):
         for n in ("n1", "n2"):
             on(n, ENV + "rm -rf ~/azci/jobs/*")
         must("n3", ENV + REPO + "(azci split steps.txt --node s1 --node s2 < /dev/null > ~/split.log 2>&1; echo EXIT $? >> ~/split.log) > /dev/null 2>&1 &")

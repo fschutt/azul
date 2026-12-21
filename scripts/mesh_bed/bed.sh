@@ -22,7 +22,7 @@ CTL=${HOSTS[2]}
 B=mesh-bed            # the folder of the bed below the home of each server
 PUBLIC=28443
 PORTS='[28080, 28081, 28444, 28022, 28023]'      # peer (redirect) port, spare, HTTPS, sshd, sshd with the home of the bed
-FAULTY='[28080, 28081, 28444, 28023]'     # the ssh of the test driver (28022) takes no fault
+FAULTY='[28080, 28081, 28444]'
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 on() { ssh -o BatchMode=yes -o ConnectTimeout=20 "$@"; }
 
@@ -47,7 +47,7 @@ up() {
 set -euo pipefail
 umask 077; cd ~/$B; export XDG_RUNTIME_DIR=/run/user/\$(id -u)
 cat > link.json <<J
-{"me": "$n", "port": $PUBLIC, "ports": $PORTS, "faulty": $FAULTY,
+{"me": "$n", "port": $PUBLIC, "ports": $PORTS, "faulty": $FAULTY, "ssh": 28023,
  "nodes": {"n1": {"ip": "${IPS[0]}", "lo": "127.0.1.1"}, "n2": {"ip": "${IPS[1]}", "lo": "127.0.1.2"}, "n3": {"ip": "${IPS[2]}", "lo": "127.0.1.3"}}}
 J
 echo '{}' > faults.json
@@ -103,6 +103,18 @@ down() {
 case ${1:-} in
   build) scp -q "$HERE/build.sh" "$CTL:warm/mesh/build.sh"; on "$CTL" "bash ~/warm/mesh/build.sh ${2:?SHA} ${3:-all} > ~/warm/mesh/build.out 2>&1; tail -n 12 ~/warm/mesh/build.out" ;;
   up) up "${2:-}" ;;
+  wire) # link.py again, after a change
+    for h in "${HOSTS[@]}"; do scp -q "$HERE/link.py" "$h:$B/link.py"; on "$h" bash -s <<REMOTE
+cd ~/$B; export XDG_RUNTIME_DIR=/run/user/\$(id -u)
+python3 - <<P
+import json
+c = json.load(open("link.json")); c["faulty"] = $FAULTY; c["ssh"] = 28023; json.dump(c, open("link.json", "w"))
+P
+echo '{}' > faults.json; systemctl --user stop mesh-bed-link; sleep 1
+systemd-run --user --quiet --collect --unit=mesh-bed-link -p RuntimeMaxSec=11h -p StandardOutput=append:\$HOME/$B/mesh-bed-link.log -p StandardError=append:\$HOME/$B/mesh-bed-link.log /usr/bin/python3 -I \$HOME/$B/link.py \$HOME/$B/link.json
+sleep 1; systemctl --user is-active mesh-bed-link
+REMOTE
+    done ;;
   push) scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/" ;;
   run) # one suite at a time, detached on n3: a lost connection does not stop it, and nothing runs on this computer
     scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/"
