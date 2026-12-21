@@ -546,7 +546,11 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             offer_files(info, s);
         }
         Action::Cut => copy_selected(s, true),
-        Action::Paste => paste(info, app, s),
+        Action::Paste => {
+            if !paste_from_system(info, app, s) {
+                paste(info, app, s);
+            }
+        }
         Action::CopyPath => copy_path(info, s),
         Action::MoveToMenu => destination_menu(info, app, s, TransferKind::Move),
         Action::CopyToMenu => destination_menu(info, app, s, TransferKind::Copy),
@@ -1599,7 +1603,12 @@ pub(crate) fn run_command(
         Command::DeletePermanently => run_action(info, app, s, Action::DeletePermanently),
         Command::Copy => run_action(info, app, s, Action::Copy),
         Command::Cut => run_action(info, app, s, Action::Cut),
-        Command::Paste => run_action(info, app, s, Action::Paste),
+        Command::Paste => {
+            // Nothing was copied here: files copied in another app are pasted, if there are any.
+            if s.clipboard.is_some() || !paste_from_system(info, app, s) {
+                run_action(info, app, s, Action::Paste);
+            }
+        }
         Command::SelectAll => run_action(info, app, s, Action::SelectAll),
         Command::Undo => run_action(info, app, s, Action::Undo),
         Command::NewFolder => run_action(info, app, s, Action::NewFolder),
@@ -1979,6 +1988,57 @@ fn offer_files(info: &mut CallbackInfo, s: &DriveState) {
         link: azul::option::OptionString::None,
         concealed: false,
     });
+}
+
+/// The files of the system's clipboard that a paste takes instead of what was copied here:
+/// `system` are their paths, `own` the clipboard of this window as `(cut, paths on this computer)`.
+/// A cut here is meant; a copy here that the system's clipboard still names is the same files; other
+/// files there were copied since.
+pub(crate) fn system_files_to_paste(
+    own: Option<(bool, Vec<String>)>,
+    system: Vec<String>,
+) -> Option<Vec<String>> {
+    if system.is_empty() {
+        return None;
+    }
+    match own {
+        Some((cut, paths)) if cut || paths.is_empty() || paths == system => None,
+        _ => Some(system),
+    }
+}
+
+/// Pastes the files copied in another app (Finder, Explorer) into the open folder, when they are
+/// what a paste means now. Whether it did.
+fn paste_from_system(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) -> bool {
+    if why_not(s, &Action::Upload).is_some() {
+        return false;
+    }
+    let system: Vec<String> = info
+        .get_system_clipboard()
+        .into_option()
+        .map(|content| {
+            content
+                .files
+                .as_slice()
+                .iter()
+                .map(|path| path.as_str().trim_end_matches('/').to_string())
+                .filter(|path| !path.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let own = s.clipboard.as_ref().map(|clip| {
+        let root = s.slot_index(&clip.drive).and_then(|index| s.local_root(index));
+        let keys: Vec<String> = clip.items.iter().map(|item| item.key.clone()).collect();
+        (
+            clip.cut,
+            root.map_or_else(Vec::new, |root| file_paths(&root, &keys)),
+        )
+    });
+    let Some(files) = system_files_to_paste(own, system) else {
+        return false;
+    };
+    upload_paths(info, app, s, files.into_iter().map(PathBuf::from).collect());
+    true
 }
 
 /// Ctrl+V: the clipboard's items into the open folder (a cut moves them).
