@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""run.py: does a failure stay a failure? The conformance suite of the tools that start or judge other programs.
+
+  run.py --engine WASMER --files DIR [--index INDEX_JSON] [--base DIR] [--tool NAME]... [--case ID]... [--out FILE] [--jobs N] [--strict]
+
+A case of cases.json is a script that runs in the guest the way azci runs a step: the pinned bash and coreutils as the base, the tools of the case by
+name, the files of the case in /work. Its exit code has to be the documented one.
+  ok           the documented code
+  FALSE PASS   a failure that ended with 0: the tool is not to be used and not to be uploaded
+  WRONG CODE   a failure with another code than the documented one
+  KNOWN GAP    the case names the gap; it is printed at every run and counted, and a gap that is closed is said (GAP CLOSED)
+  SKIP         a tool of the case is not there; never silent
+DIR holds the tools as NAME.webc or NAME.wasm. --base holds bash.webc and coreutils.webc (default: DIR). --strict: a WRONG CODE fails the run too.
+FILE gets one record for each tool: its sha384, the engine, the cases and the verdict. upload.py asks for it (class.json says for which tools).
+Exit codes: 0 no false pass, 1 a false pass (or, with --strict, a wrong code), 2 usage.
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+# An engine without join-exit-code.patch gives a parent 79 for every exit code of a child from 80 to 255.
+ENGINE_GAP = "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
+MANIFEST = '[package]\nname = "azci/tool"\nversion = "0.1.0"\ndescription = "a tool"\n\n[[module]]\nname = "program"\nsource = "program.wasm"\n\n[[command]]\nname = "%s"\nmodule = "program"\nrunner = "wasi"\n'
+
+
+def sha384(path):
+    h = hashlib.sha384()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return "sha384:" + h.hexdigest()
+
+
+class Suite:
+    def __init__(self, engine, files, base, work, timeout):
+        self.engine, self.files, self.work, self.timeout = engine, files, work, timeout
+        self.registry = work / "registry"
+        for name, version in (("bash", "1.0.26"), ("coreutils", "1.0.27")):
+            place = self.registry / "wasmer" / name
+            place.mkdir(parents=True)
+            shutil.copyfile(base / f"{name}.webc", place / f"{version}.webc")
+        self.packages = {}
+
+    def file_of(self, tool):
+        for suffix in (".webc", ".wasm"):
+            path = self.files / (tool + suffix)
+            if path.is_file():
+                return path
+        return None
+
+    def package(self, tool):
+        """What --use takes: the package, or one made of a single program, as azci makes it (its command has the name of the tool)."""
+        if tool not in self.packages:
+            path = self.file_of(tool)
+            if path is not None and path.suffix == ".wasm":
+                source = self.work / "source" / tool
+                source.mkdir(parents=True)
+                shutil.copyfile(path, source / "program.wasm")
+                (source / "wasmer.toml").write_text(MANIFEST % tool)
+                made = self.work / f"{tool}.webc"
+                subprocess.run([self.engine, "package", "build", "--out", str(made), str(source)], check=True, capture_output=True)
+                path = made
+            self.packages[tool] = path
+        return self.packages[tool]
+
+    def run(self, case):
+        """(verdict, exit code, last line of output)"""
+        tools = [t for t in case.get("tools", []) if t not in ("bash", "coreutils")]
+        missing = [t for t in tools if self.package(t) is None]
+        if missing:
+            return "SKIP", None, "not there: " + ", ".join(missing)
+        folder = pathlib.Path(tempfile.mkdtemp(prefix="case-", dir=self.work))
+        for name, text in case.get("files", {}).items():
+            path = folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
+        command = [self.engine, "run", "--cranelift", "--stack-size", "33554432", *case.get("flags", []), "wasmer/bash", "--include-webc", str(self.registry), "--offline",
+                   "--env", "HOME=/tmp", "--env", "PWD=/work", *[w for e in case.get("env", []) for w in ("--env", e)]]
+        for tool in tools:
+            command += ["--use", str(self.packages[tool])]
+        command += ["--volume", f"{folder}:/work", "--cwd", "/work", "--", "-c", case["script"]]
+        try:
+            ran = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=case.get("timeout", self.timeout))
+            code, said = ran.returncode, (ran.stdout + ran.stderr).decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            code, said = "timeout", ""
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        last = next((line for line in reversed(said.splitlines()) if line.strip()), "")[:200]
+        want = case["want"] if isinstance(case["want"], list) else [case["want"]]
+        good = code in want and case.get("says", "") in said
+        if good:
+            return ("GAP CLOSED" if "gap" in case else "ok"), code, last
+        if "gap" in case:
+            return "KNOWN GAP", code, case["gap"]
+        if code == 0:
+            return "FALSE PASS" if 0 not in want else "WRONG CODE", code, last
+        if code == 79 and any(isinstance(w, int) and w > 79 for w in want):
+            return "WRONG CODE", code, ENGINE_GAP
+        return "WRONG CODE", code, last
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Does a failure stay a failure?")
+    parser.add_argument("--engine", required=True)
+    parser.add_argument("--files", required=True, type=pathlib.Path)
+    parser.add_argument("--base", type=pathlib.Path)
+    parser.add_argument("--tool", action="append", default=[])
+    parser.add_argument("--case", action="append", default=[])
+    parser.add_argument("--out", type=pathlib.Path)
+    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--strict", action="store_true")
+    args = parser.parse_args(argv)
+    cases = json.loads((HERE / "cases.json").read_text())["cases"]
+    if len({c["id"] for c in cases}) != len(cases):
+        print("cases.json has an id twice", file=sys.stderr)
+        return 2
+    cases = [c for c in cases if (not args.case or c["id"] in args.case) and (not args.tool or set(args.tool) & set(c["judged"]))]
+    if not cases:
+        print("no case fits: nothing was proven", file=sys.stderr)
+        return 2
+    counts, records = {}, {}
+    with tempfile.TemporaryDirectory(prefix="conformance-") as work:
+        suite = Suite(args.engine, args.files, args.base or args.files, pathlib.Path(work), args.timeout)
+        for case in cases:  # one after the other: two threads must not pack one tool at the same time
+            for tool in case.get("tools", []):
+                if tool not in ("bash", "coreutils"):
+                    suite.package(tool)
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            for case, (verdict, code, said) in zip(cases, pool.map(suite.run, cases)):
+                counts[verdict] = counts.get(verdict, 0) + 1
+                print(f"{verdict:10} | {case['id']} | want {case['want']} got {code} | {said if verdict != 'ok' else ''}", flush=True)
+                for tool in case["judged"]:
+                    records.setdefault(tool, {}).setdefault(verdict, []).append(case["id"])
+        engine = subprocess.run([args.engine, "--version"], capture_output=True, text=True).stdout.strip()
+        if args.out:
+            out = {"engine": engine, "engine_sha384": sha384(shutil.which(args.engine) or args.engine), "tools": {}}
+            for tool, by in sorted(records.items()):
+                file = suite.file_of(tool)
+                if file is None and tool in ("bash", "coreutils"):
+                    file = (args.base or args.files) / f"{tool}.webc"
+                proven = "ok" in by and "FALSE PASS" not in by and "SKIP" not in by
+                out["tools"][tool] = {"sha384": sha384(file) if file else None, "proven": proven, "cases": by}
+            args.out.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
+    print("SUMMARY | " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    return 1 if counts.get("FALSE PASS") or (args.strict and counts.get("WRONG CODE")) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

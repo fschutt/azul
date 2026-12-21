@@ -1,0 +1,2898 @@
+{
+ "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: text of the output; gap: a known failure, printed at every run.",
+ "cases": [
+  {
+   "id": "bash-child-1",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh -c \"exit 1\"'",
+   "want": 1
+  },
+  {
+   "id": "bash-child-2",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh -c \"exit 2\"'",
+   "want": 2
+  },
+  {
+   "id": "bash-missing-program",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'nosuchprogram'",
+   "want": 127
+  },
+  {
+   "id": "bash-no-permission-is-no-pass",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh /work'",
+   "want": [
+    2,
+    126,
+    127
+   ]
+  },
+  {
+   "id": "bash-set-e",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'set -e; sh -c \"exit 3\"; echo reached'",
+   "want": 3
+  },
+  {
+   "id": "bash-and-list",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh -c \"exit 3\" && echo yes'",
+   "want": 3
+  },
+  {
+   "id": "bash-status-variable",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh -c \"exit 3\"; exit $?'",
+   "want": 3
+  },
+  {
+   "id": "bash-if-branch",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'if sh -c \"exit 3\"; then exit 0; else exit 5; fi'",
+   "want": 5
+  },
+  {
+   "id": "bash-substitution",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'x=$(sh -c \"exit 3\"); exit $?'",
+   "want": 3
+  },
+  {
+   "id": "bash-last-of-pipeline",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'true | sh -c \"exit 3\"'",
+   "want": 3
+  },
+  {
+   "id": "bash-wait-background",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh -c \"exit 3\" & wait $!'",
+   "want": 3
+  },
+  {
+   "id": "bash-subshell",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c '(exit 3)'",
+   "want": 3
+  },
+  {
+   "id": "bash-function",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'f(){ sh -c \"exit 3\"; }; f'",
+   "want": 3
+  },
+  {
+   "id": "bash-syntax-error",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'if then'",
+   "want": 2
+  },
+  {
+   "id": "bash-killed",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh -c \"kill -9 \\$\\$\"'",
+   "want": 137
+  },
+  {
+   "id": "bash-terminated",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh -c \"kill -TERM \\$\\$\"'",
+   "want": 143
+  },
+  {
+   "id": "bash-child-101",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'sh -c \"exit 101\"; exit $?'",
+   "want": 101
+  },
+  {
+   "id": "dash-child-1",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh -c \"exit 1\"'",
+   "want": 1
+  },
+  {
+   "id": "dash-child-2",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh -c \"exit 2\"'",
+   "want": 2
+  },
+  {
+   "id": "dash-missing-program",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'nosuchprogram'",
+   "want": 127
+  },
+  {
+   "id": "dash-no-permission-is-no-pass",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh /work'",
+   "want": [
+    2,
+    126,
+    127
+   ]
+  },
+  {
+   "id": "dash-set-e",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'set -e; sh -c \"exit 3\"; echo reached'",
+   "want": 3
+  },
+  {
+   "id": "dash-and-list",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh -c \"exit 3\" && echo yes'",
+   "want": 3
+  },
+  {
+   "id": "dash-status-variable",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh -c \"exit 3\"; exit $?'",
+   "want": 3
+  },
+  {
+   "id": "dash-if-branch",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'if sh -c \"exit 3\"; then exit 0; else exit 5; fi'",
+   "want": 5
+  },
+  {
+   "id": "dash-substitution",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'x=$(sh -c \"exit 3\"); exit $?'",
+   "want": 3
+  },
+  {
+   "id": "dash-last-of-pipeline",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'true | sh -c \"exit 3\"'",
+   "want": 3
+  },
+  {
+   "id": "dash-wait-background",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh -c \"exit 3\" & wait $!'",
+   "want": 3
+  },
+  {
+   "id": "dash-subshell",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c '(exit 3)'",
+   "want": 3
+  },
+  {
+   "id": "dash-function",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'f(){ sh -c \"exit 3\"; }; f'",
+   "want": 3
+  },
+  {
+   "id": "dash-syntax-error",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'if then'",
+   "want": 2
+  },
+  {
+   "id": "dash-killed",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh -c \"kill -9 \\$\\$\"'",
+   "want": 137
+  },
+  {
+   "id": "dash-terminated",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh -c \"kill -TERM \\$\\$\"'",
+   "want": 143
+  },
+  {
+   "id": "dash-child-101",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sh -c \"exit 101\"; exit $?'",
+   "want": 101
+  },
+  {
+   "id": "bash-pipefail-first",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; false | true",
+   "want": 1
+  },
+  {
+   "id": "bash-pipefail-middle",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; true | sh -c 'exit 3' | cat",
+   "want": 3
+  },
+  {
+   "id": "bash-pipefail-errexit",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -eo pipefail; sh -c 'exit 3' | cat; echo reached",
+   "want": 3
+  },
+  {
+   "id": "bash-pipestatus",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "sh -c 'exit 3' | sh -c 'exit 4' | cat; [ \"${PIPESTATUS[*]}\" = '3 4 0' ] || exit 9; exit 42",
+   "want": 42
+  },
+  {
+   "id": "bash-pipe-both-streams",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; sh -c 'exit 3' |& cat",
+   "want": 3
+  },
+  {
+   "id": "bash-pipefail-in-function",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -eo pipefail; f(){ sh -c 'exit 5' | cat; }; f; echo reached",
+   "want": 5
+  },
+  {
+   "id": "bash-pipefail-in-substitution",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; x=$(sh -c 'exit 3' | cat); exit $?",
+   "want": 3
+  },
+  {
+   "id": "bash-pipefail-in-subshell",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; (sh -c 'exit 3' | cat); exit $?",
+   "want": 3
+  },
+  {
+   "id": "bash-pipefail-not",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; if ! sh -c 'exit 3' | cat; then exit 6; fi",
+   "want": 6
+  },
+  {
+   "id": "bash-pipefail-missing-program",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; nosuchprogram | cat",
+   "want": 127
+  },
+  {
+   "id": "bash-pipefail-shell-flag",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -eo pipefail -c 'sh -c \"exit 3\" | cat; echo reached'",
+   "want": 3
+  },
+  {
+   "id": "bash-lastpipe",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "shopt -s lastpipe; set -o pipefail; sh -c 'exit 3' | read x",
+   "want": 3
+  },
+  {
+   "id": "bash-pipefail-background",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; false | true & wait $!",
+   "want": 1,
+   "gap": "a pipeline in the background: wait gives the status of its last command, pipefail has no effect"
+  },
+  {
+   "id": "bash-wait-n",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "sh -c 'exit 3' & wait -n; exit $?",
+   "want": 3
+  },
+  {
+   "id": "bash-trap-exit",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "trap 'exit 8' EXIT; false",
+   "want": 8
+  },
+  {
+   "id": "bash-trap-err",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "trap 'exit 8' ERR; sh -c 'exit 3'",
+   "want": 8
+  },
+  {
+   "id": "bash-trap-err-pipeline",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; trap 'exit 8' ERR; sh -c 'exit 3' | cat",
+   "want": 8
+  },
+  {
+   "id": "bash-set-u",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -u; echo $nothing_here",
+   "want": [
+    1,
+    127
+   ]
+  },
+  {
+   "id": "bash-process-substitution",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "cat <(echo a)",
+   "want": 0,
+   "gap": "<( ) needs /dev/fd, which the guest does not have"
+  },
+  {
+   "id": "bash-exec-missing",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "exec nosuchprogram",
+   "want": 127
+  },
+  {
+   "id": "bash-source-status",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "source ./s.sh",
+   "want": 3,
+   "files": {
+    "s.sh": "return 3\n"
+   }
+  },
+  {
+   "id": "bash-script-file",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "./c3",
+   "want": 3,
+   "files": {
+    "c3": "#!/bin/sh\nexit 3\n"
+   }
+  },
+  {
+   "id": "bash-heredoc-shell",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash <<X\nexit 3\nX",
+   "want": 3
+  },
+  {
+   "id": "bash-many-pipelines",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; for i in $(seq 1 30); do sh -c 'exit 3' | cat; [ $? = 3 ] || exit 9; done; exit 42",
+   "want": 42
+  },
+  {
+   "id": "coreutils-env",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "env sh -c 'exit 3'",
+   "want": 3
+  },
+  {
+   "id": "coreutils-env-missing",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "env nosuchprogram",
+   "want": 127
+  },
+  {
+   "id": "coreutils-nohup",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "nohup sh -c 'exit 3' </dev/null",
+   "want": 3
+  },
+  {
+   "id": "coreutils-timeout-child",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "timeout 20 sh -c 'exit 3'",
+   "want": 3
+  },
+  {
+   "id": "coreutils-timeout-over",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "timeout 1 sleep 8",
+   "want": 124
+  },
+  {
+   "id": "coreutils-timeout-missing",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "timeout 5 nosuchprogram",
+   "want": 127
+  },
+  {
+   "id": "coreutils-false",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "false",
+   "want": 1
+  },
+  {
+   "id": "coreutils-test",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "test 1 = 2",
+   "want": 1
+  },
+  {
+   "id": "coreutils-cat-missing",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "cat nothing",
+   "want": 1
+  },
+  {
+   "id": "coreutils-sha256-mismatch",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "echo '0000000000000000000000000000000000000000000000000000000000000000  a' > s; echo x > a; sha256sum -c s",
+   "want": 1
+  },
+  {
+   "id": "coreutils-cp-missing",
+   "judged": [
+    "coreutils"
+   ],
+   "tools": [
+    "coreutils"
+   ],
+   "script": "cp a b",
+   "want": 1
+  },
+  {
+   "id": "wasix-coreutils-env",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/env sh -c 'exit 3'",
+   "want": 3
+  },
+  {
+   "id": "wasix-coreutils-env-missing",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/env nosuchprogram",
+   "want": 127
+  },
+  {
+   "id": "wasix-coreutils-nohup",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/nohup sh -c 'exit 3' </dev/null",
+   "want": 3
+  },
+  {
+   "id": "wasix-coreutils-timeout-child",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/timeout 20 sh -c 'exit 3'",
+   "want": 3
+  },
+  {
+   "id": "wasix-coreutils-timeout-over",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/timeout 1 sleep 8",
+   "want": 124
+  },
+  {
+   "id": "wasix-coreutils-timeout-missing",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/timeout 5 nosuchprogram",
+   "want": 127
+  },
+  {
+   "id": "wasix-coreutils-false",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/false",
+   "want": 1
+  },
+  {
+   "id": "wasix-coreutils-test",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/test 1 = 2",
+   "want": 1
+  },
+  {
+   "id": "wasix-coreutils-cat-missing",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/cat nothing",
+   "want": 1
+  },
+  {
+   "id": "wasix-coreutils-sha256-mismatch",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "echo '0000000000000000000000000000000000000000000000000000000000000000  a' > s; echo x > a; /coreutils/bin/sha256sum -c s",
+   "want": 1
+  },
+  {
+   "id": "wasix-coreutils-cp-missing",
+   "judged": [
+    "wasix-coreutils"
+   ],
+   "tools": [
+    "wasix-coreutils"
+   ],
+   "script": "/coreutils/bin/cp a b",
+   "want": 1
+  },
+  {
+   "id": "timeout-child",
+   "judged": [
+    "timeout"
+   ],
+   "tools": [
+    "timeout"
+   ],
+   "script": "timeout 20 sh -c 'exit 3'",
+   "want": 3
+  },
+  {
+   "id": "timeout-over",
+   "judged": [
+    "timeout"
+   ],
+   "tools": [
+    "timeout"
+   ],
+   "script": "timeout 1 sleep 8",
+   "want": [
+    124,
+    143
+   ]
+  },
+  {
+   "id": "make-recipe",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make",
+   "want": 2,
+   "files": {
+    "Makefile": "all:\n\tsh -c 'exit 3'\n\techo reached\n"
+   }
+  },
+  {
+   "id": "make-says-the-code",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make",
+   "want": 2,
+   "files": {
+    "Makefile": "all:\n\t@sh -c 'exit 3'\n"
+   },
+   "says": "Error 3"
+  },
+  {
+   "id": "make-missing-program",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make",
+   "want": 2,
+   "files": {
+    "Makefile": "all:\n\tnosuchprogram\n"
+   }
+  },
+  {
+   "id": "make-parallel",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make -j2",
+   "want": 2,
+   "files": {
+    "Makefile": "all: a b\na:\n\ttrue\nb:\n\tsh -c 'exit 3'\n"
+   }
+  },
+  {
+   "id": "make-recursive",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make",
+   "want": 2,
+   "files": {
+    "Makefile": "all:\n\t$(MAKE) -C sub\n",
+    "sub/Makefile": "all:\n\tsh -c 'exit 3'\n"
+   }
+  },
+  {
+   "id": "make-keep-going",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make -k",
+   "want": 2,
+   "files": {
+    "Makefile": "all: a b\na:\n\tfalse\nb:\n\ttrue\n"
+   }
+  },
+  {
+   "id": "make-no-rule",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make nothing",
+   "want": 2,
+   "files": {
+    "Makefile": "all:\n\ttrue\n"
+   }
+  },
+  {
+   "id": "make-pipefail",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "make",
+   "want": 2,
+   "files": {
+    "Makefile": "SHELL=/bin/bash\n.SHELLFLAGS=-eo pipefail -c\nall:\n\tsh -c 'exit 3' | cat\n"
+   }
+  },
+  {
+   "id": "find-exec-plus",
+   "judged": [
+    "find"
+   ],
+   "tools": [
+    "find"
+   ],
+   "script": "find . -maxdepth 0 -exec sh -c 'exit 3' {} +",
+   "want": 1
+  },
+  {
+   "id": "find-exec-tests",
+   "judged": [
+    "find"
+   ],
+   "tools": [
+    "find"
+   ],
+   "script": "[ -z \"$(find . -maxdepth 0 -exec false \\; -print)\" ] || exit 0; exit 7",
+   "want": 7
+  },
+  {
+   "id": "find-missing-folder",
+   "judged": [
+    "find"
+   ],
+   "tools": [
+    "find"
+   ],
+   "script": "find /nothing",
+   "want": 1
+  },
+  {
+   "id": "xargs-child",
+   "judged": [
+    "find"
+   ],
+   "tools": [
+    "find"
+   ],
+   "script": "echo a | xargs sh -c 'exit 3'",
+   "want": 123
+  },
+  {
+   "id": "xargs-missing",
+   "judged": [
+    "find"
+   ],
+   "tools": [
+    "find"
+   ],
+   "script": "echo a | xargs nosuchprogram",
+   "want": 127
+  },
+  {
+   "id": "xargs-255",
+   "judged": [
+    "find"
+   ],
+   "tools": [
+    "find"
+   ],
+   "script": "echo a | xargs sh -c 'exit 255'",
+   "want": 124
+  },
+  {
+   "id": "xargs-parallel",
+   "judged": [
+    "find"
+   ],
+   "tools": [
+    "find"
+   ],
+   "script": "printf 'a\\nb\\n' | xargs -P2 -n1 sh -c 'exit 3'",
+   "want": 123
+  },
+  {
+   "id": "fd-exec",
+   "judged": [
+    "fd"
+   ],
+   "tools": [
+    "fd"
+   ],
+   "script": "fd a. -x sh -c 'exit 3'",
+   "want": 1,
+   "files": {
+    "ab": ""
+   }
+  },
+  {
+   "id": "rg-no-match",
+   "judged": [
+    "rg"
+   ],
+   "tools": [
+    "rg"
+   ],
+   "script": "rg zzz .",
+   "want": 1,
+   "files": {
+    "a": "b\n"
+   }
+  },
+  {
+   "id": "rg-bad-pattern",
+   "judged": [
+    "rg"
+   ],
+   "tools": [
+    "rg"
+   ],
+   "script": "rg '(' .",
+   "want": 2,
+   "files": {
+    "a": "b\n"
+   }
+  },
+  {
+   "id": "python-exit",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import sys; sys.exit(3)'",
+   "want": 3
+  },
+  {
+   "id": "python-exception",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'raise ValueError(1)'",
+   "want": 1
+  },
+  {
+   "id": "python-syntax",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'def'",
+   "want": 1
+  },
+  {
+   "id": "python-run-code",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import subprocess,sys; sys.exit(subprocess.run([\"sh\",\"-c\",\"exit 3\"]).returncode)'",
+   "want": 3
+  },
+  {
+   "id": "python-check",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import subprocess; subprocess.run([\"sh\",\"-c\",\"exit 3\"],check=True)'",
+   "want": 1
+  },
+  {
+   "id": "python-check-call",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import subprocess; subprocess.check_call(\"exit 3\",shell=True)'",
+   "want": 1
+  },
+  {
+   "id": "python-system",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import os,sys; sys.exit(os.waitstatus_to_exitcode(os.system(\"exit 3\")))'",
+   "want": 3
+  },
+  {
+   "id": "python-signal",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import subprocess,sys; sys.exit(41 if subprocess.run([\"sh\",\"-c\",\"kill -9 $$\"]).returncode==-9 else 1)'",
+   "want": 41
+  },
+  {
+   "id": "python-missing",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import subprocess; subprocess.run([\"nosuchprogram\"])'",
+   "want": 1
+  },
+  {
+   "id": "python-unittest-fails",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -m unittest t",
+   "want": 1,
+   "files": {
+    "t.py": "import unittest\nclass T(unittest.TestCase):\n  def test_a(self): self.assertEqual(1,2)\nif __name__=='__main__': unittest.main()\n"
+   }
+  },
+  {
+   "id": "python-unittest-error",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -m unittest t",
+   "want": 1,
+   "files": {
+    "t.py": "import unittest\nclass T(unittest.TestCase):\n  def test_a(self): nothing()\nif __name__=='__main__': unittest.main()\n"
+   }
+  },
+  {
+   "id": "python-unittest-none",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -m unittest discover -s .",
+   "want": 5,
+   "files": {
+    "x.py": ""
+   }
+  },
+  {
+   "id": "python-unittest-passes",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -m unittest t",
+   "want": 0,
+   "files": {
+    "t.py": "import unittest\nclass T(unittest.TestCase):\n  def test_a(self): pass\nif __name__=='__main__': unittest.main()\n"
+   }
+  },
+  {
+   "id": "python-crash",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import os; os.abort()'",
+   "want": 134
+  },
+  {
+   "id": "python-out-of-memory",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'x=bytearray(6<<30)'",
+   "want": 1
+  },
+  {
+   "id": "python-recursion",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'f=lambda: f(); f()'",
+   "want": 1
+  },
+  {
+   "id": "python-multiprocess-exit",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 -c 'import os,sys; p=os.fork(); os._exit(3) if p==0 else sys.exit(os.waitstatus_to_exitcode(os.waitpid(p,0)[1]))'",
+   "want": 3
+  },
+  {
+   "id": "node-exit",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e 'process.exit(3)'",
+   "want": 3,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-throw",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e 'throw new Error(1)'",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-rejected-promise",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e 'Promise.reject(new Error(1))'",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-exit-code-property",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e 'process.exitCode=3'",
+   "want": 3,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-spawn-sync",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e 'process.exit(require(\"child_process\").spawnSync(\"sh\",[\"-c\",\"exit 3\"]).status)'",
+   "want": 3,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-spawn",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e 'require(\"child_process\").spawn(\"sh\",[\"-c\",\"exit 3\"]).on(\"exit\",c=>process.exit(c))'",
+   "want": 3,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-exec-sync",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e 'require(\"child_process\").execSync(\"exit 3\")'",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-syntax",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node a.js",
+   "want": 1,
+   "files": {
+    "a.js": "let ="
+   },
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-test-runner",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node --test t.js",
+   "want": 1,
+   "files": {
+    "t.js": "require('node:test')('a',()=>{throw new Error(1)})"
+   },
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-assert",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e 'require(\"assert\").strictEqual(1,2)'",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "npm-script",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "npm run t",
+   "want": 3,
+   "files": {
+    "package.json": "{\"name\":\"x\",\"version\":\"1.0.0\",\"scripts\":{\"t\":\"exit 3\"}}"
+   },
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "npm-test",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "npm test",
+   "want": 3,
+   "files": {
+    "package.json": "{\"name\":\"x\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"node -e 'process.exit(3)'\"}}"
+   },
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "npm-no-script",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "npm run nothing",
+   "want": 1,
+   "files": {
+    "package.json": "{\"name\":\"x\",\"version\":\"1.0.0\"}"
+   },
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "php-exit",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "script": "php -r 'exit(3);'",
+   "want": 3
+  },
+  {
+   "id": "php-exception",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "script": "php -r 'throw new Exception(1);'",
+   "want": 255
+  },
+  {
+   "id": "php-exec",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "script": "php -r 'exec(\"exit 3\",$o,$c); exit($c);'",
+   "want": 3
+  },
+  {
+   "id": "php-passthru",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "script": "php -r 'passthru(\"sh -c \\\"exit 3\\\"\",$c); exit($c);'",
+   "want": 3
+  },
+  {
+   "id": "php-proc-close",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "script": "php -r '$p=proc_open(\"exit 3\",[],$q); exit(proc_close($p));'",
+   "want": 3
+  },
+  {
+   "id": "php-lint",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "script": "php -l a.php",
+   "want": 255,
+   "files": {
+    "a.php": "<?php if (\n"
+   }
+  },
+  {
+   "id": "php-fatal",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "script": "php -r 'nothing();'",
+   "want": 255
+  },
+  {
+   "id": "wasix-php-exit",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "script": "php -r 'exit(3);'",
+   "want": 3
+  },
+  {
+   "id": "wasix-php-exception",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "script": "php -r 'throw new Exception(1);'",
+   "want": 255
+  },
+  {
+   "id": "wasix-php-exec",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "script": "php -r 'exec(\"exit 3\",$o,$c); exit($c);'",
+   "want": 3
+  },
+  {
+   "id": "wasix-php-passthru",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "script": "php -r 'passthru(\"sh -c \\\"exit 3\\\"\",$c); exit($c);'",
+   "want": 3
+  },
+  {
+   "id": "wasix-php-proc-close",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "script": "php -r '$p=proc_open(\"exit 3\",[],$q); exit(proc_close($p));'",
+   "want": 3
+  },
+  {
+   "id": "wasix-php-lint",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "script": "php -l a.php",
+   "want": 255,
+   "files": {
+    "a.php": "<?php if (\n"
+   }
+  },
+  {
+   "id": "wasix-php-fatal",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "script": "php -r 'nothing();'",
+   "want": 255
+  },
+  {
+   "id": "lua5.4-execute",
+   "judged": [
+    "lua5.4"
+   ],
+   "tools": [
+    "lua5.4"
+   ],
+   "script": "lua5.4 -e 'local a,b,c=os.execute(\"exit 3\"); os.exit(c)'",
+   "want": 3
+  },
+  {
+   "id": "lua5.4-error",
+   "judged": [
+    "lua5.4"
+   ],
+   "tools": [
+    "lua5.4"
+   ],
+   "script": "lua5.4 -e 'error(1)'",
+   "want": 1
+  },
+  {
+   "id": "lua5.4-close",
+   "judged": [
+    "lua5.4"
+   ],
+   "tools": [
+    "lua5.4"
+   ],
+   "script": "lua5.4 -e 'local a,b,c=io.popen(\"exit 3\"):close(); os.exit(c)'",
+   "want": 3
+  },
+  {
+   "id": "lua-error",
+   "judged": [
+    "lua"
+   ],
+   "tools": [
+    "lua"
+   ],
+   "script": "lua -e 'error(1)'",
+   "want": 1
+  },
+  {
+   "id": "lua-execute",
+   "judged": [
+    "lua"
+   ],
+   "tools": [
+    "lua"
+   ],
+   "script": "lua -e 'os.exit(os.execute(\"exit 3\")==0 and 0 or 3)'",
+   "want": 3
+  },
+  {
+   "id": "luau-error",
+   "judged": [
+    "luau"
+   ],
+   "tools": [
+    "luau"
+   ],
+   "script": "luau a.luau",
+   "want": 1,
+   "files": {
+    "a.luau": "error('x')\n"
+   }
+  },
+  {
+   "id": "luac5.4-syntax",
+   "judged": [
+    "luac5.4"
+   ],
+   "tools": [
+    "luac5.4"
+   ],
+   "script": "luac5.4 -p a.lua",
+   "want": 1,
+   "files": {
+    "a.lua": "if"
+   }
+  },
+  {
+   "id": "perl-die",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl -e 'die 1'",
+   "want": [
+    1,
+    2,
+    9,
+    255
+   ]
+  },
+  {
+   "id": "perl-exit",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl -e 'exit 3'",
+   "want": 3
+  },
+  {
+   "id": "perl-system",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl -e 'exit(system(\"exit 3\")>>8)'",
+   "want": 3
+  },
+  {
+   "id": "perl-backticks",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl -e '`exit 3`; exit($?>>8)'",
+   "want": 3
+  },
+  {
+   "id": "perl-close-pipe",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl -e 'open(P,\"exit 3|\"); close P; exit($?>>8)'",
+   "want": 3
+  },
+  {
+   "id": "perl-exec",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl -e 'exec \"sh\",\"-c\",\"exit 3\"'",
+   "want": 3
+  },
+  {
+   "id": "perl-syntax",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl -c a.pl",
+   "want": 255,
+   "files": {
+    "a.pl": "if {"
+   }
+  },
+  {
+   "id": "awk-system",
+   "judged": [
+    "awk"
+   ],
+   "tools": [
+    "awk"
+   ],
+   "script": "awk 'BEGIN{exit system(\"exit 3\")}'",
+   "want": 3
+  },
+  {
+   "id": "awk-exit",
+   "judged": [
+    "awk"
+   ],
+   "tools": [
+    "awk"
+   ],
+   "script": "awk 'BEGIN{exit 3}'",
+   "want": 3
+  },
+  {
+   "id": "awk-syntax",
+   "judged": [
+    "awk"
+   ],
+   "tools": [
+    "awk"
+   ],
+   "script": "awk 'BEGIN{'",
+   "want": [
+    1,
+    2
+   ]
+  },
+  {
+   "id": "gawk-system",
+   "judged": [
+    "gawk"
+   ],
+   "tools": [
+    "gawk"
+   ],
+   "script": "gawk 'BEGIN{exit system(\"exit 3\")}'",
+   "want": 3
+  },
+  {
+   "id": "gawk-exit",
+   "judged": [
+    "gawk"
+   ],
+   "tools": [
+    "gawk"
+   ],
+   "script": "gawk 'BEGIN{exit 3}'",
+   "want": 3
+  },
+  {
+   "id": "gawk-syntax",
+   "judged": [
+    "gawk"
+   ],
+   "tools": [
+    "gawk"
+   ],
+   "script": "gawk 'BEGIN{'",
+   "want": [
+    1,
+    2
+   ]
+  },
+  {
+   "id": "gawk-close",
+   "judged": [
+    "gawk"
+   ],
+   "tools": [
+    "gawk"
+   ],
+   "script": "gawk 'BEGIN{c=\"exit 3\"; while((c|getline)>0); exit close(c)}'",
+   "want": 3
+  },
+  {
+   "id": "m4-sysval",
+   "judged": [
+    "m4"
+   ],
+   "tools": [
+    "m4"
+   ],
+   "script": "m4 a.m4",
+   "want": 3,
+   "files": {
+    "a.m4": "syscmd(`exit 3')m4exit(sysval)\n"
+   }
+  },
+  {
+   "id": "m4-missing",
+   "judged": [
+    "m4"
+   ],
+   "tools": [
+    "m4"
+   ],
+   "script": "m4 nothing.m4",
+   "want": 1
+  },
+  {
+   "id": "sqlite-error",
+   "judged": [
+    "sqlite3"
+   ],
+   "tools": [
+    "sqlite3"
+   ],
+   "script": "sqlite3 a.db 'select * from nothing'",
+   "want": 1
+  },
+  {
+   "id": "sqlite-bail",
+   "judged": [
+    "sqlite3"
+   ],
+   "tools": [
+    "sqlite3"
+   ],
+   "script": "sqlite3 -bail a.db < q.sql",
+   "want": 1,
+   "files": {
+    "q.sql": "select * from nothing;\n"
+   }
+  },
+  {
+   "id": "git-alias",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git -c 'alias.x=!sh -c \"exit 3\"' x",
+   "want": 3
+  },
+  {
+   "id": "git-pre-commit",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git init -q . 2>/dev/null; git config user.email a@b.c; git config user.name a; cp hook .git/hooks/pre-commit; echo a > a; git add a; git commit -qm a",
+   "want": 1,
+   "files": {
+    "hook": "#!/bin/sh\nexit 1\n"
+   }
+  },
+  {
+   "id": "git-diff-exit-code",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git init -q . 2>/dev/null; git config user.email a@b.c; git config user.name a; echo a > a; git add a; git commit -qm a; echo b > a; git diff --exit-code",
+   "want": 1
+  },
+  {
+   "id": "git-not-a-repo",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git log",
+   "want": 128
+  },
+  {
+   "id": "git-bisect-run",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git init -q . 2>/dev/null; git config user.email a@b.c; git config user.name a; for i in 1 2 3; do echo $i > a; git add a; git commit -qm $i; done; git bisect start HEAD HEAD~2 >/dev/null; git bisect run sh -c 'exit 200'",
+   "want": [
+    128,
+    1,
+    2
+   ]
+  },
+  {
+   "id": "clang-error",
+   "judged": [
+    "clang"
+   ],
+   "tools": [
+    "clang"
+   ],
+   "script": "clang bad.c -o bad.wasm",
+   "want": 1,
+   "files": {
+    "bad.c": "int main( {\n"
+   }
+  },
+  {
+   "id": "clang-link-error",
+   "judged": [
+    "clang"
+   ],
+   "tools": [
+    "clang"
+   ],
+   "script": "clang bad.c -o bad.wasm",
+   "want": 1,
+   "files": {
+    "bad.c": "int f(); int main(){return f();}\n"
+   }
+  },
+  {
+   "id": "rustc-error",
+   "judged": [
+    "rustc"
+   ],
+   "tools": [
+    "rustc"
+   ],
+   "script": "rustc a.rs",
+   "want": 1,
+   "files": {
+    "a.rs": "fn main(){ let x: u8 = \"\"; }\n"
+   },
+   "timeout": 600
+  },
+  {
+   "id": "cargo-no-manifest",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo"
+   ],
+   "script": "cargo build",
+   "want": 101,
+   "timeout": 600
+  },
+  {
+   "id": "cargo-build-error",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo build --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname='x'\nversion='0.1.0'\nedition='2021'\n",
+    "src/main.rs": "fn main(){ let x: u8 = \"\"; }\n"
+   },
+   "timeout": 900
+  },
+  {
+   "id": "cargo-build-script-fails",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo build --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname='x'\nversion='0.1.0'\nedition='2021'\n",
+    "build.rs": "fn main(){ std::process::exit(3) }\n",
+    "src/main.rs": "fn main(){}\n"
+   },
+   "timeout": 900
+  },
+  {
+   "id": "cargo-test-fails",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo test --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname='x'\nversion='0.1.0'\nedition='2021'\n",
+    "src/lib.rs": "#[test] fn a(){ panic!() }\n"
+   },
+   "timeout": 900
+  },
+  {
+   "id": "wasix-hyperfine-child",
+   "judged": [
+    "wasix-hyperfine"
+   ],
+   "tools": [
+    "wasix-hyperfine"
+   ],
+   "script": "wasix-hyperfine -N -r 2 'sh -c \"exit 3\"'",
+   "want": 1
+  },
+  {
+   "id": "wasix-ruff-finding",
+   "judged": [
+    "wasix-ruff"
+   ],
+   "tools": [
+    "wasix-ruff"
+   ],
+   "script": "wasix-ruff check a.py",
+   "want": 1,
+   "files": {
+    "a.py": "import os\n"
+   }
+  },
+  {
+   "id": "wasix-ruff-format",
+   "judged": [
+    "wasix-ruff"
+   ],
+   "tools": [
+    "wasix-ruff"
+   ],
+   "script": "wasix-ruff format --check a.py",
+   "want": 1,
+   "files": {
+    "a.py": "x=1\n"
+   }
+  },
+  {
+   "id": "wasix-ruff-syntax",
+   "judged": [
+    "wasix-ruff"
+   ],
+   "tools": [
+    "wasix-ruff"
+   ],
+   "script": "wasix-ruff check a.py",
+   "want": 1,
+   "files": {
+    "a.py": "def\n"
+   }
+  },
+  {
+   "id": "wasix-typos-finding",
+   "judged": [
+    "wasix-typos"
+   ],
+   "tools": [
+    "wasix-typos"
+   ],
+   "script": "wasix-typos a.txt",
+   "want": 2,
+   "files": {
+    "a.txt": "recieve the langauge\n"
+   }
+  },
+  {
+   "id": "wasix-stylua-check",
+   "judged": [
+    "wasix-stylua"
+   ],
+   "tools": [
+    "wasix-stylua"
+   ],
+   "script": "wasix-stylua --check a.lua",
+   "want": 1,
+   "files": {
+    "a.lua": "local   x=1\n"
+   }
+  },
+  {
+   "id": "wasix-tokei-missing",
+   "judged": [
+    "wasix-tokei"
+   ],
+   "tools": [
+    "wasix-tokei"
+   ],
+   "script": "wasix-tokei nothing",
+   "want": 1
+  },
+  {
+   "id": "luajit-syntax",
+   "judged": [
+    "luajit-syntax"
+   ],
+   "tools": [
+    "luajit-syntax"
+   ],
+   "script": "luajit-syntax -bl a.lua",
+   "want": 1,
+   "files": {
+    "a.lua": "if"
+   }
+  },
+  {
+   "id": "wasix-bison-error",
+   "judged": [
+    "wasix-bison"
+   ],
+   "tools": [
+    "wasix-bison"
+   ],
+   "script": "bison a.y",
+   "want": 1,
+   "files": {
+    "a.y": "%%\na: b\n"
+   }
+  },
+  {
+   "id": "wasix-flex-error",
+   "judged": [
+    "wasix-flex"
+   ],
+   "tools": [
+    "wasix-flex"
+   ],
+   "script": "flex a.l",
+   "want": 1,
+   "files": {
+    "a.l": "%%\n( x\n"
+   }
+  },
+  {
+   "id": "wasix-nasm-error",
+   "judged": [
+    "wasix-nasm"
+   ],
+   "tools": [
+    "wasix-nasm"
+   ],
+   "script": "nasm a.asm",
+   "want": 1,
+   "files": {
+    "a.asm": "mov foo bar\n"
+   }
+  },
+  {
+   "id": "wasix-re2c-error",
+   "judged": [
+    "wasix-re2c"
+   ],
+   "tools": [
+    "wasix-re2c"
+   ],
+   "script": "re2c a.re",
+   "want": 1,
+   "files": {
+    "a.re": "/*!re2c\n"
+   }
+  },
+  {
+   "id": "wasix-gperf-error",
+   "judged": [
+    "wasix-gperf"
+   ],
+   "tools": [
+    "wasix-gperf"
+   ],
+   "script": "gperf nothing",
+   "want": 1
+  },
+  {
+   "id": "wasix-bc-error",
+   "judged": [
+    "wasix-bc"
+   ],
+   "tools": [
+    "wasix-bc"
+   ],
+   "script": "echo 'halt' > a; bc nothing.bc",
+   "want": 1
+  },
+  {
+   "id": "wasix-libxml2-bad",
+   "judged": [
+    "wasix-libxml2"
+   ],
+   "tools": [
+    "wasix-libxml2"
+   ],
+   "script": "xmllint --noout a.xml",
+   "want": 1,
+   "files": {
+    "a.xml": "<a>"
+   }
+  },
+  {
+   "id": "grep-no-match",
+   "judged": [
+    "grep"
+   ],
+   "tools": [
+    "grep"
+   ],
+   "script": "grep zzz a",
+   "want": 1,
+   "files": {
+    "a": "b\n"
+   }
+  },
+  {
+   "id": "grep-missing-file",
+   "judged": [
+    "grep"
+   ],
+   "tools": [
+    "grep"
+   ],
+   "script": "grep a nothing",
+   "want": 2
+  },
+  {
+   "id": "sed-bad-script",
+   "judged": [
+    "sed"
+   ],
+   "tools": [
+    "sed"
+   ],
+   "script": "sed 'x;;y/a/' a",
+   "want": 1,
+   "files": {
+    "a": "b\n"
+   }
+  },
+  {
+   "id": "sed-missing-file",
+   "judged": [
+    "sed"
+   ],
+   "tools": [
+    "sed"
+   ],
+   "script": "sed p nothing",
+   "want": 2
+  },
+  {
+   "id": "jq-false",
+   "judged": [
+    "jq"
+   ],
+   "tools": [
+    "jq"
+   ],
+   "script": "echo false | jq -e .",
+   "want": 1
+  },
+  {
+   "id": "jq-bad-json",
+   "judged": [
+    "jq"
+   ],
+   "tools": [
+    "jq"
+   ],
+   "script": "echo '{' | jq .",
+   "want": [
+    2,
+    5
+   ]
+  },
+  {
+   "id": "diff-differs",
+   "judged": [
+    "diff"
+   ],
+   "tools": [
+    "diff"
+   ],
+   "script": "diff a b",
+   "want": 1,
+   "files": {
+    "a": "1\n",
+    "b": "2\n"
+   }
+  },
+  {
+   "id": "diffutils-differs",
+   "judged": [
+    "diffutils"
+   ],
+   "tools": [
+    "diffutils"
+   ],
+   "script": "diff a b",
+   "want": 1,
+   "files": {
+    "a": "1\n",
+    "b": "2\n"
+   }
+  },
+  {
+   "id": "diffutils-cmp",
+   "judged": [
+    "diffutils"
+   ],
+   "tools": [
+    "diffutils"
+   ],
+   "script": "cmp a b",
+   "want": 1,
+   "files": {
+    "a": "1\n",
+    "b": "2\n"
+   }
+  },
+  {
+   "id": "wasix-diffutils-differs",
+   "judged": [
+    "wasix-diffutils"
+   ],
+   "tools": [
+    "wasix-diffutils"
+   ],
+   "script": "diff a b",
+   "want": 1,
+   "files": {
+    "a": "1\n",
+    "b": "2\n"
+   }
+  },
+  {
+   "id": "tar-broken",
+   "judged": [
+    "tar"
+   ],
+   "tools": [
+    "tar"
+   ],
+   "script": "echo x > a.tar; tar -xf a.tar",
+   "want": 2
+  },
+  {
+   "id": "tar-missing",
+   "judged": [
+    "tar"
+   ],
+   "tools": [
+    "tar"
+   ],
+   "script": "tar -cf a.tar nothing",
+   "want": 2
+  },
+  {
+   "id": "gzip-broken",
+   "judged": [
+    "gzip"
+   ],
+   "tools": [
+    "gzip"
+   ],
+   "script": "echo x > a.gz; gzip -t a.gz",
+   "want": 1
+  },
+  {
+   "id": "bzip2-broken",
+   "judged": [
+    "bzip2"
+   ],
+   "tools": [
+    "bzip2"
+   ],
+   "script": "echo x > a.bz2; bzip2 -t a.bz2",
+   "want": 2
+  },
+  {
+   "id": "xz-broken",
+   "judged": [
+    "xz"
+   ],
+   "tools": [
+    "xz"
+   ],
+   "script": "echo x > a.xz; xz -t a.xz",
+   "want": 1
+  },
+  {
+   "id": "zstd-broken",
+   "judged": [
+    "zstd"
+   ],
+   "tools": [
+    "zstd"
+   ],
+   "script": "echo x > a.zst; zstd -t a.zst",
+   "want": 1
+  },
+  {
+   "id": "lz4-broken",
+   "judged": [
+    "lz4"
+   ],
+   "tools": [
+    "lz4"
+   ],
+   "script": "echo xxxxxxxxx > a.lz4; lz4 -t a.lz4",
+   "want": [
+    1,
+    44
+   ]
+  },
+  {
+   "id": "zip-nothing",
+   "judged": [
+    "zip"
+   ],
+   "tools": [
+    "zip"
+   ],
+   "script": "zip a.zip nothing",
+   "want": 12
+  },
+  {
+   "id": "unzip-broken",
+   "judged": [
+    "unzip"
+   ],
+   "tools": [
+    "unzip"
+   ],
+   "script": "echo x > a.zip; unzip a.zip",
+   "want": 9
+  },
+  {
+   "id": "7zz-broken",
+   "judged": [
+    "7zz"
+   ],
+   "tools": [
+    "7zz"
+   ],
+   "script": "echo x > a.7z; 7zz t a.7z",
+   "want": 2
+  },
+  {
+   "id": "wasix-cpio-broken",
+   "judged": [
+    "wasix-cpio"
+   ],
+   "tools": [
+    "wasix-cpio"
+   ],
+   "script": "echo x | cpio -i",
+   "want": 2
+  },
+  {
+   "id": "openssl-verify",
+   "judged": [
+    "openssl"
+   ],
+   "tools": [
+    "openssl"
+   ],
+   "script": "echo x > a.pem; openssl x509 -in a.pem -noout",
+   "want": 1
+  },
+  {
+   "id": "patch-does-not-fit",
+   "judged": [
+    "patch"
+   ],
+   "tools": [
+    "patch"
+   ],
+   "script": "patch a < p",
+   "want": 1,
+   "files": {
+    "a": "1\n",
+    "p": "--- a\n+++ a\n@@ -1 +1 @@\n-2\n+3\n"
+   }
+  },
+  {
+   "id": "pkgconf-missing",
+   "judged": [
+    "pkgconf"
+   ],
+   "tools": [
+    "pkgconf"
+   ],
+   "script": "pkgconf --exists nothing",
+   "want": 1
+  },
+  {
+   "id": "which-missing",
+   "judged": [
+    "which"
+   ],
+   "tools": [
+    "which"
+   ],
+   "script": "which nothing",
+   "want": 1
+  },
+  {
+   "id": "curl-refused",
+   "judged": [
+    "curl"
+   ],
+   "tools": [
+    "curl"
+   ],
+   "script": "curl -fsS http://127.0.0.1:9/",
+   "want": 7
+  },
+  {
+   "id": "wget-refused",
+   "judged": [
+    "wget"
+   ],
+   "tools": [
+    "wget"
+   ],
+   "script": "wget -q http://127.0.0.1:9/",
+   "want": 4
+  },
+  {
+   "id": "nc-refused",
+   "judged": [
+    "nc"
+   ],
+   "tools": [
+    "nc"
+   ],
+   "script": "nc -z 127.0.0.1 9",
+   "want": 1
+  },
+  {
+   "id": "rsync-missing",
+   "judged": [
+    "rsync"
+   ],
+   "tools": [
+    "rsync"
+   ],
+   "script": "rsync nothing there",
+   "want": 23
+  },
+  {
+   "id": "tree-missing",
+   "judged": [
+    "tree"
+   ],
+   "tools": [
+    "tree"
+   ],
+   "script": "tree nothing",
+   "want": [
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "id": "xxd-missing",
+   "judged": [
+    "xxd"
+   ],
+   "tools": [
+    "xxd"
+   ],
+   "script": "xxd nothing",
+   "want": [
+    1,
+    2
+   ]
+  },
+  {
+   "id": "file-error",
+   "judged": [
+    "file"
+   ],
+   "tools": [
+    "file"
+   ],
+   "script": "file -E nothing",
+   "want": 1
+  },
+  {
+   "id": "binutils-readelf",
+   "judged": [
+    "binutils"
+   ],
+   "tools": [
+    "binutils"
+   ],
+   "script": "readelf -h a",
+   "want": 1,
+   "files": {
+    "a": "x\n"
+   }
+  },
+  {
+   "id": "wasm-opt-broken",
+   "judged": [
+    "wasm-opt"
+   ],
+   "tools": [
+    "wasm-opt"
+   ],
+   "script": "wasm-opt a.wasm",
+   "want": 1,
+   "files": {
+    "a.wasm": "x"
+   }
+  },
+  {
+   "id": "wabt-broken",
+   "judged": [
+    "wabt"
+   ],
+   "tools": [
+    "wabt"
+   ],
+   "script": "wasm-validate a.wasm",
+   "want": 1,
+   "files": {
+    "a.wasm": "x"
+   }
+  },
+  {
+   "id": "pandoc-missing",
+   "judged": [
+    "pandoc"
+   ],
+   "tools": [
+    "pandoc"
+   ],
+   "script": "pandoc nothing.md",
+   "want": 1
+  },
+  {
+   "id": "node-quickjs-throw",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "script": "node-quickjs -e 'throw 1'",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "createrepo-c-missing",
+   "judged": [
+    "createrepo-c"
+   ],
+   "tools": [
+    "createrepo-c"
+   ],
+   "script": "createrepo-c nothing",
+   "want": [
+    1,
+    2
+   ]
+  },
+  {
+   "id": "gpg-sign-usage",
+   "judged": [
+    "gpg-sign"
+   ],
+   "tools": [
+    "gpg-sign"
+   ],
+   "script": "gpg-sign",
+   "want": [
+    1,
+    2
+   ]
+  },
+  {
+   "id": "wasix-valkey-bad-config",
+   "judged": [
+    "wasix-valkey"
+   ],
+   "tools": [
+    "wasix-valkey"
+   ],
+   "script": "wasix-valkey nothing.conf",
+   "want": 1
+  },
+  {
+   "id": "azul-srcgate-missing",
+   "judged": [
+    "azul-srcgate"
+   ],
+   "tools": [
+    "azul-srcgate"
+   ],
+   "script": "azul-srcgate --nothing",
+   "want": [
+    1,
+    2,
+    101
+   ]
+  }
+ ]
+}
