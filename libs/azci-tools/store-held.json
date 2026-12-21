@@ -1,7 +1,7 @@
 {
- "dry_run": "local:BATCH3M",
+ "dry_run": "local:RSTOOLS3",
  "format": 1,
- "note": "After the local upload of job BATCH3M (tools-fan/upload/local-publish.sh, master dc286ae1ba500e3bb4b0e1d1908b139ad9caaea0): the rows of its list plus every row of the file before that it does not name.",
+ "note": "After the local upload of job RSTOOLS3 (tools-fan/upload/local-publish.sh, master 21795b8bd1735e408b38aea21df20b66c03385b1): the rows of its list plus every row of the file before that it does not name.",
  "objects": [
   {
    "digest": "sha384:d500e39a91c3836b875e8df43eff11e934a5835df350f8c96a97f226123b54e57bb8ca7c2c283017afca17eadc92c81e",
@@ -2146,6 +2146,20 @@
    "target": "wasm32-wasix"
   },
   {
+   "digest": "sha384:b1fbed31dd10b87e3e0c325615fde28e013257043bf6f14d2d4e105aa2f416b859cddfdb74c1eed5c56047258a9b409d",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-bc",
+    "1.08.2",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-bc 1.08.2",
+   "size": 900216,
+   "stored": 104697,
+   "target": "wasm32-wasix"
+  },
+  {
    "digest": "sha384:d280d31174bc23ef72f03887275c7c8ff8901b83cb54e55d0d9ad9d990301cbc275c0617a7b15f1e9374a2fa461f1efa",
    "encoding": "zstd",
    "key": [
@@ -2157,6 +2171,34 @@
    "label": "wasix-bison 3.8.2",
    "size": 4354356,
    "stored": 757562,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:e26c6cecb091d9173b2c0f77a042d000ec50a3636ed229604218c65c41d0218864b1f68492c13f53fab1462ca0c18434",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-cpio",
+    "2.15",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-cpio 2.15",
+   "size": 968030,
+   "stored": 144290,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:a7215dbf642c158a8d26c7d12dad0a2984b50fba3d73d6506027872f62720b16449fc367ddca2641c714c22735bf985f",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-dash",
+    "0.5.13.6",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-dash 0.5.13.6",
+   "size": 780061,
+   "stored": 113148,
    "target": "wasm32-wasix"
   },
   {
@@ -2174,6 +2216,62 @@
    "target": "wasm32-wasix"
   },
   {
+   "digest": "sha384:e5763bd411bf0eec16080b438e0dfc709d6284f252c0dabef3e62b947b36c0f53388225df5a46d29a8a1d314bdfd8c19",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-gperf",
+    "3.3",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-gperf 3.3",
+   "size": 668693,
+   "stored": 114426,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:beae1a3737edcc2d4fb20ca839516f24fc0eb77f079287e33e05686a04728d465b5b1a6510645e59fef91d7545172f8a",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-hyperfine",
+    "2.0.0",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-hyperfine 2.0.0",
+   "size": 928565,
+   "stored": 279455,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:2fa6faa22a48bfedce7ca4e28d5a61e5a3ee363cf6be2b468f78e6f049e3683c10e9f342e492c32e97a356fd0ed334f5",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-libxml2",
+    "2.15.4",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-libxml2 2.15.4",
+   "size": 5219386,
+   "stored": 526929,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:2a61ba807ed4400f1c7109e6079f9b40430febc4e856b6d1d4ea4bd3198baeacdc10240f48004752627ffaa0284ebfc1",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-nasm",
+    "3.02",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-nasm 3.02",
+   "size": 9694763,
+   "stored": 998354,
+   "target": "wasm32-wasix"
+  },
+  {
    "digest": "sha384:eb8eba27fc4d859af241b5b1078306f8d96721b020ed5b06a345d04a39148c36b68d898132891d09057d7030b3fb61c7",
    "encoding": "zstd",
    "key": [
@@ -2185,6 +2283,62 @@
    "label": "wasix-php 8.3.2102",
    "size": 66627849,
    "stored": 16110906,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:a41beb06d9e40190f87ca573004c7e0acf1cad9da9a76261dc4e296b132de43c1305c3cca97631dffbe1f8223a3db8a7",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-re2c",
+    "4.6",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-re2c 4.6",
+   "size": 6613424,
+   "stored": 617009,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:54bc3e9de52d18243d40c7015366836f9121b9c73edd60ced47c7a0247efdd31670ee07e9272f4186b73e1289fc3d6fd",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-stylua",
+    "2.6.0",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-stylua 2.6.0",
+   "size": 5576033,
+   "stored": 1022003,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:c43407de75d049e3b0ce505a33eaf1d6c95c576f5c768611df0904448fbd80f560e3a751a72a27cfcc4ce3d22b3db0ba",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-tokei",
+    "15.0.0",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-tokei 15.0.0",
+   "size": 3649247,
+   "stored": 852327,
+   "target": "wasm32-wasix"
+  },
+  {
+   "digest": "sha384:6fab51f10baaa8b42d9052046e55d9df745d0a61c03e73f7b87059522babd9d239d5590d9d044137a99679ccdae7f48e",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-typos",
+    "1.52.2",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-typos 1.52.2",
+   "size": 17579729,
+   "stored": 3917974,
    "target": "wasm32-wasix"
   },
   {
@@ -2365,5 +2519,5 @@
  ],
  "plain_bytes": 2999128771,
  "stored_bytes": 771136966,
- "upload_run": "local:BATCH3M"
+ "upload_run": "local:RSTOOLS3"
 }
