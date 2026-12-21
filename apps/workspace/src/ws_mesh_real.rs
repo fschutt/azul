@@ -11,7 +11,7 @@
 use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 use azci::{
-    install::{self, MachineEntry, MachineUpdate, RemoveError, TransportFleet},
+    install::{self, MachineEntry, MachineKind as Kind, MachineUpdate, RemoveError, TransportFleet},
     mesh::net::util::Home,
     node::{self, Node},
     update::{self, Outcome as UpdateOutcome, Program},
@@ -20,8 +20,8 @@ use azlin_mesh_requests::{digits_of, text_of, Requests};
 use azproxy::lan::{self, DiscoverSettings};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    mesh::{clean_text, Found, JoinRequest, Machine, MachineState, MeshBackend, MeshError, UpdateState, NAME_CHARS},
-    ssh::{check_host_key, HostTrust, OpenSsh, SshTransport},
+    mesh::{clean_text, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, UpdateState, NAME_CHARS},
+    ssh::{check_host_key, HostTrust, OpenSsh, PolicySsh, SshTransport},
     words::Words,
 };
 use serde_json::Value;
@@ -30,6 +30,9 @@ use crate::ws_keystore::StoreSsh;
 
 /// How long a decision waits for the answer of the serving machine (the command line of azci waits as long).
 const ANSWER_WAIT: Duration = Duration::from_secs(40);
+
+/// The longest reason that is shown for members that cannot be read, in characters.
+const WHY_CHARS: usize = 160;
 
 /// How often the answer is looked for.
 const ANSWER_STEP: Duration = Duration::from_millis(200);
@@ -135,30 +138,29 @@ impl AzciMesh {
         }
     }
 
-    fn transport_for_key(&self, key: &Path) -> Result<Arc<dyn SshTransport>, MeshError> {
+    /// The transport for a node: only post-quantum key exchanges, unless the node was added with the exception.
+    fn transport_for(&self, node: &Node) -> Result<Arc<dyn SshTransport>, MeshError> {
         if let Some(ssh) = &self.ssh {
             return Ok(ssh.clone());
         }
-        match (node::store_name(key), &self.keyring) {
+        match (node::store_name(&node.key), &self.keyring) {
             (Some(name), Some(keyring)) => Ok(Arc::new(StoreSsh::device(keyring.clone(), name.to_string()))),
             (Some(_), None) => Err(MeshError::Refused(Words::new("azworkspace-connect-no-keychain"))),
-            (None, _) => Ok(Arc::new(OpenSsh::default())),
+            (None, _) if node.kex.allow_classical => Ok(Arc::new(OpenSsh::default())),
+            (None, _) => Ok(Arc::new(PolicySsh::new(OpenSsh::default(), None, azul_appkit::update::unix_now()).map_err(MeshError::Refused)?)),
         }
     }
 
-    /// Writes the decision `verb` for the request `id` and waits for the answer.
-    fn decide(&self, id: &str, verb: &str, code: Option<&str>) -> Result<(), MeshError> {
+    /// Writes the decision `verb` for the request `id` and waits for the answer. `code` is the one the person saw: a request that another machine
+    /// made under the same name since has another.
+    fn decide(&self, id: &str, verb: &str, code: &str) -> Result<(), MeshError> {
         let folder = self.requests_folder()?;
         let now = azproxy::clock::now();
         let request = folder.find(id, now).ok_or(MeshError::Gone)?;
-        let theirs = text_of(&request, "code");
-        let code = match code {
-            Some(given) if digits_of(given) != digits_of(theirs) => return Err(MeshError::CodeDiffers),
-            Some(given) => given.to_string(),
-            // refuse and ask: the person pressed the button next to the code that is shown
-            None => theirs.to_string(),
-        };
-        folder.write_decision(id, verb, "window", &code).map_err(MeshError::Failed)?;
+        if digits_of(code) != digits_of(text_of(&request, "code")) {
+            return Err(MeshError::CodeDiffers);
+        }
+        folder.write_decision(id, verb, "window", code).map_err(MeshError::Failed)?;
         let mut waited = Duration::ZERO;
         loop {
             if let Some((ok, text)) = folder.take_result(id) {
@@ -188,9 +190,13 @@ pub(crate) fn machine_of(entry: &MachineEntry) -> Machine {
         (Some(true), Some(jobs)) if jobs > 0 => MachineState::Running(jobs),
         (Some(true), _) => MachineState::Idle,
         (Some(false), _) => MachineState::Silent(0),
-        (None, _) => MachineState::Idle,
+        (None, _) => MachineState::Unasked,
     };
     Machine {
+        kind: match entry.kind {
+            Kind::Ssh => MachineKind::Ssh,
+            Kind::Mesh => MachineKind::Member,
+        },
         name: clean_text(&entry.name, NAME_CHARS),
         login: clean_text(&entry.login, NAME_CHARS),
         os: clean_text(&entry.os, NAME_CHARS),
@@ -242,15 +248,11 @@ impl MeshBackend for AzciMesh {
         false
     }
 
-    fn machines(&self) -> Result<Vec<Machine>, MeshError> {
+    fn machines(&self) -> Result<Machines, MeshError> {
         let (store_root, home) = self.store_and_home()?;
         let listed = install::list_machines(store_root, &Self::mesh_home(home, self.quiet.as_ref()));
-        if listed.machines.is_empty() {
-            if let Some(why) = listed.mesh_error {
-                return Err(MeshError::Failed(why));
-            }
-        }
-        Ok(listed.machines.iter().map(machine_of).collect())
+        let missing = listed.mesh_error.map(|why| Words::new("azworkspace-mesh-members-unread").arg("why", clean_text(&why, WHY_CHARS)));
+        Ok(Machines { list: listed.machines.iter().map(machine_of).collect(), missing })
     }
 
     fn requests(&self, now: u64) -> Result<Vec<JoinRequest>, MeshError> {
@@ -258,15 +260,15 @@ impl MeshBackend for AzciMesh {
     }
 
     fn accept(&self, id: &str, code: &str) -> Result<(), MeshError> {
-        self.decide(id, "accept", Some(code))
+        self.decide(id, "accept", code)
     }
 
-    fn refuse(&self, id: &str) -> Result<(), MeshError> {
-        self.decide(id, "refuse", None)
+    fn refuse(&self, id: &str, code: &str) -> Result<(), MeshError> {
+        self.decide(id, "refuse", code)
     }
 
-    fn ask(&self, id: &str) -> Result<(), MeshError> {
-        self.decide(id, "ask", None)
+    fn ask(&self, id: &str, code: &str) -> Result<(), MeshError> {
+        self.decide(id, "ask", code)
     }
 
     fn discover(&self, wait_seconds: u32) -> Result<Vec<Found>, MeshError> {
@@ -279,7 +281,7 @@ impl MeshBackend for AzciMesh {
         Ok(found.iter().take(lan::MAX_FOUND).map(found_of).collect())
     }
 
-    fn update(&self, name: &str) -> Result<(), MeshError> {
+    fn update(&self, name: &str, host_key: Option<&str>) -> Result<(), MeshError> {
         let no_machine = || MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name));
         if name.is_empty() || name.starts_with(['.', '-']) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
             return Err(no_machine());
@@ -295,16 +297,20 @@ impl MeshBackend for AzciMesh {
                 let text = std::fs::read_to_string(&node_file).map_err(|e| MeshError::Failed(format!("{name}: {e}")))?;
                 let parsed = Node::parse(name, &text).ok_or_else(|| MeshError::Failed(format!("the file of node {name:?} is damaged")))?;
                 let host = parsed.login.split_once('@').map_or(parsed.login.as_str(), |(_, h)| h);
-                let ssh = self.transport_for_key(&parsed.key)?;
+                let ssh = self.transport_for(&parsed)?;
                 let known_hosts = store_root.join("known_hosts");
                 match check_host_key(ssh.as_ref(), &known_hosts, host, parsed.port).map_err(|w| MeshError::Failed(w.to_string()))? {
                     HostTrust::Pinned { .. } => {}
                     HostTrust::Changed { .. } => {
                         return Err(MeshError::Failed(format!("the host key of {host} changed; nothing was sent")));
                     }
-                    HostTrust::New(_) => {
-                        return Err(MeshError::Failed(format!("the host key of {host} is not confirmed yet; nothing was sent")));
-                    }
+                    // a node that the command line added: ssh took its key without a question, so the person is asked here once
+                    HostTrust::New(seen) => match host_key {
+                        Some(_) => {
+                            install::trust_host(ssh.as_ref(), store_root, host, parsed.port, host_key, &mut |_| false).map_err(|failure| MeshError::Failed(failure.message))?;
+                        }
+                        None => return Err(MeshError::HostKey { host: host.to_string(), fingerprint: seen.fingerprint }),
+                    },
                 }
                 let store = azci::job::Store { root: store_root.to_path_buf() };
                 let fleet = TransportFleet::new(ssh.as_ref(), &store, known_hosts);
@@ -333,17 +339,21 @@ impl MeshBackend for AzciMesh {
         }
     }
 
-    fn remove(&self, name: &str) -> Result<(), MeshError> {
+    fn remove(&self, name: &str, kind: MachineKind) -> Result<(), MeshError> {
         let (store_root, home) = self.store_and_home()?;
-        match install::remove_machine(store_root, &Self::mesh_home(home, self.quiet.as_ref()), name) {
+        let kind = match kind {
+            MachineKind::Ssh => Kind::Ssh,
+            MachineKind::Member => Kind::Mesh,
+        };
+        match install::remove_machine(store_root, &Self::mesh_home(home, self.quiet.as_ref()), name, Some(kind)) {
             Ok(_) => Ok(()),
             Err(RemoveError::NotFound(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name))),
-            Err(RemoveError::Ambiguous(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-ambiguous").arg("name", name))),
             Err(RemoveError::Refused(why)) if why.contains("stays in the list") => {
                 Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", name)))
             }
             Err(RemoveError::Refused(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-owner-only").arg("name", name))),
-            Err(RemoveError::Failed(why)) => Err(MeshError::Failed(why)),
+            // the kind is given, so a name that two machines have is no question here
+            Err(RemoveError::Ambiguous(why) | RemoveError::Failed(why)) => Err(MeshError::Failed(why)),
         }
     }
 }

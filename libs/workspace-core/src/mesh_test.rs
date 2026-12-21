@@ -17,7 +17,7 @@ fn request(id: &str, name: &str, code: &str, expires_at: u64) -> JoinRequest {
 }
 
 fn machine(name: &str) -> Machine {
-    Machine { name: name.to_string(), login: "root@192.0.2.55".to_string(), os: "Linux".to_string(), arch: "x86-64".to_string(), version: None, update: UpdateState::Unknown, state: MachineState::Idle }
+    Machine { kind: MachineKind::Ssh, name: name.to_string(), login: "root@192.0.2.55".to_string(), os: "Linux".to_string(), arch: "x86-64".to_string(), version: None, update: UpdateState::Unknown, state: MachineState::Idle }
 }
 
 // ---- text of a machine that is not ours ----
@@ -185,6 +185,8 @@ fn a_mesh_error_says_what_happened_and_keeps_a_program_text_for_the_log() {
     assert_eq!(MeshError::Unreachable.words().key, "azworkspace-mesh-unreachable");
     assert_eq!(MeshError::Gone.words().key, "azworkspace-mesh-gone");
     assert_eq!(MeshError::CodeDiffers.words().key, "azworkspace-mesh-code-differs");
+    let host_key = MeshError::HostKey { host: "10.0.0.2".to_string(), fingerprint: "SHA256:abc".to_string() }.words();
+    assert_eq!((host_key.key.as_str(), host_key.get("host")), ("azworkspace-mesh-host-key-new", Some("10.0.0.2")));
     let not_built = MeshError::NotBuilt("azci accept").words();
     assert_eq!((not_built.key.as_str(), not_built.get("what")), ("azworkspace-mesh-not-built", Some("azci accept")));
     let refused = Words::new("azworkspace-mesh-no-machine").arg("name", "box1");

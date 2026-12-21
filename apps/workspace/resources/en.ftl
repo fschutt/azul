@@ -3210,6 +3210,8 @@ azworkspace-mesh-code-differs = The code is not the one of the request. Nothing 
 azworkspace-mesh-not-built = { $what } is not connected to this window yet.
 azworkspace-mesh-failed = The runners did not do it. The log has the reason.
 azworkspace-mesh-no-machine = There is no machine called { $name }.
+azworkspace-mesh-members-unread = The mesh members are not shown: { $why }
+azworkspace-mesh-host-key-new = The host key of { $host } is not confirmed yet. Nothing was sent.
 azworkspace-mesh-limit = Only the first { $max } entries are shown.
 azworkspace-mesh-notify-title = A runner wants to join
 azworkspace-mesh-notify-body = { $name } wants to join your runners.
@@ -3378,12 +3380,16 @@ azworkspace-mesh-remove = Remove
 azworkspace-mesh-remove-ask = Take { $name } out of the runners?
 azworkspace-mesh-remove-note = Removes the machine from the network. The machine stays as it is.
 azworkspace-mesh-remove-go = Take it out
+azworkspace-mesh-sheet-host-key = Confirm the host key
+azworkspace-mesh-host-key-ask = Compare the fingerprint with the one on { $host }.
+azworkspace-mesh-host-key-go = Confirm and update
 azworkspace-mesh-state-idle = Idle
 azworkspace-mesh-state-running = { $jobs ->
     [one] Runs one job
    *[other] Runs { $jobs } jobs
 }
 azworkspace-mesh-state-silent = Does not answer for { $minutes } minutes
+azworkspace-mesh-state-unasked = Over SSH
 azworkspace-mesh-update-current = Up to date
 azworkspace-mesh-update-available = Update to { $version } available
 azworkspace-mesh-update-running = Updating
@@ -3805,7 +3811,6 @@ azworkspace-save = Save
 
 # AzCI mesh machine actions
 azworkspace-mesh-update-pull-only = { $name } is a mesh member: updates are pull-only. Run `azci update --apply` on it.
-azworkspace-mesh-remove-ambiguous = { $name } exists both as an SSH node and as a mesh member. Remove the one you mean with `azci remove { $name } --ssh` or `azci remove { $name } --mesh`.
 azworkspace-mesh-remove-founder = { $name } holds the owner key and stays in the mesh. Run `azci leave` on it to end the network.
 azworkspace-mesh-remove-owner-only = Only the machine that holds the owner key can remove { $name } from the mesh.
 

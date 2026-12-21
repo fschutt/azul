@@ -8,7 +8,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    mesh::{clean_text, same_code, Found, JoinRequest, Machine, MachineState, MeshBackend, MeshError, UpdateState, NAME_CHARS},
+    mesh::{clean_text, same_code, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, UpdateState, NAME_CHARS},
     words::Words,
 };
 
@@ -62,6 +62,7 @@ impl FakeMesh {
     #[must_use]
     pub fn sample(now: u64) -> FakeMesh {
         let machine = |name: &str, login: &str, version: &str, update: UpdateState, state: MachineState| Machine {
+            kind: if login.contains('@') { MachineKind::Ssh } else { MachineKind::Member },
             name: name.to_string(),
             login: login.to_string(),
             os: "Linux".to_string(),
@@ -106,8 +107,8 @@ impl MeshBackend for FakeMesh {
         true
     }
 
-    fn machines(&self) -> Result<Vec<Machine>, MeshError> {
-        Ok(self.state().machines.clone())
+    fn machines(&self) -> Result<Machines, MeshError> {
+        Ok(Machines { list: self.state().machines.clone(), missing: None })
     }
 
     fn requests(&self, now: u64) -> Result<Vec<JoinRequest>, MeshError> {
@@ -123,6 +124,7 @@ impl MeshBackend for FakeMesh {
         }
         let request = state.requests.remove(at);
         state.machines.push(Machine {
+            kind: MachineKind::Member,
             name: clean_text(&request.name, NAME_CHARS),
             login: clean_text(&request.from, NAME_CHARS),
             os: clean_text(&request.os, NAME_CHARS),
@@ -134,18 +136,24 @@ impl MeshBackend for FakeMesh {
         Ok(())
     }
 
-    fn refuse(&self, id: &str) -> Result<(), MeshError> {
+    fn refuse(&self, id: &str, code: &str) -> Result<(), MeshError> {
         let mut state = self.state();
         state.calls.push(format!("refuse {id}"));
         let at = state.requests.iter().position(|r| r.id == id).ok_or(MeshError::Gone)?;
+        if !same_code(&state.requests[at].code, code) {
+            return Err(MeshError::CodeDiffers);
+        }
         state.requests.remove(at);
         Ok(())
     }
 
-    fn ask(&self, id: &str) -> Result<(), MeshError> {
+    fn ask(&self, id: &str, code: &str) -> Result<(), MeshError> {
         let mut state = self.state();
         state.calls.push(format!("ask {id}"));
         let request = state.requests.iter_mut().find(|r| r.id == id).ok_or(MeshError::Gone)?;
+        if !same_code(&request.code, code) {
+            return Err(MeshError::CodeDiffers);
+        }
         request.asked = true;
         Ok(())
     }
@@ -156,7 +164,7 @@ impl MeshBackend for FakeMesh {
         Ok(state.found.clone())
     }
 
-    fn update(&self, name: &str) -> Result<(), MeshError> {
+    fn update(&self, name: &str, _host_key: Option<&str>) -> Result<(), MeshError> {
         let mut state = self.state();
         state.calls.push(format!("update {name}"));
         let machine = state.machines.iter_mut().find(|m| m.name == name).ok_or_else(|| MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name)))?;
@@ -168,11 +176,11 @@ impl MeshBackend for FakeMesh {
         Ok(())
     }
 
-    fn remove(&self, name: &str) -> Result<(), MeshError> {
+    fn remove(&self, name: &str, kind: MachineKind) -> Result<(), MeshError> {
         let mut state = self.state();
         state.calls.push(format!("remove {name}"));
         let before = state.machines.len();
-        state.machines.retain(|m| m.name != name);
+        state.machines.retain(|m| m.name != name || m.kind != kind);
         if state.machines.len() == before {
             return Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name)));
         }

@@ -20,7 +20,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     installs::Program,
-    mesh::{machine_list, notify_due, prune_notified, request_list, JoinRequest, Machine, MachineState, MeshBackend},
+    mesh::{clean_text, machine_list, notify_due, prune_notified, request_list, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, NAME_CHARS},
     networks::NetworkKind,
     words::Words,
 };
@@ -37,7 +37,9 @@ pub(crate) enum MeshSheet {
     /// One request to join, with the code and the fingerprint to compare.
     Request { id: String },
     /// The question before a machine leaves the mesh.
-    Remove { name: String },
+    Remove { name: String, kind: MachineKind },
+    /// The host key of a machine that nobody confirmed yet, to compare before the update goes on.
+    HostKey { name: String, host: String, fingerprint: String },
 }
 
 /// What the buttons of the mesh do.
@@ -52,9 +54,11 @@ pub(crate) enum MeshAct {
     /// Passes the request on to the founder of the mesh.
     Ask(String),
     Update(String),
+    /// Updates the machine of this name; its host key has this fingerprint, the person compared it.
+    UpdateTrusted(String, String),
     /// Opens the question before a machine is taken out.
-    AskRemove(String),
-    Remove(String),
+    AskRemove(String, MachineKind),
+    Remove(String, MachineKind),
     /// Whether a request is told as a notification of the system.
     Notify(bool),
     /// A sheet is left.
@@ -91,10 +95,10 @@ pub(crate) struct Job {
 enum Call {
     Look,
     Accept { id: String, code: String, name: String },
-    Refuse { id: String, name: String },
-    Ask { id: String, name: String },
-    Update { name: String },
-    Remove { name: String },
+    Refuse { id: String, code: String, name: String },
+    Ask { id: String, code: String, name: String },
+    Update { name: String, host_key: Option<String> },
+    Remove { name: String, kind: MachineKind },
 }
 
 /// What a call was.
@@ -115,7 +119,9 @@ pub(crate) struct Answer {
     pub(crate) what: What,
     /// How the call went.
     pub(crate) result: Result<(), Words>,
-    pub(crate) machines: Result<Vec<Machine>, Words>,
+    /// A question the call ended with: the sheet that asks it.
+    pub(crate) question: Option<MeshSheet>,
+    pub(crate) machines: Result<Machines, Words>,
     pub(crate) requests: Result<Vec<JoinRequest>, Words>,
     pub(crate) at: u64,
 }
@@ -124,32 +130,38 @@ pub(crate) struct Answer {
 pub(crate) fn run(job: Job) -> Answer {
     let backend = job.backend.as_ref();
     let at = azul_appkit::update::unix_now();
+    let mut question = None;
     let (what, result) = match job.call {
         Call::Look => (What::Look, Ok(())),
         Call::Accept { id, code, name } => {
             let result = backend.accept(&id, &code).map_err(|e| e.words());
             (What::Accepted(name), result)
         }
-        Call::Refuse { id, name } => {
-            let result = backend.refuse(&id).map_err(|e| e.words());
+        Call::Refuse { id, code, name } => {
+            let result = backend.refuse(&id, &code).map_err(|e| e.words());
             (What::Refused(name), result)
         }
-        Call::Ask { id, name } => {
-            let result = backend.ask(&id).map_err(|e| e.words());
+        Call::Ask { id, code, name } => {
+            let result = backend.ask(&id, &code).map_err(|e| e.words());
             (What::Asked(name), result)
         }
-        Call::Update { name } => {
-            let result = backend.update(&name).map_err(|e| e.words());
+        Call::Update { name, host_key } => {
+            let result = backend.update(&name, host_key.as_deref()).map_err(|e| {
+                if let MeshError::HostKey { host, fingerprint } = &e {
+                    question = Some(MeshSheet::HostKey { name: name.clone(), host: clean_text(host, NAME_CHARS), fingerprint: fingerprint.clone() });
+                }
+                e.words()
+            });
             (What::Updated(name), result)
         }
-        Call::Remove { name } => {
-            let result = backend.remove(&name).map_err(|e| e.words());
+        Call::Remove { name, kind } => {
+            let result = backend.remove(&name, kind).map_err(|e| e.words());
             (What::Removed(name), result)
         }
     };
     let machines = backend.machines().map_err(|e| e.words());
     let requests = backend.requests(at).map_err(|e| e.words());
-    Answer { what, result, machines, requests, at }
+    Answer { what, result, question, machines, requests, at }
 }
 
 /// What only this screen asks of its host.
@@ -230,11 +242,17 @@ pub(crate) fn request<'a>(st: &'a MeshUi, id: &str) -> Option<&'a JoinRequest> {
     st.requests.iter().find(|r| r.id == id)
 }
 
+/// The code and the name of the request as the screen shows them: what the person who presses a button beside them decided about.
+fn shown(st: &MeshUi, id: &str) -> Option<(String, String)> {
+    request(st, id).map(|r| (r.code.clone(), r.name.clone()))
+}
+
 /// The name a sheet of the mesh has: for the state op.
 pub(crate) fn name(sheet: &MeshSheet) -> &'static str {
     match sheet {
         MeshSheet::Request { .. } => "mesh-request",
         MeshSheet::Remove { .. } => "mesh-remove",
+        MeshSheet::HostKey { .. } => "mesh-host-key",
     }
 }
 
@@ -265,35 +283,50 @@ pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg:
         }
         MeshAct::Refuse(id) => {
             if allowed(model, f, &mut cmds) {
-                cmds.push(Cmd::Notice(None));
-                let name = request(st, &id).map(|r| r.name.clone()).unwrap_or_default();
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::Refuse { id, name }));
+                match shown(st, &id) {
+                    Some((code, name)) => {
+                        cmds.push(Cmd::Notice(None));
+                        cmds.push(work(f, "azworkspace-busy-mesh", Call::Refuse { id, code, name }));
+                    }
+                    None => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-mesh-gone")))),
+                }
             }
         }
         MeshAct::Ask(id) => {
             if allowed(model, f, &mut cmds) {
-                cmds.push(Cmd::Notice(None));
-                let name = request(st, &id).map(|r| r.name.clone()).unwrap_or_default();
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::Ask { id, name }));
+                match shown(st, &id) {
+                    Some((code, name)) => {
+                        cmds.push(Cmd::Notice(None));
+                        cmds.push(work(f, "azworkspace-busy-mesh", Call::Ask { id, code, name }));
+                    }
+                    None => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-mesh-gone")))),
+                }
             }
         }
         MeshAct::Update(name) => {
             if allowed(model, f, &mut cmds) {
                 cmds.push(Cmd::Notice(None));
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name }));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name, host_key: None }));
             }
         }
-        MeshAct::AskRemove(name) => {
-            if allowed(model, f, &mut cmds) {
-                cmds.push(Cmd::Notice(None));
-                cmds.push(Cmd::Open(MeshSheet::Remove { name }));
-            }
-        }
-        MeshAct::Remove(name) => {
+        MeshAct::UpdateTrusted(name, fingerprint) => {
             if allowed(model, f, &mut cmds) {
                 cmds.push(Cmd::Notice(None));
                 cmds.push(Cmd::Close);
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::Remove { name }));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name, host_key: Some(fingerprint) }));
+            }
+        }
+        MeshAct::AskRemove(name, kind) => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Open(MeshSheet::Remove { name, kind }));
+            }
+        }
+        MeshAct::Remove(name, kind) => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Close);
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Remove { name, kind }));
             }
         }
         MeshAct::Notify(on) => {
@@ -334,10 +367,11 @@ pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Op
     st.looked_at = answer.at;
     st.error = None;
     match answer.machines {
-        Ok(list) => {
-            let (list, note) = machine_list(list, f.limits);
+        Ok(found) => {
+            let (list, note) = machine_list(found.list, f.limits);
             st.machines = list;
-            st.error = note;
+            // that machines are missing says more than that the list was cut
+            st.error = found.missing.or(note);
         }
         Err(words) => st.error = Some(words),
     }
@@ -359,6 +393,9 @@ pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Op
             st.requests = Vec::new();
             st.error = Some(words);
         }
+    }
+    if let Some(question) = answer.question {
+        cmds.push(Cmd::Open(question));
     }
     // a request that is answered or ended is not on the sheet any more
     if let Some(MeshSheet::Request { id }) = sheet {

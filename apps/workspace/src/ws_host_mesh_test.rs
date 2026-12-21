@@ -7,7 +7,7 @@ use azworkspace_core::{
     checks::Level,
     groups::day_of,
     limits::Limits,
-    mesh::{JoinRequest, MachineState, UpdateState},
+    mesh::{JoinRequest, MachineKind, MachineState, UpdateState},
     mesh_fake::FakeMesh,
     networks_sample::{sample_world, SAMPLE_SECONDS},
 };
@@ -157,9 +157,9 @@ fn a_machine_is_brought_up_to_date_and_taken_out_after_a_question() {
     let nuc = ws.mesh_ui.machines.iter().find(|m| m.name == "old-nuc").expect("the machine");
     assert_eq!(nuc.update, UpdateState::Current);
     assert_ne!(nuc.state, MachineState::Silent(8));
-    press(&mut ws, mesh(MeshAct::AskRemove("old-nuc".to_string())));
-    assert_eq!(ws.sheet, Sheet::Mesh(MeshSheet::Remove { name: "old-nuc".to_string() }));
-    press(&mut ws, mesh(MeshAct::Remove("old-nuc".to_string())));
+    press(&mut ws, mesh(MeshAct::AskRemove("old-nuc".to_string(), MachineKind::Ssh)));
+    assert_eq!(ws.sheet, Sheet::Mesh(MeshSheet::Remove { name: "old-nuc".to_string(), kind: MachineKind::Ssh }));
+    press(&mut ws, mesh(MeshAct::Remove("old-nuc".to_string(), MachineKind::Ssh)));
     assert_eq!(ws.sheet, Sheet::None);
     assert_eq!(notice_key(&ws), Some("azworkspace-mesh-done-removed"));
     assert!(!ws.mesh_ui.machines.iter().any(|m| m.name == "old-nuc"));
@@ -168,7 +168,7 @@ fn a_machine_is_brought_up_to_date_and_taken_out_after_a_question() {
 #[test]
 fn a_machine_that_is_not_there_is_said_in_words() {
     let mut ws = window();
-    press(&mut ws, mesh(MeshAct::Remove("no-such-machine".to_string())));
+    press(&mut ws, mesh(MeshAct::Remove("no-such-machine".to_string(), MachineKind::Ssh)));
     assert_eq!(notice_key(&ws), Some("azworkspace-mesh-no-machine"));
 }
 
@@ -182,8 +182,8 @@ fn a_person_who_may_not_change_the_runners_answers_no_request() {
         MeshAct::Refuse("req-1".to_string()),
         MeshAct::Ask("req-1".to_string()),
         MeshAct::Update("box1".to_string()),
-        MeshAct::AskRemove("box1".to_string()),
-        MeshAct::Remove("box1".to_string()),
+        MeshAct::AskRemove("box1".to_string(), MachineKind::Ssh),
+        MeshAct::Remove("box1".to_string(), MachineKind::Ssh),
     ] {
         ws.notice = None;
         let effects = reduce_act(&mut ws, mesh(act.clone()));
@@ -290,7 +290,8 @@ fn a_mesh_that_is_not_connected_says_so_and_shows_no_invented_machine() {
 #[test]
 fn the_sheets_have_names_for_the_state_op() {
     assert_eq!(name(&MeshSheet::Request { id: "r".into() }), "mesh-request");
-    assert_eq!(name(&MeshSheet::Remove { name: "m".into() }), "mesh-remove");
+    assert_eq!(name(&MeshSheet::Remove { name: "m".into(), kind: MachineKind::Ssh }), "mesh-remove");
+    assert_eq!(name(&MeshSheet::HostKey { name: "m".into(), host: "h".into(), fingerprint: "f".into() }), "mesh-host-key");
 }
 
 #[test]

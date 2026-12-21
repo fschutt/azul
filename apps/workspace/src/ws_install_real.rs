@@ -19,7 +19,7 @@ use azproxy::{
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
-    ssh::{OpenSsh, SshTransport},
+    ssh::{OpenSsh, PolicySsh, SshTransport},
     words::Words,
 };
 
@@ -109,7 +109,10 @@ impl AzproxyInstall {
         match (&plan.key_store, &self.keyring) {
             (Some(name), Some(keyring)) => Ok((Arc::new(StoreSsh::device(keyring.clone(), name.clone())), key)),
             (Some(_), None) => Err(InstallError::Refused(Words::new("azworkspace-connect-no-keychain"))),
-            (None, _) => Ok((Arc::new(OpenSsh::default()), key)),
+            (None, _) => {
+                let ssh = PolicySsh::new(OpenSsh::default(), None, azul_appkit::update::unix_now()).map_err(InstallError::Refused)?;
+                Ok((Arc::new(ssh), key))
+            }
         }
     }
 }

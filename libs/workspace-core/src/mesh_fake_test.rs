@@ -6,7 +6,7 @@ const NOW: u64 = 1_000;
 fn the_sample_has_three_machines_one_request_and_one_machine_on_the_network() {
     let mesh = FakeMesh::sample(NOW);
     assert!(mesh.is_sample());
-    let machines = mesh.machines().expect("machines");
+    let machines = mesh.machines().expect("machines").list;
     assert_eq!(machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["box1", "studio-mac", "old-nuc"]);
     assert_eq!(machines[1].state, MachineState::Running(1));
     assert_eq!(machines[2].state, MachineState::Silent(8));
@@ -32,7 +32,7 @@ fn accepting_needs_the_code_the_person_compared() {
     assert_eq!(mesh.requests(NOW).expect("requests").len(), 1, "a wrong code answers nothing");
     mesh.accept("req-1", "481927").expect("accepted");
     assert!(mesh.requests(NOW).expect("requests").is_empty());
-    let machines = mesh.machines().expect("machines");
+    let machines = mesh.machines().expect("machines").list;
     assert_eq!(machines.len(), 4);
     assert_eq!(machines.last().map(|m| (m.name.as_str(), m.login.as_str(), m.update.clone())), Some(("studio-laptop", "192.0.2.77", UpdateState::Current)));
     assert_eq!(mesh.accept("req-1", "481 927"), Err(MeshError::Gone), "answered once");
@@ -43,17 +43,18 @@ fn a_machine_that_joins_is_shown_with_cleaned_text() {
     let request = JoinRequest { id: "r".to_string(), name: "evil\u{202e}\nname".to_string(), code: "1 2".to_string(), fingerprint: "ab".to_string(), from: "1.2.3.4\n".to_string(), os: "Linux\n".to_string(), arch: "x86-64".to_string(), can_accept: true, asked: false, asked_at: NOW, expires_at: NOW + 10 };
     let mesh = FakeMesh::new().with_request(request);
     mesh.accept("r", "12").expect("accepted");
-    let machines = mesh.machines().expect("machines");
+    let machines = mesh.machines().expect("machines").list;
     assert_eq!((machines[0].name.as_str(), machines[0].login.as_str(), machines[0].os.as_str()), ("evil name", "1.2.3.4", "Linux"));
 }
 
 #[test]
 fn refusing_takes_the_request_away_and_a_second_answer_is_gone() {
     let mesh = FakeMesh::sample(NOW);
-    mesh.refuse("req-1").expect("refused");
+    assert_eq!(mesh.refuse("req-1", "222 222"), Err(MeshError::CodeDiffers), "another machine asks under the name now");
+    mesh.refuse("req-1", "481 927").expect("refused");
     assert!(mesh.requests(NOW).expect("requests").is_empty());
-    assert_eq!(mesh.machines().expect("machines").len(), 3);
-    assert_eq!(mesh.refuse("req-1"), Err(MeshError::Gone));
+    assert_eq!(mesh.machines().expect("machines").list.len(), 3);
+    assert_eq!(mesh.refuse("req-1", "481 927"), Err(MeshError::Gone));
     assert_eq!(mesh.accept("nope", "1"), Err(MeshError::Gone));
 }
 
@@ -61,27 +62,28 @@ fn refusing_takes_the_request_away_and_a_second_answer_is_gone() {
 fn a_request_can_be_passed_on_to_the_founder_once_and_stays_open() {
     let mesh = FakeMesh::sample(NOW);
     assert!(!mesh.requests(NOW).expect("requests")[0].asked);
-    mesh.ask("req-1").expect("passed on");
+    mesh.ask("req-1", "481 927").expect("passed on");
     assert!(mesh.requests(NOW).expect("requests")[0].asked);
-    assert_eq!(mesh.ask("nope"), Err(MeshError::Gone));
+    assert_eq!(mesh.ask("nope", "481 927"), Err(MeshError::Gone));
     assert_eq!(mesh.calls(), vec!["ask req-1".to_string(), "ask nope".to_string()]);
 }
 
 #[test]
 fn updating_brings_a_machine_to_the_newest_version() {
     let mesh = FakeMesh::sample(NOW);
-    mesh.update("old-nuc").expect("updated");
-    let machines = mesh.machines().expect("machines");
+    mesh.update("old-nuc", None).expect("updated");
+    let machines = mesh.machines().expect("machines").list;
     assert_eq!((machines[2].version.as_deref(), machines[2].update.clone(), machines[2].state.clone()), (Some(NEWEST), UpdateState::Current, MachineState::Idle));
-    assert_eq!(mesh.update("nobody"), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
+    assert_eq!(mesh.update("nobody", None), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
 }
 
 #[test]
 fn a_machine_can_be_taken_out_once() {
     let mesh = FakeMesh::sample(NOW);
-    mesh.remove("box1").expect("removed");
-    assert_eq!(mesh.machines().expect("machines").len(), 2);
-    assert_eq!(mesh.remove("box1"), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "box1"))));
+    assert!(mesh.remove("box1", MachineKind::Member).is_err(), "box1 was added over SSH");
+    mesh.remove("box1", MachineKind::Ssh).expect("removed");
+    assert_eq!(mesh.machines().expect("machines").list.len(), 2);
+    assert_eq!(mesh.remove("box1", MachineKind::Ssh), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "box1"))));
 }
 
 #[test]
@@ -89,7 +91,7 @@ fn the_calls_name_the_verb_and_the_request_never_the_code() {
     let mesh = FakeMesh::sample(NOW);
     let _ = mesh.accept("req-1", "000 000");
     mesh.accept("req-1", "481 927").expect("accepted");
-    mesh.update("box1").expect("updated");
+    mesh.update("box1", None).expect("updated");
     let calls = mesh.calls();
     assert_eq!(calls, vec!["accept req-1".to_string(), "accept req-1".to_string(), "update box1".to_string()]);
     assert!(calls.iter().all(|c| !c.contains("481")));

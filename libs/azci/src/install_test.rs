@@ -548,9 +548,9 @@ fn remove_machine_ssh_missing_and_invalid() {
     fs::write(store_root.join("nodes/vm"), "login=me@10.0.0.2\nport=22\nkey=/k\n").unwrap();
     fs::write(store_root.join("node-status/vm"), "1\tunreachable\n").unwrap();
 
-    assert!(matches!(remove_machine(&store_root, &home, "../vm"), Err(RemoveError::NotFound(_))));
-    assert!(matches!(remove_machine(&store_root, &home, "nobody"), Err(RemoveError::NotFound(_))));
-    assert_eq!(remove_machine(&store_root, &home, "vm"), Ok(RemoveOutcome::Ssh { name: "vm".to_string() }));
+    assert!(matches!(remove_machine(&store_root, &home, "../vm", None), Err(RemoveError::NotFound(_))));
+    assert!(matches!(remove_machine(&store_root, &home, "nobody", None), Err(RemoveError::NotFound(_))));
+    assert_eq!(remove_machine(&store_root, &home, "vm", None), Ok(RemoveOutcome::Ssh { name: "vm".to_string() }));
     assert!(!store_root.join("nodes/vm").exists());
     assert!(!store_root.join("node-status/vm").exists());
 }
@@ -575,22 +575,26 @@ fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
 
     // Ambiguous when name exists in both SSH and mesh.
     fs::write(store_root.join("nodes/worker"), "login=me@10.0.0.2\nport=22\nkey=/k\n").unwrap();
-    assert!(matches!(remove_machine(&store_root, &home, "worker"), Err(RemoveError::Ambiguous(_))));
+    assert!(matches!(remove_machine(&store_root, &home, "worker", None), Err(RemoveError::Ambiguous(_))));
     assert!(store_root.join("nodes/worker").exists());
-    fs::remove_file(store_root.join("nodes/worker")).unwrap();
+    // A kind says which one: the other one stays.
+    assert_eq!(remove_machine(&store_root, &home, "worker", Some(MachineKind::Ssh)), Ok(RemoveOutcome::Ssh { name: "worker".to_string() }));
+    assert!(!store_root.join("nodes/worker").exists());
+    assert_eq!(devices::load(&home).unwrap().unwrap().list.devices.len(), 2);
+    assert!(matches!(remove_machine(&store_root, &home, "worker", Some(MachineKind::Ssh)), Err(RemoveError::NotFound(_))));
 
     // Founder cannot be removed.
-    assert!(matches!(remove_machine(&store_root, &home, "pc"), Err(RemoveError::Refused(_))));
+    assert!(matches!(remove_machine(&store_root, &home, "pc", None), Err(RemoveError::Refused(_))));
 
     // Missing owner key refuses cleanly.
     let no_owner_dir = dir.join("no-owner");
     let no_owner = Home::at(no_owner_dir);
     devices::commit(&no_owner, &owner, &list).unwrap();
-    assert!(matches!(remove_machine(&store_root, &no_owner, "worker"), Err(RemoveError::Refused(_))));
+    assert!(matches!(remove_machine(&store_root, &no_owner, "worker", None), Err(RemoveError::Refused(_))));
     assert!(!no_owner.key_file().exists(), "refusal must not create node.key");
 
     // Mesh-only removal removes member and commits higher epoch without creating node.key.
-    let outcome = remove_machine(&store_root, &home, "worker").unwrap();
+    let outcome = remove_machine(&store_root, &home, "worker", None).unwrap();
     assert_eq!(outcome, RemoveOutcome::Mesh { name: "worker".to_string(), epoch: 3, handed_to: Vec::new() });
     let after = devices::load(&home).unwrap().unwrap();
     assert_eq!(after.list.devices.len(), 1);

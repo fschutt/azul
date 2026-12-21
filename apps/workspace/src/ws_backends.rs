@@ -17,7 +17,7 @@ use azworkspace_core::{
     databases_backend_fake::FakeDatabases,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
     installs_fake::FakeInstall,
-    mesh::{Found, JoinRequest, Machine, MeshBackend, MeshError},
+    mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError},
     mesh_fake::FakeMesh,
     networks::NetworkSync,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, SiteReport},
@@ -133,7 +133,7 @@ impl MeshBackend for Unbuilt {
         false
     }
 
-    fn machines(&self) -> Result<Vec<Machine>, MeshError> {
+    fn machines(&self) -> Result<Machines, MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 
@@ -145,11 +145,11 @@ impl MeshBackend for Unbuilt {
         Err(MeshError::NotBuilt(MESH))
     }
 
-    fn refuse(&self, _id: &str) -> Result<(), MeshError> {
+    fn refuse(&self, _id: &str, _code: &str) -> Result<(), MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 
-    fn ask(&self, _id: &str) -> Result<(), MeshError> {
+    fn ask(&self, _id: &str, _code: &str) -> Result<(), MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 
@@ -157,11 +157,11 @@ impl MeshBackend for Unbuilt {
         Err(MeshError::NotBuilt(MESH))
     }
 
-    fn update(&self, _name: &str) -> Result<(), MeshError> {
+    fn update(&self, _name: &str, _host_key: Option<&str>) -> Result<(), MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 
-    fn remove(&self, _name: &str) -> Result<(), MeshError> {
+    fn remove(&self, _name: &str, _kind: MachineKind) -> Result<(), MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 }

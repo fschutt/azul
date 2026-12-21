@@ -944,10 +944,10 @@ pub fn list_machines(store_root: &Path, home: &MeshHome) -> MachineList {
 ///
 /// - SSH-only: deletes `<store_root>/nodes/<name>` and `<store_root>/node-status/<name>`.
 /// - Mesh-only: removes through `mesh::net::network::remove_member`.
-/// - Both SSH and mesh: returns [`RemoveError::Ambiguous`].
+/// - Both SSH and mesh: removes the one of `kind`; without a kind returns [`RemoveError::Ambiguous`].
 /// - Founder / missing owner key: returns [`RemoveError::Refused`].
 /// - Missing or invalid name: returns [`RemoveError::NotFound`].
-pub fn remove_machine(store_root: &Path, home: &MeshHome, name: &str) -> Result<RemoveOutcome, RemoveError> {
+pub fn remove_machine(store_root: &Path, home: &MeshHome, name: &str, kind: Option<MachineKind>) -> Result<RemoveOutcome, RemoveError> {
     if !node::valid_name(name) {
         return Err(RemoveError::NotFound(format!("there is no machine {name:?} here, see `azci list`")));
     }
@@ -960,7 +960,7 @@ pub fn remove_machine(store_root: &Path, home: &MeshHome, name: &str) -> Result<
         let _ = home;
         false
     };
-    match (is_ssh, is_mesh) {
+    match (is_ssh && kind != Some(MachineKind::Mesh), is_mesh && kind != Some(MachineKind::Ssh)) {
         (true, true) => Err(RemoveError::Ambiguous(format!(
             "{name:?} is a machine installed over ssh and a member of the mesh: say --ssh or --mesh"
         ))),

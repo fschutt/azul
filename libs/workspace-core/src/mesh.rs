@@ -37,6 +37,17 @@ pub enum MachineState {
     Running(u32),
     /// Did not answer for this many minutes.
     Silent(u32),
+    /// A machine added over SSH: a look asks none of them, so nothing is known.
+    Unasked,
+}
+
+/// How this computer reaches a machine. One machine can be in the list both ways, under one name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineKind {
+    /// Added over SSH.
+    Ssh,
+    /// A member of the mesh.
+    Member,
 }
 
 /// Whether a machine runs the newest program.
@@ -53,6 +64,7 @@ pub enum UpdateState {
 /// One machine of the mesh.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine {
+    pub kind: MachineKind,
     pub name: String,
     /// Where it is: `user@host`, or what the program says (`this network`).
     pub login: String,
@@ -62,6 +74,14 @@ pub struct Machine {
     pub version: Option<String>,
     pub update: UpdateState,
     pub state: MachineState,
+}
+
+/// What a look at the machines found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Machines {
+    pub list: Vec<Machine>,
+    /// Which machines are not in the list, and why. The others are shown all the same.
+    pub missing: Option<Words>,
 }
 
 /// A machine that wants to join, as the program says it. Untrusted: see [`clean_text`].
@@ -164,6 +184,8 @@ pub enum MeshError {
     Gone,
     /// The code is not the one of the request.
     CodeDiffers,
+    /// Nobody confirmed the host key of the machine yet. The person compares the fingerprint; nothing was sent.
+    HostKey { host: String, fingerprint: String },
     /// The program refused, for a reason that has its own words.
     Refused(Words),
     /// This build has no real mesh for the call (the stand-in says so for what is not built).
@@ -180,6 +202,7 @@ impl MeshError {
             MeshError::Unreachable => Words::new("azworkspace-mesh-unreachable"),
             MeshError::Gone => Words::new("azworkspace-mesh-gone"),
             MeshError::CodeDiffers => Words::new("azworkspace-mesh-code-differs"),
+            MeshError::HostKey { host, .. } => Words::new("azworkspace-mesh-host-key-new").arg("host", clean_text(host, NAME_CHARS)),
             MeshError::Refused(words) => words.clone(),
             MeshError::NotBuilt(what) => Words::new("azworkspace-mesh-not-built").arg("what", what),
             MeshError::Failed(_) => Words::new("azworkspace-mesh-failed"),
@@ -206,7 +229,7 @@ pub trait MeshBackend: Send + Sync {
     /// # Errors
     ///
     /// [`MeshError::Unreachable`] when the program does not answer.
-    fn machines(&self) -> Result<Vec<Machine>, MeshError>;
+    fn machines(&self) -> Result<Machines, MeshError>;
 
     /// The requests to join that are open at `now` (seconds since 1970).
     ///
@@ -222,19 +245,20 @@ pub trait MeshBackend: Send + Sync {
     /// [`MeshError::Gone`] when the request ended or was answered; [`MeshError::CodeDiffers`].
     fn accept(&self, id: &str, code: &str) -> Result<(), MeshError>;
 
-    /// Refuses a request.
+    /// Refuses a request. `code` is the one that was on the screen when the person decided.
     ///
     /// # Errors
     ///
-    /// [`MeshError::Gone`] when the request ended or was answered.
-    fn refuse(&self, id: &str) -> Result<(), MeshError>;
+    /// [`MeshError::Gone`] when the request ended or was answered; [`MeshError::CodeDiffers`] when another machine asks under the same name now.
+    fn refuse(&self, id: &str, code: &str) -> Result<(), MeshError>;
 
     /// Passes a request on to the founder of the mesh, who accepts or refuses it. For a request this computer may not accept.
+    /// `code` is the one that was on the screen when the person decided.
     ///
     /// # Errors
     ///
-    /// [`MeshError::Gone`] when the request ended or was answered.
-    fn ask(&self, id: &str) -> Result<(), MeshError>;
+    /// [`MeshError::Gone`] when the request ended or was answered; [`MeshError::CodeDiffers`] when another machine asks under the same name now.
+    fn ask(&self, id: &str, code: &str) -> Result<(), MeshError>;
 
     /// Looks for machines on the local network for this many seconds.
     ///
@@ -243,19 +267,19 @@ pub trait MeshBackend: Send + Sync {
     /// [`MeshError::NotBuilt`] when the program cannot.
     fn discover(&self, wait_seconds: u32) -> Result<Vec<Found>, MeshError>;
 
-    /// Brings a machine to the newest program.
+    /// Brings a machine to the newest program. `host_key` is the fingerprint that the person confirmed for it, when there was a question.
     ///
     /// # Errors
     ///
-    /// [`MeshError::Refused`] with words when the machine cannot.
-    fn update(&self, name: &str) -> Result<(), MeshError>;
+    /// [`MeshError::HostKey`] when the host key was never confirmed; [`MeshError::Refused`] with words when the machine cannot.
+    fn update(&self, name: &str, host_key: Option<&str>) -> Result<(), MeshError>;
 
-    /// Takes a machine out of the mesh.
+    /// Takes a machine out: the one of this kind, when two have the name.
     ///
     /// # Errors
     ///
     /// [`MeshError::Refused`] with words when there is no such machine.
-    fn remove(&self, name: &str) -> Result<(), MeshError>;
+    fn remove(&self, name: &str, kind: MachineKind) -> Result<(), MeshError>;
 }
 
 /// `text` of an unknown machine made safe to show: control characters, new lines and the characters that turn text around are

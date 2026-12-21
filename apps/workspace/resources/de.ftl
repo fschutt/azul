@@ -3210,6 +3210,8 @@ azworkspace-mesh-code-differs = Der Code ist nicht der Code der Anfrage. Es wurd
 azworkspace-mesh-not-built = { $what } ist mit diesem Fenster noch nicht verbunden.
 azworkspace-mesh-failed = Die Runner haben es nicht ausgeführt. Das Protokoll nennt den Grund.
 azworkspace-mesh-no-machine = Es gibt keinen Rechner namens { $name }.
+azworkspace-mesh-members-unread = Die Verbund-Mitglieder fehlen in der Liste: { $why }
+azworkspace-mesh-host-key-new = Der Host-Schlüssel von { $host } ist noch nicht bestätigt. Es wurde nichts gesendet.
 azworkspace-mesh-limit = Nur die ersten { $max } Einträge werden angezeigt.
 azworkspace-mesh-notify-title = Ein Runner möchte beitreten
 azworkspace-mesh-notify-body = { $name } möchte Ihren Runnern beitreten.
@@ -3378,12 +3380,16 @@ azworkspace-mesh-remove = Entfernen
 azworkspace-mesh-remove-ask = { $name } aus den Runnern nehmen?
 azworkspace-mesh-remove-note = Entfernt den Rechner aus dem Netzwerk. Der Rechner bleibt, wie er ist.
 azworkspace-mesh-remove-go = Herausnehmen
+azworkspace-mesh-sheet-host-key = Host-Schlüssel bestätigen
+azworkspace-mesh-host-key-ask = Den Fingerabdruck mit dem auf { $host } vergleichen.
+azworkspace-mesh-host-key-go = Bestätigen und aktualisieren
 azworkspace-mesh-state-idle = Untätig
 azworkspace-mesh-state-running = { $jobs ->
     [one] Führt einen Auftrag aus
    *[other] Führt { $jobs } Aufträge aus
 }
 azworkspace-mesh-state-silent = Antwortet seit { $minutes } Minuten nicht
+azworkspace-mesh-state-unasked = Über SSH
 azworkspace-mesh-update-current = Aktuell
 azworkspace-mesh-update-available = Aktualisierung auf { $version } verfügbar
 azworkspace-mesh-update-running = Wird aktualisiert
@@ -3805,7 +3811,6 @@ azworkspace-save = Speichern
 
 # AzCI-Verbund-Aktionen für Rechner
 azworkspace-mesh-update-pull-only = { $name } ist ein Verbund-Mitglied: Aktualisierungen werden nur abgeholt. Führen Sie dort `azci update --apply` aus.
-azworkspace-mesh-remove-ambiguous = { $name } gibt es sowohl als SSH-Knoten als auch als Verbund-Mitglied. Entfernen Sie den gewünschten Eintrag mit `azci remove { $name } --ssh` oder `azci remove { $name } --mesh`.
 azworkspace-mesh-remove-founder = { $name } hält den Eigentümerschlüssel und bleibt im Verbund. Führen Sie dort `azci leave` aus, um das Netzwerk zu beenden.
 azworkspace-mesh-remove-owner-only = Nur der Rechner mit dem Eigentümerschlüssel kann { $name } aus dem Verbund entfernen.
 
