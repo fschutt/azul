@@ -105,7 +105,12 @@ pub fn free_export_key(drive: &dyn Drive, id: &str, name: &str, extension: &str)
         let file = if n == 1 { format!("{name}.{extension}") } else { format!("{name} {n}.{extension}") };
         export_key(id, &file)
     };
-    (1..MOST).map(key).find(|k| drive.head(k).is_err()).unwrap_or_else(|| key(MOST))
+    // The sound lies beside the video under the same name: it is not to land on another export's.
+    let sound = |k: &str| format!("{}.wav", k.rsplit_once('.').map_or(k, |(name, _)| name));
+    (1..MOST)
+        .map(key)
+        .find(|k| drive.head(k).is_err() && drive.head(&sound(k)).is_err())
+        .unwrap_or_else(|| key(MOST))
 }
 
 /// The ids of every project on `drive`.

@@ -97,5 +97,8 @@ fn a_second_export_does_not_overwrite_the_first() {
     assert_eq!(second, "videocut/p/exports/Film 2.mp4");
     drive.put(&second, b"2").expect("the second export");
     assert_eq!(free_export_key(&drive, "p", "Film", "mp4"), "videocut/p/exports/Film 3.mp4");
+    // The sound of an export in another format.
+    drive.put("videocut/p/exports/Film 3.wav", b"3").expect("a sound");
+    assert_eq!(free_export_key(&drive, "p", "Film", "mp4"), "videocut/p/exports/Film 4.mp4");
     let _ = std::fs::remove_dir_all(root);
 }

@@ -228,12 +228,15 @@ pub struct Saved {
 }
 
 /// The revision the next save of `uuid` writes: 0 for a new document, else one the saved
-/// `doc.json` does not name.
-fn next_revision(drive: &dyn Drive, uuid: &str) -> u32 {
-    let Ok(json) = drive.get(&doc_key(uuid)) else {
-        return 0;
+/// `doc.json` does not name. A `doc.json` that is there and cannot be read stops the save: its
+/// tiles could be the ones written over.
+fn next_revision(drive: &dyn Drive, uuid: &str) -> Result<u32, String> {
+    let json = match drive.get(&doc_key(uuid)) {
+        Ok(json) => json,
+        Err(azul_storage::DriveError::NotFound { .. }) => return Ok(0),
+        Err(e) => return Err(e.to_string()),
     };
-    serde_json::from_slice::<DocFile>(&json).map_or(1, |file| file.rev.wrapping_add(1))
+    Ok(serde_json::from_slice::<DocFile>(&json).map_or(1, |file| file.rev.wrapping_add(1)))
 }
 
 /// Write the document: every non-empty tile, then `doc.json`; then drop the
@@ -241,7 +244,7 @@ fn next_revision(drive: &dyn Drive, uuid: &str) -> u32 {
 pub fn save(drive: &dyn Drive, uuid: &str, name: &str, doc: &Document, encode: EncodeFn<'_>) -> Result<Saved, String> {
     let mut saved = Saved::default();
     let mut written: HashSet<String> = HashSet::new();
-    let rev = next_revision(drive, uuid);
+    let rev = next_revision(drive, uuid)?;
     fn walk(
         list: &[Layer],
         f: &mut dyn FnMut(&Layer, &TileGrid) -> Result<(), String>,
@@ -426,6 +429,27 @@ mod tests {
         assert_eq!(left.len(), 4, "the four background tiles of the second save");
         let (_, back) = load(&drive, "u2", &fake_decode).unwrap();
         assert_eq!(back.layers.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A document saved before the revisions: no `rev` in its `doc.json`, no revision folder.
+    #[test]
+    fn a_document_of_an_older_version_opens_and_is_saved_beside_its_old_tiles() {
+        let _words = crate::l10n::in_english();
+        let (drive, dir) = temp_drive("older");
+        let doc = sample_doc();
+        save(&drive, "u5", "A", &doc, &fake_encode).unwrap();
+        let json = String::from_utf8(drive.get(&doc_key("u5")).unwrap()).unwrap();
+        let older: String = json.lines().filter(|l| !l.contains("\"rev\"")).collect::<Vec<_>>().join("\n");
+        assert_ne!(older, json);
+        drive.put(&doc_key("u5"), older.as_bytes()).unwrap();
+        let (_, back) = load(&drive, "u5", &fake_decode).unwrap();
+        assert_eq!(back.layers.len(), doc.layers.len());
+        save(&drive, "u5", "A", &back, &fake_encode).unwrap();
+        let left = ops::list_all(&drive, &layers_prefix("u5")).unwrap();
+        assert!(left.iter().all(|e| e.key.contains("/layers/r1/")), "the older tiles are gone");
+        let (_, again) = load(&drive, "u5", &fake_decode).unwrap();
+        assert_eq!(again.layers[0].grid().unwrap().to_rgba(), doc.layers[0].grid().unwrap().to_rgba());
         let _ = std::fs::remove_dir_all(dir);
     }
 

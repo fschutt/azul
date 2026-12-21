@@ -277,6 +277,12 @@ pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
     if app.screen == AppScreen::Start && !works_on_start(&command) {
         return Update::DoNothing;
     }
+    if app.saving && !app.s.modified && leaves_document(&command) {
+        // The document goes once it is written: a save that fails must still have it.
+        app.sheet = None;
+        app.leave_after_save = Some(command);
+        return Update::RefreshDom;
+    }
     if app.s.modified && leaves_document(&command) {
         app.sheet = None;
         app.leaving = Some(command);
