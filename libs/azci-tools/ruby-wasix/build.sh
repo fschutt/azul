@@ -30,12 +30,16 @@ W
   cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
   cd "$(folder yaml-)"; CFLAGS="$OPT" run yaml ./configure --host=wasm32-wasmer-wasi --prefix="$L" --disable-shared --enable-static; run yaml-make make -j"$J" -C src; run yaml-src make -C src install; run yaml-inc make -C include install
   cd "$(folder openssl-)"
-  # linux-generic32: C code only; no-secure-memory: mlock and mprotect are missing; no-dgram: so are the control messages of sockets; the CA files are read from /ruby/ssl or SSL_CERT_FILE
+  # linux-generic32: C code only; no-secure-memory: mlock and mprotect are missing; no-dgram: so are the control messages of sockets; the CA files are read from /etc/ssl (cert.pem, certs/) of the job or SSL_CERT_FILE; RubyGems
+  # has the ones for rubygems.org with it
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
-    --prefix="$L" --libdir=lib --openssldir=/ruby/ssl CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
+    --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
   ;;
 configure)
+  # two bundled gems have C code that others build on (bigdecimal: activesupport; racc: parser): they are linked in like the extensions of ext/
+  cp -R .bundle/gems/bigdecimal-*/ext/bigdecimal ext/bigdecimal
+  mkdir -p ext/racc; cp -R .bundle/gems/racc-*/ext/racc/cparse ext/racc/cparse
   # the triple names linux-musl because configure takes every wasi* target for one without threads; the C code sees __wasi__, never __linux__
   # fork and vfork are named, because vfork is a macro (wasix_compat.h) and fork only an error: Process.spawn, system and backticks need vfork
   # rb_cv_binary_elf: linux must have ELF files ("no" stops configure, "yes" brings a backtrace that reads them), so it is neither
@@ -43,7 +47,7 @@ configure)
     --disable-shared --with-static-linked-ext --disable-dln --with-coroutine=pthread --with-setjmp-type=setjmp --disable-install-doc --disable-jit-support --disable-yjit --disable-rjit --disable-fortify-source \
     --with-out-ext=-test-,fiddle,pty,win32,win32ole --with-opt-dir="$L" CC=wcc AR=wasixar RANLIB=wasixranlib NM=wasixnm LD=wcc \
     optflags="-O2" debugflags="-g0" cflags="$OPT -fwrapv -fno-strict-aliasing" CPPFLAGS="-I$L/include" LDFLAGS="-pthread -L$L/lib -Wl,-z,stack-size=16777216" \
-    ac_cv_func_fork=yes ac_cv_func_vfork=yes ac_cv_func_fork_works=yes ac_cv_func_vfork_works=yes ac_cv_func_sigaltstack=no ac_cv_func_setgroups=no ac_cv_func_initgroups=no rb_cv_fork_with_pthread=yes ac_cv_func_pthread_getattr_np=no ac_cv_func_dlopen=no ac_cv_func_getcontext=no ac_cv_func_setcontext=no \
+    ac_cv_func_fork=yes ac_cv_func_vfork=yes ac_cv_func_fork_works=yes ac_cv_func_vfork_works=yes ac_cv_func_sigaltstack=no rb_cv_getcwd_malloc=no ac_cv_func_setgroups=no ac_cv_func_initgroups=no rb_cv_fork_with_pthread=yes ac_cv_func_pthread_getattr_np=no ac_cv_func_dlopen=no ac_cv_func_getcontext=no ac_cv_func_setcontext=no \
     ac_cv_func_mprotect=no rb_cv_stack_grow_dir_wasm32=-1 stack_protector=no rb_cv_binary_elf=unknown --disable-rpath
   ;;
 make)
@@ -57,7 +61,20 @@ install)
   mkdir -p "$AZCI_STAGE/bin"
   cp "$R/bin/ruby" "$AZCI_STAGE/bin/ruby"; chmod 0755 "$AZCI_STAGE/bin/ruby"
   for s in gem bundle bundler rake irb erb; do [ ! -f "$R/bin/$s" ] || { sed '1s,^#!.*,#!/ruby/bin/ruby,' "$R/bin/$s" > "$AZCI_STAGE/bin/$s"; chmod 0755 "$AZCI_STAGE/bin/$s"; }; done
-  cp -R "$R/lib" "$AZCI_STAGE/lib"; find "$AZCI_STAGE/lib" -name '*.a' -delete
+  cp -R "$R/lib" "$AZCI_STAGE/lib"
+  # the host ruby of Debian and Ubuntu sends the default and bundled gems (bundler, rake, rspec's friends) to /var/lib/gems
+  if [ ! -d "$AZCI_STAGE/lib/ruby/gems" ]; then
+    D="$(find "$TOP/dest" -type d -path '*/gems/[0-9]*/specifications' | head -n 1)"
+    [ -n "$D" ] || { echo "ruby: no default gems in the install" >&2; exit 5; }
+    D="$(dirname "$D")"; mkdir -p "$AZCI_STAGE/lib/ruby/gems"; cp -R "$D" "$AZCI_STAGE/lib/ruby/gems/"
+  fi
+  [ -n "$(find "$AZCI_STAGE/lib/ruby/gems" -name 'bundler-*.gemspec')" ] || { echo "ruby: no gemspec of bundler" >&2; exit 5; }
+  find "$AZCI_STAGE/lib" -name '*.a' -delete
+  # RubyGems skips a gem whose extension has no mark that it was built
+  for g in "$AZCI_STAGE"/lib/ruby/gems/*/gems/bigdecimal-* "$AZCI_STAGE"/lib/ruby/gems/*/gems/racc-*; do
+    v="$(basename "$(dirname "$(dirname "$g")")")"
+    m="$AZCI_STAGE/lib/ruby/gems/$v/extensions/wasm32-linux-musl/$v-static/$(basename "$g")"; mkdir -p "$m"; : > "$m/gem.build_complete"
+  done
   cp COPYING BSDL "$AZCI_STAGE/"; cp "$(folder openssl-)/LICENSE.txt" "$AZCI_STAGE/LICENSE.openssl"; cp "$(folder yaml-)/License" "$AZCI_STAGE/LICENSE.libyaml"; cp "$(folder zlib-)/LICENSE" "$AZCI_STAGE/LICENSE.zlib"
   echo "ruby-wasix/build.sh: $(ls "$AZCI_STAGE/bin" | tr '\n' ' ')in $AZCI_STAGE/bin"
   ;;

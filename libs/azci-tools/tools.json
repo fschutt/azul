@@ -4584,7 +4584,7 @@
       "patches": [
         {
           "file": "libs/azci-tools/ruby-wasix/patches/0001-wasix-pthread-sjlj.patch",
-          "sha384": "5fa742d46ed166aac4977d062f10d80b0fd7bf89887ec4aad2f50d43e836be3f8032171f1f7a622b631b54d3b2c780ac",
+          "sha384": "6aa6906654183e4eedd453ce3ea82a5afc440ee9f63fa538287c6d9e8f0e1efc9ad3632851d62a34c2a9a1ce5a1682a4",
           "upstream": "",
           "why": "Ruby takes every wasm32 target for plain WASI without threads and brings an Asyncify setjmp of its own: WASIX has threads and setjmp"
         }
