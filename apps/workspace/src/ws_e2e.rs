@@ -353,6 +353,13 @@ pub(crate) static SCENES: [&str; 308] = [
     "file-changed",
     "connect-old",
     "connect-new",
+    "connect-first",
+    "connect-by-hand",
+    "connect-done",
+    "fleet-taken-back",
+    "first-key",
+    "first-code",
+    "first-server",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
