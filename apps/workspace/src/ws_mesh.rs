@@ -38,6 +38,8 @@ pub(crate) enum MeshSheet {
     Request { id: String },
     /// The question before a machine leaves the mesh.
     Remove { name: String },
+    /// The ssh host key of a machine that nobody confirmed on this computer, to compare before the update goes on.
+    Confirm { name: String, fingerprint: String },
 }
 
 /// What the buttons of the mesh do.
@@ -52,6 +54,8 @@ pub(crate) enum MeshAct {
     /// Passes the request on to the founder of the mesh.
     Ask(String),
     Update(String),
+    /// The fingerprint was compared: the update goes on with it.
+    Confirmed { name: String, fingerprint: String },
     /// Opens the question before a machine is taken out.
     AskRemove(String),
     Remove(String),
@@ -93,7 +97,7 @@ enum Call {
     Accept { id: String, code: String, name: String },
     Refuse { id: String, name: String },
     Ask { id: String, name: String },
-    Update { name: String },
+    Update { name: String, confirmed: Option<String> },
     Remove { name: String },
 }
 
@@ -115,6 +119,10 @@ pub(crate) struct Answer {
     pub(crate) what: What,
     /// How the call went.
     pub(crate) result: Result<(), Words>,
+    /// What the program said about a failure, for the activity list.
+    pub(crate) why: Option<String>,
+    /// The host key to compare before the call can be made.
+    pub(crate) unconfirmed: Option<String>,
     pub(crate) machines: Result<Vec<Machine>, Words>,
     pub(crate) requests: Result<Vec<JoinRequest>, Words>,
     pub(crate) at: u64,
@@ -127,29 +135,35 @@ pub(crate) fn run(job: Job) -> Answer {
     let (what, result) = match job.call {
         Call::Look => (What::Look, Ok(())),
         Call::Accept { id, code, name } => {
-            let result = backend.accept(&id, &code).map_err(|e| e.words());
+            let result = backend.accept(&id, &code);
             (What::Accepted(name), result)
         }
         Call::Refuse { id, name } => {
-            let result = backend.refuse(&id).map_err(|e| e.words());
+            let result = backend.refuse(&id);
             (What::Refused(name), result)
         }
         Call::Ask { id, name } => {
-            let result = backend.ask(&id).map_err(|e| e.words());
+            let result = backend.ask(&id);
             (What::Asked(name), result)
         }
-        Call::Update { name } => {
-            let result = backend.update(&name).map_err(|e| e.words());
+        Call::Update { name, confirmed } => {
+            let result = backend.update(&name, confirmed.as_deref());
             (What::Updated(name), result)
         }
         Call::Remove { name } => {
-            let result = backend.remove(&name).map_err(|e| e.words());
+            let result = backend.remove(&name);
             (What::Removed(name), result)
         }
     };
+    let why = result.as_ref().err().and_then(|error| error.log_text()).map(str::to_string);
+    let unconfirmed = match &result {
+        Err(azworkspace_core::mesh::MeshError::Unconfirmed { fingerprint }) => Some(fingerprint.clone()),
+        _ => None,
+    };
+    let result = result.map_err(|error| error.words());
     let machines = backend.machines().map_err(|e| e.words());
     let requests = backend.requests(at).map_err(|e| e.words());
-    Answer { what, result, machines, requests, at }
+    Answer { what, result, why, unconfirmed, machines, requests, at }
 }
 
 /// What only this screen asks of its host.
@@ -235,6 +249,7 @@ pub(crate) fn name(sheet: &MeshSheet) -> &'static str {
     match sheet {
         MeshSheet::Request { .. } => "mesh-request",
         MeshSheet::Remove { .. } => "mesh-remove",
+        MeshSheet::Confirm { .. } => "mesh-confirm",
     }
 }
 
@@ -280,7 +295,14 @@ pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg:
         MeshAct::Update(name) => {
             if allowed(model, f, &mut cmds) {
                 cmds.push(Cmd::Notice(None));
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name }));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name, confirmed: None }));
+            }
+        }
+        MeshAct::Confirmed { name, fingerprint } => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Close);
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name, confirmed: Some(fingerprint) }));
             }
         }
         MeshAct::AskRemove(name) => {
@@ -323,7 +345,16 @@ fn done_words(what: &What) -> Option<Words> {
 /// mesh that lies open, if one does: the sheet of a request that is answered or ended closes.
 pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Option<&MeshSheet>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
+    if let Some(why) = &answer.why {
+        cmds.push(Cmd::Log(answer.at, Words::new("azworkspace-log-why").arg("why", why.chars().take(300).collect::<String>())));
+    }
     match &answer.result {
+        Err(_) if answer.unconfirmed.is_some() => {
+            if let (What::Updated(name), Some(fingerprint)) = (&answer.what, answer.unconfirmed.clone()) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Open(MeshSheet::Confirm { name: name.clone(), fingerprint }));
+            }
+        }
         Err(words) => cmds.push(Cmd::Notice(Some(words.clone()))),
         Ok(()) => {
             if let Some(words) = done_words(&answer.what) {

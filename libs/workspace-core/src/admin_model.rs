@@ -903,19 +903,24 @@ pub fn save(dir: &Path, workspace: &Workspace, limits: &Limits) -> Outcome<()> {
         return Err(Words::new("azworkspace-model-too-big").arg("path", dir.display()));
     }
     azul_storage::durable::create_private_dirs(dir).map_err(|_| failed())?;
-    let temporary = dir.join(format!("{FILE}.new"));
+    // a name of its own for every save: two that run at once never write into one file
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
+    let temporary = dir.join(format!("{FILE}.{}-{stamp}.new", std::process::id()));
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
     let mut file = options.open(&temporary).map_err(|_| failed())?;
-    file.write_all(&json).map_err(|_| failed())?;
-    file.sync_all().map_err(|_| failed())?;
+    let written = file.write_all(&json).and_then(|()| file.sync_all());
     drop(file);
-    fs::rename(&temporary, path_in(dir)).map_err(|_| failed())
+    if written.and_then(|()| fs::rename(&temporary, path_in(dir))).is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err(failed());
+    }
+    Ok(())
 }
 
 /// Whether `host` is an address the model accepts for a server (a name or an IP address).

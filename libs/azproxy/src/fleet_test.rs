@@ -66,7 +66,7 @@ fn the_proxies_of_a_server_are_found_with_their_instance_and_mode() {
 fn a_proxy_that_is_there_gets_its_record_name_and_networks_from_the_server() {
     let dir = TempDir::new("azproxy-fleet");
     let home = Home::new(dir.path().join("home"));
-    let public = azlin_sdt::keys::BridgeKey::generate(azlin_sdt::Suite::DEFAULT, &mut azul_crypto::rng::OsRng).unwrap().public().to_vec();
+    let public = azlin_sdt::keys::BridgeKey::generate(azlin_sdt::Suite::DEFAULT, &mut azul_crypto::rng::OsRng).unwrap().slot_public();
     let id = crate::records::fingerprint(&public);
     let answer = format!(
         "VERSION=azproxy 0.2.0\nbind=127.0.0.1\nport=8080\nhttps-bind=0.0.0.0\nredirect-port=80\nBRIDGE_PUBLIC={}\n\nLISTED=azproxy-proxy-list 1\nLISTED=network mesh\nLISTED=serial 4\nLISTED=issued {NOW}\nLISTED=proxy vps1 id {id} addr 203.0.113.10\nLISTED=proxy vps2 id {} addr 203.0.113.11\n",

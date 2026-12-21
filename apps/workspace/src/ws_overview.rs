@@ -101,7 +101,7 @@ fn setup_card(app: &RefAny, onboarding: &Onboarding) -> Dom {
             muted(&t_args("azworkspace-ob-back-lead", &[("page", Arg::from(page.number()))])),
             controls(vec![
                 primary(app, "azworkspace-ob-continue", "workspace-ob-resume", Act::Resume),
-                button(app, "azworkspace-ob-again", "workspace-ob-restart", Act::StartAgain),
+                button(app, "azworkspace-ob-again", "workspace-ob-restart", Act::Ask(Box::new(Act::StartAgain))),
             ]),
         ]
     } else {

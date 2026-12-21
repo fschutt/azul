@@ -36,6 +36,15 @@ pub enum DatabasesError {
 }
 
 impl DatabasesError {
+    /// What the program said, for the activity list.
+    #[must_use]
+    pub fn log_text(&self) -> Option<&str> {
+        match self {
+            DatabasesError::Failed(text) => Some(text),
+            _ => None,
+        }
+    }
+
     /// The localized words for the user.
     #[must_use]
     pub fn words(&self) -> Words {

@@ -307,8 +307,8 @@ impl Workspace {
     ///
     /// The actor is no person of the workspace, or may not (`-databases-not-allowed`).
     pub fn may_change_databases(&self, c: &PagesCtx<'_>) -> Outcome<()> {
-        let person = self.person(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
-        if person.role.allows(Action::ManageServers) {
+        let role = self.acting_role(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
+        if role.allows(Action::ManageServers) {
             Ok(())
         } else {
             Err(Words::new("azworkspace-databases-not-allowed"))

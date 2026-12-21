@@ -140,6 +140,9 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app
         .iter()
         .map(|mode| {
             let press = act(PagesAct::Mode { page: id.to_string(), mode: *mode });
+            // the other way clears what this one has: the address, the servers and the versions there, or the share link
+            let loses = page.mode != *mode && (!page.address.is_empty() || !page.vms.is_empty() || !page.networks.is_empty() || page.link.is_some());
+            let press = if loses { Act::Ask(Box::new(press)) } else { press };
             let text = ws_look::say(&mode.label());
             let on = page.mode == *mode;
             let id = format!("workspace-page-mode-{}", mode_slug(*mode));
@@ -241,7 +244,7 @@ fn link_part(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &Page) -> Vec
             rows.extend(link_facts(link));
             rows.push(controls(vec![
                 change(model, f, app, "azworkspace-pages-link-new", "workspace-page-link-paste", sheet),
-                change(model, f, app, "azworkspace-pages-link-remove", "workspace-page-link-remove", act(PagesAct::ClearLink(id.to_string()))),
+                change(model, f, app, "azworkspace-pages-link-remove", "workspace-page-link-remove", Act::Ask(Box::new(act(PagesAct::ClearLink(id.to_string()))))),
             ]));
         }
     }
@@ -363,7 +366,7 @@ pub(crate) fn links(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
             Some(link) => {
                 lines.extend(link_facts(link));
                 buttons.push(change(model, f, app, "azworkspace-pages-link-new", &format!("workspace-link-paste-{i}"), sheet));
-                buttons.push(change(model, f, app, "azworkspace-pages-link-remove", &format!("workspace-link-remove-{i}"), act(PagesAct::ClearLink(id))));
+                buttons.push(change(model, f, app, "azworkspace-pages-link-remove", &format!("workspace-link-remove-{i}"), Act::Ask(Box::new(act(PagesAct::ClearLink(id))))));
             }
         }
         let cells = vec![pieces::column("gap: 2px; flex-grow: 1; min-width: 200px;", lines), controls(buttons)];

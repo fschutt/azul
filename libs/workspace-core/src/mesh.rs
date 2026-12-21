@@ -164,6 +164,9 @@ pub enum MeshError {
     Gone,
     /// The code is not the one of the request.
     CodeDiffers,
+    /// Nobody confirmed the ssh host key of the machine on this computer: nothing was sent. The person compares the
+    /// fingerprint, and the call is made again with it.
+    Unconfirmed { fingerprint: String },
     /// The program refused, for a reason that has its own words.
     Refused(Words),
     /// This build has no real mesh for the call (the stand-in says so for what is not built).
@@ -180,9 +183,19 @@ impl MeshError {
             MeshError::Unreachable => Words::new("azworkspace-mesh-unreachable"),
             MeshError::Gone => Words::new("azworkspace-mesh-gone"),
             MeshError::CodeDiffers => Words::new("azworkspace-mesh-code-differs"),
+            MeshError::Unconfirmed { .. } => Words::new("azworkspace-mesh-host-key-new"),
             MeshError::Refused(words) => words.clone(),
             MeshError::NotBuilt(what) => Words::new("azworkspace-mesh-not-built").arg("what", what),
             MeshError::Failed(_) => Words::new("azworkspace-mesh-failed"),
+        }
+    }
+
+    /// What the program said, for the activity list.
+    #[must_use]
+    pub fn log_text(&self) -> Option<&str> {
+        match self {
+            MeshError::Failed(text) => Some(text),
+            _ => None,
         }
     }
 }
@@ -243,12 +256,13 @@ pub trait MeshBackend: Send + Sync {
     /// [`MeshError::NotBuilt`] when the program cannot.
     fn discover(&self, wait_seconds: u32) -> Result<Vec<Found>, MeshError>;
 
-    /// Brings a machine to the newest program.
+    /// Brings a machine to the newest program. `confirmed` is the fingerprint of its ssh host key that the person has just
+    /// compared, when nobody had confirmed one before.
     ///
     /// # Errors
     ///
-    /// [`MeshError::Refused`] with words when the machine cannot.
-    fn update(&self, name: &str) -> Result<(), MeshError>;
+    /// [`MeshError::Refused`] with words when the machine cannot; [`MeshError::Unconfirmed`] before anything is sent.
+    fn update(&self, name: &str, confirmed: Option<&str>) -> Result<(), MeshError>;
 
     /// Takes a machine out of the mesh.
     ///

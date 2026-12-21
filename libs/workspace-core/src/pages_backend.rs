@@ -44,6 +44,15 @@ pub enum PagesError {
 }
 
 impl PagesError {
+    /// What the program said, for the activity list.
+    #[must_use]
+    pub fn log_text(&self) -> Option<&str> {
+        match self {
+            PagesError::Failed(text) => Some(text),
+            _ => None,
+        }
+    }
+
     /// The words for the person.
     #[must_use]
     pub fn words(&self) -> Words {

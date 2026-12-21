@@ -21,6 +21,7 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
+    ws_group_sheets::said,
     ws_lines::{self, Line},
     ws_look::{self, area, button, card, code, controls, dot, field, heading, idle_button, line_row, muted, frame_page, plain, pressable, primary},
     ws_nav::View,
@@ -154,6 +155,8 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
             })
             .collect()
     };
+    // a server whose key nobody confirmed yet: "Check now" reads it and asks
+    let check = if server.host_key.is_some() { "azworkspace-check-now" } else { "azworkspace-server-confirm" };
     let sign_in = format!("{} - {}", server.user, server.host_key.as_deref().unwrap_or(""));
     card(
         &format!("workspace-server-detail-{}", server.id),
@@ -164,11 +167,11 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
                     pieces::block("font-weight: bold; font-size: 16px;", pieces::text(server.name.as_str())),
                     pieces::block("flex-grow: 1;", muted(&sign_in)),
                     if ws.running > 0 {
-                        idle_button(app, "azworkspace-check-now", "workspace-server-check", Act::CheckServer(server.id.clone()), "azworkspace-busy")
+                        idle_button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()), "azworkspace-busy")
                     } else {
-                        button(app, "azworkspace-check-now", "workspace-server-check", Act::CheckServer(server.id.clone()))
+                        button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()))
                     },
-                    button(app, "azworkspace-server-remove", "workspace-server-remove", Act::RemoveServer(server.id.clone())),
+                    button(app, "azworkspace-server-remove", "workspace-server-remove", Act::Ask(Box::new(Act::RemoveServer(server.id.clone())))),
                 ],
             ),
             crate::ws_host_programs::card_of(ws, app, server),
@@ -274,7 +277,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
 pub(crate) fn key_part(ws: &Ws, app: &RefAny, said_above: bool) -> Dom {
     match &ws.pending_key {
         Some(key) => {
-            let mut rows = vec![heading(&t("azworkspace-server-key-ready"))];
+            let mut rows = vec![heading(&t("azworkspace-server-key-ready")), controls(vec![button(app, "azworkspace-key-other", "workspace-key-other", Act::DropKey)])];
             match &key.public_line {
                 Some(line) if key.generated => {
                     // the page of the first setup says it in its own sentence already
@@ -344,7 +347,8 @@ fn add_form(ws: &Ws, app: &RefAny) -> Dom {
     } else {
         idle_button(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer, "azworkspace-server-needs-key")
     };
-    let mut children = inputs;
+    let mut children: Vec<Dom> = said(ws).into_iter().collect();
+    children.extend(inputs);
     children.push(key_part);
     children.push(controls(vec![connect, button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet)]));
     pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
@@ -354,13 +358,16 @@ fn add_form(ws: &Ws, app: &RefAny) -> Dom {
 fn key_form(ws: &Ws, app: &RefAny) -> Dom {
     pieces::column(
         "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
-        vec![
-            area(app, Field::KeyText, &ws.drafts.key_text, "azworkspace-key-paste-label", "azworkspace-key-paste-placeholder", "workspace-key-text"),
-            controls(vec![
-                primary(app, "azworkspace-key-use", "workspace-key-use", Act::UseKey),
-                button(app, "azworkspace-cancel", "workspace-key-cancel", Act::AddServerSheet),
-            ]),
-        ],
+        said(ws)
+            .into_iter()
+            .chain([
+                area(app, Field::KeyText, &ws.drafts.key_text, "azworkspace-key-paste-label", "azworkspace-key-paste-placeholder", "workspace-key-text"),
+                controls(vec![
+                    primary(app, "azworkspace-key-use", "workspace-key-use", Act::UseKey),
+                    button(app, "azworkspace-cancel", "workspace-key-cancel", Act::AddServerSheet),
+                ]),
+            ])
+            .collect(),
     )
 }
 
@@ -372,6 +379,7 @@ pub(crate) fn host_key(app: &RefAny, host: &str, fingerprint: &str, changed: boo
             pieces::block("font-weight: bold; color: #d03a3a;", pieces::text(t_args("azworkspace-hostkey-changed", &[("host", Arg::from(host))]))),
         );
         rows.push(code(fingerprint));
+        rows.push(muted(&t("azworkspace-hostkey-set-up-again")));
         rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]));
     } else {
         rows.push(plain(&t_args("azworkspace-hostkey-ask", &[("host", Arg::from(host))])));

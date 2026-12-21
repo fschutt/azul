@@ -101,8 +101,8 @@ impl Workspace {
     ///
     /// The person is not known (`azworkspace-model-unknown`) or may not (`azworkspace-kept-not-allowed`).
     pub fn may_manage_secrets(&self, actor: &str) -> Outcome<()> {
-        let person = self.person(actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", actor))?;
-        if person.role.allows(Action::ManageServers) {
+        let role = self.acting_role(actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", actor))?;
+        if role.allows(Action::ManageServers) {
             Ok(())
         } else {
             Err(Words::new("azworkspace-kept-not-allowed"))

@@ -70,10 +70,10 @@ fn a_request_can_be_passed_on_to_the_founder_once_and_stays_open() {
 #[test]
 fn updating_brings_a_machine_to_the_newest_version() {
     let mesh = FakeMesh::sample(NOW);
-    mesh.update("old-nuc").expect("updated");
+    mesh.update("old-nuc", None).expect("updated");
     let machines = mesh.machines().expect("machines");
     assert_eq!((machines[2].version.as_deref(), machines[2].update.clone(), machines[2].state.clone()), (Some(NEWEST), UpdateState::Current, MachineState::Idle));
-    assert_eq!(mesh.update("nobody"), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
+    assert_eq!(mesh.update("nobody", None), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn the_calls_name_the_verb_and_the_request_never_the_code() {
     let mesh = FakeMesh::sample(NOW);
     let _ = mesh.accept("req-1", "000 000");
     mesh.accept("req-1", "481 927").expect("accepted");
-    mesh.update("box1").expect("updated");
+    mesh.update("box1", None).expect("updated");
     let calls = mesh.calls();
     assert_eq!(calls, vec!["accept req-1".to_string(), "accept req-1".to_string(), "update box1".to_string()]);
     assert!(calls.iter().all(|c| !c.contains("481")));

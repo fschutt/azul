@@ -245,6 +245,10 @@ fn header(ws: &Ws, strip: &Strip, info: &LayoutCallbackInfo) -> Dom {
 
 /// The body: the page of the open view, or the install over it.
 fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
+    // the saved workspace is of a newer version: it is not shown as an empty one, and nothing is changed or saved
+    if let Some(words) = &m.ws.unreadable {
+        return crate::ws_look::frame_page("workspace-page-unreadable", vec![crate::ws_look::card("workspace-unreadable", vec![crate::ws_look::plain(&crate::ws_look::say(words))])]);
+    }
     let ws = &m.ws;
     // the install of apps lies over the page until it is finished or left
     let page = if m.install_open { crate::wizard::flow(m, app) } else { page(m, app, lines) };

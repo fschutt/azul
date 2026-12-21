@@ -487,14 +487,24 @@ pub fn permission_rows() -> Vec<PermissionRow> {
 }
 
 /// Whether the person may do the action, and the one place that says it.
-fn allowed(least_group: GroupRole, least_workspace: Role, person: &Person, role_over_target: Option<GroupRole>) -> bool {
-    if person.role == Role::Guest {
+fn allowed(least_group: GroupRole, least_workspace: Role, role: Role, role_over_target: Option<GroupRole>) -> bool {
+    if role == Role::Guest {
         return false;
     }
-    person.role >= least_workspace || role_over_target.is_some_and(|r| r >= least_group)
+    role >= least_workspace || role_over_target.is_some_and(|r| r >= least_group)
 }
 
 impl Workspace {
+    /// The role `actor` acts with: the one of the person with this address. While the workspace has no owner and no admin, the
+    /// one who made it acts (`actor` is empty: there is nobody to name) and is its owner.
+    #[must_use]
+    pub fn acting_role(&self, actor: &str) -> Option<Role> {
+        if let Some(person) = self.person(actor) {
+            return Some(person.role);
+        }
+        (actor.trim().is_empty() && !self.people.iter().any(|p| p.role >= Role::Admin)).then_some(Role::Owner)
+    }
+
     /// The person with this address.
     #[must_use]
     pub fn person(&self, address: &str) -> Option<&Person> {
@@ -509,10 +519,10 @@ impl Workspace {
     /// The actor is not a person of this workspace (`azworkspace-model-unknown`), or may not do
     /// it (`azworkspace-groups-not-allowed`).
     pub fn can(&self, c: &GroupCtx<'_>, action: GroupAction, target: Option<&str>) -> Outcome<()> {
-        let person = self.person(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
+        let role = self.acting_role(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
         let (least_group, least_workspace) = action.least();
-        let over = target.and_then(|t| self.groups.role_over(t, &person.address(), c.today));
-        if allowed(least_group, least_workspace, person, over) {
+        let over = target.and_then(|t| self.groups.role_over(t, c.actor.trim(), c.today));
+        if allowed(least_group, least_workspace, role, over) {
             Ok(())
         } else {
             Err(Words::new("azworkspace-groups-not-allowed"))

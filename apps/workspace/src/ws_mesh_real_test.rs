@@ -197,9 +197,9 @@ fn update_and_remove_handle_ssh_and_mesh_machines() {
         .with_exe_dir(exe_dir.clone())
         .with_release_key(release_hex.clone());
 
-    assert_eq!(mesh.update("vm"), Ok(()));
-    assert_eq!(mesh.update("worker"), Err(MeshError::Refused(Words::new("azworkspace-mesh-update-pull-only").arg("name", "worker"))));
-    assert_eq!(mesh.update("nobody"), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
+    assert_eq!(mesh.update("vm", None), Ok(()));
+    assert_eq!(mesh.update("worker", None), Err(MeshError::Refused(Words::new("azworkspace-mesh-update-pull-only").arg("name", "worker"))));
+    assert_eq!(mesh.update("nobody", None), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
 
     // Changed host key stops SSH update.
     let changed = Arc::new(ScriptedSsh::new("SHA256:changed", Vec::new()));
@@ -207,7 +207,7 @@ fn update_and_remove_handle_ssh_and_mesh_machines() {
         .with_store_ssh(store_root.clone(), changed)
         .with_exe_dir(exe_dir)
         .with_release_key(release_hex);
-    assert!(matches!(mesh_changed.update("vm"), Err(MeshError::Failed(msg)) if msg.contains("host key")));
+    assert!(matches!(mesh_changed.update("vm", None), Err(MeshError::Refused(words)) if words.key == "azworkspace-mesh-host-key-changed"));
 
     // Remove: founder refused, ambiguous refused, missing refused, ssh removed, mesh removed.
     assert_eq!(mesh.remove("pc"), Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", "pc"))));

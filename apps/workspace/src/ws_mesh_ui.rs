@@ -140,6 +140,7 @@ pub(crate) fn sheet(st: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny,
     let (title, rows) = match sheet {
         MeshSheet::Request { id } => ("azworkspace-mesh-sheet-request", review(st, model, f, app, id)),
         MeshSheet::Remove { name } => ("azworkspace-mesh-sheet-remove", remove(f, app, name)),
+        MeshSheet::Confirm { name, fingerprint } => ("azworkspace-hostkey-title", confirm(f, app, name, fingerprint)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -179,6 +180,15 @@ fn review(st: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str)
     }
     rows.push(ws_cli::command(app, "workspace-mesh-refuse-command", &found.refuse_command()));
     rows.push(controls(buttons));
+    rows
+}
+
+/// "Is this your server?" for a machine that was added on the command line: the key it shows, before anything is sent to it.
+fn confirm(f: &Facts<'_>, app: &RefAny, name: &str, fingerprint: &str) -> Vec<Dom> {
+    let mut rows = vec![plain(&t_args("azworkspace-hostkey-ask", &[("host", Arg::from(name))])), code(fingerprint), muted(&t("azworkspace-hostkey-note"))];
+    rows.extend(said_words(f.notice));
+    let yes = act(MeshAct::Confirmed { name: name.to_string(), fingerprint: fingerprint.to_string() });
+    rows.push(controls(vec![button(app, "azworkspace-hostkey-no", "workspace-mesh-confirm-no", act(MeshAct::Close)), ws_look::primary(app, "azworkspace-hostkey-yes", "workspace-mesh-confirm-yes", yes)]));
     rows
 }
 

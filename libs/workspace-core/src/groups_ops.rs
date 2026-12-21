@@ -220,7 +220,7 @@ impl Workspace {
             return Err(Words::new("azworkspace-groups-name-taken").arg("name", &moving.name));
         }
         let loosened = self.loosened_by_move(id, new_parent);
-        let whole_workspace = self.person(c.actor).is_some_and(|p| p.role >= Role::Admin);
+        let whole_workspace = self.acting_role(c.actor).is_some_and(|role| role >= Role::Admin);
         if !loosened.is_empty() && !whole_workspace {
             return Err(Words::new("azworkspace-groups-move-loosens"));
         }
@@ -334,7 +334,7 @@ impl Workspace {
         if guest && kind != GroupKind::Project {
             return Err(Words::new("azworkspace-groups-guest-only-projects"));
         }
-        let acting_for_whole_workspace = self.person(c.actor).is_some_and(|p| p.role >= Role::Admin);
+        let acting_for_whole_workspace = self.acting_role(c.actor).is_some_and(|role| role >= Role::Admin);
         let rule_applies = match CROSS_DEPARTMENT_ADD {
             CrossDepartmentAdd::Never => true,
             CrossDepartmentAdd::OnlyForDepartments => kind == GroupKind::Department,
@@ -403,8 +403,8 @@ impl Workspace {
     ///
     /// The actor is no owner of the workspace (`azworkspace-groups-not-allowed`) or is unknown.
     pub fn set_guest_membership_goes_up(&mut self, c: &GroupCtx<'_>, up: bool) -> Outcome<()> {
-        let person = self.person(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
-        if person.role != Role::Owner {
+        let role = self.acting_role(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
+        if role != Role::Owner {
             return Err(Words::new("azworkspace-groups-not-allowed"));
         }
         if self.groups.guest_membership_goes_up != up {

@@ -156,7 +156,7 @@ impl MeshBackend for FakeMesh {
         Ok(state.found.clone())
     }
 
-    fn update(&self, name: &str) -> Result<(), MeshError> {
+    fn update(&self, name: &str, _confirmed: Option<&str>) -> Result<(), MeshError> {
         let mut state = self.state();
         state.calls.push(format!("update {name}"));
         let machine = state.machines.iter_mut().find(|m| m.name == name).ok_or_else(|| MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name)))?;

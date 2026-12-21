@@ -19,11 +19,11 @@ use azproxy::{
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
-    ssh::{OpenSsh, SshTransport},
+    ssh::SshTransport,
     words::Words,
 };
 
-use crate::ws_keystore::StoreSsh;
+use crate::ws_keyssh::KeySsh;
 
 /// The exit status azproxy and azci give when the server could not be reached (sysexits' "try again later").
 const TRY_LATER: i32 = 75;
@@ -106,11 +106,10 @@ impl AzproxyInstall {
         if let Some(ssh) = &self.ssh {
             return Ok((ssh.clone(), key));
         }
-        match (&plan.key_store, &self.keyring) {
-            (Some(name), Some(keyring)) => Ok((Arc::new(StoreSsh::device(keyring.clone(), name.clone())), key)),
-            (Some(_), None) => Err(InstallError::Refused(Words::new("azworkspace-connect-no-keychain"))),
-            (None, _) => Ok((Arc::new(OpenSsh::default()), key)),
+        if plan.key_store.is_some() && self.keyring.is_none() {
+            return Err(InstallError::Refused(Words::new("azworkspace-connect-no-keychain")));
         }
+        Ok((Arc::new(KeySsh::new(self.keyring.clone())), key))
     }
 }
 

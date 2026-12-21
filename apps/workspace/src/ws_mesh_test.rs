@@ -30,7 +30,7 @@ fn join(id: &str, name: &str, at: u64) -> JoinRequest {
 
 /// An answer of a worker to a look, made by hand.
 fn found(requests: Vec<JoinRequest>, at: u64) -> Answer {
-    Answer { what: What::Look, result: Ok(()), machines: Ok(Vec::new()), requests: Ok(requests), at }
+    Answer { what: What::Look, result: Ok(()), why: None, unconfirmed: None, machines: Ok(Vec::new()), requests: Ok(requests), at }
 }
 
 /// What a look at the stand-in mesh of the stage finds, as the answer of a worker at the time of the stage.

@@ -67,12 +67,14 @@ pub(crate) struct LoginUi {
     pub(crate) day: (u32, u32),
     /// Unix timestamp when the current session expires (only tracked for real runs with a login).
     pub(crate) session_expires_at: Option<u64>,
+    /// The account file is of a newer version: it is not written over, so nobody signs in with this program.
+    pub(crate) newer: Option<Words>,
 }
 
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, day: (1, 1), session_expires_at: None }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, day: (1, 1), session_expires_at: None, newer: None }
     }
 }
 
@@ -86,14 +88,18 @@ impl LoginUi {
     /// [`at_start`] at timestamp `now`: verifies any remembered signed v2 session marker against
     /// `account.json` without touching the keyring.
     pub(crate) fn at_start_at(dir: &std::path::Path, phone: bool, now: u64) -> LoginUi {
+        let mut newer = None;
         let (file, step, session_expires_at) = match account::load_file(dir) {
             Ok(file) => match account::remembered_now(dir, file.as_ref(), now) {
                 Some(expires_at) => (file, Step::Remembered, Some(expires_at)),
                 None => (file, Step::Idle, None),
             },
-            Err(words) => (None, Step::Refused(words), None),
+            Err(words) => {
+                newer = Some(words.clone());
+                (None, Step::Refused(words), None)
+            }
         };
-        LoginUi { required: true, file, step, route: Route::of(phone, false), day: crate::ws_login_art::today(), session_expires_at }
+        LoginUi { required: true, file, step, route: Route::of(phone, false), day: crate::ws_login_art::today(), session_expires_at, newer }
     }
 
     /// Expires a live or remembered session when `now >= session_expires_at`: removes
@@ -199,6 +205,10 @@ pub(crate) fn update(st: &mut LoginUi, _f: &Facts<'_>, act: LoginAct) -> Vec<Log
         st.session_expires_at = None;
         st.step = Step::Idle;
         return vec![Cmd::Notice(Some(Words::new("azworkspace-login-signed-out"))), Cmd::Out(Out::SignOut)];
+    }
+    if let Some(words) = &st.newer {
+        st.step = Step::Refused(words.clone());
+        return Vec::new();
     }
     if matches!(st.step, Step::Working(_)) || st.signed_in() {
         // one press at a time; a second one would race the system's question

@@ -155,6 +155,9 @@ pub(crate) enum Row {
 /// What the screen holds while a sheet of "Connect" is open. Everything is forgotten when the sheet closes.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ConnectUi {
+    /// The number of the flow: it rises when the sheet closes and when the steps start again. An answer of another flow is
+    /// dropped ([`crate::ws_host_connect::apply`]).
+    pub(crate) flow: u64,
     /// The page the sheets are about.
     pub(crate) page: Option<Id>,
     /// The provider of the host, once it was found.
@@ -198,7 +201,7 @@ pub(crate) struct ConnectUi {
 impl ConnectUi {
     /// The sheet was closed: the token, the fields and the flow are gone.
     pub(crate) fn forget(&mut self) {
-        *self = ConnectUi::default();
+        *self = ConnectUi { flow: self.flow + 1, ..ConnectUi::default() };
     }
 
     /// The way of the flow: the picked one, else the found one.
@@ -273,6 +276,8 @@ pub(crate) struct World {
 pub(crate) struct Job {
     pub(crate) work: Work,
     pub(crate) world: World,
+    /// The flow the job belongs to.
+    pub(crate) flow: u64,
 }
 
 /// What a job found.
@@ -475,9 +480,23 @@ fn first_target(model: &Workspace, page: &str) -> Option<Target> {
     of_page.filter(|t| list.contains(t)).or_else(|| list.into_iter().next())
 }
 
-/// The addresses of servers, by id: the IPv4 address, else the host when it is an address.
+/// The address of a server: the IPv4 address, else the host when it is an address.
+fn address_of(server: &azworkspace_core::admin_model::Server) -> Option<IpAddr> {
+    server.ipv4.as_ref().unwrap_or(&server.host).trim().parse::<IpAddr>().ok()
+}
+
+/// The addresses of servers, by id.
 fn addresses_of(model: &Workspace, servers: &[Id]) -> Vec<IpAddr> {
-    servers.iter().filter_map(|id| model.server(id)).filter_map(|s| s.ipv4.clone().unwrap_or_else(|| s.host.clone()).trim().parse::<IpAddr>().ok()).collect()
+    servers.iter().filter_map(|id| model.server(id)).filter_map(address_of).collect()
+}
+
+/// The first server of `target` whose address is not known yet: the records would leave it out, and no visitor would reach it.
+fn without_address(model: &Workspace, target: &Target) -> Option<String> {
+    let ids = match target {
+        Target::Network(id) => model.network(id)?.members.clone(),
+        Target::Server(id) => vec![id.clone()],
+    };
+    ids.iter().filter_map(|id| model.server(id)).find(|server| address_of(server).is_none()).map(|server| server.name.clone())
 }
 
 /// What azproxy is told, and the addresses the records point at.
@@ -592,6 +611,10 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-no-target"))));
         return;
     };
+    if let Some(name) = st.target.as_ref().and_then(|target| without_address(model, target)) {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-no-address").arg("name", name))));
+        return;
+    }
     let plan = match Plan::new(&st.drafts.host, &addresses, st.replace) {
         Ok(plan) => plan,
         Err(words) => {
@@ -648,6 +671,8 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
     st.zone = None;
     st.proof = None;
     st.dc_url = None;
+    // a job of the steps before may still run: its answer is not for this start
+    st.flow += 1;
     st.busy = false;
     st.plan = Some(plan);
     st.serve = Some(serve);

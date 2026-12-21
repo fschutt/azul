@@ -21,12 +21,12 @@ use azproxy::lan::{self, DiscoverSettings};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     mesh::{clean_text, Found, JoinRequest, Machine, MachineState, MeshBackend, MeshError, UpdateState, NAME_CHARS},
-    ssh::{check_host_key, HostTrust, OpenSsh, SshTransport},
+    ssh::{check_host_key, pin, HostTrust, SshTransport},
     words::Words,
 };
 use serde_json::Value;
 
-use crate::ws_keystore::StoreSsh;
+use crate::ws_keyssh::KeySsh;
 
 /// How long a decision waits for the answer of the serving machine (the command line of azci waits as long).
 const ANSWER_WAIT: Duration = Duration::from_secs(40);
@@ -127,11 +127,10 @@ impl AzciMesh {
         if let Some(ssh) = &self.ssh {
             return Ok(ssh.clone());
         }
-        match (node::store_name(key), &self.keyring) {
-            (Some(name), Some(keyring)) => Ok(Arc::new(StoreSsh::device(keyring.clone(), name.to_string()))),
-            (Some(_), None) => Err(MeshError::Refused(Words::new("azworkspace-connect-no-keychain"))),
-            (None, _) => Ok(Arc::new(OpenSsh::default())),
+        if node::store_name(key).is_some() && self.keyring.is_none() {
+            return Err(MeshError::Refused(Words::new("azworkspace-connect-no-keychain")));
         }
+        Ok(Arc::new(KeySsh::new(self.keyring.clone())))
     }
 
     /// Writes the decision `verb` for the request `id` and waits for the answer.
@@ -267,7 +266,7 @@ impl MeshBackend for AzciMesh {
         Ok(found.iter().take(lan::MAX_FOUND).map(found_of).collect())
     }
 
-    fn update(&self, name: &str) -> Result<(), MeshError> {
+    fn update(&self, name: &str, confirmed: Option<&str>) -> Result<(), MeshError> {
         let no_machine = || MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name));
         if name.is_empty() || name.starts_with(['.', '-']) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
             return Err(no_machine());
@@ -287,12 +286,12 @@ impl MeshBackend for AzciMesh {
                 let known_hosts = store_root.join("known_hosts");
                 match check_host_key(ssh.as_ref(), &known_hosts, host, parsed.port).map_err(|w| MeshError::Failed(w.to_string()))? {
                     HostTrust::Pinned { .. } => {}
-                    HostTrust::Changed { .. } => {
-                        return Err(MeshError::Failed(format!("the host key of {host} changed; nothing was sent")));
+                    HostTrust::Changed { .. } => return Err(MeshError::Refused(Words::new("azworkspace-mesh-host-key-changed").arg("host", host))),
+                    // a node of the command line has no key confirmed here: the person compares it first, and only that key is kept
+                    HostTrust::New(key) if confirmed == Some(key.fingerprint.as_str()) => {
+                        pin(&known_hosts, &key).map_err(|w| MeshError::Failed(w.to_string()))?;
                     }
-                    HostTrust::New(_) => {
-                        return Err(MeshError::Failed(format!("the host key of {host} is not confirmed yet; nothing was sent")));
-                    }
+                    HostTrust::New(key) => return Err(MeshError::Unconfirmed { fingerprint: key.fingerprint }),
                 }
                 let store = azci::job::Store { root: store_root.to_path_buf() };
                 let fleet = TransportFleet::new(ssh.as_ref(), &store, known_hosts);

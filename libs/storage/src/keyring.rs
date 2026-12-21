@@ -161,6 +161,8 @@ pub struct KeyringGate {
 #[derive(Debug, Default)]
 struct GateState {
     opened: AtomicBool,
+    /// Raised by every [`KeyringGate::close`]: a keyring of the person's actions belongs to the session it was made in.
+    session: AtomicUsize,
     why: Mutex<Option<&'static str>>,
     refused: AtomicUsize,
     admitted: AtomicUsize,
@@ -204,9 +206,16 @@ impl KeyringGate {
     /// another explicit action calls [`KeyringGate::open`]. Answers `true` when this call closed
     /// an open gate and `false` when it was already closed.
     pub fn close(&self) -> bool {
+        self.state.session.fetch_add(1, Ordering::SeqCst);
         let was_open = self.state.opened.swap(false, Ordering::SeqCst);
         *self.state.why.lock().unwrap_or_else(|e| e.into_inner()) = None;
         was_open
+    }
+
+    /// The number of the session: it rises with every [`KeyringGate::close`].
+    #[must_use]
+    pub fn session(&self) -> usize {
+        self.state.session.load(Ordering::SeqCst)
     }
 
     /// Whether the gate is open.
@@ -268,6 +277,9 @@ pub struct GatedKeyring<K> {
     gate: KeyringGate,
     /// The person's action this keyring serves: its first operation opens the gate.
     opens: Option<&'static str>,
+    /// The session this keyring was made in. After a [`KeyringGate::close`] it reads nothing and opens nothing: work that
+    /// started before a sign-out cannot open the gate again.
+    session: usize,
 }
 
 impl<K> GatedKeyring<K> {
@@ -275,10 +287,12 @@ impl<K> GatedKeyring<K> {
     /// itself (a timer, a retry), which waits until the person opened it.
     #[must_use]
     pub fn new(inner: K, gate: KeyringGate) -> Self {
+        let session = gate.session();
         GatedKeyring {
             inner,
             gate,
             opens: None,
+            session,
         }
     }
 
@@ -293,6 +307,9 @@ impl<K> GatedKeyring<K> {
 
     fn admit(&self, op: &str) -> Result<(), KeyringError> {
         if let Some(why) = self.opens {
+            if self.session != self.gate.session() {
+                return Err(KeyringError::Deferred);
+            }
             self.gate.open(why);
         }
         self.gate.admit(op)

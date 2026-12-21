@@ -357,8 +357,10 @@ pub(crate) fn area(app: &RefAny, which: Field, value: &str, label: &str, placeho
         .with_on_text_input(target, on_area_input as TextAreaOnTextInputCallbackType)
         .dom()
         .with_id(s(id))
-        .with_css("min-height: 140px; font-family: monospace; font-size: 12px;");
-    pieces::column("gap: 3px; min-width: 0px;", vec![pieces::block("font-size: 12px;", pieces::text(t(label))), input])
+        .with_css("height: 140px; font-family: monospace; font-size: 12px;");
+    // the box has the height of the text area: the buttons under it start where it ends
+    let held = pieces::column("height: 140px; flex-shrink: 0; min-width: 0px;", vec![input]);
+    pieces::column("gap: 3px; min-width: 0px; flex-shrink: 0;", vec![pieces::block("font-size: 12px;", pieces::text(t(label))), held])
 }
 
 /// A box of fixed-width characters for a value to read or copy (an address, a line of DNS).

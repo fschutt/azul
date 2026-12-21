@@ -1,0 +1,59 @@
+//! The way to the servers for the libraries of azproxy and azci in this process: one transport that takes each key from where
+//! it is. A key the app keeps (`store:NAME`) is read from the keyring when a call runs, a key file goes to the ssh of this
+//! computer. Both offer post-quantum key exchanges only: a server that has none is refused with words that say so, as the
+//! command lines refuse it.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use azul_storage::keyring::KeyringStore;
+use azworkspace_core::{
+    ssh::{HostKey, OpenSsh, Output, PolicySsh, SshTransport, Target},
+    words::{Outcome, Words},
+};
+
+use crate::ws_keystore::StoreSsh;
+
+/// The transport of the window's own calls to servers.
+#[derive(Clone)]
+pub(crate) struct KeySsh {
+    /// The keyring of the keys the app keeps; none in a run without one.
+    keyring: Option<Arc<dyn KeyringStore>>,
+}
+
+impl KeySsh {
+    pub(crate) fn new(keyring: Option<Arc<dyn KeyringStore>>) -> KeySsh {
+        KeySsh { keyring }
+    }
+
+    /// The transport for one target.
+    fn of(&self, target: &Target) -> Outcome<Box<dyn SshTransport>> {
+        match (azproxy::sshkey::store_name(&target.key_path), &self.keyring) {
+            (Some(name), Some(keyring)) => Ok(Box::new(StoreSsh::device(keyring.clone(), name.to_string()))),
+            (Some(_), None) => Err(Words::new("azworkspace-connect-no-keychain")),
+            (None, _) => Ok(Box::new(PolicySsh::new(OpenSsh::default(), None, azul_appkit::update::unix_now())?)),
+        }
+    }
+}
+
+impl SshTransport for KeySsh {
+    fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
+        // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            StoreSsh::scanner().scan_host_key(host, port)
+        } else {
+            OpenSsh::default().scan_host_key(host, port)
+        }
+    }
+
+    fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
+        self.of(target)?.run(target, script, timeout)
+    }
+
+    fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
+        self.of(target)?.copy_file(target, local, remote, timeout)
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_keyssh_test.rs"]
+mod ws_keyssh_test;
