@@ -6,9 +6,10 @@
 //! that came and gives that verdict on: a certificate that is not good ends the handshake, as it does everywhere else.
 
 use std::{
+    io::{self, Read, Write},
     net::{SocketAddr, TcpStream},
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azdrive_cli::tools::exit::{self, Failure};
@@ -23,7 +24,7 @@ use rustls::{
 
 use crate::der;
 
-/// How long one look may take, for the connection and for each read.
+/// How long one look may take, from the connection to the end of the handshake.
 pub const WAIT: Duration = Duration::from_secs(10);
 
 /// What a server showed.
@@ -66,6 +67,36 @@ impl ServerCertVerifier for Witness {
     }
 }
 
+/// A connection with one end for all of it: a server that sends a byte now and then does not hold the look.
+struct Timed {
+    socket: TcpStream,
+    until: Instant,
+}
+
+impl Timed {
+    fn left(&self) -> io::Result<Duration> {
+        self.until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.left()?))?;
+        self.socket.read(buffer)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.left()?))?;
+        self.socket.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
 /// The roots that browsers trust (Mozilla's list, as the other programs of the tree carry it).
 #[must_use]
 pub fn browser_roots() -> RootCertStore {
@@ -93,8 +124,8 @@ pub fn shown(host: &str, address: SocketAddr, roots: RootCertStore, wait: Durati
         .with_no_client_auth();
     let mut connection = ClientConnection::new(Arc::new(config), name).map_err(|error| failed(&error))?;
     let no_answer = |error: std::io::Error| Failure::new(exit::TRY_LATER, "no-answer", format!("nothing answers on {address}: {error}"));
-    let mut socket = TcpStream::connect_timeout(&address, wait).map_err(no_answer)?;
-    socket.set_read_timeout(Some(wait)).and_then(|()| socket.set_write_timeout(Some(wait))).map_err(no_answer)?;
+    let until = Instant::now() + wait;
+    let mut socket = Timed { socket: TcpStream::connect_timeout(&address, wait).map_err(no_answer)?, until };
     let mut finished = true;
     while connection.is_handshaking() {
         if connection.complete_io(&mut socket).is_err() {

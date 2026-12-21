@@ -164,3 +164,18 @@ fn a_release_says_which_program_can_bring_a_server_to_it() {
         assert!(parse_release(&text(&format!("needs-client {later}\n")), NOW).unwrap().needs_newer());
     }
 }
+
+/// Finding 7 of the review of 22 December: an install and the update of one server took a manifest that the update of a network refused.
+#[test]
+fn an_install_takes_no_release_that_an_update_refuses() {
+    let dir = TempDir::new("azproxy-server-program");
+    let keys = release();
+    let program = b"\x7fELF".to_vec();
+    let text = manifest(&program, NOW);
+    newest(&source(&dir, &keys, &text.replace("serial 3", "serial 9"), &program)).unwrap();
+    let older = source(&dir, &keys, &text, &program);
+    assert_eq!(fetch(&older, "x86_64-unknown-linux-musl").unwrap_err().code, "manifest-older");
+    let ahead = source(&dir, &keys, &text.replace("serial 3", &format!("serial 9\nneeds-client {}", CLIENT_LEVEL + 1)), &program);
+    assert_eq!(fetch(&ahead, "x86_64-unknown-linux-musl").unwrap_err().code, "needs-newer");
+    assert!(!ahead.cache.join("azproxy-x86_64-unknown-linux-musl").exists());
+}

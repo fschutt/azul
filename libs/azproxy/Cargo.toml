@@ -80,6 +80,8 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 # look at the certificate that a visitor is shown (`certlook.rs`: the owner's side, and `probe --tls` on the server) with the Mozilla roots.
 azlin-tls = { path = "../tls" }
 webpki-roots = "1.0"
+azlin-tls = { path = "../tls" }
+webpki-roots = "1.0"
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 

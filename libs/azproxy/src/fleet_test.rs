@@ -1,3 +1,4 @@
+use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
@@ -62,25 +63,91 @@ fn the_proxies_of_a_server_are_found_with_their_instance_and_mode() {
     assert_eq!(found.azci.as_deref(), Some("0.1.0+gabc"));
 }
 
+fn public() -> Vec<u8> {
+    azlin_sdt::keys::BridgeKey::generate(azlin_sdt::Suite::DEFAULT, &mut OsRng).unwrap().slot_public()
+}
+
+/// What a server says of itself: its key, whom it takes orders from, and the text of a list it holds.
+fn answer(bridge: &[u8], owner: &str, list: &str) -> String {
+    let listed: String = list.lines().map(|line| format!("LISTED={line}\n")).collect();
+    format!("VERSION=azproxy 0.2.0\nbind=127.0.0.1\nport=8080\nhttps-bind=0.0.0.0\nredirect-port=80\nBRIDGE_PUBLIC={}\nOWNER={owner}\n\n{listed}", azlin_sdt::text::hex(bridge))
+}
+
+fn list_of(members: &[(&str, &[u8], &str)]) -> ProxyList {
+    let members: String = members.iter().map(|(name, bridge, address)| format!("proxy {name} id {} addr {address}\n", crate::records::fingerprint(bridge))).collect();
+    ProxyList::parse_body(&format!("azproxy-proxy-list 1\nnetwork mesh\nserial 4\nissued {NOW}\n{members}")).unwrap()
+}
+
+fn address(ssh: &Scripted) -> Address {
+    Address { login: "root@example.org".to_string(), ssh_port: 22, key: "/k".into(), host_key: ssh.key.fingerprint.clone() }
+}
+
 #[test]
-fn a_proxy_that_is_there_gets_its_record_name_and_networks_from_the_server() {
+fn a_proxy_that_is_there_gets_its_name_and_networks_from_the_list_this_computer_signed() {
     let dir = TempDir::new("azproxy-fleet");
     let home = Home::new(dir.path().join("home"));
-    let public = azlin_sdt::keys::BridgeKey::generate(azlin_sdt::Suite::DEFAULT, &mut azul_crypto::rng::OsRng).unwrap().slot_public();
-    let id = crate::records::fingerprint(&public);
-    let answer = format!(
-        "VERSION=azproxy 0.2.0\nbind=127.0.0.1\nport=8080\nhttps-bind=0.0.0.0\nredirect-port=80\nBRIDGE_PUBLIC={}\n\nLISTED=azproxy-proxy-list 1\nLISTED=network mesh\nLISTED=serial 4\nLISTED=issued {NOW}\nLISTED=proxy vps1 id {id} addr 203.0.113.10\nLISTED=proxy vps2 id {} addr 203.0.113.11\n",
-        azlin_sdt::text::hex(&public),
-        "0".repeat(32)
-    );
-    let ssh = Scripted::new(7).answering(vec![output(0, &answer, "")]);
-    let address = Address { login: "root@example.org".to_string(), ssh_port: 22, key: "/k".into(), host_key: ssh.key.fingerprint.clone() };
-    let adopted = adopt(&ssh, &home, &address, &Instance::default(), Some("web")).unwrap();
-    assert_eq!((adopted.record.name.as_str(), adopted.record.port, adopted.owner), ("vps1", 8080, Owner::Nobody));
+    let keys = home.control_keys(true).unwrap().keys;
+    let (public, other) = (public(), public());
+    let text = proxylist::sign(&list_of(&[("vps1", &public, "203.0.113.10"), ("vps2", &other, "203.0.113.11")]), &keys, NOW, &mut OsRng).unwrap();
+    let mine = crate::records::public_text(&keys.verify_keys()).split_whitespace().collect::<Vec<_>>().join(" ");
+    let ssh = Scripted::new(7).answering(vec![output(0, &answer(&public, &mine, &text), "")]);
+    let adopted = adopt_at(&ssh, &home, &address(&ssh), &Instance::default(), Some("web"), NOW).unwrap();
+    assert_eq!((adopted.record.name.as_str(), adopted.record.port, adopted.owner), ("vps1", 8080, Owner::Mine));
     assert_eq!(home.record("vps1").unwrap().bridge_public, public);
     assert_eq!(adopted.networks.len(), 1);
     assert_eq!(adopted.networks[0].members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["vps1", "vps2"]);
     // another host key is refused before anything is read
-    let wrong = Address { host_key: "SHA256:other".to_string(), login: "root@example.com".to_string(), ..address };
+    let wrong = Address { host_key: "SHA256:other".to_string(), login: "root@example.com".to_string(), ..address(&ssh) };
     assert_eq!(adopt(&Scripted::on("example.com", 22, 9), &home, &wrong, &Instance::default(), None).unwrap_err().code, "host-key-mismatch");
+}
+
+/// Finding 1 of the review of 22 December: a server put itself into a network of this computer with a list that nobody signed, or that
+/// somebody else signed; from then on it got the pages, the records in DNS and the token of that network.
+#[test]
+fn a_server_joins_no_network_by_its_own_word() {
+    let dir = TempDir::new("azproxy-fleet");
+    let home = Home::new(dir.path().join("home"));
+    let (real, evil) = (public(), public());
+    let list = list_of(&[("evil", &evil, "198.51.100.66"), ("vps1", &real, "203.0.113.10")]);
+    let theirs = Home::new(dir.path().join("other")).control_keys(true).unwrap().keys;
+    let unsigned = format!("{}sig {}\n", list.body(), "ab".repeat(4765));
+    let signed_by_them = proxylist::sign(&list, &theirs, NOW, &mut OsRng).unwrap();
+    for (own_key, text) in [(false, &unsigned), (false, &signed_by_them), (true, &unsigned), (true, &signed_by_them), (true, &list.body())] {
+        if own_key {
+            home.control_keys(true).unwrap();
+        }
+        let ssh = Scripted::new(7).answering(vec![output(0, &answer(&evil, "somebody else", text), "")]);
+        let adopted = adopt_at(&ssh, &home, &address(&ssh), &Instance::default(), Some("web"), NOW).unwrap();
+        assert_eq!((adopted.record.name.as_str(), adopted.networks.len(), adopted.owner), ("web", 0, Owner::Other));
+    }
+}
+
+/// Finding 1, second half: a server that says the public key of another proxy took its record over.
+#[test]
+fn the_word_of_a_server_moves_no_record() {
+    let dir = TempDir::new("azproxy-fleet");
+    let home = Home::new(dir.path().join("home"));
+    let real = public();
+    let first = Scripted::on("203.0.113.10", 22, 7).answering(vec![output(0, &answer(&real, "", ""), "")]);
+    let there = Address { login: "root@203.0.113.10".to_string(), ..address(&first) };
+    adopt_at(&first, &home, &there, &Instance::default(), Some("vps1"), NOW).unwrap();
+    for name in ["vps1", "web"] {
+        let ssh = Scripted::new(7).answering(vec![output(0, &answer(&real, "", ""), "")]);
+        assert_eq!(adopt_at(&ssh, &home, &address(&ssh), &Instance::default(), Some(name), NOW).unwrap_err().code, "other-address");
+    }
+    assert_eq!((home.record("vps1").unwrap().login.as_str(), home.names()), ("root@203.0.113.10", vec!["vps1".to_string()]));
+    // the same server at the same address again is no other one
+    let again = Scripted::on("203.0.113.10", 22, 7).answering(vec![output(0, &answer(&real, "", ""), "")]);
+    adopt_at(&again, &home, &there, &Instance::default(), Some("web"), NOW).unwrap();
+}
+
+/// Finding 7: "another hash" was "out of date", so an old release on a second computer put old programs on every server.
+#[test]
+fn a_server_that_is_ahead_of_the_release_is_not_out_of_date() {
+    let new = release(&"a".repeat(64));
+    let text = |version: &str, serial: &str| format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={}\nAZPROXY_VERSION=azproxy {version}\nSERIAL={serial}\n", "c".repeat(64));
+    for (version, serial, expected) in [("0.2.0", "", Standing::Outdated), ("0.3.0", "", Standing::Outdated), ("0.3.0", "6", Standing::Outdated), ("0.3.0", "7", Standing::Outdated), ("0.3.0", "8", Standing::Newer), ("0.4.0", "", Standing::Newer), ("0.10.0", "x", Standing::Newer)] {
+        let seen = said(&text(version, serial));
+        assert_eq!((seen.standing(Part::Proxy, &new), seen.outdated(&new)), (expected, expected == Standing::Outdated), "{version} {serial}");
+    }
 }

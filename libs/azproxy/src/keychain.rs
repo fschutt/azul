@@ -266,6 +266,20 @@ impl Keychain {
     /// or it does not keep the key; (77) the person declined its prompt.
     pub fn import_owner_key(&self, text: &str) -> Result<(), Failure> {
         let Some(store) = &self.store else { return Err(failure(Custody::Shelf(ShelfError::Unavailable))) };
+        let ring = Ring(store.as_ref());
+        // the look and the write are one step for every program of this person
+        let _held = ring.hold().map_err(|error| failure(Custody::Shelf(error)))?;
+        let Some(keys) = self.new_owner_key(text)? else { return Ok(()) };
+        custody::keep(&ring, &keys).map_err(failure)
+    }
+
+    /// The checks of [`Keychain::import_owner_key`] without the write: the key, or `None` when the keyring holds it already.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keychain::import_owner_key`].
+    pub fn new_owner_key(&self, text: &str) -> Result<Option<OwnerKeys>, Failure> {
+        let Some(store) = &self.store else { return Err(failure(Custody::Shelf(ShelfError::Unavailable))) };
         if text.len() > MAX_KEY_FILE_BYTES {
             return Err(Failure::config("owner-key", format!("this is no owner key: a key file is at most {MAX_KEY_FILE_BYTES} bytes")));
         }
@@ -280,17 +294,12 @@ impl Keychain {
         }
         lines.push('\n');
         let keys = OwnerKeys::from_text(&lines).map_err(|error| Failure::config("owner-key", format!("this is no owner key: {}", error.detail)))?;
-        let ring = Ring(store.as_ref());
-        let _held = ring.hold().map_err(|error| failure(Custody::Shelf(error)))?;
-        match ring.get() {
-            Ok(Some(there)) if *there == *keys.to_text() => return Ok(()),
-            Ok(Some(_)) => {
-                return Err(Failure::config("owner-key-twice", format!("the keyring of this computer holds a different owner key (service {OWNER_SERVICE}, item {OWNER_ITEM}). Nothing was changed")));
-            }
-            Ok(None) => {}
-            Err(error) => return Err(failure(Custody::Shelf(error))),
+        match Ring(store.as_ref()).get() {
+            Ok(Some(there)) if *there == *keys.to_text() => Ok(None),
+            Ok(Some(_)) => Err(Failure::config("owner-key-twice", format!("the keyring of this computer holds a different owner key (service {OWNER_SERVICE}, item {OWNER_ITEM}). Nothing was changed"))),
+            Ok(None) => Ok(Some(keys)),
+            Err(error) => Err(failure(Custody::Shelf(error))),
         }
-        custody::keep(&ring, &keys).map_err(failure)
     }
 
     /// Keeps the control key `text` (the text of a key file) in the keyring.
@@ -300,11 +309,25 @@ impl Keychain {
     /// (78) a text that is no control key, `control-key-twice` when the keyring holds another one; the keyring (1, 77).
     pub fn import_control_key(&self, text: &str) -> Result<(), Failure> {
         let Some(store) = &self.store else { return Err(failure(Custody::Shelf(ShelfError::Unavailable))) };
+        let _held = store.hold(CONTROL_ITEM).map_err(|error| failure(Custody::Shelf(shelf_error(error))))?;
+        if self.is_new_control_key(text)? {
+            keep_control(store.as_ref(), text)?;
+        }
+        Ok(())
+    }
+
+    /// The checks of [`Keychain::import_control_key`] without the write: `false` when the keyring holds the key already.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keychain::import_control_key`].
+    pub fn is_new_control_key(&self, text: &str) -> Result<bool, Failure> {
+        let Some(store) = &self.store else { return Err(failure(Custody::Shelf(ShelfError::Unavailable))) };
         crate::records::secret_from_text(text).map_err(|refusal| Failure::config("control-key", format!("this is no control key: {refusal}")))?;
         match store.get(CONTROL_ITEM) {
-            Ok(Some(there)) if there.split_whitespace().eq(text.split_whitespace()) => Ok(()),
+            Ok(Some(there)) if there.split_whitespace().eq(text.split_whitespace()) => Ok(false),
             Ok(Some(_)) => Err(Failure::config("control-key-twice", format!("the keyring of this computer holds a different control key (service {OWNER_SERVICE}, item {CONTROL_ITEM}). Nothing was changed"))),
-            Ok(None) => keep_control(store.as_ref(), text),
+            Ok(None) => Ok(true),
             Err(error) => Err(failure(Custody::Shelf(shelf_error(error)))),
         }
     }
@@ -524,7 +547,7 @@ fn file_keys(path: &Path, create: bool, rng: &mut dyn Rng) -> Result<OwnerKeys, 
 }
 
 /// The text of a key file: capped, private, text.
-fn read_text(path: &Path) -> Result<Zeroizing<String>, Failure> {
+pub(crate) fn read_text(path: &Path) -> Result<Zeroizing<String>, Failure> {
     let bytes = perm::read_capped(path, MAX_KEY_FILE_BYTES as u64)?;
     perm::check_private(path, "it holds the keys of the owner")?;
     String::from_utf8(bytes).map(Zeroizing::new).map_err(|_| Failure::config("owner-key", format!("{} is not text", path.display())))

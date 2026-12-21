@@ -530,8 +530,13 @@ CONF_CHANGED=0
 UNIT_CHANGED=0
 {make_user}{guard}{make_root}$SUDO install -d -m 0755 {config_dir}
 if ! $SUDO cmp -s "$STAGE/azproxy" "$BIN" 2>/dev/null; then
-  $SUDO install -m 0755 "$STAGE/azproxy" "$BIN.new"
+  # one change of the program at a time, with the updates (upgrade.rs): the lock is on the folder it lies in
+  DIR=$(dirname "$BIN")
+  if command -v flock >/dev/null 2>&1 && [ -r "$DIR" ]; then exec 8< "$DIR"; if ! flock -w 60 8; then echo 'AZ-ERROR=busy' >&2; exit 47; fi; fi
+  if ! $SUDO install -m 0755 "$STAGE/azproxy" "$BIN.new"; then $SUDO rm -f -- "$BIN.new"; echo 'AZ-ERROR=disk' >&2; exit 49; fi
   $SUDO mv -f "$BIN.new" "$BIN"
+  # a program that an earlier update kept is not the one that ran until now: a rollback never starts it
+  $SUDO rm -f -- "$BIN.prev" "$UNIT.prev"
   BIN_CHANGED=1
   CHANGED=1
 fi

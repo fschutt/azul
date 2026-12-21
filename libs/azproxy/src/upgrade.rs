@@ -1,15 +1,23 @@
 //! Bringing servers to a release, and back.
 //!
-//! [`upgrade`] changes one server in one script that runs there to its end even when the connection is lost: the programs are
-//! checked, the ones that run are kept beside the new ones (`FILE.prev`), the services restart, and every site of the proxy is
-//! asked before and after. A site that answered before and does not answer now, a service that is not active or that starts
-//! again and again, brings the kept programs back in the same script. The settings, the keys and the pages are not touched.
+//! [`upgrade`] changes one server in one script that runs there to its end even when the connection is lost. Every new file is
+//! written beside the old one first, so that a full disk ends the update before anything was replaced; then the files change
+//! places, the services restart, and every site of the proxy is asked before and after, over HTTP and over HTTPS. A site that
+//! answered before and does not answer now, a service that is not active or that starts again and again, brings the old programs
+//! back in the same script. The settings, the keys and the pages are not touched.
+//!
+//! What an update replaced is kept as `FILE.prev`, and nothing else is: a file that it left alone keeps no older one, so that
+//! [`roll_back`] always starts the programs that ran together before the last update. What ran until then is not kept.
+//!
+//! The answer of the script lies in its folder until it was read. After a lost connection it is read there; when it cannot be
+//! read, nobody knows what the server runs, and [`Outcome::Unknown`] says so: it counts as changed.
 //!
 //! [`rollout`] does it for the servers of a network: one server first (the canary), a wait, a second look with requests to its
-//! sites, then the others one after the other. The first server that fails ends the run, and every server that the run had
-//! changed gets its old programs back, so that the network runs one build.
+//! sites, then the others one after the other in the same way. The first server that fails ends the run, and every server that
+//! the run had changed gets its old programs back, so that the network runs one build.
 //!
-//! [`roll_back`] starts the kept programs of a server again. What ran until then is not kept: an update brings it again.
+//! A program that several proxies of one server share is not updated here: a rollback of one would change the others. The server
+//! keeps the serial of the release (`FILE.serial`), and refuses an older one from whatever computer it comes.
 
 use std::{io::Write, path::PathBuf, time::Duration};
 
@@ -27,20 +35,26 @@ use azworkspace_core::{
 
 use crate::{
     app_install::ENGINE_PATH,
-    fleet::{look, look_at, query_of, sign_in, Seen, Standing, SITES_MOST},
+    fleet::{look, look_at, query_of, sign_in, Standing, SITES_MOST},
     home::Home,
     install::{elf_arch, elf_interpreter, BINARY_MAX},
     random::hex_token,
     remote::{pick, Remote},
-    server_program::{newest, program, Part, Release, ServerSource},
+    server_program::{newest, program, Listed, Part, Release, ServerSource},
     unit::{Instance, Mode},
 };
 
-/// How long the script on the server may run: two rounds of requests to every site, two restarts, and the way back.
-pub const UPGRADE_SECONDS: u64 = 900;
+/// How long the script on the server may run: the requests to every site before and after, two restarts, and the way back.
+pub const UPGRADE_SECONDS: u64 = 1800;
 
 /// How long a site may take to answer, in seconds: an app that starts with the first request needs a while.
-pub const SITE_SECONDS: u64 = 60;
+pub const SITE_SECONDS: u64 = 30;
+
+/// How many sites are asked at the same time: each may be an app that sleeps, and all of them share the server with the visitors.
+pub const SITES_AT_ONCE: usize = 8;
+
+/// What has to stay free on the disk of a server after the programs were written, in KiB.
+const DISK_RESERVE_KIB: u64 = 200 * 1024;
 
 /// How long the first server of a rollout runs the new programs before the others follow.
 pub const CANARY_WAIT: Duration = Duration::from_secs(20);
@@ -64,6 +78,10 @@ pub enum Outcome {
     RolledBack { why: Why, sites: Vec<SiteCheck> },
     /// The new programs failed, and the old ones do not answer either. A person has to look at the server.
     Broken { why: Why },
+    /// The script began, and how it ended is not known. The server counts as changed.
+    Unknown { why: String },
+    /// The release has no program for this server, or the server did not say what it runs. Nothing was changed.
+    NoProgram,
 }
 
 /// Why new programs were taken back.
@@ -114,12 +132,12 @@ enum Task {
     Back,
 }
 
-/// The script for one server. `stage` holds the programs of `sent`, each under its own name.
+/// The script for one server. `stage` holds the programs of `sent`, each under its own name; `serial` is the one of the release.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for an instance that has no runner names.
-fn script(task: Task, stage: &str, sent: &[Sent], instance: &Instance) -> Result<String, Failure> {
+fn script(task: Task, stage: &str, sent: &[Sent], serial: u128, instance: &Instance) -> Result<String, Failure> {
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
     let want = |part: Part| sent.iter().find(|one| one.part == part).map_or_else(String::new, |one| one.sha256.clone());
     let runner_unit = format!("/etc/systemd/system/{}", names.service());
@@ -140,34 +158,72 @@ RSERVICE={runner_service}
 SOCKET={socket}
 WANT_PROXY='{want_proxy}'
 WANT_RUNNER='{want_runner}'
+SERIAL={serial}
 TASK={task}
 PROBE=''
 SITES=''
 RUNNER=0
-DONE_FILES=''
+# the client made the folder. Without it nobody waits for this script any more, and it was said that nothing was changed
+if ! [ -d "$STAGE" ]; then echo 'AZ-ERROR=late' >&2; exit 52; fi
+: > "$STAGE/began"
 sha() {{ $SUDO sha256sum "$1" 2>/dev/null | awk '{{ print $1 }}'; }}
 runs() {{ P=$({query} show -p MainPID --value "$1" 2>/dev/null); if [ -n "$P" ] && [ "$P" != 0 ]; then sha "/proc/$P/exe"; else sha "$2"; fi; }}
-keep() {{ $SUDO cp -p -- "$1" "$1.keep" && $SUDO mv -f -- "$1.keep" "$1.prev"; }}
-place() {{ $SUDO install -m "$3" "$1" "$2.new" && $SUDO mv -f -- "$2.new" "$2"; }}
+# a second name for a file: it needs no room, so a full disk does not stop the way back
+second() {{ $SUDO ln -f -- "$1" "$2" 2>/dev/null || $SUDO cp -p -- "$1" "$2"; }}
+# FILE NEW MODE: the new file beside the old one, and a second name for the old one; nothing is replaced yet
+prepare() {{
+  if $SUDO cmp -s "$2" "$1"; then return 0; fi
+  $SUDO install -m "$3" "$2" "$1.new" && $SUDO cmp -s "$2" "$1.new" && second "$1" "$1.keep" || return 1
+  $SUDO sync -- "$1.new" 2>/dev/null || true
+}}
+commit() {{
+  $SUDO test -f "$1.new" || return 0
+  $SUDO mv -f -- "$1.keep" "$1.prev" && $SUDO mv -f -- "$1.new" "$1"
+}}
+# there is a program under the name at every moment
 swap() {{
   $SUDO test -f "$1.prev" || return 0
-  $SUDO mv -f -- "$1" "$1.other" && $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
+  second "$1" "$1.other" && $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
 }}
+forget() {{ $SUDO rm -f -- "$1.prev"; }}
+clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
+each() {{
+  for K in "$BIN" "$UNIT" "$RBIN" "$RUNIT"; do
+    [ -n "$K" ] || continue
+    "$1" "$K" || return 1
+  done
+}}
+# DIR SITE...: the answers of the sites over HTTP, and over HTTPS in DIR.tls
 ask() {{
-  mkdir -p "$1"
-  for S in $SITES; do
-    ( "$PROBE" probe --host "$HOST" --port "$PORT" --site "$S" --seconds {SITE_SECONDS} 2>/dev/null | sed -n 's/^AZ-HTTP=//p' > "$1/$S" ) &
+  D=$1; shift
+  rm -rf -- "$D" "$D.tls"; mkdir -p "$D" "$D.tls"
+  N=0
+  for S in "$@"; do
+    (
+      "$PROBE" probe --host "$HOST" --port "$PORT" --site "$S" --seconds {SITE_SECONDS} 2>/dev/null | sed -n 's/^AZ-HTTP=//p' > "$D/$S"
+      if [ -n "$TLS_PORT" ]; then "$PROBE" probe --tls --host "$TLS_HOST" --port "$TLS_PORT" --site "$S" --seconds {SITE_SECONDS} 2>/dev/null | sed -n 's/^AZ-TLS=//p' > "$D.tls/$S"; fi
+    ) &
+    N=$((N + 1))
+    if [ "$N" -ge {SITES_AT_ONCE} ]; then wait; N=0; fi
   done
   wait
 }}
 code() {{ C=$(cat "$1/$2" 2>/dev/null); echo "${{C:-0}}"; }}
-# BEFORE AFTER: a page or a redirect stays one (421 is a site that is gone), any other answer stays an answer; what gave none before is not asked for
+# BEFORE AFTER: a page or a redirect stays one, any other answer stays an answer; 421 is a site that is gone. What gave none before is not asked for
 same() {{
+  if [ "$1" -gt 0 ] && [ "$1" != 421 ] && [ "$2" = 421 ]; then return 1; fi
   if [ "$1" -ge 200 ] && [ "$1" -lt 400 ]; then [ "$2" -ge 200 ] && [ "$2" -lt 400 ]
   elif [ "$1" -gt 0 ] && [ "$1" -lt 500 ]; then [ "$2" -gt 0 ] && [ "$2" -lt 500 ]
   fi
 }}
-answers() {{ [ -n "$("$PROBE" probe --host "$HOST" --port "$PORT" 2>/dev/null | sed -n 's/^AZ-HTTP=//p')" ]; }}
+# BEFORE AFTER: a certificate that browsers trust stays one, any other one stays a certificate
+safe() {{
+  case "$1" in
+    trusted) [ "$2" = trusted ] ;;
+    shown) [ "$2" = trusted ] || [ "$2" = shown ] ;;
+  esac
+}}
+answers() {{ [ -n "$("$1" probe --host "$HOST" --port "$PORT" 2>/dev/null | sed -n 's/^AZ-HTTP=//p')" ]; }}
 up() {{
   for _ in $(seq 1 30); do
     if [ "$({query} is-active "$1" 2>/dev/null)" = active ]; then break; fi
@@ -189,98 +245,121 @@ healthy() {{
     if ! $SUDO test -S "$SOCKET"; then WHY="service $RSERVICE"; return 1; fi
   fi
   if ! up "$SERVICE"; then WHY="service $SERVICE"; return 1; fi
-  if ! answers; then WHY="service $SERVICE"; return 1; fi
+  if ! answers "$PROBE"; then WHY="service $SERVICE"; return 1; fi
+  LEFT=$SITES
   for ROUND in 1 2 3; do
-    ask "$STAGE/after"
-    WHY=''
-    for S in $SITES; do
-      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/after" "$S")"; then WHY="site $S"; fi
+    ask "$STAGE/round" $LEFT
+    BAD=''
+    for S in $LEFT; do
+      cp "$STAGE/round/$S" "$STAGE/after/$S" 2>/dev/null
+      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/round" "$S")" || ! safe "$(code "$STAGE/before.tls" "$S")" "$(code "$STAGE/round.tls" "$S")"; then BAD="$BAD $S"; fi
     done
-    [ -n "$WHY" ] || return 0
+    if [ -z "$BAD" ]; then return 0; fi
+    LEFT=$BAD
     sleep 3
   done
+  for S in $BAD; do WHY="site $S"; break; done
   return 1
+}}
+said() {{ for S in $SITES; do echo "AZ-SITE=$S $(code "$STAGE/before" "$S") $(code "$STAGE/after" "$S")"; done; }}
+# HAVE OFFERED: whether the serial of the server is the higher one (the numbers may be longer than the shell counts)
+ahead() {{
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "${{#1}}" != "${{#2}}" ]; then [ "${{#1}}" -gt "${{#2}}" ]; else expr "x$1" '>' "x$2" > /dev/null; fi
 }}
 main() {{
   if ! $SUDO test -x "$BIN" || ! $SUDO test -f "$CONF"; then echo 'AZ-ERROR=not-installed'; return 40; fi
-  exec 8< "$CONF"
-  if command -v flock >/dev/null 2>&1 && ! flock -n 8; then echo 'AZ-ERROR=busy'; return 47; fi
+  # one change of the program at a time, whatever proxy it is for: the lock is on the folder it lies in
+  DIR=$(dirname "$BIN")
+  if command -v flock >/dev/null 2>&1 && [ -r "$DIR" ]; then exec 8< "$DIR"; if ! flock -n 8; then echo 'AZ-ERROR=busy'; return 47; fi; fi
+  if [ "$($SUDO ls -1 "$(dirname "$UNIT")" 2>/dev/null | grep -cE '^azproxy(-[a-z0-9-]+)?\.service$')" -gt 1 ]; then echo 'AZ-ERROR=shared'; return 50; fi
   if [ -n "$RUNIT" ] && $SUDO test -f "$RUNIT" && $SUDO test -x "$RBIN"; then RUNNER=1; fi
   for F in azproxy azrun; do
     if [ "$F" = azproxy ]; then WANT=$WANT_PROXY; else WANT=$WANT_RUNNER; fi
     [ -n "$WANT" ] || continue
-    if [ "$(sha256sum "$STAGE/$F" | awk '{{ print $1 }}')" != "$WANT" ]; then echo 'AZ-ERROR=checksum'; return 41; fi
+    if [ "$(sha256sum "$STAGE/$F" 2>/dev/null | awk '{{ print $1 }}')" != "$WANT" ]; then echo 'AZ-ERROR=checksum'; return 41; fi
     chmod 0755 "$STAGE/$F"
     if ! "$STAGE/$F" version >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run'; return 42; fi
   done
   if [ "$TASK" = upgrade ]; then
+    if ahead "$($SUDO cat "$BIN.serial" 2>/dev/null | head -n 1)" "$SERIAL"; then echo 'AZ-ERROR=older'; return 51; fi
     if [ -z "$WANT_PROXY" ] || [ "$(runs "$SERVICE" "$BIN")" = "$WANT_PROXY" ]; then WANT_PROXY=''; fi
     if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || [ "$(runs "$RSERVICE" "$RBIN")" = "$WANT_RUNNER" ]; then WANT_RUNNER=''; fi
     if [ -z "$WANT_PROXY$WANT_RUNNER" ]; then echo 'AZ-RESULT=unchanged'; return 0; fi
-  else
-    if ! $SUDO test -x "$BIN.prev" && ! {{ [ "$RUNNER" = 1 ] && $SUDO test -x "$RBIN.prev"; }}; then echo 'AZ-ERROR=nothing-kept'; return 48; fi
+  elif ! $SUDO test -x "$BIN.prev" && ! {{ [ "$RUNNER" = 1 ] && $SUDO test -x "$RBIN.prev"; }}; then echo 'AZ-ERROR=nothing-kept'; return 48
   fi
-  if [ -x "$STAGE/azproxy" ]; then PROBE="$STAGE/azproxy"; else cp "$BIN" "$STAGE/probe" && PROBE="$STAGE/probe"; fi
+  # a proxy that somebody stopped is not started by an update
+  ACTIVE=$({query} is-active "$SERVICE" 2>/dev/null)
+  if [ "$ACTIVE" = inactive ]; then echo 'AZ-ERROR=stopped'; return 43; fi
+  if ! cp "$BIN" "$STAGE/old"; then echo 'AZ-ERROR=disk'; return 49; fi
+  if [ -x "$STAGE/azproxy" ]; then PROBE="$STAGE/azproxy"; else PROBE="$STAGE/old"; fi
   HOST=$($SUDO sed -n 's/^bind //p' "$CONF" | head -n 1)
   PORT=$($SUDO sed -n 's/^port //p' "$CONF" | head -n 1)
+  TLS_HOST=$($SUDO sed -n 's/^https-bind //p' "$CONF" | head -n 1)
+  TLS_PORT=$($SUDO sed -n 's/^https-port //p' "$CONF" | head -n 1)
   case "$HOST" in 0.0.0.0) HOST=127.0.0.1 ;; '::') HOST='::1' ;; esac
-  # the new program asks the questions: one that cannot ask the proxy that runs now is not put in its place
-  if [ "$({query} is-active "$SERVICE" 2>/dev/null)" = active ] && ! answers; then echo 'AZ-ERROR=probe'; return 42; fi
-  SITES=$($SUDO ls -1 "$ROOT/sites" 2>/dev/null | grep -E '^[a-z0-9.-]+$' | head -n {SITES_MOST})
-  ask "$STAGE/before"
+  case "$TLS_HOST" in 0.0.0.0) TLS_HOST=127.0.0.1 ;; '::') TLS_HOST='::1' ;; esac
+  # the new program asks the questions: one that cannot ask a proxy that answers the old one is not put in its place. A proxy
+  # that answers nobody is the reason for an update or a rollback, and stops neither
+  if [ "$TASK" = upgrade ] && [ "$ACTIVE" = active ] && ! answers "$PROBE" && answers "$STAGE/old"; then echo 'AZ-ERROR=probe'; return 42; fi
+  ALL=$($SUDO ls -1 "$ROOT/sites" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9.-]*$')
+  SITES=$(printf '%s\n' "$ALL" | head -n {SITES_MOST})
+  COUNT=$(printf '%s\n' "$ALL" | grep -c .)
+  if [ "$COUNT" -gt {SITES_MOST} ]; then echo "AZ-NOT-ASKED=$((COUNT - {SITES_MOST}))"; fi
+  mkdir -p "$STAGE/after"
+  ask "$STAGE/before" $SITES
+  each clean
   if [ "$TASK" = upgrade ]; then
+    # every new file is written and compared before the first one changes places
+    READY=1
     if [ -n "$WANT_PROXY" ]; then
-      if [ "$(sha "$BIN")" != "$WANT_PROXY" ]; then
-        keep "$BIN" && place "$STAGE/azproxy" "$BIN" 0755 || {{ echo 'AZ-ERROR=disk'; return 49; }}
-      fi
-      $SUDO "$BIN" print-unit --root "$ROOT"{instance_flag} > "$STAGE/unit" 2>/dev/null
-      if [ -s "$STAGE/unit" ] && ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then keep "$UNIT" && place "$STAGE/unit" "$UNIT" 0644; else $SUDO rm -f -- "$UNIT.prev"; fi
+      if ! $SUDO "$STAGE/azproxy" print-unit --root "$ROOT"{instance_flag} > "$STAGE/unit" 2>/dev/null || ! [ -s "$STAGE/unit" ]; then echo 'AZ-ERROR=unit'; return 44; fi
+      prepare "$BIN" "$STAGE/azproxy" 0755 || READY=0
+      if $SUDO test -f "$UNIT"; then prepare "$UNIT" "$STAGE/unit" 0644 || READY=0; fi
     fi
     if [ -n "$WANT_RUNNER" ]; then
-      if [ "$(sha "$RBIN")" != "$WANT_RUNNER" ]; then
-        keep "$RBIN" && place "$STAGE/azrun" "$RBIN" 0755 || {{ if [ -n "$WANT_PROXY" ]; then swap "$BIN"; swap "$UNIT"; fi; echo 'AZ-ERROR=disk'; return 49; }}
-      fi
-      $SUDO "$RBIN" print-unit{instance_flag} --engine {ENGINE_PATH} > "$STAGE/runit" 2>/dev/null
-      if [ -s "$STAGE/runit" ] && ! $SUDO cmp -s "$STAGE/runit" "$RUNIT"; then keep "$RUNIT" && place "$STAGE/runit" "$RUNIT" 0644; else $SUDO rm -f -- "$RUNIT.prev"; fi
+      if ! $SUDO "$STAGE/azrun" print-unit{instance_flag} --engine {ENGINE_PATH} > "$STAGE/runit" 2>/dev/null || ! [ -s "$STAGE/runit" ]; then each clean; echo 'AZ-ERROR=unit'; return 44; fi
+      prepare "$RBIN" "$STAGE/azrun" 0755 || READY=0
+      prepare "$RUNIT" "$STAGE/runit" 0644 || READY=0
     fi
+    if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    # what this update leaves alone keeps no older one: it would be of another release
+    each forget
+    if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
   else
-    if $SUDO test -x "$BIN.prev"; then WANT_PROXY=back; swap "$BIN"; swap "$UNIT"; fi
-    if [ "$RUNNER" = 1 ] && $SUDO test -x "$RBIN.prev"; then WANT_RUNNER=back; swap "$RBIN"; swap "$RUNIT"; fi
+    each swap
   fi
   start
   if healthy; then
     echo 'AZ-RESULT=done'
     # what was taken back is not kept: a second rollback never starts it, an update brings it again
-    if [ "$TASK" = back ]; then
-      if [ -n "$WANT_PROXY" ]; then $SUDO rm -f -- "$BIN.prev" "$UNIT.prev"; fi
-      if [ -n "$WANT_RUNNER" ]; then $SUDO rm -f -- "$RBIN.prev" "$RUNIT.prev"; fi
+    if [ "$TASK" = back ]; then each forget
+    elif printf '%s\n' "$SERIAL" > "$STAGE/serial"; then $SUDO install -m 0644 "$STAGE/serial" "$BIN.serial"
     fi
+    said
   else
     echo "AZ-WHY=$WHY"
-    for S in $SITES; do echo "AZ-SITE=$S $(code "$STAGE/before" "$S") $(code "$STAGE/after" "$S")"; done
-    SITES_SAID=1
-    if [ -n "$WANT_PROXY" ]; then swap "$BIN"; swap "$UNIT"; fi
-    if [ -n "$WANT_RUNNER" ]; then swap "$RBIN"; swap "$RUNIT"; fi
+    said
+    each swap
     # a program that failed is not kept: a rollback never starts it
-    if [ "$TASK" = upgrade ]; then
-      if [ -n "$WANT_PROXY" ]; then $SUDO rm -f -- "$BIN.prev" "$UNIT.prev"; fi
-      if [ -n "$WANT_RUNNER" ]; then $SUDO rm -f -- "$RBIN.prev" "$RUNIT.prev"; fi
-    fi
+    if [ "$TASK" = upgrade ]; then each forget; fi
     start
     if healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
   fi
-  if [ -z "${{SITES_SAID:-}}" ]; then for S in $SITES; do echo "AZ-SITE=$S $(code "$STAGE/before" "$S") $(code "$STAGE/after" "$S")"; done; fi
+  each clean
   echo "VERSION=$("$BIN" version 2>/dev/null | head -n 1)"
   return 0
 }}
 umask 077
-mkdir -p "$STAGE"
 trap '' HUP PIPE
 RC=0
-main > "$STAGE/said" 2> "$STAGE/errors" < /dev/null || RC=$?
-cat "$STAGE/said"
-sed -n 's/^AZ-ERROR=/AZ-ERROR=/p' "$STAGE/said" >&2
-rm -rf -- "$STAGE"
+# the answer is held in memory: a full disk does not cut it
+SAID=$(main 2>/dev/null < /dev/null) || RC=$?
+printf '%s\n' "$SAID"
+printf '%s\n' "$SAID" | sed -n 's/^AZ-ERROR=/AZ-ERROR=/p' >&2
+# and it stays in the folder until it was read
+rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/serial"
+if printf '%s\nAZ-EXIT=%s\n' "$SAID" "$RC" > "$STAGE/answer"; then mv -f -- "$STAGE/answer" "$STAGE/ended"; fi
 exit $RC
 "#,
         privilege = instance.privilege(),
@@ -304,16 +383,31 @@ exit $RC
     ))
 }
 
-/// Reads the answer of [`script`].
+/// What a word of the script means: every one of them is said before anything was replaced, or after all of it was put back.
+fn refusal(word: &str) -> Option<Failure> {
+    let refused = |code: &str, text: &str| Some(Failure::new(exit::REFUSED, code, text));
+    let failed = |code: &str, text: &str| Some(Failure::new(exit::FAILED, code, text));
+    match word {
+        "busy" => Some(Failure::new(exit::TRY_LATER, "server-busy", "another update runs on the server")),
+        "late" => failed("late", "the update came too late and did nothing"),
+        "nothing-kept" => refused("nothing-kept", "the server keeps no older program to go back to"),
+        "shared" => refused("shared-program", "several proxies of the server share the program: update the server by hand"),
+        "older" => refused("release-older", "the server had a newer release than this one"),
+        "stopped" => refused("stopped", "the proxy is stopped on the server: start it first"),
+        "not-installed" => failed("not-installed", "azproxy is not installed on the server, or the user who signs in may not read it"),
+        "checksum" => failed("checksum", "a program arrived damaged: nothing was changed"),
+        "binary-does-not-run" => failed("binary-does-not-run", "the new program does not run on the server: nothing was changed"),
+        "probe" => failed("probe", "the new program cannot ask the proxy that runs: nothing was changed"),
+        "unit" => failed("unit", "the new program did not say how its service is started: nothing was changed"),
+        "disk" => failed("disk", "the program could not be written on the server (is its disk full?): nothing was changed"),
+        _ => None,
+    }
+}
+
+/// Reads the answer of [`script`]. An error is a server that runs what it ran; an end that is not known is [`Outcome::Unknown`].
 fn outcome_of(output: &Output) -> Result<Outcome, Failure> {
-    if output.code != 0 {
-        return Err(match pick(output, "AZ-ERROR").as_deref() {
-            Some("busy") => Failure::new(exit::TRY_LATER, "server-busy", "another update runs on the server"),
-            Some("nothing-kept") => Failure::new(exit::REFUSED, "nothing-kept", "the server keeps no older program to go back to"),
-            Some("probe") => Failure::new(exit::FAILED, "probe", "the new program cannot ask the proxy that runs: nothing was changed"),
-            Some("disk") => Failure::new(exit::FAILED, "disk", "the program could not be written on the server (is its disk full?)"),
-            _ => crate::remote::script_failure(output, "updating"),
-        });
+    if let Some(word) = output.stderr.lines().chain(output.stdout.lines()).find_map(|line| line.strip_prefix("AZ-ERROR=")) {
+        return Err(refusal(word.trim()).unwrap_or_else(|| crate::remote::script_failure(output, "updating")));
     }
     let sites = values(&output.stdout, "AZ-SITE", 300)
         .into_iter()
@@ -324,19 +418,24 @@ fn outcome_of(output: &Output) -> Result<Outcome, Failure> {
         })
         .collect();
     let why = || Why::read(&pick(output, "AZ-WHY").unwrap_or_default());
-    match pick(output, "AZ-RESULT").as_deref() {
-        Some("done") => Ok(Outcome::Done(sites)),
-        Some("unchanged") => Ok(Outcome::Unchanged),
-        Some("back") => Ok(Outcome::RolledBack { why: why(), sites }),
-        Some("broken") => Ok(Outcome::Broken { why: why() }),
-        _ => Err(Failure::new(exit::FAILED, "no-result", "the server did not say how the update ended: look at it again")),
-    }
+    Ok(match pick(output, "AZ-RESULT").as_deref() {
+        Some("done") => Outcome::Done(sites),
+        Some("unchanged") => Outcome::Unchanged,
+        Some("back") => Outcome::RolledBack { why: why(), sites },
+        Some("broken") => Outcome::Broken { why: why() },
+        _ => Outcome::Unknown { why: "the server did not say how it ended".to_string() },
+    })
 }
 
-/// The program `part` of the release for the server, checked for its CPU and for being static.
-fn checked_program(source: &ServerSource, release: &Release, part: Part, triple: &str) -> Result<(PathBuf, String), Failure> {
+/// The program `part` of the release for the server, checked for its CPU and for being static, with the SHA-256 of the RELEASE:
+/// what this disk holds a moment later is compared with it here and once more on the server.
+fn checked_program(source: &ServerSource, release: &Release, part: Part, triple: &str) -> Result<(PathBuf, Listed), Failure> {
     let file = program(source, release, part, triple)?;
+    let listed = release.file(part, triple).cloned().ok_or_else(|| Failure::new(exit::REFUSED, "no-server-build", format!("the release has no {} for {triple}", part.bin())))?;
     let bytes = perm::read_capped(&file, BINARY_MAX)?;
+    if hex(&Suite::V1.digest(&[&bytes])) != listed.sha256 {
+        return Err(Failure::new(exit::REFUSED, "program-changed", format!("{} is not the program of the release any more", file.display())));
+    }
     let arch = elf_arch(&bytes)?;
     if !triple.starts_with(arch) {
         return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("the release has a program for {arch} where the server needs {triple}")));
@@ -344,18 +443,17 @@ fn checked_program(source: &ServerSource, release: &Release, part: Part, triple:
     if let Some(loader) = elf_interpreter(&bytes) {
         return Err(Failure::new(exit::REFUSED, "not-static", format!("{} of the release needs the C library of the system ({loader})", part.bin())));
     }
-    Ok((file, hex(&Suite::V1.digest(&[&bytes]))))
+    Ok((file, listed))
 }
 
-/// The version of the program of a record, after a change: what the server says it runs now.
-fn note_version(home: &Home, name: &str, remote: &Remote<'_>, instance: &Instance) -> Result<Seen, Failure> {
-    let seen = look_at(remote, instance)?;
-    if let Some(running) = &seen.azproxy {
-        let mut record = home.record(name)?;
-        record.version.clone_from(&running.version);
-        home.save_record(&record)?;
+/// The version of the program in the record, after a change: what the server says it runs now. The outcome is known already, so a
+/// look that does not come through, or a disk that is full here, changes nothing about it.
+fn note_version(home: &Home, name: &str, remote: &Remote<'_>, instance: &Instance) {
+    let running = look_at(remote, instance).ok().and_then(|seen| seen.azproxy);
+    if let (Some(running), Ok(mut record)) = (running, home.record(name)) {
+        record.version = running.version;
+        let _ = home.save_record(&record);
     }
-    Ok(seen)
 }
 
 /// Refuses a release that this program is too old for.
@@ -366,12 +464,101 @@ fn usable(release: &Release) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The script that makes the folder of one update and says how much room there is, in KiB.
+fn stage_script(stage: &str, instance: &Instance) -> String {
+    format!(
+        "umask 077; mkdir -m 0700 {stage}\nfor D in {stage} \"$(dirname {binary})\"; do F=$(df -Pk \"$D\" 2>/dev/null | awk 'NR == 2 {{ print $4 }}'); echo \"FREE=${{F:-?}}\"; done\n",
+        stage = sh_quote(stage),
+        binary = instance.binary(),
+    )
+}
+
+/// Refuses an update that would fill a disk of the server: the programs lie in the folder of the update with a copy of the old one,
+/// and the new ones beside the old ones.
+fn room(output: &Output, programs: u64) -> Result<(), Failure> {
+    let needed = (programs * 3).div_ceil(1024) + DISK_RESERVE_KIB;
+    match values(&output.stdout, "FREE", 30).into_iter().filter_map(|text| text.trim().parse::<u64>().ok()).min() {
+        Some(free) if free < needed => Err(Failure::new(exit::FAILED, "disk", format!("the server has {} MB free and the update needs {} MB: nothing was changed", free / 1024, needed.div_ceil(1024)))),
+        _ => Ok(()),
+    }
+}
+
+/// How often, and how many times, a server whose connection was lost is asked whether its script is done.
+const SETTLE_EVERY: Duration = Duration::from_secs(10);
+const SETTLE_TIMES: u32 = 180;
+
+/// How many of these looks a script has to begin: one that did not begin by then finds its folder gone.
+const SETTLE_BEGIN: u32 = 3;
+
+/// Where the script of a lost connection is.
+enum Settled {
+    /// It ended, with this answer.
+    Ended(Output),
+    /// It never began, and cannot any more: its folder is gone.
+    NeverBegan,
+    /// Nobody knows.
+    Unknown,
+}
+
+/// Waits for the end of a script whose connection was lost, and reads the answer it left.
+fn settled(remote: &Remote<'_>, stage: &str, pause: &mut dyn FnMut()) -> Settled {
+    let folder = sh_quote(stage);
+    let look = format!("S={folder}\nif [ -f \"$S/ended\" ]; then cat \"$S/ended\"; elif [ -f \"$S/began\" ]; then echo 'RUNS=1'; elif [ -d \"$S\" ]; then echo 'RUNS=0'; else echo 'RUNS=gone'; fi\n");
+    for turn in 1..=SETTLE_TIMES {
+        pause();
+        let Ok(output) = remote.run(&look, 30) else { continue };
+        match pick(&output, "RUNS").as_deref() {
+            Some("1") => {}
+            // the machine was started again in the middle of it
+            Some("gone") => return Settled::Unknown,
+            Some(_) if turn >= SETTLE_BEGIN => {
+                // a script that begins now finds no folder, and ends before anything is changed
+                return if remote.run_ok(&format!("rm -rf -- {folder}\n"), 30, "ending the update").is_ok() { Settled::NeverBegan } else { Settled::Unknown };
+            }
+            Some(_) => {}
+            None => {
+                let code = pick(&output, "AZ-EXIT").and_then(|text| text.parse().ok()).unwrap_or(1);
+                return Settled::Ended(Output { code, ..output });
+            }
+        }
+    }
+    Settled::Unknown
+}
+
+/// Runs one [`script`] in its folder `stage`, reads how it ended, also when the connection is lost, and takes the folder away.
+fn change(remote: &Remote<'_>, stage: &str, text: &str, pause: &mut dyn FnMut()) -> Result<Outcome, Failure> {
+    let outcome = match remote.run(text, UPGRADE_SECONDS) {
+        Ok(output) => outcome_of(&output),
+        Err(lost) => match settled(remote, stage, pause) {
+            Settled::Ended(output) => outcome_of(&output),
+            Settled::NeverBegan => return Err(lost),
+            Settled::Unknown => return Ok(Outcome::Unknown { why: lost.message }),
+        },
+    };
+    let _ = remote.run(&format!("rm -rf -- {}\n", sh_quote(stage)), 60);
+    outcome
+}
+
+fn new_stage(rng: &mut dyn Rng) -> Result<String, Failure> {
+    Ok(format!("/tmp/azlin-stage.upgrade-{}", hex_token(rng, 8)?))
+}
+
+fn settle_pause() {
+    std::thread::sleep(SETTLE_EVERY);
+}
+
 /// Brings the programs of the proxy `name` to `release`: azproxy, and azrun when the server has it.
 ///
 /// # Errors
 ///
-/// A failure of the connection, of the release, or of the copy. Once the programs are on the server the answer is an [`Outcome`].
+/// A failure before anything was changed on the server, or after all of it was put back. Every other end is an [`Outcome`].
 pub fn upgrade(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: &Release, name: &str, rng: &mut dyn Rng) -> Result<Outcome, Failure> {
+    upgrade_with(ssh, home, source, release, name, rng, &mut settle_pause)
+}
+
+/// [`upgrade`] with the wait between two looks at a lost script handed in.
+#[allow(clippy::too_many_arguments)]
+fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: &Release, name: &str, rng: &mut dyn Rng, pause: &mut dyn FnMut()) -> Result<Outcome, Failure> {
     usable(release)?;
     let record = home.record(name)?;
     let instance = record.server()?;
@@ -379,60 +566,33 @@ pub fn upgrade(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, relea
     let seen = look_at(&remote, &instance)?;
     let mut files = Vec::new();
     for part in [Part::Proxy, Part::Runner] {
-        if seen.standing(part, release) == Standing::Outdated {
-            files.push((part, checked_program(source, release, part, &seen.triple)?));
+        match (part, seen.standing(part, release)) {
+            (_, Standing::Outdated) => files.push((part, checked_program(source, release, part, &seen.triple)?)),
+            (_, Standing::Current | Standing::Newer) | (Part::Runner, Standing::Absent) => {}
+            (_, Standing::Unknown) | (Part::Proxy, Standing::Absent) => return Ok(Outcome::NoProgram),
         }
     }
     if files.is_empty() {
         return Ok(Outcome::Unchanged);
     }
-    let stage = format!("/tmp/azlin-stage.upgrade-{}", hex_token(rng, 8)?);
-    remote.run_ok(&format!("umask 077; mkdir -m 0700 {}\n", sh_quote(&stage)), 60, "making a folder for the programs")?;
-    for (part, (file, _)) in &files {
-        if let Err(failure) = remote.copy(file, &format!("{stage}/{}", part.bin())) {
-            let _ = remote.run(&format!("rm -rf -- {}\n", sh_quote(&stage)), 60);
-            return Err(failure);
-        }
+    let stage = new_stage(rng)?;
+    let made = remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder for the programs")?;
+    let arrived = room(&made, files.iter().map(|(_, (_, listed))| listed.size).sum()).and_then(|()| files.iter().try_for_each(|(part, (file, _))| remote.copy(file, &format!("{stage}/{}", part.bin()))));
+    if let Err(failure) = arrived {
+        let _ = remote.run(&format!("rm -rf -- {}\n", sh_quote(&stage)), 60);
+        return Err(failure);
     }
-    let sent: Vec<Sent> = files.iter().map(|(part, (_, sha256))| Sent { part: *part, sha256: sha256.clone() }).collect();
-    let outcome = match remote.run(&script(Task::Upgrade, &stage, &sent, &instance)?, UPGRADE_SECONDS) {
-        Ok(output) => outcome_of(&output)?,
-        // the script runs on without the connection: what it did is read when it is done
-        Err(lost) => {
-            let seen = settled(&remote, &instance, &stage).ok_or(lost)?;
-            if seen.outdated(release) {
-                Outcome::RolledBack { why: Why::Other("the connection was lost".to_string()), sites: Vec::new() }
-            } else {
-                Outcome::Done(Vec::new())
-            }
-        }
-    };
-    note_version(home, name, &remote, &instance)?;
+    let sent: Vec<Sent> = files.iter().map(|(part, (_, listed))| Sent { part: *part, sha256: listed.sha256.clone() }).collect();
+    let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &instance)?, pause)?;
+    note_version(home, name, &remote, &instance);
     Ok(outcome)
-}
-
-/// How often, and how many times, a server whose connection was lost is asked whether its script is done.
-const SETTLE_EVERY: Duration = Duration::from_secs(10);
-const SETTLE_TIMES: u32 = 60;
-
-/// Waits for the end of a script whose connection was lost (it takes its stage folder away as its last act), and looks at the
-/// server. `None` when the server does not answer in that time.
-fn settled(remote: &Remote<'_>, instance: &Instance, stage: &str) -> Option<Seen> {
-    for _ in 0..SETTLE_TIMES {
-        std::thread::sleep(SETTLE_EVERY);
-        let Ok(output) = remote.run(&format!("if [ -d {} ]; then echo 'RUNS=1'; else echo 'RUNS=0'; fi\n", sh_quote(stage)), 30) else { continue };
-        if pick(&output, "RUNS").as_deref() == Some("0") {
-            return look_at(remote, instance).ok();
-        }
-    }
-    None
 }
 
 /// Starts the kept programs of the proxy `name` again. A second call has nothing to start.
 ///
 /// # Errors
 ///
-/// A failure of the connection; (2, `nothing-kept`) when the server keeps no program.
+/// A failure that left the server as it was; (2, `nothing-kept`) when the server keeps no program.
 pub fn roll_back_now(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Outcome, Failure> {
     roll_back(ssh, home, name, &mut OsRng)
 }
@@ -446,9 +606,10 @@ pub fn roll_back(ssh: &dyn SshTransport, home: &Home, name: &str, rng: &mut dyn 
     let record = home.record(name)?;
     let instance = record.server()?;
     let remote = sign_in(ssh, home, &record)?;
-    let stage = format!("/tmp/azlin-stage.upgrade-{}", hex_token(rng, 8)?);
-    let outcome = outcome_of(&remote.run(&script(Task::Back, &stage, &[], &instance)?, UPGRADE_SECONDS)?)?;
-    note_version(home, name, &remote, &instance)?;
+    let stage = new_stage(rng)?;
+    remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder")?;
+    let outcome = change(&remote, &stage, &script(Task::Back, &stage, &[], 0, &instance)?, &mut settle_pause)?;
+    note_version(home, name, &remote, &instance);
     Ok(outcome)
 }
 
@@ -471,6 +632,10 @@ pub enum Step {
     Failed(String),
     /// The old programs do not run either.
     Broken(Why),
+    /// It is not known what it runs: the reason. A person has to look at it.
+    Unknown(String),
+    /// The release has no program for it, or it did not say what it runs.
+    NoProgram,
     /// The run ended before its turn.
     Skipped,
 }
@@ -481,13 +646,15 @@ impl Step {
     pub fn text(&self) -> String {
         match self {
             Step::Updating => "updating".to_string(),
-            Step::Watching => "updated; its sites are asked again before the others follow".to_string(),
+            Step::Watching => "updated; its sites are asked once more".to_string(),
             Step::Updated => "updated".to_string(),
             Step::Current => "up to date already".to_string(),
             Step::RolledBack(why) => format!("rolled back: {}", why.text()),
             Step::TakenBack => "rolled back with the others".to_string(),
             Step::Failed(why) => format!("not changed: {why}"),
             Step::Broken(why) => format!("DOES NOT ANSWER after the rollback: {}", why.text()),
+            Step::Unknown(why) => format!("LOOK AT IT, nobody knows what it runs: {why}"),
+            Step::NoProgram => "not changed: the release has no program for it".to_string(),
             Step::Skipped => "not updated".to_string(),
         }
     }
@@ -513,7 +680,7 @@ pub trait Hands {
     ///
     /// # Errors
     ///
-    /// A failure before anything was changed there.
+    /// A failure that left the server as it was. An end that is not known is no error but [`Outcome::Unknown`].
     fn upgrade(&mut self, name: &str) -> Result<Outcome, Failure>;
 
     /// Starts the kept programs of the server.
@@ -523,16 +690,17 @@ pub trait Hands {
     /// A failure that left the server as it was.
     fn back(&mut self, name: &str) -> Result<Outcome, Failure>;
 
-    /// Waits, then asks whether the server still runs well: `None`, or what is wrong.
+    /// Waits, then asks whether the server still runs well: `None`, or what is wrong. `sites` is what they answered at the end of
+    /// the update.
     ///
     /// # Errors
     ///
     /// The server does not answer.
-    fn watch(&mut self, name: &str) -> Result<Option<Why>, Failure>;
+    fn watch(&mut self, name: &str, sites: &[SiteCheck]) -> Result<Option<Why>, Failure>;
 }
 
-/// Brings `names` to a release: the first server that changes alone, then the others. The first failure ends the run and takes
-/// every server that it changed back. `on` hears of every step.
+/// Brings `names` to a release: the first server that changes alone, then the others, each with a second look. The first failure
+/// ends the run and takes every server that it changed back, also one whose end is not known. `on` hears of every step.
 pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str, &Step)) -> Rollout {
     let mut servers: Vec<(String, Step)> = Vec::new();
     let mut changed: Vec<String> = Vec::new();
@@ -545,27 +713,26 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
         on(name, &Step::Updating);
         let step = match hands.upgrade(name) {
             Ok(Outcome::Unchanged) => Step::Current,
-            Ok(Outcome::Done(_)) => {
-                let first = changed.is_empty();
+            Ok(Outcome::NoProgram) => Step::NoProgram,
+            Ok(Outcome::Done(sites)) => {
                 changed.push(name.clone());
-                // one server alone is no canary: its sites were asked already
-                if first && names.len() > 1 {
-                    on(name, &Step::Watching);
-                    match hands.watch(name) {
-                        Ok(None) => Step::Updated,
-                        Ok(Some(why)) => Step::RolledBack(why),
-                        Err(failure) => Step::RolledBack(Why::Other(failure.message)),
-                    }
-                } else {
-                    Step::Updated
+                on(name, &Step::Watching);
+                match hands.watch(name, &sites) {
+                    Ok(None) => Step::Updated,
+                    Ok(Some(why)) => Step::RolledBack(why),
+                    Err(failure) => Step::Unknown(failure.message),
                 }
+            }
+            Ok(Outcome::Unknown { why }) => {
+                changed.push(name.clone());
+                Step::Unknown(why)
             }
             Ok(Outcome::RolledBack { why, .. }) => Step::RolledBack(why),
             Ok(Outcome::Broken { why }) => Step::Broken(why),
             Err(failure) => Step::Failed(failure.message),
         };
-        // a canary that failed its second look still runs the new programs: it goes back with the others
-        failed = !matches!(step, Step::Updated | Step::Current);
+        // a server that failed its second look still runs the new programs: it goes back with the others
+        failed = !matches!(step, Step::Updated | Step::Current | Step::NoProgram);
         if !failed {
             on(name, &step);
         }
@@ -576,10 +743,16 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
             let Some(at) = servers.iter().position(|(have, _)| have == name) else { continue };
             let was = servers[at].1.clone();
             servers[at].1 = match (hands.back(name), was) {
-                (Ok(Outcome::Done(_) | Outcome::Unchanged), Step::RolledBack(why)) => Step::RolledBack(why),
-                (Ok(Outcome::Done(_) | Outcome::Unchanged), _) => Step::TakenBack,
-                (Ok(Outcome::RolledBack { why, .. } | Outcome::Broken { why }), _) => Step::Broken(why),
-                (Err(failure), _) => Step::Broken(Why::Other(failure.message)),
+                (Ok(Outcome::Done(_)), Step::RolledBack(why)) => Step::RolledBack(why),
+                (Ok(Outcome::Done(_)), Step::Unknown(why)) => Step::RolledBack(Why::Other(why)),
+                (Ok(Outcome::Done(_)), _) => Step::TakenBack,
+                (Ok(Outcome::Broken { why }), _) => Step::Broken(why),
+                // the programs of before failed as well, and the new ones run again
+                (Ok(Outcome::RolledBack { why, .. }), _) => Step::Unknown(format!("the programs of before did not run ({}), the new ones run again", why.text())),
+                (Ok(Outcome::Unknown { why }), _) => Step::Unknown(why),
+                (Ok(Outcome::Unchanged | Outcome::NoProgram), _) => Step::Unknown("the way back changed nothing".to_string()),
+                (Err(failure), Step::Unknown(why)) => Step::Unknown(format!("{why}; {}", failure.message)),
+                (Err(failure), _) => Step::Unknown(format!("the new programs still run: {}", failure.message)),
             };
         }
     }
@@ -591,13 +764,19 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
     Rollout { servers }
 }
 
+/// How long the second look may take: every site once.
+const WATCH_SECONDS: u64 = SITE_SECONDS * (SITES_MOST.div_ceil(SITES_AT_ONCE) as u64) + 60;
+
+/// How often the second look is tried when the server cannot be reached.
+const WATCH_TIMES: u32 = 3;
+
 /// The servers of this computer as [`Hands`].
 pub struct Fleet<'a> {
     pub ssh: &'a dyn SshTransport,
     pub home: &'a Home,
     pub source: &'a ServerSource,
     pub release: &'a Release,
-    /// How long the first server runs before its second look.
+    /// How long a server runs before its second look.
     pub wait: Duration,
 }
 
@@ -610,9 +789,18 @@ impl Hands for Fleet<'_> {
         roll_back(self.ssh, self.home, name, &mut OsRng)
     }
 
-    fn watch(&mut self, name: &str) -> Result<Option<Why>, Failure> {
+    fn watch(&mut self, name: &str, sites: &[SiteCheck]) -> Result<Option<Why>, Failure> {
         std::thread::sleep(self.wait);
-        watch(self.ssh, self.home, name)
+        // one lost connection is no reason to take a server back
+        let mut answer = watch(self.ssh, self.home, name, sites);
+        for _ in 1..WATCH_TIMES {
+            if answer.is_ok() {
+                break;
+            }
+            std::thread::sleep(self.wait);
+            answer = watch(self.ssh, self.home, name, sites);
+        }
+        answer
     }
 }
 
@@ -629,10 +817,15 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, netwo
         let mut worst = exit::OK;
         for name in &members {
             let line = match roll_back_now(ssh, home, name) {
-                Ok(Outcome::Done(_) | Outcome::Unchanged) => format!("{name}: the programs of before run again\n"),
-                Ok(Outcome::RolledBack { why, .. } | Outcome::Broken { why }) => {
+                Ok(Outcome::Done(_)) => format!("{name}: the programs of before run again\n"),
+                Ok(outcome) => {
                     worst = exit::FAILED;
-                    format!("{name}: {}\n", why.text())
+                    match outcome {
+                        Outcome::RolledBack { why, .. } => format!("{name}: the programs of before did not run ({}), the new ones run again\n", why.text()),
+                        Outcome::Broken { why } => format!("{name}: {}\n", Step::Broken(why).text()),
+                        Outcome::Unknown { why } => format!("{name}: {}\n", Step::Unknown(why).text()),
+                        Outcome::Done(_) | Outcome::Unchanged | Outcome::NoProgram => format!("{name}: nothing was changed\n"),
+                    }
                 }
                 Err(failure) => {
                     worst = failure.exit;
@@ -659,6 +852,7 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, netwo
                         let word = match standing {
                             Standing::Current => "up to date",
                             Standing::Outdated => "out of date",
+                            Standing::Newer => "newer than the release",
                             Standing::Absent | Standing::Unknown => "not in the release",
                         };
                         format!("{} ({}) {word}", running.version, running.sha256.get(..8).unwrap_or("?"))
@@ -678,25 +872,30 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, netwo
         say(out, format!("{network} runs {}\n", release.version))?;
         return Ok(exit::OK);
     }
-    say(out, format!("the update of {network} was stopped; its servers run what they ran before, unless a line above says otherwise\n"))?;
+    say(out, format!("{network} does not run {} on every server: the line of each server says what it runs\n", release.version))?;
     Ok(exit::FAILED)
 }
 
-/// The script of the second look: the services are active, and each site is asked once more.
+/// The script of the second look: the service is active and was not started again since the update, and each site is asked once
+/// more. The service is looked at last: a program that falls over with the first visitors is seen.
 fn watch_script(instance: &Instance) -> String {
     format!(
         r#"set -u
 {privilege}BIN={binary}
 CONF={config}
 ROOT={root}
-echo "SERVICE=$({query} is-active {service} 2>/dev/null)"
 HOST=$($SUDO sed -n 's/^bind //p' "$CONF" | head -n 1)
 PORT=$($SUDO sed -n 's/^port //p' "$CONF" | head -n 1)
 case "$HOST" in 0.0.0.0) HOST=127.0.0.1 ;; '::') HOST='::1' ;; esac
-for S in $($SUDO ls -1 "$ROOT/sites" 2>/dev/null | grep -E '^[a-z0-9.-]+$' | head -n {SITES_MOST}); do
+N=0
+for S in $($SUDO ls -1 "$ROOT/sites" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9.-]*$' | head -n {SITES_MOST}); do
   ( C=$("$BIN" probe --host "$HOST" --port "$PORT" --site "$S" --seconds {SITE_SECONDS} 2>/dev/null | sed -n 's/^AZ-HTTP=//p'); echo "SITE=$S ${{C:-0}}" ) &
+  N=$((N + 1))
+  if [ "$N" -ge {SITES_AT_ONCE} ]; then wait; N=0; fi
 done
 wait
+echo "RESTARTS=$({query} show -p NRestarts --value {service} 2>/dev/null)"
+echo "SERVICE=$({query} is-active {service} 2>/dev/null)"
 "#,
         privilege = instance.privilege(),
         binary = instance.binary(),
@@ -707,21 +906,27 @@ wait
     )
 }
 
-/// Asks the server of `name` and its sites whether they answer: `None` when they do. A site counts as gone when it gives no
-/// answer at all; one that answers with an error did so before the update too, or the update would have been taken back.
+/// Asks the server of `name` and its sites whether they answer: `None` when they do. A site counts as gone when it answered at the
+/// end of the update (`sites`) and gives no answer now, or one that says that the server does not have it (421).
 ///
 /// # Errors
 ///
 /// A failure of the connection.
-pub fn watch(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Option<Why>, Failure> {
+pub fn watch(ssh: &dyn SshTransport, home: &Home, name: &str, sites: &[SiteCheck]) -> Result<Option<Why>, Failure> {
     let record = home.record(name)?;
     let instance = record.server()?;
-    let output = sign_in(ssh, home, &record)?.run_ok(&watch_script(&instance), SITE_SECONDS + 60, "asking the sites")?;
-    if pick(&output, "SERVICE").as_deref() != Some("active") {
-        return Ok(Some(Why::Service(instance.service())));
+    let output = sign_in(ssh, home, &record)?.run_ok(&watch_script(&instance), WATCH_SECONDS, "asking the sites")?;
+    Ok(wrong_in(&output, &instance, sites))
+}
+
+/// Reads the answer of [`watch_script`].
+fn wrong_in(output: &Output, instance: &Instance, sites: &[SiteCheck]) -> Option<Why> {
+    let restarts = pick(output, "RESTARTS").and_then(|text| text.trim().parse::<u32>().ok()).unwrap_or(0);
+    if pick(output, "SERVICE").as_deref() != Some("active") || restarts > 0 {
+        return Some(Why::Service(instance.service()));
     }
-    let silent = values(&output.stdout, "SITE", 300).into_iter().filter_map(|line| line.rsplit_once(' ')).find(|(_, code)| *code == "0");
-    Ok(silent.map(|(site, _)| Why::Site(site.to_string())))
+    let gone = |(site, code): &(&str, &str)| ["0", "421"].contains(code) && sites.iter().any(|known| known.site == *site && known.after != 0 && known.after != 421);
+    values(&output.stdout, "SITE", 300).into_iter().filter_map(|line| line.rsplit_once(' ')).find(gone).map(|(site, _)| Why::Site(site.to_string()))
 }
 
 #[cfg(test)]

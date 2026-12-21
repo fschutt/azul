@@ -73,6 +73,8 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
         "not-installed" => ("not-installed", "azproxy is not installed on the server: run azproxy install first".to_string()),
         "checksum" => ("checksum", "the program that arrived is not the one that was sent (its checksum differs)".to_string()),
         "binary-does-not-run" => ("binary-does-not-run", "the program does not run on the server (wrong CPU or a missing system library)".to_string()),
+        "busy" => ("server-busy", "another install or update runs on the server".to_string()),
+        "disk" => ("disk", "the program could not be written on the server (is its disk full?): nothing was changed".to_string()),
         "no-sudo" => ("no-sudo", "the user is not root and sudo asks for a password: the install needs root, or sudo without a password".to_string()),
         "stop" => ("stop-failed", "the service could not be stopped (systemctl disable --now failed)".to_string()),
         "trust" => ("trust", "the proxy could not take the public control key of this computer (azproxy trust failed on the server)".to_string()),
