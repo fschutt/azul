@@ -3769,6 +3769,132 @@
         ],
         "expect": "re2c 4.6"
       }
+    },
+    {
+      "name": "cmake",
+      "version": "4.5.1",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "LICENSE.rst of the release",
+        "sha256": {
+          "LICENSE.rst": "4382e7c1879ac90e3f101a395d23846fa4dbcaa1eed7265b43681e348754825d"
+        }
+      },
+      "needed_by": "cmake, ctest and cpack steps of CI jobs: CMake 4.5.1 built by libs/azci-tools/cmake/build.sh into a tree (bin/cmake, bin/ctest, bin/cpack, share/cmake-4.5) that the package mounts at /cmake. Use the generator Ninja with the store ninja; no OpenSSL inside, so file(DOWNLOAD) of an https address fails",
+      "get": "build",
+      "source": {
+        "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1.tar.gz",
+        "sha256": "a79bf33cbe05686fdf79c2bbbcfe5e8e62ad16d3d540fa737cbedfeed41fb69e"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/cmake/patches/0001-kwsys-wasix.patch",
+          "sha384": "ceb1baf916fbe87042a90f412cad1f5c1af1e1b5703fc89e8ff02fa230a6fea56296d8ce7840d280dcecf22494422154",
+          "upstream": "",
+          "why": "no fork under wasm exceptions (vfork is a macro there) and no dlfcn.h"
+        },
+        {
+          "file": "libs/azci-tools/cmake/patches/0002-libarchive-wasix.patch",
+          "sha384": "17a30e077848876f0e1b06b49458c72e7f9848d1129c64e22cf8ffd65bba7281b7e9ee78c07ef4d703cab4fcd514d00f",
+          "upstream": "",
+          "why": "the WASIX libc has no fchdir; only a directory walk that CMake does not use needs it"
+        },
+        {
+          "file": "libs/azci-tools/cmake/patches/0003-libuv-wasix.patch",
+          "sha384": "e26c312bf3b6978feec174778b2e9c8c7585e5a6510b45b1fcc727f879cb4f21e9155902560b8f64e39fdcd6fa9cef3a",
+          "upstream": "",
+          "why": "libuv has no WASI platform: its poll loop, a platform file and run-time errors where WASIX lacks a feature (parts from the MIT fork jmfirth/libuv, wasi-port)"
+        },
+        {
+          "file": "libs/azci-tools/cmake/patches/0004-cmake-filelock-wasix.patch",
+          "sha384": "557f911ecd19b23b817d06a556485877907b287517c1f6593bec4c255f5fc3224ad87097dfc482be5b88618334b688e2",
+          "upstream": "",
+          "why": "no fcntl record locks: file(LOCK) gives an error"
+        },
+        {
+          "file": "libs/azci-tools/cmake/patches/0005-cmake-own-path-wasix.patch",
+          "sha384": "9a67884b91c1687ff1acc34af336e3919c6bf1af172dc9d93f0c81b2124e50b738749afaf66b4ad114a498cc6b48965c",
+          "upstream": "",
+          "why": "argv[0] may be a path of the host: CMake finds its own folder over PATH, else in /cmake/bin"
+        },
+        {
+          "file": "libs/azci-tools/cmake/patches/0006-libuv-spawn-pipe-wasix.patch",
+          "sha384": "db588be6248e15a90546fbda7452f871dac20e4bd55d508519af886027cb556201be1549c795e990a0707e55c6c98a8d",
+          "upstream": "",
+          "why": "a child gets pipes for its stdio in place of socketpairs, which the engine refused"
+        },
+        {
+          "file": "libs/azci-tools/cmake/patches/0007-libuv-spawn-park-above-preopens-wasix.patch",
+          "sha384": "cb293b3ce8ea98129462d15326c1743a452840f67b995740077575da22d1d2fd75e6f742b298037a9bdac1a0d7a9d215",
+          "upstream": "",
+          "why": "the engine refuses dup2 onto the fds 3 to 5 (preopens): libuv parks a low fd at 16 or above"
+        },
+        {
+          "file": "libs/azci-tools/cmake/patches/0008-libuv-reap-children-in-poll-wasix.patch",
+          "sha384": "ef4ff6e3a91977543c33931f7c024e0dac19d697beec905302a432dd78886653f03333b611ac1c6dcaa16a165b8a2075",
+          "upstream": "",
+          "why": "SIGCHLD does not wake the parent on Wasmer 7.6.0: the poll loop looks for ended children itself"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/cmake/build.sh\" configure",
+        "bash \"$AZCI_TOOLS_DIR/cmake/build.sh\" make",
+        "bash \"$AZCI_TOOLS_DIR/cmake/build.sh\" install"
+      ],
+      "build_timeout": 7200,
+      "tree": {
+        "top": "cmake"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/cmake\"",
+        "version = \"4.5.1\"",
+        "description = \"CMake 4.5.1 as WebAssembly (WASIX), built from the release of Kitware/CMake with wasixcc 0.4.7: cmake, ctest and cpack\"",
+        "",
+        "[fs]",
+        "\"/cmake\" = \"cmake\"",
+        "",
+        "[[module]]",
+        "name = \"cmake\"",
+        "source = \"cmake/bin/cmake\"",
+        "",
+        "[[command]]",
+        "name = \"cmake\"",
+        "module = \"cmake\"",
+        "runner = \"wasi\"",
+        "",
+        "[[module]]",
+        "name = \"ctest\"",
+        "source = \"cmake/bin/ctest\"",
+        "",
+        "[[command]]",
+        "name = \"ctest\"",
+        "module = \"ctest\"",
+        "runner = \"wasi\"",
+        "",
+        "[[module]]",
+        "name = \"cpack\"",
+        "source = \"cmake/bin/cpack\"",
+        "",
+        "[[command]]",
+        "name = \"cpack\"",
+        "module = \"cpack\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "cmake",
+        "ctest",
+        "cpack"
+      ],
+      "smoke": {
+        "entrypoint": "cmake",
+        "mount_source": true,
+        "args": [
+          "-P",
+          "/src/libs/azci-tools/cmake/smoke/smoke.cmake"
+        ],
+        "expect": "cmake 4.5.1 a,b,c exec 0 child 42"
+      }
     }
   ]
 }

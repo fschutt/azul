@@ -685,9 +685,10 @@ def unpack_sources(t, work):
 
 
 def run_build_lines(t, folder, env):
-    """The shell lines of "build", in the source folder; the first that fails stops the build with its error lines."""
+    """The shell lines of "build", in the source folder; the first that fails stops the build with its error lines. One line has 1500 seconds, or
+    "build_timeout" seconds."""
     for line in t["build"]:
-        p = subprocess.run(["bash", "-ec", line], cwd=folder, env=env, capture_output=True, timeout=1500)
+        p = subprocess.run(["bash", "-ec", line], cwd=folder, env=env, capture_output=True, timeout=t.get("build_timeout", 1500))
         if p.returncode:
             text = (p.stdout + p.stderr).decode("utf-8", "replace")
             errors = [l for l in text.splitlines() if re.search(r"error|undefined", l) and "warning" not in l]
