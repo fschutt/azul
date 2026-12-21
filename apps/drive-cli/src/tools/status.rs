@@ -129,12 +129,6 @@ pub fn kept_here(path: &Path, place: &str, source: &str) -> bool {
     value.get("last_success").is_some_and(Value::is_u64) && same("place", place) && same("source", source)
 }
 
-/// When this computer's last run of the set at `place` began.
-#[must_use]
-pub fn last_run_in(path: &Path, place: &str) -> Option<u64> {
-    of_place(path, place)?.get("started").and_then(Value::as_u64)
-}
-
 /// Writes `<dir>/<set>.json`. The time of the last good run is this run's end when it went well,
 /// and the one in the file that was there when it did not. That time is returned.
 ///

@@ -786,7 +786,7 @@ time of day use --kubernetes-cronjob, or cron on the host with --docker-run.",
         examples: &[
             "azdrive hook print nightly --scheduler cron -- backup db sqlite /var/lib/app/app.db",
             "azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db --set shop",
-            "azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop --host db",
+            "azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop --host db --set shop",
         ],
     },
     CommandSpec {

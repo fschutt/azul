@@ -111,7 +111,7 @@ The backup is read and checked first, chunk by chunk. Only a backup that checks 
 
 `--keep-last`, `--keep-daily`, `--keep-weekly`, `--keep-monthly` and `--keep-yearly` work on `backup db`, `backup command` and `backup prune`. The newest backup always stays. Only objects that are named like a backup and start with the backup magic are removed. A file that somebody else put in the folder stays.
 
-A server removes only the backups that it made, and it counts only those. Beside each backup is a small record (`.by`) with a mark: a hash of the random id that the server drew at its first run and keeps in its state folder (`server.json`). Several servers can share a set, and each keeps its own backups. A backup that lacks a record, for example one of an older version, stays until you remove it.
+A server removes only the backups that it made, and it counts only those. Beside each backup is a small record (`.by`) with a mark: a hash of the random id that the server drew at its first run and keeps in its state folder (`server.json`). The jobs of one computer are one server. The state folder also keeps the names of the backups that were made from it (`made`), and only those are removed: so the clone of a machine and its original keep theirs. Several servers can share a set, and each keeps its own backups. A backup that lacks a record, for example one of an older version, stays until you remove it.
 
 Use `azdrive backup prune SET --keep-daily 7 --dry-run` to see what would go. Add `--all-servers` to apply the rules to the backups of every server, those of each server and each kind by itself.
 
@@ -646,7 +646,7 @@ Examples:
 ```bash
 azdrive hook print nightly --scheduler cron -- backup db sqlite /var/lib/app/app.db
 azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db --set shop
-azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop --host db
+azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop --host db --set shop
 ```
 
 ## Login and keys

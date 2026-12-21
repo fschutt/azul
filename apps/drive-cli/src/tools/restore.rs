@@ -148,6 +148,14 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         )));
     }
 
+    // Before anything is written: a set may have the backups of several servers.
+    cx.note(&format!(
+        "restore db: {} was made on {} at {} UTC",
+        session::shown(cx.settings, &key),
+        report.meta.host,
+        timefmt::utc(report.meta.created)
+    ));
+
     let password = match cx.parsed.value("password-file") {
         Some(path) => Some(read_password(std::path::Path::new(path))?),
         None => None,
@@ -182,10 +190,9 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             !String::from_utf8_lossy(&out).trim().is_empty()
         }
     };
-    let empty_logs = match &plan.target {
-        Target::Path(path) => leftovers(path)?,
-        Target::Database { .. } => Vec::new(),
-    };
+    if let Target::Path(path) = &plan.target {
+        leftovers(path)?;
+    }
     if there {
         if confirm.is_none() {
             return Err(exists_error(&plan, &target));
@@ -207,7 +214,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             let mut part = perm::PartFile::create(path, 0o600, there)?;
             let got = get_stream(drive, &key, part.writer(), Some(&secret), false, &[], &Control::none())
                 .map_err(|e| from_ops(&e, "restore db"))?;
-            remove_empty(&empty_logs)?;
+            remove_empty(path)?;
             part.commit()?;
             got
         }
@@ -223,7 +230,9 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             } else {
                 format!("The {} may be half restored", word_of(&plan, &target))
             };
-            remove_empty(&empty_logs)?;
+            if let Target::Path(path) = target_kind {
+                remove_empty(path)?;
+            }
             feed(cx, drive, &key, &secret, spec, &left)?
         }
         (Target::Database { .. }, Sink::File) => {
@@ -240,6 +249,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "target": target,
             "backup": report.path,
             "made": report.meta.created,
+            "host": report.meta.host,
             "bytes": got.bytes,
             "sha256": got.sha256,
             "tool": tool,
@@ -298,11 +308,11 @@ fn leftovers(target: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Failur
     Ok(empty)
 }
 
-/// Right before the restored file takes the name: a program that still has the old one open goes on
-/// writing into the file it has, and never into one the restored database reads.
-fn remove_empty(logs: &[std::path::PathBuf]) -> Result<(), Failure> {
-    for log in logs {
-        match fs::remove_file(log) {
+/// Right before the restored file takes the name. The look at the start is minutes old by now, so it is
+/// made again: a log that has something in it since stops the restore, and nothing was touched.
+fn remove_empty(target: &std::path::Path) -> Result<(), Failure> {
+    for log in leftovers(target)? {
+        match fs::remove_file(&log) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(Failure::io(&log.display().to_string(), &e));
             }
