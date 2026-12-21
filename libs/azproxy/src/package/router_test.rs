@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
     process::{Child, Command, Stdio},
@@ -31,18 +31,31 @@ impl Server {
             eprintln!("AZL_NO_PHP is set: the router was NOT run");
             return None;
         }
+        // Another test can take the port between the question and the start; that PHP server says that it could not listen.
+        (0..20).find_map(|_| Server::on_a_port(outcome, docroot)).or_else(|| panic!("php -S does not start"))
+    }
+
+    fn on_a_port(outcome: &Outcome, docroot: &str) -> Option<Server> {
         let root = outcome.build_dir.join("app").join(docroot);
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // Without the settings of the build: they name /app, which is the folder in the app runner only.
-        let child = Command::new("php")
+        let mut child = Command::new("php")
             .args(["-n", "-d", "display_errors=1", "-S", &format!("127.0.0.1:{port}"), "-t"])
             .arg(&root)
             .arg(root.join(ROUTER_NAME))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("php is on the machine that tests the router (or AZL_NO_PHP=1 says it is not)");
+        let mut said = BufReader::new(child.stderr.take()?);
         let server = Server { child, port };
+        let mut line = String::new();
+        while said.read_line(&mut line).unwrap_or(0) > 0 && !line.contains(") started") {}
+        if !line.contains(") started") {
+            return None;
+        }
+        // Its log is read to the end, so that it never waits for a reader.
+        std::thread::spawn(move || std::io::copy(&mut said, &mut std::io::sink()));
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
             assert!(started.elapsed() < Duration::from_secs(20), "php -S does not answer");
@@ -79,7 +92,7 @@ fn build(what: &str, files: &[(&str, &str)]) -> (Outcome, impl Sized) {
         history: false,
         private_dir: None,
         filter_repo: false,
-        fix_history: false,
+        allow: &[], fix_history: false,
     };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals, [], "{}", report::text(&outcome));
@@ -294,4 +307,40 @@ fn addresses_that_are_no_files_reach_the_site_without_a_htaccess() {
     if let Some(server) = Server::start(&outcome, "") {
         check(&server, &[("/kontakt.php", 200, "RAN /kontakt.php"), ("/blog/2026/12/hallo", 200, "RAN /blog/index.php"), ("/blog/", 200, "RAN /blog/index.php"), ("/gone", 404, "")]);
     }
+}
+
+#[test]
+fn a_page_with_another_address_is_asked_for_its_script_and_endings_are_one_list() {
+    let (outcome, _repo) = build(
+        "router-page-map",
+        &[
+            (".htaccess", "<Files admin.php>\nDeny from all\n</Files>\n<Files \"*.[Tt][Ss][Vv]\">\nDeny from all\n</Files>\n<FilesMatch \"^(a\\~b|x)\\.txt$\">\nDeny from all\n</FilesMatch>\nRewriteEngine On\nRewriteRule ^verwaltung/?$ admin.php [L]\nRewriteRule ^wir/?$ about.php [L]\n"),
+            ("index.php", SAY),
+            ("admin.php", SAY),
+            ("about.php", SAY),
+            ("a.tsv", "SECRET"),
+            ("lib/a~b.txt", "SECRET"),
+            ("lib/ab.txt", "OPEN"),
+            ("old/a.php8", SAY),
+            ("old/b.pht", SAY),
+            ("src/a.phps", "SECRET <?php"),
+        ],
+    );
+    assert!(outcome.rules.refused.is_empty() && !fs::read_to_string(outcome.build_dir.join("sdt.toml")).unwrap().contains("prefix = \"/old/\""));
+    let Some(server) = Server::start(&outcome, "") else { return };
+    check(
+        &server,
+        &[
+            ("/admin.php", 403, ""),
+            ("/verwaltung", 403, ""),
+            ("/verwaltung/", 403, ""),
+            ("/wir", 200, "RAN /about.php"),
+            ("/a.tsv", 403, ""),
+            ("/lib/a~b.txt", 403, ""),
+            ("/lib/ab.txt", 200, "OPEN"),
+            ("/old/a.php8", 200, "RAN /old/a.php8"),
+            ("/old/b.pht", 200, "RAN /old/b.pht"),
+            ("/src/a.phps", 403, ""),
+        ],
+    );
 }

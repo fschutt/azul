@@ -211,3 +211,34 @@ fn the_stock_text_counts_as_a_whole() {
     };
     assert!(with(stock) && !with("\\.(engine|inc|csv)$") && !with("\\.(engine|inc)$|^list.*"));
 }
+
+#[test]
+fn the_lines_that_usual_sites_have_are_no_refusal() {
+    let wordpress = "# BEGIN WordPress\n<IfModule mod_rewrite.c>\nRewriteEngine On\nRewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]\nRewriteBase /\nRewriteRule ^index\\.php$ - [L]\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . /index.php [L]\n</IfModule>\n# END WordPress\n";
+    let rules = read("/", wordpress);
+    assert_eq!(rules.refused, []);
+    assert_eq!(rules.fronts, [Front { dir: "/".into(), script: "/index.php".into(), param: None }]);
+    for line in [
+        "AddHandler application/x-httpd-ea-php82 .php .php8 .phtml",
+        "<IfModule LiteSpeed>\nCacheLookup on\nRewriteRule .* - [E=Cache-Control:no-cache]\nUnknownLine x\n</IfModule>",
+        "Header set Pragma \"public\"",
+        "Header set X-UA-Compatible \"IE=edge\"",
+        "ForceType text/html",
+        "LimitRequestBody 10485760",
+        "RewriteCond %{HTTP:X-Forwarded-Proto} !https\nRewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]",
+    ] {
+        assert_eq!(read("/", line).refused, [], "{line}");
+    }
+    let rules = read("/wp-content/", "RewriteEngine On\nRewriteCond %{REQUEST_URI} \\.php$ [NC]\nRewriteRule .* - [F]\n");
+    assert_eq!((rules.refused.len(), rules.forbid.as_slice()), (0, &[("/wp-content/".to_string(), "(?i)\\.php$".to_string(), false)][..]));
+    for line in ["RewriteCond %{REQUEST_URI} !\\.php$\nRewriteRule .* - [F]", "RewriteCond %{REQUEST_URI} ^/a\nRewriteRule .* - [F]", "RewriteCond %{HTTP_HOST} ^www\\.\nRewriteRule ^(.*)$ https://a.test/$1 [R=301,L]"] {
+        assert_eq!(read("/", line).refused.len(), 1, "{line}");
+    }
+}
+
+#[test]
+fn a_set_of_signs_in_the_name_of_files() {
+    assert_eq!(glob_regex("*.[Tt][Ss][!0-9]"), "^.*\\.[Tt][Ss][^0-9]$");
+    assert_eq!(glob_regex("a[b"), "^a\\[b$");
+    assert_eq!(glob_regex("[]x]?"), "^[\\]x].$");
+}
