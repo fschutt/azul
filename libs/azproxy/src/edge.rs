@@ -92,6 +92,33 @@ pub fn render_cache(rule: &CacheRule) -> String {
     parts.join(", ")
 }
 
+/// The spellings of `path` (decoded, starting with `/`) that a rule of what is refused is asked about. An app behind the proxy gets the path as
+/// it was sent and takes several spellings for one file: `/a//b`, `/a/./b` and `/x/../a/b` are `/a/b`, a slash at the end changes nothing, and
+/// `/a.php/rest` runs `/a.php`. The path itself is the first; at most three more follow, whatever the path is.
+fn spellings(path: &str) -> Vec<String> {
+    let mut all = vec![path.to_string()];
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let plain = format!("/{}", parts.join("/"));
+    if plain != "/" && matches!(path.rsplit('/').next(), Some("" | "." | "..")) {
+        all.push(format!("{plain}/"));
+    }
+    if let Some(at) = parts.iter().position(|part| part.len() > 4 && part.is_char_boundary(part.len() - 4) && part[part.len() - 4..].eq_ignore_ascii_case(".php")) {
+        all.push(format!("/{}", parts[..=at].join("/")));
+    }
+    all.push(plain);
+    all.dedup();
+    all
+}
+
 impl Rules {
     /// The rules of `meta`. A pattern that cannot be read is left out: the packager refused such a file, so there is none.
     #[must_use]
@@ -119,15 +146,22 @@ impl Rules {
         }
     }
 
-    /// Whether the path is one that only a visitor with a preview link reaches.
+    /// Whether the path is one that only a visitor with a preview link reaches: every spelling of it ([`spellings`]) that is refused is
+    /// refused by `preview_only`.
     #[must_use]
     pub fn preview_only(&self, path: &str) -> bool {
-        self.preview_only.iter().any(|pattern| pattern.matches(path).is_some())
+        let held = |path: &str| self.preview_only.iter().any(|pattern| pattern.matches(path).is_some());
+        let refused: Vec<String> = spellings(path).into_iter().filter(|path| self.refuses(path)).collect();
+        !refused.is_empty() && refused.iter().all(|path| held(path))
     }
 
-    /// Whether the path is one that the version refuses to give.
+    /// Whether the path is one that the version refuses to give, in any of its spellings ([`spellings`]).
     #[must_use]
     pub fn denies(&self, path: &str) -> bool {
+        !self.deny.is_empty() && spellings(path).iter().any(|path| self.refuses(path))
+    }
+
+    fn refuses(&self, path: &str) -> bool {
         self.deny.iter().any(|pattern| pattern.matches(path).is_some())
     }
 

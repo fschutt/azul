@@ -37,6 +37,31 @@ fn a_denied_path_is_the_one_a_rule_names() {
     assert!(!rules_of("").has_first_rules());
 }
 
+/// An app takes `//`, `/./`, `/x/../`, a slash at the end and a rest behind a script for the same file, so a rule holds for them too.
+#[test]
+fn a_denied_path_is_denied_in_every_spelling_an_app_understands() {
+    let options = Options { mode: Mode::Author, program_version: PROGRAM.to_string() };
+    let mut meta = sitemeta::parse(&authored(""), &options, &SdtLimits::default()).unwrap();
+    meta.routes.deny = vec!["/xmlrpc.php".to_string(), "/wp-admin/includes/*".to_string(), "*.inc".to_string(), "/update.php".to_string()];
+    meta.routes.preview_only = vec!["/wp-admin/install.php".to_string(), "/wp-admin/includes/step.php".to_string()];
+    let rules = Rules::of(&meta);
+    for path in [
+        "/xmlrpc.php", "/./xmlrpc.php", "/x/../xmlrpc.php", "/../xmlrpc.php", "/xmlrpc.php/", "/xmlrpc.php/x", "/xmlrpc.php//x/.", "/a/..//xmlrpc.php/b.php",
+        "/wp-admin//includes/a.php", "/wp-admin/./includes/a.php", "/wp-admin/x/../includes/a.php", "/wp-admin/includes/", "/lib/db.inc/", "/lib/db.inc/.",
+        "/wp-admin//install.php", "/wp-admin/install.php/x", "/update.php/selection",
+    ] {
+        assert!(rules.denies(path), "{path}");
+    }
+    for path in ["/", "//", "/.", "/index.php", "/index.php/news/1", "/wp-admin/", "/wp-admin//index.php", "/xmlrpc.phpx", "/xmlrpc", "/a/xmlrpc.php", "/ä.php/ö", "/\u{e4}php", "/.well-known/x"] {
+        assert!(!rules.denies(path) && !rules.preview_only(path), "{path}");
+    }
+    // A preview link opens the same path in every spelling, and nothing that a `deny` refuses.
+    assert!(rules.preview_only("/wp-admin/install.php") && rules.preview_only("/wp-admin//install.php") && rules.preview_only("/wp-admin/install.php/"));
+    assert!(!rules.preview_only("/xmlrpc.php") && !rules.preview_only("/wp-admin/install.php/../../xmlrpc.php"));
+    assert!(rules.preview_only("/wp-admin/includes/step.php"), "a path that both lists name is open with the link, as before");
+    assert!(spellings(&"/a.php".repeat(5000)).len() <= 4);
+}
+
 #[test]
 fn a_redirect_fills_in_the_star_and_the_names_and_keeps_the_query() {
     let rules = rules_of("\n[[redirect]]\nfrom = \"/old/*\"\nto = \"/new/*\"\nstatus = 301\n\n[[redirect]]\nfrom = \"/blog/:slug\"\nto = \"/posts/:slug/\"\nstatus = 308\n\n[[redirect]]\nfrom = \"/away\"\nto = \"https://other.example.org/\"\nstatus = 302\n");

@@ -580,6 +580,13 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
     assert!(stranger.starts_with("HTTP/1.1 403"), "{stranger}");
     assert!(get("Cookie: azp-preview=tok2\r\n").starts_with("HTTP/1.1 403"), "a token of no grant");
     assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+    for path in ["/wp-admin//install.php", "/./wp-admin/install.php", "/%2e/xmlrpc.php", "/xmlrpc.php/x", "/wp-admin%2f%2finstall.php"] {
+        let answer = talk(addr, &format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 403"), "{path}: {answer}");
+        let answer = talk(addr, &format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        assert!(!answer.starts_with("HTTP/1.1 200"), "{path}: {answer}");
+    }
+    assert!(fake.seen().is_empty(), "another spelling is the same path: {:?}", fake.seen());
     let owner = get("Cookie: azp-preview=tok1\r\n");
     assert!(owner.starts_with("HTTP/1.1 200") && owner.ends_with("app says hi"), "{owner}");
     assert_eq!(fake.seen().len(), 1);
