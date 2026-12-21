@@ -95,9 +95,12 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
 /// The scene has a folder of its own, and no key is left in it from an earlier look.
 pub(crate) fn start(ws: &mut Ws, name: &str, role: Role) {
     reset(ws, admin_model::sample());
-    ws.dir = scratch().join(format!("vm-{name}"));
-    // a key left by an earlier look at the same scene would not belong to a new order
+    // a folder of the scene and of the thread that shows it: scenes shown at the same time (the tests of one process) pin their
+    // servers' keys into known_hosts, and a key of another scene's web would make this server's key a changed one
+    ws.dir = scratch().join(format!("vm-{name}-{:?}", std::thread::current().id()));
+    // a key left by an earlier look at the same scene would not belong to a new order, nor would the host key it pinned
     let _gone = std::fs::remove_file(ws.dir.join(PENDING_FILE));
+    let _gone = std::fs::remove_file(ws.known_hosts());
     ws.vm.role = role;
     ws.open_section(Section::Servers);
     ws.tab = Section::Servers.views().iter().position(|view| *view == View::Order).unwrap_or(0);
