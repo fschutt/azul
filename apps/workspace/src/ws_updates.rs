@@ -48,6 +48,11 @@ fn button(label: &str, id: &str, data: RefAny, cb: ButtonOnClickCallbackType, ki
     b.dom().with_id(s(id))
 }
 
+/// Whether Install apps waits for other work. An install that is on its way holds nothing: the same button shows it again.
+pub(crate) fn install_waits(m: &Manager) -> bool {
+    m.busy && !crate::wizard::installs(&m.wizard)
+}
+
 /// The Apps view: the buttons for every app, then a card per installed app.
 pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
     let pending = apps::updatable_count(m);
@@ -72,7 +77,7 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
     ];
     // more apps can be installed at any time; an empty list has the button in its card
     if crate::can_install(m) && !m.apps.is_empty() {
-        let held = if m.busy { t("azworkspace-busy") } else { String::new() };
+        let held = if install_waits(m) { t("azworkspace-busy") } else { String::new() };
         buttons.push(button(&t("azworkspace-install-start"), "workspace-install-start", app.clone(), crate::ws_overview::on_install, ButtonType::Default, &held));
     }
     let mut children = vec![controls(buttons)];
