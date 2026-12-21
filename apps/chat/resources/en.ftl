@@ -276,7 +276,6 @@ azchat-voice-drop = Discard the recording
 azchat-voice-play = Play
 azchat-voice-stop = Stop
 azchat-voice-refused = The microphone is not allowed. Allow it in the system settings.
-azchat-voice-no-encoder = Voice messages need a sound encoder that this system lacks.
 azchat-voice-longest = A voice message is a minute long at most.
 azchat-set-face = Picture
 azchat-face-pick = Choose

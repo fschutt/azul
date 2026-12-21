@@ -60,7 +60,13 @@ fn item(app: &RefAny, face: Dom, name: &str, id: AzString, action: Action, on: b
         parts.push(div(if on { "c-mark tall" } else { "c-mark" }, Vec::new()));
     }
     if let Some(number) = count(unread.1) {
-        parts.push(div("c-railcount", vec![number]));
+        // as wide as its figures: a box that hangs on one side of its place takes all the room there is
+        let width = match unread.1 {
+            0..=9 => 22,
+            10..=99 => 28,
+            _ => 36,
+        };
+        parts.push(div("c-railcount", vec![number]).with_css(format!("width: {width}px;")));
     }
     div("c-railrow", parts)
 }

@@ -74,7 +74,6 @@ pub(crate) enum Action {
     /// The team no longer has this channel (a text or a voice channel, its room).
     RemoveChannel(String),
     ToggleMute,
-    TogglePin,
     /// The same for a conversation of the column.
     MuteRow(String),
     PinRow(String),
@@ -211,6 +210,43 @@ pub(crate) extern "C" fn on_message_action(mut data: RefAny, mut info: CallbackI
         return Update::DoNothing;
     };
     ui::with_app(&mut app, &mut info, |s, info, app| run_message(s, info, app, &id, action))
+}
+
+/// A key on a message of the list: Up and Down go to the one before and after it, Enter opens what can be done with it.
+pub(crate) extern "C" fn on_row_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    use azul::dom::VirtualKeyCode as K;
+    let Some((mut app, id)) = data.downcast_ref::<MsgRef>().map(|r| (r.app.clone(), r.id.clone())) else {
+        return Update::DoNothing;
+    };
+    let held = info.get_key_modifiers();
+    if held.alt || held.primary_down() {
+        return Update::DoNothing;
+    }
+    match info.get_current_keyboard_state().current_virtual_keycode.into_option() {
+        Some(key @ (K::Up | K::Down)) => {
+            info.prevent_default();
+            ui::with_app_if(&mut app, &mut info, |s, _info, _| step_message(s, &id, key == K::Down))
+        }
+        Some(K::Return | K::NumpadEnter) => ui::with_app(&mut app, &mut info, |s, info, app| run_message(s, info, app, &id, MsgAction::More)),
+        _ => Update::DoNothing,
+    }
+}
+
+/// The keys go from message `id` of the list to the next (or the one before). Whether there is one.
+fn step_message(s: &mut ChatApp, id: &str, forward: bool) -> bool {
+    let to = s.current_log().and_then(|l| {
+        let rows = l.top_level(limits::MAX_LISTED);
+        let at = rows.iter().rposition(|m| m.id == id)?;
+        let to = if forward { at + 1 } else { at.checked_sub(1)? };
+        rows.get(to).map(|m| (to, m.id.clone()))
+    });
+    let Some((row, id)) = to else { return false };
+    s.lit = Some(id);
+    s.focus = Some(ids::message_row(row));
+    if !(s.win.first..s.win.end).contains(&row) {
+        go_to_row(s, row, ScrollTo::Row(row));
+    }
+    true
 }
 
 /// Runs `action` on the app `data`.
@@ -352,11 +388,6 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         Action::ToggleMute => {
             if let Some(id) = s.current.clone() {
                 mute(s, &id);
-            }
-        }
-        Action::TogglePin => {
-            if let Some(id) = s.current.clone() {
-                pin(s, &id);
             }
         }
         Action::MuteRow(id) => {
@@ -974,6 +1005,7 @@ pub(crate) fn send_draft(s: &mut ChatApp) {
             s.draft.clear();
             s.quote = None;
             s.fields_changed = true;
+            s.focus = Some(ids::COMPOSER_FIELD);
         }
         s.mark_read();
     }

@@ -1,9 +1,9 @@
-//! Voice messages at work: the microphone into Opus packets while the person records, and a message out of the speaker. The file and
+//! Voice messages at work: the microphone into a recording while the person speaks, and a message out of the speaker. The file and
 //! the picture are `voice.rs`. While something is recorded the composer mounts azul's `MicrophoneWidget` (`microphone`), so the
 //! microphone is open for exactly that long.
 
 use azul::{
-    audio::{AudioConfig, AudioDecoder, AudioEncoder, AudioFrame, AudioPlayer},
+    audio::{AudioConfig, AudioFrame, AudioPlayer},
     callbacks::{TimerCallbackInfo, TimerCallbackReturn},
     misc::{Capability, PermissionState},
     prelude::*,
@@ -13,7 +13,7 @@ use azul::{
     widgets::{MicrophoneWidget, Waveform},
 };
 use azul_appkit::l10n::t;
-use azul_room_core::entry::{Attachment, Entry, MAX_INLINE_BYTES};
+use azul_room_core::entry::{Attachment, Entry};
 
 use crate::{
     ui::{self, ChatApp},
@@ -28,39 +28,23 @@ const MIN_MS: u64 = 500;
 /// A recording.
 #[derive(Default)]
 pub(crate) struct Recording {
-    encoder: Option<(u32, AudioEncoder)>,
-    packets: Vec<Vec<u8>>,
-    bytes: usize,
+    intake: voice::Intake,
+    samples: Vec<i16>,
     /// The loudest sample of each chunk the microphone gave.
     pub levels: Vec<f32>,
-    /// The encoder does not open here.
-    failed: bool,
 }
 
 impl Recording {
     pub(crate) fn length_ms(&self) -> u64 {
-        voice::length_ms(self.packets.len())
+        voice::length_ms(self.samples.len())
     }
 
     /// Takes a chunk of the microphone in. False once the message is as long as one may be.
     pub(crate) fn take(&mut self, frame: &AudioFrame) -> bool {
-        let channels = usize::from(frame.channels.max(1));
-        let mono: Vec<f32> = frame.samples.as_slice().chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32).collect();
-        self.levels.push(mono.iter().fold(0.0_f32, |a, s| a.max(s.abs())));
-        if self.encoder.as_ref().is_none_or(|(rate, _)| *rate != frame.sample_rate) {
-            let encoder = AudioEncoder::create(AudioConfig { sample_rate: frame.sample_rate, channels: 1 }, voice::KBPS);
-            self.failed = !encoder.is_open();
-            self.encoder = Some((frame.sample_rate, encoder));
-        }
-        if let Some((_, encoder)) = self.encoder.as_mut().filter(|_| !self.failed) {
-            if encoder.encode(AudioFrame { sample_rate: frame.sample_rate, channels: 1, samples: F32Vec::from(mono) }) {
-                while let Some(packet) = encoder.recv_packet().into_option() {
-                    self.bytes += packet.as_slice().len() + 1;
-                    self.packets.push(packet.as_slice().to_vec());
-                }
-            }
-        }
-        self.length_ms() < voice::MAX_MS && self.bytes < MAX_INLINE_BYTES - 16 * 1024
+        let samples = frame.samples.as_slice();
+        self.levels.push(samples.iter().fold(0.0_f32, |a, s| a.max(s.abs())));
+        self.intake.take(samples, frame.channels, frame.sample_rate, &mut self.samples);
+        self.length_ms() < voice::MAX_MS
     }
 
     /// The message it makes; none when nothing (or next to nothing) was recorded.
@@ -69,9 +53,9 @@ impl Recording {
         if ms < MIN_MS {
             return None;
         }
-        let bytes = voice::write(&self.packets);
+        let bytes = voice::write(&self.samples);
         Some(Attachment {
-            name: String::from("voice.ogg"),
+            name: String::from("voice.wav"),
             size: bytes.len() as u64,
             data: azul_pim::data_uri::encode_base64(&bytes),
             ms: ms as u32,
@@ -131,7 +115,7 @@ pub(crate) fn start(s: &mut ChatApp, info: &mut CallbackInfo) {
 
 /// The microphone while something is recorded: a capture widget with no picture.
 pub(crate) fn microphone(app: &RefAny) -> Dom {
-    MicrophoneWidget::create(AudioConfig { sample_rate: voice::RATE, channels: 1 })
+    MicrophoneWidget::create(AudioConfig { sample_rate: 48_000, channels: 1 })
         .with_on_frame(app.clone(), on_frame)
         .dom()
         .with_css("width: 1px; height: 1px; overflow: hidden;")
@@ -144,11 +128,6 @@ extern "C" fn on_frame(mut data: RefAny, mut info: CallbackInfo, frame: AudioFra
     let Some(recording) = s.voice.recording.as_mut() else { return Update::DoNothing };
     let before = recording.length_ms() / TICK_MS;
     let goes_on = recording.take(&frame);
-    if recording.failed {
-        s.voice.drop_recording();
-        s.notice = t("azchat-voice-no-encoder");
-        return Update::RefreshDom;
-    }
     if !goes_on {
         send(s);
         s.notice = t("azchat-voice-longest");
@@ -174,20 +153,11 @@ pub(crate) fn send(s: &mut ChatApp) {
     }
 }
 
-/// The sound of a voice message as a WAV file: every platform's player takes it.
+/// The sound of a voice message as a plain WAV file: every system's player takes it.
 fn sound_of(file: &Attachment) -> Option<Vec<u8>> {
-    let packets = voice::read(&azul_pim::data_uri::decode_base64(&file.data)?)?;
-    let mut decoder = AudioDecoder::create(AudioConfig { sample_rate: voice::RATE, channels: 1 });
-    if !decoder.is_open() {
-        return None;
-    }
-    let mut samples: Vec<f32> = Vec::with_capacity(packets.len() * 960);
-    for packet in packets {
-        if let Some(frame) = decoder.decode(U8Vec::from(packet)).into_option() {
-            samples.extend_from_slice(frame.samples.as_slice());
-        }
-    }
-    (!samples.is_empty()).then(|| Waveform::encode_wav(F32Vec::from(samples), voice::RATE, 1).as_slice().to_vec())
+    let (samples, rate) = voice::read(&azul_pim::data_uri::decode_base64(&file.data)?)?;
+    let samples: Vec<f32> = samples.into_iter().map(|s| f32::from(s) / 32_768.0).collect();
+    Some(Waveform::encode_wav(F32Vec::from(samples), rate, 1).as_slice().to_vec())
 }
 
 /// A voice message plays; one that plays already stops.
@@ -223,18 +193,19 @@ extern "C" fn on_tick(mut data: RefAny, _info: TimerCallbackInfo) -> TimerCallba
     TimerCallbackReturn::continue_and_refresh_dom()
 }
 
-/// A recording made without a microphone (the scenarios): `ms` of a tone that swells, through the same encoder.
+/// A recording made without a microphone (the scenarios): `ms` of a tone that swells, through the same path.
 pub(crate) fn sample_recording(ms: u64) -> Recording {
+    const MIC_RATE: u32 = 48_000;
     let mut recording = Recording::default();
-    let chunk = (voice::RATE / 50) as usize;
+    let chunk = (MIC_RATE / 50) as usize;
     for i in 0..(ms / 20) as usize {
         let samples: Vec<f32> = (0..chunk)
             .map(|n| {
-                let at = (i * chunk + n) as f32 / voice::RATE as f32;
+                let at = (i * chunk + n) as f32 / MIC_RATE as f32;
                 (at * 220.0 * std::f32::consts::TAU).sin() * 0.5 * (at * 5.0).sin().abs()
             })
             .collect();
-        if !recording.take(&AudioFrame { sample_rate: voice::RATE, channels: 1, samples: F32Vec::from(samples) }) {
+        if !recording.take(&AudioFrame { sample_rate: MIC_RATE, channels: 1, samples: F32Vec::from(samples) }) {
             break;
         }
     }

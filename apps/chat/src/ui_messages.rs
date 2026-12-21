@@ -297,9 +297,13 @@ pub(crate) fn message(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: 
     let id = if thread { ids::thread_row(index) } else { ids::message_row(index) };
     let mut row = div(&class, parts).with_id(id).with_accessibility_info(AccessibilityInfo::named(spoken(s, m, &name), AccessibilityRole::ListItem));
     if live {
+        let last = || s.current_log().and_then(|l| l.latest()).is_some_and(|last| last.id == m.id);
+        let lit = !thread && s.lit.as_deref().map_or_else(last, |lit| lit == m.id);
         let more = actions::msg_ref(app, &m.id, MsgAction::More);
         row = row
-            .with_tab_index(TabIndex::Auto)
+            // the list is one stop of the Tab key: the message the keys are on (`actions::on_row_key`), the last one at first
+            .with_tab_index(if lit { TabIndex::Auto } else { TabIndex::NoKeyboardFocus })
+            .with_callback(Events::Focus(FocusEventFilter::VirtualKeyDown), more.clone(), actions::on_row_key)
             .with_callback(Events::Hover(HoverEventFilter::RightMouseUp), more.clone(), actions::on_message_action)
             .with_callback(Events::Hover(HoverEventFilter::LongPress), more, actions::on_message_action);
     }

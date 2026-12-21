@@ -7,7 +7,7 @@ use azul_appkit::{
     l10n::label,
 };
 
-use crate::ui::ChatApp;
+use crate::{look::LETTERS, ui::ChatApp};
 
 /// The ink of what is typed and of the hint, by the mode.
 fn inks(dark: bool) -> (&'static str, &'static str) {
@@ -21,7 +21,7 @@ fn inks(dark: bool) -> (&'static str, &'static str) {
 const BARE: &str = "background: transparent; border: none; box-shadow: none; outline: none; padding: 0px; margin: 0px; cursor: text;";
 
 fn letters(ink: &str, rem: f32) -> String {
-    format!("font-family: system:ui; font-size: {rem}rem; color: {ink}; line-height: 1.375;")
+    format!("font-family: {LETTERS}; font-size: {rem}rem; color: {ink}; line-height: 1.375;")
 }
 
 /// A field of one line.

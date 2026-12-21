@@ -12,8 +12,6 @@ pub(crate) enum MenuOf {
     Team,
     /// The plus of the rail.
     Add,
-    /// The plus of the home column.
-    AddHome,
     /// A conversation of the column, by its id.
     Row(String),
     /// A voice channel of the team that is shown, by its room.

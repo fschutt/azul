@@ -71,7 +71,7 @@ fn row(app: &RefAny, item: Item) -> Dom {
 /// The rows of a menu, in groups.
 fn items(s: &ChatApp, of: &MenuOf) -> Vec<Vec<Item>> {
     match of {
-        MenuOf::Add | MenuOf::AddHome => vec![vec![
+        MenuOf::Add => vec![vec![
             item("group", "azchat-new-team", Action::New(NewKind::Team)),
             item("link", "azchat-join-by-link", Action::JoinByLink),
             item("chat_bubble", "azchat-new-message", Action::New(NewKind::Message)),

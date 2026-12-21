@@ -228,6 +228,8 @@ pub struct ChatApp {
     pub thread: Option<String>,
     /// The message the list jumped to: it is lit.
     pub hit: Option<String>,
+    /// The message the keys are on; none: the last one.
+    pub(crate) lit: Option<String>,
     /// The message the composer's text answers (it is quoted).
     pub quote: Option<String>,
     /// The team whose channels are listed; none for the direct messages.
@@ -413,6 +415,7 @@ impl ChatApp {
             current: None,
             thread: None,
             hit: None,
+            lit: None,
             quote: None,
             team: None,
             last_open: HashMap::new(),
@@ -592,6 +595,7 @@ impl ChatApp {
         self.current = Some(id.to_string());
         self.reading = Reading::Conversation;
         self.hit = None;
+        self.lit = None;
         self.quote = None;
         self.over = Over::Nothing;
         self.side = Side::People;

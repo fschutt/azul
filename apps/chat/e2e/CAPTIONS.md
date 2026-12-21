@@ -1,7 +1,7 @@
 # AzChat's scenario pictures
 
 One line per picture, in the order a file takes them. The run keeps the pictures of a file in one folder per file and the log of the run has the same caption in its `SHOT` line.
-A file whose name holds `_phone_` runs with `AZCHAT_FORM=phone` (412 x 915). The sample is the same every time: its time is fixed.
+A file whose name holds `_phone_` runs with `AZCHAT_FORM=phone` (411 x 915, a Pixel 8). The sample is the same every time: its time is fixed.
 
 ## chat_desktop_first_look
 
@@ -132,7 +132,7 @@ The menu of the person leads to the storage and the backup: where the chats are,
 
 ## chat_phone_first_look
 
-AzChat on a phone (412 x 915): the messages have the whole width; the teams and the channels are a drawer from the left, the people one from the right.
+AzChat on a phone (411 x 915, a Pixel 8): the messages have the whole width; the teams and the channels are a drawer from the left, the people one from the right.
 
 1. #general on a phone
 2. The drawer: the teams and the channels

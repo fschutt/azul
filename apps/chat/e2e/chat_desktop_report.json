@@ -42,6 +42,24 @@
         "op": "wait_frame"
       },
       {
+        "op": "mouse_move",
+        "x": 600,
+        "y": 612
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "click",
         "selector": "#__azchat_more-13"
       },

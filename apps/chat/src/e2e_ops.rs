@@ -82,7 +82,7 @@ static OPS: [Op; 9] = [
     Op {
         name: RECORD,
         summary: "a voice message is being recorded",
-        description: "ms: how long it is so far. A tone stands in the microphone's place, through the same encoder.",
+        description: "ms: how long it is so far. A tone stands in the microphone's place, through the same path.",
         args: r#"[{"name":"ms","type":"number"}]"#,
     },
     Op {

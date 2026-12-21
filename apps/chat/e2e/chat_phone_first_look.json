@@ -1,7 +1,7 @@
 [
   {
     "name": "azchat_phone_the_messages_the_drawer_and_the_people",
-    "description": "AzChat on a phone (412 x 915): the messages have the whole width; the teams and the channels are a drawer from the left, the people one from the right.",
+    "description": "AzChat on a phone (411 x 915, a Pixel 8): the messages have the whole width; the teams and the channels are a drawer from the left, the people one from the right.",
     "only_on": [
       "linux",
       "windows",
@@ -10,8 +10,12 @@
     "steps": [
       {
         "op": "resize",
-        "width": 412,
+        "width": 411,
         "height": 915
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
       },
       {
         "op": "set_mode",

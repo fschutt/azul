@@ -236,7 +236,7 @@ pub fn sample(now_ms: u64) -> Sample {
     w.put("dev-elif", 2, quoting);
     w.say("dev-elif", 0, "They are in Design/Start.");
     let mut voice = Entry::message("", None, 0);
-    voice.files = vec![Attachment { name: "voice.ogg".to_string(), size: 61_000, ms: 42_000, wave: WAVE.to_string(), ..Attachment::default() }];
+    voice.files = vec![Attachment { name: "voice.wav".to_string(), size: 61_000, ms: 42_000, wave: WAVE.to_string(), ..Attachment::default() }];
     w.put("dev-noor", 21, voice);
     let m = w.mention("dev-anna", 18, "@Felix can you review the sizes before lunch?", &[ME]);
     w.react("dev-chiara", &m, "eyes");

@@ -3,7 +3,7 @@
 //!
 //! The sizes of the text are in `rem` (the person's text size counts), the sizes of boxes in px.
 
-use azul::{css::Css, dom::AccessibilityRole, image::ImageRef, prelude::*, str::String as AzString};
+use azul::{css::Css, dom::{AccessibilityInfo, AccessibilityRole}, image::ImageRef, prelude::*, str::String as AzString};
 use azul_appkit::{
     l10n::t,
     pieces::{clickable_as, text},
@@ -91,6 +91,10 @@ static LIGHT: Palette = Palette {
     shadow: "rgba(20, 22, 28, 0.20)",
 };
 
+/// The letters of the window: a plain sans, the one the system is drawn in where it has a name.
+pub(crate) const LETTERS: &str = "\"SF Pro Text\", \"Segoe UI Variable Text\", \"Segoe UI\", Roboto, Cantarell, Ubuntu, \"Noto Sans\", \
+                                 \"Helvetica Neue\", \"DejaVu Sans\", sans-serif";
+
 /// How many colours names have ([`tone_of`]).
 const TONES: usize = 8;
 /// A name's colour in the dark and in the light mode, and the face behind initials.
@@ -108,8 +112,9 @@ static TONE: [(&str, &str, &str); TONES] = [
 /// The colour of a person: the same for the same device on every computer.
 #[must_use]
 pub(crate) fn tone_of(device: &str) -> usize {
-    let sum = device.bytes().fold(5_381_u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
-    sum as usize % TONES
+    // FNV-1a; its middle bits, which differ for ids that differ in one letter
+    let sum = device.bytes().fold(2_166_136_261_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
+    (sum >> 19) as usize % TONES
 }
 
 /// The window's stylesheet in the dark or the light mode.
@@ -122,7 +127,8 @@ pub(crate) fn sheet(dark: bool) -> Css {
 fn sheet_text(dark: bool) -> String {
     let p = if dark { &DARK } else { &LIGHT };
     let mut out = String::with_capacity(SHEET.len() + 4_096);
-    let colours: [(&str, &str); 22] = [
+    let colours: [(&str, &str); 23] = [
+        ("letters", LETTERS),
         ("rail", p.rail),
         ("column", p.column),
         ("main", p.main),
@@ -166,7 +172,7 @@ fn sheet_text(dark: bool) -> String {
 /// The stylesheet. A class that begins with `p-` is a phone's.
 const SHEET: &str = r"
 .c-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; background: $rail; color: $ink;
-  font-family: system:ui; font-size: 0.9375rem; line-height: 1.375; position: relative; }
+  font-family: $letters; font-size: 0.9375rem; line-height: 1.375; position: relative; }
 .c-bar { display: flex; flex-direction: row; align-items: center; justify-content: center; flex-shrink: 0;
   font-size: 0.8125rem; font-weight: 600; color: $muted; background: $rail; }
 .c-barface { width: 18px; height: 18px; border-radius: 5px; margin-right: 8px; font-size: 0.5625rem; }
@@ -187,7 +193,7 @@ const SHEET: &str = r"
   font-weight: 600; overflow: hidden; }
 .c-faceimg { width: 100%; height: 100%; border-radius: 50%; }
 .c-facebox { position: relative; flex-shrink: 0; }
-.c-dot { position: absolute; right: -2px; bottom: -2px; width: 14px; height: 14px; border-radius: 50%; border: 3px solid $column;
+.c-dot { position: absolute; right: -2px; bottom: -2px; width: 13px; height: 13px; box-sizing: border-box; border-radius: 50%; border: 2px solid $column;
   background: $grey; }
 .c-dot.on { background: $green; }
 .c-dot.pane { border-color: $pane; }
@@ -195,7 +201,7 @@ const SHEET: &str = r"
   padding: 0px 5px; background: $red; color: #ffffff; font-size: 0.6875rem; font-weight: 700; flex-shrink: 0; }
 
 .c-rail { display: flex; flex-direction: column; align-items: center; width: 68px; flex-shrink: 0; overflow-y: auto; padding: 4px 0px 12px 0px;
-  background: $rail; }
+  background: $rail; scrollbar-width: none; }
 .c-railrow { display: flex; flex-direction: row; align-items: center; position: relative; width: 68px; height: 52px; flex-shrink: 0;
   justify-content: center; }
 .c-mark { position: absolute; left: 0px; top: 22px; width: 4px; height: 8px; border-radius: 0px 4px 4px 0px; background: $strong; }
@@ -209,7 +215,7 @@ const SHEET: &str = r"
 .c-team.home.on { background: $accent; }
 .c-team.home.on .c-ic { color: #ffffff; }
 .c-team.add .c-ic { color: $green; }
-.c-railcount { position: absolute; right: 8px; bottom: 1px; border: 3px solid $rail; border-radius: 12px; }
+.c-railcount { position: absolute; left: 36px; bottom: 1px; height: 22px; box-sizing: border-box; padding: 2px; border-radius: 11px; background: $rail; }
 .c-railline { width: 32px; height: 2px; border-radius: 1px; background: $line; margin: 4px 0px; flex-shrink: 0; }
 
 .c-column { display: flex; flex-direction: column; width: 244px; flex-shrink: 0; min-height: 0px; background: $column; }
@@ -222,7 +228,8 @@ const SHEET: &str = r"
 .c-teamhead.still:hover { background: $column; }
 .c-grow { flex-grow: 1; flex-shrink: 1; min-width: 0px; }
 .c-cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px; }
-.c-chans { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 8px 12px 8px; }
+.c-chans { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 8px 12px 8px;
+  scrollbar-width: thin; scrollbar-color: $picked transparent; }
 .c-jump { display: flex; flex-direction: row; align-items: center; height: 30px; margin: 0px 0px 4px 0px; padding: 0px 8px; border-radius: 6px;
   background: $rail; color: $muted; font-size: 0.8125rem; cursor: pointer; flex-shrink: 0; }
 .c-sect { display: flex; flex-direction: row; align-items: center; height: 28px; margin-top: 10px; padding: 0px 2px 0px 4px; flex-shrink: 0;
@@ -272,7 +279,8 @@ const SHEET: &str = r"
 .c-search .c-ic { font-size: 17px; }
 
 .c-talk { display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: 0px; min-height: 0px; position: relative; }
-.c-list { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 12px 0px 0px 0px; }
+.c-list { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 12px 0px 0px 0px;
+  scrollbar-width: thin; scrollbar-color: $faint transparent; }
 .c-gap { flex-shrink: 0; }
 .c-msg { display: flex; flex-direction: row; align-items: flex-start; position: relative; padding: 2px 20px 2px 16px; min-width: 0px; flex-shrink: 0; }
 .c-msg:hover { background: $hover; }
@@ -312,6 +320,8 @@ const SHEET: &str = r"
   border-radius: 9px; background: $raised; border: 1px solid $line; box-shadow: 0px 2px 8px $shadow; }
 .c-msg:hover .c-tools { display: flex; }
 .c-tools.on { display: flex; }
+.c-msg:focus-visible .c-tools { display: flex; }
+.c-msg:focus-visible { background: $hover; }
 .c-tools .c-ib { width: 30px; height: 28px; }
 .c-pills { display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 4px; }
 .c-pill { display: flex; flex-direction: row; align-items: center; height: 26px; padding: 0px 8px; margin: 0px 4px 4px 0px; border-radius: 13px;
@@ -388,7 +398,8 @@ const SHEET: &str = r"
 .c-pane.wide { width: 380px; background: $main; }
 .c-panehead { display: flex; flex-direction: row; align-items: center; height: 44px; flex-shrink: 0; padding: 0px 8px 0px 16px; font-weight: 700; color: $strong;
   border-bottom: 1px solid $line; }
-.c-panelist { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 8px 12px 8px; }
+.c-panelist { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 8px 12px 8px;
+  scrollbar-width: thin; scrollbar-color: $picked transparent; }
 .c-panelist.flush { padding: 4px 0px 12px 0px; }
 .c-group { padding: 14px 8px 4px 8px; font-size: 0.75rem; font-weight: 600; color: $muted; flex-shrink: 0; }
 .c-person { display: flex; flex-direction: row; align-items: center; height: 42px; padding: 0px 8px; border-radius: 7px; flex-shrink: 0; cursor: pointer; }
@@ -412,7 +423,8 @@ const SHEET: &str = r"
 .c-buttons { display: flex; flex-direction: row; flex-wrap: wrap; }
 .c-buttons .c-btn { margin: 0px 8px 4px 0px; }
 
-.c-page { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 16px 24px 24px 24px; }
+.c-page { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 16px 24px 24px 24px;
+  scrollbar-width: thin; scrollbar-color: $faint transparent; }
 .c-pageform { display: flex; flex-direction: column; width: 100%; max-width: 620px; }
 
 .c-over { position: absolute; left: 0px; top: 0px; width: 100%; height: 100%; }
@@ -434,7 +446,8 @@ const SHEET: &str = r"
 .c-dialogbody { display: flex; flex-direction: column; padding: 8px 20px 20px 20px; min-height: 0px; }
 .c-label { font-size: 0.75rem; font-weight: 700; color: $muted; margin: 10px 0px 6px 0px; }
 .c-input { display: flex; flex-direction: row; align-items: center; min-height: 40px; padding: 0px 10px; border-radius: 8px; background: $field; }
-.c-picklist { display: flex; flex-direction: column; min-height: 0px; max-height: 260px; overflow-y: auto; margin-top: 8px; }
+.c-picklist { display: flex; flex-direction: column; min-height: 0px; max-height: 260px; overflow-y: auto; margin-top: 8px;
+  scrollbar-width: thin; scrollbar-color: $faint transparent; }
 .c-answers { display: flex; flex-direction: row; justify-content: flex-end; margin-top: 18px; }
 .c-answers .c-btn { margin-left: 8px; }
 .c-kinds { display: flex; flex-direction: row; padding: 3px; border-radius: 9px; background: $field; margin-top: 4px; }
@@ -537,7 +550,10 @@ pub(crate) fn face(picture: Option<&ImageRef>, name: &str, device: &str, size: u
     let font = f64::from(size) * 0.4 / 16.0;
     let css = format!("width: {size}px; height: {size}px; font-size: {font:.3}rem;");
     match picture {
-        Some(image) => div("c-face", vec![Dom::create_image(image.clone()).with_class("c-faceimg")]),
+        Some(image) => {
+            let said = AccessibilityInfo::named(name, AccessibilityRole::Graphic);
+            div("c-face", vec![Dom::create_image(image.clone()).with_class("c-faceimg").with_accessibility_info(said)])
+        }
         None => words(&format!("c-face c-bg{}", tone_of(device)), nav::initials(name)),
     }
     .with_css(css)

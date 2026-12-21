@@ -10,8 +10,12 @@
     "steps": [
       {
         "op": "resize",
-        "width": 412,
+        "width": 411,
         "height": 915
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
       },
       {
         "op": "set_mode",

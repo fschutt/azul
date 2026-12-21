@@ -205,7 +205,7 @@ fn talk(s: &ChatApp, app: &RefAny, r: &SpaceRow, i: usize) -> Dom {
 /// The person's own strip: their picture, name and state, the microphone and the sound of calls, the settings.
 pub(crate) fn me(s: &ChatApp, app: &RefAny) -> Dom {
     let name = if s.name.is_empty() { t("azchat-you") } else { s.name.clone() };
-    let linked = s.net.enabled() || s.sample;
+    let linked = s.net.enabled() || s.fixed_now.is_some();
     let state = t(if linked { "azchat-online" } else { "azchat-status-local" });
     let who = div(
         "c-mewho",

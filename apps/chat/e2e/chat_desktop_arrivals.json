@@ -132,7 +132,7 @@
         "x": 560,
         "y": 400,
         "delta_x": 0,
-        "delta_y": -900
+        "delta_y": 900
       },
       {
         "op": "wait_frame"
