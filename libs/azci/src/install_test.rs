@@ -208,6 +208,7 @@ fn store_key_validation_round_trip_and_cli_refusal() {
         port: 2222,
         key: PathBuf::from("store:deploy-0011"),
         control: None,
+        pins: None,
         kex: Default::default(),
     };
     let text = node.to_text();
@@ -530,4 +531,73 @@ fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
     assert_eq!(after.list.devices.len(), 1);
     assert_eq!(after.list.epoch, 3);
     assert!(!home.key_file().exists(), "no node.key created when only founder remains");
+}
+
+fn install_args(bin: &Path, release: &Signing) -> InstallArgs {
+    InstallArgs {
+        ssh: "root@203.0.113.12:2222".to_string(),
+        key: PathBuf::from("store:deploy-0011"),
+        name: Some("box1".to_string()),
+        binary: Some(bin.to_path_buf()),
+        host_key: Some(FP.to_string()),
+        allow_classical_kex: false,
+        release_key: Some(key_hex(release)),
+    }
+}
+
+#[test]
+fn an_install_over_a_working_node_puts_the_old_program_back_when_the_new_one_fails() {
+    let dir = scratch("reinstall");
+    let store_root = dir.join("store");
+    let release = Signing::generate().unwrap();
+    let (bin, _) = write_signed_binary(&dir, "azci-x86_64-unknown-linux-musl", &elf_x86_64(), &release);
+    let args = install_args(&bin, &release);
+    let run = |answers: Vec<WordsOutcome<Output>>| {
+        let (ssh, state) = ScriptedSsh::new(answers);
+        let failed = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
+        let runs = state.lock().unwrap().runs.clone();
+        (failed, runs)
+    };
+    let replaced = || Ok(ok("AZ-PREV=yes\nAZ-STATE=changed\n"));
+
+    // the smoke job fails
+    let (failed, runs) = run(vec![Ok(ok("Linux x86_64\n")), Ok(ok("")), replaced(), Ok(ok("yes\n")), Ok(fail(44, "AZ-ERROR=smoke")), Ok(ok(""))]);
+    assert_eq!(failed.code, "smoke");
+    assert!(failed.message.ends_with("; the old program is back"), "{}", failed.message);
+    assert!(runs.last().unwrap().contains("mv -f azci.prev azci"), "{runs:?}");
+    let script = runs.iter().find(|r| r.contains("AZ-STATE=changed")).unwrap();
+    let (check, keep, swap) = (script.find("__store-check").unwrap(), script.find("ln -f").unwrap(), script.find("mv -f").unwrap());
+    assert!(check < keep && keep < swap, "{script}");
+
+    // Wasmer does not start, and the old program cannot be put back: both are said
+    let (failed, _) = run(vec![Ok(ok("Linux x86_64\n")), Ok(ok("")), replaced(), Ok(ok("")), Ok(fail(1, "no space left")), Ok(fail(1, "read-only"))]);
+    assert!(failed.message.contains("no space left") && failed.message.contains("could not be put back: exit 1: read-only"), "{}", failed.message);
+
+    // a first install has nothing to put back
+    let (failed, runs) = run(vec![Ok(ok("Linux x86_64\n")), Ok(ok("")), Ok(ok("AZ-STATE=changed\n")), Ok(ok("yes\n")), Ok(fail(44, "AZ-ERROR=smoke"))]);
+    assert!(!failed.message.contains("old program"), "{}", failed.message);
+    assert!(!runs.iter().any(|r| r.contains("mv -f azci.prev azci")), "{runs:?}");
+
+    // the new program refuses the folders of the node: nothing was replaced
+    let (failed, _) = run(vec![Ok(ok("Linux x86_64\n")), Ok(ok("")), Ok(fail(42, "chmod 700 ~/.azlin\nAZ-ERROR=store-check"))]);
+    assert_eq!(failed.code, "store-check");
+    assert!(failed.message.contains("chmod 700 ~/.azlin") && failed.message.contains("stays in place"), "{}", failed.message);
+    assert!(!store_root.join("nodes/box1").exists());
+}
+
+#[test]
+fn a_connection_that_drops_after_the_copy_takes_the_stage_folder_away() {
+    let dir = scratch("dropped");
+    let store_root = dir.join("store");
+    let release = Signing::generate().unwrap();
+    let (bin, _) = write_signed_binary(&dir, "azci-x86_64-unknown-linux-musl", &elf_x86_64(), &release);
+    let (ssh, state) = ScriptedSsh::new(vec![
+        Ok(ok("Linux x86_64\n")),
+        Ok(ok("")), // mkdir stage
+        Err(Words::new("azworkspace-ssh-unreachable").arg("host", "203.0.113.12")),
+        Ok(ok("")), // rm -rf stage
+    ]);
+    assert!(run_in_process(&ssh, &store_root, &install_args(&bin, &release), None, &mut |_| true, &mut |_| {}).is_err());
+    let last = state.lock().unwrap().runs.last().cloned().unwrap();
+    assert!(last.starts_with("rm -rf ") && last.contains("/tmp/azlin-stage.azci-"), "{last}");
 }
