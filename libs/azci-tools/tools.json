@@ -233,13 +233,63 @@
     },
     {
       "name": "bash",
-      "version": "1.0.25",
-      "needed_by": "every run: step",
-      "get": "package",
-      "package": "wasmer/bash",
-      "url": "https://cdn.wasmer.io/webcimages/059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1.webc",
-      "sha256": "059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1",
-      "smoke": { "entrypoint": "bash", "args": ["-c", "echo ok $((6 * 7))"], "expect": "ok 42" }
+      "version": "1.0.26",
+      "license": "GPL-3.0-or-later",
+      "needed_by": "every run: step: the shell each guest job starts from (tool_use.rs BASE pins its digest). bash 5.1.16 of github.com/wasix-org/bash at commit fc8096485478055f4fcf31402004fdd8ff6b72b7, built by libs/azci-tools/bash-wasix/build.sh with the current wasix-libc and packed as wasmer/bash with the commands bash and sh. 1.0.25 (the package of the registry) and wasix-bash 1.0.25 hide a failure before the last command of a pipeline",
+      "get": "build",
+      "source": {
+        "url": "https://codeload.github.com/wasix-org/bash/tar.gz/fc8096485478055f4fcf31402004fdd8ff6b72b7",
+        "sha256": "8dc67f0d1dd04fed7f0e2a976b24ca4e915c2ea8216e1742705546780f03db41"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/bash-wasix/patches/0001-nojobs-pipeline-status.patch",
+          "sha384": "2c4943243b7598d1bd8d679e5ffc6fe65c3d866ba3aff9c0c0b4517245d2be64b1acd4a49179b43e34251236da336da9",
+          "upstream": null,
+          "why": "The port builds bash without job control, and nojobs.c kept the status of the last process of a pipeline only: set -o pipefail had no effect and PIPESTATUS was never set from a pipeline, so `false | true` passed. The patch keeps every process of a foreground pipeline, waits for all of them and reports them as the shell with job control does."
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/bash-wasix/build.sh\""
+      ],
+      "binary": "bash.wasm",
+      "manifest": [
+        "[package]",
+        "name = \"wasmer/bash\"",
+        "version = \"1.0.26\"",
+        "description = \"bash 5.1.16 as WebAssembly (WASIX)\"",
+        "license = \"GPL-3.0-or-later\"",
+        "entrypoint = \"bash\"",
+        "",
+        "[dependencies]",
+        "\"wasmer/coreutils\" = \"^1.0.19\"",
+        "",
+        "[[module]]",
+        "name = \"bash\"",
+        "source = \"bash.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"bash\"",
+        "module = \"bash\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"sh\"",
+        "module = \"bash\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "bash",
+        "sh"
+      ],
+      "smoke": {
+        "entrypoint": "bash",
+        "args": [
+          "-c",
+          "set -o pipefail; false | true; echo \"$? ${PIPESTATUS[*]} $((6 * 7))\""
+        ],
+        "expect": "1 1 0 42"
+      }
     },
     {
       "name": "coreutils",
@@ -499,15 +549,8 @@
     },
     {
       "name": "wasix-bash",
-      "version": "1.0.25",
-      "license": "GPL-3.0-or-later",
-      "needed_by": "every run: step, as the shell built with the current wasix-libc, whose exec passes an argument with a line break whole (the registry bash 1.0.25 cuts it); GPL-3.0-or-later, source: github.com/wasix-org/bash commit fc8096485478055f4fcf31402004fdd8ff6b72b7, built by libs/azci-tools/bash-wasix/build.sh",
-      "get": "build",
-      "source": {"url": "https://codeload.github.com/wasix-org/bash/tar.gz/fc8096485478055f4fcf31402004fdd8ff6b72b7", "sha256": "8dc67f0d1dd04fed7f0e2a976b24ca4e915c2ea8216e1742705546780f03db41"},
-      "build": ["bash \"$AZCI_TOOLS_DIR/bash-wasix/build.sh\""],
-      "binary": "bash.wasm",
-      "smoke": {"args": ["-c", "echo ok $((6 * 7)); {self} -c 'printf \"[%s]\\n\" \"$1\"' x \"$(printf 'a\\nb')\""], "expect": "ok 42\n[a\nb]", "mount_self": true},
-      "runs": {"flags": [["--stack-size", "33554432"]], "why": "bash runs its functions on the wasm stack: with the engine's 1 MiB default a recursion of 200 to 400 shell functions ends in \"RuntimeError: call stack exhausted\"; with 8 MiB it reaches 1000 levels, with 32 MiB 3000 like native bash (ticket WASMERARGV; bash's func4.sub needs 201). The engine pin takes the flag (the cargo and rustc profiles of libs/azci/src/profile.rs pass the same); nothing reads this key yet: it moves into the RUNS of profile.rs, or profile.rs reads it, when the store holds run settings"}
+      "get": "no",
+      "why": "Withdrawn on 2026-12-21 (list 2026122103): it hides a failure before the last command of a pipeline (pipefail and PIPESTATUS have no effect). The row bash 1.0.26 is the same source with the fix."
     },
     {
       "name": "diff",
@@ -676,25 +719,8 @@
     },
     {
       "name": "go",
-      "version": "1.25.8",
-      "needed_by": "Go programs (W3 list of 14 Dec 2026)",
-      "get": "package",
-      "package": "icedcoffee/go",
-      "url": "https://cdn.wasmer.io/webcimages/bf26ab855a9791dcf321ef079c1fec59fe46108a3d4edc7a1b06d839d29cd438.webc",
-      "sha256": "bf26ab855a9791dcf321ef079c1fec59fe46108a3d4edc7a1b06d839d29cd438",
-      "commands": ["go"],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/go@1.25.8",
-        "released": "2026-11-23",
-        "license": "BSD-3-Clause",
-        "upstream_version": "1.25.5",
-        "upstream_version_from": "package description",
-        "source_url": "https://go.dev/dl/go1.25.5.src.tar.gz",
-        "source_sha256": "22a5fd0a91efcd28a1b0537106b9959b2804b61f59c3758b51e8e5429c1a954f",
-        "note": "The registry version is 1.25.8; the program reports 1.25.5."
-      },
-      "smoke": {"entrypoint": "go", "args": ["version"], "expect": "go version go1.25.5"}
+      "get": "no",
+      "why": "The registry package icedcoffee/go 1.25.8 (Go 1.25.5) reports failures as success: its standard library gives exit status 0 for every child process, so `go test` prints ok and exits 0 for a test that calls t.Fatal, and `go vet` exits 0 with a finding (run on 2026-12-21, stock Wasmer 7.6.0). A job with go runs on the native lane until the row holds a Go of our own, built from the official source."
     },
 
     {

@@ -712,6 +712,19 @@ def build_c(t):
     apply_patches(t, folders[0])
     env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib", AZCI_TOOLS_DIR=str(HERE))
     run_build_lines(t, folders[0], env)
+    if "manifest" in t:  # a program with our wasmer.toml: a package with one command per name (bash and sh)
+        package = work / "package"
+        if package.exists():
+            shutil.rmtree(package)
+        package.mkdir()
+        shutil.copyfile(folders[0] / t["binary"], package / t["binary"])
+        (package / "wasmer.toml").write_text("\n".join(t["manifest"]) + "\n")
+        fix_times(package)
+        path = OUT / "files" / f"{t['name']}-{t['version']}.webc"
+        ok, log = run([WASMER, "package", "build", "--out", str(path), str(package)])
+        if not ok:
+            raise RuntimeError(f"wasmer package build failed: {log[-1500:]}")
+        return path
     suffix = ".webc" if t["binary"].endswith(".webc") else ".wasm"  # a patched package stays a package
     path = OUT / "files" / f"{t['name']}-{t['version']}{suffix}"
     shutil.copyfile(folders[0] / t["binary"], path)
