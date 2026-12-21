@@ -4091,6 +4091,37 @@
         ],
         "expect": "2026.1 (v0.7.0)"
       }
+    },
+    {
+      "name": "wasix-govulncheck",
+      "version": "1.7.0",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+        }
+      },
+      "needed_by": "Go projects that check their dependencies against the Go vulnerability database as a CI step (1.8 needs Go 1.26)",
+      "why": "It starts `go list` and reads https://vuln.go.dev, or a copy of the database with -db=file://<folder>. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/golang/vuln",
+        "ref": "v1.7.0",
+        "commit": "617f44b718537dccdea1915395650e0529e3b72e"
+      },
+      "go": {
+        "package": "./cmd/govulncheck",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-version"
+        ],
+        "expect": "Scanner: govulncheck"
+      }
     }
   ]
 }
