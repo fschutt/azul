@@ -65,6 +65,9 @@ fetch "$SRC" https://github.com/stalwartlabs/stalwart "$COMMIT" "$VERSION"
 fetch "$TOOL" https://github.com/stalwartlabs/cli "$TOOL_COMMIT" "$CLI"
 # the project's own script takes the code out that is only under its enterprise licence
 python3 -I "$SRC/resources/scripts/ossify.py" "$SRC/crates" > "$WORK/ossify.txt"
+# the schema of the enterprise edition has no licence of its own and nothing reads it any more: it does not go into our source archive
+if grep -rq 'schema/schema\.json' "$SRC/crates"; then die "the code still reads the enterprise schema"; fi
+rm -f "$SRC/resources/schema/schema.json.gz" "$SRC/resources/schema/schema.json.sha256"
 left="$(grep -rlE 'SPDX-License-Identifier: *LicenseRef-SEL *$' "$SRC/crates" || true)"
 [ -z "$left" ] || die "enterprise code is left: $left"
 ! grep -rlE 'SPDX-License-Identifier: *LicenseRef-SEL *$' "$TOOL/src" || die "the CLI holds enterprise code"

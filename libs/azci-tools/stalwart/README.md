@@ -10,7 +10,7 @@ Read on 2026-12-21 in the source of Stalwart 1.3.2 and Stalwart CLI 2.0.1. This 
 
 | File | Licence of what is in it | May it be in our store? |
 |---|---|---|
-| Stalwart, the project's own release file | Built with the feature `enterprise`: 77 source files and the marked parts of 185 more are only under the Stalwart Enterprise License (SELv3). Section 3.3 forbids to redistribute it, 5.4 says it is not open source. | No, not without a written permission of Stalwart Labs S.L. |
+| Stalwart, the project's own release file | Built with the feature `enterprise`: 77 source files and 2506 marked parts of 182 more are only under the Stalwart Enterprise License (SELv3). Section 3.3 forbids to redistribute it, 5.4 says it is not open source. | No, not without a written permission of Stalwart Labs S.L. |
 | Stalwart, built by us without the enterprise code | AGPL-3.0-only (the files are "AGPL-3.0-only OR LicenseRef-SEL"; the Exchange parts are AGPL-3.0-only) | Yes, with the duties below |
 | Stalwart CLI, the project's own release file | Every source file is "AGPL-3.0-only OR LicenseRef-SEL", none is SEL only | Yes, with the duties below |
 
