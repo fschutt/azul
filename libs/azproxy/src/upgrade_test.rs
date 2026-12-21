@@ -227,6 +227,26 @@ fn a_site_that_stops_answering_brings_the_old_programs_back() {
 }
 
 #[test]
+fn a_site_that_the_new_program_does_not_know_counts_as_gone() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "421");
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::RolledBack { why: Why::Site(_), .. }));
+    // a site that asks for a password goes on asking
+    let server = Server::new();
+    server.answers("azproxy 0.2.0", "401");
+    server.answers("azproxy 0.3.0", "403");
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(_)));
+}
+
+#[test]
+fn a_program_that_cannot_ask_the_running_proxy_changes_nothing() {
+    let server = Server::new();
+    fs::remove_file(server.at("codes/azproxy 0.2.0")).unwrap();
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap_err().code, "probe");
+    assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
+}
+
+#[test]
 fn a_site_that_was_down_before_does_not_stop_an_update() {
     let server = Server::new();
     server.answers("azproxy 0.2.0", "503");
