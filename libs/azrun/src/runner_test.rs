@@ -212,6 +212,71 @@ fn a_preview_beside_a_live_version_that_is_still_starting_gets_its_own_copy() {
     runner.shutdown();
 }
 
+/// The persistent folder that a version works on; `None` while the version is not there.
+fn folder_of(runner: &Arc<Runner>, version: u64) -> Option<std::path::PathBuf> {
+    let instance = runner.lookup("blog.test", Some(version)).ok()?;
+    let found = instance.mounts().iter().find(|path| path.persist.is_some()).map(|path| path.host.clone());
+    found
+}
+
+/// The owner looks at version 2 behind its link and lets it go live, or gives it a share: it worked on the copy of the preview from then on, and
+/// what visitors wrote was thrown away with the copy.
+#[test]
+fn a_preview_that_goes_live_or_gets_a_share_starts_anew_on_the_folders_of_the_site() {
+    for way in ["switch", "live", "share"] {
+        let rig = rig(test_limits());
+        let runner = runner(&rig);
+        let first = live_version(&runner, &rig, 1, "");
+        let site = folder_of(&runner, 1).unwrap();
+        std::fs::write(site.join("data.txt"), "live data").unwrap();
+        runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+        runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+        let own = folder_of(&runner, 2).unwrap();
+        assert_ne!(own, site);
+        std::fs::write(own.join("data.txt"), "tried in the preview").unwrap();
+        let view = &runner.state(Some("blog.test")).unwrap()["sites"]["blog.test"]["versions"].clone();
+        assert_eq!((view[0]["own_folders"].as_bool(), view[1]["own_folders"].as_bool()), (Some(false), Some(true)), "{view}");
+        // Said more than once, as the proxy does.
+        for _ in 0..3 {
+            match way {
+                "switch" => drop(runner.switch("blog.test", 2)),
+                "live" => drop(runner.add(plan_full(&rig, 2, Mode::Live, "memory_mb = 64", "", "")).unwrap()),
+                _ => drop(runner.add(plan_full(&rig, 2, Mode::Candidate, "memory_mb = 64", "", "")).unwrap()),
+            }
+        }
+        wait_until("version 2 to work on the folders of the site", || folder_of(&runner, 2).as_ref() == Some(&site));
+        runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+        if way == "share" {
+            assert_eq!(first.state(), State::Ready, "the live version stays");
+        } else {
+            wait_until("version 2 to be live", || runner.state(Some("blog.test")).unwrap()["sites"]["blog.test"]["live"].as_u64() == Some(2));
+        }
+        assert_eq!(std::fs::read_to_string(site.join("data.txt")).unwrap(), "live data", "{way}: the site keeps its data, and not what was tried");
+        wait_until("the copy to be gone", || !own.exists());
+        runner.shutdown();
+    }
+}
+
+/// The other way round: a version that had a share is a preview again (the share is 0, the link is on), and so is the version of an installer
+/// when another one has gone live: neither goes on writing into the site.
+#[test]
+fn a_version_that_is_a_preview_again_leaves_the_folders_of_the_site() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let site = folder_of(&runner, 1).unwrap();
+    runner.add(plan_full(&rig, 2, Mode::Candidate, "memory_mb = 64", "", "")).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    assert_eq!(folder_of(&runner, 2).unwrap(), site);
+    runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    wait_until("version 2 to have folders of its own", || folder_of(&runner, 2).is_some_and(|folder| folder != site));
+    // The live version is never taken from its folders by a call that names it a preview.
+    runner.add(plan_full(&rig, 1, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    assert_eq!(folder_of(&runner, 1).unwrap(), site);
+    assert!(!runner.lookup("blog.test", Some(1)).unwrap().is_stopping());
+    runner.shutdown();
+}
+
 /// Before there is a live version the installer runs behind a preview link, and what it writes is the site.
 #[test]
 fn a_preview_of_a_site_that_was_never_live_works_on_the_folders_that_stay() {

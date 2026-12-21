@@ -116,16 +116,30 @@ impl Runner {
                 sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared { logs, gate }), live: None, had_live: false, wanted_live: None, versions: BTreeMap::new(), schedule: None })
             }
         };
+        // After a start of the runner the live version is announced first and is still starting when its preview comes: it counts as live, or
+        // the preview would work on its database.
+        let has_live = site.had_live || site.live.is_some() || site.wanted_live.is_some();
         if let Some(existing) = site.versions.get(&plan.version) {
             if running(existing) || existing.state() == State::Draining {
                 if existing.plan.dir != plan.dir || existing.plan.relay_socket != plan.relay_socket {
                     return Err(ApiError::new(409, format!("version {} of {} runs from {} and the call names {}: a version number names one set of files", plan.version, plan.site, existing.plan.dir.display(), plan.dir.display())));
+                }
+                // What becomes the site, or gets a share of its visitors, works on the folders of the site, and a preview beside a live version
+                // never does. The folders of a process do not change, so the version starts anew.
+                let own = plan.mode == Mode::Preview && has_live && site.live != Some(plan.version) && site.wanted_live != Some(plan.version);
+                if running(existing) && existing.on_own_folders().is_some_and(|have| have != own) {
+                    let existing = Arc::clone(existing);
+                    self.start_anew(&existing, plan);
+                    return Ok(existing.view());
                 }
                 if plan.mode == Mode::Live {
                     site.wanted_live = Some(plan.version);
                     self.activate_when_ready(&plan.site, plan.version, Arc::clone(existing));
                 }
                 return Ok(existing.view());
+            }
+            if existing.on_own_folders() == Some(true) {
+                mounts::drop_preview(&self.ctx.home, &plan.site, plan.version);
             }
             site.versions.remove(&plan.version);
         }
@@ -139,9 +153,6 @@ impl Runner {
         if site.shared.gate.total() as u64 != plan.run.limits.concurrency && !site.versions.values().any(|instance| running(instance) || instance.state() == State::Draining) {
             site.shared = Arc::new(SiteShared { logs: Arc::clone(&site.shared.logs), gate: Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)) });
         }
-        // After a start of the runner the live version is announced first and is still starting when its preview comes: it counts as live, or
-        // the preview would work on its database.
-        let has_live = site.had_live || site.live.is_some() || site.wanted_live.is_some();
         let paths = mounts::prepare(&self.ctx.home, &plan, has_live, limits.quota_walk_entries).map_err(|text| ApiError::new(500, text))?;
         let (site_name, version, mode) = (plan.site.clone(), plan.version, plan.mode);
         let instance = Instance::start(plan, &self.ctx, &site.shared, paths).map_err(|text| ApiError::new(500, text))?;
@@ -156,6 +167,27 @@ impl Runner {
             self.activate_when_ready(&site_name, version, instance);
         }
         Ok(view)
+    }
+
+    /// Ends the process of a version and starts it again with `plan`, whose mode asks for other folders than the ones it has. The call returns at
+    /// once; a call that comes meanwhile changes nothing.
+    fn start_anew(self: &Arc<Runner>, existing: &Arc<Instance>, plan: Plan) {
+        if existing.is_stopping() {
+            return;
+        }
+        let version = plan.version;
+        existing.logs().line("runner", &format!("v{version} starts anew as {}: a preview and the site do not work on the same folders", plan.mode.word()));
+        existing.stop();
+        let (runner, existing) = (Arc::clone(self), Arc::clone(existing));
+        let wait = Duration::from_secs(self.ctx.limits.kill_after_seconds + 5);
+        let _ = thread::Builder::new().name(format!("azrun-anew-v{version}")).spawn(move || {
+            if !existing.wait_ended(wait) || *locked(&runner.stopped) {
+                return;
+            }
+            if let Err(error) = runner.add(plan) {
+                existing.logs().line("runner", &format!("v{version} did not start anew: {}", error.text));
+            }
+        });
     }
 
     /// A thread that waits for a version announced as live to be healthy, then switches to it.
@@ -195,6 +227,12 @@ impl Runner {
         };
         if instance.state() != State::Ready {
             return Err(ApiError::new(409, format!("version {version} of {site_name} is {}, and a version is switched to when it is ready", instance.state().word())));
+        }
+        // A preview beside a live version works on a copy that is thrown away: as the live version it starts anew on the folders of the site.
+        if instance.on_own_folders() == Some(true) {
+            let mut plan = instance.plan.clone();
+            plan.mode = Mode::Live;
+            return self.add(plan);
         }
         let kill_after = Duration::from_secs(self.ctx.limits.kill_after_seconds);
         let results = jobs::run_all(&instance, &When::BeforeSwitch, kill_after, &|| false);
