@@ -3864,6 +3864,38 @@
         "expect": "Found total 0 errors",
         "mount_source": true
       }
+    },
+    {
+      "name": "wasix-shfmt",
+      "version": "3.13.1",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "ce63850f77649f00d1394045e2794ffb09a5596beabac51c9548edd958845d7c"
+        }
+      },
+      "needed_by": "repositories that check the format of their shell scripts (shfmt -d): shfmt in the engine (3.14 needs Go 1.26)",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/mvdan/sh",
+        "ref": "v3.13.1",
+        "commit": "2f3f5e36d9b0f8f14c998d50aa20a28832205ae8"
+      },
+      "go": {
+        "package": "./cmd/shfmt",
+        "flags": [
+          "-ldflags=-s -w -X main.version=v3.13.1"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-f",
+          "/src/libs/azci-tools/worker"
+        ],
+        "expect": "/src/libs/azci-tools/worker/deploy.sh",
+        "mount_source": true
+      }
     }
   ]
 }
