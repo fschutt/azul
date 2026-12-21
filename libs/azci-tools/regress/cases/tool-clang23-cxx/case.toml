@@ -11,7 +11,7 @@ network = false
 
 [run]
 setup = "printf '#include <stdexcept>\\n#include <vector>\\n#include <print>\\nint main() {\\n  try { throw std::runtime_error(\"boom\"); } catch (const std::exception& e) { std::println(\"throw {} {}\", e.what(), 6 * 7); }\\n  std::vector<int> v{1, 2, 3};\\n  try { (void)v.at(7); } catch (const std::out_of_range&) { std::println(\"at out_of_range ok\"); }\\n}\\n' > t.cpp"
-command = "\"{wasmer}\" run --volume \"$AZCI_TOOL_CLANG23_CXX/sysroot:/sysroot\" --volume \"{work}:/w\" --env PWD=/w \"$AZCI_TOOL_CLANG23_CXX/cc.webc\" --entrypoint clang -- @/sysroot/azci-cxx.rsp -std=c++23 -O2 /w/t.cpp -o /w/t.wasm && out=$(\"{wasmer}\" run t.wasm) && printf '%s\\n' \"$out\" && printf 'HASH %s\\n' \"$(printf '%s\\n' \"$out\" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)\""
+command = "\"{wasmer}\" run --volume \"{work}:/w\" --env PWD=/w \"$AZCI_TOOL_CLANG23_CXX\" --entrypoint clang++ -- -std=c++23 -O2 /w/t.cpp -o /w/t.wasm && out=$(\"{wasmer}\" run t.wasm) && printf '%s\\n' \"$out\" && printf 'HASH %s\\n' \"$(printf '%s\\n' \"$out\" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)\""
 timeout = 300
 
 [pass]

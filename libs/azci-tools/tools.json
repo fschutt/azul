@@ -1599,37 +1599,179 @@
     {
       "name": "clang23-cxx",
       "version": "23.0.1",
-      "needed_by": "C and C++23 inside the engine with exceptions (throw/catch, iostream, std::format, std::print) for WASIX programs: clang 23 of icedcoffee/cc with the exnref-EH sysroot of wasix-libc (TOOLS-LANG, CLANG23EH 2026-12-19)",
+      "license": {
+        "spdx": "Apache-2.0 WITH LLVM-exception AND MIT",
+        "files": "NOTICE of libs/azci-tools/clang23-cxx",
+        "sha256": {
+          "NOTICE": "1ce50a111ca2fe7df5f65bb28703dae53bae4e36ca43174ad2657e0d6bf0bc45"
+        }
+      },
+      "needed_by": "C and C++23 steps inside the engine with exceptions (throw and catch, iostream, std::format, std::print) for WASIX programs: the clang 23 of the registry package icedcoffee/cc 23.0.1 (2026-11-06, clang 23.0.0git) with the exnref sysroot of our wasix-libc line azlin7, put together by libs/azci-tools/clang23-cxx/build.sh into a tree that the package mounts at /clang23. The programs use exnref exceptions, which Wasmer 7.6.0 runs by default",
       "get": "build",
-      "inputs": [
-        "https://cdn.wasmer.io/webcimages/f52622355f58a891cf3df2f61238e89ba98e81a875db18cf251520e59435ca5b.webc sha256 f52622355f58a891cf3df2f61238e89ba98e81a875db18cf251520e59435ca5b (registry icedcoffee/cc 23.0.1, 2026-11-06, clang 23.0.0git)",
-        "https://github.com/wasix-org/wasix-libc/releases/download/v2026-10-02.1/sysroot-exnref-eh.tar.gz sha256 c6fe6b4fd3e9576ed760c83a35f8d38e3d5f29e1b4d2df1af9d065d23278021a (GitHub release asset digest, 2026-10-02)"
+      "source": {
+        "url": "https://cdn.wasmer.io/webcimages/f52622355f58a891cf3df2f61238e89ba98e81a875db18cf251520e59435ca5b.webc",
+        "sha256": "f52622355f58a891cf3df2f61238e89ba98e81a875db18cf251520e59435ca5b",
+        "unpack": false
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/clang23-cxx/build.sh\""
       ],
-      "layout": "clang23-cxx/cc.webc, clang23-cxx/sysroot/ (the exnref-EH sysroot), clang23-cxx/sysroot/azci-cxx.rsp = libs/azci-tools/clang23-cxx/azci-cxx.rsp (the compile and link flags of wasixcc 0.4.7), clang23-cxx/NOTICE",
-      "usage": "wasmer run --volume <tool>/sysroot:/sysroot <tool>/cc.webc --entrypoint clang -- @/sysroot/azci-cxx.rsp -std=c++23 -O2 /w/t.cpp -o /w/t.wasm; the program runs with exnref exceptions, which Wasmer 7.6.0 runs by default (legacy EH is refused)",
-      "license": "LLVM, libc++, libc++abi, libunwind: Apache-2.0 WITH LLVM-exception; wasix-libc (wasi-libc, musl): MIT",
-      "artifact": "clang23-cxx-23.0.1-wasix.tar.gz sha256 11ffd7b4bc53528a7f93b6fe59981a1d54b9462b19b8ed3b91b58575518ed885 (azci-cxx.rsp sha256 a802eb81bf489f119c16fd89447fc26f759d6b54f5200fcdc8f68b5041dbe487)",
+      "wasixcc_pin": "azlin7",
+      "tree": {
+        "top": "clang23"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/clang23\"",
+        "version = \"23.0.1\"",
+        "description = \"clang 23 as WebAssembly with a WASIX sysroot for C++ exceptions: the program of icedcoffee/cc 23.0.1 and wasix-libc v2026-10-02.1 with the patches azlin7\"",
+        "",
+        "[fs]",
+        "\"/clang23\" = \"clang23\"",
+        "",
+        "[[module]]",
+        "name = \"clang\"",
+        "source = \"clang23/bin/clang\"",
+        "",
+        "[[command]]",
+        "name = \"clang\"",
+        "module = \"clang\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"@/clang23/azci-c.rsp\"]",
+        "",
+        "[[command]]",
+        "name = \"clang++\"",
+        "module = \"clang\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"@/clang23/azci-cxx.rsp\"]",
+        "",
+        "[[command]]",
+        "name = \"cc\"",
+        "module = \"clang\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"@/clang23/azci-c.rsp\"]",
+        "",
+        "[[command]]",
+        "name = \"c++\"",
+        "module = \"clang\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"@/clang23/azci-cxx.rsp\"]",
+        "",
+        "[[command]]",
+        "name = \"gcc\"",
+        "module = \"clang\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"@/clang23/azci-c.rsp\"]",
+        "",
+        "[[command]]",
+        "name = \"g++\"",
+        "module = \"clang\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"@/clang23/azci-cxx.rsp\"]"
+      ],
+      "commands": [
+        "clang",
+        "clang++",
+        "cc",
+        "c++",
+        "gcc",
+        "g++"
+      ],
       "smoke": {
-        "note": "hand-written case tool-clang23-cxx: compile throw/catch + std::println in the engine, then run it",
-        "expect": "throw boom 42"
+        "entrypoint": "clang++",
+        "mount_source": true,
+        "args": [
+          "-std=c++23",
+          "-O2",
+          "-c",
+          "/src/libs/azci-tools/clang23-cxx/smoke.cpp",
+          "-o",
+          "/tmp/smoke.o",
+          "-v"
+        ],
+        "expect": "-fwasm-exceptions"
       }
     },
     {
       "name": "lfortran",
       "version": "0.69.0",
-      "needed_by": "Fortran inside the engine: LFortran 0.69.0 as a WASIX program, its own wasm backend writes WASI programs (TOOLS-LANG, LFORTRAN 2026-12-19)",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "LICENSE of the release",
+        "sha256": {
+          "LICENSE": "b692eb7625eb749213c5e2abb64e8ac6b02949848fc453200735f81bbdbeed1b"
+        }
+      },
+      "needed_by": "Fortran steps inside the engine: LFortran 0.69.0 built by libs/azci-tools/lfortran/build.sh into a tree that the package mounts at /lfortran. There is no LLVM inside: lfortran --backend=wasm x.f90 -o x.wasm writes a WASI program with its own wasm backend, which does not know sum() of an array",
       "get": "build",
-      "inputs": [
-        "https://github.com/lfortran/lfortran/releases/download/v0.69.0/lfortran-0.69.0.tar.gz sha256 d403dd190819f03b53ee2a2d0f1bc39e33a95f220fe43eaaa466ecdb5a2f060d (GitHub release asset digest, 2026-11-10)",
-        "libs/azci-tools/lfortran/patches/0001-wasm32-yystype-size.patch, 0002-wasi-whereami.patch",
-        "wasixcc 0.4.7 with the pinned LLVM 21.1.206, binaryen version_134.a and wasix-libc v2026-10-02.1 sysroots (tools-lang/scripts/pin_wasixcc.block); WASIXCC_WASM_OPT_FLAGS=--fpcast-emu; cmake -DWITH_LLVM=no -DWITH_RUNTIME_LIBRARY=yes"
+      "source": {
+        "url": "https://github.com/lfortran/lfortran/releases/download/v0.69.0/lfortran-0.69.0.tar.gz",
+        "sha256": "d403dd190819f03b53ee2a2d0f1bc39e33a95f220fe43eaaa466ecdb5a2f060d"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/lfortran/patches/0001-wasm32-yystype-size.patch",
+          "sha384": "30897e5119be1a1f9b758990270628d2a5ba9eed5a2924a1377cadb202e336fd1a659f87b023b066f12c724498feb8fe",
+          "upstream": "",
+          "why": "a size check of the parser fails with the 32-bit pointers of wasm32"
+        },
+        {
+          "file": "libs/azci-tools/lfortran/patches/0002-wasi-whereami.patch",
+          "sha384": "cd93bd8d0db0ca6a133f58cd5ec30686423b5d110c5a0251b3969be19975666ef0709d4c1b06b4ddab94254caa557d6b",
+          "upstream": "",
+          "why": "the program has no way to ask for its own path in WASIX: it is /lfortran/bin/lfortran, or WAI_EXECUTABLE_PATH"
+        }
       ],
-      "layout": "lfortran/bin/lfortran (wasm), lfortran/LICENSE, lfortran/share/lfortran/runtime-src",
-      "usage": "wasmer run --volume <tool>:/lfortran --volume <dir>:/w <tool>/bin/lfortran -- --backend=wasm /w/x.f90 -o /w/x.wasm, then wasmer run /w/x.wasm; the tree must sit at /lfortran (or set WAI_EXECUTABLE_PATH); no LLVM backend",
-      "license": "BSD-3-Clause",
-      "artifact": "lfortran-0.69.0-wasix-b08174768d2c487a.tar.gz sha256 b08174768d2c487a47782143c0b8a6988fa23b3e174ac599595887bbd464a7d6 (bin/lfortran sha256 abc569573b76b8c07b89d6324d9ffe3a23e41ec8ee8ce533823421cb56ed52f4)",
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/lfortran/build.sh\" configure",
+        "bash \"$AZCI_TOOLS_DIR/lfortran/build.sh\" make",
+        "bash \"$AZCI_TOOLS_DIR/lfortran/build.sh\" install"
+      ],
+      "build_timeout": 7200,
+      "tree": {
+        "top": "lfortran"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/lfortran\"",
+        "version = \"0.69.0\"",
+        "description = \"LFortran 0.69.0 as WebAssembly (WASIX), built from the release of lfortran/lfortran with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/lfortran\" = \"lfortran\"",
+        "",
+        "[[module]]",
+        "name = \"lfortran\"",
+        "source = \"lfortran/bin/lfortran\"",
+        "",
+        "[[command]]",
+        "name = \"lfortran\"",
+        "module = \"lfortran\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "lfortran"
+      ],
       "smoke": {
-        "note": "hand-written case tool-lfortran: compile hello.f90 with the wasm backend in the engine, then run it",
+        "entrypoint": "lfortran",
+        "mount_source": true,
+        "args": [
+          "--show-asr",
+          "--no-color",
+          "/src/libs/azci-tools/lfortran/smoke.f90"
+        ],
         "expect": "hello from fortran"
       }
     },

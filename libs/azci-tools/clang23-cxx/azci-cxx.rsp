@@ -1,8 +1,8 @@
---driver-mode=g++ --target=wasm32-wasi --sysroot=/sysroot
+--driver-mode=g++ --target=wasm32-wasi --sysroot=/clang23/sysroot -resource-dir=/clang23/lib/clang/23 -Wno-unused-command-line-argument
 -matomics -mbulk-memory -mmutable-globals -pthread -mthread-model posix -fno-trapping-math
 -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS
 -fwasm-exceptions -mllvm --wasm-enable-eh -mllvm --wasm-enable-sjlj -mllvm --wasm-use-legacy-eh=false -ftls-model=local-exec
--nostdlib /sysroot/lib/wasm32-wasi/crt1.o -L/sysroot/lib -L/sysroot/lib/wasm32-wasi
+-nostdlib /clang23/sysroot/lib/wasm32-wasi/crt1.o -L/clang23/sysroot/lib -L/clang23/sysroot/lib/wasm32-wasi
 -Wl,--extra-features=atomics -Wl,--extra-features=bulk-memory -Wl,--extra-features=mutable-globals -Wl,--shared-memory -Wl,--max-memory=4294967296
 -Wl,--import-memory -Wl,--export-dynamic -Wl,--export=__wasm_call_ctors -Wl,--no-demangle
 -Wl,-mllvm,--wasm-enable-eh -Wl,-mllvm,--wasm-enable-sjlj -Wl,-mllvm,--wasm-use-legacy-eh=false -Wl,-mllvm,--exception-model=wasm
