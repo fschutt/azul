@@ -629,7 +629,7 @@ impl ChatApp {
 
     /// The text typed into the conversation (or the thread) `id` is kept for its next visit; a blank one is not.
     fn keep_draft(&mut self, id: &str, text: String) {
-        if text.trim().is_empty() {
+        if crate::field::without_marks(&text).trim().is_empty() {
             self.drafts.remove(id);
         } else {
             self.drafts.insert(id.to_string(), text);
@@ -1207,6 +1207,15 @@ fn look_at_list(s: &mut ChatApp, info: &CallbackInfo) -> bool {
     changed
 }
 
+/// Whether the rows that are built fill all that is seen of the list (a list that is shorter than its room does).
+pub(crate) fn list_is_filled(info: &CallbackInfo) -> bool {
+    let places = (place_of(info, ids::MESSAGES), place_of(info, ids::MESSAGES_START), place_of(info, ids::MESSAGES_BUILT_END));
+    let (Some((top, view)), Some((start, _)), Some((end, _))) = places else { return false };
+    let seen = top + scrolled(info);
+    let whole = list_node(info).and_then(|node| info.get_scroll_node_info(ROOT, node).into_option()).is_none_or(|list| list.max_scroll_y <= 1.0);
+    whole || (start <= seen + 1.0 && end + 16.0 >= seen + view)
+}
+
 /// How far the message list is scrolled, px.
 fn scrolled(info: &CallbackInfo) -> f32 {
     list_node(info).and_then(|node| info.get_scroll_node_info(ROOT, node).into_option()).map_or(0.0, |list| list.current_offset.y)
@@ -1261,6 +1270,8 @@ fn tend_list(s: &mut ChatApp, app: &RefAny, info: &mut CallbackInfo) -> bool {
     if !caught_up {
         match s.win.want(offset, view, built) {
             Some(Want::Above(first)) => {
+                // a jump needs more than a step: as many rows as reach over what is seen
+                let first = with_rows!(|rows, win| win.reach_above(first, offset - view, |i| guess(rows[i])));
                 let place = info.get_node_size(DomNodeId { dom: ROOT, node: list_id }).into_option().map_or(400.0, |size| size.width);
                 let height = info.measure_dom(ui_messages::measured(s, app, first, s.win.first), LogicalSize::create(place, f32::INFINITY)).height;
                 let wrong = with_rows!(|rows, win| win.extend_above(first, height, |i| rows[i].id.as_str()));
@@ -1269,6 +1280,7 @@ fn tend_list(s: &mut ChatApp, app: &RefAny, info: &mut CallbackInfo) -> bool {
                 }
             }
             Some(Want::Below(to)) => {
+                let to = with_rows!(|rows, win| win.reach_below(to, built, offset + view * 2.0, |i| guess(rows[i])));
                 let gone = |row: usize| place_of(info, ids::message_row(row)).map_or(0.0, |(y, _)| y - start);
                 with_rows!(|rows, win| win.extend_below(to, |i| rows[i].id.as_str(), gone));
             }

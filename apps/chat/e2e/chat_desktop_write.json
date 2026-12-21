@@ -358,7 +358,7 @@
       },
       {
         "op": "text_input",
-        "text": "in five minutes"
+        "text": "in five"
       },
       {
         "op": "wait_frame"
@@ -372,6 +372,31 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": " minutes"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.draft",
+        "equals": "On my way\n​in five minutes"
       },
       {
         "op": "print",

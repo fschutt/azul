@@ -983,7 +983,7 @@ pub(crate) fn let_go(s: &mut ChatApp, id: &str) {
 /// The text a field holds as a message. None: there is nothing to send, or it is too long: it stays in the field and the notice says
 /// so (it is never cut).
 fn sendable(s: &mut ChatApp, typed: &str) -> Option<String> {
-    let (text, cap) = limits::cap_message(&nav::with_signs(typed));
+    let (text, cap) = limits::cap_message(&nav::with_signs(&crate::field::without_marks(typed)));
     if let Some(cap) = cap {
         s.notice = t_args(cap.limit.key(), &[("limit", Arg::from(cap.allowed))]);
         return None;

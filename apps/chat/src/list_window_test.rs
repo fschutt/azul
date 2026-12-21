@@ -128,3 +128,24 @@ fn a_list_that_is_thrown_far_shows_the_rows_that_belong_there() {
     assert_eq!((w.first, w.top), (0, 0.0));
     assert!(!w.follows);
 }
+
+#[test]
+fn a_jump_of_a_screen_or_two_builds_as_many_rows_as_it_needs() {
+    let ids = ids(1_000);
+    let id = |i: usize| ids[i].as_str();
+    let mut w = ListWindow::at_end();
+    w.fit(ids.len(), id, |_| 50.0);
+    let view = 700.0;
+    let offset = w.top - 1_000.0;
+    let Some(Want::Above(first)) = w.want(offset, view, sum(w.first, w.end)) else { panic!("rows are wanted above") };
+    let reach = w.reach_above(first, offset - view, |_| 50.0);
+    assert!(reach <= first, "never fewer than a step");
+    assert_eq!(reach, w.first - 34, "1700 px at 50 a row");
+    assert_eq!(w.reach_above(first, w.top + 1.0, |_| 50.0), first, "near: a step");
+    let mut top = ListWindow::default();
+    top.go_to(0, 1_000, id, |_| 50.0);
+    let built = sum(0, top.end);
+    assert_eq!(top.reach_below(top.end + STEP, built, built + 2_000.0, |_| 50.0), top.end + 40);
+    assert_eq!(top.reach_below(top.end + STEP, built, 0.0, |_| 50.0), top.end + STEP);
+    assert_eq!(top.reach_below(5_000, built, 0.0, |_| 50.0), 1_000, "the list ends");
+}

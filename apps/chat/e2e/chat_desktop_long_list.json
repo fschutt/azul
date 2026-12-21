@@ -257,6 +257,32 @@
         "at_most": 80
       },
       {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.filled",
+        "equals": true
+      },
+      {
         "op": "print",
         "text": "SHOT Some screens up: the list is filled"
       },
@@ -587,6 +613,32 @@
         "op": "assert_response",
         "path": "result.first",
         "at_most": 9900
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.filled",
+        "equals": true
       },
       {
         "op": "print",

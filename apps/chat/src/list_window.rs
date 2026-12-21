@@ -87,9 +87,30 @@ impl ListWindow {
         self.anchor = id(first).to_string();
     }
 
+    /// The first row to build so that the rows reach up to `seen` px, at least from `first` on.
+    pub(crate) fn reach_above(&self, first: usize, seen: f32, guess: impl Fn(usize) -> f32) -> usize {
+        let (mut at, mut y) = (self.first, self.top);
+        while at > 0 && (at > first || y > seen) {
+            at -= 1;
+            y -= guess(at);
+        }
+        at
+    }
+
+    /// The end of the rows to build so that they reach down to `seen` px, at least up to `end`.
+    pub(crate) fn reach_below(&self, end: usize, built: f32, seen: f32, guess: impl Fn(usize) -> f32) -> usize {
+        let (mut at, mut y) = (self.end, self.top + built);
+        while at < self.len && (at < end || y < seen) {
+            y += guess(at);
+            at += 1;
+        }
+        at
+    }
+
     /// The list was thrown far away from the rows that are built (the scroll bar was dragged, the list was flung): the rows around
     /// `offset` are built instead, where the guesses put them. Whether that was so.
     pub(crate) fn catch_up<'a>(&mut self, offset: f32, view: f32, built: f32, id: impl Fn(usize) -> &'a str, guess: impl Fn(usize) -> f32) -> bool {
+        // rows that are still near are gone on from (`want`): nothing is thrown away for a screen or two
         let far = view * 2.0;
         let row = if self.first > 0 && offset + view + far < self.top {
             // from the first built row up to the one that stands at the offset
