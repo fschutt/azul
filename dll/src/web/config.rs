@@ -3,11 +3,12 @@
 //! Supported query parameters (percent-decoded; duplicate keys are rejected as defense-in-depth):
 //! - `tls_cert=<path>` & `tls_key=<path>`: TLS PEM paths (must be paired).
 //! - `max_body=<bytes>`: request body limit (`1..=1 GiB`, default `16 MiB`).
-//! - `auth_token=<string>`: required `Authorization: Bearer <token>` on `/az/exec/*` (rejects NUL/CR/LF).
+//! - `auth_token=<string>`: required `Authorization: Bearer <token>` on `/az/exec/*` (rejects NUL/CR/LF and an empty one).
 //! - `allow_public=1`: allows non-loopback binds (rejected by default since auth is off).
-//! - `max_connections=<n>`: concurrent connection cap (unlimited if omitted).
+//! - `max_connections=<n>`: concurrent connection cap (1024 if omitted).
 
 use std::{
+    fmt,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
 };
@@ -18,8 +19,8 @@ pub const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Hard upper bound on `max_body`; values above this are rejected.
 pub const MAX_BODY_BYTES_LIMIT: usize = 1024 * 1024 * 1024;
 
-/// Configuration for the web backend, parsed from the `AZ_BACKEND` URL.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Configuration for the web backend, parsed from the `AZ_BACKEND` URL. Its `Debug` text leaves the token out.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct WebConfig {
     /// Bind address (`host:port`).
     pub bind: SocketAddr,
@@ -33,7 +34,7 @@ pub struct WebConfig {
     pub auth_token: Option<String>,
     /// `true` if the caller opted in to a non-loopback bind.
     pub allow_public: bool,
-    /// Optional concurrent connection cap.
+    /// Optional concurrent connection cap (`server::DEFAULT_MAX_CONNECTIONS` when it is not set).
     pub max_connections: Option<usize>,
     /// `web-prelift://...`: warm the on-disk lift cache at startup and exit before binding HTTP.
     pub prelift: bool,
@@ -55,7 +56,23 @@ impl WebConfig {
     }
 }
 
-/// Error variants returned by `parse_web_config`.
+impl fmt::Debug for WebConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebConfig")
+            .field("bind", &self.bind)
+            .field("tls_cert", &self.tls_cert)
+            .field("tls_key", &self.tls_key)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("auth_token", &self.auth_token.as_ref().map(|_| "(set)"))
+            .field("allow_public", &self.allow_public)
+            .field("max_connections", &self.max_connections)
+            .field("prelift", &self.prelift)
+            .finish()
+    }
+}
+
+/// Error variants returned by `parse_web_config`. For a log use the `Display` text: `Debug` shows
+/// the words that were no option, and a token with a `&` in it leaves its rest there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebConfigError {
     /// Doesn't start with `web://`.
@@ -78,6 +95,38 @@ pub enum WebConfigError {
     InvalidMaxConnections,
     /// Unknown query key.
     UnknownQueryKey(String),
+    /// `auth_token=` without a token: everybody would be let in.
+    EmptyAuthToken,
+}
+
+/// The options of a web address.
+static OPTIONS: &str = "tls_cert, tls_key, max_body, auth_token, allow_public, max_connections";
+
+impl fmt::Display for WebConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotWebUrl => f.write_str("it does not start with web://"),
+            Self::InvalidSocketAddr => f.write_str("web:// is followed by an IP address and a port"),
+            Self::PublicBindWithoutOptIn => {
+                f.write_str("an address that other computers reach needs allow_public=1")
+            }
+            Self::IncompleteTlsPair => f.write_str("tls_cert and tls_key belong together"),
+            Self::MaxBodyOutOfRange => {
+                write!(f, "max_body is a number from 1 to {MAX_BODY_BYTES_LIMIT}")
+            }
+            Self::DuplicateKey(_) => f.write_str("an option is there twice"),
+            Self::InvalidControlChar(_) => f.write_str("auth_token holds a control character"),
+            Self::InvalidPercentEncoding => {
+                f.write_str("a % in an option is not followed by two hexadecimal digits of UTF-8 text")
+            }
+            Self::InvalidMaxConnections => f.write_str("max_connections is a number from 1"),
+            Self::UnknownQueryKey(_) => write!(
+                f,
+                "it has an option that is none of {OPTIONS} (a & inside a value is written %26)"
+            ),
+            Self::EmptyAuthToken => f.write_str("auth_token is empty: everybody would be let in"),
+        }
+    }
 }
 
 /// Parses a `web://ip:port[?query]` (or `web-prelift://...`) string into a validated [`WebConfig`].
@@ -146,6 +195,9 @@ pub fn parse_web_config(s: &str) -> Result<WebConfig, WebConfigError> {
                 "auth_token" => {
                     if decoded.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r')) {
                         return Err(WebConfigError::InvalidControlChar("auth_token".into()));
+                    }
+                    if decoded.trim().is_empty() {
+                        return Err(WebConfigError::EmptyAuthToken);
                     }
                     cfg.auth_token = Some(decoded);
                 }

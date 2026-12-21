@@ -191,6 +191,30 @@ fn load_refuses_what_is_not_pem_or_not_a_certificate() {
     }
 }
 
+/// The usual way a PEM file is broken (`echo $KEY > key.pem`, a JSON value): its line breaks are gone. The parser quotes the line it stopped at,
+/// which is then the whole key.
+#[test]
+fn a_key_that_lost_its_line_breaks_is_refused_without_a_byte_of_it_in_the_message() {
+    let pki = pki_of(&["a.test"]);
+    let key = String::from_utf8(pki.key_pem.clone()).unwrap();
+    let secret: String = key.lines().nth(1).unwrap().chars().take(24).collect();
+    let numbers = |text: &str| text.bytes().map(|byte| byte.to_string()).collect::<Vec<_>>().join(", ");
+    let one_line = [key.replace('\n', " "), key.replace('\n', "\\n"), key.replace('\n', "").trim_end_matches('-').to_string(), key.replacen("-----\n", "----- ", 1)];
+    for broken in &one_line {
+        // as the key, and as the certificate (the two options were taken for each other)
+        for (chain, private) in [(pki.chain_pem.as_slice(), broken.as_bytes()), (broken.as_bytes(), pki.key_pem.as_slice())] {
+            let error = load(chain, private, &caps(), NOW).unwrap_err();
+            assert_eq!(error.code, "certificate-bad", "{}", error.message);
+            for said in [error.message.clone(), format!("{error}"), format!("{error:?}")] {
+                assert!(!said.contains(&secret) && !said.contains(&numbers(&secret)), "the key is in: {said}");
+                assert!(said.len() < 400, "{said}");
+            }
+        }
+    }
+    let error = load(&pki.chain_pem, one_line[0].as_bytes(), &caps(), NOW).unwrap_err();
+    assert!(error.message.contains("line breaks"), "{}", error.message);
+}
+
 #[test]
 fn load_caps_the_chain_and_the_key() {
     let pki = pki_of(&["a.test"]);
@@ -601,4 +625,39 @@ fn a_table_without_an_only_certificate_serves_none_to_a_client_that_names_nothin
     let pki = pki_of(&["192.0.2.7", "example.test"]);
     let server = server_config(certificates(&pki), Policy::Hybrid).unwrap();
     assert!(handshake_as(hybrid_client(&pki), server, "192.0.2.7").is_err());
+}
+
+/// A client that takes a few bytes at a time moves every single write along, so only the end of them all stops it.
+#[test]
+fn an_answer_ends_at_its_deadline_when_the_client_takes_it_in_drops() {
+    let pki = pki_of(&["example.test"]);
+    let certificates = certificates(&pki);
+    let config = server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
+    let answer = vec![b'x'; 24 * 1024 * 1024];
+    for tls in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = hybrid_client(&pki);
+        let reader = thread::spawn(move || {
+            let mut sock = TcpStream::connect(addr).unwrap();
+            if tls {
+                let mut conn = ClientConnection::new(client, name()).unwrap();
+                while conn.is_handshaking() {
+                    conn.complete_io(&mut sock).unwrap();
+                }
+            }
+            let mut drop_of_it = [0u8; 64 * 1024];
+            while matches!(sock.read(&mut drop_of_it), Ok(count) if count > 0) {
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (sock, _) = listener.accept().unwrap();
+        let mut wire = if tls { Wire::Tls(Box::new(TlsStream::accept(&config, &certificates, sock, Instant::now() + Duration::from_secs(20)).unwrap())) } else { Wire::Plain(sock) };
+        let started = Instant::now();
+        let error = wire.write_all_by(&answer, Duration::from_secs(20), started + Duration::from_millis(1500)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "tls {tls}: {error}");
+        assert!(started.elapsed() < Duration::from_secs(6), "tls {tls}: {:?}", started.elapsed());
+        drop(wire);
+        reader.join().unwrap();
+    }
 }

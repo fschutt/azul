@@ -38,19 +38,20 @@ fn a_request_is_read() {
 
 #[test]
 fn a_connection_is_kept_for_http_1_1_unless_the_client_ends_it() {
-    assert!(parse("GET / HTTP/1.1\r\n\r\n").unwrap().keep_alive);
+    assert!(parse("GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap().keep_alive);
     assert!(!parse("GET / HTTP/1.0\r\n\r\n").unwrap().keep_alive);
-    assert!(!parse("GET / HTTP/1.1\r\nConnection: x, Close\r\n\r\n").unwrap().keep_alive);
+    assert!(!parse("GET / HTTP/1.1\r\nHost: a\r\nConnection: x, Close\r\n\r\n").unwrap().keep_alive);
 }
 
 #[test]
 fn a_body_that_two_servers_could_read_in_two_ways_is_refused() {
-    let with = |headers: &str| format!("POST /az/exec/1 HTTP/1.1\r\n{headers}\r\n\r\n");
+    let with = |headers: &str| format!("POST /az/exec/1 HTTP/1.1\r\nHost: a\r\n{headers}\r\n\r\n");
     assert_eq!(status(&with("Content-Length: 1\r\nContent-Length: 2")), 400);
     assert_eq!(status(&with("Content-Length: 1\r\nContent-Length: 1")), 400);
     assert_eq!(status(&with("Transfer-Encoding: chunked")), 501);
     assert_eq!(status(&with("Content-Length: 3\r\nTransfer-Encoding: chunked")), 501);
-    for length in ["+1", "-1", "0x1", "1,1", "", "1 1", "99999999999999999999999"] {
+    // A blank of another alphabet around the number is no blank: another server would see no length.
+    for length in ["+1", "-1", "0x1", "1,1", "", "1 1", "99999999999999999999999", "\u{a0}5", "5\u{2003}"] {
         assert_eq!(status(&with(&format!("Content-Length: {length}"))), 400, "{length:?}");
     }
     assert_eq!(status(&with("Content-Length : 1")), 400, "a space before the colon");
@@ -76,6 +77,8 @@ fn what_is_no_request_is_refused() {
         "G(T / HTTP/1.1",
         "GET / HTTP/1.1\r\nno colon",
         "GET / HTTP/1.1\r\nHost: a\r\nHost: b",
+        "GET / HTTP/1.1",
+        "GET / HTTP/1.1\r\nHost: ",
         "GET / HTTP/1.1\r\nHost: a/b",
         "GET / HTTP/1.1\r\nHost: a@b",
     ] {
@@ -84,6 +87,15 @@ fn what_is_no_request_is_refused() {
     assert_eq!(status("GET / HTTP/2.0"), 505);
     let many = "X: 1\r\n".repeat(MAX_HEADERS + 1);
     assert_eq!(status(&format!("GET / HTTP/1.1\r\n{many}\r\n")), 431);
+}
+
+#[test]
+fn a_client_may_ask_for_a_word_before_it_sends_a_body() {
+    let with = |line: &str| format!("POST /az/exec/1 {line}\r\nContent-Length: 3\r\n\r\n");
+    assert!(parse(&with("HTTP/1.1\r\nHost: a\r\nExpect: 100-Continue")).unwrap().expects_continue);
+    assert!(!parse(&with("HTTP/1.1\r\nHost: a")).unwrap().expects_continue);
+    assert!(!parse(&with("HTTP/1.0\r\nExpect: 100-continue")).unwrap().expects_continue);
+    assert_eq!(status(&with("HTTP/1.1\r\nHost: a\r\nExpect: more")), 417);
 }
 
 #[test]

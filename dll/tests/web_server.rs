@@ -6,19 +6,19 @@
 
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azlin_tls_server::pki::{self, Pki};
 use azul::web::{
-    config::{parse_web_config, WebConfig},
+    config::{parse_web_config, WebConfig, WebConfigError},
     http1::*,
-    server::{serve, RenderedRoute, WebServerState},
+    server::{room_for, serve, Limits, RenderedRoute, WebServerState, SPARE_FILES},
     tls::{unix_now, Refresh, WebTls},
 };
 use azul_core::{
@@ -78,7 +78,7 @@ impl Drop for Files {
     }
 }
 
-fn state(web_config: WebConfig, tls: Option<Arc<WebTls>>) -> WebServerState {
+fn state(web_config: WebConfig, tls: Option<Arc<WebTls>>, limits: Limits) -> WebServerState {
     let layout_callback = LayoutCallback::create(layout as azul_core::callbacks::LayoutCallbackType);
     let route = RenderedRoute {
         pattern: "/".to_string(),
@@ -103,23 +103,32 @@ fn state(web_config: WebConfig, tls: Option<Arc<WebTls>>) -> WebServerState {
         rendered_routes: HashMap::from([("/".to_string(), route)]),
         images: Vec::new(),
         fonts: Vec::new(),
+        limits,
     }
 }
 
-fn start(web_config: WebConfig, tls: Option<Arc<WebTls>>) -> SocketAddr {
+fn start(web_config: WebConfig, tls: Option<Arc<WebTls>>, limits: Limits) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    std::thread::spawn(move || serve(&listener, state(web_config, tls)).unwrap());
+    std::thread::spawn(move || serve(&listener, state(web_config, tls, limits)).unwrap());
     address
 }
 
 fn start_clear(more: &str) -> SocketAddr {
-    start(parse_web_config(&format!("web://127.0.0.1:0{more}")).unwrap(), None)
+    start_clear_with(more, Limits::default())
+}
+
+fn start_clear_with(more: &str, limits: Limits) -> SocketAddr {
+    start(parse_web_config(&format!("web://127.0.0.1:0{more}")).unwrap(), None, limits)
 }
 
 fn start_tls(files: &Files, more: &str) -> (SocketAddr, Arc<WebTls>) {
+    start_tls_with(files, more, Limits::default())
+}
+
+fn start_tls_with(files: &Files, more: &str, limits: Limits) -> (SocketAddr, Arc<WebTls>) {
     let tls = Arc::new(files.open().unwrap());
-    (start(files.config(more), Some(Arc::clone(&tls))), tls)
+    (start(files.config(more), Some(Arc::clone(&tls)), limits), tls)
 }
 
 fn connect(address: SocketAddr) -> TcpStream {
@@ -168,9 +177,13 @@ fn ask(stream: &mut (impl Read + Write), request: &str) -> (String, Vec<u8>) {
     read_answer(stream, !request.starts_with("HEAD"))
 }
 
-/// Whether the server has closed the connection (after everything it sent was read).
+/// Whether the server has closed the connection (after everything it sent was read). When the time
+/// of the test runs out instead, the server holds the connection open.
 fn is_closed(stream: &mut impl Read) -> bool {
-    matches!(stream.read(&mut [0u8; 1]), Ok(0) | Err(_))
+    match stream.read(&mut [0u8; 1]) {
+        Ok(count) => count == 0,
+        Err(e) => !matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock),
+    }
 }
 
 fn get(host: &str) -> String {
@@ -189,7 +202,7 @@ fn a_configured_certificate_serves_https_and_keeps_the_connection() {
     let (address, _tls) = start_tls(&files, "");
     let mut stream = secure(address, &pki, "example.test").unwrap();
     for _ in 0..3 {
-        let (head, body) = ask(&mut stream, &get("example.test:8443"));
+        let (head, body) = ask(&mut stream, &get("example.test"));
         assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
         assert!(head.contains("Strict-Transport-Security: max-age=15552000\r\n"), "{head}");
         assert_eq!(body, PAGE.as_bytes());
@@ -216,16 +229,23 @@ fn a_client_that_does_not_trust_the_certificate_gets_nothing() {
 }
 
 #[test]
-fn an_address_in_the_certificate_is_served_without_hsts() {
+fn hsts_goes_only_where_it_blocks_no_other_program_of_the_host() {
     let files = Files::new("address");
-    let pki = long(&["127.0.0.1", "localhost"], 1);
+    let pki = long(&["127.0.0.1", "localhost", "example.test"], 1);
     files.put(&pki);
     let (address, _tls) = start_tls(&files, "");
-    for host in ["127.0.0.1", "localhost"] {
-        let mut stream = secure(address, &pki, host).unwrap();
+    // The header counts for every port of a host: an app on a port of its own does not send it.
+    for (name, host, sent) in [
+        ("127.0.0.1", "127.0.0.1", false),
+        ("localhost", "localhost", false),
+        ("example.test", "example.test:8443", false),
+        ("example.test", "example.test:443", true),
+        ("example.test", "example.test", true),
+    ] {
+        let mut stream = secure(address, &pki, name).unwrap();
         let (head, body) = ask(&mut stream, &get(host));
         assert_eq!(body, PAGE.as_bytes());
-        assert!(!head.contains("Strict-Transport-Security"), "{host}: {head}");
+        assert_eq!(head.contains("Strict-Transport-Security"), sent, "{host}: {head}");
     }
 }
 
@@ -292,7 +312,7 @@ fn a_certificate_that_cannot_be_used_stops_the_start() {
 fn a_server_without_its_certificate_does_not_listen_in_the_clear() {
     let files = Files::new("none");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let problem = serve(&listener, state(files.config(""), None)).unwrap_err();
+    let problem = serve(&listener, state(files.config(""), None, Limits::default())).unwrap_err();
     assert!(problem.contains("does not start"), "{problem}");
 }
 
@@ -325,12 +345,12 @@ fn a_renewed_certificate_is_served_without_a_restart() {
 }
 
 #[test]
-fn the_files_are_looked_at_by_the_thread() {
+fn a_running_server_takes_a_renewed_certificate_by_itself() {
     let files = Files::new("watch");
     files.put(&long(&["example.test"], 1));
     let second = long(&["example.test"], 50);
-    let (address, tls) = start_tls(&files, "");
-    WebTls::watch(&tls, Duration::from_millis(20)).unwrap();
+    let limits = Limits { refresh: Duration::from_millis(20), ..Limits::default() };
+    let (address, _tls) = start_tls_with(&files, "", limits);
     files.put(&second);
     for _ in 0..500 {
         if secure(address, &second, "example.test").is_ok() {
@@ -387,12 +407,12 @@ fn a_clear_server_stays_one_and_keeps_connections() {
     let (head, _) = read_answer(&mut stream, false);
     assert!(head.starts_with("HTTP/1.1 200") && head.contains(&format!("Content-Length: {}", PAGE.len())), "{head}");
     // A HEAD has no body, so the next answer begins right after the head.
-    let (head, _) = ask(&mut stream, "GET /favicon.ico HTTP/1.1\r\n\r\n");
+    let (head, _) = ask(&mut stream, "GET /favicon.ico HTTP/1.1\r\nHost: a.test\r\n\r\n");
     assert!(head.starts_with("HTTP/1.1 204"), "{head}");
-    let (head, body) = ask(&mut stream, "GET /az/mini.0.wasm HTTP/1.1\r\nAccept-Encoding: br\r\n\r\n");
+    let (head, body) = ask(&mut stream, "GET /az/mini.0.wasm HTTP/1.1\r\nHost: a.test\r\nAccept-Encoding: br\r\n\r\n");
     assert!(head.contains("Content-Encoding: br") && head.contains("Vary: Accept-Encoding"), "{head}");
     assert!(body.len() < 5000);
-    let (head, _) = ask(&mut stream, "GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
+    let (head, _) = ask(&mut stream, "GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n");
     assert!(head.contains("Connection: close"), "{head}");
     assert!(is_closed(&mut stream));
 }
@@ -403,7 +423,7 @@ fn a_body_is_never_read_as_the_next_request() {
     let inner = get("a.test");
     let sent = |first: &str| {
         let mut stream = connect(address);
-        stream.write_all(format!("{first}\r\n\r\n{inner}").as_bytes()).unwrap();
+        stream.write_all(format!("{first}\r\nHost: a.test\r\n\r\n{inner}").as_bytes()).unwrap();
         let (head, _) = read_answer(&mut stream, true);
         (head, stream)
     };
@@ -431,7 +451,7 @@ fn a_body_is_never_read_as_the_next_request() {
 fn a_head_over_the_cap_is_refused() {
     let address = start_clear("");
     let mut stream = connect(address);
-    let big = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "x".repeat(MAX_HEAD_BYTES));
+    let big = format!("GET / HTTP/1.1\r\nHost: a.test\r\nX: {}\r\n\r\n", "x".repeat(MAX_HEAD_BYTES));
     let (head, _) = ask(&mut stream, &big);
     assert!(head.starts_with("HTTP/1.1 431 "), "{head}");
 }
@@ -451,6 +471,142 @@ fn one_connection_over_the_limit_is_told_so() {
         }
     }
     panic!("the place of the closed connection was not given back");
+}
+
+/// Short times: what a client holds that does nothing.
+fn short() -> Limits {
+    let time = Duration::from_millis(300);
+    Limits { head: time, idle: time, stall: time, ..Limits::default() }
+}
+
+/// The time until the server has closed a connection on which the client has sent `sent`.
+fn held(address: SocketAddr, sent: &str) -> Duration {
+    let mut stream = connect(address);
+    let since = Instant::now();
+    stream.write_all(sent.as_bytes()).unwrap();
+    let mut answer = Vec::new();
+    match stream.read_to_end(&mut answer) {
+        Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => panic!("held open"),
+        _ => since.elapsed(),
+    }
+}
+
+#[test]
+fn a_client_that_does_nothing_loses_its_place() {
+    let files = Files::new("silent");
+    files.put(&long(&["example.test"], 1));
+    let (over_tls, _tls) = start_tls_with(&files, "", short());
+    let clear = start_clear_with("", short());
+    let body = "POST /az/exec/1 HTTP/1.1\r\nHost: a.test\r\nContent-Length: 16777216\r\n\r\n";
+    for (address, sent, what) in [
+        (over_tls, "", "nothing on the HTTPS port"),
+        (over_tls, "\u{16}\u{3}\u{1}", "the beginning of a handshake"),
+        (over_tls, "GET / HT", "half a clear request on the HTTPS port"),
+        (clear, "", "nothing"),
+        (clear, "GET / HT", "half a request"),
+        (clear, get("a.test").as_str(), "nothing after an answer"),
+        (clear, body, "a big body that does not come"),
+    ] {
+        let held = held(address, sent);
+        assert!(held < Duration::from_secs(8), "{what}: {held:?}");
+    }
+    // Half a request is told why.
+    let mut stream = connect(clear);
+    let (head, _) = ask(&mut stream, "GET / HT");
+    assert!(head.starts_with("HTTP/1.1 408 "), "{head}");
+}
+
+#[test]
+fn a_body_that_comes_in_drops_gets_no_more_than_the_time_of_its_bytes() {
+    let address = start_clear_with("", short());
+    let mut stream = connect(address);
+    let head = "POST /az/exec/1 HTTP/1.1\r\nHost: a.test\r\nContent-Length: 16777216\r\n\r\n";
+    stream.write_all(head.as_bytes()).unwrap();
+    let since = Instant::now();
+    // Each byte comes in time for `stall`, and all of them stand for no second of their own.
+    while stream.write_all(b"x").is_ok() {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(since.elapsed() < Duration::from_secs(10), "held open");
+    }
+}
+
+#[test]
+fn an_old_connection_ends_with_its_next_answer() {
+    let limits = Limits { age: Duration::ZERO, ..Limits::default() };
+    let mut stream = connect(start_clear_with("", limits));
+    let (head, body) = ask(&mut stream, &get("a.test"));
+    assert!(head.contains("Connection: close") && body == PAGE.as_bytes(), "{head}");
+    assert!(is_closed(&mut stream));
+    let limits = Limits { requests: 2, ..Limits::default() };
+    let mut stream = connect(start_clear_with("", limits));
+    assert!(ask(&mut stream, &get("a.test")).0.contains("keep-alive"));
+    assert!(ask(&mut stream, &get("a.test")).0.contains("Connection: close"));
+    assert!(is_closed(&mut stream));
+}
+
+#[test]
+fn a_client_that_waits_for_a_word_before_its_body_gets_it() {
+    let mut stream = connect(start_clear("?max_body=1000"));
+    let post = |length: usize| {
+        format!("POST /az/exec/1 HTTP/1.1\r\nHost: a.test\r\nExpect: 100-continue\r\nContent-Length: {length}\r\n\r\n")
+    };
+    let (head, _) = ask(&mut stream, &post(3));
+    assert_eq!(head, "HTTP/1.1 100 Continue\r\n\r\n");
+    let (head, _) = ask(&mut stream, "abc");
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    // A body that is not wanted is not asked for.
+    let (head, _) = ask(&mut stream, &post(1001));
+    assert!(head.starts_with("HTTP/1.1 413 "), "{head}");
+}
+
+#[test]
+fn the_connections_leave_files_for_the_app() {
+    // Raised as far as needed, or as far as the hard limit lets it.
+    assert_eq!(room_for(1024, 1024, 1 << 20), (1024 + SPARE_FILES, 1024));
+    assert_eq!(room_for(1024, 256, u64::MAX), (1024 + SPARE_FILES, 1024));
+    assert_eq!(room_for(1024, 65_536, 65_536), (65_536, 1024));
+    assert_eq!(room_for(1024, 1024, 1024), (1024, 768));
+    assert_eq!(room_for(1024, 256, 256), (256, 128));
+    assert_eq!(room_for(usize::MAX, 1024, 4096), (4096, 3840));
+    assert_eq!(room_for(1, 1, 1), (1, 1));
+}
+
+#[test]
+fn the_text_of_a_configuration_holds_no_token() {
+    let secret = "s3cr3t";
+    let config = parse_web_config(&format!("web://127.0.0.1:0?auth_token={secret}")).unwrap();
+    assert!(!format!("{config:?}").contains(secret), "{config:?}");
+    // The rest of a token with a & in it is read as an option.
+    for options in [format!("auth_token=a&{secret}"), format!("auth_token=a&{secret}=1"), format!("{secret}&{secret}")] {
+        let refused = parse_web_config(&format!("web://127.0.0.1:0?{options}")).unwrap_err();
+        assert!(!refused.to_string().contains(secret), "{refused}");
+    }
+    let refused = parse_web_config("web://0.0.0.0:80?tls_cert=a&tls_key=b").unwrap_err();
+    assert!(refused.to_string().contains("allow_public=1"), "{refused}");
+}
+
+#[test]
+fn an_empty_token_is_refused_and_does_not_open_the_server() {
+    for options in ["auth_token=", "auth_token", "auth_token=%20", "auth_token=+"] {
+        let refused = parse_web_config(&format!("web://127.0.0.1:0?{options}"));
+        assert_eq!(refused, Err(WebConfigError::EmptyAuthToken), "{options}");
+    }
+}
+
+/// To open a pipe nobody writes into would wait for good.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_in_the_place_of_a_file_is_refused_at_once() {
+    let files = Files::new("pipe");
+    files.put(&long(&["example.test"], 1));
+    std::fs::remove_file(files.key()).unwrap();
+    let made = Command::new("mkfifo").arg(files.key()).status().unwrap();
+    assert!(made.success());
+    let (tell, told) = std::sync::mpsc::channel();
+    let (cert, key) = (files.cert(), files.key());
+    std::thread::spawn(move || tell.send(WebTls::open(&cert, &key, unix_now()).err()));
+    let problem = told.recv_timeout(Duration::from_secs(10)).expect("the start waits for the pipe");
+    assert!(problem.unwrap().contains("not a file"));
 }
 
 #[test]

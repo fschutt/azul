@@ -12,7 +12,7 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -85,20 +85,138 @@ pub struct WebServerState {
     pub images: Vec<CollectedImage>,
     /// Collected fonts (shared across all routes).
     pub fonts: Vec<CollectedFont>,
+    /// The times and numbers that bound a connection.
+    pub limits: Limits,
 }
 
-/// The time a client has to send its first request (the TLS handshake included), and any later one from its first byte.
-static HEAD_TIME: Duration = Duration::from_secs(30);
-/// The time a connection stays open between two requests.
-static KEEP_ALIVE_TIME: Duration = Duration::from_secs(5);
-/// The time a client has to take the next piece of an answer.
-static WRITE_TIME: Duration = Duration::from_secs(30);
-/// Each added second of the time of a body stands for this many bytes.
-static BYTES_PER_SECOND: u64 = 64 * 1024;
-/// The requests one connection carries at most; the answer to the last one closes it.
-static MOST_REQUESTS: usize = 1000;
+/// The times and numbers that bound a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The time a client has to send its first request (the TLS handshake included), and any later
+    /// one from its first byte.
+    pub head: Duration,
+    /// The time a connection stays open between two requests.
+    pub idle: Duration,
+    /// The time in which some bytes of a body or of an answer must move.
+    pub stall: Duration,
+    /// Bodies and answers have `stall`, and a second more for each this many bytes.
+    pub bytes_per_second: u64,
+    /// The first answer after this time closes the connection.
+    pub age: Duration,
+    /// The requests of one connection; the answer to the last one closes it.
+    pub requests: usize,
+    /// The time between two looks at the files of the certificate.
+    pub refresh: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            head: Duration::from_secs(30),
+            idle: Duration::from_secs(5),
+            stall: Duration::from_secs(30),
+            bytes_per_second: 64 * 1024,
+            age: Duration::from_secs(600),
+            requests: 1000,
+            refresh: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Limits {
+    /// The time that `bytes` have.
+    fn time_for(&self, bytes: u64) -> Duration {
+        self.stall + Duration::from_secs(bytes / self.bytes_per_second.max(1))
+    }
+}
+
 /// The open connections at most when `max_connections` is not set: a thread for each.
 pub static DEFAULT_MAX_CONNECTIONS: usize = 1024;
+/// The open files that are kept for the app beside the connections.
+pub static SPARE_FILES: u64 = 256;
+/// A server that cannot take connections says so once in this time.
+static ACCEPT_ERROR_EVERY: Duration = Duration::from_secs(60);
+
+/// Writes a line to the log on stderr. When nobody reads it any more (a closed terminal, an ended
+/// pipe) the line is lost and the server goes on: `eprintln!` would panic.
+pub(crate) fn log_line(line: &str) {
+    let _ = writeln!(io::stderr(), "[azul-web] {line}");
+}
+
+/// The soft limit of open files that `most` connections need, as far as the hard limit lets it, and
+/// the connections that fit under it. [`SPARE_FILES`] stay free, or half of a small limit.
+#[must_use]
+pub fn room_for(most: usize, soft: u64, hard: u64) -> (u64, usize) {
+    let wanted = (most as u64).saturating_add(SPARE_FILES);
+    let soft = soft.max(wanted.min(hard));
+    let fit = soft.saturating_sub(SPARE_FILES).max(soft / 2).max(1);
+    (soft, most.min(usize::try_from(fit).unwrap_or(usize::MAX)))
+}
+
+/// Raises the limit of open files of this process for `most` connections where the system lets it,
+/// and gives the connections that fit. Without this the files would run out before the limit of the
+/// connections, and the app itself could open none.
+#[cfg(unix)]
+fn make_room(most: usize) -> usize {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit only writes the struct it is given.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return most;
+    }
+    let (soft, fit) = room_for(most, limit.rlim_cur as u64, limit.rlim_max as u64);
+    if soft == limit.rlim_cur as u64 {
+        return fit;
+    }
+    let raised = libc::rlimit {
+        rlim_cur: soft as libc::rlim_t,
+        rlim_max: limit.rlim_max,
+    };
+    // SAFETY: setrlimit only reads the struct it is given.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+        return fit;
+    }
+    // Refused (a sandbox, a limit of the system): what fits under the limit that is there.
+    room_for(most, limit.rlim_cur as u64, limit.rlim_cur as u64).1
+}
+
+#[cfg(not(unix))]
+fn make_room(most: usize) -> usize {
+    most
+}
+
+/// The brotli of a module, made at the first request that takes it; `None` inside when it is not worth it.
+type Packed = OnceLock<Option<Vec<u8>>>;
+
+/// What every connection serves from.
+struct Shared {
+    state: WebServerState,
+    loader_js: String,
+    mini: Packed,
+    callbacks: Vec<Packed>,
+    layouts: Vec<Packed>,
+    boundaries: Vec<Packed>,
+}
+
+impl Shared {
+    fn new(mut state: WebServerState) -> Self {
+        let empty = |count: usize| -> Vec<Packed> { (0..count).map(|_| Packed::new()).collect() };
+        let mini = match state.mini_wasm_br.take() {
+            Some(br) => Packed::from(Some(br)),
+            None => Packed::new(),
+        };
+        Self {
+            loader_js: loader_js::generate_loader_js(),
+            mini,
+            callbacks: empty(state.cb_wasms.len()),
+            layouts: empty(state.layout_wasms.len()),
+            boundaries: empty(state.boundary_wasms.len()),
+            state,
+        }
+    }
+}
 
 /// Counts one connection while it lives.
 struct Slot(Arc<AtomicUsize>);
@@ -127,22 +245,31 @@ pub fn serve(listener: &TcpListener, state: WebServerState) -> Result<(), String
         );
     }
     if let Some(tls) = &state.tls {
-        WebTls::watch(tls, tls::REFRESH_EVERY)
+        WebTls::watch(tls, state.limits.refresh)
             .map_err(|e| format!("No thread for the certificate: {e}"))?;
     }
-    let most = state
+    let wanted = state
         .web_config
         .max_connections
         .unwrap_or(DEFAULT_MAX_CONNECTIONS);
-    let state = Arc::new(state);
-    let loader_js: Arc<str> = loader_js::generate_loader_js().into();
+    let most = make_room(wanted);
+    if most < wanted {
+        log_line(&format!(
+            "{most} connections at a time, not {wanted}: the limit of open files (ulimit -n) leaves no more"
+        ));
+    }
+    let shared = Arc::new(Shared::new(state));
     let active = Arc::new(AtomicUsize::new(0));
+    let mut said: Option<Instant> = None;
 
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
             Err(e) => {
-                eprintln!("[azul-web] Accept error: {}", e);
+                if said.map_or(true, |at| at.elapsed() >= ACCEPT_ERROR_EVERY) {
+                    said = Some(Instant::now());
+                    log_line(&format!("A connection could not be taken: {e}"));
+                }
                 // Out of file descriptors: the next accept fails too until a connection ends.
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -150,21 +277,20 @@ pub fn serve(listener: &TcpListener, state: WebServerState) -> Result<(), String
         };
         if active.fetch_add(1, Ordering::SeqCst) >= most {
             active.fetch_sub(1, Ordering::SeqCst);
-            refuse_busy(stream, state.tls.is_some());
+            refuse_busy(stream, shared.state.tls.is_some());
             continue;
         }
         let slot = Slot(Arc::clone(&active));
-        let state = Arc::clone(&state);
-        let loader_js = Arc::clone(&loader_js);
+        let shared = Arc::clone(&shared);
         let spawned = std::thread::Builder::new()
             .name("azul-web".to_string())
             .spawn(move || {
                 let _slot = slot;
                 // A client that goes away or is too slow is no event for the log.
-                let _ = handle_connection(stream, &state, &loader_js);
+                let _ = handle_connection(stream, &shared);
             });
         if let Err(e) = spawned {
-            eprintln!("[azul-web] No thread for a connection: {}", e);
+            log_line(&format!("No thread for a connection: {e}"));
         }
     }
 
@@ -183,19 +309,15 @@ fn refuse_busy(mut stream: TcpStream, tls: bool) {
     let _ = stream.shutdown(std::net::Shutdown::Write);
 }
 
-/// The time of a body or an answer of `bytes`: [`WRITE_TIME`] and a second for each 64 KiB.
-fn time_for(bytes: u64) -> Duration {
-    WRITE_TIME + Duration::from_secs(bytes / BYTES_PER_SECOND)
-}
-
 /// Reads one request head. `rest` holds what came after the request before; what comes after this
 /// head stays in it. `Ok(None)` is the end of the connection between two requests.
 fn read_head(
     wire: &mut Wire,
     rest: &mut Vec<u8>,
     first: Duration,
+    limits: &Limits,
 ) -> io::Result<Option<Result<Vec<u8>, Refusal>>> {
-    let mut deadline = Instant::now() + if rest.is_empty() { first } else { HEAD_TIME };
+    let mut deadline = Instant::now() + if rest.is_empty() { first } else { limits.head };
     let mut looked = 0;
     let mut piece = [0u8; 4096];
     loop {
@@ -226,7 +348,7 @@ fn read_head(
             return Ok(None);
         }
         if rest.is_empty() {
-            deadline = Instant::now() + HEAD_TIME;
+            deadline = Instant::now() + limits.head;
         }
         rest.extend_from_slice(&piece[..count]);
     }
@@ -236,40 +358,47 @@ fn read_head(
     })))
 }
 
-/// Reads a body of `length` bytes and drops it. The callbacks take no payload today.
-fn skip_body(wire: &mut Wire, rest: &mut Vec<u8>, length: u64) -> io::Result<()> {
+/// Reads a body of `length` bytes and drops it. The callbacks take no payload today. The time grows
+/// with the bytes that came, not with those that were announced.
+fn skip_body(
+    wire: &mut Wire,
+    rest: &mut Vec<u8>,
+    length: u64,
+    limits: &Limits,
+) -> io::Result<()> {
     let here = usize::try_from(length).unwrap_or(usize::MAX).min(rest.len());
     rest.drain(..here);
-    let mut left = length - here as u64;
-    let deadline = Instant::now() + time_for(length);
+    let mut got = here as u64;
+    let started = Instant::now();
     let mut piece = [0u8; 16 * 1024];
-    while left > 0 {
-        let most = usize::try_from(left).unwrap_or(usize::MAX).min(piece.len());
+    while got < length {
+        let most = usize::try_from(length - got)
+            .unwrap_or(usize::MAX)
+            .min(piece.len());
+        let deadline = (started + limits.time_for(got)).min(Instant::now() + limits.stall);
         let count = wire.read_by(&mut piece[..most], deadline)?;
         if count == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        left -= count as u64;
+        got += count as u64;
     }
     Ok(())
 }
 
+/// Writes an answer. `hsts` is the time of the `Strict-Transport-Security` header.
 fn send(
     wire: &mut Wire,
     response: &Response<'_>,
     without_body: bool,
     keep_alive: bool,
     hsts: Option<u64>,
+    limits: &Limits,
 ) -> io::Result<()> {
-    let deadline = Instant::now() + time_for(response.body.len() as u64);
-    tls::write_paced(
-        wire,
-        response.head(keep_alive, hsts).as_bytes(),
-        WRITE_TIME,
-        deadline,
-    )?;
+    let deadline = Instant::now() + limits.time_for(response.body.len() as u64);
+    let head = response.head(keep_alive, hsts);
+    wire.write_all_by(head.as_bytes(), limits.stall, deadline)?;
     if !without_body && response.status != 204 {
-        tls::write_paced(wire, &response.body, WRITE_TIME, deadline)?;
+        wire.write_all_by(&response.body, limits.stall, deadline)?;
     }
     wire.flush()
 }
@@ -288,29 +417,28 @@ fn end(wire: &mut Wire) {
 }
 
 /// Serves one connection: the handshake when there is a certificate, then one request after the other.
-fn handle_connection(
-    stream: TcpStream,
-    state: &WebServerState,
-    loader_js: &str,
-) -> io::Result<()> {
+fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
+    let state = &shared.state;
+    let limits = &state.limits;
     let _ = stream.set_nodelay(true);
-    let deadline = Instant::now() + HEAD_TIME;
+    let opened = Instant::now();
+    let deadline = opened + limits.head;
     let mut wire = match &state.tls {
         None => Wire::Plain(stream),
         Some(tls) => match tls::speaks_tls(&stream, deadline)? {
             Some(true) => Wire::Tls(Box::new(tls.accept(stream, deadline)?)),
-            Some(false) => return answer_clear_http(Wire::Plain(stream), tls),
+            Some(false) => return answer_clear_http(Wire::Plain(stream), tls, limits),
             None => return Ok(()),
         },
     };
     let mut rest = Vec::new();
-    for served in 1..=MOST_REQUESTS {
+    for served in 1..=limits.requests {
         let first = if served == 1 {
             deadline.saturating_duration_since(Instant::now())
         } else {
-            KEEP_ALIVE_TIME
+            limits.idle
         };
-        let Some(head) = read_head(&mut wire, &mut rest, first)? else {
+        let Some(head) = read_head(&mut wire, &mut rest, first, limits)? else {
             wire.finish();
             return Ok(());
         };
@@ -318,7 +446,7 @@ fn handle_connection(
             Ok(request) => request,
             Err(refusal) => {
                 let response = Response::text(refusal.status, refusal.message);
-                send(&mut wire, &response, false, false, None)?;
+                send(&mut wire, &response, false, false, None, limits)?;
                 end(&mut wire);
                 return Ok(());
             }
@@ -327,7 +455,8 @@ fn handle_connection(
             .tls
             .as_ref()
             .and_then(|tls| tls.hsts(request.host.as_deref()));
-        let mut keep_alive = request.keep_alive && served < MOST_REQUESTS;
+        let mut keep_alive =
+            request.keep_alive && served < limits.requests && opened.elapsed() < limits.age;
         let response = match refusal_before_body(state, &request) {
             // The body stays unread, so nothing after it can be the next request.
             Some(refused) => {
@@ -335,12 +464,16 @@ fn handle_connection(
                 refused
             }
             None => {
-                skip_body(&mut wire, &mut rest, request.content_length)?;
-                answer(state, loader_js, &request)
+                if request.expects_continue && request.content_length > 0 && rest.is_empty() {
+                    let word = b"HTTP/1.1 100 Continue\r\n\r\n";
+                    wire.write_all_by(word, limits.stall, Instant::now() + limits.stall)?;
+                }
+                skip_body(&mut wire, &mut rest, request.content_length, limits)?;
+                answer(shared, &request)
             }
         };
         let without_body = request.method == Method::Head;
-        send(&mut wire, &response, without_body, keep_alive, hsts)?;
+        send(&mut wire, &response, without_body, keep_alive, hsts, limits)?;
         if !keep_alive {
             end(&mut wire);
             return Ok(());
@@ -350,9 +483,9 @@ fn handle_connection(
 }
 
 /// Answers a client that speaks clear HTTP to the HTTPS port: a redirect or a refusal, never the app.
-fn answer_clear_http(mut wire: Wire, tls: &WebTls) -> io::Result<()> {
+fn answer_clear_http(mut wire: Wire, tls: &WebTls, limits: &Limits) -> io::Result<()> {
     let mut rest = Vec::new();
-    let Some(head) = read_head(&mut wire, &mut rest, HEAD_TIME)? else {
+    let Some(head) = read_head(&mut wire, &mut rest, limits.head, limits)? else {
         return Ok(());
     };
     let request = head.and_then(|head| http1::parse_head(&head)).ok();
@@ -360,7 +493,7 @@ fn answer_clear_http(mut wire: Wire, tls: &WebTls) -> io::Result<()> {
         .as_ref()
         .is_some_and(|request| request.method == Method::Head);
     let response = tls.answer_to_clear_http(request.as_ref());
-    send(&mut wire, &response, without_body, false, None)?;
+    send(&mut wire, &response, without_body, false, None, limits)?;
     end(&mut wire);
     Ok(())
 }
@@ -390,7 +523,8 @@ fn refusal_before_body(state: &WebServerState, request: &Request) -> Option<Resp
 }
 
 /// The answer to a request whose body, if any, was read.
-fn answer<'a>(state: &'a WebServerState, loader_js: &'a str, request: &Request) -> Response<'a> {
+fn answer<'a>(shared: &'a Shared, request: &Request) -> Response<'a> {
+    let state = &shared.state;
     let accept_encoding = request.accept_encoding.as_deref();
     let method = match request.method {
         Method::Get | Method::Head => "GET",
@@ -401,7 +535,7 @@ fn answer<'a>(state: &'a WebServerState, loader_js: &'a str, request: &Request) 
     match (method, request.path.as_str()) {
         // Static assets under /az/
         ("GET", "/az/loader.js") => {
-            Response::new(200, "application/javascript", loader_js.as_bytes())
+            Response::new(200, "application/javascript", shared.loader_js.as_bytes())
         }
         // Embedded fallback TTF fetched by the loader for wasm-side text shaping via
         // AzStartup_setFallbackFont.
@@ -409,14 +543,8 @@ fn answer<'a>(state: &'a WebServerState, loader_js: &'a str, request: &Request) 
             Response::cached("font/ttf", super::eventloop::AZ_WEB_FALLBACK_FONT_BYTES)
         }
         ("GET", p) if p.starts_with("/az/mini.") && p.ends_with(".wasm") => {
-            // The big, hot module: served with the brotli computed once at
-            // startup (state.mini_wasm_br) so we never re-compress 5-25 MB
-            // per request.
-            wasm(
-                &state.mini_wasm,
-                state.mini_wasm_br.as_deref(),
-                accept_encoding,
-            )
+            // The big, hot module: its brotli was made at the start (`mini_wasm_br`).
+            wasm(&state.mini_wasm, &shared.mini, accept_encoding)
         }
         ("GET", p) if p.starts_with("/az/cb/") && p.ends_with(".wasm") => {
             let name = p
@@ -425,8 +553,9 @@ fn answer<'a>(state: &'a WebServerState, loader_js: &'a str, request: &Request) 
                 .split('.')
                 .next()
                 .unwrap_or("");
-            if let Some(cb) = state.cb_wasms.iter().find(|c| c.name == name) {
-                wasm(&cb.wasm_bytes, None, accept_encoding)
+            if let Some(at) = state.cb_wasms.iter().position(|c| c.name == name) {
+                let bytes = &state.cb_wasms[at].wasm_bytes;
+                wasm(bytes, &shared.callbacks[at], accept_encoding)
             } else {
                 Response::text(404, "Callback not found")
             }
@@ -439,8 +568,9 @@ fn answer<'a>(state: &'a WebServerState, loader_js: &'a str, request: &Request) 
                 .split('.')
                 .next()
                 .unwrap_or("");
-            if let Some(lw) = state.layout_wasms.iter().find(|l| l.name == name) {
-                wasm(&lw.wasm_bytes, None, accept_encoding)
+            if let Some(at) = state.layout_wasms.iter().position(|l| l.name == name) {
+                let bytes = &state.layout_wasms[at].wasm_bytes;
+                wasm(bytes, &shared.layouts[at], accept_encoding)
             } else {
                 Response::text(404, "Layout callback not found")
             }
@@ -453,12 +583,13 @@ fn answer<'a>(state: &'a WebServerState, loader_js: &'a str, request: &Request) 
                 .split('.')
                 .next()
                 .unwrap_or("");
-            if let Some(bw) = state
+            if let Some(at) = state
                 .boundary_wasms
                 .iter()
-                .find(|b| b.canonical_name == name)
+                .position(|b| b.canonical_name == name)
             {
-                wasm(&bw.wasm_bytes, None, accept_encoding)
+                let bytes = &state.boundary_wasms[at].wasm_bytes;
+                wasm(bytes, &shared.boundaries[at], accept_encoding)
             } else {
                 Response::text(404, "Boundary shard not found")
             }
@@ -627,10 +758,7 @@ fn try_invoke_callback(
     let layout_window = match LayoutWindow::new((*state.fc_cache).clone()) {
         Ok(lw) => lw,
         Err(e) => {
-            eprintln!(
-                "[azul-web] callback dispatch: LayoutWindow::new failed ({:?})",
-                e
-            );
+            log_line(&format!("callback dispatch: LayoutWindow::new failed ({e:?})"));
             return Update::DoNothing;
         }
     };
@@ -685,7 +813,7 @@ fn try_invoke_callback(
     })) {
         Ok(update) => update,
         Err(_) => {
-            eprintln!("[azul-web] callback panicked at node az_{}", node_idx);
+            log_line(&format!("callback panicked at node az_{node_idx}"));
             Update::DoNothing
         }
     }
@@ -756,30 +884,20 @@ fn accepts_br(accept_encoding: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
-/// An immutable wasm module, using brotli (~4-6x on lifted wasm) when accepted;
-/// uses `precompressed_br` if supplied or compresses payloads >= 4 KiB on the fly (q=5).
-fn wasm<'a>(
-    body: &'a [u8],
-    precompressed_br: Option<&'a [u8]>,
-    accept_encoding: Option<&str>,
-) -> Response<'a> {
-    let br: Option<Cow<'a, [u8]>> = if accepts_br(accept_encoding) {
-        // Prefer the startup-precompressed bytes; otherwise compress the
-        // shard now (q=5 = fast, still ~3-4x on lifted wasm). Skip tiny
-        // bodies where framing overhead dominates.
-        match precompressed_br {
-            Some(br) => Some(Cow::Borrowed(br)),
-            None if body.len() >= 4096 => brotli_compress(body, 5).map(Cow::Owned),
-            None => None,
-        }
+/// An immutable wasm module, in brotli (~4-6x on lifted wasm) when the client takes it. The brotli is
+/// made once (quality 5: fast, still ~3-4x) and kept; a module under 4 KiB goes out as it is.
+fn wasm<'a>(body: &'a [u8], packed: &'a Packed, accept_encoding: Option<&str>) -> Response<'a> {
+    let br = if accepts_br(accept_encoding) {
+        packed
+            .get_or_init(|| (body.len() >= 4096).then(|| brotli_compress(body, 5)).flatten())
+            .as_deref()
     } else {
         None
     };
-    let encoding = br.is_some().then_some("br");
     Response {
-        encoding,
+        encoding: br.map(|_| "br"),
         varies: true,
-        ..Response::cached("application/wasm", br.unwrap_or(Cow::Borrowed(body)))
+        ..Response::cached("application/wasm", br.unwrap_or(body))
     }
 }
 
@@ -934,15 +1052,5 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
         assert!(!constant_time_eq(b"abcd", b"abc"));
-    }
-
-    // body cap policy
-
-    #[test]
-    fn exec_rejects_oversize_body_policy() {
-        // Policy: content_length > max_body_bytes returns 413 (checked against WebConfig.max_body_bytes).
-        let max = 1024usize;
-        assert!(max + 1 > max);
-        assert!(!(max > max));
     }
 }

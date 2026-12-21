@@ -33,6 +33,8 @@ pub struct Request {
     pub content_length: u64,
     /// Whether the client wants to send another request on this connection.
     pub keep_alive: bool,
+    /// Whether the client waits for a word before it sends the body (`Expect: 100-continue`).
+    pub expects_continue: bool,
 }
 
 /// Why a request is not answered: the status and a sentence.
@@ -111,6 +113,7 @@ pub fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
         accept_encoding: None,
         content_length: 0,
         keep_alive: *version == "HTTP/1.1",
+        expects_continue: false,
     };
     let mut length: Option<String> = None;
     for (index, line) in lines.enumerate() {
@@ -130,7 +133,8 @@ pub fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
         if !is_token(name) {
             return Err(bad("A header name is not a word"));
         }
-        let value = value.trim();
+        // Blanks and tabs only: `trim` alone would take away more than another server does.
+        let value = value.trim_matches([' ', '\t']);
         match name.to_ascii_lowercase().as_str() {
             "host" => once(
                 &mut request.host,
@@ -166,8 +170,20 @@ pub fn parse_head(head: &[u8]) -> Result<Request, Refusal> {
                     request.keep_alive = false;
                 }
             }
+            "expect" => {
+                if !value.eq_ignore_ascii_case("100-continue") {
+                    return Err(Refusal {
+                        status: 417,
+                        message: "Only 100-continue can be expected",
+                    });
+                }
+                request.expects_continue = *version == "HTTP/1.1";
+            }
             _ => {}
         }
+    }
+    if request.host.as_deref().unwrap_or("").is_empty() && *version == "HTTP/1.1" {
+        return Err(bad("The Host header is missing"));
     }
     if let Some(host) = &request.host {
         if !host
@@ -293,6 +309,7 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         408 => "Request Timeout",
         413 => "Payload Too Large",
+        417 => "Expectation Failed",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         501 => "Not Implemented",

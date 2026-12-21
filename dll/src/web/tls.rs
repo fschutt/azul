@@ -8,7 +8,7 @@
 
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read},
     net::TcpStream,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError, Weak},
@@ -23,10 +23,9 @@ use azlin_tls_server::{
 use super::{
     config::WebConfig,
     http1::{host_name, Method, Request, Response},
+    server::log_line,
 };
 
-/// The time between two looks at the files.
-pub static REFRESH_EVERY: Duration = Duration::from_secs(60);
 /// The days before the end of a certificate from which the log says so, once a day.
 pub static WARN_DAYS: u64 = 7;
 
@@ -68,10 +67,11 @@ pub fn unix_now() -> u64 {
 /// Reads a file of at most `most` bytes; a bigger one gives one byte more, which the check refuses.
 fn read_capped(path: &Path, option: &str, most: usize) -> Result<Vec<u8>, String> {
     let failed = |error: io::Error| format!("{option}={}: {error}", path.display());
-    let file = File::open(path).map_err(failed)?;
-    if !file.metadata().map_err(failed)?.is_file() {
+    // Asked before it is opened: to open a named pipe waits until somebody writes into it.
+    if !std::fs::metadata(path).map_err(failed)?.is_file() {
         return Err(format!("{option}={}: this is not a file", path.display()));
     }
+    let file = File::open(path).map_err(failed)?;
     let mut bytes = Vec::new();
     file.take(most as u64 + 1)
         .read_to_end(&mut bytes)
@@ -214,7 +214,7 @@ impl WebTls {
                 std::thread::sleep(every);
                 let Some(tls) = weak.upgrade() else { return };
                 for line in tls.look(unix_now()) {
-                    eprintln!("[azul-web] {line}");
+                    log_line(&line);
                 }
             })
             .map(drop)
@@ -240,13 +240,16 @@ impl WebTls {
     }
 
     /// The time for the `Strict-Transport-Security` header of an answer to `host`: a name of the
-    /// certificate gets it. This computer does not: a browser would then refuse every other
-    /// program on `localhost` that speaks clear HTTP.
+    /// certificate gets it when the browser came to the port of HTTPS. The header counts for every
+    /// port of the host, so an app on `:8443` would block another program on `:80` or `:3000` for
+    /// months. This computer does not get it either, for the same reason.
     #[must_use]
     pub fn hsts(&self, host: Option<&str>) -> Option<u64> {
-        let name = host.and_then(host_name)?;
+        let host = host?;
+        let name = host_name(host)?;
+        let standard = host.len() == name.len() || host.ends_with(":443");
         let local = name == "localhost" || name.ends_with(".localhost");
-        (!local && self.names(host)).then_some(HSTS_SECONDS)
+        (standard && !local && self.names(Some(host))).then_some(HSTS_SECONDS)
     }
 
     /// The answer to a request that came over clear HTTP: the same address on HTTPS for a name of
@@ -279,22 +282,4 @@ pub fn speaks_tls(stream: &TcpStream, deadline: Instant) -> io::Result<Option<bo
     let mut first = [0u8; 1];
     let count = stream.peek(&mut first)?;
     Ok((count == 1).then_some(first[0] == 0x16))
-}
-
-/// Writes all of `bytes` in pieces, each within `each` and all within `deadline`.
-pub fn write_paced(
-    wire: &mut azlin_tls_server::Wire,
-    bytes: &[u8],
-    each: Duration,
-    deadline: Instant,
-) -> io::Result<()> {
-    for piece in bytes.chunks(64 * 1024) {
-        let left = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())
-            .ok_or(io::ErrorKind::TimedOut)?;
-        wire.set_write_timeout(left.min(each))?;
-        wire.write_all(piece)?;
-    }
-    Ok(())
 }

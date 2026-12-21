@@ -1140,6 +1140,8 @@ web = [
     "dep:brotli-decompressor",
     "dep:brotli",
     "dep:azlin-tls-server",
+    # The limit of open files (`web/server.rs`).
+    "dep:libc",
 ]
 
 # x86-64 → WASM transpiler backend for the web feature.

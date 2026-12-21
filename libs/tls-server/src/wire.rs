@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{left, TlsStream};
+use crate::{left, socket, TlsStream};
+
+/// The most bytes that one write hands to the system.
+const PIECE: usize = 64 * 1024;
 
 /// One connection, plain or TLS.
 pub enum Wire {
@@ -45,6 +48,39 @@ impl Wire {
             Wire::Plain(stream) => stream.set_write_timeout(Some(time)),
             Wire::Tls(stream) => stream.socket().set_write_timeout(Some(time)),
         }
+    }
+
+    /// Writes all of `bytes`: each write to the socket ends within `each`, and all of them by `deadline`, also when the
+    /// other side takes a few bytes at a time.
+    ///
+    /// # Errors
+    ///
+    /// The IO error of the socket, or a timeout.
+    pub fn write_all_by(&mut self, bytes: &[u8], each: Duration, deadline: Instant) -> io::Result<()> {
+        if let Wire::Tls(stream) = self {
+            stream.pace = Some((each, deadline));
+        }
+        let done = self.write_pieces(bytes, each, deadline);
+        if let Wire::Tls(stream) = self {
+            stream.pace = None;
+        }
+        done
+    }
+
+    fn write_pieces(&mut self, mut bytes: &[u8], each: Duration, deadline: Instant) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let time = left(deadline)?.min(each);
+            if let Wire::Plain(stream) = self {
+                stream.set_write_timeout(Some(time))?;
+            }
+            match self.write(&bytes[..bytes.len().min(PIECE)]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(count) => bytes = &bytes[count..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(socket(error)),
+            }
+        }
+        Ok(())
     }
 
     /// The end of what is sent: the closing message of TLS, then the end of the stream.

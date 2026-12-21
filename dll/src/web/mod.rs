@@ -1225,6 +1225,7 @@ pub fn run_web(
         rendered_routes,
         images: all_images,
         fonts: all_fonts,
+        limits: server::Limits::default(),
     };
 
     server::run_server(bind_addr, state)

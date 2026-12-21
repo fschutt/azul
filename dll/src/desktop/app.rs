@@ -654,7 +654,11 @@ impl App {
         let settings = self.ptr.app_shared.settings();
         crate::plog_info!(
             "[azul] App::run starting (AZ_BACKEND={:?})",
-            settings.shell.backend
+            settings
+                .shell
+                .backend
+                .as_deref()
+                .map(crate::desktop::shell2::common::compositor::without_options)
         );
         // Embedded web-e2e executor when AZ_BACKEND is an http(s) URL and AZ_E2E is set; exits with harness status.
         #[cfg(feature = "web-e2e-runner")]

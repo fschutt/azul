@@ -77,6 +77,13 @@ fn render_backend_from_env(val: &str) -> Option<AzBackend> {
     }
 }
 
+/// The value of `AZ_BACKEND` for a log: a web address without its options, which may hold the token
+/// of the server (`auth_token`).
+#[must_use]
+pub(crate) fn without_options(backend: &str) -> &str {
+    backend.split(['?', '&']).next().unwrap_or("")
+}
+
 impl AzBackend {
     /// Whether the `AZ_BACKEND` value `val` selects the headless backend.
     #[must_use]
@@ -103,25 +110,24 @@ impl AzBackend {
                 _ => {
                     // Try parsing web://ip:port[?options]
                     #[cfg(feature = "web")]
-                    match crate::web::config::parse_web_config(val) {
+                    let refused = match crate::web::config::parse_web_config(val) {
                         Ok(cfg) => return AzBackend::Web(cfg),
-                        Err(e) => {
-                            // The options may hold the token of the server: they stay out of the log.
-                            let val = val.split('?').next().unwrap_or("");
-                            // A server has no window to look at: the reason goes to stderr too.
-                            if val.to_lowercase().starts_with("web") {
-                                eprintln!(
-                                    "[azul] AZ_BACKEND={val} is not a web address ({e:?}): no web \
-                                     server starts, the desktop shell does"
-                                );
-                            }
-                            log_warn!(
-                                LogCategory::Rendering,
-                                "AZ_BACKEND={:?} rejected: {:?}",
-                                val,
-                                e
-                            );
-                        }
+                        Err(e) => e,
+                    };
+                    let val = without_options(val);
+                    #[cfg(feature = "web")]
+                    if val.to_lowercase().starts_with("web") {
+                        // A server has no window to look at: the reason goes to stderr too.
+                        eprintln!(
+                            "[azul] AZ_BACKEND={val} is not a web address ({refused}): no web \
+                             server starts, the desktop shell does"
+                        );
+                        log_warn!(
+                            LogCategory::Rendering,
+                            "AZ_BACKEND={:?} rejected: {}",
+                            val,
+                            refused
+                        );
                     }
                     // Warn explicitly when `web://...` is requested without the `web` feature.
                     #[cfg(not(feature = "web"))]
@@ -455,6 +461,15 @@ mod render_selector_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_options_of_a_web_address_stay_out_of_the_log() {
+        assert_eq!(without_options("headless"), "headless");
+        assert_eq!(without_options("web://1.2.3.4:80"), "web://1.2.3.4:80");
+        for address in ["web://1.2.3.4:80?auth_token=s3cr3t", "web://1.2.3.4:80&auth_token=s3?cr3t"] {
+            assert_eq!(without_options(address), "web://1.2.3.4:80");
+        }
+    }
 
     #[test]
     fn test_compositor_mode_parsing() {

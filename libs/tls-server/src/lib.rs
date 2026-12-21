@@ -45,7 +45,10 @@ use std::{
 use azul_crypto::{compat::sha256, tls::is_post_quantum};
 use rustls::{
     crypto::CryptoProvider,
-    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    pki_types::{
+        pem::{self, PemObject},
+        CertificateDer, PrivateKeyDer,
+    },
     server::{AcceptedAlert, Acceptor, ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
     ServerConfig, ServerConnection, SignatureScheme,
@@ -192,6 +195,18 @@ pub fn names_host(names: &[String], host: &str) -> bool {
     })
 }
 
+/// What is wrong with a PEM file. The errors of the parser quote the line they stopped at, and in a file that lost its
+/// line breaks that line is the whole private key: nothing of them is ever printed.
+fn pem_fault(error: &pem::Error) -> &'static str {
+    match error {
+        pem::Error::MissingSectionEnd { .. } => "a block has no line that ends it (-----END ...-----); a file that lost its line breaks looks like this",
+        pem::Error::IllegalSectionStart { .. } => "a line that begins a block (-----BEGIN ...-----) is not whole; a file that lost its line breaks looks like this",
+        pem::Error::Base64Decode(_) => "a block holds something that is not base64",
+        pem::Error::NoItemsFound => "there is no such block in it",
+        _ => "it cannot be read",
+    }
+}
+
 /// Reads and checks a chain and a key, at the time `now` (seconds since 1970).
 ///
 /// # Errors
@@ -207,7 +222,7 @@ pub fn load(chain_pem: &[u8], key_pem: &[u8], caps: &Caps, now: u64) -> Result<L
     }
     let mut chain: Vec<CertificateDer<'static>> = Vec::new();
     for item in CertificateDer::pem_slice_iter(chain_pem) {
-        let der = item.map_err(|error| refused("certificate-bad", format!("the certificate file is not PEM text of certificates: {error}")))?;
+        let der = item.map_err(|error| refused("certificate-bad", format!("the certificate file is not PEM text of certificates: {}", pem_fault(&error))))?;
         if chain.len() >= caps.chain_certs {
             return Err(over("chain-certs", format!("the chain has more than {} certificates", caps.chain_certs)));
         }
@@ -226,7 +241,7 @@ pub fn load(chain_pem: &[u8], key_pem: &[u8], caps: &Caps, now: u64) -> Result<L
     if facts.names.is_empty() && facts.addresses.is_empty() {
         return Err(refused("certificate-bad", "the certificate names no host (it has no subjectAltName with DNS names or addresses)".to_string()));
     }
-    let private = PrivateKeyDer::from_pem_slice(key_pem).map_err(|error| refused("certificate-bad", format!("the key file holds no private key (PEM text of a PKCS#8, PKCS#1 or SEC1 key): {error}")))?;
+    let private = PrivateKeyDer::from_pem_slice(key_pem).map_err(|error| refused("certificate-bad", format!("the key file holds no private key (PEM text of a PKCS#8, PKCS#1 or SEC1 key): {}", pem_fault(&error))))?;
     let provider = rustls_rustcrypto::provider();
     let leaf_sha256 = sha256(leaf);
     let certified = CertifiedKey::from_der(chain.clone(), private, &provider).map_err(|error| match error {
@@ -417,6 +432,8 @@ pub struct TlsStream {
     sock: TcpStream,
     group: Option<u16>,
     server_name: Option<String>,
+    /// While [`Wire::write_all_by`] runs: the time of one write to the socket, and the end of them all.
+    pace: Option<(Duration, Instant)>,
 }
 
 fn timed_out() -> io::Error {
@@ -481,7 +498,7 @@ impl TlsStream {
         let group = conn.negotiated_key_exchange_group().map(|group| u16::from(group.name()));
         let server_name = conn.server_name().map(str::to_ascii_lowercase);
         certificates.count(server_name.as_deref(), group);
-        Ok(TlsStream { conn, sock, group, server_name })
+        Ok(TlsStream { conn, sock, group, server_name, pace: None })
     }
 
     /// Reads the first message of the client, chooses the config by the groups it lists, and gives the connection
@@ -557,6 +574,9 @@ impl TlsStream {
 
     fn flush_tls(&mut self) -> io::Result<()> {
         while self.conn.wants_write() {
+            if let Some((each, deadline)) = self.pace {
+                self.sock.set_write_timeout(Some(left(deadline)?.min(each)))?;
+            }
             self.conn.write_tls(&mut self.sock).map_err(socket)?;
         }
         Ok(())
