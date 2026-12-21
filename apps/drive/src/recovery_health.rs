@@ -100,6 +100,21 @@ pub struct HeldShare {
     pub received: Option<u64>,
 }
 
+/// The shares to answer a recovery with, as places in `held`: the newest first. After a new recovery
+/// code the owner's older share opens nothing any more and bears the same words, so the one that came
+/// last is the one to reach for; `true` marks it among those of one owner's words and key.
+#[must_use]
+pub fn answer_order(held: &[HeldShare]) -> Vec<(usize, bool)> {
+    let mut order: Vec<usize> = (0..held.len()).filter(|&i| !held[i].sealed.is_empty()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse((held[i].received.unwrap_or(0), i)));
+    let same = |a: usize, b: usize| held[a].key_id == held[b].key_id && held[a].label == held[b].label;
+    order
+        .iter()
+        .enumerate()
+        .map(|(at, &i)| (i, !order[..at].iter().any(|&newer| same(newer, i))))
+        .collect()
+}
+
 /// Keeps `share` (a share of a split, sealed to the key it names) among the `held`: in the place of the
 /// same split's, which came before, or of the key that waits for its first share; else beside the
 /// others. A share of another split is of another drive or of another code of the drive: it never

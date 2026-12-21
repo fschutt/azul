@@ -1,4 +1,4 @@
-use super::{keep_held_share, HeldShare};
+use super::{answer_order, keep_held_share, HeldShare};
 
 fn share(split: &str, sealed: &str, label: &str) -> HeldShare {
     HeldShare {
@@ -61,4 +61,21 @@ fn the_settings_merge_tells_two_shares_of_one_key_apart() {
         key(&share("AAAA0001", "photos", "")),
         key(&share("BBBB0002", "work", ""))
     );
+}
+
+/// After a new recovery code the share of the old one stays beside the new one, with the same words:
+/// the newest comes first and is the one to press. Two drives have words of their own.
+#[test]
+fn the_newest_share_of_an_owner_is_offered_first() {
+    let at = |split: &str, label: &str, received: u64| HeldShare {
+        received: Some(received),
+        ..share(split, split, label)
+    };
+    let held = vec![
+        at("OLD", "the drive \"Photos\"", 10),
+        HeldShare::default(),
+        at("WORK", "the drive \"Work\"", 20),
+        at("NEW", "the drive \"Photos\"", 30),
+    ];
+    assert_eq!(answer_order(&held), vec![(3, true), (2, true), (0, false)]);
 }
