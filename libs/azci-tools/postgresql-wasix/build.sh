@@ -37,6 +37,10 @@ W
   run zlib-make make -j"$J" libz.a
   ;;
 configure)
+  # libpgcommon gives its encoding functions private names, so that they do not meet the ones of the shared libpq: there is none here, and libpq.a
+  # and the clients take them from libpgcommon by their plain names
+  sed -i 's/^\$(OBJS_FRONTEND): CPPFLAGS += -DUSE_PRIVATE_ENCODING_FUNCS$//' src/common/Makefile
+  ! grep -q USE_PRIVATE_ENCODING_FUNCS src/common/Makefile || { echo "postgresql: src/common/Makefile has another line for the private names" >&2; exit 2; }
   FLAGS="-I$HERE/compat -include $HERE/compat/wasix_compat.h -I$ZLIB"
   WASIXCC_AUTOCONF_WORKAROUNDS=yes CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=. -ffile-prefix-map=$HERE=." CPPFLAGS="$FLAGS" \
     LDFLAGS="-pthread -L$ZLIB" BISON="$NATIVE/bin/bison" FLEX="$NATIVE/bin/flex" ZIC="$(command -v zic || echo /usr/sbin/zic)" \
