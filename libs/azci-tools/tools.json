@@ -3793,6 +3793,44 @@
         "expect": "Done in",
         "mount_source": true
       }
+    },
+    {
+      "name": "wasix-yq",
+      "version": "4.53.6",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "697db34dabb21562fe84487a2ccd031fbd45382b89c2cbdec8ef31682c486040"
+        }
+      },
+      "needed_by": "workflows that read or edit YAML, JSON, TOML and XML files in a step: yq in the engine (4.54 needs Go 1.26, the pinned Go is 1.25.5)",
+      "why": "The engine says that a pipe is a terminal until fschutt/wasmer#20 is in it, so yq writes colour codes into piped output: a step sets NO_COLOR=1, as the smoke does (ledger L-STDIO-ISATTY).",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/mikefarah/yq",
+        "ref": "v4.53.6",
+        "commit": "c14f446382944492701b16c1ddb48bb9dbe683e3"
+      },
+      "go": {
+        "package": ".",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "flags": [
+          "--env",
+          "NO_COLOR=1"
+        ],
+        "args": [
+          "-r",
+          ".jobs | keys | .[0]",
+          "/src/.github/workflows/ci-command.yml"
+        ],
+        "expect": "ci_run",
+        "mount_source": true
+      }
     }
   ]
 }
