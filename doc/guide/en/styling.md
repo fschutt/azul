@@ -208,7 +208,7 @@ CSS-wide keywords resolve during cascade: `inherit` takes the parent's resolved 
 
 Text, typography, list, table, writing-mode, and interaction properties inherit from parent to child by default:
 
-- Text and fonts: `color`, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `word-spacing`, `tab-size`, `white-space`, `direction`, `hyphens`, `hyphenation-language`, `word-break`, `overflow-wrap`.
+- Text and fonts: `color`, `font-family`, `font-size`, `font-weight`, `font-style`, `line-height`, `text-align`, `letter-spacing`, `word-spacing`, `tab-size`, `white-space`, `direction`, `hyphens`, `-azul-hyphenation-language`, `word-break`, `overflow-wrap`.
 - Layout/visual/UI: `cursor`, `visibility`, `writing-mode`, `user-select`, `list-style-type`, `list-style-position`, `border-collapse`, `border-spacing`.
 
 Non-inherited properties (`width`, `padding`, `margin`, `flex-grow`, `background`, `border`, ...) default to `initial` unless `inherit` is specified.
