@@ -65,3 +65,18 @@ fn a_name_starts_a_new_folder_or_a_rename_and_a_bad_name_is_asked_again() {
         assert!(named(&ask).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn delete_in_the_trash_is_asked_about_and_deletes_the_chosen_messages() {
+    let chosen = Ask::DeleteForGood {
+        folder: String::from("trash"),
+        uids: vec![4],
+    };
+    assert_eq!(
+        action_of(&chosen),
+        Some(ImapAction::Delete {
+            folder: String::from("trash"),
+            uids: vec![4]
+        })
+    );
+}

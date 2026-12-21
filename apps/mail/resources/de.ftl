@@ -699,6 +699,11 @@ azmail-notice-folder-has-a-task = Posteingang, Gesendet, Entwürfe, Papierkorb, 
 azmail-notice-folder-is-empty = Der Ordner ist leer.
 azmail-notice-folder-made = Ordner angelegt
 azmail-notice-folder-not-made = Der Ordner konnte nicht angelegt werden: { $why }
+azmail-ask-delete-chosen = { $count ->
+    [one] Diese Nachricht endgültig löschen?
+   *[other] Diese { $count } Nachrichten endgültig löschen?
+ }
+azmail-ask-delete-chosen-detail = Dies kann nicht rückgängig gemacht werden.
 azmail-notice-folder-renamed = Ordner umbenannt
 azmail-notice-folder-not-renamed = Der Ordner konnte nicht umbenannt werden: { $why }
 azmail-notice-folder-deleted = Ordner gelöscht
