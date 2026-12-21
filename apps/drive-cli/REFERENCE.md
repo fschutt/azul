@@ -298,7 +298,9 @@ This computer holds the PUBLIC key only: it makes backups, and the secret key th
 
 A password stays off the command line: give a file with --password-file (mode 0600), or use what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path of the file.
 
-When --set is left out, the backups of the postgres database shop go into the set postgres-shop. A second database that would get the same set on this computer (another host, another folder) is refused with code 64: give it a --set of its own. When another computer writes into the same set, the keep rules wait and the command ends with code 1, so both keep their backups: give each computer a --set of its own. When sqlite3 finds damage in a sqlite file, the copy is stored, every older backup is kept, and the command ends with code 1.
+When --set is left out, the set has the name of this server, the engine and the database: web1-3f9a2c-postgres-shop. The digits are of an id that this server draws once and keeps in its state folder. A server that has its backups in the older set postgres-shop goes on there. A second database that would get the same set on this computer (another host, another folder) is refused with code 64: give it a --set of its own.
+
+The --keep rules count and remove the backups that this server made, also in a set that several servers share. Every other backup stays. A container that loses its state folder after each run lacks the means to tell its own backups: it goes on in the older set, keeps every backup, and says in each run what to add. azdrive backup status shows such a set. When sqlite3 finds damage in a sqlite file, the copy is stored, every older backup is kept, and the command ends with code 1.
 
 Flags:
 
@@ -308,7 +310,7 @@ Flags:
 - `--password-file FILE`: a file that holds only the password (mode 0600)
 - `--all`: every database of the server
 - `--method backup|dump`: sqlite only: backup (a copy of the file, default) or dump (SQL text)
-- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: the engine and the database
+- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: this server, the engine and the database
 - `--folder DIR`: the remote folder of all backups; default backups
 - `-r, --recipient FILE`: the public key to seal to; default: the one of the login
 - `--keep-last N`: after the backup, keep the newest N backups of the set
@@ -343,7 +345,7 @@ The command is started directly as a program, with the arguments as written. Kee
 Flags:
 
 - `--kind WORD`: what the bytes are: tar, sql, dump, ...; default raw
-- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: the engine and the database
+- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: this server, the engine and the database
 - `--folder DIR`: the remote folder of all backups; default backups
 - `-r, --recipient FILE`: the public key to seal to; default: the one of the login
 - `--keep-last N`: after the backup, keep the newest N backups of the set
@@ -361,15 +363,15 @@ Examples:
 azdrive backup command --set www --kind tar -- tar -C /srv/www -c .
 ```
 
-### `azdrive backup list`
+### `azdrive backup status`
 
-List the backups of a set.
+Show every set: how many backups, how much space, the newest.
 
 ```text
-azdrive backup list <set> [--folder DIR]
+azdrive backup status [--folder DIR]
 ```
 
-Lists the backups of a set, newest first, with their size and time. Only the names of backups are shown.
+Shows a line for each set on the drive: the number of its backups, the space they take and the time of the newest. A set that only grows is marked: a container that loses its state folder after each run writes to it, and that container keeps every backup until it gets an id in AZDRIVE_SERVER.
 
 Flags:
 
@@ -378,7 +380,28 @@ Flags:
 Examples:
 
 ```bash
-azdrive backup list postgres-shop
+azdrive backup status
+azdrive backup status --json
+```
+
+### `azdrive backup list`
+
+List the backups of a set.
+
+```text
+azdrive backup list <set> [--folder DIR]
+```
+
+Lists the backups of a set, newest first, with their size and time. Only the names of backups are shown. The names of the sets: azdrive backup status.
+
+Flags:
+
+- `--folder DIR`: the remote folder of all backups; default backups
+
+Examples:
+
+```bash
+azdrive backup list web1-3f9a2c-postgres-shop
 azdrive backup list app --json
 ```
 
@@ -387,10 +410,12 @@ azdrive backup list app --json
 Remove old backups of a set by the keep rules.
 
 ```text
-azdrive backup prune <set> [--keep-daily N ...] [--dry-run] [--folder DIR]
+azdrive backup prune <set> [--keep-daily N ...] [--all-servers] [--dry-run] [--folder DIR]
 ```
 
 Keeps the newest backups by the rules and removes the rest. At least one --keep rule is needed. The newest backup always stays. Only objects that are named like a backup and start with the backup magic are removed. A file that somebody else put in the folder stays.
+
+The rules hold for the backups that this server made. With --all-servers they hold for every backup of the set, for those of each server and of each kind by itself: use it on the owner's computer, for servers that may only write. Backups of older versions lack the name of their server. They count as those of one more server, and --all-servers is the way to remove them.
 
 With --dry-run the command says what it would remove and leaves every object in place.
 
@@ -401,13 +426,14 @@ Flags:
 - `--keep-weekly N`: keep the newest backup of each of the last N weeks
 - `--keep-monthly N`: keep the newest backup of each of the last N months
 - `--keep-yearly N`: keep the newest backup of each of the last N years
+- `--all-servers`: the backups of every server, those of each by itself
 - `--dry-run`: say what would go and leave every object in place
 - `--folder DIR`: the remote folder of all backups; default backups
 
 Examples:
 
 ```bash
-azdrive backup prune postgres-shop --keep-daily 7 --keep-monthly 12 --dry-run
+azdrive backup prune app --keep-daily 7 --keep-monthly 12 --all-servers --dry-run
 ```
 
 ### `azdrive backup verify`
@@ -430,7 +456,7 @@ Flags:
 Examples:
 
 ```bash
-azdrive backup verify postgres-shop --secret-file backups.key
+azdrive backup verify web1-3f9a2c-postgres-shop --secret-file backups.key
 ```
 
 ### `azdrive backup run`
@@ -446,7 +472,7 @@ Runs the job file <config folder>/jobs/<job>.job. The file holds one argument pe
 Examples:
 
 ```bash
-azdrive backup run postgres-shop
+azdrive backup run nightly
 ```
 
 ### `azdrive backup detect`
@@ -503,7 +529,7 @@ Flags:
 Examples:
 
 ```bash
-azdrive restore db postgres postgres-shop --to shop_restored --secret-file backups.key
+azdrive restore db postgres web1-3f9a2c-postgres-shop --to shop_restored --secret-file backups.key
 azdrive restore db sqlite backups/app/20261209T031500Z.sqlite.azb --to /var/lib/app/app.db --secret-file backups.key
 azdrive restore db mysql mysql-shop --to shop --overwrite-confirm shop --secret-file backups.key
 ```
@@ -1310,6 +1336,7 @@ The same keys work as `AZDRIVE_KEY=value` lines in a config file. Keys and crede
 | `AZDRIVE_CONFIG` | the config file to read (AZDRIVE_KEY=value lines, mode 0600 if it holds a URL) |
 | `AZDRIVE_CONFIG_DIR` | the folder of the login files; default ~/.config/azdrive, or /etc/azdrive with --system |
 | `AZDRIVE_STATE_DIR` | where unfinished uploads and job records are kept; default ~/.local/state/azdrive |
+| `AZDRIVE_SERVER` | the id of this server, 8 to 64 letters, digits, . _ -: the keep rules remove the backups with this id. Default: a random id that stays in AZDRIVE_STATE_DIR; a container that loses its state folder after each run needs one here |
 | `AZDRIVE_LINK` | the link file: where the drive is and how to sign in |
 | `AZDRIVE_RECIPIENT` | the public key file to seal to |
 | `AZDRIVE_SECRET_FILE` | the secret key file that opens sealed objects (for get and restore) |
