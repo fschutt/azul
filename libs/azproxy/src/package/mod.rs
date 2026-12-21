@@ -221,11 +221,21 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     let detection = detect::detect(&tree, &overlay_paths);
     let mut refusals = detection.refusals.clone();
     // A file of a package manager (vendor/, node_modules/) is not the site's own: its findings (test keys of a library) are warnings.
-    let third_party = |finding: &Finding| finding.commit.is_none() && (finding.path.starts_with("vendor/") || finding.path.contains("/vendor/") || finding.path.contains("node_modules/"));
+    // The same for a name with a word beside it in the framework's own files; a key or a known token is refused there too.
+    let served_dir = frameworks::place(&detection, "", false);
+    let app_dir = frameworks::place(&detection, "", true);
+    let own_code = |finding: &Finding| {
+        let inside = finding.path.strip_prefix(&served_dir).unwrap_or(&finding.path);
+        secrets::BY_NAME.contains(&finding.kind) && frameworks::own_files(&detection.framework).iter().any(|start| inside.starts_with(start))
+    };
+    let kept_out = frameworks::env_files_kept_out(&tree, &app_dir, &detection.framework, &secrets_found);
+    let third_party = |finding: &Finding| {
+        finding.commit.is_none() && (finding.path.starts_with("vendor/") || finding.path.contains("/vendor/") || finding.path.contains("node_modules/") || own_code(finding) || kept_out.contains(&finding.path))
+    };
     let live: Vec<&Finding> = secrets_found.iter().filter(|finding| finding.class == SecretClass::Live && !finding.acked(request.secret_ok) && !third_party(*finding)).collect();
     let vendored = secrets_found.iter().filter(|finding| finding.class == SecretClass::Live && third_party(*finding)).count();
     if vendored > 0 {
-        warnings.push(format!("{vendored} secret-like findings in files of a package manager (vendor/, node_modules/): listed in the report, not refused"));
+        warnings.push(format!("{vendored} secret-like findings in files of a package manager (vendor/, node_modules/), in the framework's own code or in a .env file that is not packaged: listed in the report, not refused"));
     }
     let mut cleanup_plan = cleanup::Plan::default();
     if !live.is_empty() {
@@ -263,6 +273,10 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 continue;
             }
             let Some(text) = tree.read(&file.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { continue };
+            // The files of a package manager are denied as a whole.
+            if file.path.strip_prefix(&served).is_some_and(|inside| inside.starts_with("vendor/")) {
+                continue;
+            }
             let Some(inside) = file.path.strip_prefix(&served) else {
                 warnings.push(format!("{}: outside the served folder, not read", file.path));
                 continue;
@@ -275,7 +289,13 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 warnings.push(format!("{}: not active on the old server (the name starts with _), so not applied; rename it to .htaccess to apply its {} rules", file.path, inactive.deny.len() + inactive.cache.len() + inactive.fronts.len() + inactive.pages.len() + inactive.redirects.len() + inactive.headers.len()));
                 continue;
             }
+            let refused = rules.refused.len();
             rules.read(&file.path, &dir, &text);
+            if frameworks::own_files(&detection.framework).iter().any(|start| inside.starts_with(start)) {
+                // A folder of the framework's own code: its row says what is denied there.
+                let own = rules.refused.split_off(refused);
+                rules.dropped.extend(own);
+            }
         }
         // A note never repeats a word of a line that holds a secret: only its place is shown.
         let secret_places: Vec<String> = secrets_found.iter().filter(|finding| finding.commit.is_none()).map(Finding::place).collect();
@@ -366,7 +386,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
     let docroot_rel = if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) };
     let platform = detection.framework.platform();
     let set_up = frameworks::is_set_up(tree, overlay, detection);
-    let router = detection.router.is_none() && (!outcome.rules.fronts.is_empty() || !outcome.rules.pages.is_empty() || outcome.rules.hidden);
+    let router = detection.router.is_none() && sdtwrite::needs_router(&outcome.rules);
     let app_tree_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
     let docroot_tree = format!("{app_tree_prefix}{docroot_rel}");
     let health = if tree.has(&format!("{docroot_tree}index.php")) && platform.is_none() { "/index.php".to_string() } else { "/".to_string() };

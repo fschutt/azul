@@ -9,6 +9,7 @@
 
 use super::{
     detect::{Detection, Framework},
+    secrets::{Class, Finding},
     walk::{self, Tree},
 };
 
@@ -88,6 +89,8 @@ pub struct Platform {
     /// The start of a stock `.htaccess` argument (a pattern of `<FilesMatch>`, a tested text of `RewriteCond`, a pattern of
     /// `RewriteRule`) that this row covers, so it is no refusal.
     pub htaccess_known: &'static [&'static str],
+    /// The start of the paths of its own files (see [`own_files`]).
+    pub own: &'static [&'static str],
     pub memory_mb: u32,
     pub request_seconds: u32,
 }
@@ -116,6 +119,7 @@ const NOTHING: Platform = Platform {
     secrets: &["DB_PASSWORD"],
     exclude: &[],
     htaccess_known: &[],
+    own: &[],
     memory_mb: 768,
     request_seconds: 60,
 };
@@ -152,6 +156,7 @@ pub static DRUPAL_7: Platform = Platform {
     writable: &[DRUPAL_FILES, DRUPAL_PRIVATE],
     secrets: &["DB_PASSWORD", "APP_SECRET"],
     htaccess_known: &["\\.(engine|inc|"],
+    own: &["includes/", "modules/", "misc/", "profiles/minimal/", "profiles/standard/", "profiles/testing/", "scripts/", "themes/", ".gitlab-ci", "sites/default/default.settings.php"],
     ..NOTHING
 };
 
@@ -185,6 +190,7 @@ pub static DRUPAL: Platform = Platform {
     secrets: &["DB_PASSWORD", "APP_SECRET"],
     exclude: &["core/tests/*"],
     htaccess_known: &["\\.(engine|inc|", "^(.*)?/(install\\.php)", "^(.*)?/(rebuild\\.php)", "^core/install\\.php", "^(.+/.*|autoload)\\.php($|/)"],
+    own: &["core/", "sites/default/default.settings.php", "sites/example."],
     memory_mb: 1024,
     ..NOTHING
 };
@@ -211,6 +217,7 @@ pub static JOOMLA: Platform = Platform {
         Writable { path: "administrator/logs", in_app: false, name: "logs", quota_mb: 256, moved: false },
     ],
     htaccess_known: &["base64_encode[", "(<|%3C)", "GLOBALS(", "_REQUEST("],
+    own: &["administrator/", "api/", "components/com_", "installation/", "language/", "layouts/", "libraries/", "media/", "modules/mod_", "plugins/", "templates/cassiopeia", "templates/system"],
     memory_mb: 1024,
     ..NOTHING
 };
@@ -241,6 +248,7 @@ pub static PHPBB: Platform = Platform {
         Writable { path: "images/avatars/upload", in_app: false, name: "avatars", quota_mb: 512, moved: false },
     ],
     exclude: &["docs/*"],
+    own: &["adm/", "assets/", "config/", "docs/", "includes/", "install/", "language/", "phpbb/", "styles/prosilver/", "posting.php"],
     ..NOTHING
 };
 
@@ -281,6 +289,7 @@ pub static LARAVEL: Platform = Platform {
     }],
     secrets: &["APP_KEY", "DB_PASSWORD"],
     exclude: &["storage/*", "tests/*"],
+    own: &["tests/", "database/factories/"],
     memory_mb: 1024,
     ..NOTHING
 };
@@ -303,6 +312,8 @@ pub static SYMFONY: Platform = Platform {
     start: "$_SERVER['APP_RUNTIME_OPTIONS'] = ['disable_dotenv' => true];\n",
     secrets: &["APP_SECRET", "DB_PASSWORD"],
     exclude: &["var/*", "tests/*"],
+    htaccess_known: &["^index\\.php(?:/(.*)|$)"],
+    own: &["tests/"],
     memory_mb: 1024,
     ..NOTHING
 };
@@ -437,6 +448,37 @@ pub fn with_tail(text: &[u8], tail: &str) -> Vec<u8> {
     }
     out.push(b'\n');
     out.extend_from_slice(tail.as_bytes());
+    out
+}
+
+/// The start of the paths (from the served folder) of the framework's own files, which nobody writes a password into.
+#[must_use]
+pub fn own_files(framework: &Framework) -> &'static [&'static str] {
+    match framework {
+        Framework::WordPress => &["wp-admin/", "wp-includes/", "wp-content/plugins/akismet/", "wp-content/themes/twenty", "wp-login.php", "wp-signup.php", "wp-activate.php", "wp-settings.php"],
+        _ => framework.platform().map_or(&[], |platform| platform.own),
+    }
+}
+
+/// The `.env` files (from the root) that a finding does not refuse: git ignores them, so they are on this computer only, or the
+/// framework has them in the repository by custom (Symfony) and no value in them looks like a secret. None is ever packaged.
+#[must_use]
+pub fn env_files_kept_out(tree: &Tree, app_dir: &str, framework: &Framework, findings: &[Finding]) -> Vec<String> {
+    let ignored: Vec<String> = [String::new(), app_dir.to_string()]
+        .iter()
+        .filter_map(|dir| tree.read(&format!("{dir}.gitignore")))
+        .flat_map(|text| String::from_utf8_lossy(&text).lines().map(|line| line.trim().trim_start_matches('/').to_string()).collect::<Vec<_>>())
+        .collect();
+    let is_env = |path: &str| path.rsplit('/').next().is_some_and(|name| name == ".env" || name.starts_with(".env."));
+    let mut out: Vec<String> = Vec::new();
+    for finding in findings.iter().filter(|finding| finding.commit.is_none() && is_env(&finding.path)) {
+        let name = finding.path.rsplit('/').next().unwrap_or("");
+        let git_ignores = ignored.iter().any(|line| line == name || (line == ".env*" || line == ".env.*" && name != ".env"));
+        let custom = *framework == Framework::Symfony && !findings.iter().any(|other| other.path == finding.path && other.commit.is_none() && other.line > 0 && other.class == Class::Live);
+        if (git_ignores || custom) && !out.contains(&finding.path) {
+            out.push(finding.path.clone());
+        }
+    }
     out
 }
 

@@ -354,7 +354,11 @@ fn composer_facts(tree: &Tree, found: &mut Detection) {
             }
         }
     }
-    if !blocked.is_empty() {
+    // A release that comes with its packages was tested with them, whatever each package says of itself.
+    let released = matches!(found.framework, Framework::Drupal { .. } | Framework::Joomla { .. } | Framework::PhpBb { .. }) && tree.has_dir(&under(&app, "vendor"));
+    if !blocked.is_empty() && released {
+        found.facts.push(Fact { code: "php-composer-platform", text: format!("the release comes with {} packages that do not name PHP 8.3 as tested: {}", blocked.len(), blocked.join(", ")) });
+    } else if !blocked.is_empty() {
         found.refusals.push(Refusal {
             code: "pkg-composer-platform",
             text: format!("{} of the locked packages do not allow PHP 8.3: {}", blocked.len(), blocked.join(", ")),

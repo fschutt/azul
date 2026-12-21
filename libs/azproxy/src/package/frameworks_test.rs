@@ -240,6 +240,22 @@ fn a_hook_of_drupal_stays_on_the_server_by_its_name() {
 }
 
 #[test]
+fn stock_code_and_env_files_that_stay_here_do_not_stop_a_package() {
+    let value = ["Zq81", "Lm2pXr"].concat();
+    let core = format!("<?php\n$password = '{value}';\n");
+    let env = format!("DB_PASSWORD={value}\n");
+    let version = ("wp-includes/version.php", "<?php\n");
+    let (outcome, _, _repo) = package("pkg-wp-own", &[("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), version, ("wp-includes/pass.php", &core), (".env", &env), (".gitignore", "/.env\n")]);
+    assert_eq!(outcome.detection.framework, Framework::WordPress);
+    let report = fs::read_to_string(outcome.out_dir.join("report.txt")).unwrap();
+    assert!(report.contains("wp-includes/pass.php:2 password") && report.contains(".env:1 password") && !report.contains(&value), "{report}");
+    let repo = fixture("pkg-wp-theirs", &[("wp-load.php", "<?php\n"), version, ("wp-content/themes/mine/pass.php", &core), (".env", &env)]);
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, fix_history: false };
+    let refused = prepare(&request).unwrap().refusals;
+    assert!(refused.len() == 1 && refused[0].text.starts_with("3 secrets that look live: .env:0"), "{refused:?}");
+}
+
+#[test]
 fn names_of_an_env_file_without_values() {
     assert_eq!(env_names(b"# c\nA=1\nexport B_2=x=y\nbad name=1\nA=2\n=3\nnoequals\n"), ["A", "B_2"]);
 }

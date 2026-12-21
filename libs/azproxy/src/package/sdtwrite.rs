@@ -228,15 +228,22 @@ ob_start(static function (string $azHtml): string {{
     )
 }
 
+/// Whether the rules need the router.
+#[must_use]
+pub fn needs_router(rules: &Rules) -> bool {
+    !rules.pages.is_empty() || !rules.fronts.is_empty() || rules.hidden || !rules.quiet.is_empty()
+}
+
 /// The router for the PHP built-in server: the page map and the front controllers of `.htaccess`. `None` when there are none.
 #[must_use]
 pub fn router_php(rules: &Rules, scripts: &[&str]) -> Option<String> {
-    if rules.pages.is_empty() && rules.fronts.is_empty() && !rules.hidden {
+    if !needs_router(rules) {
         return None;
     }
     let pages: Vec<String> = rules.pages.iter().map(|(path, script)| format!("    {} => {},", php_string(path), php_string(script))).collect();
     let mut fronts = rules.fronts.clone();
     fronts.sort_by_key(|front| std::cmp::Reverse(front.dir.len()));
+    let quiet: Vec<String> = rules.quiet.iter().map(|dir| php_string(dir)).collect();
     let scripts: Vec<String> = scripts.iter().map(|script| php_string(script)).collect();
     let fronts: Vec<String> = fronts
         .iter()
@@ -249,6 +256,7 @@ pub fn router_php(rules: &Rules, scripts: &[&str]) -> Option<String> {
 // A hidden file is never served, and with a list of scripts no other script is run by its path.
 $azPath = rawurldecode((string) (parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/'));
 $azScripts = [{}];
+$azQuiet = [{}];
 $azPages = [
 {}
 ];
@@ -274,6 +282,12 @@ if ($azScript === null && preg_match('/\\.(php\\d?|phtml|inc)$/i', $azPath) && i
     if ($azScripts !== [] && !in_array($azPath, $azScripts, true)) {{
         http_response_code(403);
         return true;
+    }}
+    foreach ($azQuiet as $azDir) {{
+        if (strncmp($azPath, $azDir, strlen($azDir)) === 0) {{
+            http_response_code(403);
+            return true;
+        }}
     }}
     if ($azRest !== '') {{
         $azScript = $azPath;
@@ -301,11 +315,12 @@ $_SERVER['SCRIPT_NAME'] = $azScript;
 $_SERVER['PHP_SELF'] = $azScript . $azRest;
 $_SERVER['SCRIPT_FILENAME'] = $_SERVER['DOCUMENT_ROOT'] . $azScript;
 chdir(dirname($_SERVER['SCRIPT_FILENAME']));
-unset($azPath, $azPages, $azFronts, $azDir, $azFront, $azParam, $azScripts, $azRest, $azMatch, $azIndex, $azScript);
+unset($azPath, $azPages, $azFronts, $azDir, $azFront, $azParam, $azScripts, $azQuiet, $azRest, $azMatch, $azIndex, $azScript);
 require $_SERVER['SCRIPT_FILENAME'];
 return true;
 ",
         scripts.join(", "),
+        quiet.join(", "),
         pages.join("\n"),
         fronts.join("\n")
     ))
