@@ -56,10 +56,10 @@ fn lw(window: &HeadlessWindow) -> &LayoutWindow {
 fn rect_of(window: &HeadlessWindow, class: &str) -> LogicalRect {
     let node = node_with_class(window, class).unwrap_or_else(|| panic!("no .{class}"));
     lw(window)
-        .get_node_laid_out_bounds_on_screen(azul_core::dom::DomNodeId::from_dom_node(
-            DomId::ROOT_ID,
-            node,
-        ))
+        .get_node_laid_out_bounds_on_screen(azul_core::dom::DomNodeId {
+            dom: DomId::ROOT_ID,
+            node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(node)),
+        })
         .unwrap_or_else(|| panic!(".{class} is not laid out"))
 }
 
