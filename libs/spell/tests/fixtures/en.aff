@@ -1,0 +1,49 @@
+# English affixes for the tests of azlin-spell (own work, MIT)
+SET UTF-8
+TRY esianrtolcdugmphbyfvkwz'
+ICONV 2
+ICONV ’ '
+ICONV ﬁ fi
+NOSUGGEST !
+KEEPCASE K
+FORBIDDENWORD F
+ONLYINCOMPOUND c
+COMPOUNDMIN 1
+COMPOUNDRULE 2
+COMPOUNDRULE n*1t
+COMPOUNDRULE n*mp
+
+PFX U Y 1
+PFX U 0 un .
+
+PFX R Y 1
+PFX R 0 re .
+
+SFX S Y 4
+SFX S y ies [^aeiou]y
+SFX S 0 s [aeiou]y
+SFX S 0 es [sxzh]
+SFX S 0 s [^sxzhy]
+
+SFX D Y 4
+SFX D 0 d e
+SFX D y ied [^aeiou]y
+SFX D 0 ed [^ey]
+SFX D 0 ed [aeiou]y
+
+SFX G Y 2
+SFX G e ing e
+SFX G 0 ing [^e]
+
+SFX L Y 1
+SFX L 0 ly .
+
+SFX M Y 1
+SFX M 0 's .
+
+REP 5
+REP f ph
+REP ph f
+REP alot$ a_lot
+REP ^teh$ the
+REP shun tion

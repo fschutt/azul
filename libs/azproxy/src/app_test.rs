@@ -580,6 +580,13 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
     assert!(stranger.starts_with("HTTP/1.1 403"), "{stranger}");
     assert!(get("Cookie: azp-preview=tok2\r\n").starts_with("HTTP/1.1 403"), "a token of no grant");
     assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+    for path in ["/wp-admin//install.php", "/./wp-admin/install.php", "/%2e/xmlrpc.php", "/xmlrpc.php/x", "/wp-admin%2f%2finstall.php", "//xmlrpc.php/x"] {
+        let answer = talk(addr, &format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 403"), "{path}: {answer}");
+        let answer = talk(addr, &format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 405"), "{path}: {answer}");
+    }
+    assert!(fake.seen().is_empty(), "another spelling is the same path: {:?}", fake.seen());
     let owner = get("Cookie: azp-preview=tok1\r\n");
     assert!(owner.starts_with("HTTP/1.1 200") && owner.ends_with("app says hi"), "{owner}");
     assert_eq!(fake.seen().len(), 1);
@@ -647,4 +654,82 @@ fn two_hosts_of_one_publisher_share_the_app_of_the_first() {
     let (store, shared) = shared_of(&dir, "a.example");
     sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
     assert!(fake.seen().iter().any(|line| line.contains("/v1/version") && line.contains("\"site\":\"a.example\"")), "{:?}", fake.seen());
+}
+
+/// A server on loopback for `shared` as the site `HOST`, with the fake runner of the proxy of `dir`; `ask` sends the text and gives the answer.
+fn with_server(dir: &TempDir, shared: Shared, ask: impl FnOnce(&dyn Fn(&str) -> String, &Fake)) {
+    let socket = socket_for(proxy_of(dir).root());
+    let fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(shared));
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    ask(&|text| talk(addr, text), &fake);
+    stop.stop();
+    handle.join().unwrap();
+}
+
+/// A version of a site with an app whose static folder holds a script and a page of a folder too.
+fn with_scripts(dir: &TempDir, number: u64, text: &str) -> Site {
+    let keys = keyset();
+    let files: [(&str, &[u8]); 6] = [("index.php", b"<?php SOURCE"), ("config/mail.php", b"<?php SOURCE"), ("notes.txt", b"SOURCE"), ("static/a.css", b"body{}"), ("static/tool.php", b"<?php SOURCE"), ("static/b.inc", b"<?php SOURCE")];
+    let (bytes, _) = container_with(&keys, text, SITE, number, &files);
+    let folder = store_of(dir).versions_dir().join(format!("{number}-test"));
+    crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
+    Site::load(&folder).unwrap()
+}
+
+/// 2026-12-21: a request that the reader of the app refuses (a bare CR in a header, no host) was answered from the table of files, which
+/// holds the whole app: with the source of its scripts.
+#[test]
+fn the_source_of_an_app_is_no_answer_whatever_the_head_is() {
+    let dir = TempDir::new("app-source");
+    let shared = Shared::new(Some(with_scripts(&dir, 1, &wasix_text())));
+    with_server(&dir, shared, |ask, fake| {
+        let host = format!("Host: {HOST}\r\n");
+        for path in ["/index.php", "/config/mail.php", "/notes.txt", "/static/tool.php", "/static/b.inc"] {
+            for (line, headers) in [
+                (path.to_string(), format!("{host}X-A: a\rb\r\n")),
+                (path.to_string(), format!("{host}X-A: a\0b\r\n")),
+                (path.to_string(), String::new()),
+                (format!("{path}?\u{1}"), host.clone()),
+                (path.to_string(), "Host: [::1]\r\n".to_string()),
+            ] {
+                let answer = ask(&format!("GET {line} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n"));
+                assert!(!answer.contains("SOURCE") && !answer.starts_with("HTTP/1.1 200"), "{line:?} {headers:?}: {answer}");
+            }
+        }
+        assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+        // The files that the proxy gives itself are given as before; a script beside them is for the app.
+        assert!(ask(&format!("GET /static/a.css HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).ends_with("body{}"));
+        assert!(ask(&format!("GET /static/tool.php HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).ends_with("app says hi"));
+        assert!(fake.seen().len() == 1 && fake.seen()[0].starts_with("GET /static/tool.php "), "{:?}", fake.seen());
+        // What is passed on has the one slash that was judged: `//a/xmlrpc.php/x` is the host a for a router that takes the address apart.
+        assert!(ask(&format!("GET //a/xmlrpc.php/x?y=//z HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).ends_with("app says hi"));
+        assert!(fake.seen()[1].starts_with("GET /a/xmlrpc.php/x?y=//z "), "{:?}", fake.seen());
+    });
+}
+
+#[test]
+fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one() {
+    let dir = TempDir::new("app-share");
+    let old = Arc::new(with_scripts(&dir, 1, &wasix_text()));
+    let closed = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "deny = [\"/xmlrpc.php\", \"/inc/*\"]\npreview_only = [\"/setup.php\"]");
+    let new = Arc::new(with_scripts(&dir, 2, &closed));
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&old));
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new, old, percent: 100 }), ..crate::rollout::Picture::default() });
+    with_server(&dir, shared, |ask, fake| {
+        for path in ["/inc/x.php", "/setup.php"] {
+            for method in ["GET", "HEAD", "POST"] {
+                let answer = ask(&format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                assert!(answer.starts_with("HTTP/1.1 403"), "{method} {path}: {answer}");
+                assert!(method != "HEAD" || answer.ends_with("\r\n\r\n"), "{answer}");
+            }
+        }
+        assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+        assert!(ask(&format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n")).starts_with("HTTP/1.1 200"));
+    });
 }

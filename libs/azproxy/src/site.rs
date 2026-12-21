@@ -42,7 +42,7 @@ use crate::{
 use azlin_sdt::{
     limits::Limits as SdtLimits,
     sdtfile::{digest_of, SdtFile, BUILD_ID_LABEL},
-    sitemeta::{self, Mode, Options, SiteMeta},
+    sitemeta::{self, Mode, Options, SiteMeta, Source},
     source::ReadAt,
     text::{base64url, hex, unhex},
     zip::{Part, Variant},
@@ -636,6 +636,14 @@ impl Site {
     #[must_use]
     pub fn preview_only(&self, request_path: &str) -> bool {
         self.rules.as_ref().is_some_and(|rules| rules.preview_only(request_path))
+    }
+
+    /// Whether the proxy itself gives `file` for `request_path`. The table of files of a version with an app holds the whole app, so the proxy
+    /// gives only what lies below a `[[routes.static]]` prefix from the tree, and never a script: the source of a program is no answer.
+    #[must_use]
+    pub fn gives(&self, request_path: &str, file: &SiteFile) -> bool {
+        let Some(meta) = self.meta.as_deref().filter(|meta| meta.run.is_some()) else { return true };
+        !azrun::forward::runs_as_code(&file.path) && meta.routes.statics.iter().any(|route| route.from == Source::Tree && request_path.starts_with(&route.prefix))
     }
 
     #[must_use]

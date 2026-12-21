@@ -37,6 +37,54 @@ fn a_denied_path_is_the_one_a_rule_names() {
     assert!(!rules_of("").has_first_rules());
 }
 
+/// An app takes `//`, `/./`, `/x/../`, a folder without its slash and a rest behind a file for the same thing, so a rule holds for them too.
+#[test]
+fn a_denied_path_is_denied_in_every_spelling_an_app_understands() {
+    let options = Options { mode: Mode::Author, program_version: PROGRAM.to_string() };
+    let mut meta = sitemeta::parse(&authored(""), &options, &SdtLimits::default()).unwrap();
+    let texts = |list: &[&str]| list.iter().map(|text| (*text).to_string()).collect::<Vec<_>>();
+    meta.routes.deny = texts(&["/xmlrpc.php", "/wp-admin/includes/*", "/private/*", "*.inc", "*.sql", "/azrun.ini", "/dir.php/secret.php", "/office/index.php"]);
+    meta.routes.preview_only = texts(&["/wp-admin/install.php", "/installation/*", "/private/step.php"]);
+    let rules = Rules::of(&meta);
+    for path in [
+        "/xmlrpc.php", "/./xmlrpc.php", "/x/../xmlrpc.php", "/../xmlrpc.php", "/xmlrpc.php/", "/xmlrpc.php/x", "/xmlrpc.php//x/.", "/a/..//xmlrpc.php/b.php", "/xmlrpc.php/x:80",
+        "/wp-admin//includes/a.php", "/wp-admin/./includes/a.php", "/wp-admin/x/../includes/a.php", "/wp-admin/includes/", "/wp-admin/includes", "/private", "/private/", "/./private",
+        "/lib/db.inc/", "/lib/db.inc/.", "/lib/db.inc/x.css", "/dump.sql/x", "/data/dump.sql/x:80", "/dump.sql/index.php", "/azrun.ini/x", "/dir.php/secret.php/x",
+        "/office/index.php", "/office/", "/office", "/office//", "/wp-admin//install.php", "/wp-admin/install.php/x", "/installation", "/installation/index.php/x",
+    ] {
+        assert!(rules.denies(path), "{path}");
+    }
+    for path in [
+        "/", "//", "/.", "/..", "/index.php", "/index.php/news/1", "/index.php/xmlrpc.php", "/wp-admin/", "/wp-admin", "/wp-admin//index.php", "/xmlrpc.phpx", "/xmlrpc", "/a/xmlrpc.php",
+        "/ä.php/ö", "/\u{e4}php", "/.well-known/x", "/privately", "/office/desk", "/dir.php/other.php", "/go/https://example.org/x.php/y", "/2026/12/a-post/", "/a.b/c.d/e",
+    ] {
+        assert!(!rules.denies(path) && !rules.preview_only(path), "{path}");
+    }
+    // A preview link opens the same path in every spelling, and nothing that a `deny` refuses.
+    for path in ["/wp-admin/install.php", "/wp-admin//install.php", "/wp-admin/install.php/", "/installation", "/installation/", "/installation/index.php"] {
+        assert!(rules.preview_only(path), "{path}");
+    }
+    for path in ["/xmlrpc.php", "/wp-admin/install.php/../../xmlrpc.php", "/installation/../xmlrpc.php", "/office", "/private/other.php"] {
+        assert!(!rules.preview_only(path), "{path}");
+    }
+    assert!(rules.preview_only("/private/step.php"), "a path that both lists name is open with the link, as before");
+}
+
+/// The longest path a head can hold is judged in no time, whatever it is made of, and `/` stays the page of the site.
+#[test]
+fn a_long_path_is_judged_at_once_and_the_top_page_is_no_index_file() {
+    let options = Options { mode: Mode::Author, program_version: PROGRAM.to_string() };
+    let mut meta = sitemeta::parse(&authored(""), &options, &SdtLimits::default()).unwrap();
+    meta.routes.deny = (0..100).map(|n| if n % 2 == 0 { format!("/a.php/{n}") } else { format!("*.x{n}") }).chain(["/index.php".to_string()]).collect();
+    let rules = Rules::of(&meta);
+    assert!(!rules.denies("/") && rules.denies("/index.php") && rules.denies("/index.php/x"));
+    let started = std::time::Instant::now();
+    for path in ["/a.php".repeat(1_300), "/..".repeat(2_700), "/".repeat(8_000), "/.a".repeat(2_700)] {
+        assert!(!rules.denies(&path));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
 #[test]
 fn a_redirect_fills_in_the_star_and_the_names_and_keeps_the_query() {
     let rules = rules_of("\n[[redirect]]\nfrom = \"/old/*\"\nto = \"/new/*\"\nstatus = 301\n\n[[redirect]]\nfrom = \"/blog/:slug\"\nto = \"/posts/:slug/\"\nstatus = 308\n\n[[redirect]]\nfrom = \"/away\"\nto = \"https://other.example.org/\"\nstatus = 302\n");

@@ -26,7 +26,6 @@ use std::{
 };
 
 use azdrive_cli::tools::perm;
-use azlin_sdt::sitemeta::Source;
 use azrun::{
     bridge::{self, Link, Visit as Passed},
     http as raw,
@@ -499,7 +498,12 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     // The head that the listener keeps ends before its blank line. The reader of azrun reads up to that line, so it is put back.
     let mut text = head.to_vec();
     text.extend_from_slice(b"\r\n\r\n");
-    let request = raw::read_request(&mut Cursor::new(text), head.len().saturating_add(4)).ok()?;
+    let mut request = raw::read_request(&mut Cursor::new(text), head.len().saturating_add(4)).ok()?;
+    // The path is judged with one slash at its start, so it is passed on with one: a router that takes the address apart reads `//x/members`
+    // as the host x.
+    if request.target.starts_with("//") {
+        request.target = format!("/{}", request.target.trim_start_matches('/'));
+    }
     let host = request.header("Host")?.split(':').next()?.to_ascii_lowercase();
     let shared = match mode {
         Mode::Tls { .. } => {
@@ -529,14 +533,16 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
 }
 
 /// Whether `probe` goes to the app of `live`: no path that is denied or redirected, and for a `GET` or `HEAD` (`file_method`) no file that
-/// the proxy gives itself (`[[routes.static]]` from the tree). A path of `preview_only` goes to the app for a visitor who holds a preview
+/// the proxy gives itself ([`Site::gives`]). A path of `preview_only` goes to the app for a visitor who holds a preview
 /// link that is still on (`preview`); everybody else gets the 403.
 fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: impl FnOnce() -> bool) -> bool {
-    let Some(meta) = live.meta.as_ref() else { return false };
+    if live.meta.is_none() {
+        return false;
+    }
     match live.route(&probe.path, probe.query.as_deref()) {
         FileRoute::Denied(_) => live.preview_only(&probe.path) && preview(),
         FileRoute::Redirect { .. } => false,
-        FileRoute::File { .. } if file_method && meta.routes.statics.iter().any(|route| route.from == Source::Tree && probe.path.starts_with(&route.prefix)) => false,
+        FileRoute::File { file, .. } if file_method && live.gives(&probe.path, file) => false,
         _ => true,
     }
 }
@@ -597,6 +603,25 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         let _ = http::write_response(wire, &response, Some(&*site));
         return;
     };
+    // [`claims`] asked the rules of the live version. A share of the visitors and the holder of a preview link get another one, with rules of its own.
+    let file_method = matches!(claim.request.method.as_str(), "GET" | "HEAD");
+    if !for_the_app(&site, &claim.probe, file_method, || rollout::holds_preview(&claim.shared, claim.request.header("Cookie"), now)) {
+        let mut probe = claim.probe.clone();
+        if claim.request.method == "HEAD" {
+            probe.method = http::Method::Head;
+        }
+        let mut response = http::respond(Some(&*site), &probe, now);
+        if between {
+            http::make_private(&mut response);
+        }
+        response.headers.extend(cookies.into_iter().map(|cookie| ("Set-Cookie", cookie)));
+        if secure {
+            http::add_hsts(&mut response);
+        }
+        http::set_connection(&mut response, false);
+        let _ = http::write_response(wire, &response, Some(&*site));
+        return;
+    }
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return };
     let live = claim.shared.get().map(|live| live.version);
     // A page that the proxy keeps answers at once; a stale one starts one request in the background for a new one.

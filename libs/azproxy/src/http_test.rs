@@ -397,7 +397,7 @@ fn a_denied_path_is_a_403_with_the_page_the_version_names_or_without_one() {
         let (denied, text) = answer(&site, &asked("/private/a.txt", &[]));
         assert_eq!((denied.status, body_of(&text), denied.header("Cache-Control"), denied.header("ETag")), (403, "<h1>forbidden</h1>", Some("no-cache"), None));
         assert_eq!(answer(&site, &asked("/.gitignore", &[])).0.status, 403);
-        assert_eq!(answer(&site, &asked("/index.html", &[])).0.status, 200);
+        assert_eq!(answer(&site, &asked("/index.html", &[])).0.status, 404, "a file of a site with an app is given by the app, or by no one");
     }
     let dir = TempDir::new("azproxy-http-plain");
     for site in held_both_ways(&dir, &app("deny = [\"/private/*\"]\n"), &files) {

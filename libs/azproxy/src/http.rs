@@ -704,7 +704,7 @@ pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
         return response;
     };
     let mut response = match site.route(&request.path, request.query.as_deref()) {
-        Route::File { file, status } => file_answer(site, request, file, status, now),
+        Route::File { file, status } if site.gives(&request.path, file) => file_answer(site, request, file, status, now),
         Route::Redirect { to, status } => {
             let mut response = plain(status, "this address has moved", now);
             response.headers.push(("Location", to));
@@ -723,7 +723,8 @@ pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
                 response
             }
         },
-        Route::Missing => {
+        // A file of an app that came here is a request that did not go to the app (no host, a head that its reader refuses).
+        Route::File { .. } | Route::Missing => {
             let mut response = plain(404, "not found", now);
             response.extra.extend(site.always().iter().cloned());
             response

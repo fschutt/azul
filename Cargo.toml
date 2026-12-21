@@ -82,6 +82,7 @@ members = [
     "apps/pay-sandbox", # azul-pay-sandbox: a loopback-only test stand-in for payment providers (Stripe-, GoCardless-, dLocal-, EBANX-, KOMOJU-shaped APIs, test pages, signed webhooks); test data only, never in a release
     "libs/search", # azlin-search: the one fast search (ripgrep's ignore / grep-searcher): names, contents, filters; AzDrive's search box, AzCode's find in files
     "libs/search-index", # azlin-search-index: a drive's full-text index (tantivy) with the text of plain files, office documents, mail and PDFs
+    "libs/spell", # azlin-spell: spell checking on the device (a reader of Hunspell dictionaries, affixes, German compounds, suggestions, the personal word list, the editor's session); no dictionary in it
     "apps/drive", # AzDrive: Explorer-like browser of Home and S3 drives (azlin-storage)
     "apps/mail", # AzMail: IMAP sync to files (mail/<folder>/...), folder and message view
     "libs/localai", # azlin-localai: the on-device AI layer without azul types (model catalog and store, limits, Kev layout, mail sorter, meeting summary)
