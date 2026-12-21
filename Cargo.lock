@@ -923,6 +923,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "libc",
  "n0-future",
+ "security-framework",
  "serde",
  "serde_json",
  "serde_yaml",

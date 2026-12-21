@@ -46,12 +46,12 @@ impl Backends {
     /// The real world: the pages, "Connect", databases, and the installs of azproxy and azci call their libraries in this process, with the
     /// keyring of the app's keys (`keyring`, the ssh keys the app keeps) and the one of azproxy's keys (`owner_keyring`), both
     /// behind the gate of the app: they are read only when a job runs.
-    pub(crate) fn real(keyring: Arc<dyn KeyringStore>, owner_keyring: Arc<dyn KeyringStore>) -> Backends {
+    pub(crate) fn real(keyring: Arc<dyn KeyringStore>, timer_keyring: Arc<dyn KeyringStore>, owner_keyring: Arc<dyn KeyringStore>) -> Backends {
         let azproxy = AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone()));
         let azproxy_db = AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone()));
         Backends {
             pages: Arc::new(AzproxyPages::new(azproxy)),
-            mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()))),
+            mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()), Some(timer_keyring))),
             install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring))),
             connect: Arc::new(AzproxyConnect::of_this_computer()),
             databases: Arc::new(AzproxyDatabases::new(azproxy_db)),

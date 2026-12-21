@@ -29,7 +29,7 @@ lan = ["dep:swarm-discovery", "dep:tokio"]
 # node's key), a request to join that a person accepts, signed jobs and files by hash. Off unless asked for: without it nothing of this
 # is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
 # source of azlin-crypto.
-mesh = ["dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "azlin-crypto/os-rng"]
+mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "azlin-crypto/os-rng"]
 # For tests: the tests that reach the internet (tools.azlin.io, archive.ubuntu.com) run instead of being ignored. Off by default.
 real-network-tests = []
 # For tests: the test that starts the cache Worker code with node runs instead of being ignored. Off by default.
@@ -86,7 +86,8 @@ toml = "1.2"
 # `secret to-password-manager` writes a vault of AzPasswordManager.
 azlin-password-core = { path = "../../libs/password-core", optional = true }
 # The gate every call into the system keyring stands behind, and the keyring of azul behind it.
-# Both are the ones the other apps use. The window's build only: a node has no keyring.
+# Both are the ones the other apps use. The window's build has the system keyring; the mesh keeps its keys through the gate in every
+# build (`azul_storage::key_file`), and a node without a keyring keeps them in files of this user.
 azlin-storage = { path = "../../libs/storage", optional = true }
 azlin-storage-azul = { path = "../../libs/storage-azul", optional = true }
 # Calmet UI, the typeface of every Azlin app, on the statically linked azul.
@@ -117,6 +118,10 @@ azlin-workspace-core = { path = "../workspace-core", optional = true }
 # not with `df`, `hostname`, `sysctl` and `kill`; macOS reads the processes of a step with libproc, not with `ps`.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# macOS: the login keychain for the build without the window (src/login_keychain.rs). The version azul uses (Cargo.lock has it).
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3", optional = true }
 
 # Windows: the free space of a disk. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
 [target.'cfg(windows)'.dependencies]

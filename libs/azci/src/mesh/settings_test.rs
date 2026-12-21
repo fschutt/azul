@@ -198,3 +198,12 @@ fn a_location_is_a_folder_of_the_drive_or_a_whole_path() {
     }
     assert!(!is_important_word(&"x".repeat(LONGEST_IMPORTANT_WORD + 1)));
 }
+
+#[test]
+fn the_place_of_the_keys_is_keyring_or_file() {
+    assert_eq!(parse("[mesh]\nkeys = \"keyring\"\n", "ci.toml").keys, Some(KeysIn::Keyring));
+    assert_eq!(parse("[mesh]\nkeys = \"file\"\n", "ci.toml").keys, Some(KeysIn::File));
+    for bad in ["[mesh]\nkeys = \"cloud\"\n", "[mesh]\nkeys = 1\n", ""] {
+        assert_eq!(parse(bad, "ci.toml").keys, None, "{bad:?}");
+    }
+}
