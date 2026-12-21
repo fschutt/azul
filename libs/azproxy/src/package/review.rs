@@ -102,7 +102,9 @@ impl Review {
             match &token.tok {
                 Tok::Ident(name) => {
                     let lower = name.to_ascii_lowercase();
-                    if is_call(tokens, at) {
+                    if lower == "switch" {
+                        self.switch(path, tokens, &shape, &values, at);
+                    } else if is_call(tokens, at) {
                         self.call(path, line, &lower, (tokens, &shape, &values), at, facts, lenient);
                     } else if op(tokens, at + 1, "::") && op(tokens, at + 3, "(") {
                         if let Some(method) = ident(tokens, at + 2) {
@@ -110,8 +112,6 @@ impl Review {
                         }
                     } else if (lower == "global" || lower == "static") && var(tokens, at + 1) == Some("this") {
                         self.add("not-parsed", path, line, format!("{lower} $this"));
-                    } else if lower == "switch" {
-                        self.switch(path, tokens, &shape, &values, at);
                     } else if lower == "pdo" && word(tokens, before(at, 1), "new") {
                         self.add("pdo-errors", path, line, "new PDO");
                     }
