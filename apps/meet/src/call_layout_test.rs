@@ -144,3 +144,20 @@ fn an_area_without_size_places_nothing_outside_it_and_does_not_panic() {
         }
     }
 }
+
+#[test]
+fn a_filmstrip_made_to_fit_shows_everyone() {
+    for h in (320..1400).step_by(3) {
+        for count in 1..=9 {
+            let area = Rect::new(16.0, 56.0, 1500.0, h as f32);
+            let each = (area.h - GAP * (count as f32 - 1.0)) / count as f32;
+            // narrower than the least width: the rest is counted
+            if each * WIDEST < 160.0 {
+                continue;
+            }
+            let (_, strip) = with_strip(area, count, false);
+            assert_eq!(strip.len(), count, "{count} in {h}");
+            sound(area, &strip);
+        }
+    }
+}

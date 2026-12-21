@@ -1,4 +1,5 @@
 use super::*;
+use crate::{make_kit, room_at_start, rooms, snapshot, MeetState, Remote, ViewMode};
 
 const DESKTOP: Window = Window { w: 1280.0, h: 800.0, phone: false, left: 0.0, right: 100.0, keyboard: 0.0 };
 const PHONE: Window = Window { w: 411.0, h: 860.0, phone: true, left: 0.0, right: 0.0, keyboard: 0.0 };
@@ -56,6 +57,10 @@ fn one_picture_fills_a_phones_screen_and_the_own_one_stands_over_the_bar() {
 fn a_sheet_stands_over_the_keyboard() {
     let up = geometry(&Window { keyboard: 300.0, ..PHONE }, false, 1, true, None, false).panel.expect("a sheet");
     assert!(up.y + up.h <= PHONE.h - 300.0 + 0.01);
+    for (w, h, keyboard) in [(411.0, 860.0, 300.0), (411.0, 860.0, 420.0), (860.0, 411.0, 210.0), (360.0, 640.0, 0.0)] {
+        let sheet = geometry(&Window { w, h, keyboard, ..PHONE }, false, 1, true, None, false).panel.expect("a sheet");
+        assert!(sheet.y >= 8.0 && sheet.h >= 60.0, "its title stays on the screen: {w} x {h}, {keyboard}: {sheet:?}");
+    }
 }
 
 #[test]
@@ -84,4 +89,46 @@ fn the_reactions_stand_over_the_name_of_the_tile_under_them() {
             assert!(lower_edge <= names - 48.0 && lower_edge > 0.0, "{tiles} {panel}: {lower_edge} over {names}");
         }
     }
+}
+
+/// What the window shows of a call with `others` people, this side sharing its screen.
+fn sharing(others: usize, view: ViewMode) -> CallView {
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(room_at_start(String::new(), rooms::Relay::Default, "a test"));
+    s.remotes = (0..others).map(|i| Remote::new(i as u64 + 1, format!("node-{i}"))).collect();
+    s.view = view;
+    s.screen_on = true;
+    snapshot(&s)
+}
+
+#[test]
+fn this_sides_shared_screen_is_sent_however_many_people_there_are() {
+    let _words = crate::l10n::in_english();
+    for (w, h, phone) in [(900.0, 600.0, false), (1280.0, 720.0, false), (1920.0, 1080.0, false), (411.0, 860.0, true), (860.0, 411.0, true)] {
+        let window = Window { w, h, phone, ..DESKTOP };
+        for others in [1, 3, 6, 12, 40] {
+            for mode in [ViewMode::Grid, ViewMode::Speaker] {
+                let view = sharing(others, mode);
+                let (_, tiles) = split(&view);
+                assert!(tiles[0].me && tiles[0].kind() == TileKind::Screen, "it is the first to find a place");
+                let geometry = geometry(&window, view.stage.is_some(), tiles.len(), false, None, true);
+                let placed = !geometry.plan.tiles.is_empty();
+                assert_eq!(screen_without_a_place(&view, &geometry).is_none(), placed, "{w} x {h}, {others}: captured once, there or here");
+            }
+        }
+    }
+    // a stage with no filmstrip but this side's own tile
+    let view = sharing(3, ViewMode::Speaker);
+    let none = Geometry { plan: Plan::default(), panel: None, bleeds: false };
+    assert!(screen_without_a_place(&view, &none).is_some_and(|t| t.me));
+}
+
+#[test]
+fn the_people_without_a_place_are_counted_not_their_tiles() {
+    let _words = crate::l10n::in_english();
+    let view = sharing(3, ViewMode::Grid);
+    let (_, tiles) = split(&view);
+    let twice: Vec<&TileView> = tiles.iter().chain(&tiles).copied().collect();
+    assert_eq!(without_a_place(&twice, 0).len(), 4, "three others and this side's screen");
+    assert_eq!(without_a_place(&tiles, 1).len(), 3);
 }

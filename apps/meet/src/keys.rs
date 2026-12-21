@@ -45,7 +45,7 @@ pub static SHORTCUTS: [Shortcut; 12] = [
     Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+P", "azmeet-tab-people"),
     Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+O", "azmeet-tools"),
     Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+I", "azmeet-details"),
-    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+Q", "azmeet-shortcut-leave"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+L", "azmeet-shortcut-leave"),
 ];
 
 /// What each entry of [`SHORTCUTS`] does.

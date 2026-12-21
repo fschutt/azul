@@ -22,3 +22,10 @@ fn the_call_keys_need_the_shortcut_modifier() {
     assert_eq!(command_for('H', true, false), None, "the hand needs Shift too");
     assert_eq!(command_for('Z', true, false), None);
 }
+
+#[test]
+fn no_shortcut_is_one_macos_takes_for_itself() {
+    // Cmd+Shift+Q logs the user out, Cmd+Shift+3, 4 and 5 take pictures of the screen
+    let taken = ["Mod+Q", "Mod+W", "Mod+H", "Mod+M", "Mod+Shift+Q", "Mod+Shift+3", "Mod+Shift+4", "Mod+Shift+5"];
+    assert!(SHORTCUTS.iter().all(|s| !taken.contains(&s.keys)));
+}

@@ -239,8 +239,7 @@ fn reset(s: &mut MeetState) {
     s.call.scheduling = false;
     s.call.facts = None;
     s.call.codes = false;
-    s.call.leaving = false;
-    s.call.refused.clear();
+    s.call.leaving = None;
     s.panel = SidePanel::Closed;
     s.view = ViewMode::Grid;
     s.mic_on = false;

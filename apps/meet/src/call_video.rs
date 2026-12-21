@@ -957,6 +957,7 @@ pub(crate) extern "C" fn on_drop_video_packet(mut data: RefAny, _info: CallbackI
     if let Some(mut guard) = data.downcast_mut::<MeetState>() {
         let s = &mut *guard;
         s.drop_video = my_streams(s);
+        s.call.popup = None;
     }
-    Update::DoNothing
+    Update::RefreshDom
 }
