@@ -396,7 +396,7 @@
       {
         "op": "assert_response",
         "path": "result.draft",
-        "equals": "On my way\n​in five minutes"
+        "equals": "On my way\nin five minutes"
       },
       {
         "op": "print",

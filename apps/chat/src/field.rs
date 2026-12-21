@@ -38,16 +38,6 @@ pub(crate) fn line(s: &ChatApp, typed: &str, hint: &str, rem: f32) -> TextInput 
         .with_label_style(bare_style_with_hint(&letters(ink, rem), &format!("color: {pale};")))
 }
 
-/// What Shift+Enter puts in a field: the line break, and a mark that takes no room. The engine takes a caret on an empty last line for one
-/// at the very start and would put the next letter there; behind the mark the line is not empty. The mark never leaves the field
-/// ([`without_marks`]).
-pub(crate) const NEW_LINE: &str = "\n\u{200b}";
-
-/// What was typed, without the marks of [`NEW_LINE`].
-pub(crate) fn without_marks(typed: &str) -> String {
-    typed.replace('\u{200b}', "")
-}
-
 /// The least and the most a field of several lines is tall, px, and what of it is not text (over and under it).
 const TALL: (f32, f32) = (46.0, 190.0);
 const AROUND: f32 = 22.0;
@@ -80,7 +70,3 @@ pub(crate) fn lines(s: &ChatApp, typed: &str, hint: azul::str::String, height: f
         )))
         .with_label_style(bare_style_with_hint(&format!("white-space: pre-wrap; {}", letters(ink, rem)), &format!("color: {pale};")))
 }
-
-#[cfg(test)]
-#[path = "field_test.rs"]
-mod field_test;

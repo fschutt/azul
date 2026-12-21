@@ -224,7 +224,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaSt
             actions::run_on(s, info, app, if names { Action::PickMention(0) } else { Action::Send });
         })),
         FieldKey::NewLine => {
-            info.create_text_input(field::NEW_LINE);
+            info.create_text_input("\n");
             done(Update::DoNothing)
         }
         FieldKey::Other => OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes },

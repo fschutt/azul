@@ -629,7 +629,7 @@ impl ChatApp {
 
     /// The text typed into the conversation (or the thread) `id` is kept for its next visit; a blank one is not.
     fn keep_draft(&mut self, id: &str, text: String) {
-        if crate::field::without_marks(&text).trim().is_empty() {
+        if text.trim().is_empty() {
             self.drafts.remove(id);
         } else {
             self.drafts.insert(id.to_string(), text);

@@ -110,7 +110,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaSt
             OnTextInputReturn { update, valid: TextInputValid::No }
         }
         FieldKey::NewLine => {
-            info.create_text_input(field::NEW_LINE);
+            info.create_text_input("\n");
             OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::No }
         }
         FieldKey::Other => OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes },
