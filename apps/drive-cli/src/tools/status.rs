@@ -42,6 +42,8 @@ pub struct RunRecord {
     pub kept: u64,
     /// The database the set is of: two databases never share a set they did not name.
     pub source: Option<String>,
+    /// Where the set is: the login and the folder.
+    pub place: Option<String>,
 }
 
 impl RunRecord {
@@ -68,6 +70,7 @@ impl RunRecord {
             "pruned": self.pruned,
             "kept": self.kept,
             "source": self.source,
+            "place": self.place,
             "last_success": last_success,
         })
     }
@@ -98,12 +101,24 @@ pub fn last_success_in(path: &Path) -> Option<u64> {
     value.get("last_success").and_then(Value::as_u64)
 }
 
-/// The database the set in the status file at `path` is of, when it says one.
-#[must_use]
-pub fn source_in(path: &Path) -> Option<String> {
+/// The status file at `path`, when it is of the set at `place`: two sets of one name in two folders, or
+/// on two drives, have one status file and nothing else in common.
+fn of_place(path: &Path, place: &str) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
-    value.get("source").and_then(Value::as_str).map(str::to_string)
+    (value.get("place").and_then(Value::as_str) == Some(place)).then_some(value)
+}
+
+/// The database the set at `place` in the status file at `path` is of, when it says one.
+#[must_use]
+pub fn source_in(path: &Path, place: &str) -> Option<String> {
+    of_place(path, place)?.get("source").and_then(Value::as_str).map(str::to_string)
+}
+
+/// When this computer's last run of the set at `place` began.
+#[must_use]
+pub fn last_run_in(path: &Path, place: &str) -> Option<u64> {
+    of_place(path, place)?.get("started").and_then(Value::as_u64)
 }
 
 /// Writes `<dir>/<set>.json`. The time of the last good run is this run's end when it went well,

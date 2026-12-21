@@ -102,6 +102,8 @@ struct Common {
     post: Option<String>,
     /// The database, in words; `None` for a command.
     source: Option<String>,
+    /// Where the set is: the login and the folder. Two sets of one name in two places are two sets.
+    place: String,
     /// The set got its name from the database: another database may get the same name.
     set_is_default: bool,
 }
@@ -120,10 +122,13 @@ fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Result<Common, F
             "\"{set}\" is not a name for a set. Use letters, digits, . _ - (at most 64, no leading dot). Give --set NAME"
         )));
     }
+    let folder = folder_of(cx.parsed)?;
+    let link = cx.settings.link.as_ref().map(|link| link.display().to_string());
     Ok(Common {
         name,
+        place: format!("{} {}", link.unwrap_or_default(), set_base(cx.settings, &folder, &set)?),
         set,
-        folder: folder_of(cx.parsed)?,
+        folder,
         keep: keep_policy(cx.parsed)?,
         pre: cx.parsed.value("pre").map(str::to_string),
         post: cx.parsed.value("post").map(str::to_string),
@@ -323,6 +328,10 @@ fn check_written(cx: &mut Ctx<'_, '_>, spec: &ProcSpec) -> Result<Option<String>
     let said = short(&String::from_utf8_lossy(&captured.stdout));
     let error = short(&captured.exit.stderr_tail);
     if captured.exit.success() {
+        if engines::only_rows_break_rules(&said) {
+            warn(cx, &format!("{} found rows that break a rule of their table, and the file is whole: {said}", spec.program));
+            return Ok(None);
+        }
         return Ok((said != "ok").then_some(said));
     }
     if ["malformed", "not a database"].iter().any(|word| error.contains(word)) {
@@ -349,6 +358,32 @@ struct Outcome {
     /// What the tool says is wrong in the database it copied: the copy is stored, and no older backup
     /// is removed for it.
     damaged: Option<String>,
+}
+
+fn status_file(cx: &Ctx<'_, '_>, common: &Common) -> PathBuf {
+    cx.settings.state_dir.join("status").join(format!("{}.json", common.set))
+}
+
+/// A backup in the set that is younger than this computer's last run of it, and is not the one just
+/// made: another computer with a database of the same name wrote it. The host is sealed in a backup, so
+/// the time is what can be asked here. `None` for a set the user named: several computers may share it
+/// on purpose.
+fn another_writer(
+    cx: &Ctx<'_, '_>,
+    common: &Common,
+    drive: &dyn azul_storage::Drive,
+    base: &str,
+    made: &str,
+) -> Result<Option<String>, Failure> {
+    let last = status::last_run_in(&status_file(cx, common), &common.place);
+    let Some(last) = last.filter(|_| common.set_is_default) else {
+        return Ok(None);
+    };
+    let found = retention::list_backups(drive, base).map_err(|e| from_ops(&e, common.name))?;
+    Ok(found
+        .into_iter()
+        .find(|backup| backup.key != made && backup.created > last)
+        .map(|backup| session::shown(cx.settings, &backup.key)))
 }
 
 fn pipeline(
@@ -435,10 +470,17 @@ fn pipeline(
             format!("{program} ended well and printed nothing. A backup of nothing is not kept"),
         ));
     }
+    let base = set_base(cx.settings, &common.folder, &common.set)?;
     let (prune, prune_error) = if common.keep.is_empty() || damaged.is_some() {
         (None, None)
+    } else if let Some(other) = another_writer(cx, common, session.handle.drive(), &base, &key)? {
+        (
+            None,
+            Some(format!(
+                "{other} is not of this computer's last run, so another computer keeps its backups in this set, and the keep rules of one would remove the other's. Give each a set of its own with --set NAME"
+            )),
+        )
     } else {
-        let base = set_base(cx.settings, &common.folder, &common.set)?;
         match retention::prune(session.handle.drive(), &base, &common.keep, false, &Control::none()) {
             Ok(done) if done.failed.is_empty() => (Some(done), None),
             Ok(done) => {
@@ -561,7 +603,7 @@ fn run_backup(
         engine: engine.to_string(),
         ..Track::default()
     };
-    let before = status::source_in(&cx.settings.state_dir.join("status").join(format!("{}.json", common.set)));
+    let before = status::source_in(&status_file(cx, common), &common.place);
     let other = before.filter(|b| common.set_is_default && common.source.as_ref() != Some(b));
     if let Some(other) = other {
         // The status and the metrics of the set are the other database's: they stay as they are.
@@ -572,6 +614,7 @@ fn run_backup(
     let finished = cx.parts.clock.now();
     let mut record = record_of(common, &track, started, finished, &result);
     record.source.clone_from(&common.source);
+    record.place = Some(common.place.clone());
     finish(cx, common, &record, base.as_deref());
     let outcome = result?;
     report_done(cx, common, &track, &record, &outcome)
@@ -804,7 +847,11 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             extra,
             work_dir: work_dir.to_path_buf(),
         };
-        engines::plan(&options, &*cx.parts.runner)
+        let plan = engines::plan(&options, &*cx.parts.runner)?;
+        if engines::check_extra(engine, &options.extra).is_err() {
+            warn(cx, "a password stands on the command line of the dump tool, where every user of this computer can read it. Use --password-file");
+        }
+        Ok(plan)
     })
 }
 
