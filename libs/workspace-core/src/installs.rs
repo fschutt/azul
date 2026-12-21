@@ -93,6 +93,8 @@ pub struct InstallPlan {
     pub ssh_port: u16,
     /// The private key file when the person pointed at one; none when the app keeps the key.
     pub key_file: Option<String>,
+    /// The name of the key in the key store when the app keeps it ([`crate::ssh_keys::KeyRef::store_name`]); never the key.
+    pub key_store: Option<String>,
     /// `SHA256:...` of the server's ssh host key, as the person confirmed it.
     pub host_key: String,
     /// Whether the program is on the server already: the install is then an update.
@@ -327,6 +329,7 @@ impl Workspace {
             login: format!("{}@{}", found.user, found.host),
             ssh_port: found.port,
             key_file: found.key.as_ref().map(|k| k.path.clone()).filter(|path| !path.is_empty()),
+            key_store: found.key.as_ref().and_then(crate::ssh_keys::KeyRef::store_name),
             host_key,
             update: self.has_program(server, program),
         })
