@@ -37,10 +37,10 @@ stream them yourself. (This mirrors the printpdf-WASM API: `dom -> PDF pages`.)
 
 ## The API
 
-`Pdf` is a tiny stateless handle (`azul::misc::Pdf`):
+`Pdf` is a tiny stateless handle (`azul::pdf::Pdf`):
 
 ```rust
-use azul::misc::Pdf;
+use azul::pdf::Pdf;
 
 // `doc` is any styled Dom. Page size is in pixels at 96 DPI:
 //   A4     = 794 x 1123    Letter = 816 x 1056
