@@ -209,10 +209,11 @@ pub fn on_key(data: &mut RefAny, info: &mut CallbackInfo, key: VirtualKeyCode) -
 }
 
 /// The window is asked to close (its close button, Cmd+W, or the close Cmd+Q asks of every window): a session that exists ends and the
-/// microphone closes now, before the window goes. The window itself is not held back.
+/// microphone closes now, before the window goes; what is not on the disk yet is written. The window itself is not held back.
 pub extern "C" fn on_close_requested(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(mut s) = data.downcast_mut::<AppState>() {
         s.voice.review_event(Event::WindowClose);
+        crate::session_io::write_before_close(&mut s);
     }
     Update::DoNothing
 }

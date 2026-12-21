@@ -347,12 +347,14 @@ pub fn list_dir(app: &RefAny, peer: &str, request_id: u32, path: &str, offset: u
 /// not seen; the phone is told it is done, or that it could not be. `true` when the window changed.
 pub fn open_file(app: &RefAny, info: &mut CallbackInfo, peer: &str, request_id: u32, path: &str, line: Option<u32>) -> bool {
     let mut data = app.clone();
+    let open_already = data.downcast_ref::<AppState>().is_some_and(|s| s.file().is_some_and(|f| f.display == path));
+    // the file that is left is kept, and what was marked on the one that opens comes back
+    let open = open_already || crate::session_io::go_to_file(app, info, path);
     let page = {
         let Some(mut s) = data.downcast_mut::<AppState>() else {
             return false;
         };
-        let open_already = s.file().is_some_and(|f| f.display == path);
-        if open_already || s.open_path_listed(path) {
+        if open {
             let pages = s.file().map_or(1, crate::code::SourceFile::page_count);
             let page = match line {
                 Some(line) => crate::code::SourceFile::page_of_line(line as usize),

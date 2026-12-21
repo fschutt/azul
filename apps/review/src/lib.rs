@@ -39,8 +39,6 @@ use azul::{
 use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec},
-    data::app_key,
-    files::{FileJob, FileOutcome},
     l10n::{t, t_args, Arg},
     shortcuts::Shortcut,
     ui as kit,
@@ -136,6 +134,7 @@ pub mod review_ctl;
 pub mod review_session;
 pub mod seen_watch;
 pub mod session;
+pub mod session_io;
 pub mod slash;
 pub mod speech_gate;
 pub mod standby;
@@ -204,6 +203,8 @@ mod lib_test;
 #[path = "whiteboard_flow_test.rs"]
 mod whiteboard_flow_test;
 
+pub(crate) use session_io::{load_session, save_session};
+
 use model::{Finding, Note, Semantic, Stroke, Tool, VoiceClip};
 
 /// What azlin-appkit's switches know about AzReview.
@@ -263,10 +264,6 @@ const START_CANDIDATES: usize = 8;
 
 /// The sample rate of a voice clip, Hz (the microphone widget is asked for it).
 pub const CLIP_RATE: u32 = 48_000;
-
-/// The write-back tag of a session write.
-const TAG_SAVE: u64 = 1;
-
 
 pub struct AppState {
     /// Where the files of the workspace are read from: the disk (the folder under review), or memory (the tests').
@@ -400,9 +397,8 @@ pub struct AppState {
     /// azlin-appkit's kit and the data root the session archives go to.
     pub kit: RefAny,
     pub data_root: PathBuf,
-    /// A session write is in flight; another one waits for it (one writer).
-    pub saving: bool,
-    pub save_pending: bool,
+    /// The session archives on their way to and from the disk (one at a time).
+    pub shelf: session_io::Shelf,
     /// The session recorder (the screen, the camera, the voice) and its window; made at the start. What the review tells it
     /// goes through [`Self::recorder`], the hook, which reaches the recording that is going. (Not `recording`: that is the
     /// voice clip being made.)
@@ -526,8 +522,7 @@ impl AppState {
             last_pad_keys: 0,
             kit,
             data_root,
-            saving: false,
-            save_pending: false,
+            shelf: session_io::Shelf::default(),
             session_recorder: None,
             wb,
             companion,
@@ -1012,6 +1007,10 @@ impl AppState {
         self.strokes.clear();
         self.slashes.clear();
         self.notes.clear();
+        // the clips are in the archive of the file they were recorded on
+        self.clips.clear();
+        self.recording = None;
+        self.level_samples = 0;
         self.history.clear();
         self.redo_stack.clear();
         self.live = None;
@@ -1294,6 +1293,14 @@ impl AppState {
         if let Some(live) = self.live.as_mut() {
             live.id += stroke_base;
         }
+        for clip in self.clips.iter_mut().chain(self.recording.iter_mut()) {
+            for id in &mut clip.stroke_ids {
+                *id += stroke_base;
+            }
+        }
+        let mut clips = loaded.clips;
+        clips.append(&mut self.clips);
+        self.clips = clips;
         // What could be taken back before the archive came kept its old ids: the archive's ink is
         // no history, and the list starts afresh.
         self.history.clear();
@@ -1634,146 +1641,6 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     Update::DoNothing
 }
 
-// ==== The session archive: written into the data tree on a Thread ====
-
-/// Writes the session as it is now (`review/<file>.azreview.zip`), on a
-/// Thread; a write asked for while one is in flight runs after it.
-pub(crate) fn save_session(data: &RefAny, info: &mut CallbackInfo) {
-    // every change of a conversation comes here: one that was resolved is written as its patch file
-    patch_store::record_due(data, info);
-    let mut handle = data.clone();
-    let job = {
-        let Some(mut s) = handle.downcast_mut::<AppState>() else {
-            return;
-        };
-        if s.saving {
-            s.save_pending = true;
-            return;
-        }
-        s.saving = true;
-        s.save_pending = false;
-        let began = std::time::Instant::now();
-        let (name, bytes) = session::archive(&s);
-        if s.perf.is_on() {
-            let us = u32::try_from(began.elapsed().as_micros()).unwrap_or(u32::MAX);
-            s.perf.archived(us);
-            println!("AZREVIEW_ARCHIVE strokes={} bytes={} us={us}", s.strokes.len(), bytes.len());
-        }
-        (
-            s.data_root.clone(),
-            FileJob::Put {
-                key: app_key(ABOUT.app_folder, &name),
-                bytes,
-            },
-        )
-    };
-    kit::spawn_file_jobs(info, &job.0, vec![job.1], data.clone(), TAG_SAVE, on_saved);
-}
-
-extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(reply) = kit::take_reply(&mut msg) else {
-        return Update::DoNothing;
-    };
-    let (again, told) = {
-        let Some(mut s) = app.downcast_mut::<AppState>() else {
-            return Update::DoNothing;
-        };
-        s.saving = false;
-        let mut told = false;
-        for outcome in &reply.outcomes {
-            match (outcome.error(), outcome) {
-                (None, FileOutcome::Put { key, .. }) => {
-                    println!("AZREVIEW_SAVED {key}");
-                }
-                (None, _) => {}
-                (Some(why), _) => {
-                    println!("AZREVIEW_SAVE_ERROR {why}");
-                    s.problem =
-                        Some(t_args("azreview-save-failed", &[("why", Arg::from(why.to_string()))]));
-                    told = true;
-                }
-            }
-        }
-        (s.save_pending, told)
-    };
-    if again {
-        save_session(&app, &mut info);
-    }
-    // A save that worked changes nothing on the screen: the window is rebuilt only to say one failed
-    // (it was rebuilt after every stroke, in the middle of the next).
-    if told {
-        Update::RefreshDom
-    } else {
-        Update::DoNothing
-    }
-}
-
-/// The write-back tag of a session read.
-const TAG_LOAD: u64 = 2;
-
-/// Reads the session archive of the open file (a folder that has none answers "no file": nothing to
-/// bring back), on a Thread.
-pub(crate) fn load_session(data: &RefAny, info: &mut CallbackInfo) {
-    let mut handle = data.clone();
-    let job = {
-        let Some(s) = handle.downcast_ref::<AppState>() else {
-            return;
-        };
-        let Some(file) = s.file() else {
-            return;
-        };
-        (
-            s.data_root.clone(),
-            FileJob::Get {
-                key: app_key(ABOUT.app_folder, &session::archive_name(Some(file.display.as_str()))),
-            },
-        )
-    };
-    kit::spawn_file_jobs(info, &job.0, vec![job.1], data.clone(), TAG_LOAD, on_loaded);
-}
-
-extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(reply) = kit::take_reply(&mut msg) else {
-        return Update::DoNothing;
-    };
-    let mut changed = false;
-    for outcome in reply.outcomes {
-        match outcome {
-            FileOutcome::Got { result: Ok(Some(bytes)), key } => match session::load(&bytes) {
-                Ok(loaded) => {
-                    let (strokes, notes) = (loaded.strokes.len(), loaded.notes.len());
-                    let taken = app
-                        .downcast_mut::<AppState>()
-                        .is_some_and(|mut s| s.adopt(loaded));
-                    if taken {
-                        println!("AZREVIEW_LOADED {strokes} {notes}");
-                        changed = true;
-                    }
-                }
-                Err(why) => {
-                    println!("AZREVIEW_LOAD_ERROR {key}: {why}");
-                    if let Some(mut s) = app.downcast_mut::<AppState>() {
-                        s.problem = Some(t_args(
-                            "azreview-load-failed",
-                            &[("why", Arg::from(why))],
-                        ));
-                    }
-                    changed = true;
-                }
-            },
-            FileOutcome::Got { result: Err(why), .. } => {
-                println!("AZREVIEW_LOAD_ERROR {why}");
-            }
-            _ => {}
-        }
-    }
-    if changed {
-        info.trigger_all_virtual_view_rerender();
-        return Update::RefreshDom;
-    }
-    Update::DoNothing
-}
-
 /// "Open folder": a folder dialog; the folder's files replace the files, and the folder is remembered
 /// for the next start (an app started from the Finder has no folder of its own).
 pub extern "C" fn on_open_folder(mut data: RefAny, _info: CallbackInfo) -> Update {
@@ -1803,8 +1670,9 @@ extern "C" fn on_folder_chosen(mut data: RefAny, mut info: CallbackInfo, result:
         return Update::DoNothing;
     };
     let folder = PathBuf::from(path.inner.as_str());
-    // The file being left is kept first (its archive is built now), and so is the board of the workspace.
-    save_session(&data, &mut info);
+    // The file being left is kept first (its archive is built now), and so are what was seen and the board of the workspace.
+    session_io::leave_file(&data, &mut info);
+    progress_store::save(&data, &mut info);
     whiteboard_plug::leave(&data, &mut info);
     let kit_ref = {
         let Some(mut s) = data.downcast_mut::<AppState>() else {
@@ -2634,21 +2502,25 @@ pub extern "C" fn on_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
 /// The reviewer comes back to the place the jump to a conversation began (the bottom bar's key, and the phone's "Continue reviewing"): the
 /// file opens when it is not the open one, the pages go to the page, and there is no place to come back to any more.
 pub(crate) fn come_back(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
-    let place = {
+    let (place, elsewhere) = {
         let Some(mut s) = data.downcast_mut::<AppState>() else {
             return Update::DoNothing;
         };
         let Some(place) = s.progress.come_back() else {
             return Update::DoNothing;
         };
-        if s.file().is_none_or(|f| f.display != place.file) {
-            // another file: it opens, and the session of the one that is left is kept
-            let _ = s.open_path(&place.file);
-        }
+        let elsewhere = s.file().is_none_or(|f| f.display != place.file);
+        (place, elsewhere)
+    };
+    // another file: it opens with what was marked on it, and the session of the one that is left is kept
+    if elsewhere && !session_io::go_to_file(data, info, &place.file) {
+        info.trigger_all_virtual_view_rerender();
+        return Update::RefreshDom;
+    }
+    if let Some(mut s) = data.downcast_mut::<AppState>() {
         s.visible_page = place.page;
         s.touch_companion();
-        place
-    };
+    }
     ui::scroll_to_page(info, place.page, ui::zoom_of(data));
     info.trigger_all_virtual_view_rerender();
     Update::RefreshDom
@@ -2790,20 +2662,8 @@ pub extern "C" fn on_pick_file(mut data: RefAny, mut info: CallbackInfo) -> Upda
     if open == Some(id) {
         return Update::DoNothing;
     }
-    // The file being left is kept first (its archive is built now), and what was seen of it.
-    save_session(&data, &mut info);
-    progress_store::save(&data, &mut info);
-    let opened = {
-        let Some(mut s) = data.downcast_mut::<AppState>() else {
-            return Update::DoNothing;
-        };
-        s.open_path(&path)
-    };
-    if opened {
-        println!("AZREVIEW_FILE {path}");
-        // What was marked on it in an earlier run comes back.
-        load_session(&data, &mut info);
-    }
+    // The file being left is kept first, and what was marked on this one in an earlier run comes back.
+    let _ = session_io::go_to_file(&data, &mut info, &path);
     info.trigger_all_virtual_view_rerender();
     Update::RefreshDom
 }

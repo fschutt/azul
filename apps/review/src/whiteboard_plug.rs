@@ -748,13 +748,19 @@ pub fn on_jump(app: &mut RefAny, id: ItemId, info: &mut CallbackInfo) -> Update 
 /// lines are lit. The place the reviewer was reviewing at is where "Continue reviewing" comes back to.
 fn go_to(app: &mut RefAny, info: &mut CallbackInfo, target: &JumpTarget) {
     let page = crate::code::SourceFile::page_of_line(target.first_line as usize);
+    let Some((here, open_already)) = app
+        .downcast_ref::<AppState>()
+        .map(|s| (s.review_place(), s.file().is_some_and(|f| f.display == target.file)))
+    else {
+        return;
+    };
+    // the file that is left is kept, and what was marked on the one that opens comes back
+    let open = open_already || crate::session_io::go_to_file(app, info, &target.file);
     let opened = {
         let Some(mut s) = app.downcast_mut::<AppState>() else {
             return;
         };
-        let here = s.review_place();
-        let open_already = s.file().is_some_and(|f| f.display == target.file);
-        if !open_already && !s.open_path(&target.file) {
+        if !open {
             false
         } else {
             // the first jump only: a jump from one place to another keeps the place the reviewing was left at
