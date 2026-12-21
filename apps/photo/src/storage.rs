@@ -9,8 +9,10 @@
 //! Written through `azul_storage::Drive` (a `LocalDrive` on the user's data
 //! folder now, an `S3Drive` later - nothing else changes), from an azul
 //! `Thread`, never from a callback. The tiles go first and `doc.json` last,
-//! so a reader never meets a document that names a tile not written yet;
-//! tiles of an older save that the new one no longer has are deleted.
+//! so a reader never meets a document that names a tile not written yet; a
+//! save again puts its tiles into a folder of its own (`layers/r<rev>/`), so
+//! one cut short leaves the last saved document as it was. The tiles of the
+//! older save are deleted once the new `doc.json` is there.
 //!
 //! PNG encoding and decoding are passed in (azul's encoder in the app), so
 //! this module is tested with a plain byte format.
@@ -44,7 +46,15 @@ pub fn layers_prefix(uuid: &str) -> String {
 /// `photo/<uuid>/layers/<layer>/<tx>_<ty>.png`.
 #[must_use]
 pub fn tile_key(uuid: &str, layer: LayerId, tx: u32, ty: u32) -> String {
-    format!("{}{layer}/{tx}_{ty}.png", layers_prefix(uuid))
+    tile_key_at(uuid, 0, layer, tx, ty)
+}
+
+/// [`tile_key`] of the save `rev`: `layers/r<rev>/<layer>/<tx>_<ty>.png` (the first save's
+/// tiles have no revision folder).
+#[must_use]
+pub fn tile_key_at(uuid: &str, rev: u32, layer: LayerId, tx: u32, ty: u32) -> String {
+    let folder = if rev == 0 { String::new() } else { format!("r{rev}/") };
+    format!("{}{folder}{layer}/{tx}_{ty}.png", layers_prefix(uuid))
 }
 
 /// `photo/<uuid>/exports/<file>`: an export of document `uuid`, `file` as one
@@ -74,6 +84,9 @@ pub struct DocFile {
     pub height: u32,
     pub tile: u32,
     pub next_id: LayerId,
+    /// The save these tiles belong to ([`tile_key_at`]).
+    #[serde(default)]
+    pub rev: u32,
     /// Bottom first.
     pub layers: Vec<LayerFile>,
 }
@@ -135,6 +148,7 @@ pub fn doc_to_file(doc: &Document, name: &str) -> DocFile {
         height: doc.height,
         tile: TILE,
         next_id: doc.next_id,
+        rev: 0,
         layers: doc.layers.iter().map(layer_file).collect(),
     }
 }
@@ -213,11 +227,21 @@ pub struct Saved {
     pub deleted: usize,
 }
 
+/// The revision the next save of `uuid` writes: 0 for a new document, else one the saved
+/// `doc.json` does not name.
+fn next_revision(drive: &dyn Drive, uuid: &str) -> u32 {
+    let Ok(json) = drive.get(&doc_key(uuid)) else {
+        return 0;
+    };
+    serde_json::from_slice::<DocFile>(&json).map_or(1, |file| file.rev.wrapping_add(1))
+}
+
 /// Write the document: every non-empty tile, then `doc.json`; then drop the
-/// tiles an older save left that this one does not have.
+/// tiles of the older save.
 pub fn save(drive: &dyn Drive, uuid: &str, name: &str, doc: &Document, encode: EncodeFn<'_>) -> Result<Saved, String> {
     let mut saved = Saved::default();
     let mut written: HashSet<String> = HashSet::new();
+    let rev = next_revision(drive, uuid);
     fn walk(
         list: &[Layer],
         f: &mut dyn FnMut(&Layer, &TileGrid) -> Result<(), String>,
@@ -235,7 +259,7 @@ pub fn save(drive: &dyn Drive, uuid: &str, name: &str, doc: &Document, encode: E
         for (tx, ty) in grid.non_empty_tiles() {
             let rect: IRect = grid.tile_rect(tx, ty);
             let png = encode(rect.w as u32, rect.h as u32, &grid.read_rect(rect))?;
-            let key = tile_key(uuid, l.id, tx, ty);
+            let key = tile_key_at(uuid, rev, l.id, tx, ty);
             drive.put(&key, &png).map_err(|e| e.to_string())?;
             saved.tiles += 1;
             saved.bytes += png.len() as u64;
@@ -243,7 +267,11 @@ pub fn save(drive: &dyn Drive, uuid: &str, name: &str, doc: &Document, encode: E
         }
         Ok(())
     })?;
-    let json = serde_json::to_vec_pretty(&doc_to_file(doc, name)).map_err(|e| e.to_string())?;
+    let file = DocFile {
+        rev,
+        ..doc_to_file(doc, name)
+    };
+    let json = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
     drive.put(&doc_key(uuid), &json).map_err(|e| e.to_string())?;
     saved.bytes += json.len() as u64;
     // Tiles of an older save that this one no longer has (listed whole first: no deletes
@@ -264,7 +292,7 @@ pub fn load(drive: &dyn Drive, uuid: &str, decode: DecodeFn<'_>) -> Result<(Stri
     let file: DocFile = serde_json::from_slice(&json).map_err(|e| format!("doc.json: {e}"))?;
     let doc = file_to_doc(&file, &mut |layer, tx, ty| {
         let bytes = drive
-            .get(&tile_key(uuid, layer, tx, ty))
+            .get(&tile_key_at(uuid, file.rev, layer, tx, ty))
             .map_err(|e| e.to_string())?;
         decode(&bytes).map(|(_, _, rgba)| rgba)
     })?;
@@ -392,8 +420,39 @@ mod tests {
         let ink = doc.layers[1].id;
         doc.layers.remove(1);
         let saved = save(&drive, "u2", "A", &doc, &fake_encode).unwrap();
-        assert_eq!(saved.deleted, 1, "the ink tile is gone");
+        assert_eq!(saved.deleted, 5, "the first save's tiles are gone, the ink tile with them");
         assert!(drive.head(&tile_key("u2", ink, 1, 0)).is_err());
+        let left = ops::list_all(&drive, &layers_prefix("u2")).unwrap();
+        assert_eq!(left.len(), 4, "the four background tiles of the second save");
+        let (_, back) = load(&drive, "u2", &fake_decode).unwrap();
+        assert_eq!(back.layers.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_cut_short_leaves_the_saved_document_as_it_was() {
+        let _words = crate::l10n::in_english();
+        let (drive, dir) = temp_drive("cut-short");
+        let first = sample_doc();
+        save(&drive, "u4", "A", &first, &fake_encode).unwrap();
+        // The disk fills up after two tiles of a save of other pixels.
+        let left = std::cell::Cell::new(2);
+        let failing = |w: u32, h: u32, rgba: &[u8]| {
+            if left.get() == 0 {
+                return Err("no space left".to_string());
+            }
+            left.set(left.get() - 1);
+            fake_encode(w, h, rgba)
+        };
+        let other = Document::with_background(640, 640, [0, 0, 0, 255]);
+        assert!(save(&drive, "u4", "A", &other, &failing).is_err());
+        let (_, back) = load(&drive, "u4", &fake_decode).unwrap();
+        assert_eq!((back.width, back.height), (300, 260));
+        assert_eq!(
+            back.layers[0].grid().unwrap().to_rgba(),
+            first.layers[0].grid().unwrap().to_rgba(),
+            "the pixels of the first save"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
