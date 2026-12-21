@@ -182,5 +182,5 @@ Enable the `a11y` feature to publish platform accessibility trees (`SmallAriaInf
 ```toml
 # Cargo.toml
 [dependencies]
-azul = { version = "*", features = ["a11y"] }
+azul = { version = "$VERSION", registry = "azul", features = ["a11y"] }
 ```
