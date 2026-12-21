@@ -46,7 +46,7 @@ IOS_SYSTEM_SCHEMES = ("http", "https")
 MAX_DOCUMENTS = 32
 
 
-def validate(documents, links, where="[[app.documents]]"):
+def validate(documents, links, where="[[document]]"):
     """-> the list of problems (strings) of an app's declarations; empty when they are fine."""
     errors = []
     if not isinstance(documents, list):
@@ -91,19 +91,19 @@ def validate(documents, links, where="[[app.documents]]"):
             errors.append(f"{at}: unknown key(s) {unknown}")
     links = links or {}
     if not isinstance(links, dict):
-        errors.append("[app.links] must be a table")
+        errors.append("[links] must be a table")
         return errors
     schemes = links.get("schemes", [])
     if not isinstance(schemes, list) or not all(isinstance(s, str) and SCHEME.fullmatch(s) for s in schemes):
-        errors.append(f"[app.links] `schemes` are URL schemes ({SCHEME.pattern})")
+        errors.append(f"[links] `schemes` are URL schemes ({SCHEME.pattern})")
     hosts = links.get("hosts", [])
     if not isinstance(hosts, list) or len(hosts) > MAX_HOSTS or not all(isinstance(h, str) and HOST.fullmatch(h) for h in hosts):
-        errors.append(f"[app.links] `hosts` are at most {MAX_HOSTS} host names ({HOST.pattern})")
+        errors.append(f"[links] `hosts` are at most {MAX_HOSTS} host names ({HOST.pattern})")
     elif hosts and not schemes:
-        errors.append("[app.links] `hosts` narrow the links of `schemes`: name a scheme too")
+        errors.append("[links] `hosts` narrow the links of `schemes`: name a scheme too")
     unknown = sorted(set(links) - {"schemes", "hosts"})
     if unknown:
-        errors.append(f"[app.links] unknown key(s) {unknown}")
+        errors.append(f"[links] unknown key(s) {unknown}")
     return errors
 
 

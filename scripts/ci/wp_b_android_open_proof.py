@@ -7,7 +7,7 @@ Run through the QA's emulator tool (it boots the emulator and calls this script 
 
 WP-F's ShareLab plays the other app (scripts/ci/sharelab: a provider that serves hello.md, plain.txt, card.vcf ... and a SendActivity that starts an app with a
 VIEW or a SEND of them, the way a file manager or a mail app does, with a read grant): the intent filters the app's manifest was generated from its
-`[[app.documents]]` (scripts/documents_manifest.py) are what lets the system offer the app at all, so this is also the proof of the declarations.
+`[[document]]` (scripts/documents_manifest.py) are what lets the system offer the app at all, so this is also the proof of the declarations.
 
   AzNotes:    a VIEW of hello.md (text/markdown) becomes a page; a SEND of plain.txt (text/plain) becomes a page; the same VIEW as the request that STARTS the app
               (the library is not read yet: the request waits and is opened when the load answers).
