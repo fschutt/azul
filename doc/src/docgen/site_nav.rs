@@ -22,18 +22,8 @@ pub static ORB_DEFAULT: &str = "workspace";
 /// The label of the button of the banner. It is the name of the sign-up of `notify.rs`, whose words stay English.
 pub static NOTIFY_LABEL: &str = "Get notified";
 
-/// A name for a key: lower case letters and digits, one dash between the runs.
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.trim_end_matches('-').to_string()
-}
+// A name for a key: lower case letters and digits, one dash between the runs.
+use super::product_docs::slug;
 
 /// The key of the name of a product.
 fn product_key(product: &Product) -> String {

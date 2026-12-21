@@ -792,15 +792,6 @@ pub fn closing_band_slot(product_id: &str) -> String {
     super::closing_band::marker(product_id)
 }
 
-/// The first block under the top band: what the band held before the picture took its place (a terminal session, a diagram, the
-/// price box of the SDK). An empty string when there is nothing.
-pub fn hero_media_block_html(media: &str) -> String {
-    if media.trim().is_empty() {
-        return String::new();
-    }
-    format!("<section class=\"pf-hero-media\">\n<div class=\"container\">\n{media}</div>\n</section>\n")
-}
-
 /// The terminal panel of the page of `product`, for the right column of the top band.
 fn hero_terminal_html(product: &str, title: Option<&str>, lines: &[String]) -> String {
     if lines.is_empty() {

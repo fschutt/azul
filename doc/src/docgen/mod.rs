@@ -388,7 +388,7 @@ pub(crate) fn get_language_picker_script() -> &'static str {
 /// Rendered example with all code variants for JavaScript.
 ///
 /// Code fields are stored RAW (not HTML-escaped) for JSON serialization;
-/// use `escape_code()` when inserting into HTML templates.
+/// use `example_block::escape_text()` when inserting into HTML templates.
 ///
 /// The named `code_*` fields cover the languages baked into the renderer
 /// (`c`, `rust`, `python`, the C++ standards). Every other language declared
@@ -618,7 +618,7 @@ fn generate_index_html(
                     &example_block::code_column_html(
                         &language_tabs_html,
                         &ex.id,
-                        &escape_code(&ex.code_python),
+                        &example_block::escape_text(&ex.code_python),
                         if is_first { "" } else { "display:none;" },
                     ),
                 )
@@ -821,10 +821,6 @@ pub(crate) fn generate_installation_json(
     };
 
     serde_json::to_string(&config).unwrap_or_else(|_| "{}".to_string())
-}
-
-fn escape_code(s: &str) -> String {
-    s.replace("<", "&lt;").replace(">", "&gt;")
 }
 
 /// Get the Prism.js syntax highlighting script tag.

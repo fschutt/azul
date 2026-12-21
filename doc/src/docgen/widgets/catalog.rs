@@ -1401,20 +1401,9 @@ fn comment(head: &str, note: &str) -> String {
     out
 }
 
+/// [`esc`](crate::docgen::example_block::esc), with the line breaks and tabs as references so that an attribute keeps them.
 fn escape_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\n' => out.push_str("&#10;"),
-            '\t' => out.push_str("&#9;"),
-            _ => out.push(c),
-        }
-    }
-    out
+    crate::docgen::example_block::esc(s).replace('\n', "&#10;").replace('\t', "&#9;")
 }
 
 /// Writes `nodes` as XML, one element per line, `depth` levels in (four spaces each).

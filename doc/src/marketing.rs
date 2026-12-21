@@ -152,19 +152,13 @@ pub fn run(
     Ok(())
 }
 
-/// The pages of the documentation under `/ui` that the build writes without the library: the landing, the guide, the reference of the
-/// API, the widgets page, the releases index and the donation page. The pages of the releases need the build of the library and
-/// are left to the full run. Gives how many pages were written.
-fn write_docs_pages(site: &Path, api_data: &api::ApiData, settings: &settings::ToolSettings) -> anyhow::Result<usize> {
-    let output_dir = site.join("ui");
-    let image_path = output_dir.join("images");
-    fs::create_dir_all(&image_path)?;
-    let image_url = format!("{}/images", docgen::UI_PATH);
-    let generated = docgen::generate_docs(api_data, &image_path, &image_url, true, "https://azul.rs")?;
+/// Writes generated files under `output_dir`: a page (`.html`) with its clean twin and without links to missing pages, any other
+/// file as it is. Gives how many pages were written.
+fn write_generated(output_dir: &Path, files: impl IntoIterator<Item = (String, String)>) -> anyhow::Result<usize> {
     let mut count = 0;
-    for (path, html) in generated {
+    for (path, html) in files {
         if path.ends_with(".html") {
-            crate::write_page_with_clean_twin(&output_dir, &path, &crate::strip_html_links(&html))?;
+            crate::write_page_with_clean_twin(output_dir, &path, &crate::strip_html_links(&html))?;
             count += 1;
         } else {
             let target = output_dir.join(&path);
@@ -174,21 +168,23 @@ fn write_docs_pages(site: &Path, api_data: &api::ApiData, settings: &settings::T
             fs::write(target, html)?;
         }
     }
+    Ok(count)
+}
+
+/// The pages of the documentation under `/ui` that the build writes without the library: the landing, the guide, the reference of the
+/// API, the widgets page, the releases index and the donation page. The pages of the releases need the build of the library and
+/// are left to the full run. Gives how many pages were written.
+fn write_docs_pages(site: &Path, api_data: &api::ApiData, settings: &settings::ToolSettings) -> anyhow::Result<usize> {
+    let output_dir = site.join("ui");
+    let image_path = output_dir.join("images");
+    fs::create_dir_all(&image_path)?;
+    let image_url = format!("{}/images", docgen::UI_PATH);
+    let generated = docgen::generate_docs(api_data, &image_path, &image_url, true, "https://azul.rs")?;
+    let mut count = write_generated(&output_dir, generated)?;
     // the widgets page: drawn with the real widgets, so a machine that cannot draw them leaves it out and says so
     match docgen::widgets::build(api_data, settings) {
         Ok(widgets) => {
-            for (path, html) in widgets.docs {
-                if path.ends_with(".html") {
-                    crate::write_page_with_clean_twin(&output_dir, &path, &crate::strip_html_links(&html))?;
-                    count += 1;
-                } else {
-                    let target = output_dir.join(&path);
-                    if let Some(parent) = target.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    fs::write(target, html)?;
-                }
-            }
+            count += write_generated(&output_dir, widgets.docs)?;
             for (path, bytes) in widgets.images {
                 let target = output_dir.join(path);
                 if let Some(parent) = target.parent() {
