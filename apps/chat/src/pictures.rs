@@ -11,7 +11,7 @@ use azul_room_core::entry::Attachment;
 /// The most points a picture may have to be decoded.
 const MAX_POINTS: u64 = 24_000_000;
 /// The box a picture of a message is shown in, px.
-pub(crate) const BOX: (u32, u32) = (420, 300);
+pub(crate) const BOX: (u32, u32) = (400, 236);
 /// The points a face is kept with, each way.
 pub(crate) const FACE_PX: u32 = 96;
 /// The most pictures of messages that are kept decoded.

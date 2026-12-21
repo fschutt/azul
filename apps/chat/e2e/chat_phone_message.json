@@ -14,8 +14,7 @@
         "height": 915
       },
       {
-        "op": "set_display_preset",
-        "preset": "pixel8"
+        "op": "azchat_on_phone"
       },
       {
         "op": "set_mode",
@@ -47,7 +46,7 @@
       },
       {
         "op": "get_node_layout",
-        "selector": "#__azchat_message-14"
+        "selector": "#__azchat_message-12"
       },
       {
         "op": "print_response"

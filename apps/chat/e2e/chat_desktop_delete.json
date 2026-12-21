@@ -134,7 +134,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_more-15"
+        "selector": "#__azchat_more-13"
       },
       {
         "op": "wait_frame"
@@ -242,7 +242,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_more-15"
+        "selector": "#__azchat_more-13"
       },
       {
         "op": "wait_frame"

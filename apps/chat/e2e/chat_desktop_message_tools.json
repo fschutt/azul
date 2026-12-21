@@ -43,7 +43,7 @@
       },
       {
         "op": "get_node_layout",
-        "selector": "#__azchat_message-13"
+        "selector": "#__azchat_message-12"
       },
       {
         "op": "print_response"
@@ -51,7 +51,7 @@
       {
         "op": "mouse_move",
         "x": 600,
-        "y": 612
+        "y": 655
       },
       {
         "op": "wait_frame"
@@ -68,7 +68,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_react-13"
+        "selector": "#__azchat_react-12"
       },
       {
         "op": "wait_frame"
@@ -137,7 +137,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_reaction-13-0"
+        "selector": "#__azchat_reaction-12-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_reaction-12-1"
       },
       {
         "op": "print",
@@ -148,7 +152,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_reaction-13-0"
+        "selector": "#__azchat_reaction-12-0"
       },
       {
         "op": "wait_frame"
@@ -166,7 +170,7 @@
       {
         "op": "mouse_move",
         "x": 600,
-        "y": 612
+        "y": 655
       },
       {
         "op": "wait_frame"
@@ -183,7 +187,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_more-13"
+        "selector": "#__azchat_more-12"
       },
       {
         "op": "wait_frame"

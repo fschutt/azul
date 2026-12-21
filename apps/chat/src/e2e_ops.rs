@@ -10,6 +10,7 @@
 //! - `azchat_typing` (`from`): that person writes in the open conversation, until the next message of theirs;
 //! - `azchat_record` (`ms`): a voice message of that length is being recorded, a tone in the microphone's place;
 //! - `azchat_fill` (`count`): so many messages more stand in the open conversation (the long list);
+//! - `azchat_on_phone`: the window sits on a Pixel 8 (its bars, its cutout) and draws under the bars as a phone's build does;
 //! - `azchat_link`: the invite link of the open conversation (a proof run hands it to the second device);
 //! - `azchat_state`: what the window holds, as JSON (`snapshot.rs`).
 
@@ -27,6 +28,8 @@ use crate::{
 pub const LOAD_SAMPLE: &str = "azchat_load_sample";
 /// The op that opens a conversation.
 pub const OPEN: &str = "azchat_open";
+/// The op that puts the window on a phone.
+pub const ON_PHONE: &str = "azchat_on_phone";
 /// The op that has somebody write.
 pub const TYPING: &str = "azchat_typing";
 /// The op that records a tone.
@@ -58,7 +61,13 @@ struct Op {
 }
 
 /// The ops, in the order the server lists them.
-static OPS: [Op; 9] = [
+static OPS: [Op; 10] = [
+    Op {
+        name: ON_PHONE,
+        summary: "put the window on a simulated Pixel 8",
+        description: "The window gets the bars and the cutout of a Pixel 8 and draws under them, as the build for a phone does.",
+        args: "[]",
+    },
     Op {
         name: LOAD_SAMPLE,
         summary: "fill the app with the sample conversations",
@@ -316,6 +325,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                     Some(link) => format!("{{\"success\":true,\"link\":{}}}", quoted(&link)),
                     None => failure("the open conversation has no link"),
                 })
+            }
+            ON_PHONE => {
+                azul_appkit::shell::put_on_phone(&mut info, azul::window::DisplayPreset::Pixel8);
+                "{\"success\":true}".to_string()
             }
             LOAD_SAMPLE => {
                 ui::load_sample(s);

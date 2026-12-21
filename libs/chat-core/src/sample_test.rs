@@ -39,8 +39,8 @@ fn general_shows_a_thread_a_reaction_an_edit_a_delete_a_call_a_file_and_a_mentio
     assert_eq!(log.pinned().len(), 1);
     assert!(top.iter().any(|m| m.quote.is_some()));
     let unread = log.unread(&s.index.find(&room_id(1)).unwrap().read, ME);
-    // the mention, the call and the two that follow it
-    assert_eq!((unread.count, unread.mentions), (4, 1));
+    // the mention and the one after it
+    assert_eq!((unread.count, unread.mentions), (2, 1));
 }
 
 #[test]

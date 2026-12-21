@@ -83,7 +83,7 @@ fn bar(s: &ChatApp, info: &LayoutCallbackInfo) -> Dom {
     let mut inside = Vec::new();
     match s.current_team() {
         Some(team) => {
-            inside.push(look::team_face(&team.name, &team.id, "c-face c-barface"));
+            inside.push(look::team_face(&team.name, "c-face c-barface"));
             inside.push(words("c-cut", team.name.as_str()));
         }
         None => inside.push(words("", azul_appkit::l10n::t("azchat-section-direct"))),

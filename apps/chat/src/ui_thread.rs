@@ -97,7 +97,7 @@ extern "C" fn on_text(mut data: RefAny, _info: CallbackInfo, state: TextAreaStat
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
     let held = info.get_key_modifiers();
-    match field_key(key, held.shift, held.alt, false) {
+    match field_key(key, held.shift) {
         FieldKey::Send => {
             let typed = state.get_text().as_str().to_string();
             let update = ui::with_app(&mut data, &mut info, |s, info, app| {
@@ -110,6 +110,6 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaSt
             info.create_text_input("\n");
             OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::No }
         }
-        FieldKey::EditLast | FieldKey::Other => OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes },
+        FieldKey::Other => OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes },
     }
 }

@@ -87,6 +87,37 @@ impl ListWindow {
         self.anchor = id(first).to_string();
     }
 
+    /// The list was thrown far away from the rows that are built (the scroll bar was dragged, the list was flung): the rows around
+    /// `offset` are built instead, where the guesses put them. Whether that was so.
+    pub(crate) fn catch_up<'a>(&mut self, offset: f32, view: f32, built: f32, id: impl Fn(usize) -> &'a str, guess: impl Fn(usize) -> f32) -> bool {
+        let far = view * 2.0;
+        let row = if self.first > 0 && offset + view + far < self.top {
+            // from the first built row up to the one that stands at the offset
+            let (mut at, mut y) = (self.first, self.top);
+            while at > 0 && y > offset {
+                at -= 1;
+                y -= guess(at);
+            }
+            at
+        } else if self.end < self.len && offset > self.top + built + far {
+            let (mut at, mut y) = (self.end, self.top + built);
+            while at + 1 < self.len && y < offset {
+                y += guess(at);
+                at += 1;
+            }
+            at
+        } else {
+            return false;
+        };
+        let first = row.saturating_sub(BUILT / 2);
+        self.first = first;
+        self.end = (first + BUILT).min(self.len);
+        self.top = if first == 0 { 0.0 } else { (offset - (first..row).map(guess).sum::<f32>()).max(0.0) };
+        self.anchor = id(first).to_string();
+        self.follows = false;
+        true
+    }
+
     /// What is to be built when the list is scrolled to `offset`: `view` is the height that is seen, `built` the height of the rows
     /// that are built. A screen is kept ready on either side.
     pub(crate) fn want(&self, offset: f32, view: f32, built: f32) -> Option<Want> {

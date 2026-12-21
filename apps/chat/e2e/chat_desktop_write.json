@@ -268,7 +268,7 @@
       {
         "op": "mouse_move",
         "x": 600,
-        "y": 630
+        "y": 655
       },
       {
         "op": "wait_frame"
@@ -285,7 +285,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_quote-14"
+        "selector": "#__azchat_quote-12"
       },
       {
         "op": "wait_frame"

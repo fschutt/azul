@@ -603,6 +603,7 @@ fn to_end(s: &mut ChatApp) {
     s.win = ListWindow::at_end();
     s.at_end = true;
     s.scroll = Some(ScrollTo::End);
+    s.end_tries = ui::END_TRIES;
     s.keep_read();
 }
 
@@ -614,6 +615,7 @@ fn go_to_row(s: &mut ChatApp, row: usize, how: ScrollTo) {
     let rows = log.top_level(limits::MAX_LISTED);
     win.go_to(row, rows.len(), |i| rows[i].id.as_str(), |i| crate::ui_messages::guess_height(rows[i], width));
     s.at_end = false;
+    s.end_tries = 0;
     s.scroll = Some(how);
 }
 

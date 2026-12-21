@@ -33,7 +33,7 @@ pub(crate) fn rail(s: &ChatApp, app: &RefAny, facts: &Facts) -> Dom {
     for (i, team) in s.index.teams.iter().enumerate() {
         items.push(item(
             app,
-            team_face(&team.name, &team.id, "c-team"),
+            team_face(&team.name, "c-team"),
             &team.name,
             ids::rail_team(i),
             Action::Team(Some(team.id.clone())),
@@ -66,7 +66,8 @@ fn item(app: &RefAny, face: Dom, name: &str, id: AzString, action: Action, on: b
             10..=99 => 28,
             _ => 36,
         };
-        parts.push(div("c-railcount", vec![number]).with_css(format!("width: {width}px;")));
+        // it hangs over the corner of the tile and takes no room of the row, so the tile stays in the middle
+        parts.push(div("c-railcount", vec![number]).with_css(format!("width: {width}px; margin-right: {}px;", 20 - width)));
     }
     div("c-railrow", parts)
 }

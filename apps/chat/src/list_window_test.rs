@@ -108,3 +108,23 @@ fn older_messages_that_arrive_late_do_not_change_what_is_shown() {
     assert_eq!(all[w.first], new[200 - BUILT]);
     assert_eq!(w.end, all.len());
 }
+
+#[test]
+fn a_list_that_is_thrown_far_shows_the_rows_that_belong_there() {
+    let ids = ids(10_000);
+    let id = |i: usize| ids[i].as_str();
+    let mut w = ListWindow::at_end();
+    w.fit(ids.len(), id, |_| 50.0);
+    let view = 700.0;
+    let built = sum(w.first, w.end);
+    assert!(!w.catch_up(w.top + 10.0, view, built, id, |_| 50.0), "near the rows nothing is thrown away");
+    assert!(w.catch_up(250_000.0, view, built, id, |_| 50.0));
+    let row = 250_000 / 50;
+    assert!(w.first < row && w.end > row, "{} {}", w.first, w.end);
+    assert!(w.top <= 250_000.0 && w.top + sum(w.first, w.end) > 250_000.0 + view, "the screen is filled: {}", w.top);
+    assert!(w.catch_up(400_000.0, view, sum(w.first, w.end), id, |_| 50.0));
+    assert!((w.first..w.end).contains(&8_000));
+    assert!(w.catch_up(0.0, view, sum(w.first, w.end), id, |_| 50.0));
+    assert_eq!((w.first, w.top), (0, 0.0));
+    assert!(!w.follows);
+}

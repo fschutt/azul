@@ -72,6 +72,7 @@ fn writer(s: &ChatApp, app: &RefAny, space: &Space) -> Vec<Dom> {
         .with_on_virtual_key_down(app.clone(), on_key as TextAreaOnVirtualKeyDownCallbackType)
         .dom()
         .with_class("c-field")
+        .with_callback(EventFilter::Focus(FocusEventFilter::VirtualKeyUp), app.clone(), on_key_up)
         .with_id(ids::COMPOSER_FIELD);
     let ready = !s.draft.trim().is_empty();
     vec![
@@ -190,17 +191,15 @@ extern "C" fn on_text(mut data: RefAny, _info: CallbackInfo, state: TextAreaStat
 pub(crate) enum FieldKey {
     Send,
     NewLine,
-    EditLast,
     /// The field's own.
     Other,
 }
 
-/// What `key` does in the composer: `shift` held, `empty`: nothing is typed.
-pub(crate) fn field_key(key: Option<VirtualKeyCode>, shift: bool, alt: bool, empty: bool) -> FieldKey {
+/// What `key` does in a field: `shift` held.
+pub(crate) fn field_key(key: Option<VirtualKeyCode>, shift: bool) -> FieldKey {
     match key {
         Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) if shift => FieldKey::NewLine,
         Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => FieldKey::Send,
-        Some(VirtualKeyCode::Up) if empty && !shift && !alt => FieldKey::EditLast,
         _ => FieldKey::Other,
     }
 }
@@ -210,7 +209,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaSt
     let held = info.get_key_modifiers();
     let typed = state.get_text().as_str().to_string();
     let done = |update: Update| OnTextInputReturn { update, valid: TextInputValid::No };
-    match field_key(key, held.shift, held.alt, typed.trim().is_empty()) {
+    match field_key(key, held.shift) {
         FieldKey::Send => done(ui::with_app(&mut data, &mut info, |s, info, app| {
             s.draft = typed;
             // Enter takes the first name of an open mention list
@@ -222,18 +221,25 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaSt
             info.create_text_input("\n");
             done(Update::DoNothing)
         }
-        FieldKey::EditLast => done(ui::with_app_if(&mut data, &mut info, |s, _info, _| {
-            let last = s.current_log().and_then(|l| l.last_own(&s.me)).map(|m| (m.id.clone(), m.text.clone()));
-            match last {
-                Some((id, text)) => {
-                    actions::begin_edit(s, &id, &text);
-                    true
-                }
-                None => false,
-            }
-        })),
         FieldKey::Other => OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes },
     }
+}
+
+/// Up in the empty field edits the last message of the person (`ui::released`: why it is heard when the key comes up).
+extern "C" fn on_key_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((_, false, false)) = ui::released(&info, &[VirtualKeyCode::Up]) else { return Update::DoNothing };
+    ui::with_app_if(&mut data, &mut info, |s, _info, _| edit_last(s))
+}
+
+/// Edits the last message of the person when nothing is typed. Whether there is one.
+pub(crate) fn edit_last(s: &mut ChatApp) -> bool {
+    if s.editing.is_some() || !s.draft.trim().is_empty() || s.over.is_open() {
+        return false;
+    }
+    let last = s.current_log().and_then(|l| l.last_own(&s.me)).map(|m| (m.id.clone(), m.text.clone()));
+    let Some((id, text)) = last else { return false };
+    actions::begin_edit(s, &id, &text);
+    true
 }
 
 #[cfg(test)]

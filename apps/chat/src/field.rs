@@ -21,7 +21,7 @@ fn inks(dark: bool) -> (&'static str, &'static str) {
 const BARE: &str = "background: transparent; border: none; box-shadow: none; outline: none; padding: 0px; margin: 0px; cursor: text;";
 
 fn letters(ink: &str, rem: f32) -> String {
-    format!("font-family: {LETTERS}; font-size: {rem}rem; color: {ink}; line-height: 1.375;")
+    format!("font-family: {LETTERS}; font-size: {rem}rem; color: {ink}; line-height: 1.6;")
 }
 
 /// A field of one line.
@@ -31,7 +31,10 @@ pub(crate) fn line(s: &ChatApp, typed: &str, hint: &str, rem: f32) -> TextInput 
         .with_text(typed)
         .with_placeholder(label(hint))
         .with_accessibility_name(label(hint))
-        .with_container_style(bare_style(&format!("{BARE} flex-grow: 1; min-width: 0px; overflow: hidden; {}", letters(ink, rem))))
+        .with_container_style(bare_style(&format!(
+            "{BARE} display: flex; flex-direction: column; justify-content: center; flex-grow: 1; min-width: 0px; height: 28px; overflow: hidden; {}",
+            letters(ink, rem)
+        )))
         .with_label_style(bare_style_with_hint(&letters(ink, rem), &format!("color: {pale};")))
 }
 
@@ -44,7 +47,7 @@ pub(crate) fn lines(s: &ChatApp, typed: &str, hint: azul::str::String) -> TextAr
         .with_placeholder(hint.clone())
         .with_accessibility_name(hint)
         .with_container_style(bare_style(&format!(
-            "{BARE} padding: 12px 6px 11px 6px; flex-grow: 1; min-width: 0px; min-height: 20px; max-height: 172px; height: auto; overflow-y: auto; \
+            "{BARE} box-sizing: border-box; padding: 11px 6px 11px 6px; flex-grow: 1; min-width: 0px; min-height: 46px; max-height: 172px; height: auto; overflow-y: auto; \
              white-space: pre-wrap; {}",
             letters(ink, rem)
         )))

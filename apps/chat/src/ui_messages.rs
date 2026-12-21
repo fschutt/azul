@@ -98,7 +98,7 @@ pub(crate) fn guess_height(m: &Message, width: f32) -> f32 {
         height += if file.ms > 0 {
             54.0
         } else if pictures::is_picture(&file.name) {
-            300.0
+            f32::from(236_u16) + 10.0
         } else {
             64.0
         };
@@ -139,7 +139,9 @@ pub(crate) fn list(s: &ChatApp, app: &RefAny) -> Dom {
     let plans = nav::plan_rows(&messages, &s.read_marker(), &s.me, s.clock.offsets());
     let gap = |height: f32| Dom::create_div().with_class("c-gap").with_css(format!("height: {height}px;"));
     let (first, end) = (s.win.first.min(messages.len()), s.win.end.min(messages.len()));
-    let mut children = vec![gap(s.win.top).with_id(ids::MESSAGES_START_ROOM), gap(0.0).with_id(ids::MESSAGES_START)];
+    // a conversation that does not fill the window stands at its foot: the room over it takes what is left
+    let room = gap(s.win.top).with_id(ids::MESSAGES_START_ROOM);
+    let mut children = vec![if first == 0 { room.with_class("fill") } else { room }, gap(0.0).with_id(ids::MESSAGES_START)];
     if first == 0 {
         children.push(beginning(s));
     }
@@ -402,7 +404,9 @@ fn body(s: &ChatApp, app: &RefAny, m: &Message, waits: bool) -> Dom {
     if waits {
         parts.push(text(t("azchat-sending")).with_class("c-note"));
     }
-    div("c-text", parts)
+    // spaces and tabs that say something (a table, a piece of code) stay as they are written
+    let kept = m.text.contains("  ") || m.text.contains('\t') || m.text.contains("\n ");
+    div(if kept { "c-text kept" } else { "c-text" }, parts)
 }
 
 /// A mood sign, drawn.
@@ -496,7 +500,9 @@ fn attachment(s: &ChatApp, app: &RefAny, m: &Message, file: &Attachment, i: usiz
 fn voice_pill(s: &ChatApp, app: &RefAny, m: &Message, file: &Attachment, i: usize, index: usize) -> Dom {
     let at = s.voice.place_of(&m.id, i);
     let length = u64::from(file.ms);
-    let bars = voice::bars(&file.wave, 28.0);
+    // as many bars as there is room for beside the button and the length
+    let room = ((s.list_width() - 230.0) / 5.0).clamp(8.0, voice::BARS as f32) as usize;
+    let bars = voice::bars(&file.wave, 28.0, room);
     let past = at.map_or(bars.len(), |ms| (ms * bars.len() as u64 / length.max(1)) as usize);
     let key = if at.is_some() { "azchat-voice-stop" } else { "azchat-voice-play" };
     let play = clickable_as(

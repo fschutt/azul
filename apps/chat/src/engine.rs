@@ -168,6 +168,7 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
 pub(crate) fn follow(s: &mut ChatApp, reading: bool, at_end: bool) {
     if reading && at_end {
         s.scroll = Some(ScrollTo::End);
+        s.end_tries = ui::END_TRIES;
         s.mark_read();
     }
 }

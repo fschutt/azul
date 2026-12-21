@@ -222,12 +222,16 @@ pub(crate) fn wave_text(levels: &[f32]) -> String {
         .collect()
 }
 
-/// The heights of the bars for a picture `height` px tall.
-pub(crate) fn bars(wave: &str, height: f32) -> Vec<f32> {
-    wave.bytes()
-        .filter(u8::is_ascii_lowercase)
-        .take(azul_room_core::entry::MAX_WAVE_BARS)
-        .map(|b| 3.0 + f32::from(b - b'a') / 25.0 * (height - 3.0))
+/// The heights of the bars for a picture `height` px tall, at most `most`: where there are more, each is the loudest of its part.
+pub(crate) fn bars(wave: &str, height: f32, most: usize) -> Vec<f32> {
+    let levels: Vec<u8> = wave.bytes().filter(u8::is_ascii_lowercase).take(azul_room_core::entry::MAX_WAVE_BARS).collect();
+    let count = levels.len().min(most.max(1));
+    (0..count)
+        .map(|i| {
+            let part = &levels[i * levels.len() / count..(i + 1) * levels.len() / count];
+            let loudest = part.iter().copied().max().unwrap_or(b'a');
+            3.0 + f32::from(loudest - b'a') / 25.0 * (height - 3.0)
+        })
         .collect()
 }
 

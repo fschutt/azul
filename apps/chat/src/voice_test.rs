@@ -83,7 +83,8 @@ fn the_picture_of_a_recording_is_letters_from_its_own_loudest() {
     assert!(wave.starts_with('a') && wave.ends_with('z'));
     assert_eq!(wave_text(&[]), "");
     assert_eq!(wave_text(&[0.1]).len(), 1);
-    let heights = bars("az!Z", 27.0);
-    assert_eq!(heights, vec![3.0, 27.0]);
+    assert_eq!(bars("az!Z", 27.0, 48), vec![3.0, 27.0]);
+    assert_eq!(bars("aazzaa", 27.0, 3), vec![3.0, 27.0, 3.0]);
+    assert!(bars("", 27.0, 3).is_empty());
     assert_eq!(length_ms(RATE as usize), 1_000);
 }

@@ -223,29 +223,27 @@ pub fn sample(now_ms: u64) -> Sample {
     w.file("dev-dmitri", 20, "Here are the numbers for the quarter.", "quarter-numbers.pdf", 482_113, "Team/Reports/quarter-numbers.pdf");
     // today
     w.t = now_ms.saturating_sub(98 * MIN);
-    let picture = w.file("dev-elif", 0, "The new start picture, straight from the harbour", "harbour.jpg", 16_490, "");
+    w.put("dev-bernd", 0, Entry::call("azlin://meet/00000000000000000000000001#00000000000000000000000002", 0));
+    w.say("dev-bernd", 1, "Starting a quick call about the release notes, join if you can.");
+    let picture = w.file("dev-elif", 20, "The new start picture, straight from the harbour", "harbour.jpg", 16_490, "");
     for who in ["dev-anna", "dev-noor", "dev-chiara", ME] {
         w.react(who, &picture, "heart");
     }
     for who in ["dev-bernd", "dev-dmitri"] {
         w.react(who, &picture, "fire");
     }
-    w.say(ME, 4, "That is lovely. Can we use it for the login page too?");
-    let mut quoting = Entry::message("Yes, I have it in all sizes.", None, 0);
+    let mut quoting = Entry::message("That is lovely. Can we use it for the login page too?", None, 0);
     quoting.re = Some(picture.clone());
-    w.put("dev-elif", 2, quoting);
-    w.say("dev-elif", 0, "They are in Design/Start.");
+    w.put(ME, 4, quoting);
     let mut voice = Entry::message("", None, 0);
     voice.files = vec![Attachment { name: "voice.wav".to_string(), size: 61_000, ms: 42_000, wave: WAVE.to_string(), ..Attachment::default() }];
     w.put("dev-noor", 21, voice);
     let m = w.mention("dev-anna", 18, "@Felix can you review the sizes before lunch?", &[ME]);
     w.react("dev-chiara", &m, "eyes");
-    w.put("dev-bernd", 9, Entry::call("azlin://meet/00000000000000000000000001#00000000000000000000000002", 0));
-    w.say("dev-bernd", 1, "Starting a quick call about the release notes, join if you can.");
-    let last = w.say("dev-chiara", 6, "Joining in a minute.");
-    w.react("dev-anna", &last, "heart");
+    let last = w.say("dev-chiara", 16, "I can take the second half.");
+    w.react("dev-anna", &last, "thumb");
     w.put("dev-anna", 0, Entry::pin(&typo, true, 0));
-    b.add(1, SpaceKind::Channel, "general", &team, w, 3);
+    b.add(1, SpaceKind::Channel, "general", &team, w, 2);
 
     // #design
     let mut w = Writer::new(&people, 2, now_ms.saturating_sub(2 * day));

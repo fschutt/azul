@@ -307,6 +307,8 @@ pub struct ChatApp {
     /// The list stands at its end; the line of the new messages is above what is seen.
     pub(crate) at_end: bool,
     pub(crate) line_above: bool,
+    /// The list is on its way to its end: how often it may still be sent there.
+    pub(crate) end_tries: u8,
     /// Where the list is scrolled to after the next rebuild.
     pub(crate) scroll: Option<ScrollTo>,
     /// The field that takes the keys after the next rebuild.
@@ -464,6 +466,7 @@ impl ChatApp {
             win: ListWindow::at_end(),
             at_end: true,
             line_above: false,
+            end_tries: 0,
             scroll: None,
             focus: None,
         }
@@ -608,6 +611,7 @@ impl ChatApp {
         self.at_end = true;
         self.line_above = false;
         self.scroll = Some(ScrollTo::End);
+        self.end_tries = END_TRIES;
         self.keep_read();
         self.line = line;
         crate::engine::track(self, id, false);
@@ -723,6 +727,7 @@ impl ChatApp {
             self.win = ListWindow::at_end();
             self.at_end = true;
             self.scroll = Some(ScrollTo::End);
+            self.end_tries = END_TRIES;
         }
         Some(id)
     }
@@ -873,6 +878,7 @@ pub(crate) fn load_sample(s: &mut ChatApp) {
     s.reading = Reading::Conversation;
     s.win = ListWindow::at_end();
     s.scroll = Some(ScrollTo::End);
+    s.end_tries = END_TRIES;
     println!("AZCHAT_LOADED {}", s.index.spaces.len());
 }
 
@@ -1001,9 +1007,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     };
     let s = &*guard;
     Dom::create_body()
-        .with_css(WINDOW_BODY_CSS)
+        .with_css(format!("{WINDOW_BODY_CSS} background: {};", crate::look::ground(dark, s.phone)))
         .with_child(ui_frame::window(s, &app, &info))
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
+        .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyUp), app.clone(), on_key_up)
         .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_window_in_front)
         .with_callback(EventFilter::Window(WindowEventFilter::KeyringResult), app, crate::identity::on_keyring_result)
 }
@@ -1069,6 +1076,7 @@ pub(crate) fn with_app_if(
 pub(crate) fn stay_at_end(s: &mut ChatApp) {
     if s.at_end && s.scroll.is_none() && matches!(s.reading, Reading::Conversation) {
         s.scroll = Some(ScrollTo::End);
+        s.end_tries = END_TRIES;
     }
 }
 
@@ -1082,9 +1090,14 @@ pub(crate) fn scroll_later(info: &mut CallbackInfo, app: &RefAny) {
 extern "C" fn on_scroll(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let (target, focus) = data.downcast_mut::<ChatApp>().map(|mut s| (s.scroll.take(), s.focus.take())).unwrap_or_default();
     if let Some(id) = focus {
+        let field = id == ids::COMPOSER_FIELD || id == ids::THREAD_FIELD;
         let node = info.callback_info.get_node_id_by_id_attribute(ROOT, id);
         if let Some(index) = node.into_raw().checked_sub(1) {
             info.callback_info.set_focus_to_node(ROOT, NodeId::create(index));
+            if field {
+                // what was put in the field (a name, a sign, a message to edit) is gone on with at its end
+                info.callback_info.move_cursor_to_document_end(DomNodeId { dom: ROOT, node }, false);
+            }
         }
     }
     let id = match target {
@@ -1098,16 +1111,39 @@ extern "C" fn on_scroll(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
         if node.into_raw() != 0 {
             info.callback_info.scroll_node_into_view(DomNodeId { dom: ROOT, node }, how.with_instant());
         }
-        // once the scroll has landed: is the line of the new messages seen?
-        let look = Timer::create(data.clone(), on_look, info.callback_info.get_system_time_fn())
-            .with_delay(Duration::System(SystemTimeDiff::from_millis(SCROLL_DELAY_MS)));
-        info.callback_info.add_timer(TimerId::unique(), look);
+        look_later(&mut info.callback_info, &data);
     }
     TimerCallbackReturn::terminate_unchanged()
 }
 
-extern "C" fn on_look(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let changed = data.downcast_mut::<ChatApp>().is_some_and(|mut s| look_at_list(&mut s, &info.callback_info));
+/// Looks at the list once a scroll or a rebuild has landed.
+fn look_later(info: &mut CallbackInfo, app: &RefAny) {
+    let look = Timer::create(app.clone(), on_look, info.get_system_time_fn())
+        .with_delay(Duration::System(SystemTimeDiff::from_millis(SCROLL_DELAY_MS)));
+    info.add_timer(TimerId::unique(), look);
+}
+
+/// How often a list that is to stand at its end is sent there: the rows that are built on the way are not as tall as they were guessed.
+pub(crate) const END_TRIES: u8 = 6;
+
+extern "C" fn on_look(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let app = data.clone();
+    let info = &mut info.callback_info;
+    let mut changed = false;
+    if let Some(mut guard) = data.downcast_mut::<ChatApp>() {
+        let s = &mut *guard;
+        let to_end = s.at_end && s.end_tries > 0;
+        changed = tend_list(s, &app, info);
+        if to_end && !list_at_end(info) {
+            s.end_tries -= 1;
+            s.at_end = true;
+            s.win.follows = true;
+            s.scroll = Some(ScrollTo::End);
+            scroll_later(info, &app);
+        } else {
+            s.end_tries = 0;
+        }
+    }
     if changed {
         TimerCallbackReturn::terminate_and_refresh_dom()
     } else {
@@ -1156,54 +1192,67 @@ fn list_node(info: &CallbackInfo) -> Option<NodeId> {
     info.get_node_id_by_id_attribute(ROOT, ids::MESSAGES).into_raw().checked_sub(1).map(NodeId::create)
 }
 
-/// The list was scrolled: rows are built where the edge of what is built comes near, and what is seen stays where it is
-/// (`list_window.rs`).
+/// The list was scrolled.
 pub(crate) extern "C" fn on_list_scroll(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<ChatApp>() else { return Update::DoNothing };
     let s = &mut *guard;
-    let Some(node) = list_node(&info) else { return Update::DoNothing };
-    let Some(list) = info.get_scroll_node_info(ROOT, node).into_option() else { return Update::DoNothing };
-    let (Some((_, view)), Some((start, _)), Some((end, _))) =
-        (place_of(&info, ids::MESSAGES), place_of(&info, ids::MESSAGES_START), place_of(&info, ids::MESSAGES_BUILT_END))
-    else {
-        return Update::DoNothing;
-    };
-    let mut changed = look_at_list(s, &info);
-    match s.win.want(list.current_offset.y, view, end - start) {
-        Some(Want::Above(first)) => {
-            let from = s.win.first;
-            let width = info.get_node_size(DomNodeId { dom: ROOT, node: info.get_node_id_by_id_attribute(ROOT, ids::MESSAGES) }).into_option().map_or(400.0, |size| size.width);
-            let height = info.measure_dom(ui_messages::measured(s, &app, first, from), LogicalSize::create(width, f32::INFINITY)).height;
-            let Some(log) = s.current.as_ref().and_then(|room| s.logs.get(room)) else { return Update::DoNothing };
-            let rows = log.top_level(limits::MAX_LISTED);
-            if first >= rows.len() {
-                return Update::DoNothing;
-            }
-            let wrong = s.win.extend_above(first, height, |i| rows[i].id.as_str());
-            if wrong != 0.0 {
-                let item = info.get_node_id_by_id_attribute(ROOT, ids::MESSAGES);
-                info.scroll_to(ROOT, item, LogicalPosition::create(0.0, (list.current_offset.y + wrong).max(0.0)));
-            }
-            changed = true;
-        }
-        Some(Want::Below(to)) => {
-            let Some(log) = s.current.as_ref().and_then(|room| s.logs.get(room)) else { return Update::DoNothing };
-            let rows = log.top_level(limits::MAX_LISTED);
-            if to > rows.len() {
-                return Update::DoNothing;
-            }
-            let gone = |row: usize| place_of(&info, ids::message_row(row)).map_or(0.0, |(y, _)| y - start);
-            s.win.extend_below(to, |i| rows[i].id.as_str(), gone);
-            changed = true;
-        }
-        None => {}
-    }
-    if changed {
+    // the person takes the list: it is no longer on its way to the end
+    s.end_tries = 0;
+    if tend_list(s, &app, &mut info) {
         Update::RefreshDom
     } else {
         Update::DoNothing
     }
+}
+
+/// Builds the rows where the edge of what is built comes near what is seen, so that what is seen stays where it is (`list_window.rs`).
+/// While something was missing the list is looked at again after the rebuild. Whether the window is to be built again.
+fn tend_list(s: &mut ChatApp, app: &RefAny, info: &mut CallbackInfo) -> bool {
+    let list_id = info.get_node_id_by_id_attribute(ROOT, ids::MESSAGES);
+    let Some(node) = list_node(info) else { return false };
+    let Some(list) = info.get_scroll_node_info(ROOT, node).into_option() else { return false };
+    let (Some((_, view)), Some((start, _)), Some((end, _))) =
+        (place_of(info, ids::MESSAGES), place_of(info, ids::MESSAGES_START), place_of(info, ids::MESSAGES_BUILT_END))
+    else {
+        return false;
+    };
+    let shown = look_at_list(s, info);
+    let (offset, built) = (list.current_offset.y, end - start);
+    let width = s.list_width();
+    // the rows are read anew for each step: the log is borrowed while the window changes
+    macro_rules! with_rows {
+        (|$rows:ident, $win:ident| $body:expr) => {{
+            let ChatApp { logs, current, win: $win, .. } = &mut *s;
+            let Some(log) = current.as_ref().and_then(|room| logs.get(room)) else { return shown };
+            let $rows = log.top_level(limits::MAX_LISTED);
+            if $win.end > $rows.len() {
+                return shown;
+            }
+            $body
+        }};
+    }
+    let guess = |m: &Message| ui_messages::guess_height(m, width);
+    let caught_up = with_rows!(|rows, win| win.catch_up(offset, view, built, |i| rows[i].id.as_str(), |i| guess(rows[i])));
+    if !caught_up {
+        match s.win.want(offset, view, built) {
+            Some(Want::Above(first)) => {
+                let place = info.get_node_size(DomNodeId { dom: ROOT, node: list_id }).into_option().map_or(400.0, |size| size.width);
+                let height = info.measure_dom(ui_messages::measured(s, app, first, s.win.first), LogicalSize::create(place, f32::INFINITY)).height;
+                let wrong = with_rows!(|rows, win| win.extend_above(first, height, |i| rows[i].id.as_str()));
+                if wrong != 0.0 {
+                    info.scroll_to(ROOT, list_id, LogicalPosition::create(0.0, (offset + wrong).max(0.0)));
+                }
+            }
+            Some(Want::Below(to)) => {
+                let gone = |row: usize| place_of(info, ids::message_row(row)).map_or(0.0, |(y, _)| y - start);
+                with_rows!(|rows, win| win.extend_below(to, |i| rows[i].id.as_str(), gone));
+            }
+            None => return shown,
+        }
+    }
+    look_later(info, app);
+    true
 }
 
 /// How near its end the message list is taken to be read to the end, px (the last message is in view).
@@ -1246,8 +1295,28 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         (K::U, true, _, _) => actions::run(&mut data, &mut info, Action::TogglePeople),
         (K::M, true, true, _) => actions::run(&mut data, &mut info, Action::ToggleMute),
         (K::Escape, false, _, _) => actions::run(&mut data, &mut info, Action::Escape),
-        (K::Up | K::Down, false, true, true) => actions::run(&mut data, &mut info, Action::StepUnread(key == K::Down)),
-        (K::Up | K::Down, false, false, true) => actions::run(&mut data, &mut info, Action::StepConversation(key == K::Down)),
+        _ => Update::DoNothing,
+    }
+}
+
+/// The key among `wanted` that was held a moment ago and is not any more, and whether Shift and Alt were held with it. A text field
+/// that has the focus keeps the arrow keys to itself when they go down; when they come up everybody hears it.
+pub(crate) fn released(info: &CallbackInfo, wanted: &[azul::dom::VirtualKeyCode]) -> Option<(azul::dom::VirtualKeyCode, bool, bool)> {
+    let before = info.get_previous_keyboard_state().into_option()?;
+    let now = info.get_current_keyboard_state();
+    let held = |state: &azul::window::KeyboardState, key: azul::dom::VirtualKeyCode| state.pressed_virtual_keycodes.as_slice().contains(&key);
+    let key = wanted.iter().copied().find(|key| held(&before, *key))?;
+    // Alt that goes up before the arrow ends the pair just as well
+    let ended = !held(&now, key) || (before.modifiers.alt && !now.modifiers.alt);
+    ended.then_some((key, before.modifiers.shift, before.modifiers.alt))
+}
+
+/// Alt+Up and Alt+Down: the conversation before and after; with Shift the ones with something new.
+extern "C" fn on_key_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    use azul::dom::VirtualKeyCode as K;
+    match released(&info, &[K::Up, K::Down]) {
+        Some((key, true, true)) => actions::run(&mut data, &mut info, Action::StepUnread(key == K::Down)),
+        Some((key, false, true)) => actions::run(&mut data, &mut info, Action::StepConversation(key == K::Down)),
         _ => Update::DoNothing,
     }
 }

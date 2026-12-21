@@ -72,7 +72,10 @@ pub(crate) fn drawer_button(s: &ChatApp, app: &RefAny) -> Dom {
     let waits: usize = Facts::of(s).rows.iter().filter(|r| s.current.as_ref() != Some(&r.id)).map(crate::nav::SpaceRow::count).sum();
     let button = icon_button(app, "menu", "azchat-conversations", "", ids::HEAD_DRAWER, Action::ToggleSidebar);
     match count(waits) {
-        Some(number) => div("c-facebox", vec![button, number.with_css("position: absolute; right: -2px; top: 0px;")]).with_css("margin-right: 8px;"),
+        Some(number) => {
+            let number = number.with_css("margin: -18px 0px 0px -18px;");
+            div("c-facebox", vec![button, number]).with_css("display: flex; flex-direction: row; align-items: center; margin-right: 6px;")
+        }
         None => button,
     }
 }

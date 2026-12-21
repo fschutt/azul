@@ -1,15 +1,12 @@
 use super::*;
 
 #[test]
-fn enter_sends_shift_enter_begins_a_line_and_up_edits_only_when_nothing_is_typed() {
+fn enter_sends_and_shift_enter_begins_a_line() {
     let enter = Some(VirtualKeyCode::Return);
-    let up = Some(VirtualKeyCode::Up);
-    assert_eq!(field_key(enter, false, false, true), FieldKey::Send);
-    assert_eq!(field_key(enter, true, false, false), FieldKey::NewLine);
-    assert_eq!(field_key(up, false, false, true), FieldKey::EditLast);
-    assert_eq!(field_key(up, false, false, false), FieldKey::Other, "the caret goes up in the text");
-    assert_eq!(field_key(up, false, true, true), FieldKey::Other, "Alt+Up is the window's");
-    assert_eq!(field_key(None, false, false, true), FieldKey::Other);
+    assert_eq!(field_key(enter, false), FieldKey::Send);
+    assert_eq!(field_key(enter, true), FieldKey::NewLine);
+    assert_eq!(field_key(Some(VirtualKeyCode::Up), false), FieldKey::Other);
+    assert_eq!(field_key(None, false), FieldKey::Other);
 }
 
 #[test]

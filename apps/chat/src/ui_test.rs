@@ -232,3 +232,30 @@ fn the_menu_of_a_message_offers_what_its_writer_may_do() {
     assert!(keys_of(&app, &MenuOf::Me).contains(&"azchat-storage-title"));
     assert!(keys_of(&app, &MenuOf::Person(String::from("dev-anna"))).contains(&"azchat-block"));
 }
+
+#[test]
+fn up_edits_the_last_message_only_when_nothing_is_typed() {
+    use crate::ui_composer::edit_last;
+    let mut app = sample_app();
+    app.draft = String::from("half");
+    assert!(!edit_last(&mut app), "the caret goes up in the text");
+    app.draft.clear();
+    assert!(edit_last(&mut app));
+    let last = app.current_log().and_then(|l| l.last_own(&app.me)).map(|m| m.id.clone());
+    assert_eq!((app.editing.clone(), app.draft.is_empty()), (last, false));
+    assert!(!edit_last(&mut app), "one at a time");
+}
+
+#[test]
+fn the_jump_field_lights_one_row_after_the_other() {
+    use crate::ui_over::light_row;
+    let mut app = sample_app();
+    app.over = Over::Jump { query: String::from("e"), row: 0 };
+    assert!(light_row(&mut app, true));
+    assert!(matches!(app.over, Over::Jump { row: 1, .. }));
+    assert!(light_row(&mut app, false) && !light_row(&mut app, false), "the first is the first");
+    for _ in 0..20 {
+        light_row(&mut app, true);
+    }
+    assert!(matches!(&app.over, Over::Jump { row, .. } if *row < 9), "it stays among the rows that are shown");
+}

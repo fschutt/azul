@@ -17,7 +17,7 @@ fn a_picture_says_its_size_in_its_header() {
 
 #[test]
 fn a_picture_is_shown_no_bigger_than_it_is_and_inside_its_box() {
-    assert_eq!(shown_size((560, 340), (420, 300)), (420, 255));
+    assert_eq!(shown_size((560, 340), BOX), (389, 236));
     assert_eq!(shown_size((100, 50), (420, 300)), (100, 50));
     assert_eq!(shown_size((10_000, 10), (420, 300)), (420, 24));
     assert_eq!(shown_size((0, 0), (420, 300)), (24, 24));

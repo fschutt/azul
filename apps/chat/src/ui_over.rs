@@ -19,14 +19,14 @@ use crate::{
     look::{button, button_with, count, div, face, icon, words},
     nav::{self, MOODS},
     over::{placed, At, MenuOf, Over},
-    ui::{ChatApp, Facts, NewKind},
+    ui::{self, ChatApp, Facts, NewKind},
     ui_messages::{brief, sign},
 };
 
 /// How wide a menu is, and how tall one of its rows (px): what its place is reckoned with.
 const MENU: (f32, f32) = (232.0, 34.0);
 /// The signs stand six in a row, 38 px each.
-const SIGNS: (f32, f32) = (240.0, 38.0);
+const SIGNS: (f32, f32) = (244.0, 38.0);
 /// The rows of the jump field.
 const JUMP_ROWS: usize = 9;
 
@@ -293,6 +293,7 @@ fn jump(s: &ChatApp, app: &RefAny, facts: &Facts, query: &str, lit: usize) -> Do
         .with_on_virtual_key_down(app.clone(), on_jump_key as TextInputOnVirtualKeyDownCallbackType)
         .dom()
         .with_class("c-field")
+        .with_callback(EventFilter::Focus(FocusEventFilter::VirtualKeyUp), app.clone(), on_jump_key_up)
         .with_id(ids::JUMP_FIELD);
     let found = nav::matching(&facts.rows, query);
     let mut rows: Vec<Dom> = Vec::new();
@@ -341,28 +342,36 @@ extern "C" fn on_jump_text(mut data: RefAny, _info: CallbackInfo, state: TextInp
     OnTextInputReturn { update, valid: TextInputValid::Yes }
 }
 
-/// Up and Down light a row, Enter opens it, Escape puts the field away.
+/// Enter opens the row that is lit; Escape is the window's.
 extern "C" fn on_jump_key(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
     let lit = match data.downcast_ref::<ChatApp>().map(|s| s.over.clone()) {
         Some(Over::Jump { row, .. }) => row,
-        _ => return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes },
+        _ => return ui::typed(),
     };
-    let update = match key {
-        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => actions::run(&mut data, &mut info, Action::JumpGo(lit)),
-        Some(VirtualKeyCode::Up | VirtualKeyCode::Down) => {
-            if let Some(mut s) = data.downcast_mut::<ChatApp>() {
-                let facts = Facts::of(&s);
-                if let Over::Jump { query, row } = &mut s.over {
-                    let last = nav::matching(&facts.rows, query).len().min(JUMP_ROWS).saturating_sub(1);
-                    *row = if key == Some(VirtualKeyCode::Down) { (lit + 1).min(last) } else { lit.saturating_sub(1) };
-                }
-            }
-            Update::RefreshDom
+    match key {
+        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {
+            OnTextInputReturn { update: actions::run(&mut data, &mut info, Action::JumpGo(lit)), valid: TextInputValid::No }
         }
-        _ => return OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes },
-    };
-    OnTextInputReturn { update, valid: TextInputValid::No }
+        _ => ui::typed(),
+    }
+}
+
+/// Up and Down light the row above and below (`ui::released`: why they are heard when the key comes up).
+extern "C" fn on_jump_key_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((key, false, false)) = ui::released(&info, &[VirtualKeyCode::Up, VirtualKeyCode::Down]) else { return Update::DoNothing };
+    ui::with_app_if(&mut data, &mut info, |s, _info, _| light_row(s, key == VirtualKeyCode::Down))
+}
+
+/// Lights the next row of the jump field (or the one before). Whether there is one.
+pub(crate) fn light_row(s: &mut ChatApp, down: bool) -> bool {
+    let facts = Facts::of(s);
+    let Over::Jump { query, row } = &mut s.over else { return false };
+    let last = nav::matching(&facts.rows, query).len().min(JUMP_ROWS).saturating_sub(1);
+    let next = if down { (*row + 1).min(last) } else { row.saturating_sub(1) };
+    let moved = next != *row;
+    *row = next;
+    moved
 }
 
 /// The words of a menu's rows, by their keys.

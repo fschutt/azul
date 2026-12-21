@@ -95,6 +95,17 @@ static LIGHT: Palette = Palette {
 pub(crate) const LETTERS: &str = "\"SF Pro Text\", \"Segoe UI Variable Text\", \"Segoe UI\", Roboto, Cantarell, Ubuntu, \"Noto Sans\", \
                                  \"Helvetica Neue\", \"DejaVu Sans\", sans-serif";
 
+/// The ground of the window under everything: what is seen beside the bars of a phone.
+#[must_use]
+pub(crate) const fn ground(dark: bool, phone: bool) -> &'static str {
+    let palette = if dark { &DARK } else { &LIGHT };
+    if phone {
+        palette.main
+    } else {
+        palette.rail
+    }
+}
+
 /// How many colours names have ([`tone_of`]).
 const TONES: usize = 8;
 /// A name's colour in the dark and in the light mode, and the face behind initials.
@@ -112,9 +123,10 @@ static TONE: [(&str, &str, &str); TONES] = [
 /// The colour of a person: the same for the same device on every computer.
 #[must_use]
 pub(crate) fn tone_of(device: &str) -> usize {
-    // FNV-1a; its middle bits, which differ for ids that differ in one letter
-    let sum = device.bytes().fold(2_166_136_261_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
-    (sum >> 19) as usize % TONES
+    // FNV-1a, then stirred: ids that differ in one letter get colours that have nothing to do with each other
+    let sum = device.bytes().fold(2_166_136_619_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
+    let sum = (sum ^ (sum >> 15)).wrapping_mul(0x85eb_ca6b);
+    (sum ^ (sum >> 13)) as usize % TONES
 }
 
 /// The window's stylesheet in the dark or the light mode.
@@ -177,7 +189,7 @@ const SHEET: &str = r"
   font-size: 0.8125rem; font-weight: 600; color: $muted; background: $rail; }
 .c-barface { width: 18px; height: 18px; border-radius: 5px; margin-right: 8px; font-size: 0.5625rem; }
 .c-frame { display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px; }
-.c-ic { font-size: 20px; color: $muted; }
+.c-ic { font-size: 20px; line-height: 1; color: $muted; }
 .c-ib { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 7px; flex-shrink: 0;
   cursor: pointer; }
 .c-ib:hover { background: $picked; }
@@ -215,7 +227,7 @@ const SHEET: &str = r"
 .c-team.home.on { background: $accent; }
 .c-team.home.on .c-ic { color: #ffffff; }
 .c-team.add .c-ic { color: $green; }
-.c-railcount { position: absolute; left: 36px; bottom: 1px; height: 22px; box-sizing: border-box; padding: 2px; border-radius: 11px; background: $rail; }
+.c-railcount { display: flex; height: 22px; box-sizing: border-box; padding: 2px; margin-top: 30px; margin-left: -20px; border-radius: 11px; background: $rail; flex-shrink: 0; }
 .c-railline { width: 32px; height: 2px; border-radius: 1px; background: $line; margin: 4px 0px; flex-shrink: 0; }
 
 .c-column { display: flex; flex-direction: column; width: 244px; flex-shrink: 0; min-height: 0px; background: $column; }
@@ -229,7 +241,7 @@ const SHEET: &str = r"
 .c-grow { flex-grow: 1; flex-shrink: 1; min-width: 0px; }
 .c-cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px; }
 .c-chans { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 8px 12px 8px;
-  scrollbar-width: thin; scrollbar-color: $picked transparent; }
+  scrollbar-width: thin; scrollbar-color: $picked transparent; -azul-scrollbar-button: transparent; }
 .c-jump { display: flex; flex-direction: row; align-items: center; height: 30px; margin: 0px 0px 4px 0px; padding: 0px 8px; border-radius: 6px;
   background: $rail; color: $muted; font-size: 0.8125rem; cursor: pointer; flex-shrink: 0; }
 .c-sect { display: flex; flex-direction: row; align-items: center; height: 28px; margin-top: 10px; padding: 0px 2px 0px 4px; flex-shrink: 0;
@@ -279,9 +291,10 @@ const SHEET: &str = r"
 .c-search .c-ic { font-size: 17px; }
 
 .c-talk { display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: 0px; min-height: 0px; position: relative; }
-.c-list { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 12px 0px 0px 0px;
-  scrollbar-width: thin; scrollbar-color: $faint transparent; }
+.c-list { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; overflow-x: hidden; overflow-y: auto; padding: 12px 0px 0px 0px;
+  scrollbar-width: thin; scrollbar-color: $faint transparent; -azul-scrollbar-button: transparent; }
 .c-gap { flex-shrink: 0; }
+.c-gap.fill { flex-grow: 1; }
 .c-msg { display: flex; flex-direction: row; align-items: flex-start; position: relative; padding: 2px 20px 2px 16px; min-width: 0px; flex-shrink: 0; }
 .c-msg:hover { background: $hover; }
 .c-msg.head { padding-top: 10px; }
@@ -295,12 +308,13 @@ const SHEET: &str = r"
 .c-who { display: flex; flex-direction: row; align-items: baseline; }
 .c-name { font-weight: 600; font-size: 0.9375rem; }
 .c-time { font-size: 0.75rem; color: $faint; margin-left: 8px; }
-.c-text { overflow-wrap: anywhere; white-space: pre-wrap; max-width: 100%; }
+.c-text { overflow-wrap: anywhere; white-space: pre-line; max-width: 100%; }
+.c-text.kept { white-space: pre-wrap; }
 .c-text.gone { font-style: italic; color: $faint; }
 .c-text.waits { color: $faint; }
 .c-note { font-size: 0.6875rem; color: $faint; margin-left: 5px; }
 .c-at { color: $accent; background: $accentsoft; border-radius: 4px; padding: 0px 3px; font-weight: 600; }
-.c-mood { font-size: 19px; }
+.c-mood { font-size: 19px; line-height: 1; }
 .c-quote { display: flex; flex-direction: row; align-items: center; margin-bottom: 2px; font-size: 0.8125rem; color: $muted; cursor: pointer;
   min-width: 0px; max-width: 100%; }
 .c-quote:hover { color: $strong; }
@@ -328,7 +342,7 @@ const SHEET: &str = r"
   background: $field; border: 1px solid $field; font-size: 0.8125rem; font-weight: 600; color: $muted; cursor: pointer; }
 .c-pill:hover { border-color: $faint; }
 .c-pill.mine { background: $accentsoft; border-color: $accent; color: $accent; }
-.c-pillic { font-size: 16px; margin-right: 5px; }
+.c-pillic { font-size: 16px; line-height: 1; margin-right: 5px; }
 .c-threadlink { display: flex; flex-direction: row; align-items: center; margin: 4px 0px 2px 0px; padding: 4px 10px 4px 6px; border-radius: 8px;
   background: $field; font-size: 0.8125rem; cursor: pointer; }
 .c-threadlink:hover { background: $picked; }
@@ -399,7 +413,7 @@ const SHEET: &str = r"
 .c-panehead { display: flex; flex-direction: row; align-items: center; height: 44px; flex-shrink: 0; padding: 0px 8px 0px 16px; font-weight: 700; color: $strong;
   border-bottom: 1px solid $line; }
 .c-panelist { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 8px 12px 8px;
-  scrollbar-width: thin; scrollbar-color: $picked transparent; }
+  scrollbar-width: thin; scrollbar-color: $picked transparent; -azul-scrollbar-button: transparent; }
 .c-panelist.flush { padding: 4px 0px 12px 0px; }
 .c-group { padding: 14px 8px 4px 8px; font-size: 0.75rem; font-weight: 600; color: $muted; flex-shrink: 0; }
 .c-person { display: flex; flex-direction: row; align-items: center; height: 42px; padding: 0px 8px; border-radius: 7px; flex-shrink: 0; cursor: pointer; }
@@ -412,7 +426,7 @@ const SHEET: &str = r"
 .c-hit:hover { background: $picked; }
 .c-hit .c-facebox { margin-right: 10px; }
 .c-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; flex-grow: 1; padding: 24px; text-align: center; color: $muted; }
-.c-emptyic { font-size: 44px; color: $faint; margin-bottom: 10px; }
+.c-emptyic { font-size: 44px; line-height: 1; color: $faint; margin-bottom: 10px; }
 .c-emptyname { font-size: 1.125rem; font-weight: 700; color: $strong; margin-bottom: 14px; }
 .c-start { display: flex; flex-direction: column; align-items: flex-start; padding: 28px 20px 10px 16px; flex-shrink: 0; }
 .c-startic { display: flex; align-items: center; justify-content: center; width: 60px; height: 60px; border-radius: 50%; background: $field; margin-bottom: 10px; }
@@ -424,7 +438,7 @@ const SHEET: &str = r"
 .c-buttons .c-btn { margin: 0px 8px 4px 0px; }
 
 .c-page { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 16px 24px 24px 24px;
-  scrollbar-width: thin; scrollbar-color: $faint transparent; }
+  scrollbar-width: thin; scrollbar-color: $faint transparent; -azul-scrollbar-button: transparent; }
 .c-pageform { display: flex; flex-direction: column; width: 100%; max-width: 620px; }
 
 .c-over { position: absolute; left: 0px; top: 0px; width: 100%; height: 100%; }
@@ -445,19 +459,22 @@ const SHEET: &str = r"
 .c-dialoghead { display: flex; flex-direction: row; align-items: center; padding: 16px 12px 4px 20px; font-size: 1.125rem; font-weight: 700; color: $strong; flex-shrink: 0; }
 .c-dialogbody { display: flex; flex-direction: column; padding: 8px 20px 20px 20px; min-height: 0px; }
 .c-label { font-size: 0.75rem; font-weight: 700; color: $muted; margin: 10px 0px 6px 0px; }
-.c-input { display: flex; flex-direction: row; align-items: center; min-height: 40px; padding: 0px 10px; border-radius: 8px; background: $field; }
+.c-input { display: flex; flex-direction: row; align-items: center; min-height: 40px; padding: 0px 10px; border-radius: 8px; background: $column; }
 .c-picklist { display: flex; flex-direction: column; min-height: 0px; max-height: 260px; overflow-y: auto; margin-top: 8px;
-  scrollbar-width: thin; scrollbar-color: $faint transparent; }
+  scrollbar-width: thin; scrollbar-color: $faint transparent; -azul-scrollbar-button: transparent; }
 .c-answers { display: flex; flex-direction: row; justify-content: flex-end; margin-top: 18px; }
 .c-answers .c-btn { margin-left: 8px; }
-.c-kinds { display: flex; flex-direction: row; padding: 3px; border-radius: 9px; background: $field; margin-top: 4px; }
+.c-kinds { display: flex; flex-direction: row; padding: 3px; border-radius: 9px; background: $column; margin-top: 4px; }
 .c-kind { display: flex; align-items: center; justify-content: center; flex-grow: 1; height: 32px; border-radius: 7px; cursor: pointer; font-size: 0.875rem; font-weight: 600;
   color: $muted; }
-.c-kind.on { background: $raised; color: $strong; }
+.c-kind.on { background: $picked; color: $strong; }
 .c-warn { color: $red; font-size: 0.8125rem; margin-top: 10px; }
 .c-find { font-size: 1.125rem; }
 
 .p-root .c-ib { width: 40px; height: 40px; }
+.p-root .c-list { scrollbar-width: none; }
+.p-root .c-chans { scrollbar-width: none; }
+.p-root .c-panelist { scrollbar-width: none; }
 .p-root .c-ic { font-size: 23px; }
 .p-root .c-head { height: 52px; padding: 0px 6px; }
 .p-root .c-foot { padding: 0px 8px; }
@@ -570,9 +587,9 @@ pub(crate) fn count(n: usize) -> Option<Dom> {
     (n > 0).then(|| words("c-count", if n > 99 { String::from("99+") } else { n.to_string() }))
 }
 
-/// The initials of a team (two letters at most) on its colour, `class` its box.
-pub(crate) fn team_face(name: &str, id: &str, class: &str) -> Dom {
-    words(&format!("{class} c-bg{}", tone_of(id)), nav::initials(name))
+/// The initials of a team (two letters at most) on its colour, `class` its box. The colour is its name's: the same for everybody in it.
+pub(crate) fn team_face(name: &str, class: &str) -> Dom {
+    words(&format!("{class} c-bg{}", tone_of(name)), nav::initials(name))
 }
 
 #[cfg(test)]
