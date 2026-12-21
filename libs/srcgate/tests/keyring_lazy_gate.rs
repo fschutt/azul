@@ -163,6 +163,12 @@ const ALLOWED: &[Allow] = &[
          cargo features `keyring` and `keyring-static` (the release build `desktop`), which the build for a server never has; nothing is asked of the keyring at \
          the start of the program, only when a command reaches for the owner's keys",
     ),
+    Allow::rule(
+        "apps/review/src/companion_key.rs",
+        BUILT,
+        "ring: the key of the phone companion, for the Threads of its file. It is the quiet keyring, so no prompt ever comes from \
+         it, and it is asked only on a computer that has such a key: the person turned the companion on, and it listens from then on",
+    ),
     // ---- keyrings asked by hand: behind a gate, or from a click of the person ----
     Allow::rule(
         "libs/storage-azul/src/azul_keyring.rs",
@@ -223,6 +229,12 @@ const ALLOWED: &[Allow] = &[
         OPEN,
         "AppKeyrings::opened_for and AppKeyrings::opened_in: the constructors for a command line program (the \
          bridge, git's helper, a program with a service of its own) that the person's command started",
+    ),
+    Allow::rule(
+        "libs/azci/src/keychain.rs",
+        OPEN,
+        "machine_keys of the build without the window, on macOS: the login keychain for one command the person typed, or quietly for the \
+         listener",
     ),
     Allow::rule(
         "apps/workspace/src/ws.rs",
