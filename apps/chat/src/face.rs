@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use azul_appkit::l10n::{t_args, Arg};
+use azul_chat_core::space::SpaceState;
 use azul_pim::data_uri::{decode_base64, encode_base64};
 use azul_room_core::entry::{Entry, MAX_FACE_BYTES};
 
@@ -65,7 +66,11 @@ pub(crate) fn tell(s: &mut ChatApp, room: &str) {
     }
 }
 
+/// A request that was not accepted, or a blocked conversation, is told nothing: the picture would say that somebody is here.
 fn say(s: &mut ChatApp, room: &str) {
+    if s.index.find(room).is_none_or(|sp| sp.state != SpaceState::Active) {
+        return;
+    }
     let entry = match &s.own_face {
         Some(data) => {
             let size = decode_base64(data).map_or(0, |b| b.len() as u64);

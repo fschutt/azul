@@ -228,6 +228,20 @@ fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
 }
 
 #[test]
+fn a_stranger_whose_request_waits_is_not_told_that_anybody_is_here() {
+    let mut app = sample_app();
+    let request = app.index.spaces.iter().find(|sp| sp.state == SpaceState::Request).map(|sp| sp.id.clone()).expect("the sample has a request");
+    let open = app.index.spaces.iter().find(|sp| sp.state == SpaceState::Active).map(|sp| sp.id.clone()).expect("and conversations");
+    let faces = |app: &ChatApp, room: &str| app.logs.get(room).and_then(|l| l.places().face(&app.me)).map(str::to_string);
+    let before = faces(&app, &request);
+    app.own_face = Some(azul_pim::data_uri::encode_base64(b"another picture"));
+    crate::face::tell(&mut app, &request);
+    crate::face::tell(&mut app, &open);
+    assert_eq!(faces(&app, &request), before);
+    assert_eq!(faces(&app, &open), app.own_face);
+}
+
+#[test]
 fn a_blocked_person_is_not_heard_in_a_channel_and_is_again_when_unblocked() {
     let mut app = sample_app();
     let listed = |app: &ChatApp| app.current_log().map_or(0, |l| l.top_level(limits::MAX_LISTED).len());

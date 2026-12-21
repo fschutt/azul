@@ -508,6 +508,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
             if let Some(id) = s.current.clone() {
                 s.index.accept(&id);
                 save_index(s);
+                crate::face::tell(s, &id);
                 crate::engine::track(s, &id, false);
             }
         }

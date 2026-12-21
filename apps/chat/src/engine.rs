@@ -209,7 +209,10 @@ pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
         crate::face::tell(s, room);
     }
     let was_open = s.current.clone();
-    for room in before.iter().filter(|room| s.index.find(room).is_none_or(|sp| sp.team != home)) {
+    for room in &before {
+        if s.index.find(room).is_some_and(|sp| sp.team == home) {
+            continue;
+        }
         if s.logs.get(room).is_none_or(Log::is_empty) {
             crate::actions::let_go(s, room);
             continue;
@@ -232,7 +235,7 @@ pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
 /// Somebody who was not in `room` before (`known`: who was) is there now. A newcomer cannot read what was sealed before they came: this
 /// device tells its person's picture again, and one device of those that are here tells what the conversation is.
 fn welcome(s: &mut ChatApp, room: &str, known: &[String]) {
-    let Some(sp) = s.index.find(room) else { return };
+    let Some(sp) = s.index.find(room).filter(|sp| sp.state == SpaceState::Active) else { return };
     let newcomers = sp.people.iter().filter(|p| p.device != s.me && !known.contains(&p.device)).count();
     if newcomers == 0 || known.is_empty() {
         return;

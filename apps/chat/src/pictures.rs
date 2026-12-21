@@ -10,6 +10,8 @@ use azul_room_core::entry::Attachment;
 
 /// The most points a picture may have to be decoded.
 const MAX_POINTS: u64 = 24_000_000;
+/// The most points somebody's face may have to be decoded: the ones this program makes have [`FACE_PX`] each way.
+const MAX_FACE_POINTS: u64 = 512 * 512;
 /// The box a picture of a message is shown in, px.
 pub(crate) const BOX: (u32, u32) = (400, 236);
 /// The points a face is kept with, each way.
@@ -64,12 +66,17 @@ pub(crate) fn shown_size(size: (u32, u32), room: (u32, u32)) -> (u32, u32) {
     (side(size.0), side(size.1))
 }
 
-/// Decodes `bytes` into a picture that fits `room` (twice, for a sharp screen).
-fn decode(bytes: &[u8], room: (u32, u32)) -> Option<ImageRef> {
-    let (w, h) = size_of(bytes)?;
-    if u64::from(w) * u64::from(h) > MAX_POINTS {
+/// Whether a picture's header names a size of at most `most` points.
+fn is_within(bytes: &[u8], most: u64) -> bool {
+    size_of(bytes).is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= most)
+}
+
+/// Decodes `bytes` into a picture that fits `room` (twice, for a sharp screen). None: it is none, or it has more than `most` points.
+fn decode(bytes: &[u8], room: (u32, u32), most: u64) -> Option<ImageRef> {
+    if !is_within(bytes, most) {
         return None;
     }
+    let (w, h) = size_of(bytes)?;
     let raw = RawImage::decode_image_bytes_any(U8VecRef::from(bytes)).into_result().ok()?;
     let raw = if w > room.0 * 2 || h > room.1 * 2 { raw.thumbnail(room.0 * 2, room.1 * 2).into_option().unwrap_or(raw) } else { raw };
     ImageRef::raw_image(raw).into_option()
@@ -99,7 +106,7 @@ impl Pictures {
         if self.faces.get(device).is_some_and(|(len, was, _)| *len == data.len() && was == end) {
             return;
         }
-        let image = decode_base64(data).and_then(|bytes| decode(&bytes, (FACE_PX, FACE_PX)));
+        let image = decode_base64(data).and_then(|bytes| decode(&bytes, (FACE_PX, FACE_PX), MAX_FACE_POINTS));
         self.faces.insert(device.to_string(), (data.len(), end.to_string(), image));
     }
 
@@ -120,7 +127,7 @@ impl Pictures {
             }
             let shown = decode_base64(&file.data).and_then(|bytes| {
                 let size = shown_size(size_of(&bytes)?, BOX);
-                Some(Shown { image: decode(&bytes, BOX)?, size })
+                Some(Shown { image: decode(&bytes, BOX, MAX_POINTS)?, size })
             });
             self.shown.insert(key.clone(), shown);
             self.order.push_back(key);
@@ -145,8 +152,7 @@ pub(crate) fn is_picture(name: &str) -> bool {
 
 /// `bytes` of any picture as a person's face: cut to a square, small, and a JPEG. None: it is no picture, or a bigger one than is read.
 pub(crate) fn make_face(bytes: &[u8]) -> Option<Vec<u8>> {
-    let (w, h) = size_of(bytes)?;
-    if u64::from(w) * u64::from(h) > MAX_POINTS {
+    if !is_within(bytes, MAX_POINTS) {
         return None;
     }
     let raw = RawImage::decode_image_bytes_any(U8VecRef::from(bytes)).into_result().ok()?;
