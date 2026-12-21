@@ -76,7 +76,7 @@ let dom = Dom::create_image(image_ref);
 
 `RawImageData` stores `U8`, `U16`, or `F32` pixel arrays. `ImageRef::get_size()` returns the logical dimensions; scale at layout time via CSS `width` and `height`.
 
-`RawImage::null_image` reserves layout space without uploading pixel bytes while async decoding completes.
+`ImageRef::null_image` reserves layout space without uploading pixel bytes while async decoding completes.
 
 `RawImage` provides encoders (`encode_png`, `encode_jpeg`, `encode_bmp`, `encode_gif`, `encode_pnm`, `encode_tga`, `encode_tiff`) and two decoders: `RawImage::decode_image_bytes_any` (synchronous cross-platform decode) and `RawImage::decode_image_bytes` (asynchronous decode invoking a `ResumeCallback` with `ImageDecodeResult`, using browser hardware decoding on web targets).
 
