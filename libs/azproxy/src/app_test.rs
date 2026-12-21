@@ -591,3 +591,60 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
     stop.stop();
     handle.join().unwrap();
 }
+
+/// The site `host` of the proxy of `dir` with a file of `keys` that names `hosts`, taken as a push is taken.
+fn pushed(dir: &TempDir, keys: &crate::fixtures::Keyset, host: &str, hosts: &str, number: u64) -> Result<crate::push::Accepted, azdrive_cli::tools::exit::Failure> {
+    let site = proxy_of(dir).ensure_site(host).unwrap();
+    let text = wasix_text().replace(&format!("[\"{HOST}\"]"), hosts);
+    let (bytes, _) = container_with(keys, &text, SITE, number, &[("index.php", b"<?php echo 1;")]);
+    let file = dir.path().join(format!("{host}-{number}.sdt"));
+    fs::write(&file, bytes).unwrap();
+    crate::push::accept(&site, &Limits::default(), 1_800_000_100, &file, false)
+}
+
+fn shared_of(dir: &TempDir, host: &str) -> (Store, Shared) {
+    let store = proxy_of(dir).site(host).unwrap();
+    let live = Site::load(&store.current().unwrap().unwrap()).unwrap();
+    (store, Shared::new(Some(live)))
+}
+
+#[test]
+fn a_publisher_cannot_name_the_site_of_another_one_and_never_gets_its_secrets() {
+    let dir = TempDir::new("app-foreign");
+    fs::create_dir_all(dir.path().join("r")).unwrap();
+    let fake = fake_runner(&dir.path().join("r/azrun.sock"));
+    let (alice, bob) = (keyset(), keyset());
+    // Bob is first: Alice's site is not here yet, so the name is taken, and it is worth nothing to him.
+    pushed(&dir, &bob, "b.example", "[\"a.example\", \"b.example\"]", 1).unwrap();
+    pushed(&dir, &alice, "a.example", "[\"a.example\"]", 1).unwrap();
+    fs::create_dir_all(dir.path().join("r/secrets/a.example")).unwrap();
+    fs::write(dir.path().join("r/secrets/a.example/WP_SECRET"), "secret-of-alice").unwrap();
+    let (store, shared) = shared_of(&dir, "b.example");
+    sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+    assert_eq!(shared.app_name().as_deref(), Some("b.example"));
+    let calls = fake.seen().join("\n");
+    assert!(calls.contains("\"site\":\"b.example\"") && !calls.contains("a.example\",\"version") && !calls.contains("secret-of-alice"), "{calls}");
+    // Now that a.example is Alice's, a file of Bob's that names it is refused, and so is one that does not name his own site.
+    for hosts in ["[\"a.example\", \"b.example\"]", "[\"a.example\"]", "[\"c.example\"]"] {
+        let refused = pushed(&dir, &bob, "b.example", hosts, 2).unwrap_err();
+        assert!(refused.message.contains("sdt-foreign-host"), "{hosts}: {}", refused.message);
+    }
+}
+
+#[test]
+fn two_hosts_of_one_publisher_share_the_app_of_the_first() {
+    let dir = TempDir::new("app-www");
+    fs::create_dir_all(dir.path().join("r")).unwrap();
+    let fake = fake_runner(&dir.path().join("r/azrun.sock"));
+    let keys = keyset();
+    for host in ["a.example", "www.a.example"] {
+        pushed(&dir, &keys, host, "[\"a.example\", \"www.a.example\"]", 1).unwrap();
+    }
+    let (store, shared) = shared_of(&dir, "www.a.example");
+    sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+    assert_eq!(shared.app_name().as_deref(), Some("a.example"));
+    assert!(!fake.seen().iter().any(|line| line.contains("/v1/version")), "one app, started by the site of the first host: {:?}", fake.seen());
+    let (store, shared) = shared_of(&dir, "a.example");
+    sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+    assert!(fake.seen().iter().any(|line| line.contains("/v1/version") && line.contains("\"site\":\"a.example\"")), "{:?}", fake.seen());
+}

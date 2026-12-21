@@ -143,3 +143,15 @@ fn a_question_from_a_stranger_or_from_another_address_is_refused() {
     let file = |version: u64| answer(&a, &format!("{PREFIX}main/{member}/file/{HOST}/{version}"), Some(B.parse().unwrap()), &mut OsRng, NOW).unwrap().status;
     assert_eq!((file(1), file(2)), (200, 404), "only the live version is handed out");
 }
+
+#[test]
+fn a_site_that_no_publisher_is_pinned_to_takes_nothing_from_a_peer() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b) = two(&dir);
+    deploy(&dir, &a, &keyset(), 1, b"<h1>one</h1>");
+    b.ensure_site(HOST).unwrap();
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+    assert!(lines.len() == 1 && lines[0].contains("no publisher is pinned"), "{lines:?}");
+    assert!(live_of(&b.site(HOST).unwrap()).is_none());
+}

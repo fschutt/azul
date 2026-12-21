@@ -81,9 +81,30 @@ pub fn missing_runner(root: &Path) -> Option<String> {
     }
 }
 
-/// The first host of a site: the name the runner knows it by.
+/// The host whose folder holds the version (`sites/HOST/versions/N`): the name the runner knows the app by, and the one its secrets and its
+/// relay go by. The hosts in `sdt.toml` are the words of the publisher, so they never choose whose secrets an app gets. A version that lies
+/// in no such folder (a proxy of one site, a trial) goes by its first host.
 fn host_of(site: &Site) -> Option<String> {
+    let versions = site.dir().parent()?;
+    let folder = versions.parent()?;
+    let in_sites = versions.file_name().is_some_and(|name| name == "versions") && folder.parent().and_then(Path::file_name).is_some_and(|name| name == "sites");
+    if in_sites {
+        return folder.file_name()?.to_str().map(str::to_string);
+    }
     site.meta.as_ref()?.site.hosts.first().cloned()
+}
+
+/// The site whose app answers for the site of `store`: its own, or the one of the first host of `sdt.toml` when that is a site of the same
+/// publisher on this proxy (`www.example.org` beside `example.org`: one app, one database).
+fn name_for(store: &Store, site: &Site) -> Option<String> {
+    let own = host_of(site)?;
+    let first = site.meta.as_ref()?.site.hosts.first()?;
+    if *first == own || store.site_name().is_none() {
+        return Some(own);
+    }
+    let main = Store::new(store.proxy_root()).site(first).ok()?;
+    let same = crate::adopt::publisher_of(store).is_some_and(|key| crate::adopt::publisher_of(&main) == Some(key));
+    Some(if same && crate::catchup::live_of(&main).is_some() { first.clone() } else { own })
 }
 
 fn has_app(site: &Site) -> bool {
@@ -314,8 +335,17 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
 /// Returns whether the loop is to look again soon: a version is still starting, or the look failed (the runner may come up after the
 /// proxy when the machine starts).
 pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &mut dyn FnMut(&str)) -> bool {
-    let list = wanted(shared, now);
+    let mut list = wanted(shared, now);
     let live = shared.get().map_or(0, |site| site.version);
+    if let Some((site, _)) = list.first() {
+        let name = name_for(store, site);
+        // The app of another site of the same publisher answers for this one: nothing is started twice.
+        let elsewhere = name.is_some() && name != host_of(site);
+        shared.set_app_name(name);
+        if elsewhere {
+            list.clear();
+        }
+    }
     let result = if list.is_empty() { release(store, shared) } else { pass(store, &Link::new(socket_for(store.proxy_root())), &list) };
     let state = match &result {
         Ok(_) if list.is_empty() => None,
@@ -567,7 +597,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         let _ = http::write_response(wire, &response, Some(&*site));
         return;
     };
-    let Some(host) = host_of(&site) else { return };
+    let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return };
     let live = claim.shared.get().map(|live| live.version);
     // A page that the proxy keeps answers at once; a stale one starts one request in the background for a new one.
     let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && cookies.is_empty());
