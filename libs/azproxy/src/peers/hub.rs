@@ -52,6 +52,8 @@ const HOLD_SECONDS: u64 = 90;
 const HOLD_EVERY: u64 = 20;
 /// The seconds an app waits for its secrets from another server.
 const SECRET_SECONDS: u64 = 60;
+/// The looks at the runner (one a second) that may fail in a row before its apps count as gone.
+const RUNNER_MISSES: u32 = 3;
 /// The lines for the log that wait at most.
 const MOST_NOTES: usize = 100;
 
@@ -197,6 +199,7 @@ pub struct Hub {
     peers: RwLock<Vec<Arc<Peer>>>,
     apps: Mutex<BTreeMap<String, Arc<LocalApp>>>,
     runner_version: RwLock<Option<String>>,
+    runner_misses: AtomicU32,
     running: AtomicU32,
     turn: AtomicUsize,
     /// What each server said about writes to a site: (the start of the server, the count).
@@ -246,6 +249,7 @@ impl Hub {
             peers: RwLock::default(),
             apps: Mutex::default(),
             runner_version: RwLock::new(None),
+            runner_misses: AtomicU32::new(0),
             running: AtomicU32::new(0),
             turn: AtomicUsize::new(0),
             heard: Mutex::default(),
@@ -399,6 +403,13 @@ impl Hub {
     /// Asks the runner of this server how its apps stand.
     pub fn look_at_runner(&self) {
         let answer = if self.runner.exists() { Link::new(self.runner.clone()).state(None).ok() } else { None };
+        // One look that fails says little (the runner is busy, or starts again): what was known stands for a few seconds. A request that
+        // meets a runner that is gone is passed on whatever is known.
+        if answer.is_some() {
+            self.runner_misses.store(0, Ordering::Relaxed);
+        } else if self.runner.exists() && self.runner_misses.fetch_add(1, Ordering::Relaxed) < RUNNER_MISSES {
+            return;
+        }
         let states: BTreeMap<String, AppState> = answer.as_ref().and_then(|value| value["sites"].as_object()).map(|sites| sites.iter().map(|(name, site)| (name.clone(), AppState::read(site))).collect()).unwrap_or_default();
         *self.runner_version.write().unwrap_or_else(PoisonError::into_inner) = answer.as_ref().and_then(|value| value["version"].as_str()).map(str::to_string);
         let mut apps = lock(&self.apps);

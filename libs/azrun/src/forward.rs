@@ -216,7 +216,7 @@ fn app_head(request: &Request, instance: &Instance, id: &str, length: u64) -> St
 /// the first and passes the second on.
 pub const REFUSAL_HEADER: &str = "X-Azrun-Refusal";
 
-fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>) {
+pub(crate) fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>) {
     let mut headers = vec![("Content-Type", "text/plain; charset=utf-8".to_string()), (REFUSAL_HEADER, "yes".to_string())];
     if let Some(seconds) = retry_after {
         headers.push(("Retry-After", seconds.to_string()));
