@@ -2,7 +2,7 @@
 """ios_startup.py: cold starts of an app on the iOS Simulator with the engine's startup timeline switched on (AZ_STARTUP=1, handed over as
 SIMCTL_CHILD_AZ_STARTUP), and the lines of the console the startup work reads:
 
-    ios_startup.py --out DIR --udid UDID --bundle com.azul.AzWidgets --exe AzWidgets --app App.app|App.app.zip-dir [--starts 2]
+    ios_startup.py --out DIR --udid UDID --bundle io.azlin.widgets --exe AzWidgets --app App.app|App.app.zip-dir [--starts 2]
 
 Per start N: DIR/start-N.console.txt (the whole console of the cold start) and, in DIR/startup.md and DIR/startup.json, the `[startup]` table, the
 `first_present` row, the `layout_end #1` row (its passes), the `fonts:cache` row (hit, miss or rebuilt, faces, check and load ms) and the
