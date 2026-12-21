@@ -134,7 +134,7 @@ when the motion has to land on an exact beat.
 Motion driven by application state — a simulation, physics solver, or network stream — uses a `Timer` callback that mutates the model and returns `TimerCallbackReturn::continue_and_refresh_dom()`:
 
 ```rust,ignore
-extern "C" fn animate(data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+extern "C" fn animate(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
     let mut state = data.downcast_mut::<State>().unwrap();
     let Some(start) = state.anim_start else {
         return TimerCallbackReturn::terminate_unchanged();
