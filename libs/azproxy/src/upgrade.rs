@@ -161,7 +161,13 @@ ask() {{
   wait
 }}
 code() {{ C=$(cat "$1/$2" 2>/dev/null); echo "${{C:-0}}"; }}
-well() {{ [ "$1" -gt 0 ] && [ "$1" -lt 500 ]; }}
+# BEFORE AFTER: a page or a redirect stays one (421 is a site that is gone), any other answer stays an answer; what gave none before is not asked for
+same() {{
+  if [ "$1" -ge 200 ] && [ "$1" -lt 400 ]; then [ "$2" -ge 200 ] && [ "$2" -lt 400 ]
+  elif [ "$1" -gt 0 ] && [ "$1" -lt 500 ]; then [ "$2" -gt 0 ] && [ "$2" -lt 500 ]
+  fi
+}}
+answers() {{ [ -n "$("$PROBE" probe --host "$HOST" --port "$PORT" 2>/dev/null | sed -n 's/^AZ-HTTP=//p')" ]; }}
 up() {{
   for _ in $(seq 1 30); do
     if [ "$({query} is-active "$1" 2>/dev/null)" = active ]; then break; fi
@@ -183,12 +189,12 @@ healthy() {{
     if ! $SUDO test -S "$SOCKET"; then WHY="service $RSERVICE"; return 1; fi
   fi
   if ! up "$SERVICE"; then WHY="service $SERVICE"; return 1; fi
-  if [ -z "$("$PROBE" probe --host "$HOST" --port "$PORT" 2>/dev/null | sed -n 's/^AZ-HTTP=//p')" ]; then WHY="service $SERVICE"; return 1; fi
+  if ! answers; then WHY="service $SERVICE"; return 1; fi
   for ROUND in 1 2 3; do
     ask "$STAGE/after"
     WHY=''
     for S in $SITES; do
-      if well "$(code "$STAGE/before" "$S")" && ! well "$(code "$STAGE/after" "$S")"; then WHY="site $S"; fi
+      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/after" "$S")"; then WHY="site $S"; fi
     done
     [ -n "$WHY" ] || return 0
     sleep 3
@@ -218,6 +224,8 @@ main() {{
   HOST=$($SUDO sed -n 's/^bind //p' "$CONF" | head -n 1)
   PORT=$($SUDO sed -n 's/^port //p' "$CONF" | head -n 1)
   case "$HOST" in 0.0.0.0) HOST=127.0.0.1 ;; '::') HOST='::1' ;; esac
+  # the new program asks the questions: one that cannot ask the proxy that runs now is not put in its place
+  if [ "$({query} is-active "$SERVICE" 2>/dev/null)" = active ] && ! answers; then echo 'AZ-ERROR=probe'; return 42; fi
   SITES=$($SUDO ls -1 "$ROOT/sites" 2>/dev/null | grep -E '^[a-z0-9.-]+$' | head -n {SITES_MOST})
   ask "$STAGE/before"
   if [ "$TASK" = upgrade ]; then
@@ -297,6 +305,7 @@ fn outcome_of(output: &Output) -> Result<Outcome, Failure> {
         return Err(match pick(output, "AZ-ERROR").as_deref() {
             Some("busy") => Failure::new(exit::TRY_LATER, "server-busy", "another update runs on the server"),
             Some("nothing-kept") => Failure::new(exit::REFUSED, "nothing-kept", "the server keeps no older program to go back to"),
+            Some("probe") => Failure::new(exit::FAILED, "probe", "the new program cannot ask the proxy that runs: nothing was changed"),
             Some("disk") => Failure::new(exit::FAILED, "disk", "the program could not be written on the server (is its disk full?)"),
             _ => crate::remote::script_failure(output, "updating"),
         });
