@@ -1327,6 +1327,7 @@ pub static COMMANDS: &[Cmd] = &[
             "AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.",
             "AZCI_UPDATE_HINT=off: the line after the job code about nodes that run another azci is left out (also [update] hint = false in ci.toml).",
             "AZCI_SERVICE=off: install, network create and join leave the service to you (a test bed, units written by hand).",
+            "AZCI_KEYS=file or keyring: where the keys of this machine are kept. Without it: the keychain on macOS, files with mode 0600 elsewhere and over ssh.",
             "AZCI_LAN=off (or [lan] off = true in ci.toml): the announcement, the hint and the discovery of the local network are off.",
             "AZCI_METRICS=off: the measuring of steps is off. AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (256 MiB by default).",
             "AZCI_RUSTC_CACHE=off: the compile cache is off; it is on otherwise (RUSTC_WRAPPER=azci, AZCI_CACHE_DIR, AZCI_CACHE_PEERS).",
