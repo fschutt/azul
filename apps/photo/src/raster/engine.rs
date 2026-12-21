@@ -975,6 +975,9 @@ impl RasterEngine for TileEngine {
     }
 
     fn redo(&mut self) -> bool {
+        if self.stroke.is_some() {
+            self.end_stroke();
+        }
         if self.live.is_some() {
             self.end_live();
         }

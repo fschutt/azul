@@ -596,7 +596,18 @@ impl PhotoState {
         Effects::dom()
     }
 
+    /// A drag cut short by a history step: what it did so far is its own step.
+    fn end_drag(&mut self) {
+        match self.drag.take() {
+            Some(Drag::Stroke) => self.engine.end_stroke(),
+            Some(Drag::Move { .. }) => self.engine.end_live(),
+            _ => {}
+        }
+        self.overlays = Overlays::default();
+    }
+
     pub fn undo(&mut self) -> Effects {
+        self.end_drag();
         let _ = self.commit_pending_text();
         if !self.engine.undo() {
             return Effects::default();
@@ -608,6 +619,7 @@ impl PhotoState {
     }
 
     pub fn redo(&mut self) -> Effects {
+        self.end_drag();
         let _ = self.commit_pending_text();
         if !self.engine.redo() {
             return Effects::default();
@@ -620,10 +632,14 @@ impl PhotoState {
 
     /// Show History state `index`.
     pub fn jump(&mut self, index: usize) -> Effects {
+        self.end_drag();
         let _ = self.commit_pending_text();
+        let before = self.engine.history().1;
         if !self.engine.jump_to(index) {
             return Effects::default();
         }
+        // Another state than the one shown is a change to save, like an undo.
+        self.modified |= index != before;
         let mut e = self.refresh();
         e.dom = true;
         e
@@ -1305,6 +1321,34 @@ mod tests {
         assert!(up.dom, "the History panel shows the stroke");
         assert_eq!(s.buf.rgba(70, 50), [255, 0, 0, 255], "the view shows it");
         assert_eq!(s.engine.history().0.last().map(String::as_str), Some("Brush"));
+    }
+
+    #[test]
+    fn a_jump_in_the_history_is_an_unsaved_change() {
+        let _words = crate::l10n::in_english();
+        let mut s = editor();
+        s.apply(Op::NewLayer { name: "Ink".into() });
+        s.modified = false;
+        s.jump(1);
+        assert!(!s.modified, "the state shown already");
+        s.jump(0);
+        assert!(s.modified, "closing now would lose the step back");
+    }
+
+    #[test]
+    fn an_undo_during_a_move_drag_ends_the_drag() {
+        let _words = crate::l10n::in_english();
+        let mut s = editor();
+        s.tool = Tool::Move;
+        s.pointer_down(10.0, 10.0, 1.0, NO);
+        s.pointer_move(30.0, 10.0, 1.0, NO);
+        s.undo();
+        assert!(!s.dragging());
+        assert_eq!(active_pixel(&s, 0, 0), [255, 255, 255, 255], "the layer is back in its place");
+        let steps = s.engine.history().0.len();
+        s.pointer_move(60.0, 10.0, 1.0, NO);
+        s.pointer_up(60.0, 10.0, NO);
+        assert_eq!(s.engine.history().0.len(), steps, "the rest of the drag moves nothing");
     }
 
     #[test]
