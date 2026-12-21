@@ -3112,6 +3112,216 @@
         "expect": "smoke: 2 of 2 programs ok"
       },
       "notes": "No row for azlin5 and azlin6: azlin6 (patches 0001-0021) was built and tested (runs WASIXLIBC12 and WASIXLIBC12b, the same bytes twice) and is the verified predecessor of this line. Its sysroots: sysroot 7bd9f6d1a8295c7c92c5c4021be28d84c4f9718aad8b5a5233d316b09e5b7ad8, sysroot-eh 01d87e02df40e93c14b540f50cc0134b83c44a4cfdacba0204d1c533f868bd9b, sysroot-ehpic b171698d5854fc155735830cbb20f999dd8774bb352e2c795257be4dd230a754, sysroot-exnref-eh 64dcf2dc6eba9127518cae683973fb5744e526bfc21d86d096421569522295ca, sysroot-exnref-ehpic 49441dedec1e3cdaa0b80e4d902fe44d5ab6010f589eb1158ae66c8bc5b82f8d."
+    },
+    {
+      "name": "wasix-hyperfine",
+      "version": "2.0.0",
+      "license": {
+        "spdx": "MIT OR Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE-MIT": "1dfee18c2ff07ce551de4d6a1d2db158c0380746b488a7f0d08c8e0d3568b7c3",
+          "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      },
+      "needed_by": "CI jobs that time commands: hyperfine in the engine (benchmarks of CLI steps, comparison of two builds); needs Rust 1.97, the version of the WASIX toolchain",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/sharkdp/hyperfine",
+        "ref": "v2.0.0",
+        "commit": "b33755fe1fca8bcc1f182c773ca3ab040bfe517d"
+      },
+      "cargo": {
+        "args": [
+          "--bin",
+          "hyperfine"
+        ],
+        "bin": "hyperfine",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "hyperfine 2.0.0"
+      }
+    },
+    {
+      "name": "wasix-just",
+      "version": "1.59.0",
+      "license": {
+        "spdx": "CC0-1.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+        }
+      },
+      "needed_by": "repositories whose CI steps are justfile recipes: just in the engine runs them (1.60.0 is too young for the cooldown)",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/casey/just",
+        "ref": "1.59.0",
+        "commit": "2638e9c0941edb1f409da7426fa7842887656973"
+      },
+      "cargo": {
+        "args": [
+          "--bin",
+          "just"
+        ],
+        "bin": "just",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "just 1.59.0"
+      }
+    },
+    {
+      "name": "wasix-tokei",
+      "version": "15.0.0",
+      "license": {
+        "spdx": "MIT OR Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENCE-MIT": "ee1201a73de9b44ad1ef02a2f9f82705b1350b878e2bab3c3fb6282daf038a73",
+          "LICENCE-APACHE": "ebd8153ef4d2d160d0bdc76a1821ac2a0eb1f57e8c056f3674032f8140c41745"
+        }
+      },
+      "needed_by": "CI steps that count lines of code per language (reports, size gates): tokei in the engine",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/XAMPPRocky/tokei",
+        "ref": "v15.0.0",
+        "commit": "c14f744716272fadeb27a74443cdffa0af35f82f"
+      },
+      "crate_patches": [
+        {
+          "crate": "ignore",
+          "version": "0.4.22",
+          "file": "libs/azci-tools/ruff/patches/ignore-0.4.33-entries-on-wasi.patch",
+          "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
+          "upstream": "",
+          "why": "ignore returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so the program found no file. The entry takes its type from the read_dir entry or from fs::metadata (the patch of the ruff row, which applies to this version too)."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "--bin",
+          "tokei"
+        ],
+        "bin": "tokei",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "tokei 15.0.0"
+      }
+    },
+    {
+      "name": "wasix-typos",
+      "version": "1.52.2",
+      "license": {
+        "spdx": "MIT OR Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "LICENSE-APACHE": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
+        }
+      },
+      "needed_by": "the spell check (typos) that many repositories run as a CI step: typos in the engine (1.53.0 is too young for the cooldown)",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/crate-ci/typos",
+        "ref": "v1.52.2",
+        "commit": "276087d9a4f06398b3e04825487805e2d7375888"
+      },
+      "crate_patches": [
+        {
+          "crate": "ignore",
+          "version": "0.4.34",
+          "file": "libs/azci-tools/ruff/patches/ignore-0.4.33-entries-on-wasi.patch",
+          "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
+          "upstream": "",
+          "why": "ignore returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so the program found no file. The entry takes its type from the read_dir entry or from fs::metadata (the patch of the ruff row, which applies to this version too)."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "-p",
+          "typos-cli",
+          "--bin",
+          "typos"
+        ],
+        "bin": "typos",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "typos-cli 1.52.2"
+      }
+    },
+    {
+      "name": "wasix-stylua",
+      "version": "2.6.0",
+      "license": {
+        "spdx": "MPL-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE.md": "4b89d4518bd135ab4ee154a7bce722246b57a98c3d7efc1a09409898160c2bd1"
+        }
+      },
+      "needed_by": "Lua projects: stylua --check as a CI format gate in the engine (2.7.0 is too young for the cooldown)",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/JohnnyMorganz/StyLua",
+        "ref": "v2.6.0",
+        "commit": "56f9630407f6bf6ee524fb1d7fe71f005a570478"
+      },
+      "crate_patches": [
+        {
+          "crate": "ignore",
+          "version": "0.4.22",
+          "file": "libs/azci-tools/ruff/patches/ignore-0.4.33-entries-on-wasi.patch",
+          "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
+          "upstream": "",
+          "why": "ignore returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so the program found no file. The entry takes its type from the read_dir entry or from fs::metadata (the patch of the ruff row, which applies to this version too)."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "--bin",
+          "stylua"
+        ],
+        "bin": "stylua",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "stylua 2.6.0"
+      }
     }
   ]
 }
