@@ -102,6 +102,15 @@ fi
 # A program of this checkout for WASIX (a crate with C dependencies) is built with the WASIX rustc of the pinned release
 # archive. The archive is a build input: its sha256 is checked before it is unpacked, and no tool of the store is made of it.
 if needs wasix_program "$@"; then
+  if ! command -v ld.lld >/dev/null && ! command -v wasm-ld >/dev/null; then
+    if command -v rustc >/dev/null; then
+      _azci_sysroot="$(rustc --print sysroot 2>/dev/null || true)"
+      _azci_lld_dir="$(find "$_azci_sysroot/lib/rustlib" -type d -name gcc-ld 2>/dev/null | head -n 1 || true)"
+      if [ -n "$_azci_lld_dir" ] && { [ -x "$_azci_lld_dir/ld.lld" ] || [ -x "$_azci_lld_dir/wasm-ld" ]; }; then
+        export PATH="$_azci_lld_dir:$PATH"
+      fi
+    fi
+  fi
   { command -v ld.lld >/dev/null || command -v wasm-ld >/dev/null; } || { echo "ld.lld or wasm-ld is missing: install the lld package of this distribution, and the run prints its version" >&2; exit 2; }
   { ld.lld --version || wasm-ld --version; } 2>/dev/null | head -n 1
   mkdir -p "$OUT/wasix-toolchain"
@@ -254,8 +263,12 @@ def provenance(t):
     if "base" in t:
         base = t["base"]
     elif "crate" in t or "program" in t or "wasix_program" in t:  # our own crate, built from this checkout
-        git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
-        commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
+        if os.environ.get("AZCI_REPO_COMMIT"):
+            commit = os.environ["AZCI_REPO_COMMIT"].strip()
+            branch = os.environ.get("AZCI_REPO_BRANCH", "HEAD").strip() or "HEAD"
+        else:
+            git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+            commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
         base = {"repo": "https://github.com/fschutt/azul", "ref": commit if branch == "HEAD" else branch, "commit": commit}
     elif sysroot_row(t):  # the tag archive of wasix-libc
         source = t["sysroot"]["source"]

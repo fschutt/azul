@@ -128,8 +128,10 @@ async function handle(request, env, ctx) {
   const { pathname } = new URL(request.url);
   const host = hostOf(request);
   const onInstallHost = Object.hasOwn(scripts, host);
-  // The front page of an install host is the one answer that HEAD may ask for.
-  const head = request.method === "HEAD" && (onInstallHost ? pathname === "/" : pathname === "/" || pathname === "/tools.txt");
+  // Read-only routes that also answer HEAD (headers only, no body).
+  const head =
+    request.method === "HEAD" &&
+    (onInstallHost ? pathname === "/" : pathname === "/" || pathname === "/tools.txt" || pathname === "/v1/index.json" || pathname === "/v1/tools-list" || pathname === "/v1/tools-list.sig");
   if (request.method !== "GET" && !head) return plain(405, "Only GET is served here.", { allow: "GET" });
   const caller = request.headers.get("cf-connecting-ip") ?? "unknown";
   if (!(await env.LIMITER.limit({ key: caller })).success) {
@@ -440,7 +442,7 @@ function pairAnswer(request, one, more) {
   const tag = `"${one.digest}"`;
   const cacheControl = `public, max-age=${INSTALL_SECONDS}`;
   if (matches(request.headers.get("if-none-match"), tag)) return notModified(tag, cacheControl, more);
-  return new Response(Buffer.from(one.base64, "base64"), { headers: { ...more, ...FILE_HEADERS, etag: tag, "cache-control": cacheControl } });
+  return new Response(request.method === "HEAD" ? null : Buffer.from(one.base64, "base64"), { headers: { ...more, ...FILE_HEADERS, etag: tag, "cache-control": cacheControl } });
 }
 
 // GET /v1/tools-list and /v1/tools-list.sig. A store that holds a text with a signature answers with them, else 404.
@@ -566,6 +568,11 @@ async function index(request, env, ctx) {
   if (matches(request.headers.get("if-none-match"), tag)) {
     drop(copy);
     return notModified(tag, `public, max-age=${LIST_SECONDS}`);
+  }
+  if (request.method === "HEAD") {
+    const headers = copy.headers;
+    drop(copy);
+    return new Response(null, { status: 200, headers });
   }
   return copy;
 }

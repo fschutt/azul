@@ -1,0 +1,43 @@
+name: Check signed tools list
+
+on:
+  pull_request:
+    paths:
+      - 'libs/azci-tools/**'
+      - '.github/workflows/tools-list-check.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'libs/azci-tools/**'
+      - '.github/workflows/tools-list-check.yml'
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tools-list-signed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests for check_tools_list_signed.py
+        run: python3 -m unittest libs/azci-tools/check_tools_list_signed_test.py -v
+
+      - name: Worker tests (including HEAD on /v1/index.json and /v1/tools-list)
+        run: node libs/azci-tools/worker/test.mjs
+
+      - name: Verify repo store-held.json matches newest signed tools-list
+        run: python3 libs/azci-tools/check_tools_list_signed.py --allow-missing-release-rows
+
+      - name: Verify live tools.azlin.io/v1/index.json matches live /v1/tools-list
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          python3 libs/azci-tools/check_tools_list_signed.py \
+            --index https://tools.azlin.io/v1/index.json \
+            --list https://tools.azlin.io/v1/tools-list

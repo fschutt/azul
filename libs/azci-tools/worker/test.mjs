@@ -217,13 +217,13 @@ async function checkStore() {
     assert.match(line.split(" ")[4], /^sha384:[0-9a-f]{96}$/, `tools.txt: the digest of line ${i}`);
   });
 
-  // HEAD of the two pages: the headers and no body. Another path answers 405.
-  for (const path of ["/", "/tools.txt"]) {
+  // HEAD of the pages and read-only list endpoints: the headers and no body. Write methods answer 405.
+  for (const path of ["/", "/tools.txt", "/v1/index.json", "/v1/tools-list", "/v1/tools-list.sig"]) {
     const answer = await get(path, {}, { method: "HEAD" });
-    assert.equal(answer.status, 200, `HEAD ${path}: status`);
+    assert.ok(answer.status === 200 || (path.startsWith("/v1/tools-list") && answer.status === 404), `HEAD ${path}: status ${answer.status}`);
     assert.equal((await answer.arrayBuffer()).byteLength, 0, `HEAD ${path}: a body`);
   }
-  assert.equal((await get("/v1/index.json", {}, { method: "HEAD" })).status, 405, "HEAD /v1/index.json");
+  assert.equal((await get("/v1/index.json", {}, { method: "POST", body: "<x>" })).status, 405, "POST /v1/index.json");
   assert.equal((await get("/", {}, { method: "POST", body: "<x>" })).status, 405, "POST /");
 
   // The store cannot be read: the page still has its text and says where the list would be; tools.txt says that it cannot be loaded.
