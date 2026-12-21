@@ -33,7 +33,7 @@ fn request<'a>(repo: &'a Path, overlay: Option<&'a Path>, secret_ok: &'a [String
         history: true,
         private_dir: None,
         filter_repo: false,
-        fix_history: false,
+        lenient: false, fix_history: false,
     }
 }
 
@@ -130,7 +130,7 @@ fn a_secret_in_the_history_gets_the_clean_up_commands_and_fix_history_writes_the
     fs::write(repo.path().join("pay.php"), "<?php\n$k = getenv('STRIPE_SECRET');\n").unwrap();
     git(repo.path(), &["commit", "-q", "-am", "two"]);
     let private = fixture("pkg-repo-history-private", &[]);
-    let request = Request { private_dir: Some(private.path()), fix_history: true, ..request(repo.path(), None, &[], SqlMode::Text) };
+    let request = Request { private_dir: Some(private.path()), lenient: false, fix_history: true, ..request(repo.path(), None, &[], SqlMode::Text) };
     let outcome = prepare(&request).unwrap();
     let secret = outcome.refusals.iter().find(|refusal| refusal.code == "pkg-secret").unwrap();
     assert!(secret.text.contains(":pay.php:2 (stripe-secret-key)"), "{}", secret.text);

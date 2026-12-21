@@ -25,7 +25,7 @@ fn package(what: &str, files: &[(&str, &str)]) -> (Outcome, sitemeta::SiteMeta, 
         history: false,
         private_dir: None,
         filter_repo: false,
-        fix_history: false,
+        lenient: false, fix_history: false,
     })
     .unwrap();
     assert_eq!(outcome.refusals, [], "{}", report::text(&outcome));
@@ -203,7 +203,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
 #[test]
 fn a_rule_of_the_owner_in_the_stock_htaccess_is_still_refused() {
     let repo = fixture("pkg-joomla-own", &[("index.php", "<?php\n"), ("administrator/index.php", "<?php\n"), ("libraries/src/Version.php", "<?php\n"), (".htaccess", "RewriteEngine On\nRewriteCond %{QUERY_STRING} ^id=7$\nRewriteRule ^old$ /new [R=301,L]\n")]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, lenient: false, fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-htaccess"]);
 }
@@ -250,7 +250,7 @@ fn stock_code_and_env_files_that_stay_here_do_not_stop_a_package() {
     let report = fs::read_to_string(outcome.out_dir.join("report.txt")).unwrap();
     assert!(report.contains("wp-includes/pass.php:2 password") && report.contains(".env:1 password") && !report.contains(&value), "{report}");
     let repo = fixture("pkg-wp-theirs", &[("wp-load.php", "<?php\n"), version, ("wp-content/themes/mine/pass.php", &core), (".env", &env)]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, lenient: false, fix_history: false };
     let refused = prepare(&request).unwrap().refusals;
     assert!(refused.len() == 1 && refused[0].text.starts_with("3 secrets that look live: .env:0"), "{refused:?}");
 }

@@ -241,6 +241,20 @@ fn term_allows(term: &str, version: (u64, u64, u64)) -> Option<bool> {
     Some(version == version_of(term)?)
 }
 
+/// Whether the site asks for PHP 8 or later, by its framework or its `composer.json`: such code has nothing of PHP 4 to 7 in it.
+#[must_use]
+pub fn is_for_php_8(tree: &Tree, found: &Detection) -> bool {
+    let from = |version: &Option<String>, major: u64| version.as_deref().and_then(version_of).is_some_and(|version| version.0 >= major);
+    match &found.framework {
+        Framework::Drupal { version, old: false } if from(version, 10) => return true,
+        Framework::Joomla { version } if from(version, 5) => return true,
+        _ => {}
+    }
+    json_of(tree, &under(&found.app_root, "composer.json"))
+        .and_then(|composer| composer.get("require")?.get("php")?.as_str().and_then(|constraint| constraint_allows(constraint, (7, 4, 99))))
+        .is_some_and(|allows| !allows)
+}
+
 /// The PHP version of the app runner, for the platform check.
 pub const RUNNER_PHP: (u64, u64, u64) = (8, 3, 0);
 
@@ -441,7 +455,7 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
         found.facts.push(Fact { code: "php-short-tags", text: format!("{} short open tags (<? without php), first at {}: the settings file turns short_open_tag on", found.short_tags.0, found.short_tags.1.join(", ")) });
     }
     for (what, instead) in &removed {
-        found.facts.push(Fact { code: "php-removed", text: format!("{what}: removed in PHP 8; use {instead}") });
+        found.facts.push(Fact { code: "php-removed", text: format!("{what}: removed in PHP 8; the build brings it along (instead: {instead})") });
     }
     if !deprecated.is_empty() {
         let shown: Vec<&str> = deprecated.iter().take(5).map(|(what, _)| what.as_str()).collect();
