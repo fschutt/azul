@@ -49,6 +49,10 @@ name = "hello-world"
 path = "src/hello-world.rs"
 
 [[example]]
+name = "routes"
+path = "src/routes.rs"
+
+[[example]]
 name = "resume"
 path = "src/resume.rs"
 
