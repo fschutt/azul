@@ -185,8 +185,11 @@ impl<'a> Lexer<'a> {
                 }
                 b'#' if self.full && self.peek(1) == Some(b'[') => {
                     if is_attribute(self.bytes, self.at, self.round > 0) {
-                        // Its brackets and words are code.
+                        // Its brackets and words are code; the sign is a token, so that its `[` is no offset of what stands before.
                         self.advance(1);
+                        if !self.push(Tok::Op("#"), start, line) {
+                            return false;
+                        }
                     } else {
                         self.out.old_comments.push(self.at);
                         self.line_comment();
@@ -419,7 +422,11 @@ fn is_attribute(bytes: &[u8], at: usize, in_list: bool) -> bool {
         }
         cursor
     };
-    let first = after(at + 2);
+    let mut first = after(at + 2);
+    if bytes.get(first..).is_some_and(|rest| rest.starts_with(b"/*")) {
+        let Some(end) = bytes[first..].windows(2).position(|pair| pair == b"*/") else { return false };
+        first = after(first + end + 2);
+    }
     if !bytes.get(first).is_some_and(|&byte| is_ident_start(byte) || byte == b'\\') {
         return false;
     }
