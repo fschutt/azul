@@ -429,7 +429,7 @@ pub fn mask(text: &[u8], hidden: &[String]) -> Vec<u8> {
 
 /// Blanks the front of `text` and tells how far it got. A secret that starts before `upto` is blanked whole, also when it ends
 /// behind `upto`; the bytes from the returned position on wait for the next piece of the line.
-fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8>, usize) {
+pub(crate) fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(upto);
     let mut at = 0;
     while at < upto {

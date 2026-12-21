@@ -33,7 +33,7 @@ use crate::{
     export::Unknown,
     expr::Tri,
     ci_cache::{self, Memory},
-    ci_secrets,
+    ci_pages, ci_secrets,
     dircache::Listing,
     job::{Code, Status, Store},
     job_run::{self, Act},
@@ -97,6 +97,8 @@ pub struct Entry {
     pub print: Option<String>,
     /// The secrets that its `env:` reads (`ci_secrets.rs`).
     pub secrets: Vec<String>,
+    /// It deploys the pages of the workflow (`ci_pages.rs`).
+    pub pages: Option<ci_pages::Deploy>,
 }
 
 /// One `actions/cache` step of a job, as planned.
@@ -240,6 +242,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 reads: reads_of(planned.as_ref()),
                 print: None,
                 secrets: ci_secrets::read_by(job).into_iter().collect(),
+                pages: ci_pages::deploy_of(job),
             }
         })
         .collect()
@@ -1094,6 +1097,9 @@ struct Child1 {
     log: PathBuf,
     code: PathBuf,
     art: PathBuf,
+    store: Option<Store>,
+    dir: PathBuf,
+    id: String,
 }
 
 impl Running for Child1 {
@@ -1105,6 +1111,8 @@ impl Running for Child1 {
         let job = Code::parse(read_capped(&self.code, MOST_CONTROL_BYTES).trim());
         let doc: Value = crate::ci_ask::report_in(&report);
         let cache = ci_cache::cache_note(&log.about_caches, &doc);
+        let own = job.zip(self.store.as_ref()).and_then(|(code, store)| store.job(code).ok());
+        crate::ci_outputs::keep_log(&self.dir, &self.id, Some(&self.log), own.as_ref());
         let art = fs::read_dir(&self.art).is_ok_and(|mut d| d.next().is_some()).then(|| self.art.clone());
         Some(Done { end, seconds: self.began.elapsed().as_secs(), job, node: String::new(), note, cache, art })
     }
@@ -1191,14 +1199,14 @@ impl Launcher for Spawner {
             let _ = std::io::Write::write_all(&mut stdin, &secrets);
         }
         let _ = crate::private::write(&self.dir.join(format!("{name}.pid")), child.id().to_string());
-        Ok(Box::new(Child1 { child, began: Instant::now(), report: self.dir.join(format!("{name}.json")), log: self.dir.join(format!("{name}.log")), code, art }))
+        Ok(Box::new(Child1 { child, began: Instant::now(), report: self.dir.join(format!("{name}.json")), log: self.dir.join(format!("{name}.log")), code, art, store: self.store.clone(), dir: self.dir.clone(), id: entry.id.clone() }))
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--node NAME|here] [--parallel N] [--secret NAME]... [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
+const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--node NAME|here] [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
@@ -1218,6 +1226,12 @@ pub struct Arguments {
     pub bust: Vec<String>,
     /// `--secret NAME` and where the values are looked for.
     pub wanted: crate::secrets::Wanted,
+    /// `--logs-to PLACE` and `--artifacts-to PLACE`.
+    pub logs_to: Option<String>,
+    pub artifacts_to: Option<String>,
+    /// `--pages-to NETWORK[/HOST]` and `--pages-percent N`.
+    pub pages_to: Option<String>,
+    pub pages_percent: Option<u8>,
 }
 
 impl Arguments {
@@ -1236,6 +1250,13 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
             "--repo" => out.wanted.repository = Some(it.value("--repo")?),
             "--env" => out.wanted.environment = Some(it.value("--env")?),
             "--store" => out.wanted.store = Some(it.value("--store")?),
+            "--pages-to" => out.pages_to = Some(it.value("--pages-to")?),
+            "--pages-percent" => {
+                let text = it.value("--pages-percent")?;
+                out.pages_percent = Some(text.parse().ok().filter(|n| *n <= 100).ok_or_else(|| format!("--pages-percent {text:?}: a number from 0 to 100"))?);
+            }
+            "--logs-to" => out.logs_to = Some(it.value("--logs-to")?),
+            "--artifacts-to" => out.artifacts_to = Some(it.value("--artifacts-to")?),
             "--ref" => out.reference = Some(it.value("--ref")?),
             "--node" => out.node = Some(it.value("--node")?),
             "--parallel" => {
@@ -1258,6 +1279,9 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
             }
             file => out.files.push(file.to_string()),
         }
+    }
+    if out.pages_percent.is_some() && out.pages_to.is_none() {
+        return Err("--pages-percent goes with --pages-to".to_string());
     }
     if out.word.is_some() && !out.files.is_empty() {
         return Err("name workflow files or a ci:EVENT word, not both".to_string());
@@ -1334,6 +1358,9 @@ fn forget_checkout(repo: &Path, tree: &Path) {
 /// `azci run ci:EVENT ...` and `azci run FILE.yml ...`
 pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     let options = parse(args)?;
+    // a place that is none is said before anything runs
+    let place = |text: &Option<String>| text.as_deref().map(crate::ci_outputs::place_of).transpose();
+    let places = (place(&options.logs_to)?, place(&options.artifacts_to)?);
     let repo = check::repo_root().ok_or("no .github/workflows here; name a workflow file")?;
     let word = options.word.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
     // a plan that is only shown leaves no folder behind, unless a checkout of a ref needs one
@@ -1363,7 +1390,7 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
         None => (repo.clone(), None),
     };
-    let result = run_in(store, &options, word.as_deref(), &root, run, &dir);
+    let result = run_in(store, &options, word.as_deref(), &root, run, &dir, (places.0.as_ref(), places.1.as_ref()));
     if let Some(tree) = tree {
         forget_checkout(&repo, &tree);
     }
@@ -1398,7 +1425,8 @@ pub fn expected_compile(root: &Path, entries: &[Entry]) -> Option<(crate::cache_
     Some((crate::cache_meta::expected_compile(&packages, &stats, &cpu), cpu))
 }
 
-fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, run: Option<Code>, dir: &Path) -> Result<u8, String> {
+#[allow(clippy::too_many_arguments)]
+fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, run: Option<Code>, dir: &Path, (logs_to, artifacts_to): (Option<&crate::location::Folder>, Option<&crate::location::Folder>)) -> Result<u8, String> {
     let (files, event, label, branch): (Vec<PathBuf>, Option<Event>, String, Option<String>) = match word {
         Some(word) => {
             let name = ci_files::event_of(word)?;
@@ -1440,6 +1468,10 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     }
     if entries.len() > MOST_JOBS {
         return Err(format!("{} jobs: at most {MOST_JOBS} are run at once", entries.len()));
+    }
+    let pages = options.pages_to.as_deref().map(|text| ci_pages::Target::parse(text, options.pages_percent)).transpose()?;
+    if pages.is_some() {
+        ci_pages::check(&entries)?;
     }
     let slots = options.parallel.unwrap_or_else(|| plan::slots_here() as usize).clamp(1, MOST_SLOTS);
     // the print of each job: what makes a job the same as one that passed before
@@ -1514,10 +1546,14 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     spawner.jobserver = host.as_ref().map(|h| h.auth());
     // the values of the secrets, once for each machine that may run a job
     let runners: Vec<String> = std::iter::once("local".to_string()).chain(mesh.members().iter().map(|m| m.name.clone())).collect();
+    let mut hidden: Vec<String> = Vec::new();
     let mut held = crate::secrets::for_runners(&options.wanted, &runners)?.into_iter().map(|got| match got {
         Ok(values) => ci_secrets::Held::new(values),
         Err(why) => ci_secrets::Held::refused(&why),
-    });
+    })
+    .collect::<Vec<_>>()
+    .into_iter()
+    .inspect(|held| hidden.extend(held.hidden()));
     spawner.secrets = held.next().unwrap_or_default();
     let snapshot = if mesh.members().is_empty() { None } else { Some(Rc::new(Snapshot::new(root, dir, options.reference.is_some())?)) };
     let attempts = Rc::default();
@@ -1543,7 +1579,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     }
     nodes.extend(away.iter_mut().map(|one| Node { name: one.member.name.clone(), slots: places_of(&one.member), launcher: one }));
     let limits = Limits { at_once: options.parallel.unwrap_or(usize::MAX), ..Limits::default() };
-    let done = drive_patient(&entries, &mut nodes, &choose, &memory, use_memory, limits, &mut |running| {
+    let mut done = drive_patient(&entries, &mut nodes, &choose, &memory, use_memory, limits, &mut |running| {
         if let Some(host) = host.as_mut() {
             host.tick(running, crate::clock::now_ms(), &sched);
         }
@@ -1553,8 +1589,25 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     if let Some(snapshot) = &snapshot {
         snapshot.forget();
     }
+    if let Some(target) = pages.filter(|_| not_cancelled(dir).is_ok()) {
+        ci_pages::publish(dir, &entries, &mut done, &target, &ci_pages::azproxy);
+    }
     let wall = began.elapsed().as_secs();
-    let document = summary_json(run, &label, &entries, &done, wall);
+    // the longest first: a secret that holds another one is blanked whole
+    hidden.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    hidden.dedup();
+    let missing = match crate::ci_outputs::write_list(dir, run, &label, &entries, &done, &hidden) {
+        Ok(mut list) if logs_to.is_some() || artifacts_to.is_some() => crate::ci_outputs::send(store, dir, &mut list, logs_to, artifacts_to),
+        Ok(_) => Vec::new(),
+        Err(why) => vec![format!("the list of the files of the run: {why}")],
+    };
+    let mut document = summary_json(run, &label, &entries, &done, wall);
+    if !missing.is_empty() {
+        document["missing"] = json!(missing);
+        // what was asked for did not arrive: the jobs may be green, the run is not
+        document["exit"] = json!(exit_code(&done).max(1));
+    }
+    let exit = exit_of(&document);
     let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
     // `azci watch`, `azci status` and the watcher read the summary: a run without one is no green run
     let kept = crate::fsio::write_whole(&dir.join("run.json"), format!("{text}\n"));
@@ -1565,12 +1618,13 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
         if let Some(line) = compile_cache_line(began_s) {
             crate::say(&line);
         }
+        missing.iter().for_each(|line| crate::say(&format!("missing: {line}")));
     }
     kept.map_err(|why| format!("the summary of the run was not kept: {why}"))?;
     if dir.join("cancelled").exists() {
         return Ok(CANCELLED);
     }
-    Ok(exit_code(&done))
+    Ok(exit)
 }
 
 /// The exit code of a run that was cancelled.

@@ -33,7 +33,7 @@ fn arrived(store: &Store) -> AwayRun {
     fs::write(work.join(ci_ask::RESULT), answer.to_text()).unwrap();
     end(&job, Status::Passed, Some(0));
     let art = store.root.join("run/art/build");
-    AwayRun { store: store.clone(), job, ask: "q".to_string(), art, fault: None, revivals: 0, silent_since: None }
+    AwayRun { store: store.clone(), job, ask: "q".to_string(), art, dir: store.root.join("run"), id: "build".to_string(), fault: None, revivals: 0, silent_since: None }
 }
 
 fn end(job: &Job, status: Status, exit: Option<i32>) {

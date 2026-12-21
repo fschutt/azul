@@ -340,7 +340,7 @@ impl Launcher for Away {
             .and_then(|()| crate::fsio::write_whole(&self.dir.join(format!("{}.code", slug(&entry.id))), job.code.to_string()))
             .map_err(|why| runner::failed(&job, why))?;
         remote::launch(&self.store, &job, &secrets)?;
-        Ok(Box::new(AwayRun { store: self.store.clone(), job, ask: ci_ask::digest_of(&command), art: art_of(&self.dir, &entry.id), fault: None, revivals: 0, silent_since: None }))
+        Ok(Box::new(AwayRun { store: self.store.clone(), job, ask: ci_ask::digest_of(&command), art: art_of(&self.dir, &entry.id), dir: self.dir.clone(), id: entry.id.clone(), fault: None, revivals: 0, silent_since: None }))
     }
 }
 
@@ -352,6 +352,9 @@ pub struct AwayRun {
     pub ask: String,
     /// Where the artifacts go.
     pub art: PathBuf,
+    /// The folder of the run and the id of the job in it.
+    pub dir: PathBuf,
+    pub id: String,
     pub fault: Option<Fault>,
     pub revivals: u32,
     pub silent_since: Option<Instant>,
@@ -391,6 +394,7 @@ impl AwayRun {
         }
         done.cache = ci_cache::cache_note(&read_log(&self.job.log_path()).about_caches, &answer.report);
         let _ = self.job.remove_work("its files are in the folder of the run");
+        crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job));
         done.end = end;
         done.note = note;
         done

@@ -248,6 +248,14 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
         let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(str::to_string).collect()).unwrap_or_default();
         return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths };
     }
+    // the pages of a site are an artifact; where they go is the business of the run (`ci_pages.rs`)
+    if is("actions/upload-pages-artifact") {
+        let (name, paths) = crate::ci_pages::upload_of(with);
+        return Act::Upload { name, paths };
+    }
+    if is("actions/configure-pages") {
+        return Act::Skip("the address of the pages is the one that azproxy serves".to_string());
+    }
     if is("actions/cache") {
         return cache_act(action, with, listing);
     }

@@ -76,12 +76,15 @@ mod ci_box;
 mod ci_cache;
 mod ci_files;
 mod ci_log;
+mod ci_outputs;
+mod ci_pages;
 mod ci_remote;
 mod ci_run;
 mod ci_secrets;
 mod ci_watch;
 mod https;
 mod keychain;
+mod kept_places;
 mod location;
 mod loopback;
 mod lost;
@@ -431,6 +434,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "__watch-github" => return ghwatch::process(&store, rest),
         "hook-run" => return jobhook::hook_run(&store, rest),
         "logs" => return logs::command(&store, rest),
+        "artifacts" => return ci_outputs::command(&store, rest),
         "log" => return Err("there is no command \"log\". Did you mean azci logs? azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]".to_string()),
         "cancel" if ci_run::run_of(&store, rest).is_some() => {
             let run = ci_run::run_of(&store, rest).ok_or("which run?")?;
@@ -867,6 +871,9 @@ fn short(command: &str) -> String {
 fn list(store: &Store, caller: &agent::Caller, node: Option<&str>) {
     list_jobs(store, caller, node);
     if node.is_none() {
+        if let Some(line) = kept_places::full_line(store) {
+            say(&line);
+        }
         if let Some(line) = mesh::listener_status(store, caller.is_agent()) {
             say(&line);
         }

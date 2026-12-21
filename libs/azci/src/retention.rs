@@ -39,6 +39,8 @@ pub const MOST_KEEP_FAILED: u64 = 100;
 pub const MAX_MB: u64 = 8192;
 /// A job whose last sign of life is older than this has ended, in milliseconds.
 pub const LOST_FOR_MS: u64 = 30 * 60 * 1000;
+/// How many days the files of a workflow run stay here, when `ci.toml` says nothing.
+pub const RUNS_DAYS: u64 = 14;
 /// The sweep of a start looks again after this long, in milliseconds.
 const EVERY_MS: u64 = 60_000;
 /// The file of the AzCI folder that notes when the last sweep ran.
@@ -220,7 +222,13 @@ pub fn free_up(store: &Store, bytes: u64) -> Option<String> {
     let held: u64 = store.jobs().iter().filter(|job| ended(job, at).is_some()).map(held_by).sum();
     policy.max_bytes = policy.max_bytes.min(held.saturating_sub(bytes));
     let swept = sweep(store, &policy, at);
-    (swept.folders + swept.logs > 0).then(|| format!("removed {} job folders and {} logs of finished jobs, {}", swept.folders, swept.logs, crate::textfmt::size(swept.bytes + swept.log_bytes)))
+    let freed = swept.bytes + swept.log_bytes;
+    // then the logs and artifacts of runs that ended, the oldest first
+    let runs = if freed < bytes { crate::ci_outputs::sweep(store, u64::MAX, 0, at) } else { crate::kept_places::Kept::default() };
+    (swept.folders + swept.logs + runs.count > 0).then(|| {
+        let freed = crate::textfmt::size(freed + runs.bytes);
+        format!("removed {} job folders and {} logs of finished jobs and the files of {} runs, {freed}", swept.folders, swept.logs, runs.count)
+    })
 }
 
 /// What every start of azci does: the sweep once a minute, with a line on stderr when it removed folders.
@@ -250,6 +258,16 @@ pub fn sweep_at_start(store: &Store) {
     log_keep::sweep(store, &logs, at, since);
     if let Some(line) = sweep(store, &policy, at).line() {
         eprintln!("AzCI: {line}");
+    }
+    let days = settings::load(store).jobs_runs_days.unwrap_or(RUNS_DAYS);
+    let most = if policy.when_full == WhenFull::Fail { u64::MAX } else { policy.max_bytes };
+    let runs = crate::ci_outputs::sweep(store, days, most, at);
+    if runs.count > 0 {
+        eprintln!("AzCI: removed the logs and artifacts of {} runs, {}", runs.count, crate::textfmt::size(runs.bytes));
+    }
+    let kept = crate::kept_places::sweep(store, at);
+    if kept.count > 0 {
+        eprintln!("AzCI: removed {} files from the places they were sent to, {} ([storage] keep_days)", kept.count, crate::textfmt::size(kept.bytes));
     }
 }
 

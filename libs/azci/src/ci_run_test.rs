@@ -45,6 +45,7 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         reads: ci_cache::Reads::Whole,
         print: None,
         secrets: Vec::new(),
+        pages: None,
     }
 }
 

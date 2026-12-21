@@ -34,6 +34,7 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         reads: Reads::Whole,
         print: None,
         secrets: Vec::new(),
+        pages: None,
     }
 }
 
