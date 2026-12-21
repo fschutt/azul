@@ -23,8 +23,8 @@ say() { echo "$1: $2"; }
 missing() { problems=1; echo "MISSING $1: $2"; }
 
 xcode_version() { xcodebuild -version 2>/dev/null | sed -n 's/^Xcode //p' || true; }
-# "Apple Development: name (XXXXXXXXXX)": the certificate, and the team that stands in its OU field
-identity() { security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1 || true; }
+# the certificate as "SHA1 name": the name is not always unique, the hash is. The team stands in its OU field
+identity() { security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "\(Apple Development: [^"]*\)".*/\1 \2/p' | head -1 || true; }
 team() { security find-certificate -c "$1" -p 2>/dev/null | openssl x509 -noout -subject -nameopt sep_multiline 2>/dev/null | sed -n 's/^ *OU *= *//p' | head -1 || true; }
 device() {
   [ -n "${AZ_IOS_DEVICE:-}" ] && { echo "$AZ_IOS_DEVICE"; return; }
@@ -52,8 +52,10 @@ check() {
     *) missing xcode "$v is here, 26.3 is the one to use" ;;
   esac
   [ -n "$v" ] || { say disk "$(df -h / | awk 'NR==2 {print $4}') free; Xcode wants about 12 GB to install (2.3 GB download, unpacked, moved) and about 5 GB afterwards"; return; }
-  CERT="$(identity)"
-  if [ -n "$CERT" ]; then TEAM="$(team "$CERT")"; say certificate "$CERT, team $TEAM"
+  local found; found="$(identity)"
+  CERT="${found%% *}"
+  [ -z "$found" ] || TEAM="$(team "${found#* }")"
+  if [ -n "$TEAM" ]; then say certificate "${found#* }, team $TEAM"
   else missing certificate "Xcode > Settings > Accounts: add your Apple account, Manage Certificates > + > Apple Development"; fi
   DEVICE="$(device)"
   if [ -n "$DEVICE" ]; then say iphone "$DEVICE"
@@ -69,8 +71,8 @@ profile() {
   xcodebuild -project "$p/Stub.xcodeproj" -scheme Stub -configuration Debug -destination "id=$DEVICE" -derivedDataPath "$p/build" \
     -allowProvisioningUpdates -allowProvisioningDeviceRegistration PRODUCT_BUNDLE_IDENTIFIER="$id" DEVELOPMENT_TEAM="$TEAM" \
     build > "$p/log.txt" 2>&1 || {
-      grep -E "error:|is not installed" "$p/log.txt" | sort -u | head -5 >&2
-      grep -q "is not installed" "$p/log.txt" && echo "sideload: once: xcodebuild -downloadPlatform iOS   (about 8 GB)" >&2
+      { grep -E "error:|is not installed" "$p/log.txt" || tail -5 "$p/log.txt"; } | sort -u | head -5 >&2 || true
+      if grep -q "is not installed" "$p/log.txt"; then echo "sideload: once: xcodebuild -downloadPlatform iOS   (about 8 GB)" >&2; fi
       return 1; }
   cp "$p/build/Build/Products/Debug-iphoneos/Stub.app/embedded.mobileprovision" "$out"
 }
@@ -99,32 +101,50 @@ stub_project() { cat <<'PBX'
 PBX
 }
 
-# install_app ZIP: unpack, own id, profile, sign, install, start
+# entitlements PROFILE ID OUT: what the profile allows, for this app alone. A profile may say TEAM.* where the app has to say TEAM.<its id>
+entitlements() {
+  python3 - "$@" <<'PY'
+import plistlib, sys
+profile, ident, out = sys.argv[1:]
+with open(profile, "rb") as f:
+    allowed = plistlib.load(f)["Entitlements"]
+own = lambda text: text[:-1] + ident if isinstance(text, str) and text.endswith(".*") else text
+allowed = {key: [own(v) for v in value] if isinstance(value, list) else own(value) for key, value in allowed.items()}
+with open(out, "wb") as f:
+    plistlib.dump(allowed, f)
+PY
+}
+
+# install_app NAME-or-ZIP: fetch, unpack, own id, profile, sign, install, start. Runs under `set -e`: the first step that fails ends it.
 install_app() {
-  local zip="$1" dir="$WORK/app" app name id
+  local zip="$1" dir="$WORK/app" app name id part
+  if [ ! -f "$zip" ]; then
+    zip="$WORK/$1.zip"
+    curl -fsSL --proto '=https' -o "$zip" "https://github.com/fschutt/azul/releases/download/$RELEASE/$1-ios-device.app.zip"
+  fi
   rm -rf "$dir"; mkdir -p "$dir"
   ditto -x -k "$zip" "$dir"
   app="$(find "$dir" -maxdepth 1 -name '*.app' -type d | head -1)"
   [ -n "$app" ] || { echo "sideload: $zip holds no .app" >&2; return 1; }
   name="$(basename "$app" .app)"
   id="$ID_PREFIX.$(echo "${name#Az}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
-  profile "$id" "$app/embedded.mobileprovision" || return 1
+  profile "$id" "$app/embedded.mobileprovision"
   security cms -D -i "$app/embedded.mobileprovision" > "$WORK/profile.plist"
-  /usr/libexec/PlistBuddy -x -c "Print :Entitlements" "$WORK/profile.plist" > "$WORK/entitlements.plist"
+  entitlements "$WORK/profile.plist" "$id" "$WORK/entitlements.plist"
   plutil -replace CFBundleIdentifier -string "$id" "$app/Info.plist"
-  if [ -d "$app/Frameworks" ]; then
-    find "$app/Frameworks" -maxdepth 1 \( -name '*.dylib' -o -name '*.framework' \) -exec codesign --force --timestamp=none --sign "$CERT" {} \;
-  fi
+  for part in "$app"/Frameworks/*.dylib "$app"/Frameworks/*.framework; do
+    [ -e "$part" ] || continue
+    codesign --force --timestamp=none --sign "$CERT" "$part"
+  done
   codesign --force --timestamp=none --sign "$CERT" --entitlements "$WORK/entitlements.plist" "$app"
   codesign --verify --strict "$app"
   xcrun devicectl device install app --device "$DEVICE" "$app"
   xcrun devicectl device process launch --device "$DEVICE" "$id" >/dev/null || \
-    echo "$name: installed. First start: Settings > General > VPN & Device Management > your account > Trust"
+    echo "$name: installed, but it did not start. First time: Settings > General > VPN & Device Management > your account > Trust"
   echo "$name: on the phone as $id until $(plutil -extract ExpirationDate raw "$WORK/profile.plist")"
 }
 
-[ "$#" -gt 0 ] || { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-if [ "$1" = stub ]; then stub_project; exit 0; fi      # for the test of the project file
+[ "$#" -gt 0 ] || { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 2; }
 CERT="" TEAM="" DEVICE=""
 check
 if [ "$1" = check ]; then exit "$problems"; fi
@@ -133,12 +153,14 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 failed=0
 for what in "$@"; do
-  zip="$what"
-  if [ ! -f "$zip" ]; then
-    [[ "$what" =~ ^Az[A-Za-z]+$ ]] || { echo "sideload: $what is neither a file nor an app name" >&2; exit 2; }
-    zip="$WORK/$what.zip"
-    curl -fsSL --proto '=https' -o "$zip" "https://github.com/fschutt/azul/releases/download/$RELEASE/$what-ios-device.app.zip"
-  fi
-  install_app "$zip" || { echo "$what: not installed" >&2; failed=1; }
+  [ -f "$what" ] || [[ "$what" =~ ^Az[A-Za-z]+$ ]] || { echo "sideload: $what is neither a file nor an app name" >&2; exit 2; }
+done
+for what in "$@"; do
+  # a subshell with its own `set -e`, not `install_app || ...`: on the left of || bash ignores every failure inside the function
+  set +e
+  ( set -e; install_app "$what" )
+  done_with=$?
+  set -e
+  [ "$done_with" = 0 ] || { echo "$what: not installed" >&2; failed=1; }
 done
 exit "$failed"

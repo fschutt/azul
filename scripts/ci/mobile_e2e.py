@@ -276,7 +276,7 @@ def e2e_session(args):
     if args.platform == "android":
         dev = q.Android(run, args.package, args.activity, args.serial)
     else:
-        dev = q.IOS(run, args.udid, args.bundle, args.exe or args.bundle.rsplit(".", 1)[-1], None)
+        dev = q.IOS(run, args.udid, args.bundle, q.program_of(args), None)
     srv = Server(args.port)
     state = {"ready": False, "first": None}
 

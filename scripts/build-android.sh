@@ -418,8 +418,8 @@ if [[ ! -f "$KS" ]]; then
 fi
 
 echo "==> apksigner sign"
-# No v1 (JAR) signature: it stands inside the ZIP, minSdk 24 reads none, and scripts/android/release_sign.py replaces only the block of the newer ones.
-"$BT/apksigner" sign --v1-signing-enabled false --v2-signing-enabled true \
+# v2 alone. No v1 (JAR) signature: it stands inside the ZIP, minSdk 24 reads none, and scripts/android/release_sign.py replaces only the signing block.
+"$BT/apksigner" sign --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false \
     --ks "$KS" --ks-key-alias androiddebugkey \
     --ks-pass pass:android \
     aligned.apk

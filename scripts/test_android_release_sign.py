@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import pathlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -44,23 +45,47 @@ class Signing(unittest.TestCase):
         return rs.signed(data, b"certificate", self.public,
                          lambda text: rs.run(["openssl", "dgst", "-sha512", "-sign", "KEY"], data=text, secret=self.key))
 
-    def test_the_signature_is_of_the_digest_of_the_file(self):
+    def test_the_signature_is_the_one_android_expects(self):
+        """Read with the numbers of the format as Google writes them down (source.android.com, APK Signature Scheme v2), none of them
+        taken from the script."""
         plain = apk()
         out = self.sign(plain)
         with zipfile.ZipFile(io.BytesIO(out)) as z:
             self.assertIsNone(z.testzip())
-        entries, directory, end = rs.sections(out)
-        block = out[len(entries):len(out) - len(directory) - len(end)]
-        self.assertEqual(struct.unpack_from("<I", block, 16)[0], rs.V2_ID)
-        signer = take(take(block[20:-24])[0])[0]
+        directory = struct.unpack_from("<I", out, len(out) - 22 + 16)[0]
+        self.assertEqual(out[directory:directory + 4], b"PK\x01\x02")
+        self.assertEqual(out[directory - 16:directory], b"APK Sig Block 42")
+        size = struct.unpack_from("<Q", out, directory - 24)[0]
+        start = directory - size - 8
+        self.assertEqual(struct.unpack_from("<Q", out, start)[0], size)
+        pair, ident = struct.unpack_from("<QI", out, start + 8)
+        self.assertEqual((pair, ident), (size - 24 - 8, 0x7109871A))
+        signer = take(take(out[start + 20:directory - 24])[0])[0]
         data, rest = take(signer)
         signatures, rest = take(rest)
-        self.assertEqual(take(rest)[0], self.public)
-        digest = take(take(take(data)[0])[0][4:])[0]
-        self.assertEqual(digest, rs.content_digest(rs.sections(plain)))
+        self.assertEqual(take(rest), (self.public, b""))
+        digests, rest = take(data)
+        certificates, attributes = take(rest)
+        self.assertEqual(take(certificates), (b"certificate", b""))
+        self.assertEqual(attributes, struct.pack("<I", 0))
+        digest = take(digests)[0]
+        self.assertEqual(struct.unpack_from("<I", digest)[0], 0x0104)
+        # the digest: SHA-512 over 1 MiB pieces of the entries, the directory and the end record as it was before signing
+        old = struct.unpack_from("<I", plain, len(plain) - 22 + 16)[0]
+        pieces = b""
+        count = 0
+        for part in (plain[:old], plain[old:len(plain) - 22], plain[len(plain) - 22:]):
+            while part:
+                piece, part = part[:1048576], part[1048576:]
+                pieces += hashlib.sha512(b"\xa5" + len(piece).to_bytes(4, "little") + piece).digest()
+                count += 1
+        self.assertGreater(count, 5, "the file has to be larger than one piece")
+        self.assertEqual(take(digest[4:]), (hashlib.sha512(b"\x5a" + count.to_bytes(4, "little") + pieces).digest(), b""))
+        signature = take(signatures)[0]
+        self.assertEqual(struct.unpack_from("<I", signature)[0], 0x0104)
         with tempfile.TemporaryDirectory() as d:
             sig, pub = pathlib.Path(d, "sig"), pathlib.Path(d, "pub")
-            sig.write_bytes(take(take(signatures)[0][4:])[0])
+            sig.write_bytes(take(signature[4:])[0])
             pub.write_bytes(self.public)
             done = subprocess.run(["openssl", "dgst", "-sha512", "-verify", str(pub), "-keyform", "DER", "-signature", str(sig)], input=data, capture_output=True)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -130,7 +155,12 @@ class Key(unittest.TestCase):
         source.write_bytes(apk())
         said += self.run_it("sign", self.cert, source, target)
         self.assertEqual(rs.sections(target.read_bytes())[:2], rs.sections(source.read_bytes())[:2])
-        self.assertIn(rs.MAGIC, target.read_bytes())
+        # Google's own check, where an SDK is there (the archive has no manifest it could read the API level from)
+        checker = shutil.which("apksigner")
+        if checker:
+            done = subprocess.run([checker, "verify", "--verbose", "--min-sdk-version", "24", str(target)], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("(APK Signature Scheme v2): true", done.stdout)
         for text in (said, (self.d / "calls").read_text(), self.cert.read_text()):
             self.assertNotIn(secret[40:80], text)
         self.assertIn("never Always Allow", said)

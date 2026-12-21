@@ -278,7 +278,7 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
             continue
         if host not in devices:
             pkg, act = apk_identity(by_host[host])
-            dev = q.Android(run, pkg or f"com.azul.{host}", act, serial)
+            dev = q.Android(run, pkg or q.app_ids()[host], act, serial)
             install = dev.adb("install", "-r", "-t", str(by_host[host]), timeout=300)
             devices[host] = dev if "Success" in install else None
             if devices[host] is None:
@@ -389,7 +389,7 @@ def run_ios(scns, app_zips, udid, out, timeout=240, shots=""):
                 z.extractall(target)
             app = next(iter(sorted(target.glob("*.app"))), None)
             info = plistlib.loads((app / "Info.plist").read_bytes()) if app else {}
-            dev = q.IOS(run, udid, info.get("CFBundleIdentifier", f"com.azul.{host}"), info.get("CFBundleExecutable", host), None)
+            dev = q.IOS(run, udid, info.get("CFBundleIdentifier") or q.app_ids()[host], info.get("CFBundleExecutable", host), None)
             rc, _o, err = dev.simctl("install", udid, str(app), timeout=240) if app else (1, "", "no .app in the zip")
             devices[host] = dev if rc == 0 else None
             if rc != 0:

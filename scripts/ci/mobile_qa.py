@@ -2310,11 +2310,31 @@ class IOS:
         return rc == 0, (err or out).strip()[:200]
 
 
+def app_ids():
+    """{program: id} of the apps that have an app.toml: the one place that knows both (AzShow is io.azlin.present)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import app_meta
+    return {package: meta.id for package, meta in app_meta.load().items()}
+
+
+def program_of(args):
+    """The program inside the .app, which names its crash reports: --exe, else what the app.toml of the id says, else the last part of
+    the id (the toolkit's com.azul.<name>)."""
+    if args.exe:
+        return args.exe
+    if args.bundle.startswith("io.azlin."):
+        for package, ident in app_ids().items():
+            if ident == args.bundle:
+                return package
+        sys.exit(f"no app.toml has the id {args.bundle}: name the program with --exe")
+    return args.bundle.rsplit(".", 1)[-1]
+
+
 def ios_scenarios(args):
     run = Run(args.out, "ios", {"label": args.label, "bundle": args.bundle})
     run.only = set(args.only.split(",")) if args.only else None
     run.t0 = time.time()
-    exe = args.exe or args.bundle.rsplit(".", 1)[-1]
+    exe = program_of(args)
     dev = IOS(run, args.udid, args.bundle, exe, args.app)
     state = {"portrait": None}
     # --backend cpu|gpu|auto: every launch of this run (the lifecycle steps of each backend) starts the app with that renderer

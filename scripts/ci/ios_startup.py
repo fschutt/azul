@@ -61,7 +61,7 @@ def main(argv):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     run = q.Run(args.out, "ios", {"label": "startup timeline (iOS)"})
-    exe = args.exe or args.bundle.rsplit(".", 1)[-1]
+    exe = q.program_of(args)
     dev = q.IOS(run, args.udid, args.bundle, exe, args.app)
     rc, text = dev.to_file("install.log", "xcrun", "simctl", "install", args.udid, str(args.app), timeout=600)
     if rc != 0:

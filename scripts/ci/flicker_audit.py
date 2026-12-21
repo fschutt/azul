@@ -578,7 +578,7 @@ def ios_audit(args):
     run = q.Run(args.out, "ios", {"label": "flicker audit (iOS)"})
     out = Path(args.out)
     (out / "strips").mkdir(parents=True, exist_ok=True)
-    exe = args.exe or args.bundle.rsplit(".", 1)[-1]
+    exe = q.program_of(args)
     dev = q.IOS(run, args.udid, args.bundle, exe, args.app)
     backend = args.backend or "cpu"
     if args.backend:
