@@ -233,6 +233,25 @@ fn a_password_after_the_double_dash_is_refused() {
         let failure = engines::plan(&o, &FakeRunner::default()).unwrap_err();
         assert_eq!(failure.code, "password-on-command-line", "{extra:?}");
     }
+    // As the tools themselves read their flags; and flags that only look like one.
+    for (engine, extra, refused) in [
+        ("mysql", "-vpSECRET", true),
+        ("mysql", "--passw=SECRET", true),
+        ("mariadb", "-p", true),
+        ("mysql", "-hprod", false),
+        ("mysql", "-P3307", false),
+        ("mysql", "-w", false),
+        ("mongodb", "-vp", true),
+        ("mongodb", "-dshop", false),
+        ("redis", "-a", true),
+        ("redis", "redis://SECRET@host", true),
+        ("postgres", "--dbname=host=h password=SECRET", true),
+        ("postgres", "-p5433", false),
+        ("postgres", "-w", false),
+    ] {
+        let extra = [extra.to_string()];
+        assert_eq!(engines::check_extra(engine, &extra).is_err(), refused, "{engine} {extra:?}");
+    }
     let mut ok = options("postgres");
     ok.extra = vec!["--schema=public".to_string(), "--uri=mongodb://host/db".to_string()];
     let p = plan(&ok);
