@@ -127,6 +127,20 @@ impl SelfTest {
         self.report_due = true;
     }
 
+    /// The rows that wait are not run; the one that runs ends by itself.
+    fn stop(&mut self) {
+        self.queue.clear();
+    }
+
+    /// What the button over the list does now: rows that wait can be called off.
+    fn header_button(&self) -> (&'static str, extern "C" fn(RefAny, CallbackInfo) -> Update) {
+        if self.queue.is_empty() {
+            ("Run all", on_run_all)
+        } else {
+            ("Stop", on_stop)
+        }
+    }
+
     fn idle(&self) -> bool {
         self.running.is_none() && self.queue.is_empty()
     }
@@ -475,6 +489,13 @@ extern "C" fn on_created(data: RefAny, mut info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
+extern "C" fn on_stop(mut data: RefAny, _info: CallbackInfo) -> Update {
+    if let Some(mut state) = data.downcast_mut::<SelfTest>() {
+        state.stop();
+    }
+    Update::RefreshDom
+}
+
 extern "C" fn on_run_all(mut data: RefAny, _info: CallbackInfo) -> Update {
     let Some(mut state) = data.downcast_mut::<SelfTest>() else {
         return Update::DoNothing;
@@ -524,11 +545,11 @@ fn row_dom(data: &RefAny, idx: usize, view: &RowView) -> Dom {
 }
 
 extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
-    let (views, summary, widget) = {
+    let (views, summary, widget, (button, on_button)) = {
         let Some(state) = data.downcast_ref::<SelfTest>() else {
             return Dom::create_body();
         };
-        (state.views(), state.summary(), state.active_widget())
+        (state.views(), state.summary(), state.active_widget(), state.header_button())
     };
     let header = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 10px 12px;")
@@ -541,7 +562,7 @@ extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
                         .with_css("margin: 0px; font-size: 12px; color: #6b7280;"),
                 ),
         )
-        .with_child(Button::create("Run all").with_on_click(data.clone(), on_run_all).dom());
+        .with_child(Button::create(button).with_on_click(data.clone(), on_button).dom());
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: column; overflow-y: auto; flex-grow: 1; min-height: 0px; padding: 0px 12px;");
     for (idx, view) in views.iter().enumerate() {
@@ -581,3 +602,7 @@ pub fn start() -> i32 {
 fn android_ctor() {
     let _ = start();
 }
+
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod tests;
