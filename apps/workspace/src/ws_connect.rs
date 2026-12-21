@@ -652,7 +652,7 @@ fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) 
 }
 
 /// "Connect" on the servers sheet: the plan is made from what the sheets hold, and the first step runs.
-fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
+fn start(st: &mut ConnectUi, model: &Workspace, cmds: &mut Vec<Cmd>) {
     if st.page.is_none() {
         return;
     }
@@ -812,7 +812,7 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
         }
         ConnectAct::Way(way) => st.way = Some(way),
         ConnectAct::Target(target) => st.target = Some(target),
-        ConnectAct::Start => start(st, model, f, &mut cmds),
+        ConnectAct::Start => start(st, model, &mut cmds),
         ConnectAct::Again(step) => {
             if !st.busy {
                 run_from(st, f, step, &mut cmds);
@@ -906,7 +906,7 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
                 cmds.push(Cmd::Unfocus);
                 cmds.push(Cmd::Open(ConnectSheet::Target { page: page.clone() }));
             }
-            Some(ConnectSheet::Target { .. }) => start(st, model, f, &mut cmds),
+            Some(ConnectSheet::Target { .. }) => start(st, model, &mut cmds),
             _ => {}
         },
     }

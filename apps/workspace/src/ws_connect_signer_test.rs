@@ -59,6 +59,7 @@ fn pump(ws: &mut Ws, cmds: Vec<ws_connect::Cmd>, run: &mut Run) {
             }
             screen::Cmd::Copy(text) => run.copied.push(text),
             screen::Cmd::Out(Out::OpenUrl(url)) => run.opened_urls.push(url),
+            screen::Cmd::Out(Out::OpenUpdates) => crate::ws_host_fleet::open(ws),
             screen::Cmd::Out(Out::Job { work, .. }) => queue.push(work),
             screen::Cmd::Save | screen::Cmd::Log(..) | screen::Cmd::Notify(_) | screen::Cmd::Unfocus => {}
         }
