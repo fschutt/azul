@@ -3,6 +3,7 @@
 
 use std::{
     io::{self, BufRead, BufReader, Read},
+    path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
     thread::JoinHandle,
@@ -12,6 +13,7 @@ use std::{
 use crate::{
     engine::Line,
     host_panic::Watch,
+    leftover::Note,
     logs::{redact, Logs},
     sys,
 };
@@ -22,6 +24,8 @@ pub struct Spawned {
     readers: Vec<JoinHandle<()>>,
     /// The host panic of the engine, when the process is the engine.
     watch: Option<Watch>,
+    /// The process as it is written down for the next runner.
+    note: Option<Note>,
 }
 
 /// Reads a stream into the log, line by line. With `watch`, each line is looked at from its first character for the host panic of
@@ -75,10 +79,17 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
         let (logs, secrets, watch) = (Arc::clone(logs), secrets.to_vec(), watch.clone());
         readers.push(std::thread::spawn(move || pump(err, &logs, "app-err", &secrets, line_bytes, watch.as_ref())));
     }
-    Ok(Spawned { child, readers, watch })
+    Ok(Spawned { child, readers, watch, note: None })
 }
 
 impl Spawned {
+    /// Writes the process down in the folder of its version, so that the next runner ends it when this one goes without doing so.
+    #[must_use]
+    pub fn noted_in(mut self, run_dir: &Path) -> Spawned {
+        self.note = Note::write(run_dir, self.pid());
+        self
+    }
+
     #[must_use]
     pub fn pid(&self) -> u32 {
         self.child.id()
@@ -182,6 +193,7 @@ impl Drop for Spawned {
             self.kill();
             let _ = self.child.wait();
         }
+        self.note = None;
     }
 }
 
