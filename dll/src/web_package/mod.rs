@@ -20,6 +20,7 @@ pub mod target;
 
 use std::{
     collections::BTreeSet,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -119,7 +120,8 @@ fn start(target: &Target, stage: impl FnOnce() -> Stage) -> Result<(), String> {
         std::fs::write(&beside, site_file).map_err(|e| format!("{} cannot be written: {e}", beside.display()))?;
     }
     let signed = finish(target, &work, &site)?;
-    print!("{}", lines(target, &report, signed, (!is_the_persons).then_some(beside.as_path())));
+    // The file is written, also when nobody reads the lines any more.
+    let _ = std::io::stdout().write_all(lines(target, &report, signed, (!is_the_persons).then_some(beside.as_path())).as_bytes());
     Ok(())
 }
 

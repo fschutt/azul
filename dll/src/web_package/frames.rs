@@ -97,7 +97,7 @@ impl Stage {
         if let Some(fonts) = &self.font_manager {
             window.share_registered_fonts(&fonts.registered_fonts);
         }
-        window.regenerate_layout_inner()?;
+        let _ = window.regenerate_layout_inner()?;
         Ok(window)
     }
 }

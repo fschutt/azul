@@ -252,7 +252,8 @@ pub fn style_of(dom: &StyledDom, id: NodeId, parent: Option<&Style>, fonts: &mut
     if has_states(cache, node, index) {
         for (name, state) in states(&rest) {
             let changed = difference(&whole, &declarations(cache, node, id, &state, fonts));
-            let changed: Style = changed.into_iter().filter(|(name, _)| *name != "display").collect();
+            // The display that was added above is no change of the app.
+            let changed: Style = changed.into_iter().filter(|(name, value)| !(*name == "display" && value == "unset")).collect();
             if !changed.is_empty() {
                 states_of_it.push((name, changed));
             }
