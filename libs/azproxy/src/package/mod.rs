@@ -179,14 +179,25 @@ struct Scanned {
     stopped: bool,
 }
 
+/// Whether a file starts like a database of SQLite.
+fn is_sqlite(mut open: impl std::io::Read) -> bool {
+    let mut start = [0u8; 16];
+    open.read_exact(&mut start).is_ok() && &start == b"SQLite format 3\0"
+}
+
 /// The secrets of the working tree, the overlay and the history. `stock` says of a finding that it is in code that is not the owner's: it
 /// is shown and does not count.
 fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, stock: &dyn Fn(&Finding) -> bool, warnings: &mut Vec<String>) -> Scanned {
     let cap = request.scan.capped().max_findings;
     let mut scanned = Scanned { findings: Vec::new(), history: None, millis: 0, marks_only: Vec::new(), stopped: false };
     let (mut live, mut others) = (0usize, 0usize);
+    let mut databases: Vec<&str> = Vec::new();
     'files: for source in std::iter::once(tree).chain(overlay) {
         for file in &source.files {
+            // The build leaves out `*.sqlite` by itself.
+            if !file.path.ends_with(".sqlite") && !frameworks::stays_here(&file.path) && source.open(&file.path).is_some_and(|open| is_sqlite(open)) {
+                databases.push(&file.path);
+            }
             let found = match source.read(&file.path) {
                 Some(bytes) => {
                     if secrets::has_marks_only(&file.path, &bytes) {
@@ -216,6 +227,9 @@ fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, stoc
                 break 'files;
             }
         }
+    }
+    if !databases.is_empty() {
+        warnings.push(format!("{} SQLite databases are in the build with all their rows, and a visitor can load one unless its folder is closed: {}{}", databases.len(), databases.iter().take(8).copied().collect::<Vec<_>>().join(", "), if databases.len() > 8 { ", ..." } else { "" }));
     }
     if others > cap {
         warnings.push(format!("{others} places look like a secret and are none; {cap} of them are listed"));

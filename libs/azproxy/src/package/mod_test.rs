@@ -166,6 +166,14 @@ fn a_repository_that_is_no_php_site_is_refused_with_the_templates() {
     assert_eq!(outcome.refusals[0].code, "pkg-not-php");
 }
 
+#[test]
+fn a_database_in_the_build_is_named() {
+    let repo = fixture("pkg-repo-sqlite", &[("index.php", "<?php echo 1;"), ("data/store.db", "SQLite format 3\0rows"), ("data/notes.db", "text"), ("data/a.sqlite", "SQLite format 3\0rows")]);
+    let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
+    let said: Vec<&String> = outcome.warnings.iter().filter(|line| line.contains("SQLite")).collect();
+    assert!(said.len() == 1 && said[0].starts_with("1 SQLite") && said[0].ends_with(": data/store.db"), "{said:?}");
+}
+
 /// The names in a finished file, and whether any entry holds `value`.
 fn entries_of(file: &Path) -> Vec<String> {
     let source = azlin_sdt::source::FileSource::open(file).unwrap();

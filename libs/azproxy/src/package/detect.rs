@@ -298,7 +298,16 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         found.app_root = dir;
     } else if tree.ending(".php", &["vendor/"]).next().is_some() {
         found.framework = Framework::RawPhp;
-        found.app_root = above.or_else(|| ["index.php", "index.html", "index.htm"].iter().filter_map(|page| shallowest(tree, page)).min_by_key(|dir| (dir.matches('/').count(), dir.len())).filter(|dir| !dir.is_empty() || !tree.has("index.php")).or_else(|| shallowest(tree, "index.php"))).unwrap_or_default();
+        // Rules in the top folder: that is what the old server served, whatever its start page is called (`DirectoryIndex start.php`).
+        let ruled = || (tree.has(".htaccess") && is_page_folder(tree, "")).then(String::new);
+        let started = || ["index.php", "index.html", "index.htm"].iter().filter_map(|page| shallowest(tree, page)).min_by_key(|dir| (dir.matches('/').count(), dir.len()));
+        found.app_root = above.or_else(ruled).or_else(started).unwrap_or_default();
+        let served = under(&found.app_root, "");
+        let mut outside = tree.files.iter().filter(|file| !file.path.starts_with(&served) && is_page(&file.path) && !file.path.contains("vendor/") && !file.path.contains("node_modules/")).map(|file| file.path.as_str());
+        if let Some(first) = outside.next() {
+            let text = format!("{} pages lie outside {served} and are not in the build: {first}", outside.count() + 1);
+            found.facts.push(Fact { code: "php-pages-outside", text });
+        }
     } else if let Some(dir) = shallowest(tree, "package.json") {
         let tool = json_of(tree, &under(&dir, "package.json")).map_or("npm", |package| {
             ["astro", "next", "@sveltejs/kit", "gatsby", "@remix-run/react", "@angular/core", "vite"]
@@ -317,6 +326,16 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         composer_facts(tree, &mut found);
     }
     found
+}
+
+/// Whether a file is one that a visitor opens as a page.
+fn is_page(path: &str) -> bool {
+    [".php", ".html", ".htm"].iter().any(|end| path.ends_with(end))
+}
+
+/// Whether a page lies in the folder itself.
+fn is_page_folder(tree: &Tree, dir: &str) -> bool {
+    tree.files.iter().any(|file| walk::parent(&file.path) == dir && is_page(&file.path))
 }
 
 /// The topmost folder above `dir` that has a start page of its own.

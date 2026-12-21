@@ -292,7 +292,8 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         for (kind, class, span) in pieces(line, limits.max_line_bytes, browser, binary).into_iter().chain(calls.iter().filter(|(start, _)| (line_start..offset).contains(start)).map(|&(start, end)| ("db-password", Class::Live, (end <= line_start + line.len()).then(|| (start - line_start, end - line_start))))) {
             let text = span.map_or(&b""[..], |(start, end)| &line[start..end]);
             // A program for the browser that a tool made has long lines, and `settings.min.js` is the page of the settings.
-            let code = program && (!settings || (browser && line.len() > 1000));
+            let made = browser && line.len() > 1000;
+            let code = program && (!settings || made);
             if program && BY_NAME.contains(&kind) && span.is_some_and(|(start, _)| is_no_text(line, start, text)) {
                 continue;
             }
@@ -301,7 +302,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
             }
             // In a file of settings only a type is no password.
             let a_type = program && BY_NAME.contains(&kind) && TYPE_WORDS.contains(&String::from_utf8_lossy(text).as_ref());
-            let is_word = class == Class::Live && span.is_some() && (((a_type || (code && is_word_of_code(kind, text, browser))) && !*account.get_or_insert_with(|| names_account(line))) || (translates && BY_NAME.contains(&kind) && !text.iter().any(u8::is_ascii_digit)));
+            let is_word = class == Class::Live && span.is_some() && (((a_type || (code && is_word_of_code(kind, text, browser))) && !*account.get_or_insert_with(|| names_account(line))) || ((translates || made) && BY_NAME.contains(&kind) && !text.iter().any(u8::is_ascii_digit)));
             let class = if is_word { Class::Listed } else { class };
             if let (Some(values), Some((start, end)), Class::Live) = (values.as_deref_mut(), span, class) {
                 values.keep(&line[start..end], format!("{path}:{}", at + 1), limits.max_findings);
