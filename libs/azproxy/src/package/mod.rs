@@ -388,6 +388,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             if !has_relay {
                 sdt_text.extend_from_slice(sdtwrite::relay_toml(outcome.sql).as_bytes());
             }
+            sdt_text = sdtwrite::for_relay(&String::from_utf8_lossy(&sdt_text)).into_bytes();
         }
         write(&build_dir.join("sdt.toml"), &sdt_text)?;
         let rewrite = outcome.sql == SqlMode::Handles;

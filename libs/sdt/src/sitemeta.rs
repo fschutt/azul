@@ -777,6 +777,17 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
     let table = tomlite::parse(text).map_err(|error| SdtError::input("sdt-toml-syntax", format!("sdt.toml line {}: {}", error.line, error.what)))?;
     let mut keys: Vec<(&str, &str)> = ROOT_KEYS.to_vec();
     keys.push(FILES_KEY);
+    // Before the names of the tables are looked at: a file for a newer program may have one this program does not know, and "update" is
+    // the sentence that helps then.
+    if let Some(entry) = table.entry("min_azproxy") {
+        let wanted = match &entry.value {
+            Value::Str(text) => version_of(text).map(|version| (text, version)),
+            _ => None,
+        };
+        if let Some((text, _)) = wanted.filter(|(_, version)| *version > version_of(&options.program_version).unwrap_or((0, 0, 0))) {
+            return Err(problem("sdt-toml-version", "", entry.line, format!("min_azproxy = {text:?} asks for a newer azproxy than {}: azproxy update", options.program_version)));
+        }
+    }
     let root = Rd::new(&table, "", &keys)?;
     let marker_line = u32::try_from(text.lines().position(|line| line == MARKER).map_or(0, |at| at + 1)).unwrap_or(0);
     match options.mode {

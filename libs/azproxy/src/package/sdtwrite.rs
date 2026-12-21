@@ -261,6 +261,24 @@ pub fn relay_toml(sql: super::SqlMode) -> String {
     )
 }
 
+/// The first azproxy that reads the table `[relay]`: a file that has it is for no older one.
+pub static RELAY_SINCE: &str = "0.3.0";
+
+/// `text` with `min_azproxy` raised to [`RELAY_SINCE`], or added at the top when it has none. A higher one stays.
+#[must_use]
+pub fn for_relay(text: &str) -> String {
+    let is_min = |line: &str| line.split_once('=').is_some_and(|(key, _)| key.trim() == "min_azproxy");
+    // Only the lines above the first table are the keys of the file itself.
+    let top = text.lines().take_while(|line| !line.trim_start().starts_with('['));
+    let have = top.clone().find(|line| is_min(line)).and_then(|line| line.split('"').nth(1)).map(str::to_string);
+    let numbers = |version: &str| version.split('.').map(|part| part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    match have {
+        Some(have) if numbers(&have) >= numbers(RELAY_SINCE) => text.to_string(),
+        Some(have) => text.replacen(&format!("min_azproxy = \"{have}\""), &format!("min_azproxy = \"{RELAY_SINCE}\""), 1),
+        None => format!("min_azproxy = \"{RELAY_SINCE}\"\n{text}"),
+    }
+}
+
 #[cfg(test)]
 #[path = "sdtwrite_test.rs"]
 mod tests;

@@ -602,3 +602,9 @@ fn the_browser_check_keys_are_read_in_the_folder_and_refused_in_a_built_file() {
     let meta = parse(&format!("{stripped}{tail}"), &built_options, &Limits::default()).unwrap();
     assert!(meta.package.browser_check, "a built file has the default, and the pages already hold the check or not");
 }
+
+#[test]
+fn a_file_for_a_newer_program_says_update_and_not_that_a_table_is_unknown() {
+    let text = site("", "").replace("0.2.0", "0.9.0") + "\n[a_table_of_the_future]\nx = 1\n";
+    refused(&text, "sdt-toml-version", "asks for a newer azproxy than 0.2.0: azproxy update");
+}
