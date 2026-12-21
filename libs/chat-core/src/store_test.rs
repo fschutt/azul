@@ -139,3 +139,17 @@ fn segment_names_count_in_eight_digits() {
     assert_eq!(segment_seq("7.seg"), None);
     assert_eq!(segment_seq("00000007.tmp"), None);
 }
+
+#[test]
+fn what_has_not_been_sent_is_known_after_a_restart_and_a_cut_file_is_none() {
+    let dir = TempDir::create();
+    let store = Store::open(&dir.0, key(), "dev-a").unwrap();
+    assert!(store.read_unsent().is_empty(), "no file yet");
+    let unsent = BTreeMap::from([(ROOM.to_string(), vec!["m0001".to_string(), "m0002".to_string()])]);
+    store.write_unsent(&unsent).unwrap();
+    let again = Store::open(&dir.0, key(), "dev-a").unwrap();
+    assert_eq!(again.read_unsent(), unsent);
+    assert!(again.rooms().is_empty(), "the file is no conversation");
+    std::fs::write(dir.0.join("chat").join("unsent.sealed"), b"cut").unwrap();
+    assert!(again.read_unsent().is_empty());
+}

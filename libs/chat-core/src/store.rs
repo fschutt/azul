@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! <root>/chat/spaces.sealed                      the index of the spaces, sealed
+//! <root>/chat/unsent.sealed                      the ids of the records that have not left this device yet, sealed
 //! <root>/chat/<room>/<writer>/<seq>.seg          up to 200 records, sealed; <seq> counts per writer, 8 digits
 //! ```
 //!
@@ -272,6 +273,28 @@ impl Store {
         let json = serde_json::to_vec(index).map_err(|e| StoreError::Json(e.to_string()))?;
         let bytes = seal::seal(&self.key, "chat/spaces", &json)?;
         write_whole(&self.index_path(), &bytes)
+    }
+
+    // ---- what has not been sent ----
+
+    fn unsent_path(&self) -> PathBuf {
+        self.chat_dir().join("unsent.sealed")
+    }
+
+    /// The ids of the records that had not left this device, by room; none when the file is not there or does not read.
+    pub fn read_unsent(&self) -> BTreeMap<String, Vec<String>> {
+        fs::read(self.unsent_path())
+            .ok()
+            .and_then(|bytes| seal::open(&self.key, "chat/unsent", &bytes).ok())
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keeps the ids of the records that have not left this device (their text is in the segments).
+    pub fn write_unsent(&self, unsent: &BTreeMap<String, Vec<String>>) -> Result<(), StoreError> {
+        let json = serde_json::to_vec(unsent).map_err(|e| StoreError::Json(e.to_string()))?;
+        let bytes = seal::seal(&self.key, "chat/unsent", &json)?;
+        write_whole(&self.unsent_path(), &bytes)
     }
 }
 
