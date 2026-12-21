@@ -19,15 +19,15 @@ use crate::stalwart_plan::POSTMASTER;
 #[must_use]
 pub(crate) fn group_line(domain: &str) -> serde_json::Value {
     serde_json::json!({
-        "@type": "upsert", "object": "Account", "matchOn": ["name"],
+        "@type": "upsert", "object": "Account", "matchOn": ["name", "domainId"],
         "value": { "grp-postmaster": { "@type": "Group", "name": POSTMASTER, "domainId": domain } },
     })
 }
 
-/// The question both parts ask: the names of the accounts, as the tool prints them (one JSON object
-/// per line). `ACCOUNTS` is set when the tool answered.
-const ASK: &str = "ACCOUNTS=$(cli query Account --json --fields name 2>/dev/null) && ASKED=1 || ASKED=0\n\
-                    HAS=0; if printf '%s\\n' \"$ACCOUNTS\" | grep -q '\"name\": *\"postmaster\"'; then HAS=1; fi\n";
+/// The question both parts ask: the addresses of the accounts, as the tool prints them (one JSON object
+/// per line). `ACCOUNTS` is set when the tool answered. The group of another domain is not the one of this domain.
+const ASK: &str = "ACCOUNTS=$(cli query Account --json --fields emailAddress 2>/dev/null) && ASKED=1 || ASKED=0\n\
+                    HAS=0; if printf '%s\\n' \"$ACCOUNTS\" | grep -qF \"\\\"postmaster@$DOMAIN\\\"\"; then HAS=1; fi\n";
 
 /// The look: a line of drift when the tool answered and the group is not in the answer.
 #[must_use]

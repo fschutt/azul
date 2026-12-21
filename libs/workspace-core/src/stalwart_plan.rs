@@ -790,14 +790,16 @@ pub fn config_plan(spec: &Spec, with_certificate: bool) -> String {
 /// The local part of the address the reports and the notes of other servers go to.
 pub const POSTMASTER: &str = "postmaster";
 
-/// The plan that adds one mailbox to the domain with the id `domain_id`. With no `password` the
+/// The plan that adds one mailbox to the domain with the id `domain_id`. An account is the same one only when its name AND its domain are
+/// the same: matched by the name alone, a new `anna@second.example` took `anna@first.example` over, with a new password (seen on a real
+/// 1.3.2). With no `password` the
 /// server makes one ([`mailbox_script`] puts it in and prints it once); with one, it is the one
 /// the user typed.
 #[must_use]
 pub fn mailbox_plan(local_part: &str, domain_id: &str, password: Option<&Secret>) -> String {
     let secret = password.map_or(PASSWORD_PLACEHOLDER, Secret::expose);
     let line = serde_json::json!({
-        "@type": "upsert", "object": "Account", "matchOn": ["name"],
+        "@type": "upsert", "object": "Account", "matchOn": ["name", "domainId"],
         "value": { format!("usr-{local_part}"): {
             "@type": "User", "name": local_part, "domainId": domain_id,
             "credentials": { "0": { "@type": "Password", "secret": secret } },

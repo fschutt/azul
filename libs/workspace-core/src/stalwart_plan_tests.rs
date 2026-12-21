@@ -339,7 +339,7 @@ fn a_mailbox_plan_holds_the_password_once_and_for_the_given_domain_id() {
     let account = &parsed[0]["value"]["usr-anna"];
     assert_eq!((account["name"].as_str(), account["domainId"].as_str()), (Some("anna"), Some("b")));
     assert_eq!(account["credentials"]["0"]["secret"], "a password with \"quotes\" and 'ticks'");
-    assert_eq!(parsed[0]["matchOn"], serde_json::json!(["name"]));
+    assert_eq!(parsed[0]["matchOn"], serde_json::json!(["name", "domainId"]), "anna at another domain is another mailbox");
     let script = mailbox_script(&plan).unwrap();
     assert!(script.contains("cli apply --file"));
     assert!(script.contains(&plan));
