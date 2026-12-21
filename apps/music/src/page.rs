@@ -153,7 +153,6 @@ pub struct Catalog {
 }
 
 impl Catalog {
-
     #[must_use]
     pub fn of(library: &Library) -> Catalog {
         Catalog {
