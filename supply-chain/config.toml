@@ -104,6 +104,11 @@ criteria = "safe-to-deploy"
 version = "0.11.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.aes-kw]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.agg-rust-azul]]
 version = "1.1.5"
 criteria = "safe-to-deploy"
@@ -216,6 +221,11 @@ criteria = "safe-to-deploy"
 [[exemptions.argon2]]
 version = "0.5.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.argon2]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.aristo]]
 version = "0.4.1"
@@ -402,6 +412,16 @@ criteria = "safe-to-deploy"
 version = "0.6.9"
 criteria = "safe-to-deploy"
 
+[[exemptions.bitfields]]
+version = "3.2.4"
+criteria = "safe-to-deploy"
+notes = "bit fields of rPGP (AzMail). build.rs read: it does nothing unless UPDATE_DOCS is set."
+
+[[exemptions.bitfields-impl]]
+version = "3.2.4"
+criteria = "safe-to-deploy"
+notes = "the proc macro of bitfields (rPGP, AzMail). Searched for file, network, process and environment use: none. Not read in full."
+
 [[exemptions.bitflags]]
 version = "2.13.2"
 criteria = "safe-to-deploy"
@@ -421,6 +441,11 @@ criteria = "safe-to-deploy"
 [[exemptions.blake2]]
 version = "0.10.6"
 criteria = "safe-to-deploy"
+
+[[exemptions.blake2]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.blake3]]
 version = "1.8.7"
@@ -466,6 +491,16 @@ criteria = "safe-to-run"
 version = "1.8.1"
 criteria = "safe-to-run"
 
+[[exemptions.bp256]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
+[[exemptions.bp384]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.branches]]
 version = "0.4.6"
 criteria = "safe-to-deploy"
@@ -481,6 +516,11 @@ criteria = "safe-to-deploy"
 [[exemptions.bstr]]
 version = "1.14.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.buffer-redux]]
+version = "2.0.0"
+criteria = "safe-to-deploy"
+notes = "buffered reader of rPGP (AzMail), by the author of rPGP. Not read."
 
 [[exemptions.bufstream]]
 version = "0.1.4"
@@ -544,6 +584,11 @@ notes = "Reads old .xls, .xlsb and OpenDocument .ods spreadsheets for AzSheets (
 version = "0.2.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.camellia]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.cargo-license]]
 version = "0.7.0"
 criteria = "safe-to-deploy"
@@ -582,6 +627,11 @@ criteria = "safe-to-deploy"
 version = "0.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.cast5]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.cbc]]
 version = "0.1.2"
 criteria = "safe-to-deploy"
@@ -601,6 +651,11 @@ criteria = "safe-to-deploy"
 [[exemptions.cesu8]]
 version = "1.1.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.cfb-mode]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.cfg-if]]
 version = "0.1.10"
@@ -690,6 +745,11 @@ criteria = "safe-to-deploy"
 [[exemptions.clru]]
 version = "0.6.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.cmac]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.cmake]]
 version = "0.1.58"
@@ -1152,6 +1212,11 @@ criteria = "safe-to-deploy"
 version = "0.2.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.dbl]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.debug_unsafe]]
 version = "0.1.4"
 criteria = "safe-to-deploy"
@@ -1292,6 +1357,11 @@ criteria = "safe-to-deploy"
 version = "2.0.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.dsa]]
+version = "0.7.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.dyn-clone]]
 version = "1.0.20"
 criteria = "safe-to-deploy"
@@ -1306,6 +1376,11 @@ notes = "embedded engine, 2026-12-16, owner go"
 version = "5.1.0"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.eax]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.ecb]]
 version = "0.1.2"
@@ -1335,6 +1410,16 @@ criteria = "safe-to-deploy"
 [[exemptions.ed25519-dalek]]
 version = "3.0.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.ed448]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
+[[exemptions.ed448-goldilocks]]
+version = "0.14.0-pre.15"
+criteria = "safe-to-deploy"
+notes = "curve 448 of rPGP (AzMail), a pre-release that rPGP names. azlin-mail-crypt lets no key of this curve through to it. Not read."
 
 [[exemptions.educe]]
 version = "0.5.11"
@@ -1661,6 +1746,11 @@ criteria = "safe-to-deploy"
 [[exemptions.getrandom]]
 version = "0.3.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.getset]]
+version = "0.1.7"
+criteria = "safe-to-deploy"
+notes = "derive of getters used by bitfields-impl at build time (rPGP, AzMail). Held at 0.1.7. Searched for file, network, process and environment use: none. Not read in full."
 
 [[exemptions.ghash]]
 version = "0.5.1"
@@ -1997,6 +2087,11 @@ version = "0.2.2"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
+[[exemptions.hash2curve]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.hash32]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
@@ -2285,6 +2380,11 @@ version = "2.3.0"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
+[[exemptions.idea]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.identity-hash]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -2503,6 +2603,11 @@ criteria = "safe-to-deploy"
 [[exemptions.js-sys]]
 version = "0.3.107"
 criteria = "safe-to-deploy"
+
+[[exemptions.k256]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.keccak]]
 version = "0.2.2"
@@ -3271,6 +3376,11 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.ocb3]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.office-crypto]]
 version = "0.4.0"
 criteria = "safe-to-deploy"
@@ -3474,6 +3584,11 @@ criteria = "safe-to-deploy"
 version = "0.14.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.p521]]
+version = "0.14.1"
+criteria = "safe-to-deploy"
+notes = "NIST P-521 of rPGP (AzMail). Published 2026-12-10 for RUSTSEC-2026-0662, approved by the owner in cooldown-approved.toml. All files equal the tagged commit 42d76c29f2. Not read."
+
 [[exemptions.pack1]]
 version = "1.1.0"
 criteria = "safe-to-deploy"
@@ -3516,6 +3631,11 @@ criteria = "safe-to-deploy"
 [[exemptions.password-hash]]
 version = "0.5.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.password-hash]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.paste]]
 version = "1.0.15"
@@ -3578,9 +3698,19 @@ version = "0.8.3"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
+[[exemptions.pgp]]
+version = "0.23.0"
+criteria = "safe-to-deploy"
+notes = "rPGP, the OpenPGP library of AzMail behind azlin-mail-crypt (default features off). Published 2026-12-19, approved by the owner in cooldown-approved.toml. All files equal the tagged commit a9380e72c2; read in part (keys, signatures, message reader and builder, passphrases)."
+
 [[exemptions.pharos]]
 version = "0.5.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.phc]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.phf]]
 version = "0.12.1"
@@ -4119,6 +4249,11 @@ criteria = "safe-to-deploy"
 version = "0.17.14"
 criteria = "safe-to-deploy"
 
+[[exemptions.ripemd]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
+
 [[exemptions.rkyv]]
 version = "0.8.18"
 criteria = "safe-to-deploy"
@@ -4439,6 +4574,11 @@ criteria = "safe-to-deploy"
 version = "0.11.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.sha1-checked]]
+version = "0.11.0-rc.0"
+criteria = "safe-to-deploy"
+notes = "SHA-1 with collision detection of rPGP (AzMail), a pre-release that rPGP names: fingerprints of version 4 keys, the check sum of locked secret keys. Not read."
+
 [[exemptions.sha1dc]]
 version = "0.1.5"
 criteria = "safe-to-deploy"
@@ -4556,6 +4696,16 @@ notes = "small-string type that acto (swarm-discovery) names its actors with; no
 version = "0.14.0"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.snafu]]
+version = "0.9.2"
+criteria = "safe-to-deploy"
+notes = "error type of rPGP (AzMail). Not read."
+
+[[exemptions.snafu-derive]]
+version = "0.9.2"
+criteria = "safe-to-deploy"
+notes = "the proc macro of snafu (rPGP, AzMail). Searched for file, network, process and environment use: none. Not read in full."
 
 [[exemptions.sntrup-kem]]
 version = "0.1.0-rc.0"
@@ -5081,6 +5231,11 @@ criteria = "safe-to-deploy"
 [[exemptions.turso_sdk_kit_macros]]
 version = "0.7.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.twofish]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.twox-hash]]
 version = "2.1.5"
@@ -5703,6 +5858,11 @@ criteria = "safe-to-deploy"
 [[exemptions.x25519-dalek]]
 version = "3.0.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.x448]]
+version = "0.14.0-pre.12"
+criteria = "safe-to-deploy"
+notes = "curve 448 of rPGP (AzMail), a pre-release that rPGP names. azlin-mail-crypt lets no key of this curve through to it. Not read."
 
 [[exemptions.xattr]]
 version = "1.7.0"

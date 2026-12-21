@@ -1,0 +1,42 @@
+[package]
+name = "azlin-mail-crypt"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The end-to-end encryption of AzMail without azul types: PGP/MIME and inline PGP read and
+    written, header protection, Autocrypt, WKD, the contacts' keys with trust on first use, the own
+    keys behind the system keyring, the recovery file. The library that does the OpenPGP work sits
+    behind `engine::Engine` (plain bytes in, plain bytes out). No clock, no global state, no unsafe.
+"""
+publish = false
+
+[dependencies]
+# The primitives beside the OpenPGP library (the hash of a WKD address, the look at a public key,
+# recovery codes, the seal of a key file): azlin-crypto's roles, never a primitive crate.
+azlin-crypto = { path = "../crypto", features = ["rsa-blinding"] }
+# The keyring as every Azlin app sees it (`keyring::KeyringStore`).
+azlin-storage = { path = "../storage" }
+# OpenPGP (rPGP), behind `engine::Engine` (engine_rpgp.rs is the only file that names it). Exact pin; no default
+# features: no bzip2, no post-quantum drafts.
+pgp = { version = "=0.23.0", default-features = false }
+# The random source rPGP takes is a trait of rand 0.10 / rand_core 0.10; the bytes come from the caller's `azul_crypto::Rng`.
+rand_core = { version = "0.10", default-features = false }
+zeroize = { version = "1.8", features = ["alloc"] }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+# `fake::FakeEngine`, an engine without any cryptography, for the tests of AzMail. Named in
+# `[dev-dependencies]` tables only (azlin-srcgate's fake_engine_gate refuses it anywhere else).
+testing = []
+
+[dev-dependencies]
+# The keyring of the tests is a map of the process.
+azlin-storage = { path = "../storage", features = ["testing"] }
+
+[lib]
+name = "azmail_crypt"
+path = "src/lib.rs"

@@ -93,6 +93,7 @@ members = [
     "apps/mail", # AzMail: IMAP sync to files (mail/<folder>/...), folder and message view
     "libs/localai", # azlin-localai: the on-device AI layer without azul types (model catalog and store, limits, Kev layout, mail sorter, meeting summary)
     "libs/mail-core", # azlin-mail-core: AzMail's mail logic without azul types (accounts, folders, the store, the Azlin drive's layout, sending, DKIM), shared with the Azlin Bridge
+    "libs/mail-crypt", # azlin-mail-crypt: the end-to-end encryption of AzMail without azul types (PGP/MIME, header protection, Autocrypt, WKD, the contacts' keys; the OpenPGP library behind an engine trait)
     "apps/bridge", # azul-bridge: the Azlin Bridge, IMAP / SMTP submission / WebDAV on 127.0.0.1 over the drive (headless, no libazul)
     "libs/appkit-config", # azlin-appkit-config: the part of azlin-appkit without a window and without libazul (the shared config file, the anchors, the data layout, the switches, the phrases); azlin-cloud-kit links it, so libazul can contain the storage engine
     "libs/appkit", # azlin-appkit: the shared app skeleton (switches, data layout, settings, shortcuts, About, file jobs)
