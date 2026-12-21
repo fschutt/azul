@@ -354,7 +354,7 @@ fn the_link_is_on_the_sheet_with_a_qr_code_and_a_copy_button_until_the_sheet_is_
     assert_ids(&dom, &["workspace-preview-link-0", "workspace-preview-copy-0", "workspace-sheet-close"], &["workspace-preview-link-1"]);
     let said = said_on(&dom);
     assert!(said.contains("https://www.example.org/?azp-preview="), "the link is on the sheet");
-    assert!(said.contains("not again"));
+    assert!(said.contains("shown once"));
     let url = ws.deploy_ui.shown[0].url.to_string();
     assert!(qr(&url).is_some(), "the QR code fits");
     ws.close_sheet();

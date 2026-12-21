@@ -135,7 +135,7 @@ fn with_one_network_the_tab_is_replaced_by_a_hint_that_tells_how_to_make_another
     let m = manager(Section::Runners);
     let dom = hint(&m.ws, &app(), NetworkKind::Runners).expect("one network of runners: the hint");
     assert_ids(&dom, &["workspace-networks-hint-runners", "workspace-networks-hint-runners-new"], &[]);
-    assert!(said_on(&dom).contains("runners build as one group"));
+    assert!(said_on(&dom).contains("keeps some runners apart"));
     assert!(hint(&m.ws, &app(), NetworkKind::Pages).is_none(), "two networks of pages: the tab is there");
 }
 

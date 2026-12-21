@@ -828,7 +828,7 @@ mod tests {
             "{welcome}"
         );
         assert!(
-            welcome.contains("updates are not available in this build"),
+            welcome.contains("has no update signing key"),
             "{welcome}"
         );
         m.wizard.step = Step::Ready;

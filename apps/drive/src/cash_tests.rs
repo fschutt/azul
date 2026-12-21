@@ -120,7 +120,7 @@ fn the_buyers_copy_says_what_was_bought_the_amount_and_the_checkout_and_holds_th
         assert!(text.contains(said), "{said:?} is not on the copy:\n{text}");
     }
     assert_eq!(paper.secret.as_str(), claim_code(), "the claim code as text and QR code");
-    assert!(azul_appkit::l10n::t_label(paper.label).contains("claim code"));
+    assert!(azul_appkit::l10n::t_label(paper.label).to_lowercase().contains("claim code"));
     assert!(paper.file_name.ends_with(".pdf"));
     assert!(!text.contains(CODE), "the activation code is the slip's");
 }

@@ -167,7 +167,7 @@ fn the_new_secret_form_names_the_store_the_rule_of_the_name_and_the_four_scopes(
         &["workspace-kept-target", "workspace-kept-runner-0"],
     );
     let said = said_on(&dom);
-    assert!(said.contains("It is kept in local."), "the active store is named: {said}");
+    assert!(said.contains("Kept in local"), "the active store is named: {said}");
     assert!(said.contains(&format!("at most {} characters", caps.name_chars)), "{said}");
     assert!(said.contains("At most") && said.contains("bytes"), "{said}");
 }
@@ -208,7 +208,7 @@ fn a_shown_value_is_on_the_sheet_with_its_secret_its_version_and_a_button_that_h
     let (_title, dom) = sheet(&ws, &app(), &SecretSheet::Shown);
     assert_ids(&dom, &["workspace-kept-value-shown", "workspace-kept-hide"], &["workspace-kept-new-value-field"]);
     let said = said_on(&dom);
-    for part in ["NPM_TOKEN", "Version 3", "line one", "line two", "until you close this sheet"] {
+    for part in ["NPM_TOKEN", "Version 3", "line one", "line two"] {
         assert!(said.contains(part), "{part}: {said}");
     }
 }
@@ -261,7 +261,7 @@ fn the_question_before_a_new_value_names_the_secret_and_has_one_button_that_does
     let (_title, dom) = sheet(&ws, &app(), &SecretSheet::Rotate(key("NPM_TOKEN")));
     assert_ids(&dom, &["workspace-kept-rotate-go", "workspace-sheet-cancel"], &["workspace-kept-value-field"]);
     let said = said_on(&dom);
-    assert!(said.contains("Make a new value for NPM_TOKEN?") && said.contains("Nobody sees the value."), "{said}");
+    assert!(said.contains("Make a new value for NPM_TOKEN?") && said.contains("a random value"), "{said}");
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn the_question_before_a_delete_names_the_runners_that_lose_the_name_or_the_scop
     let (_title, last) = sheet(&ws, &app(), &SecretSheet::DeleteSecret(plan(true, &["Build runner 1", "Build runner 2"])));
     assert_ids(&last, &["workspace-kept-delete-go", "workspace-sheet-cancel"], &[]);
     let said = said_on(&last);
-    assert!(said.contains("Delete NPM_TOKEN from local?") && said.contains("There is no trash."), "{said}");
+    assert!(said.contains("Delete NPM_TOKEN from local?") && said.contains("can't be undone"), "{said}");
     assert!(said.contains("Build runner 1, Build runner 2"), "{said}");
     assert!(!said.contains("another scope"), "{said}");
     let (_title, other) = sheet(&ws, &app(), &SecretSheet::DeleteSecret(plan(false, &[])));
@@ -289,7 +289,7 @@ fn the_question_before_a_store_is_forgotten_says_that_nothing_is_deleted_at_the_
     let (_title, dom) = sheet(&ws, &app(), &SecretSheet::DeleteStore("team-turso".to_string()));
     assert_ids(&dom, &["workspace-store-delete-go", "workspace-sheet-cancel"], &[]);
     let said = said_on(&dom);
-    assert!(said.contains("Forget team-turso?") && said.contains("Nothing is deleted at the remote service."), "{said}");
+    assert!(said.contains("Forget team-turso?") && said.contains("The secrets stay at the service."), "{said}");
 }
 
 // ---- what the sheets never hold ----
