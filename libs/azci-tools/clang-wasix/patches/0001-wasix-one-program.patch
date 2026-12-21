@@ -2,6 +2,7 @@ LLVM 23.1.7 for WASIX: clang, lld and the binary tools as one program of a packa
 - bit.h, Signals.inc, Path.inc: WASIX has <endian.h>, no <dlfcn.h>, no record locks, and one kind of file system.
 - Path.inc: the program is /clang/bin/llvm, because argv[0] may be a path of the host or a command in /bin.
 - llvm-driver.cpp: the first argument --azci-tool=NAME names the tool, for the commands of the package.
+- clang/Support/Compiler.h: CLANG_ABI is missing for wasm: the header asks for __WASM__, and the compilers define __wasm__.
 - WebAssembly.cpp: the linker is started as "/clang/bin/llvm wasm-ld".
 
 diff --git a/clang/lib/Driver/ToolChains/WebAssembly.cpp b/clang/lib/Driver/ToolChains/WebAssembly.cpp
@@ -122,3 +123,16 @@ index 3ac23d6..af29bff 100644
      defined(__Fuchsia__) || defined(__EMSCRIPTEN__) || defined(__NetBSD__) ||  \
      defined(__OpenBSD__) || defined(__DragonFly__) || defined(__managarm__)
  #include <endian.h>
+diff --git a/clang/include/clang/Support/Compiler.h b/clang/include/clang/Support/Compiler.h
+index d7f7a0b..6c3c37f 100644
+--- a/clang/include/clang/Support/Compiler.h
++++ b/clang/include/clang/Support/Compiler.h
+@@ -62,7 +62,7 @@
+ #define CLANG_ABI_EXPORT LLVM_ATTRIBUTE_VISIBILITY_DEFAULT
+ #define CLANG_TEMPLATE_ABI LLVM_ATTRIBUTE_VISIBILITY_DEFAULT
+ #define CLANG_EXPORT_TEMPLATE
+-#elif defined(__MACH__) || defined(__WASM__) || defined(__EMSCRIPTEN__)
++#elif defined(__MACH__) || defined(__WASM__) || defined(__EMSCRIPTEN__) || defined(__wasm__)
+ #define CLANG_ABI LLVM_ATTRIBUTE_VISIBILITY_DEFAULT
+ #define CLANG_ABI_EXPORT LLVM_ATTRIBUTE_VISIBILITY_DEFAULT
+ #define CLANG_TEMPLATE_ABI

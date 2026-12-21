@@ -4698,7 +4698,7 @@
       "patches": [
         {
           "file": "libs/azci-tools/clang-wasix/patches/0001-wasix-one-program.patch",
-          "sha384": "e70308f4cf6ac4d1b9aa71f17dc1bb915eb3e62737139484a20db77311a143141ec05781883609f41d1c0c4f0e5358b6",
+          "sha384": "a0537050cef1b153a8e1ce11cadf7761802df84029cb7fab6e626626e5a27c49a230ca032d6b95998fe2aafb8db2b831",
           "upstream": "",
           "why": "LLVM has no branch for WASIX in five places, and one program holds the compiler, the linker and the tools: clang starts it again for each step"
         }
