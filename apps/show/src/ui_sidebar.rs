@@ -12,15 +12,13 @@
 
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
-    css::ColorU,
-    widgets::{
-        Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection, SidebarState,
-        SidebarSurface, SidebarToolPlace,
-    },
+    widgets::{FormFactor, Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface},
 };
 use azul_appkit::{
     docs_ui::{self, DocEvent},
-    l10n::{label, t, t_args, Arg},
+    l10n::{t, t_args, Arg},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Tool, ToolPlace, ToolState},
 };
 
 use crate::{
@@ -38,21 +36,26 @@ const OWN_QUICK: usize = TOOLS;
 const DECK_ICON: &str = "slideshow";
 
 /// The sidebar of the window, as the app's state asks for it (what the widgets need to know of the
-/// window itself is added by [`sidebar`]).
+/// window itself is added by [`sidebar`]): the app's plan, built by the one builder of the Azlin apps.
 #[must_use]
 pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
-    let mut sidebar = Sidebar::create()
-        .with_section(docs_ui::documents_section(&st.doc_rows(), DECK_ICON, &t("azshow-presentation")))
-        .with_quick_access(quick_access(st))
-        .with_label(label("azshow-sidebar-label"))
-        .with_state(st.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
+    let place = Place { state: st.sidebar, form: FormFactor::Auto, surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan(st), &place, app, on_sidebar as SidebarOnEventCallbackType)
+}
+
+/// What the sidebar holds: the open decks, the slides of the shown one, and the tools.
+fn plan(st: &AppState) -> Plan {
+    let mut sections = vec![docs_ui::documents_plan(&st.doc_rows(), DECK_ICON, &t("azshow-presentation"))];
     if let Some(ed) = st.editor() {
-        sidebar = sidebar.with_section(slides_section(ed, still_loading(st, ed)));
+        sections.push(slides_section(ed, still_loading(st, ed)));
     }
-    sidebar
+    Plan {
+        label: "azshow-sidebar-label".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections,
+        tools: tools(st),
+        ..Plan::default()
+    }
 }
 
 /// The sidebar of the window now, with the window's width and the room of its controls.
@@ -65,49 +68,45 @@ pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) ->
 /// The state of a tool: dimmed with no deck open. The view switch is lit while a view other than Normal is shown, the notes toggle
 /// while the pane holds the notes; the others are plain buttons.
 #[must_use]
-pub(crate) fn quick_state(quick: Quick, st: &AppState) -> SidebarQuickState {
+pub(crate) fn quick_state(quick: Quick, st: &AppState) -> ToolState {
     if st.editor().is_none() {
-        return SidebarQuickState::Disabled;
+        return ToolState::Disabled;
     }
-    let lit = |on: bool| if on { SidebarQuickState::On } else { SidebarQuickState::Off };
     match quick {
-        Quick::ViewSwitch => lit(st.view != View::Normal),
-        Quick::Notes => lit(st.pane_holds_notes()),
-        Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn | Quick::ThemeColour => SidebarQuickState::Plain,
+        Quick::ViewSwitch => ToolState::toggle(st.view != View::Normal),
+        Quick::Notes => ToolState::toggle(st.pane_holds_notes()),
+        Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn | Quick::ThemeColour => ToolState::Plain,
     }
 }
 
 /// Where a tool shows: the view switch and the notes toggle in the rail and in the tools zone, the rest in the tools zone only.
 #[must_use]
-pub(crate) const fn quick_place(quick: Quick) -> SidebarToolPlace {
+pub(crate) const fn quick_place(quick: Quick) -> ToolPlace {
     match quick {
-        Quick::ViewSwitch | Quick::Notes => SidebarToolPlace::Both,
-        Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn | Quick::ThemeColour => SidebarToolPlace::Zone,
+        Quick::ViewSwitch | Quick::Notes => ToolPlace::Both,
+        Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn | Quick::ThemeColour => ToolPlace::Zone,
     }
 }
 
 /// The tools of the sidebar, in the order of [`SHOW_QUICK`]. The view switch draws the view the next tap goes to; the theme colour's
 /// button carries a bar of the deck's accent.
-fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
+fn tools(st: &AppState) -> Vec<Tool> {
     SHOW_QUICK
         .iter()
-        .map(|quick| {
-            let action = SidebarQuickAction::create(label(quick.key(st.view)), quick.icon(st.view))
-                .with_tag(quick.tag())
-                .with_state(quick_state(*quick, st))
-                .with_place(quick_place(*quick));
-            match (quick, st.editor()) {
+        .map(|quick| Tool {
+            tag: quick.tag(),
+            label: quick.key(st.view).to_string(),
+            icon: quick.icon(st.view),
+            state: quick_state(*quick, st),
+            place: quick_place(*quick),
+            group: String::new(),
+            swatch: match (quick, st.editor()) {
                 (Quick::ThemeColour, Some(ed)) => {
                     let c = ed.deck.theme.colors.accent;
-                    action.with_swatch(ColorU {
-                        r: c.r,
-                        g: c.g,
-                        b: c.b,
-                        a: c.a,
-                    })
+                    Some((c.r, c.g, c.b, c.a))
                 }
-                _ => action,
-            }
+                _ => None,
+            },
         })
         .collect()
 }
@@ -133,10 +132,10 @@ fn still_loading(st: &AppState, ed: &Editor) -> usize {
 
 /// The SLIDES section: "1 Title", "2 Agenda" ..., the shown slide selected; at most
 /// [`nav::MAX_SLIDE_ROWS`] of them, and a row that says how many the list leaves out, and a row that says how many are still loading.
-fn slides_section(ed: &Editor, loading: usize) -> SidebarSection {
+fn slides_section(ed: &Editor, loading: usize) -> Section {
     let (shown, hidden) = nav::rows_for(ed.deck.slides.len());
     let untitled = t("azshow-slide-untitled");
-    let mut rows: Vec<SidebarRow> = ed
+    let mut rows: Vec<Row> = ed
         .deck
         .slides
         .iter()
@@ -149,25 +148,25 @@ fn slides_section(ed: &Editor, loading: usize) -> SidebarSection {
             } else {
                 t_args("azshow-slide-n-title", &[("n", Arg::from((i + 1).to_string())), ("title", Arg::from(&title))])
             };
-            let mut row = SidebarRow::create(nav::row_label(i + 1, &title, &untitled))
-                .with_tag(nav::slide_tag(i))
-                .with_selected(i == ed.current)
-                .with_tooltip(name);
-            if slide.hidden {
-                row = row.with_badge(t("azshow-slide-hidden"));
+            Row {
+                tag: nav::slide_tag(i),
+                label: nav::row_label(i + 1, &title, &untitled),
+                badge: if slide.hidden { t("azshow-slide-hidden") } else { String::new() },
+                tooltip: name,
+                selected: i == ed.current,
+                ..Row::default()
             }
-            row
         })
         .collect();
     if hidden > 0 {
         // the cap left some out: say how many (a row nobody can choose)
-        rows.push(SidebarRow::create(t_args("azshow-slides-more", &[("count", Arg::from(hidden))])));
+        rows.push(Row { label: t_args("azshow-slides-more", &[("count", Arg::from(hidden))]), ..Row::default() });
     }
     if loading > 0 {
         // the first slides of a file that is still opening: the rest are on their way (a row nobody can choose)
-        rows.push(SidebarRow::create(t_args("azshow-slides-loading", &[("count", Arg::from(loading))])));
+        rows.push(Row { label: t_args("azshow-slides-loading", &[("count", Arg::from(loading))]), ..Row::default() });
     }
-    SidebarSection::create(label("azshow-slides")).with_rows(rows)
+    Section::fixed(t("azshow-slides"), rows)
 }
 
 /// The drawer of a phone closes once something was chosen in it; a desktop keeps its sidebar.

@@ -52,6 +52,8 @@ fn no_cap_is_zero() {
         limits.rollout_history,
         limits.machines,
         limits.join_requests,
+        limits.databases,
+        limits.database_address_chars,
     ] {
         assert!(cap > 0);
     }

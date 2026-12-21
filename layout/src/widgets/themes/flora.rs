@@ -26,177 +26,177 @@ use crate::widgets::button::{Button, ButtonOnClick, OptionButtonOnClick};
 // Colors extracted from flora.css
 // Light mode colors
 pub static LIGHT_PG: ColorU = ColorU {
-    r: 230,
+    r: 227,
     g: 228,
-    b: 223,
+    b: 229,
     a: 255,
 };
 pub static LIGHT_SUR: ColorU = ColorU {
-    r: 242,
+    r: 240,
     g: 241,
-    b: 237,
+    b: 242,
     a: 255,
 };
 pub static LIGHT_DESK: ColorU = ColorU {
-    r: 221,
+    r: 218,
     g: 219,
-    b: 213,
+    b: 220,
     a: 255,
 };
 pub static LIGHT_STRIP: ColorU = ColorU {
-    r: 233,
+    r: 230,
     g: 231,
-    b: 226,
+    b: 232,
     a: 255,
 };
 pub static LIGHT_TRACK: ColorU = ColorU {
-    r: 231,
-    g: 229,
-    b: 224,
-    a: 255,
-};
-pub static LIGHT_BD: ColorU = ColorU {
-    r: 198,
-    g: 195,
-    b: 187,
-    a: 255,
-};
-pub static LIGHT_BD2: ColorU = ColorU {
-    r: 180,
-    g: 177,
-    b: 169,
-    a: 255,
-};
-pub static LIGHT_BD3: ColorU = ColorU {
-    r: 156,
-    g: 152,
-    b: 144,
-    a: 255,
-};
-pub static LIGHT_BD4: ColorU = ColorU {
-    r: 210,
-    g: 207,
-    b: 200,
-    a: 255,
-};
-pub static LIGHT_BD5: ColorU = ColorU {
-    r: 165,
-    g: 161,
-    b: 153,
-    a: 255,
-};
-pub static LIGHT_SEP: ColorU = ColorU {
-    r: 216,
-    g: 213,
-    b: 206,
-    a: 255,
-};
-pub static LIGHT_SEP2: ColorU = ColorU {
-    r: 224,
-    g: 221,
-    b: 215,
-    a: 255,
-};
-pub const LIGHT_INK: ColorU = ColorU {
-    r: 38,
-    g: 37,
-    b: 33,
-    a: 255,
-};
-pub static LIGHT_INK2: ColorU = ColorU {
-    r: 46,
-    g: 44,
-    b: 38,
-    a: 255,
-};
-pub static LIGHT_INTRO: ColorU = ColorU {
-    r: 78,
-    g: 76,
-    b: 69,
-    a: 255,
-};
-pub static LIGHT_SOFT1: ColorU = ColorU {
-    r: 102,
-    g: 100,
-    b: 92,
-    a: 255,
-};
-pub static LIGHT_SOFT2: ColorU = ColorU {
-    r: 130,
-    g: 127,
-    b: 118,
-    a: 255,
-};
-pub static LIGHT_SOFT3: ColorU = ColorU {
-    r: 116,
-    g: 113,
-    b: 106,
-    a: 255,
-};
-pub const LIGHT_ICON: ColorU = ColorU {
-    r: 86,
-    g: 84,
-    b: 76,
-    a: 255,
-};
-pub static LIGHT_RT: ColorU = ColorU {
-    r: 250,
-    g: 249,
-    b: 245,
-    a: 255,
-};
-pub static LIGHT_RB: ColorU = ColorU {
-    r: 236,
-    g: 234,
-    b: 228,
-    a: 255,
-};
-pub static LIGHT_HT: ColorU = ColorU {
-    r: 254,
-    g: 253,
-    b: 250,
-    a: 255,
-};
-pub static LIGHT_HB: ColorU = ColorU {
-    r: 241,
-    g: 239,
-    b: 233,
-    a: 255,
-};
-pub static LIGHT_PT: ColorU = ColorU {
     r: 228,
-    g: 225,
-    b: 218,
-    a: 255,
-};
-pub static LIGHT_PB: ColorU = ColorU {
-    r: 238,
-    g: 236,
+    g: 229,
     b: 230,
     a: 255,
 };
+pub static LIGHT_BD: ColorU = ColorU {
+    r: 194,
+    g: 195,
+    b: 196,
+    a: 255,
+};
+pub static LIGHT_BD2: ColorU = ColorU {
+    r: 176,
+    g: 177,
+    b: 178,
+    a: 255,
+};
+pub static LIGHT_BD3: ColorU = ColorU {
+    r: 151,
+    g: 152,
+    b: 153,
+    a: 255,
+};
+pub static LIGHT_BD4: ColorU = ColorU {
+    r: 206,
+    g: 207,
+    b: 208,
+    a: 255,
+};
+pub static LIGHT_BD5: ColorU = ColorU {
+    r: 160,
+    g: 161,
+    b: 162,
+    a: 255,
+};
+pub static LIGHT_SEP: ColorU = ColorU {
+    r: 212,
+    g: 213,
+    b: 214,
+    a: 255,
+};
+pub static LIGHT_SEP2: ColorU = ColorU {
+    r: 220,
+    g: 221,
+    b: 222,
+    a: 255,
+};
+pub const LIGHT_INK: ColorU = ColorU {
+    r: 36,
+    g: 37,
+    b: 38,
+    a: 255,
+};
+pub static LIGHT_INK2: ColorU = ColorU {
+    r: 43,
+    g: 44,
+    b: 45,
+    a: 255,
+};
+pub static LIGHT_INTRO: ColorU = ColorU {
+    r: 75,
+    g: 76,
+    b: 77,
+    a: 255,
+};
+pub static LIGHT_SOFT1: ColorU = ColorU {
+    r: 99,
+    g: 100,
+    b: 101,
+    a: 255,
+};
+pub static LIGHT_SOFT2: ColorU = ColorU {
+    r: 126,
+    g: 127,
+    b: 128,
+    a: 255,
+};
+pub static LIGHT_SOFT3: ColorU = ColorU {
+    r: 112,
+    g: 113,
+    b: 114,
+    a: 255,
+};
+pub const LIGHT_ICON: ColorU = ColorU {
+    r: 83,
+    g: 84,
+    b: 85,
+    a: 255,
+};
+pub static LIGHT_RT: ColorU = ColorU {
+    r: 248,
+    g: 249,
+    b: 250,
+    a: 255,
+};
+pub static LIGHT_RB: ColorU = ColorU {
+    r: 233,
+    g: 234,
+    b: 235,
+    a: 255,
+};
+pub static LIGHT_HT: ColorU = ColorU {
+    r: 252,
+    g: 253,
+    b: 254,
+    a: 255,
+};
+pub static LIGHT_HB: ColorU = ColorU {
+    r: 238,
+    g: 239,
+    b: 240,
+    a: 255,
+};
+pub static LIGHT_PT: ColorU = ColorU {
+    r: 224,
+    g: 225,
+    b: 226,
+    a: 255,
+};
+pub static LIGHT_PB: ColorU = ColorU {
+    r: 235,
+    g: 236,
+    b: 237,
+    a: 255,
+};
 pub const LIGHT_FLD: ColorU = ColorU {
-    r: 251,
+    r: 249,
     g: 250,
-    b: 246,
+    b: 251,
     a: 255,
 };
 pub static LIGHT_FLD2: ColorU = ColorU {
-    r: 239,
+    r: 236,
     g: 237,
-    b: 231,
+    b: 238,
     a: 255,
 };
 pub static LIGHT_DISBG: ColorU = ColorU {
-    r: 235,
+    r: 232,
     g: 233,
-    b: 227,
+    b: 234,
     a: 255,
 };
 pub static LIGHT_DISTX: ColorU = ColorU {
-    r: 163,
+    r: 159,
     g: 160,
-    b: 153,
+    b: 161,
     a: 255,
 };
 pub static LIGHT_QT: ColorU = ColorU {
@@ -236,9 +236,9 @@ pub static LIGHT_GLOW: ColorU = ColorU {
     a: 255,
 };
 pub static LIGHT_ON_ACC: ColorU = ColorU {
-    r: 244,
+    r: 241,
     g: 242,
-    b: 234,
+    b: 243,
     a: 255,
 };
 
@@ -454,9 +454,9 @@ pub static DARK_GLOW: ColorU = ColorU {
     a: 255,
 };
 pub static DARK_ON_ACC: ColorU = ColorU {
-    r: 244,
+    r: 241,
     g: 242,
-    b: 234,
+    b: 243,
     a: 255,
 };
 
@@ -1140,22 +1140,22 @@ pub(crate) fn leaf_edge() -> Vec<CssPropertyWithConditions> {
 
 /// The plain face on leather, top and bottom (`--lf-t`, `--lf-b`).
 static LEATHER_FACE_LIGHT: (ColorU, ColorU) =
-    (ColorU::new(250, 249, 245, 219), ColorU::new(236, 234, 228, 219));
+    (ColorU::new(248, 249, 250, 219), ColorU::new(233, 234, 235, 219));
 static LEATHER_FACE_DARK: (ColorU, ColorU) =
     (ColorU::new(51, 51, 51, 219), ColorU::new(41, 41, 41, 219));
 /// The plain face on leather under the pointer (`--lf-ht`, `--lf-hb`, 90%).
 static LEATHER_HOVER_LIGHT: (ColorU, ColorU) =
-    (ColorU::new(253, 252, 249, 230), ColorU::new(242, 240, 235, 230));
+    (ColorU::new(251, 252, 253, 230), ColorU::new(239, 240, 241, 230));
 static LEATHER_HOVER_DARK: (ColorU, ColorU) =
     (ColorU::new(58, 58, 58, 230), ColorU::new(47, 47, 47, 230));
 /// The plain face on leather pressed in (`--lf-pt`, `--lf-pb`).
 static LEATHER_PRESSED_LIGHT: (ColorU, ColorU) =
-    (ColorU::new(226, 223, 215, 230), ColorU::new(236, 234, 228, 230));
+    (ColorU::new(222, 223, 224, 230), ColorU::new(233, 234, 235, 230));
 static LEATHER_PRESSED_DARK: (ColorU, ColorU) =
     (ColorU::new(30, 30, 30, 230), ColorU::new(38, 38, 38, 230));
 /// A disabled command's face on leather (`--lf-qt`, `--lf-qb`, 80%).
 static QUIET_FACE_LIGHT: (ColorU, ColorU) =
-    (ColorU::new(248, 247, 243, 204), ColorU::new(234, 232, 226, 204));
+    (ColorU::new(246, 247, 248, 204), ColorU::new(231, 232, 233, 204));
 static QUIET_FACE_DARK: (ColorU, ColorU) =
     (ColorU::new(46, 46, 46, 204), ColorU::new(37, 37, 37, 204));
 
@@ -1353,7 +1353,7 @@ pub(crate) fn check_panel() -> Vec<CssPropertyWithConditions> {
     v.extend(decl::border(1));
     v.extend(frosted(false));
     v.extend(decl::hover_layers(
-        face_layer((ColorU::new(255, 255, 255, 242), ColorU::new(248, 247, 243, 242))),
+        face_layer((ColorU::new(255, 255, 255, 242), ColorU::new(246, 247, 248, 242))),
         face_layer((ColorU::new(50, 50, 50, 235), ColorU::new(42, 42, 42, 235))),
     ));
     v
@@ -5253,7 +5253,7 @@ pub(crate) static TOOLTIP_OAK_INK: (ColorU, ColorU) =
     (ColorU::rgb(0xEF, 0xE7, 0xD7), ColorU::rgb(0xEF, 0xE7, 0xD7));
 /// The oak's rule: `--fl-soft1` by day, the oak's own shade by night.
 pub(crate) static TOOLTIP_OAK_RULE: (ColorU, ColorU) =
-    (ColorU::rgb(0x66, 0x64, 0x5C), ColorU::rgb(0x55, 0x4A, 0x3A));
+    (ColorU::rgb(0x63, 0x64, 0x65), ColorU::rgb(0x55, 0x4A, 0x3A));
 /// The oak's shadow: rgba(60, 48, 30, 0.3) by day, rgba(0, 0, 0, 0.55) by night.
 static TOOLTIP_SHADOW: (ColorU, ColorU) = (ColorU::new(60, 48, 30, 77), ColorU::new(0, 0, 0, 140));
 
@@ -5743,7 +5743,7 @@ pub fn badge(b: crate::widgets::badge::Badge) -> Dom {
 
 // ==== divider ====
 //
-// flora.css `hr`: "A hairline" - 1px of --fl-sep, which is #D8D5CE by day and
+// flora.css `hr`: "A hairline" - 1px of --fl-sep, which is #D4D5D6 by day and
 // #383838 at night. The page gives an `hr` 40px of air; inside a widget tree
 // that would push everything apart, so the flora rule takes 8px, twice the
 // flat rule's 4px, which is as much of the house's slowness as a separator
@@ -5797,7 +5797,7 @@ pub fn divider(d: crate::widgets::divider::Divider) -> Dom {
 //
 // Flora's own indicator is the spoke wheel - "motion is slow and continuous;
 // light moves across a stone, it does not snap" is what the travelling
-// opacity wave is - drawn in the house ink (--fl-ink, #262521 by day and
+// opacity wave is - drawn in the house ink (--fl-ink, #242526 by day and
 // #E7E7E7 at night) rather than pure black. Asked for the ring, flora draws
 // it in the accent stone (--fl-acc), lifted at night to the stone's own
 // highlight (--fl-glow) the way flora.css lifts its focus colour, because the
@@ -5905,11 +5905,11 @@ pub fn chip(c: crate::widgets::chip::Chip) -> Dom {
     remove.extend(decl::radius(3));
     // A wash of the pill's own ink: dark on paper by day, light at night.
     remove.extend(decl::hover_fill(
-        ColorU::new(38, 37, 33, 26),
+        ColorU::new(36, 37, 38, 26),
         ColorU::new(255, 255, 255, 36),
     ));
     remove.extend(decl::active_fill(
-        ColorU::new(38, 37, 33, 46),
+        ColorU::new(36, 37, 38, 46),
         ColorU::new(255, 255, 255, 56),
     ));
     remove.extend(decl::focus_halo(LIGHT_ACC, DARK_GLOW));
@@ -6005,7 +6005,7 @@ pub fn alert(a: crate::widgets::alert::Alert) -> Dom {
     close.extend(decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1));
     close.extend(decl::hover_ink(LIGHT_INK, DARK_INK));
     close.extend(decl::hover_fill(
-        ColorU::new(38, 37, 33, 20),
+        ColorU::new(36, 37, 38, 20),
         ColorU::new(255, 255, 255, 28),
     ));
     close.extend(decl::focus_halo(LIGHT_ACC, DARK_GLOW));
@@ -6313,28 +6313,28 @@ pub fn menubar(m: crate::widgets::menubar::Menubar) -> Dom {
 /// The flora picker panel: a leaf lifted off the page (its skin; the column
 /// is the widget's base, `PICKER_PANEL_BASE_CSS`).
 const FLORA_PICKER_PANEL_CSS: &str =
-    "gap: 8px; padding: 10px; background: #F2F1ED; border: 1px solid #C6C3BB; border-radius: \
-     5px; box-shadow: 0px 6px 14px rgba(48, 45, 38, 0.06); font-size: 12px; color: #262521; \
+    "gap: 8px; padding: 10px; background: #F0F1F2; border: 1px solid #C2C3C4; border-radius: \
+     5px; box-shadow: 0px 6px 14px rgba(48, 45, 38, 0.06); font-size: 12px; color: #242526; \
      @media (prefers-color-scheme: dark) { background: #232323; border-color: #3F3F3F; color: \
      #E7E7E7; box-shadow: 0px 6px 14px rgba(0, 0, 0, 0.18); }";
 
 /// The flora preview: framed like the swatch (its positioned clip is the
 /// widget's base, `PICKER_PREVIEW_BASE_CSS`).
 const FLORA_PICKER_PREVIEW_CSS: &str =
-    "width: 28px; height: 28px; border-radius: 3px; border: 1px solid #B4B1A9; @media \
+    "width: 28px; height: 28px; border-radius: 3px; border: 1px solid #B0B1B2; @media \
      (prefers-color-scheme: dark) { border-color: #4A4A4A; }";
 
 /// The flora eyedropper: raised paper, --fl-icon ink (its centred box and
 /// pointer are the widget's base, `PICKER_EYEDROPPER_BASE_CSS`).
 const FLORA_PICKER_EYEDROPPER_CSS: &str =
-    "width: 28px; height: 28px; border: 1px solid #B4B1A9; border-radius: 3px; background: \
-     linear-gradient(#FAF9F5, #ECEAE4); color: #56544C; font-size: 18px; @media \
+    "width: 28px; height: 28px; border: 1px solid #B0B1B2; border-radius: 3px; background: \
+     linear-gradient(#F8F9FA, #E9EAEB); color: #535455; font-size: 18px; @media \
      (prefers-color-scheme: dark) { background: linear-gradient(#333333, #292929); color: \
      #BEBEBE; border-color: #4A4A4A; }";
 
 /// The flora grip handle: a --fl-bd bar.
 const FLORA_PICKER_GRIP_HANDLE_CSS: &str =
-    "width: 36px; height: 4px; border-radius: 2px; background: #C6C3BB; @media \
+    "width: 36px; height: 4px; border-radius: 2px; background: #C2C3C4; @media \
      (prefers-color-scheme: dark) { background: #3F3F3F; }";
 
 /// The flora colour input: a sample in a hairline frame, and a leaf picker.
@@ -8104,10 +8104,10 @@ pub(crate) fn tab_content_look() -> crate::widgets::tabs::TabContentLook {
 // colour fields (`title_color`, `background_color`, the hover colours) are
 // the native look's; flora draws its own chrome.
 
-/// `--fl-ct`: the top of flora's window chrome by day (#837F74).
-pub static LIGHT_CT: ColorU = ColorU::rgb(0x83, 0x7F, 0x74);
-/// `--fl-cb`: the foot of flora's window chrome by day (#67635A).
-pub static LIGHT_CB: ColorU = ColorU::rgb(0x67, 0x63, 0x5A);
+/// `--fl-ct`: the top of flora's window chrome by day (#7E7F80).
+pub static LIGHT_CT: ColorU = ColorU::rgb(0x7E, 0x7F, 0x80);
+/// `--fl-cb`: the foot of flora's window chrome by day (#626364).
+pub static LIGHT_CB: ColorU = ColorU::rgb(0x62, 0x63, 0x64);
 /// `--fl-ct` by night (#383838).
 pub static DARK_CT: ColorU = ColorU::rgb(0x38, 0x38, 0x38);
 /// `--fl-cb` by night (#262626).
@@ -8117,7 +8117,7 @@ pub static DARK_CB: ColorU = ColorU::rgb(0x26, 0x26, 0x26);
 pub static CHROME_INK: ColorU = ColorU::rgb(0xF2, 0xF2, 0xF2);
 /// The chrome's ink while the window is unfocused (`:backdrop`): the title
 /// steps back, as every desktop's does.
-pub static CHROME_INK_DIM: ColorU = ColorU::rgb(0xB9, 0xB5, 0xAB);
+pub static CHROME_INK_DIM: ColorU = ColorU::rgb(0xB4, 0xB5, 0xB6);
 /// A window control under the pointer: the chrome's ink as a 15% wash.
 pub static CHROME_HOVER: ColorU = ColorU::new(0xF2, 0xF2, 0xF2, 38);
 
@@ -8147,7 +8147,7 @@ pub(crate) fn titlebar_look(
     )
     .to_vec();
     // The bar's own ink: the window controls' glyphs inherit it. The text's colour by day, the cream of a stone
-    // (`#F4F2EA`) at night, as the strip's leather is pale by day and dark at night.
+    // (`#F1F2F3`) at night, as the strip's leather is pale by day and dark at night.
     let ink = P::themed(decl::ink(TEXT), decl::ink(LIGHT_ON_ACC)).to_vec();
     // Resting first, `:backdrop` after it: last match wins.
     let title_ink = {
@@ -9079,7 +9079,7 @@ fn grain_raster(angle: isize, ink: ColorU) -> StyleBackgroundContent {
 
 /// The flora GROUND: the page (`--fl-pg`) and the linen it rests on -
 /// flora.css's `--fl-grain`, "two hairline rasters the whole ground rests
-/// on": `rgba(90,86,74,.030)` across and `.022` down by day,
+/// on": `rgba(85,86,87,.030)` across and `.022` down by day,
 /// `rgba(0,0,0,.20)` / `.14` at night. Two repeating gradients, each one
 /// display item with a native repeat (no tiles), painted over the page
 /// colour: what `body` wears on the website, here the shells' and the theme
@@ -9095,8 +9095,8 @@ pub(crate) fn linen_ground(dark: bool) -> Vec<StyleBackgroundContent> {
     } else {
         alloc::vec![
             StyleBackgroundContent::Color(LIGHT_PG),
-            grain_raster(0, ColorU::new(90, 86, 74, 8)),
-            grain_raster(90, ColorU::new(90, 86, 74, 6)),
+            grain_raster(0, ColorU::new(85, 86, 87, 8)),
+            grain_raster(90, ColorU::new(85, 86, 87, 6)),
         ]
     }
 }

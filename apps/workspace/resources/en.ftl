@@ -3690,3 +3690,46 @@ azworkspace-pageconnect-no-provider-key = No saved { $provider } key.
 azworkspace-pageconnect-connected = { $host } is connected.
 azworkspace-busy-pageconnect-find = Finding the provider
 azworkspace-busy-pageconnect-step = Connecting
+## The Overview's guide and its cards
+
+azworkspace-guide-title = Set up
+azworkspace-guide-key = Set up your first key
+azworkspace-guide-server = Set up your first server
+azworkspace-guide-domain = Set up your first domain
+azworkspace-guide-mailbox = Set up your first mailbox
+azworkspace-guide-team = Set up your first team
+azworkspace-guide-page = Set up your first page
+azworkspace-guide-start = Start
+azworkspace-tile-open = Open
+azworkspace-tile-people = { $count ->
+    [0] No team yet
+    [one] One team
+   *[other] { $count } teams
+}
+azworkspace-tile-pages = { $count ->
+    [0] No page yet
+    [one] One page
+   *[other] { $count } pages
+}
+
+## The nouns of hosting: runners, pages, databases
+
+azworkspace-guide-runner = Set up your first runner
+azworkspace-guide-database = Set up your first database
+azworkspace-section-databases = Databases
+azworkspace-view-databases = Databases
+azworkspace-databases-add = Add database
+azworkspace-databases-remove = Remove database
+azworkspace-databases-remove-ask = Remove { $name }? The database stays at its provider.
+azworkspace-databases-name = Name
+azworkspace-databases-name-ph = Blog
+azworkspace-databases-address = Address
+azworkspace-databases-address-ph = postgres://db.example.com/blog
+azworkspace-databases-not-allowed = Only admins and owners of the workspace may change the databases.
+azworkspace-databases-name-empty = Enter a name for the database.
+azworkspace-databases-name-long = A name has at most { $max } characters.
+azworkspace-databases-exists = A database called { $name } is there already.
+azworkspace-databases-address-empty = Enter the address of the database.
+azworkspace-databases-address-invalid = Enter an address like postgres://db.example.com/blog (postgres, mysql or libsql).
+azworkspace-databases-address-secret = Enter the address without a password or a token.
+azworkspace-databases-limit = There can be at most { $max } databases.

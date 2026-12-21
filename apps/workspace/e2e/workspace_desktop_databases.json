@@ -1,0 +1,422 @@
+[
+  {
+    "name": "azworkspace_desktop_databases",
+    "description": "The Databases section of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs, signed in. A database is plugged in from a provider: a name and an address, never a password. With no database the page is the guide's step; the form adds one, the list shows them, a question comes before one leaves the list.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "databases-empty"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-databases"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-databases-empty"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-databases-start"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-databases"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-tabs"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "databases"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "databases"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "page database"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-databases"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-runners"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-pages"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Databases before the first one: the page is the step of the guide, Set up your first database"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-databases-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "database-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-address"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-add-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "databases-add"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "database-add"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The form: a name and the address of a database at a provider, with no password in it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-add-go"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-databases"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-add"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-databases-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-database-row-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "page"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The first database is in the list, and the guide has one step less"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "databases"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-row-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-row-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-remove-2"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-database-row-3"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Three databases, one per site: each with its name, what speaks at its address and its host"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-remove-2"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "database-remove"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-remove-go"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The question before a database leaves the list: it stays at its provider"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-remove-go"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-row-1"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-database-row-2"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "databases"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-row-2"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same list in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

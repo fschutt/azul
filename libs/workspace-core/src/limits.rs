@@ -88,6 +88,10 @@ pub struct Limits {
     pub machines: usize,
     /// Requests to join the mesh the window lists: 32.
     pub join_requests: usize,
+    /// Databases of one workspace: 32.
+    pub databases: usize,
+    /// The address of a database, in characters: 2048.
+    pub database_address_chars: usize,
     /// The name of a page's file, in characters (the longest name most file systems take): 255.
     pub file_chars: usize,
     /// A share link, in characters: 4096.
@@ -138,6 +142,8 @@ impl Default for Limits {
             rollout_history: 50,
             machines: 200,
             join_requests: 32,
+            databases: 32,
+            database_address_chars: 2048,
             file_chars: 255,
             link_chars: 4096,
             saved_file_bytes: 16 * 1024 * 1024,

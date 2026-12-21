@@ -96,6 +96,7 @@ impl Ws {
     pub(crate) fn keep_draft(&mut self, field: &Field, text: &str) {
         match field {
             Field::Networks(field) => self.networks_ui.drafts.set(*field, text),
+            Field::Databases(field) => self.databases_ui.drafts.set(*field, text),
             Field::Deploy(field) => self.deploy_ui.drafts.set(*field, text),
             Field::Runners(field) => self.runners_ui.drafts.set(*field, text),
             Field::Ssh(field) => self.ssh_ui.agent.drafts.set(*field, text),
@@ -110,6 +111,7 @@ impl Ws {
     pub(crate) fn draft(&self, field: &Field) -> &str {
         match field {
             Field::Networks(field) => self.networks_ui.drafts.get(*field),
+            Field::Databases(field) => self.databases_ui.drafts.get(*field),
             Field::Deploy(field) => self.deploy_ui.drafts.get(*field),
             Field::Runners(field) => self.runners_ui.drafts.get(*field),
             Field::Ssh(field) => self.ssh_ui.agent.drafts.get(*field),

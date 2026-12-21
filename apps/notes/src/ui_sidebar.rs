@@ -13,15 +13,14 @@
 use azul::{
     callbacks::SidebarOnEventCallbackType,
     prelude::*,
-    widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarRow, SidebarSection, SidebarState,
-        SidebarStatus, SidebarSurface,
-    },
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarState, SidebarSurface},
 };
 use azul_appkit::{
     flow::{self, Quick},
     form::after_choice,
-    l10n::{label, t, t_args, Arg},
+    l10n::{t, t_args, Arg},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Status as Indicator, Tone, Tool, User},
     ui as kit,
 };
 
@@ -149,81 +148,82 @@ pub(crate) fn sections_of(s: &AppState) -> Vec<nav::NavSection> {
     })
 }
 
-/// The sidebar of the window now.
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
 pub(crate) fn sidebar(s: &AppState, app: &RefAny) -> Sidebar {
-    let sections: Vec<SidebarSection> = sections_of(s).iter().map(section).collect();
-    let mut sidebar = Sidebar::create()
-        .with_sections(sections)
-        .with_quick_access(quick_actions(s))
-        .with_help(label("aznotes-help"))
-        .with_label(label("aznotes-notebooks-pages"))
-        .with_state(s.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(s.form)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    for status in statuses(s) {
-        sidebar = sidebar.with_status(status);
-    }
-    sidebar
+    let plan = Plan {
+        label: "aznotes-notebooks-pages".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections: sections_of(s).iter().map(section).collect(),
+        // the page's formatting buttons are the flow editor's own widgets (`flow::quick_access`), which a plan cannot say: all the
+        // rail's buttons are added below
+        tools: Vec::new(),
+        statuses: statuses(s),
+        help: "aznotes-help".to_string(),
+        user: User::default(),
+    };
+    let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan, &place, app, on_sidebar as SidebarOnEventCallbackType).with_quick_access(quick_actions(s))
 }
 
-/// A section of the plan as a section of the sidebar.
-fn section(plan: &nav::NavSection) -> SidebarSection {
-    let mut built = SidebarSection::create(plan.title.as_str())
-        .with_rows(plan.rows.iter().map(sidebar_row).collect::<Vec<_>>());
-    // a title row opens and closes its section; the library has none
-    if let Some(open) = plan.open {
-        built = built.with_collapsible(open);
-    }
-    built
+/// A section of the app's plan as a section of the sidebar's.
+fn section(plan: &nav::NavSection) -> Section {
+    // a title row opens and closes its section; the library has none (`open` is `None`)
+    Section { title: plan.title.clone(), rows: plan.rows.iter().map(row).collect(), open: plan.open }
 }
 
-/// A row of the plan as a row of the sidebar.
-fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
-    let mut built = SidebarRow::create(row.label.as_str())
-        .with_tag(row.tag)
-        .with_depth(row.depth)
-        .with_selected(row.selected)
-        .with_in_rail(row.in_rail);
-    if !row.icon.is_empty() {
-        built = built.with_icon(row.icon);
+/// A row of the app's plan as a row of the sidebar's.
+fn row(row: &nav::NavRow) -> Row {
+    Row {
+        tag: row.tag,
+        depth: row.depth,
+        label: row.label.clone(),
+        icon: row.icon,
+        badge: row.badge.clone(),
+        disclosure: row.disclosure,
+        selected: row.selected,
+        in_rail: row.in_rail,
+        ..Row::default()
     }
-    if !row.badge.is_empty() {
-        built = built.with_badge(row.badge.as_str());
-    }
-    if let Some(open) = row.disclosure {
-        built = built.with_disclosure(open);
-    }
-    built
 }
 
 // ---- the status slot ----
 
 /// The pie of the save state: how far it is and what that means.
 #[must_use]
-pub(crate) fn save_pie(status: &Status) -> (f32, PieTone) {
+pub(crate) fn save_pie(status: &Status) -> (f32, Tone) {
     match status {
-        Status::Idle | Status::Saved => (1.0, PieTone::Good),
-        Status::Editing | Status::Saving => (0.5, PieTone::Busy),
-        Status::Error(_) => (1.0, PieTone::Danger),
+        Status::Idle | Status::Saved => (1.0, Tone::Good),
+        Status::Editing | Status::Saving => (0.5, Tone::Busy),
+        Status::Error(_) => (1.0, Tone::Danger),
     }
 }
 
 /// What the status slot holds: the save state's pie. The slot is the app's data: nothing here is the
 /// widget's.
-fn statuses(s: &AppState) -> Vec<SidebarStatus> {
+fn statuses(s: &AppState) -> Vec<Indicator> {
     let (fraction, tone) = save_pie(&s.status);
     let line = match &s.status {
         Status::Idle => t("aznotes-status-saved"),
         other => other.label(),
     };
-    vec![SidebarStatus::create(t("aznotes-status-save"), fraction, tone)
-        .with_text(line.as_str())
-        .with_detail(line.as_str())]
+    vec![Indicator::pie(t("aznotes-status-save"), fraction, tone).with_text(line.clone()).with_detail(line)]
 }
 
 // ---- the quick-access buttons ----
+
+/// The rail's buttons of AzNotes' own: search and, last, nearest the thumb, New page.
+fn own_tools() -> Vec<Tool> {
+    nav::OWN_QUICK
+        .iter()
+        .map(|&own| {
+            let (text, icon) = match own {
+                OwnQuick::Search => ("aznotes-search-pages", "search"),
+                OwnQuick::NewPage => ("aznotes-new-page", "note_add"),
+            };
+            Tool::plain(nav::own_quick_tag(own), text, icon)
+        })
+        .collect()
+}
 
 /// The rail's buttons: the page's formatting (azlin-appkit's flow editor: their state is the caret's;
 /// all of them wait while no page is open), then AzNotes' own - search and, last, nearest the thumb,
@@ -231,13 +231,7 @@ fn statuses(s: &AppState) -> Vec<SidebarStatus> {
 fn quick_actions(s: &AppState) -> Vec<SidebarQuickAction> {
     let editor = s.open.as_ref().map(|_| &s.editor);
     let mut out = flow::quick_access(editor, &FORMAT_QUICK);
-    for &own in &nav::OWN_QUICK {
-        let (text, icon) = match own {
-            OwnQuick::Search => ("aznotes-search-pages", "search"),
-            OwnQuick::NewPage => ("aznotes-new-page", "note_add"),
-        };
-        out.push(SidebarQuickAction::create(label(text), icon).with_tag(nav::own_quick_tag(own)));
-    }
+    out.extend(kit_sidebar::tools(&own_tools()));
     out
 }
 
@@ -387,7 +381,9 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
             SidebarEventKind::RowDropped
             | SidebarEventKind::RowStatusClicked
             | SidebarEventKind::RowCollabToggled
-            | SidebarEventKind::ToolGroupToggled => {
+            | SidebarEventKind::ToolGroupToggled
+            | SidebarEventKind::UserSettingsClicked
+            | SidebarEventKind::UserSignOutClicked => {
                 return Update::DoNothing;
             }
         }

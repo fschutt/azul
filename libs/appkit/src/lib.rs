@@ -99,6 +99,9 @@
 //!   text flows on, the formatting quick access of the sidebar's rail and what a tap on it runs.
 //! - `shell` (feature `azul`): the window the document apps stand in, written once: the phone rule, the pads that keep the frame
 //!   clear of the cutout, the gesture bar and the keyboard, the tab strip's room and the family's `AppFrame` around what the app built.
+//! - [`sidebar_rules`]: the plan of a sidebar as plain data, the same for every app: sections of rows (a list, a tree, sub pages that all
+//!   show), tools, the status slot, the account at the foot. `sidebar` (feature `azul`) is the one path from that plan to azul's
+//!   `Sidebar`, and the part of its reports every app handles the same way (`apps/SIDEBAR.md`).
 //! - `share` (feature `azul`): what happens to a file that goes out (an export: the sentence that says where it is, the share sheet
 //!   when the platform has one) and the refusal of a file that comes in above a cap.
 //! - `ribbon` (feature `azul`): the office apps' ribbon buttons, columns,
@@ -157,6 +160,7 @@ pub mod rail_budget_rules;
 pub mod settings;
 pub mod shared_endpoint;
 pub mod shortcuts;
+pub mod sidebar_rules;
 pub mod size_class_rules;
 pub mod tool_groups;
 pub mod update;
@@ -232,6 +236,8 @@ pub mod ribbon;
 pub mod share;
 #[cfg(feature = "azul")]
 pub mod shell;
+#[cfg(feature = "azul")]
+pub mod sidebar;
 #[cfg(feature = "azul")]
 pub mod size_class;
 #[cfg(feature = "look")]

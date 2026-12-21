@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use azul::widgets::SidebarCollab;
+use azul::widgets::{SidebarCollab, SidebarQuickState, SidebarRow};
 
 use azul_appkit::docs;
 
@@ -155,11 +155,11 @@ fn a_short_phone_keeps_every_tool_of_the_app() {
 fn the_view_switch_names_the_view_a_tap_goes_to_and_is_lit_while_the_pages_show() {
     let _words = crate::l10n::in_english();
     let mut st = state();
-    let flow_switch = view_switch(&st);
+    let flow_switch = kit_sidebar::tool(&view_switch(&st));
     assert_eq!(flow_switch.label.as_str(), "Page layout", "in the flow, the tap goes to the pages");
     assert_eq!(flow_switch.state, SidebarQuickState::Off);
     st.view = View::Pages;
-    let pages_switch = view_switch(&st);
+    let pages_switch = kit_sidebar::tool(&view_switch(&st));
     assert_eq!(pages_switch.label.as_str(), "Flow", "in the pages, the tap goes back to the flow");
     assert_eq!(pages_switch.state, SidebarQuickState::On);
 }

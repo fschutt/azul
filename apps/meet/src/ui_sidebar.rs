@@ -13,21 +13,27 @@ use super::*;
 
 use azul::{
     callbacks::SidebarOnEventCallbackType,
-    widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow,
-        SidebarSection, SidebarStatus, SidebarSurface,
-    },
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarSurface},
 };
-use azul_appkit::l10n::label;
+use azul_appkit::{
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Pie, Plan, Row, Section, Status, Tone, Tool, ToolState, User},
+};
 
 use crate::{
-    nav::{self, NavRow, NavTarget, Presence, Quick, QuickState, Tone, Where},
+    nav::{self, NavRow, NavTarget, Presence, Quick, QuickState, Where},
     ui::{CallView, SheetView, UiScreen},
     ui_frame,
 };
 
-/// The sidebar of the window now.
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
 pub(crate) fn sidebar(view: &CallView, app: &RefAny) -> Sidebar {
+    let place = Place { state: view.frame.sidebar, form: view.frame.form, surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan(view), &place, app, on_sidebar as SidebarOnEventCallbackType)
+}
+
+/// What the sidebar holds.
+fn plan(view: &CallView) -> Plan {
     let rooms: Vec<nav::RoomEntry> = view
         .lobby
         .as_ref()
@@ -51,34 +57,25 @@ pub(crate) fn sidebar(view: &CallView, app: &RefAny) -> Sidebar {
         eprintln!("[azmeet] the sidebar lists {} rooms: {left_out} more are left out", nav::MAX_ROOM_ROWS);
     }
     let people = people_entries(view);
-    let plan = nav::plan(&nav::NavInput {
+    let sections: Vec<Section> = nav::plan(&nav::NavInput {
         rooms: &rooms,
         people: &people,
         rooms_title: t("azmeet-sidebar-rooms"),
         people_title: t("azmeet-sidebar-people"),
         no_rooms: t("azmeet-none-yet"),
-    });
-    let sections: Vec<SidebarSection> = plan
-        .iter()
-        .map(|section| {
-            SidebarSection::create(section.title.as_str())
-                .with_rows(section.rows.iter().map(sidebar_row).collect::<Vec<_>>())
-        })
-        .collect();
-    let mut sidebar = Sidebar::create()
-        .with_sections(sections)
-        .with_quick_access(quick_actions(view))
-        .with_help(label("azmeet-settings"))
-        .with_label(label("azmeet-sidebar-label"))
-        .with_state(view.frame.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(view.frame.form)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    for status in statuses(view) {
-        sidebar = sidebar.with_status(status);
+    })
+    .iter()
+    .map(|section| Section::fixed(section.title.as_str(), section.rows.iter().map(row).collect()))
+    .collect();
+    Plan {
+        label: "azmeet-sidebar-label".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections,
+        tools: tools(view),
+        statuses: statuses(view),
+        help: "azmeet-settings".to_string(),
+        user: User::default(),
     }
-    sidebar
 }
 
 /// What a room's row says besides its title: the unread count and its facts, one line.
@@ -125,52 +122,48 @@ fn people_entries(view: &CallView) -> Vec<nav::PersonEntry> {
     }
 }
 
-/// A row of the plan as a row of the sidebar.
-fn sidebar_row(row: &NavRow) -> SidebarRow {
-    let mut built = SidebarRow::create(row.label.as_str())
-        .with_tag(row.tag)
-        .with_selected(row.selected)
-        .with_in_rail(row.in_rail);
-    if !row.icon.is_empty() {
-        built = built.with_icon(row.icon);
-    }
-    if !row.badge.is_empty() {
-        built = built.with_badge(row.badge.as_str());
-    }
-    if !row.detail.is_empty() {
-        built = built.with_tooltip(row.detail.as_str());
-    }
-    match row.presence {
+/// A row of the app's plan as a row of the sidebar's.
+fn row(row: &NavRow) -> Row {
+    Row {
+        tag: row.tag,
+        label: row.label.clone(),
+        icon: row.icon,
+        badge: row.badge.clone(),
+        tooltip: row.detail.clone(),
+        selected: row.selected,
+        in_rail: row.in_rail,
         // a pie for who is here: a whole one for the connected, a half one on their way
-        Some(Presence::Here) => built.with_pie(1.0, PieTone::Good),
-        Some(Presence::Connecting) => built.with_pie(0.5, PieTone::Busy),
-        None => built,
+        pie: row.presence.map(|presence| match presence {
+            Presence::Here => Pie { fraction: 1.0, tone: Tone::Good },
+            Presence::Connecting => Pie { fraction: 0.5, tone: Tone::Busy },
+        }),
+        ..Row::default()
     }
 }
 
 // ---- the status slot ----
 
-/// The pie's tone for what a number means.
+/// The plan's tone for what a number means.
 #[must_use]
-pub(crate) const fn pie_tone(tone: Tone) -> PieTone {
+pub(crate) const fn pie_tone(tone: nav::Tone) -> Tone {
     match tone {
-        Tone::Good => PieTone::Good,
-        Tone::Busy => PieTone::Busy,
-        Tone::Warning => PieTone::Warning,
-        Tone::Danger => PieTone::Danger,
+        nav::Tone::Good => Tone::Good,
+        nav::Tone::Busy => Tone::Busy,
+        nav::Tone::Warning => Tone::Warning,
+        nav::Tone::Danger => Tone::Danger,
     }
 }
 
 /// What the status slot holds: how strong the link is, and the battery where the device has one.
-fn statuses(view: &CallView) -> Vec<SidebarStatus> {
+fn statuses(view: &CallView) -> Vec<Status> {
     let link = view.link_strength;
     let mut out = Vec::new();
     // the link's strength is the call's: out of one it is not 0 %, it is not a thing to measure
     if view.screen == UiScreen::Call {
         out.push(
-            SidebarStatus::create(t("azmeet-status-link"), link.percent as f32 / 100.0, pie_tone(link.tone))
-                .with_text(format!("{} %", link.percent).as_str())
-                .with_detail(t_args("azmeet-status-link-detail", &[("percent", Arg::from(link.percent))]).as_str()),
+            Status::pie(t("azmeet-status-link"), link.percent as f32 / 100.0, pie_tone(link.tone))
+                .with_text(format!("{} %", link.percent))
+                .with_detail(t_args("azmeet-status-link-detail", &[("percent", Arg::from(link.percent))])),
         );
     }
     if let Some(b) = view.battery {
@@ -180,9 +173,9 @@ fn statuses(view: &CallView) -> Vec<SidebarStatus> {
             &[("percent", Arg::from(u32::from(b.percent)))],
         );
         out.push(
-            SidebarStatus::create(t("azmeet-status-battery"), f32::from(b.percent) / 100.0, pie_tone(tone))
-                .with_text(format!("{} %", b.percent).as_str())
-                .with_detail(detail.as_str()),
+            Status::pie(t("azmeet-status-battery"), f32::from(b.percent) / 100.0, pie_tone(tone))
+                .with_text(format!("{} %", b.percent))
+                .with_detail(detail),
         );
     }
     out
@@ -203,7 +196,7 @@ fn place_of(view: &CallView) -> Where {
 }
 
 /// The rail's quick-access buttons for where the user is.
-fn quick_actions(view: &CallView) -> Vec<SidebarQuickAction> {
+fn tools(view: &CallView) -> Vec<Tool> {
     nav::quick_plan(nav::QuickInput {
         at: place_of(view),
         mic: view.mic,
@@ -212,14 +205,12 @@ fn quick_actions(view: &CallView) -> Vec<SidebarQuickAction> {
     })
     .into_iter()
     .map(|plan| {
-        SidebarQuickAction::create(label(plan.label), plan.icon)
-            .with_tag(nav::quick_tag(plan.quick))
-            .with_state(match plan.state {
-                QuickState::Plain => SidebarQuickState::Plain,
-                QuickState::Off => SidebarQuickState::Off,
-                QuickState::On => SidebarQuickState::On,
-                QuickState::Disabled => SidebarQuickState::Disabled,
-            })
+        Tool::plain(nav::quick_tag(plan.quick), plan.label, plan.icon).in_state(match plan.state {
+            QuickState::Plain => ToolState::Plain,
+            QuickState::Off => ToolState::Off,
+            QuickState::On => ToolState::On,
+            QuickState::Disabled => ToolState::Disabled,
+        })
     })
     .collect()
 }

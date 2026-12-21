@@ -685,8 +685,9 @@ impl Shine {
     }
 }
 
-/// How much brighter a leather surface is right under its light, the top middle: a modest shine.
-pub const LEATHER_SHINE: f32 = 0.30;
+/// How much brighter a leather surface is right under its light, the top middle: a quiet shine. A pale leather under
+/// a stronger light is blown out to white there and loses its grain.
+pub const LEATHER_SHINE: f32 = 0.16;
 
 /// How one element wears its material: the material's own defaults
 /// ([`Self::of`]) overridden by the element's custom properties
@@ -734,7 +735,8 @@ impl MaterialParams {
     #[must_use]
     pub fn of(material: Material) -> Self {
         let (tint, roughness, relief, variation, sheen, sheen_size, bevel) = match material {
-            Material::Leather => ([0xE4, 0xE2, 0xDD], [0.55, 0.66], 1.0, 0.3, 0.4, 240.0, 0.0),
+            // a soft white nappa, cool and nearly neutral under the warm light: the tint of `widgets::tabs::LEATHER_TINT` by day
+            Material::Leather => ([0xE8, 0xED, 0xF4], [0.55, 0.66], 1.0, 0.3, 0.4, 240.0, 0.0),
             Material::Aluminium => ([0xE9, 0xC6, 0x72], [0.14, 0.3], 0.9, 0.46, 0.55, 150.0, 1.0),
             Material::BlueJeans => ([0x2D, 0x40, 0x61], [0.78, 0.96], 1.0, 0.55, 0.12, 220.0, 2.0),
             Material::Vellum => ([0xEF, 0xE3, 0xC6], [0.72, 0.94], 0.7, 0.4, 0.08, 240.0, 0.0),

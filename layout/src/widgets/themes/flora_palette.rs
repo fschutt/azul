@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(for_chain::<&str>(&[], true), None);
     }
 
-    /// flora.css's small icons wear their own ink (`--fl-icon`: `#56544C`
+    /// flora.css's small icons wear their own ink (`--fl-icon`: `#535455`
     /// by day, `#BEBEBE` at night), not the text's and not the stone's: an
     /// app's monochrome icon says `system:icon` and sits with the widgets'
     /// icons, in every spin.

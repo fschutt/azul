@@ -1,34 +1,35 @@
-//! The window of the workspace: azul's `AppFrame` with the sections in the sidebar, the views of
-//! the open section as the tabs on top, the page of the open view as the body, a status line as the
-//! foot, and the sheet that lies over it (a bottom sheet on a phone, a dialog on a desktop).
+//! The window of the workspace: azul's `AppFrame` with the sidebar as the navigation (every section with its views
+//! under it, all shown), a band that says where the window is, the page of the open view as the body, a status line as
+//! the foot, and the sheet that lies over it (a bottom sheet on a phone, a dialog on a desktop).
 //!
 //! ```text
 //! desktop                                       phone
-//! +---+---------------------------------+      +------------------------+
-//! |   | Servers | Versions | Keys | ..     |      | [dns][upd][key][hist]  |
-//! |Az |  Azlin Workspace                |      +-+----------------------+
-//! |   |  Servers                        |      |r| the page of the view |
-//! |Ov |---------------------------------|      |a|                      |
-//! |Se | the page of the open view       |      |i|                      |
-//! |Do |                                 |      |l+----------------------+
-//! |.. |---------------------------------|      | 2 things to look at    |
-//! |   | 2 things to look at             |      +------------------------+
-//! +---+---------------------------------+
+//! +-----------+-------------------------+      +------------------------+
+//! | Overview  |  Servers                |      | Servers                |
+//! | Servers   |  Keys                   |      |  Keys                  |
+//! |   Versions|-------------------------|      +-+----------------------+
+//! |   Keys    | the page of the open    |      |r| the page of the view |
+//! | Domains   | view                    |      |a|                      |
+//! |   Names   |                         |      |i|                      |
+//! | ..        |-------------------------|      |l+----------------------+
+//! | 4f2a 91c0 | 2 things to look at     |      | 2 things to look at    |
+//! +-----------+-------------------------+      +------------------------+
 //! ```
 //!
-//! The sections and the tabs are `ws_nav`'s, the lines to look at are `ws_lines`'s, the pages are
-//! the section files'. There is one function per page and no second layout for the phone: a page
-//! asks `Ws::phone` where it differs.
+//! There are no tabs: AzWorkspace is a management app, and its sidebar lists every page (`apps/SIDEBAR.md`). The
+//! sidebar is the shared one (`azul_appkit::sidebar`): this file says what is in it (`ws_nav`'s tree, the count of
+//! things to look at, the account at the foot with its settings and Sign out) and runs what it reports. The lines to
+//! look at are `ws_lines`'s, the pages are the section files'. There is one function per page and no second layout
+//! for the phone: a page asks `Ws::phone` where it differs.
 
 use azul::{
-    callbacks::{BottomSheetOnEventCallbackType, ModalOnCloseCallbackType, RibbonOnTabClickCallbackType, SidebarOnEventCallbackType},
+    callbacks::{BottomSheetOnEventCallbackType, ModalOnCloseCallbackType, SidebarOnEventCallbackType},
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     widgets::{
-        BottomSheet, BottomSheetEvent, BottomSheetEventKind, FormFactor, LocationBar, LocationCrumb, Modal, ModalState, PieTone, Ribbon,
-        RibbonTab, SheetDetent, Sidebar, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarStatus, SidebarSurface,
-        TabStyle,
+        BottomSheet, BottomSheetEvent, BottomSheetEventKind, FormFactor, LocationBar, LocationCrumb, Modal, ModalState, SheetDetent,
+        Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface,
     },
 };
 use azul_appkit::{
@@ -36,14 +37,18 @@ use azul_appkit::{
     insets::Insets,
     l10n::{label, t, t_args, Arg},
     pieces,
-    shell::{clear_of_bars, dress_ribbon, window_draws_under_the_bars, Shell, Strip},
+    shell::{clear_of_bars, window_draws_under_the_bars, Shell, Strip},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{self as plan, Plan, Status, Tone, User},
+    ui::title_insets,
 };
-use azworkspace_core::checks::Level;
+use azworkspace_core::{account, checks::Level};
 
 use crate::{
     ws::Ws,
     ws_actions::{self, Act},
     ws_lines::{self, Line},
+    ws_login::LoginAct,
     ws_nav,
     ws_nav::{Section, View},
     ws_sheet, Manager,
@@ -100,14 +105,14 @@ pub(crate) fn login_window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo)
     ShellThemeScope::create(column).with_accent(ShellThemeAccent::Blue).body()
 }
 
-/// The frame: sidebar, tabs, page, foot, and a phone's sheet.
+/// The frame: sidebar, band, page, foot, and a phone's sheet.
 fn frame(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let ws = &m.ws;
     let lines = ws.lines();
-    // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
+    // The sidebar first: the band starts where it leaves off and clears what it leaves of the window's controls.
     let sidebar = sidebar_in_window(sidebar(ws, app, &lines), info);
     let shell = Shell::new(info, sidebar, ws.phone);
-    let header = ribbon(ws, app, &shell.strip);
+    let header = header(ws, &shell.strip, info);
     let body = body(m, app, &lines);
     let sheet = if ws.phone { ws_sheet::phone(ws, app, info) } else { None };
     let footer = footer(ws, &lines);
@@ -116,76 +121,84 @@ fn frame(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
 
 // ---- the sidebar ----
 
-/// The sidebar: the sections, each with a mark when something in it needs a look; the foot counts
-/// what there is to look at.
-fn sidebar(ws: &Ws, app: &RefAny, lines: &[Line]) -> Sidebar {
+/// The account at the foot of the sidebar: the short id of the key that signed in, the settings, Sign out. A run
+/// without a login (a sample) has no account and no user area.
+pub(crate) fn user(ws: &Ws) -> User {
+    let login = &ws.login;
+    match login.signed_in_id().filter(|_| login.required) {
+        Some(id) => User {
+            label: account::short_id(id),
+            settings: t("azworkspace-section-settings"),
+            sign_out: t("azworkspace-account-sign-out"),
+        },
+        None => User::default(),
+    }
+}
+
+/// What the sidebar holds: every section with its views under it, a mark on a section when something in it needs a
+/// look, the count of what there is to look at in the status slot, and the account at the foot.
+pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     let levels = ws_lines::section_levels(lines);
-    let rows: Vec<SidebarRow> = ws_nav::rows(ws.section, &levels)
-        .iter()
-        .map(|row| {
-            let mut built = SidebarRow::create(label(row.name))
-                .with_icon(row.icon)
-                .with_tag(row.tag)
-                .with_selected(row.selected)
-                .with_in_rail(true)
-                .with_dom_id(s(row.id));
-            if let Some((icon, words)) = row.state {
-                built = built.with_status(s(icon), s(&t(words)));
-            }
-            built
-        })
-        .collect();
-    let mut sidebar = Sidebar::create()
-        .with_sections(vec![SidebarSection::create(label("azworkspace-title")).with_rows(rows)])
-        .with_label(label("azworkspace-sections"))
-        .with_state(ws.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(form(ws))
-        .with_dom_id(s("workspace-sidebar"))
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
+    let pages = ws_nav::pages(&levels, |section| ws.views_of(section), t);
+    let open = (ws.section.index(), ws.tab.min(ws.views().len().saturating_sub(1)));
+    // folded to its rail only the sections are buttons: the open one is marked there
+    let rail = ws.sidebar != SidebarState::Expanded;
+    let mut statuses = Vec::new();
     let count = ws_lines::to_look_at(lines);
     if count > 0 {
-        let tone = if ws_lines::overall(lines) == Level::Fail { PieTone::Danger } else { PieTone::Warning };
-        sidebar = sidebar.with_status(
-            SidebarStatus::badge(t("azworkspace-status-label"), count.to_string(), tone)
+        let tone = if ws_lines::overall(lines) == Level::Fail { Tone::Danger } else { Tone::Warning };
+        statuses.push(
+            Status::badge(t("azworkspace-status-label"), count.to_string(), tone)
                 .with_detail(t_args("azworkspace-status-look", &[("count", Arg::from(count))])),
         );
     }
-    sidebar
-}
-
-/// A row of the sidebar was chosen, or the sidebar was folded or opened.
-extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
-    match event.kind {
-        SidebarEventKind::RowClicked => match Section::from_tag(event.tag) {
-            Some(section) => {
-                let update = ws_actions::run(&mut data, &mut info, Act::Open(section));
-                // a phone's drawer gives way to what was chosen in it
-                if let Some(mut m) = data.downcast_mut::<Manager>() {
-                    if m.ws.phone {
-                        m.ws.sidebar = azul_appkit::shell::initial_sidebar(true);
-                    }
-                }
-                update
-            }
-            None => Update::DoNothing,
-        },
-        SidebarEventKind::StateChanged => {
-            if let Some(mut m) = data.downcast_mut::<Manager>() {
-                m.ws.sidebar = event.state;
-            }
-            Update::RefreshDom
-        }
-        _ => Update::DoNothing,
+    Plan {
+        label: "azworkspace-sections".to_string(),
+        dom_id: "workspace-sidebar".to_string(),
+        sections: vec![plan::Section::fixed(t("azworkspace-title"), plan::tree(&pages, open, rail))],
+        tools: Vec::new(),
+        statuses,
+        help: String::new(),
+        user: user(ws),
     }
 }
 
-// ---- the tabs ----
+/// The sidebar of the window now.
+fn sidebar(ws: &Ws, app: &RefAny, lines: &[Line]) -> Sidebar {
+    let place = Place { state: ws.sidebar, form: form(ws), surface: SidebarSurface::Theme };
+    kit_sidebar::build(&sidebar_plan(ws, lines), &place, app, on_sidebar as SidebarOnEventCallbackType)
+}
+
+/// What the sidebar reports: a section or a view chosen, the settings or Sign out of the user area, the sidebar
+/// folded or opened. A choice closes a phone's drawer.
+extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
+    let act = match event.kind {
+        SidebarEventKind::RowClicked => match ws_nav::of_tag(event.tag) {
+            Some((section, Some(view))) => Some(Act::OpenView(section, view)),
+            Some((section, None)) => Some(Act::Open(section)),
+            None => return Update::DoNothing,
+        },
+        SidebarEventKind::UserSettingsClicked => Some(Act::Open(Section::Settings)),
+        SidebarEventKind::UserSignOutClicked => Some(Act::Login(LoginAct::SignOut)),
+        SidebarEventKind::StateChanged => None,
+        _ => return Update::DoNothing,
+    };
+    let update = match act {
+        Some(act) => ws_actions::run(&mut data, &mut info, act),
+        None => Update::RefreshDom,
+    };
+    if let Some(mut m) = data.downcast_mut::<Manager>() {
+        m.ws.sidebar = kit_sidebar::after_report(m.ws.sidebar, &event, m.ws.phone);
+    }
+    update
+}
+
+// ---- the band ----
 
 /// The big name of the band: the open section's name, or what the open view is about.
 fn place(ws: &Ws) -> String {
     match (ws.section, ws.view()) {
-        (Section::Overview, _) => t("azworkspace-section-overview"),
+        (Section::Overview, View::Overview) => t("azworkspace-section-overview"),
         (Section::Domains, View::Names) => ws_actions::current_domain(ws).unwrap_or_else(|| t(ws.view().name())),
         (Section::Servers, View::Servers) => ws
             .server_open
@@ -197,49 +210,30 @@ fn place(ws: &Ws) -> String {
     }
 }
 
-/// The ribbon: one tab per view of the open section; each tab's band is the location.
-fn ribbon(ws: &Ws, app: &RefAny, strip: &Strip) -> Dom {
-    let crumb = if ws.section == Section::Overview { "azworkspace-title" } else { ws.section.def().name };
-    let location = || {
-        LocationBar::create(place(ws).as_str())
-            .with_parent(LocationCrumb::create(label(crumb), 0))
-            .with_editable(false)
-            .with_form(form(ws))
-            .dom()
-    };
-    let tabs: Vec<RibbonTab> = ws
-        .views()
-        .iter()
-        .map(|view| RibbonTab::create(label(view.name())).with_icon(view.icon()).with_location(location()))
-        .collect();
-    // the tab of networks goes when the second network does: the open tab is the last one then
-    let active = ws.tab.min(tabs.len().saturating_sub(1));
-    let ribbon = Ribbon::create(tabs)
-        .with_active_tab(active)
-        .with_on_tab_click(app.clone(), on_tab as RibbonOnTabClickCallbackType)
-        .with_tab_style(if strip.phone { TabStyle::TouchPills } else { TabStyle::Pills });
-    dress_ribbon(ribbon, strip).dom_desktop().with_id(s("workspace-tabs"))
-}
-
-/// A tab was clicked: its view is shown.
-extern "C" fn on_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
-    let Some(mut m) = data.downcast_mut::<Manager>() else {
-        return Update::DoNothing;
-    };
-    let last = m.ws.views().len() - 1;
-    m.ws.tab = index.min(last);
-    if m.ws.view() == View::Versions {
-        // the tab looks again when it is opened
-        m.ws.versions_at = 0;
-    }
-    if m.ws.view() == View::Sync {
-        m.ws.sync.at = 0;
-    }
-    if m.ws.view() == View::Order {
-        crate::ws_vm_picker::opened(&mut m.ws);
-    }
-    println!("AZWORKSPACE_TAB {} {}", m.ws.section.name(), m.ws.tab);
-    Update::RefreshDom
+/// The band over the page: where the window is (the section, then the open page). The window has no title bar, so
+/// the band is what moves it, and it keeps clear of the window's controls and of a phone's status bar.
+fn header(ws: &Ws, strip: &Strip, info: &LayoutCallbackInfo) -> Dom {
+    let place = place(ws);
+    // a page that is its section (Overview, Servers) stands under the app's name, any other under its section's
+    let crumb = if place == t(ws.section.def().name) { "azworkspace-title" } else { ws.section.def().name };
+    let location = LocationBar::create(place.as_str())
+        .with_parent(LocationCrumb::create(label(crumb), 0))
+        .with_editable(false)
+        .with_form(form(ws))
+        .dom();
+    let top = if window_draws_under_the_bars(info) { Insets::of(info).top } else { 0.0 };
+    let height = if ws.phone { 0.0 } else { title_insets(info).height };
+    pieces::flex_row(
+        &format!(
+            "flex-shrink: 0; box-sizing: border-box; min-height: {min}px; padding: {top}px {right}px 0px {left}px; \
+             border-bottom: 1px solid system:separator; -azul-app-region: drag;",
+            min = height + top,
+            right = strip.right.max(0.0),
+            left = strip.left.max(0.0),
+        ),
+        vec![pieces::block("flex-grow: 1; min-width: 0px;", location)],
+    )
+    .with_id(s("workspace-header"))
 }
 
 // ---- the page ----
@@ -261,6 +255,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Runners | View::Secrets | View::Agents | View::Compute => crate::ws_host_runners::page(m, app),
         View::Stores => crate::ws_secrets_ui::page(m, app),
         View::Pages | View::PagesVms | View::Links => crate::ws_host_pages::page(m, app),
+        View::Databases => crate::ws_host_databases::page(m, app),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),
         View::Storage | View::Services | View::Language => crate::ws_settings::page(m, app),
         View::Graphs => crate::ws_graphs::page(m, app, lines),

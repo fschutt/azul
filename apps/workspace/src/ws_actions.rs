@@ -32,6 +32,10 @@ use crate::{
 pub(crate) enum Act {
     /// Opens a section of the sidebar.
     Open(Section),
+    /// Opens a sub page of the sidebar: the view of a section, by its number.
+    OpenView(Section, usize),
+    /// Starts a flow of the Overview's guide ("Set up your first runner").
+    Start(crate::ws_guide::Step),
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     CloseSheet,
@@ -140,6 +144,8 @@ pub(crate) enum Act {
     Programs(crate::ws_programs::ProgramsAct),
     /// A button of the Networks tab and its sheets.
     Networks(crate::ws_networks::NetworksAct),
+    /// A button of the Databases section.
+    Databases(crate::ws_databases::DatabasesAct),
     /// A button of the calls to the machines that serve a page.
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
@@ -544,6 +550,18 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
     }
 }
 
+/// Shows the view `index` of the open section (the last one when there are fewer). A view that looks again when it is
+/// opened starts over.
+fn show_view(ws: &mut Ws, index: usize) {
+    ws.tab = index.min(ws.views().len().saturating_sub(1));
+    match ws.view() {
+        crate::ws_nav::View::Versions => ws.versions_at = 0,
+        crate::ws_nav::View::Sync => ws.sync.at = 0,
+        crate::ws_nav::View::Order => crate::ws_vm_picker::opened(ws),
+        _ => {}
+    }
+}
+
 /// `act` on the state. Returns what has to happen outside it.
 #[allow(clippy::too_many_lines)] // one match: a button, its effect
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
@@ -558,6 +576,32 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Open(section) => {
             ws.open_section(section);
             out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", section.name())));
+        }
+        Act::OpenView(section, index) => {
+            ws.open_section(section);
+            show_view(ws, index);
+            out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", section.name())));
+            out.push(Effect::Say(format!("AZWORKSPACE_TAB {} {}", section.name(), ws.tab)));
+        }
+        Act::Start(step) => {
+            let (section, view) = step.place();
+            ws.open_section(section);
+            let index = ws.views().iter().position(|v| *v == view).unwrap_or(0);
+            show_view(ws, index);
+            match step {
+                crate::ws_guide::Step::Key => ws.sheet = Sheet::Key,
+                // a runner is a server: the form of a server, with the builds as its use
+                crate::ws_guide::Step::Runner => {
+                    ws.drafts.server_role = Some(ServerRole::Runner);
+                    open_server_form(ws);
+                }
+                crate::ws_guide::Step::Database => {
+                    let form = crate::ws_databases::DatabasesAct::Sheet(crate::ws_databases::DatabaseSheet::Add);
+                    crate::ws_host_databases::reduce(ws, form, &mut out);
+                }
+                _ => {}
+            }
+            out.push(Effect::Say(format!("AZWORKSPACE_START {}", step.name())));
         }
         Act::CheckNow => {
             let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
@@ -598,6 +642,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
         Act::Programs(act) => crate::ws_host_programs::reduce(ws, act, &mut out),
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
+        Act::Databases(act) => crate::ws_host_databases::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
@@ -968,6 +1013,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PageConnect(crate::ws_connect::ConnectField::ProviderKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::SaveKey)),
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
+        Field::Databases(_) => Some(Act::Databases(crate::ws_databases::DatabasesAct::Enter)),
         _ => None,
     };
     match act {

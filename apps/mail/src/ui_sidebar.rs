@@ -12,12 +12,13 @@
 use azul::{
     callbacks::SidebarOnEventCallbackType,
     prelude::*,
-    widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState,
-        SidebarRow, SidebarSection, SidebarState, SidebarStatus, SidebarSurface, StatusBarSyncKind,
-    },
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface, StatusBarSyncKind},
 };
-use azul_appkit::l10n::{label, t, t_args, Arg};
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Status, Tone, Tool, ToolState, User},
+};
 
 use crate::{
     folders::Role,
@@ -28,8 +29,14 @@ use crate::{
     with_app, MailApp, SyncState,
 };
 
-/// The sidebar of the window now.
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
 pub(crate) fn sidebar(s: &MailApp, app: &RefAny) -> Sidebar {
+    let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan(s), &place, app, on_sidebar as SidebarOnEventCallbackType)
+}
+
+/// What the sidebar holds.
+fn plan(s: &MailApp) -> Plan {
     let accounts: Vec<String> = s.accounts.iter().map(|a| a.email.clone()).collect();
     let local = s.local_visible().then(|| (s.local_index(), listing::local_folders()));
     let inbox_unread = s.current.and_then(|i| s.folders.get(i)).map_or(0, |list| {
@@ -38,7 +45,7 @@ pub(crate) fn sidebar(s: &MailApp, app: &RefAny) -> Sidebar {
             .map(|f| f.unread)
             .sum()
     });
-    let plan = nav::plan(&nav::NavInput {
+    let sections: Vec<Section> = nav::plan(&nav::NavInput {
         accounts: &accounts,
         local,
         folders: &s.folders,
@@ -54,51 +61,42 @@ pub(crate) fn sidebar(s: &MailApp, app: &RefAny) -> Sidebar {
             t("azmail-module-tasks"),
         ],
         inbox_unread,
-    });
-    let sections: Vec<SidebarSection> = plan
-        .iter()
-        .map(|section| {
-            let mut built = SidebarSection::create(section.title.as_str())
-                .with_rows(section.rows.iter().map(sidebar_row).collect::<Vec<_>>());
-            // a mailbox's title row opens and closes its tree; the module buttons have no title
-            if section.mailbox.is_some() {
-                built = built.with_collapsible(section.open);
-            }
-            built
-        })
-        .collect();
-
-    let mut sidebar = Sidebar::create()
-        .with_sections(sections)
-        .with_quick_access(quick_actions(s))
-        .with_help(label("azmail-file-help"))
-        .with_label(label("azmail-module-mail"))
-        .with_state(s.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(s.form)
-        .with_dom_id(ids::FOLDER_PANE)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    for status in statuses(s) {
-        sidebar = sidebar.with_status(status);
+    })
+    .iter()
+    .map(|section| {
+        let rows: Vec<Row> = section.rows.iter().map(row).collect();
+        // a mailbox's title row opens and closes its tree; the module buttons have no title
+        if section.mailbox.is_some() {
+            Section::folding(section.title.as_str(), rows, section.open)
+        } else {
+            Section::fixed(section.title.as_str(), rows)
+        }
+    })
+    .collect();
+    Plan {
+        label: "azmail-module-mail".to_string(),
+        dom_id: ids::FOLDER_PANE.as_str().to_string(),
+        sections,
+        tools: tools(s),
+        statuses: statuses(s),
+        help: "azmail-file-help".to_string(),
+        user: User::default(),
     }
-    sidebar
 }
 
-/// A row of the plan as a row of the sidebar.
-fn sidebar_row(row: &NavRow) -> SidebarRow {
-    let mut built = SidebarRow::create(row.label.as_str())
-        .with_icon(row.icon)
-        .with_tag(row.tag)
-        .with_depth(row.depth)
-        .with_selected(row.selected)
-        .with_in_rail(row.in_rail);
-    if row.unread > 0 {
-        built = built.with_badge(row.unread.to_string());
+/// A row of the app's plan as a row of the sidebar's.
+fn row(row: &NavRow) -> Row {
+    Row {
+        tag: row.tag,
+        depth: row.depth,
+        label: row.label.clone(),
+        icon: row.icon,
+        badge: if row.unread > 0 { row.unread.to_string() } else { String::new() },
+        disclosure: row.disclosure,
+        selected: row.selected,
+        in_rail: row.in_rail,
+        ..Row::default()
     }
-    if let Some(open) = row.disclosure {
-        built = built.with_disclosure(open);
-    }
-    built
 }
 
 // ---- the status slot ----
@@ -106,14 +104,14 @@ fn sidebar_row(row: &NavRow) -> SidebarRow {
 /// The pie of a Send / Receive in state `kind`: how far it is and what that means; `None` with no
 /// account (nothing is connected, there is nothing to say). `percent` is the running one's.
 #[must_use]
-pub(crate) fn sync_pie(kind: StatusBarSyncKind, percent: Option<f32>) -> Option<(f32, PieTone)> {
+pub(crate) fn sync_pie(kind: StatusBarSyncKind, percent: Option<f32>) -> Option<(f32, Tone)> {
     match kind {
         StatusBarSyncKind::Syncing => {
             let fraction = percent.filter(|p| p.is_finite()).map_or(0.5, |p| (p / 100.0).clamp(0.0, 1.0));
-            Some((fraction, PieTone::Busy))
+            Some((fraction, Tone::Busy))
         }
-        StatusBarSyncKind::Connected => Some((1.0, PieTone::Good)),
-        StatusBarSyncKind::Error => Some((1.0, PieTone::Danger)),
+        StatusBarSyncKind::Connected => Some((1.0, Tone::Good)),
+        StatusBarSyncKind::Error => Some((1.0, Tone::Danger)),
         StatusBarSyncKind::Offline => None,
     }
 }
@@ -145,7 +143,7 @@ pub(crate) fn unread_total(s: &MailApp) -> usize {
 
 /// What the status slot holds: the Send / Receive's pie and the unread badge. The slot is the app's
 /// data: nothing here is the widget's.
-fn statuses(s: &MailApp) -> Vec<SidebarStatus> {
+fn statuses(s: &MailApp) -> Vec<Status> {
     let mut out = Vec::new();
     let (line, kind) = ui_main::sync_line(&s.sync, s.accounts.is_empty(), || ui_main::up_to_date(s));
     let percent = match &s.sync {
@@ -153,10 +151,10 @@ fn statuses(s: &MailApp) -> Vec<SidebarStatus> {
         _ => None,
     };
     if let Some(hint) = ui_main::keys_waiting_line(s) {
-        out.push(SidebarStatus::create(t("azmail-tab-send-receive"), 0.0, PieTone::Busy).with_text("").with_detail(hint.as_str()));
+        out.push(Status::pie(t("azmail-tab-send-receive"), 0.0, Tone::Busy).with_detail(hint.as_str()));
     } else if let Some((fraction, tone)) = sync_pie(kind, percent) {
         out.push(
-            SidebarStatus::create(t("azmail-tab-send-receive"), fraction, tone)
+            Status::pie(t("azmail-tab-send-receive"), fraction, tone)
                 .with_text(sync_text(kind, percent).as_str())
                 .with_detail(line.as_str()),
         );
@@ -164,7 +162,7 @@ fn statuses(s: &MailApp) -> Vec<SidebarStatus> {
     let unread = unread_total(s);
     if unread > 0 {
         out.push(
-            SidebarStatus::badge(t("azmail-sidebar-unread"), unread.to_string(), PieTone::Accent)
+            Status::badge(t("azmail-sidebar-unread"), unread.to_string(), Tone::Accent)
                 .with_detail(t_args("azmail-status-unread", &[("count", Arg::from(unread))])),
         );
     }
@@ -189,20 +187,18 @@ fn quick_input(s: &MailApp) -> nav::QuickInput {
 
 /// The rail's quick-access buttons: Send / Receive, flag, read, then Compose nearest the thumb. A phone has Compose in its band's
 /// quadrant (the pencil), and its rail is too short for the navigation and four tools: its rail leaves Compose out.
-fn quick_actions(s: &MailApp) -> Vec<SidebarQuickAction> {
+fn tools(s: &MailApp) -> Vec<Tool> {
     let phone = ui_frame::phone_now(s);
     nav::quick_plan(quick_input(s))
         .into_iter()
         .filter(|plan| !(phone && plan.quick == nav::Quick::Compose))
         .map(|plan| {
-            SidebarQuickAction::create(label(plan.label), plan.icon)
-                .with_tag(nav::quick_tag(plan.quick))
-                .with_state(match plan.state {
-                    QuickState::Plain => SidebarQuickState::Plain,
-                    QuickState::Off => SidebarQuickState::Off,
-                    QuickState::On => SidebarQuickState::On,
-                    QuickState::Disabled => SidebarQuickState::Disabled,
-                })
+            Tool::plain(nav::quick_tag(plan.quick), plan.label, plan.icon).in_state(match plan.state {
+                QuickState::Plain => ToolState::Plain,
+                QuickState::Off => ToolState::Off,
+                QuickState::On => ToolState::On,
+                QuickState::Disabled => ToolState::Disabled,
+            })
         })
         .collect()
 }

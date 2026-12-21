@@ -13,15 +13,14 @@
 
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
-    widgets::{
-        Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow, SidebarSection,
-        SidebarState, SidebarSurface, SidebarToolPlace,
-    },
+    widgets::{FormFactor, Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface},
 };
 use azul_appkit::{
     docs_ui::{self, DocEvent},
     flow,
-    l10n::{label, t_args, Arg},
+    l10n::{t, t_args, Arg},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Tool, ToolPlace, ToolState},
 };
 
 use crate::{
@@ -45,55 +44,68 @@ pub(crate) const ABOUT_TAG: usize = flow::TAG_LIMIT + 6;
 /// The view switch: one button that goes between the flowing text and the pages, lit while the pages are shown. It stands for the page
 /// layout (or the flow) that the next tap goes to.
 #[must_use]
-pub(crate) fn view_switch(st: &AppState) -> SidebarQuickAction {
+pub(crate) fn view_switch(st: &AppState) -> Tool {
     let (name, icon) = match st.view {
         View::Flow => ("azwriter-page-layout", View::Pages.icon()),
         View::Pages => ("azwriter-flow-layout", View::Flow.icon()),
     };
-    SidebarQuickAction::create(label(name), icon)
-        .with_tag(VIEW_TAG)
-        .with_state(if st.view == View::Pages { SidebarQuickState::On } else { SidebarQuickState::Off })
+    Tool {
+        tag: VIEW_TAG,
+        label: name.to_string(),
+        icon,
+        state: if st.view == View::Pages { ToolState::On } else { ToolState::Off },
+        ..Tool::default()
+    }
 }
 
 /// The icon of an open document's row: with `azul-appkit/haiku-icons`, flora draws a page of text for it.
 const DOC_ICON: &str = "description";
 
 /// The sidebar of the window, as the app's state asks for it (what the widgets need to know of the
-/// window itself is added by [`sidebar`]).
+/// window itself is added by [`sidebar`]): the app's plan, built by the one builder of the Azlin apps.
 #[must_use]
 pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
-    let mut sidebar = Sidebar::create()
-        .with_section(docs_ui::documents_section(&st.doc_rows(), DOC_ICON, model::UNTITLED))
-        .with_quick_access(quick_access(st))
-        .with_label(label("azwriter-sidebar-label"))
-        .with_state(st.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
+    let place = Place { state: st.sidebar, form: FormFactor::Auto, surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan(st), &place, app, on_sidebar as SidebarOnEventCallbackType)
+}
+
+/// What the sidebar holds: the open documents, the outline and (in the page layout) the pages of the shown document, and the tools.
+fn plan(st: &AppState) -> Plan {
+    let mut sections = vec![docs_ui::documents_plan(&st.doc_rows(), DOC_ICON, model::UNTITLED)];
     if let Some(doc) = st.doc() {
         if let Some(section) = outline_section(doc) {
-            sidebar = sidebar.with_section(section);
+            sections.push(section);
         }
         if st.view == View::Pages {
-            sidebar = sidebar.with_section(pages_section(doc));
+            sections.push(pages_section(doc));
         }
     }
-    sidebar
+    Plan {
+        label: "azwriter-sidebar-label".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections,
+        tools: tools(st),
+        ..Plan::default()
+    }
 }
 
 /// The tools of the sidebar. The rail shows the view switch, the outline and the settings; the expanded sidebar adds the zoom and About.
-fn quick_access(st: &AppState) -> Vec<SidebarQuickAction> {
-    let tool = |name: &str, icon: &str, tag: usize, place: SidebarToolPlace| {
-        SidebarQuickAction::create(label(name), icon).with_tag(tag).with_place(place)
+fn tools(st: &AppState) -> Vec<Tool> {
+    let tool = |name: &str, icon: &'static str, tag: usize, place: ToolPlace| Tool {
+        tag,
+        label: name.to_string(),
+        icon,
+        place,
+        ..Tool::default()
     };
     vec![
-        view_switch(st).with_place(SidebarToolPlace::Both),
-        tool("azwriter-outline-title", "toc", OUTLINE_TAG, SidebarToolPlace::Rail),
-        tool("azwriter-zoom-out", "zoom_out", ZOOM_OUT_TAG, SidebarToolPlace::Zone),
-        tool("100%", "fit_screen", ZOOM_RESET_TAG, SidebarToolPlace::Zone),
-        tool("azwriter-zoom-in", "zoom_in", ZOOM_IN_TAG, SidebarToolPlace::Zone),
-        tool("azwriter-settings", "settings", SETTINGS_TAG, SidebarToolPlace::Both),
-        tool("azwriter-page-about", "info", ABOUT_TAG, SidebarToolPlace::Zone),
+        Tool { place: ToolPlace::Both, ..view_switch(st) },
+        tool("azwriter-outline-title", "toc", OUTLINE_TAG, ToolPlace::Rail),
+        tool("azwriter-zoom-out", "zoom_out", ZOOM_OUT_TAG, ToolPlace::Zone),
+        tool("100%", "fit_screen", ZOOM_RESET_TAG, ToolPlace::Zone),
+        tool("azwriter-zoom-in", "zoom_in", ZOOM_IN_TAG, ToolPlace::Zone),
+        tool("azwriter-settings", "settings", SETTINGS_TAG, ToolPlace::Both),
+        tool("azwriter-page-about", "info", ABOUT_TAG, ToolPlace::Zone),
     ]
 }
 
@@ -106,46 +118,43 @@ pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) ->
 
 /// The OUTLINE section: the headings of the shown document, a click scrolls to one. `None`
 /// without a heading.
-fn outline_section(doc: &model::DocumentModel) -> Option<SidebarSection> {
+fn outline_section(doc: &model::DocumentModel) -> Option<Section> {
     let outline = nav::outline(doc.doc(), model::UNTITLED);
     if outline.rows.is_empty() {
         return None;
     }
-    let mut rows: Vec<SidebarRow> = outline
+    let mut rows: Vec<Row> = outline
         .rows
         .iter()
         .enumerate()
-        .map(|(i, row)| {
-            SidebarRow::create(row.text.clone())
-                .with_tag(nav::outline_tag(i))
-                .with_depth(row.depth)
-        })
+        .map(|(i, row)| Row { tag: nav::outline_tag(i), depth: row.depth, label: row.text.clone(), ..Row::default() })
         .collect();
     if outline.hidden > 0 {
         // the cap left some out: say how many (a row nobody can choose)
-        rows.push(SidebarRow::create(t_args(
-            "azwriter-outline-more",
-            &[("count", Arg::from(outline.hidden))],
-        )));
+        rows.push(Row {
+            label: t_args("azwriter-outline-more", &[("count", Arg::from(outline.hidden))]),
+            ..Row::default()
+        });
     }
-    Some(SidebarSection::create(label("azwriter-outline-title")).with_rows(rows))
+    Some(Section::fixed(t("azwriter-outline-title"), rows))
 }
 
 /// The PAGES section (the page layout): "Page 1", "Page 2" ..., the caret's page selected.
-fn pages_section(doc: &model::DocumentModel) -> SidebarSection {
+fn pages_section(doc: &model::DocumentModel) -> Section {
     let starts = doc.pages.starts_for(doc.doc().block_count());
     let shown = doc
         .pages
         .page_of(doc.editor.caret_block, doc.editor.caret_byte)
         .min(starts.len().saturating_sub(1));
-    let rows: Vec<SidebarRow> = (0..starts.len().min(nav::MAX_PAGE_ROWS))
-        .map(|i| {
-            SidebarRow::create(t_args("azwriter-page-row", &[("page", Arg::from(i + 1))]))
-                .with_tag(nav::page_tag(i))
-                .with_selected(i == shown)
+    let rows: Vec<Row> = (0..starts.len().min(nav::MAX_PAGE_ROWS))
+        .map(|i| Row {
+            tag: nav::page_tag(i),
+            label: t_args("azwriter-page-row", &[("page", Arg::from(i + 1))]),
+            selected: i == shown,
+            ..Row::default()
         })
         .collect();
-    SidebarSection::create(label("azwriter-pages-title")).with_rows(rows)
+    Section::fixed(t("azwriter-pages-title"), rows)
 }
 
 /// The drawer of a phone closes once something was chosen in it; a desktop keeps its sidebar.

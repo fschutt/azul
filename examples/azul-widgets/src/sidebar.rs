@@ -733,6 +733,8 @@ extern "C" fn on_sidebar(mut data: RefAny, _: CallbackInfo, event: SidebarEvent)
             }
             SidebarEventKind::RowMenuRequested => d.last = format!("menu of row {} (tag {})", event.index, event.tag),
             SidebarEventKind::RowDropped => d.last = format!("drop on row {} (tag {})", event.index, event.tag),
+            SidebarEventKind::UserSettingsClicked => d.last = String::from("the account's settings"),
+            SidebarEventKind::UserSignOutClicked => d.last = String::from("sign out"),
         }
     })
 }

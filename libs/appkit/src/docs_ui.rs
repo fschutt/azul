@@ -6,12 +6,13 @@
 use azul::{
     dom::Dom,
     str::String as AzString,
-    widgets::{PieTone, SidebarCollab, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection},
+    widgets::{PieTone, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection},
 };
 
 use crate::{
     docs::{self, DocRow, DocSync, Tone},
     l10n::{label, t},
+    sidebar_rules::{Pie, Row, Section},
 };
 
 /// azul's pie tone for a [`Tone`].
@@ -26,7 +27,7 @@ pub const fn pie_tone(tone: Tone) -> PieTone {
     }
 }
 
-/// The sidebar's rows of the open documents, in the order given: the document's icon (`icon`, a
+/// The plan of the sidebar's rows of the open documents, in the order given: the document's icon (`icon`, a
 /// Material name: `description`, `table_chart`, `slideshow`) and its name (`untitled` for a blank
 /// one); the shown one is selected. Every row is a button of the collapsed rail.
 ///
@@ -35,24 +36,39 @@ pub const fn pie_tone(tone: Tone) -> PieTone {
 /// it is shared. The state is in the row's name as well (`"Packing list, Unsaved changes"`), which is what the
 /// dot says under the pointer and a long press says.
 #[must_use]
-pub fn doc_rows(rows: &[DocRow], icon: &str, untitled: &str) -> Vec<SidebarRow> {
+pub fn doc_rows_plan(rows: &[DocRow], icon: &'static str, untitled: &str) -> Vec<Row> {
     rows.iter()
         .take(docs::MAX_OPEN_DOCS)
         .enumerate()
         .map(|(index, row)| {
             let name = row.shown_name(untitled);
-            let mut built = SidebarRow::create(name.clone())
-                .with_icon(icon)
-                .with_tag(docs::doc_tag(index))
-                .with_selected(row.selected)
-                .with_tooltip(format!("{name}, {}", t(row.sync.key())));
-            built = built.with_pie(1.0, pie_tone(row.sync.dot().tone()));
-            if row.collab {
-                built = built.with_collab(SidebarCollab::On);
+            Row {
+                tag: docs::doc_tag(index),
+                tooltip: format!("{name}, {}", t(row.sync.key())),
+                label: name,
+                icon,
+                selected: row.selected,
+                pie: Some(Pie { fraction: 1.0, tone: row.sync.dot().tone() }),
+                collab: row.collab.then_some(true),
+                ..Row::default()
             }
-            built
         })
         .collect()
+}
+
+/// The plan of the section "Open documents": the rows of `rows`, then the "New or open" row. What a document app
+/// puts first in its sidebar's plan.
+#[must_use]
+pub fn documents_plan(rows: &[DocRow], icon: &'static str, untitled: &str) -> Section {
+    let mut rows = doc_rows_plan(rows, icon, untitled);
+    rows.push(Row { tag: docs::NEW_TAG, label: t("kit-doc-new"), icon: "add", ..Row::default() });
+    Section::fixed(t("kit-doc-section"), rows)
+}
+
+/// [`doc_rows_plan`] as rows of the sidebar.
+#[must_use]
+pub fn doc_rows(rows: &[DocRow], icon: &'static str, untitled: &str) -> Vec<SidebarRow> {
+    crate::sidebar::rows(&doc_rows_plan(rows, icon, untitled))
 }
 
 /// The "New or open" row that ends the list of open documents.
@@ -63,12 +79,10 @@ pub fn new_row() -> SidebarRow {
         .with_tag(docs::NEW_TAG)
 }
 
-/// The section "Open documents": the rows of `rows`, then the "New or open" row.
+/// [`documents_plan`] as a section of the sidebar.
 #[must_use]
-pub fn documents_section(rows: &[DocRow], icon: &str, untitled: &str) -> SidebarSection {
-    let mut rows = doc_rows(rows, icon, untitled);
-    rows.push(new_row());
-    SidebarSection::create(label("kit-doc-section")).with_rows(rows)
+pub fn documents_section(rows: &[DocRow], icon: &'static str, untitled: &str) -> SidebarSection {
+    crate::sidebar::section(&documents_plan(rows, icon, untitled))
 }
 
 /// The size of the floppy disk of [`save_icon`], in dp.

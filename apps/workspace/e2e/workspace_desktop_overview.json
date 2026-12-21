@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_overview",
-    "description": "AzWorkspace on a desktop window (1280 x 800, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the tabs of the open section, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.",
+    "description": "AzWorkspace on a desktop window (1280 x 800, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.",
     "only_on": [
       "linux",
       "windows",
@@ -97,7 +97,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The overview: the status line with Check now, the tiles of Servers, Domains, Mail and Updates, and the things to look at"
+        "text": "SHOT The overview: the status line with Check now, the guide, a card per section, and the things to look at"
       },
       {
         "op": "take_screenshot"
@@ -133,7 +133,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A workspace with nothing in it: nothing to look at, the tiles say what is not there yet"
+        "text": "SHOT A workspace with nothing in it: nothing to look at, the guide lists every first step and the cards say what is not there yet"
       },
       {
         "op": "take_screenshot"

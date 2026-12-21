@@ -73,11 +73,11 @@ fn laid_out(app_theme: &str, header: impl FnOnce() -> Dom) -> Laid {
                             "position: absolute; top: 0px; right: 0px; bottom: 0px; left: 0px; \
                              display: flex; flex-direction: column; min-width: 0px; \
                              min-height: 0px; border-radius: 3px; overflow: hidden; \
-                             background: #F2F1ED; border: 1px solid #D8D5CE;",
+                             background: #F0F1F2; border: 1px solid #D4D5D6;",
                         )
                         .with_child(header())
                         .with_child(
-                            Dom::create_div().with_css("flex-grow: 1; background: #FBFAF6;"),
+                            Dom::create_div().with_css("flex-grow: 1; background: #F9FAFB;"),
                         ),
                 ),
         )

@@ -115,6 +115,7 @@ pub mod groups_directory;
 pub mod groups_ops;
 pub mod groups_settings;
 pub mod key_store;
+pub mod databases;
 pub mod limits;
 pub mod move_dns;
 pub mod page_link;
