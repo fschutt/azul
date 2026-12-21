@@ -12,7 +12,7 @@
 
 use std::{ffi::OsStr, fmt, path::Path};
 
-use crate::docgen::example_block::esc;
+use crate::docgen::{example_block::esc, site_urls::site_relative};
 
 /// The file with the placeholders, under `doc/`.
 pub const FILE: &str = "imprint.toml";
@@ -57,6 +57,9 @@ static FIELDS: &[(&str, bool, Kind)] = &[
 /// Words that stand for a value that nobody has written yet.
 static PLACEHOLDERS: &[&str] = &["todo", "tbd", "fixme", "placeholder", "mustermann", "musterfrau", "musterstraße", "musterstadt"];
 
+/// Hosts that are kept free for examples.
+static EXAMPLE_HOSTS: &[&str] = &["example.com", "example.net", "example.org"];
+
 /// Where a text comes from: it decides whether a placeholder is allowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -80,11 +83,13 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// Whether `value` is a mailbox: one `@` with text around it, a dot in the host, and only the characters of an address.
+/// Whether `value` is a mailbox: one `@` with text around it, a dot in the host, and only the characters of an address. The host may have
+/// letters of any language (`müller.de`).
 fn is_mail(value: &str) -> bool {
     let Some((user, host)) = value.split_once('@') else { return false };
-    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
-    plain(user) && plain(host) && host.contains('.') && !host.starts_with('.') && !host.ends_with('.') && !host.contains("..")
+    let user_ok = !user.is_empty() && user.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
+    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || ".-".contains(c));
+    user_ok && host_ok && host.contains('.') && !host.starts_with('.') && !host.ends_with('.') && !host.contains("..")
 }
 
 /// Whether `value` is a telephone number with its country code.
@@ -100,12 +105,12 @@ fn is_https(value: &str) -> bool {
 }
 
 /// Whether `value` stands for a value that nobody has written yet: a word of [`PLACEHOLDERS`], a word of `X` only (`XX`), five `X` in a
-/// row, a host that no mail and no browser reaches (`.invalid`), or a telephone number of zeros after the country code.
+/// row, a host that nobody can have (`.invalid`, `example.com`), or a telephone number of zeros after the country code.
 fn is_placeholder(value: &str) -> bool {
     let word = |w: &str| PLACEHOLDERS.contains(&w.to_lowercase().as_str()) || (w.len() > 1 && w.chars().all(|c| c == 'X'));
     value.contains("XXXXX")
         || value.split(|c: char| !c.is_alphanumeric()).any(word)
-        || value.to_ascii_lowercase().split(['@', '/']).any(|part| part.ends_with(".invalid"))
+        || value.to_ascii_lowercase().split(['@', '/']).any(|part| part.ends_with(".invalid") || EXAMPLE_HOSTS.contains(&part))
         || (is_phone(value) && value.chars().filter(char::is_ascii_digit).skip(3).all(|c| c == '0'))
 }
 
@@ -127,7 +132,7 @@ fn fault(value: &str, optional: bool, kind: Kind, source: Source) -> Option<Stri
         return Some("is still a placeholder".to_string());
     }
     match kind {
-        Kind::Text => None,
+        Kind::Text => (value.chars().filter(|c| c.is_alphanumeric()).count() < 2).then(|| "has no words".to_string()),
         Kind::Mail => (!is_mail(value)).then(|| "is no mailbox (name@host)".to_string()),
         Kind::Reach => (!is_phone(value) && !is_https(value))
             .then(|| "is no telephone number with its country code (+49 ...) and no https address".to_string()),
@@ -251,7 +256,8 @@ fn value_html(kind: Kind, value: &str) -> String {
         Kind::Reach if is_phone(value) => {
             format!("tel:+{}", value.chars().filter(char::is_ascii_digit).collect::<String>())
         }
-        Kind::Reach => value.to_string(),
+        // an address on this site is a link from its root, as on every page (the lint of `site_urls` refuses the full one)
+        Kind::Reach => site_relative(value).to_string(),
     };
     format!("<a href=\"{}\">{}</a>", esc(&href), literal(value))
 }

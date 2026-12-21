@@ -159,3 +159,5 @@ t-ce66cf79c7 = { -azlin }-Apps installieren und aktualisieren
 t-ee08c4aefb = CI-Runner
 t-f3eb645e80 = Erste Schritte
 t-f8251dbc78 = Mail in Ihren Speicher - { -azlin }
+t-80192918a2 = { -azlin } Workspace ist Ihre Zentrale für Domains, Mailserver, Rechte im Team, CI-Runner und die Desktop-Apps von { -azlin }. Ein Assistent installiert die gewählten Apps ohne Administratorrechte. Danach öffnet sich beim Start die Übersicht.
+t-a3a27a128a = Passwords

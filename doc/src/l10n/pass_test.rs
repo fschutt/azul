@@ -276,3 +276,19 @@ fn a_page_below_the_code_of_a_language_has_its_menu_in_that_language() {
     let english = std::fs::read_to_string(site.join("index.html")).unwrap();
     assert!(english.contains(">Skip to main content</a>") && english.contains(">Name</b>"), "{english}");
 }
+
+/// The summary goes to the public log of a build, and a legal page holds the imprint.
+#[test]
+fn the_summary_shows_no_text_of_a_legal_page() {
+    let html = page(&format!("<a>{}</a><p>Zirkonweg 1</p>", make_token("shell-skip", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    for folder in ["legal", "de/legal"] {
+        std::fs::create_dir_all(site.join(folder)).unwrap();
+        std::fs::write(site.join(folder).join("imprint.html"), &html).unwrap();
+    }
+    let lines = run_with(&site, &l10n, false, &inputs(&[], EN_SHELL)).unwrap().lines;
+    let line = |rel: &str| lines.iter().find(|l| l.contains(&format!("not offered, {rel}:"))).cloned().unwrap_or_default();
+    assert!(line("index.html").contains("Zirkonweg"), "a page of another kind shows its texts: {lines:?}");
+    assert!(line("legal/imprint.html").contains("text(s) that are no key"), "{lines:?}");
+    assert!(!line("legal/imprint.html").contains("Zirkonweg") && !line("de/legal/imprint.html").contains("Zirkonweg"), "{lines:?}");
+}

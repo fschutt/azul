@@ -182,7 +182,9 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             with_tokens += 1;
             if !is_offered {
                 let left = tree::unmarked(&html, &brands);
-                near.push((left.len(), rel.clone(), left.into_iter().take(16).collect()));
+                // the log of a build is public: the legal pages hold the imprint, so their texts are counted and not shown
+                let shown = if address.contains("/legal/") { 0 } else { 16 };
+                near.push((left.len(), rel.clone(), left.into_iter().take(shown).collect()));
             }
         }
         // the texts that no generator keyed get the key of their English (autokey.rs)

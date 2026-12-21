@@ -119,6 +119,10 @@ fn a_value_that_is_no_answer_is_refused_and_not_printed() {
         ("direct_contact", "+99"),
         ("direct_contact", "+99 (0) 1234 567"),
         ("country", "Zirkon\nia"),
+        ("street", "-"),
+        ("name", "?"),
+        ("email", "zirkon@example.com"),
+        ("email", "zirkon@-zirkon ltd.test"),
     ] {
         assert!(refused(&text(&[(name, Some(value))])).contains(&format!("`{name}` ")), "{name} = {value:?}");
     }
@@ -148,7 +152,7 @@ fn a_secret_that_is_no_utf_8_stops_the_build() {
 
 #[test]
 fn a_real_value_is_no_placeholder() {
-    for real in ["Max Meier", "Xaver Xander", "XXL Möbel GmbH", "Straße 10000", "+49 89 1000000", "https://azlin.io/contact", "DE123456789"] {
+    for real in ["Max Meier", "Xaver Xander", "XXL Möbel GmbH", "Straße 10000", "+49 89 1000000", "https://azlin.io/contact", "DE123456789", "info@müller.de"] {
         assert!(!is_placeholder(real), "{real}");
     }
 }
@@ -164,6 +168,10 @@ fn a_none_takes_its_line_away_and_a_value_is_text() {
     assert!(full.contains("<a href=\"tel:+9912345678\">"), "{full}");
     let form = secret(&[("direct_contact", Some("https://zirkon.test/a?b=1&c=2"))]).fill("{{direct_contact}}").unwrap();
     assert!(form.contains("<a href=\"https://zirkon.test/a?b=1&amp;c=2\">"), "{form}");
+    // a form on this site is a link from its root: the build refuses a page with the full address, and would print it
+    let own = secret(&[("direct_contact", Some("https://azul.rs/contact"))]).fill("{{direct_contact}}").unwrap();
+    assert!(own.contains("<a href=\"/contact\">https"), "{own}");
+    assert!(secret(&[("email", Some("info@müller.test"))]).fill("{{email}}").unwrap().contains("mailto:info@müller.test"));
     // a value cannot add markup, of HTML or of Markdown, nor a field
     let sly = secret(&[("name", Some("<b>*x* [y](z) {{email}}"))]).fill("{{name}}").unwrap();
     assert!(!sly.contains(['<', '*', '[', '(', '{', '@']), "{sly}");
