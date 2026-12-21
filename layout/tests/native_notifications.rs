@@ -544,6 +544,19 @@ fn freedesktop_actions_put_the_body_click_first_and_skip_the_reserved_key() {
     );
 }
 
+/// GNOME Shell, KDE and dunst read the body as markup: "Anna <anna@example.org>" lost its address, and
+/// "R&D" was a broken entity.
+#[test]
+fn a_freedesktop_server_that_reads_markup_gets_the_body_escaped() {
+    let body = "Anna <anna@example.org>: R&D, 2 > 1 & \u{e4}";
+    assert_eq!(
+        wire::freedesktop_body(body, true),
+        "Anna &lt;anna@example.org&gt;: R&amp;D, 2 &gt; 1 &amp; \u{e4}"
+    );
+    assert_eq!(wire::freedesktop_body(body, false), body, "a server that shows text gets text");
+    assert_eq!(wire::freedesktop_body("", true), "");
+}
+
 #[test]
 fn freedesktop_signals_become_events() {
     assert_eq!(

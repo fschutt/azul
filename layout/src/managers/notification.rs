@@ -749,6 +749,30 @@ pub mod wire {
         out
     }
 
+    /// The capability of a server that reads the body as markup.
+    pub const FREEDESKTOP_BODY_MARKUP: &str = "body-markup";
+
+    /// The `body` argument of `Notify`. A server that reads it as markup
+    /// (`markup`) is sent `&`, `<` and `>` escaped: a body is text here, and
+    /// "a < b" or a mail address in angle brackets was cut or left out. The
+    /// `summary` (the title) is plain text for every server.
+    #[must_use]
+    pub fn freedesktop_body(body: &str, markup: bool) -> String {
+        if !markup {
+            return body.to_string();
+        }
+        let mut out = String::with_capacity(body.len());
+        for c in body.chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
     /// `ActionInvoked(id, action_key)`, with the server's id already mapped
     /// back to the app's.
     #[must_use]

@@ -626,6 +626,8 @@ pub(super) struct PlatformNotifier {
     app_name: String,
     /// The `desktop-entry` hint (module docs).
     desktop_entry: String,
+    /// Whether the server reads the body as markup (`body-markup`).
+    body_markup: bool,
     /// `Notify` calls whose reply has not arrived: `(POSTS token, call)`.
     in_flight: Vec<(u64, *mut DBusPendingCall)>,
     /// `AddNotification` calls whose reply has not arrived, oldest first.
@@ -640,6 +642,7 @@ impl PlatformNotifier {
         } else {
             Transport::Server
         };
+        let mut body_markup = false;
         unsafe {
             let conn = session(&dbus)?;
             match transport {
@@ -648,6 +651,7 @@ impl PlatformNotifier {
                     // installed daemon.) The one call that still waits.
                     let server = server_information(&dbus, conn, START_TIMEOUT_MS)?;
                     let caps = capabilities(&dbus, conn, START_TIMEOUT_MS);
+                    body_markup = caps.iter().any(|c| c == wire::FREEDESKTOP_BODY_MARKUP);
                     // Subscribe to server signals (broadcast by GNOME Shell) and NameOwnerChanged.
                     add_match(&dbus, conn, &format!("type='signal',interface='{IFACE}'"))?;
                     if let Err(e) = add_match(
@@ -710,6 +714,7 @@ impl PlatformNotifier {
                 transport,
                 app_name: app.display_name(),
                 desktop_entry: app.desktop_entry(),
+                body_markup,
                 in_flight: Vec::new(),
                 portal_in_flight: Vec::new(),
             })
@@ -762,7 +767,8 @@ impl PlatformNotifier {
                 .unwrap_or_default();
             append_str(dbus, &mut it, &icon);
             append_str(dbus, &mut it, notification.title.as_str());
-            append_str(dbus, &mut it, notification.body.as_str());
+            let body = wire::freedesktop_body(notification.body.as_str(), self.body_markup);
+            append_str(dbus, &mut it, &body);
 
             // actions: as
             let s_sig = CString::new("s").unwrap_or_default();
