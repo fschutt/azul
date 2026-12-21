@@ -5,6 +5,8 @@ use crate::amount::Micros;
 
 /// The price of one class of Azlin cloud nodes ("linux-x86-64", "linux-arm64", ...).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "server", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "server", serde(deny_unknown_fields))]
 pub struct ClassPrice {
     pub class: String,
     /// Billionths of a unit per CPU-second (GitHub's Linux 2-core list price of 0.006 USD a
@@ -13,6 +15,8 @@ pub struct ClassPrice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "server", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "server", serde(deny_unknown_fields))]
 pub struct Prices {
     pub classes: Vec<ClassPrice>,
     /// Micro-units per GiB a job sends out of the cloud.
