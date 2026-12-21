@@ -24,7 +24,7 @@ libs)
   cd "$(folder openssl-)"
   # linux-generic32: C code only; no-secure-memory: mlock and mprotect are missing; no-dgram: so are the control messages of sockets; the CA files are read from /ruby/ssl or SSL_CERT_FILE
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
-    --prefix="$L" --libdir=lib --openssldir=/ruby/ssl CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT -D_GNU_SOURCE"
+    --prefix="$L" --libdir=lib --openssldir=/ruby/ssl CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
   ;;
 configure)

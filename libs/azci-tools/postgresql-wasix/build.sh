@@ -67,6 +67,7 @@ install)
   : "${AZCI_STAGE:?}"
   D="$TOP/dest"
   run install-backend make -C src/backend install shlib= DESTDIR="$D"
+  run install-catalog make -C src/include/catalog install DESTDIR="$D"
   run install-tz make -C src/timezone install DESTDIR="$D"
   touch src/interfaces/libpq/libpq-refs-stamp
   for d in $CLIENTS initdb; do run "install-$d" make -C "src/bin/$d" install shlib= DESTDIR="$D"; done
