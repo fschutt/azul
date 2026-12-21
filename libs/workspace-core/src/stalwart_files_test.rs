@@ -182,8 +182,8 @@ mod run {
             self.run(&script_for_mode(StepId::Download, &self.spec, X86, Mode::Check).unwrap().script)
         }
 
-        fn replace(&self) -> Ran {
-            self.run(&replace_script(&self.spec, X86).unwrap().script)
+        fn replace(&self, guard: &str) -> Ran {
+            self.run(&replace_script(&self.spec, X86, guard).unwrap().script)
         }
     }
 
@@ -222,9 +222,14 @@ mod run {
     }
 
     #[test]
-    fn the_script_of_the_upgrade_replaces_it() {
-        let ran = Bed::new(&["server"]).with_old().replace();
+    fn the_upgrade_replaces_only_while_its_guard_says_yes() {
+        let ran = Bed::new(&["server"]).with_old().replace("may_replace() { return 0; }\n");
         assert!(ran.code == 0 && ran.said.contains("AZ-STATE=changed") && ran.link == NEW, "{}", ran.said);
+        // no before the download, and no after it (the user went back in the meantime)
+        let ran = Bed::new(&["server"]).with_old().replace("may_replace() { return 1; }\n");
+        assert!(ran.code == 25 && ran.said.contains("AZ-ERROR=not-held") && ran.link == OLD && ran.asked.is_empty(), "{}", ran.said);
+        let ran = Bed::new(&["server"]).with_old().replace("N=0\nmay_replace() { N=$((N + 1)); [ \"$N\" = 1 ]; }\n");
+        assert!(ran.code == 25 && ran.link == OLD && ran.asked.len() == 2, "{}", ran.said);
     }
 
     #[test]
