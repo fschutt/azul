@@ -98,3 +98,16 @@ fn a_job_the_user_starts_here_is_the_owners_and_a_job_from_elsewhere_follows_its
     assert_eq!(owner_of_job(Arrival::Remote, Some("fschutt/azul"), &owners), JobOwner::Own);
     assert_eq!(owner_of_job(Arrival::Remote, Some("mallory/azul"), &owners), JobOwner::ThirdParty);
 }
+
+#[test]
+fn the_keys_of_the_mesh_are_found_beside_the_key_of_the_machine() {
+    let base = std::env::temp_dir().join(format!("azci-landlock-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    for name in ["node.key", "owner.key", "owner-home-ab12.key", "members.json", "ownership"] {
+        std::fs::write(base.join(name), "x").unwrap();
+    }
+    let names: Vec<String> = machine_keys_beside(&base.join("node.key")).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["node.key", "owner-home-ab12.key", "owner.key"]);
+    assert!(machine_keys_beside(&base.join("missing/node.key")).is_empty());
+    std::fs::remove_dir_all(&base).unwrap();
+}
