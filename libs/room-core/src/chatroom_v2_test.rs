@@ -806,3 +806,77 @@ fn a_service_from_before_suite_3_closes_the_room_with_a_notice_that_says_it_is_t
     assert_eq!(refused.problem.expect("a notice").keys(), vec!["azmeet-service-too-old"]);
     assert!(s.rows.is_empty());
 }
+
+/// The part of the one request for all rooms (`crate::watch`) that answers `d`: the service gives the same as to the room's own.
+fn watched(d: &Device, service: &Service) -> Value {
+    let seen = d.room.seen();
+    let rev = seen.members_rev.map(|rev| format!("&members_rev={rev}")).unwrap_or_default();
+    let (status, body) = service.sync(&format!("for={}&after={}&keys_after={}{rev}", d.me.device(), seen.after, seen.keys_after));
+    assert_eq!(status, 200);
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn a_room_reads_from_the_one_request_what_it_reads_alone() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let mut ada = device(1, "Ada", &id, Some(invite.clone()));
+    let mut ben = device(2, "Ben", &id, Some(invite));
+    for d in [&mut ada, &mut ben] {
+        d.room.join();
+        settle(d, &mut service);
+    }
+    ada.room.send(&ada.me, "first", service.now);
+    settle(&mut ada, &mut service);
+    assert!(ben.room.is_watchable());
+
+    // Ben writes at the same moment: his own request is on its way when the answer comes.
+    let before = ben.room.seen();
+    ben.room.send(&ben.me, "mine", service.now);
+    let call = ben.room.next_call(&ben.me, service.now, u64::MAX).unwrap();
+    let changes = ben.room.on_watched(&ben.me, 200, Some(watched(&ben, &service)), service.now);
+    assert_eq!(changes.arrived.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["first"]);
+    assert_ne!(ben.room.seen(), before);
+    let (status, body) = service.handle(&ben.me, &call);
+    ben.room.on_answer(&ben.me, &call.what, Some(status), &body, service.now);
+    settle(&mut ben, &mut service);
+    let texts = |d: &Device| d.room.messages().iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&ben), ["first", "mine"]);
+
+    // The same news a second time (an older request that was replaced is answered too) change nothing.
+    let answer = watched(&ada, &service);
+    assert_eq!(ada.room.on_watched(&ada.me, 200, Some(answer.clone()), service.now).arrived.len(), 1);
+    assert!(ada.room.on_watched(&ada.me, 200, Some(answer), service.now).arrived.is_empty());
+    assert_eq!(texts(&ada), ["first", "mine"]);
+
+    // No entry is no news. An entry that cannot be read makes the room ask for itself. A room that has ended is closed.
+    assert_eq!(ben.room.on_watched(&ben.me, 200, None, service.now), Changes::default());
+    assert!(ben.room.next_call(&ben.me, service.now, u64::MAX).is_none());
+    ben.room.on_watched(&ben.me, 200, Some(json!({ "room": 5 })), service.now);
+    assert_eq!(ben.room.next_call(&ben.me, service.now, u64::MAX).unwrap().what, CallKind::Sync);
+    ben.room.on_watched(&ben.me, 404, None, service.now);
+    assert_eq!(ben.room.state, Membership::Closed);
+    assert!(!ben.room.is_watchable());
+}
+
+#[test]
+fn a_record_without_a_key_is_given_up_after_three_quiet_answers() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let mut ada = device(1, "Ada", &id, Some(invite.clone()));
+    ada.room.join();
+    settle(&mut ada, &mut service);
+    ada.room.send(&ada.me, "before Ben came", service.now);
+    settle(&mut ada, &mut service);
+    let mut ben = device(2, "Ben", &id, Some(invite));
+    ben.room.join();
+    let call = ben.room.next_call(&ben.me, service.now, u64::MAX).unwrap();
+    let (status, body) = service.handle(&ben.me, &call);
+    ben.room.on_answer(&ben.me, &call.what, Some(status), &body, service.now);
+    ben.room.on_watched(&ben.me, 200, Some(watched(&ben, &service)), service.now);
+    assert!(ben.room.reads_again(), "the record waits for its key");
+    let shown: Vec<bool> = (0..3).map(|_| ben.room.on_watched(&ben.me, 200, None, service.now).shown).collect();
+    assert_eq!(shown.iter().filter(|s| **s).count(), 1, "{shown:?}");
+    assert!(!ben.room.reads_again());
+    assert_eq!(ben.room.before_join(), 1);
+}

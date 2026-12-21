@@ -1808,6 +1808,47 @@ impl ChatRoom {
         changes
     }
 
+    /// Whether the one request for all rooms ([`crate::watch`]) speaks for this room: the device is in it, or waits to be let in.
+    #[must_use]
+    pub fn is_watchable(&self) -> bool {
+        matches!(self.state, Membership::Member | Membership::Knocking | Membership::Outside)
+    }
+
+    /// What this room has read, for that request.
+    #[must_use]
+    pub fn seen(&self) -> crate::watch::Seen {
+        crate::watch::Seen { after: self.cursor, keys_after: self.key_cursor, members_rev: self.members_rev }
+    }
+
+    /// Whether the room is to be read again in a moment: more follows, or a record waits for its key.
+    #[must_use]
+    pub fn reads_again(&self) -> bool {
+        self.more || !self.waiting.is_empty()
+    }
+
+    /// What that request's answer says about this room: `status` and `sync` of its entry (200 and none: nothing new). It takes no
+    /// turn of the room's own requests ([`ChatRoom::next_call`]): one of them may be on its way.
+    pub fn on_watched(&mut self, me: &Identity, status: u16, sync: Option<serde_json::Value>, now_ms: u64) -> Changes {
+        let mut changes = Changes::default();
+        match (status, sync) {
+            (404, _) => self.close(&mut changes, Text::key("azmeet-room-ended")),
+            (200, Some(answer)) => match serde_json::from_value::<SyncAnswer>(answer) {
+                Ok(answer) => self.apply_sync(me, answer, now_ms, &mut changes),
+                // Read alone next, which says what is wrong with it.
+                Err(_) => self.last_sync = None,
+            },
+            // Nothing new: a record that waits for its key has waited for one more read.
+            (200, None) if !self.waiting.is_empty() => {
+                for (_, waited) in &mut self.waiting {
+                    *waited += 1;
+                }
+                self.drop_unreadable(&mut changes);
+            }
+            _ => {}
+        }
+        changes
+    }
+
     fn joined(
         &mut self,
         status: u16,
@@ -1926,21 +1967,25 @@ impl ChatRoom {
         self.cursor = self.cursor.max(answer.next);
         self.more = answer.more;
         if up_to_date {
-            // What still has no key after a few reads was written before this device could read
-            // it: no copy of its key was ever sealed to this device.
-            let before = self.waiting.len();
-            self.waiting.retain(|(_, waited)| *waited < WAIT_READS);
-            let sealed = (before - self.waiting.len()) as u32;
-            if sealed > 0 {
-                // the view says how many: it changes
-                self.before_join += sealed;
-                changes.shown = true;
-            }
+            self.drop_unreadable(changes);
             if !self.synced_once {
                 self.synced_once = true;
                 changes.history = Some(self.messages.len());
                 changes.shown = true;
             }
+        }
+    }
+
+    /// What still has no key after a few reads was written before this device could read it: no copy of its key was ever sealed to
+    /// this device.
+    fn drop_unreadable(&mut self, changes: &mut Changes) {
+        let before = self.waiting.len();
+        self.waiting.retain(|(_, waited)| *waited < WAIT_READS);
+        let sealed = (before - self.waiting.len()) as u32;
+        if sealed > 0 {
+            // the view says how many: it changes
+            self.before_join += sealed;
+            changes.shown = true;
         }
     }
 
