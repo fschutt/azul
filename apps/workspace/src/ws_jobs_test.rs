@@ -447,6 +447,49 @@ fn a_step_that_began_is_running_and_one_that_ended_is_saved() {
     assert!(next.save);
 }
 
+/// A server with nothing on it, which keeps the scripts it was given. The download is refused, so the install ends there.
+#[derive(Default)]
+struct EmptyServer(std::sync::Mutex<Vec<String>>);
+
+impl azworkspace_core::ssh::SshTransport for EmptyServer {
+    fn scan_host_key(&self, host: &str, _port: u16) -> azworkspace_core::words::Outcome<HostKey> {
+        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
+    }
+
+    fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
+        let out = |code: i32, stdout: &str| azworkspace_core::ssh::Output { code, stdout: stdout.to_string(), ..azworkspace_core::ssh::Output::default() };
+        self.0.lock().expect("the scripts").push(script.to_string());
+        Ok(if script.contains("PRIVILEGE=") {
+            out(0, "KERNEL=Linux\nARCH=x86_64\nRAM_KB=4000000\nDISK_KB=31457280\nPRIVILEGE=root\nSYSTEMD=1\nPACKAGES=apt-get\nINSTALLED=\n")
+        } else if script.contains("MODE=check") {
+            out(0, "AZ-STATE=needed\n")
+        } else {
+            out(21, "")
+        })
+    }
+}
+
+#[test]
+fn a_try_that_failed_with_a_withdrawn_version_goes_on_with_the_checked_one() {
+    use azworkspace_core::stalwart_plan::{Release, DEFAULT_STALWART};
+    let (mut ws, id) = server_with_key();
+    // what an older app wrote down: the version whose files are gone, and the failure
+    let install = &mut ws.workspace.server_mut(&id).expect("the server").install;
+    install.release = Release { stalwart: "v1.2.4".to_string(), cli: "v2.0.1".to_string() };
+    install.set(StepId::Download, StepStatus::Failed(Words::new("azworkspace-install-failed")));
+    let server = Arc::new(EmptyServer::default());
+    ws.services.ssh = server.clone();
+    let Some(WsJob::Install { server: name, target, domain, install, mut services }) = install_job(&ws, &id) else { panic!("an install job") };
+    services.ssh = server.clone();
+    run(WsJob::Install { server: name, target, domain, install, services }, &ws.limits);
+    let scripts = server.0.lock().expect("the scripts");
+    let downloads: Vec<&String> = scripts.iter().filter(|s| s.contains("DIR=\"/opt/stalwart/releases/")).collect();
+    assert_eq!(downloads.len(), 2, "a look and a download");
+    for script in downloads {
+        assert!(script.contains(&format!("VER='{DEFAULT_STALWART}'")) && !script.contains("v1.2.4"));
+    }
+}
+
 #[test]
 fn an_install_that_stopped_keeps_what_the_steps_came_to_and_says_why() {
     let (mut ws, id) = server_with_key();

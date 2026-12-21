@@ -118,6 +118,7 @@ fn failure(step: StepId, output: &Output, secrets: &[&str], limits: &Limits) -> 
     match code {
         "checksum" => Words::new("azworkspace-install-checksum").arg("file", rest),
         "download" => Words::new("azworkspace-install-download").arg("file", rest),
+        "other-release" => Words::new("azworkspace-install-other-release").arg("version", rest),
         "not-checked" => Words::new("azworkspace-install-not-checked").arg("version", rest),
         "missing-tools" => Words::new("azworkspace-install-tools-missing").arg("tools", rest),
         "recovery-mode-not-up" => Words::new("azworkspace-install-recovery"),

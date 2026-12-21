@@ -37,8 +37,8 @@ use azworkspace_core::{
     ssh::{check_host_key, pin, HostKey, HostTrust, OpenSsh, Output, SshTransport, Target},
     ssh_keys::generate_and_store,
     stalwart_files::{Program, ReleaseFile},
-    stalwart_plan::{Release, Secret, Spec, DEFAULT_CLI, DEFAULT_STALWART},
-    stalwart_ssh::{check_host, create_mailbox, install, Event, TcpReach},
+    stalwart_plan::{triple_for, Release, Secret, Spec, StepId, StepState, DEFAULT_CLI, DEFAULT_STALWART},
+    stalwart_ssh::{apply_step, check_host, check_step, create_mailbox, install, Event, TcpReach},
     upgrade_run::{dir_of, Finish, Upgrade, UpStep, BACKUP_ROOT, MARKER_FILE},
     words::Outcome,
 };
@@ -352,6 +352,14 @@ fn run(options: &Options) -> Result<bool, String> {
     v.say(looked.marker.is_none() && looked.current == old_dir, format!("the look before the upgrade finds {} and no marker", looked.current));
     let after_look = facts(&ssh, &target, &address, &password)?;
     v.say(after_look == before, "the look before the upgrade changed nothing");
+
+    // the Download step of the set-up is no upgrade: on a server that has another release it says done and changes nothing
+    let triple = triple_for(&host.report.arch).map_err(|w| format!("cpu: {w}"))?;
+    let look = check_step(&ssh, &target, &new, StepId::Download, triple, &limits).map_err(|w| format!("look at the download step: {w}"))?;
+    v.say(look.is_unchanged(), format!("the look at the download step with {} says {look:?}", options.to));
+    let step = apply_step(&ssh, &target, &new, StepId::Download, triple, &limits).map_err(|w| format!("the download step: {w}"))?;
+    let after_step = facts(&ssh, &target, &address, &password)?;
+    v.say(step == StepState::Unchanged && after_step == before, format!("the download step with {} left the server on {old_dir} ({step:?})", options.to));
 
     // 1. the new server is broken after it started: the way back with the data
     ssh.armed.store(true, Ordering::SeqCst);

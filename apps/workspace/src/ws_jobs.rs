@@ -664,7 +664,9 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Install { server, target, domain, mut install, services } => {
             let result: Result<Box<(HostCheck, Resumed)>, Words> = (|| {
                 let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
-                let spec = Spec::new(&domain, install.release.clone(), limits)?;
+                // the version Azlin checked last, not the one a first try wrote down: its files may be gone. A server that has
+                // a version keeps it (the Download step)
+                let spec = Spec::new(&domain, stalwart_plan::Release::default(), limits)?;
                 let resume = Resume { ssh: services.ssh.as_ref(), target: &target, spec: &spec, host: &host, put_back: false, limits };
                 let resumed = resume.run(&mut install, &mut |step, event| {
                     let status = match event {

@@ -422,6 +422,7 @@ azworkspace-install-failed = The step "{ $step }" stopped with code { $code }. {
 azworkspace-install-checksum = The file { $file } does not match its checksum. It was not used.
 azworkspace-install-download = The file { $file } could not be downloaded. Try again later.
 azworkspace-install-not-checked = Azlin has not checked version { $version } yet and does not install it.
+azworkspace-install-other-release = The server has version { $version }, and its files were changed. Azlin installed nothing over it.
 azworkspace-install-tools-missing = These programs are missing on the server, and could not be installed: { $tools }.
 azworkspace-install-recovery = The mail server did not start for its setup. Look at the server's log.
 azworkspace-install-archive = The downloaded file did not hold the mail server.

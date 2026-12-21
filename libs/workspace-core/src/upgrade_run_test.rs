@@ -759,7 +759,8 @@ fn nothing_the_user_owns_is_deleted_by_an_upgrade() {
     assert!(!rollback.contains("rm "), "the rollback deletes something");
     assert!(rollback.contains("mv /var/lib/stalwart \"$FAILED/var-lib-stalwart\""));
     // and the old program stays in its folder: the replace step only flips the link
-    let replace = script_for(StepId::Download, &to_spec(), "x86_64-unknown-linux-musl").unwrap().script;
+    let replace = replace_script(&to_spec(), "x86_64-unknown-linux-musl").unwrap().script;
+    assert!(replace.contains("\nREPLACE=1\n"), "the upgrade may take the place of the old release");
     assert!(replace.contains("ln -sfn \"$DIR\" /opt/stalwart/bin"));
     for script in [&Upgrade::script(STOP, &[]), &Upgrade::script(SHOW, &[]), &Upgrade::script(PREFLIGHT, &[])] {
         assert!(!script.contains("rm "));

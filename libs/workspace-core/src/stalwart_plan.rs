@@ -419,11 +419,29 @@ const DOWNLOAD: &str = r#"@@PRELUDE@@VER=@@VERSION@@
 CLI_VER=@@CLI_VERSION@@
 TRIPLE=@@TRIPLE@@
 DIR="/opt/stalwart/releases/$VER-$CLI_VER"
+REPLACE=@@REPLACE@@
 CUR=$(readlink /opt/stalwart/bin 2>/dev/null || true)
 # the checksums of the two files, written when they were installed; a file that was changed since is drift
 BAD=''
-if [ "$CUR" = "$DIR" ] && [ -f "$DIR/SHA256SUMS" ]; then
-  BAD=$( (cd "$DIR" && sha256sum -c SHA256SUMS 2>/dev/null | sed -n 's/: FAILED.*$//p') || true )
+if [ -n "$CUR" ] && [ -f "$CUR/SHA256SUMS" ]; then
+  BAD=$( (cd "$CUR" && sha256sum -c SHA256SUMS 2>/dev/null | sed -n 's/: FAILED.*$//p') || true )
+fi
+# a server that has another release keeps it: a new server program changes the data when it starts, so only the upgrade, which
+# stops the server and copies the data first, may replace it
+if [ -n "$CUR" ] && [ "$CUR" != "$DIR" ] && [ "$REPLACE" != 1 ]; then
+  if [ -x "$CUR/stalwart" ] && [ -x "$CUR/stalwart-cli" ] && [ -z "$BAD" ]; then
+    echo "VERSION=$("$CUR/stalwart" --version | head -1)"
+    echo 'AZ-STATE=unchanged'
+    exit 0
+  fi
+  if [ "${MODE:-apply}" = check ]; then
+    echo "AZ-DRIFT=version:${CUR##*/}"
+    for f in $BAD; do echo "AZ-DRIFT=checksum:$f"; done
+    echo 'AZ-STATE=drift'
+    exit 0
+  fi
+  echo "AZ-ERROR=other-release:${CUR##*/}" >&2
+  exit 24
 fi
 if [ -x "$DIR/stalwart" ] && [ -x "$DIR/stalwart-cli" ] && [ "$CUR" = "$DIR" ] && [ -z "$BAD" ]; then
   echo "VERSION=$("$DIR/stalwart" --version | head -1)"
@@ -433,9 +451,6 @@ fi
 if [ "${MODE:-apply}" = check ]; then
   if [ -n "$BAD" ]; then
     for f in $BAD; do echo "AZ-DRIFT=checksum:$f"; done
-    echo 'AZ-STATE=drift'
-  elif [ -n "$CUR" ]; then
-    echo "AZ-DRIFT=version:${CUR##*/}"
     echo 'AZ-STATE=drift'
   else
     echo 'AZ-STATE=needed'
@@ -855,7 +870,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
     let script = match step {
         StepId::Connect => "echo 'AZ-STATE=unchanged'\n".to_string(),
         StepId::HostCheck => format!("{}{unchanged}", probe_script()),
-        StepId::Download => download_script(spec, triple, &prelude),
+        StepId::Download => download_script(spec, triple, &prelude, false),
         StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("FILE_FUNCTIONS", FILE_FUNCTIONS)]),
         StepId::Configure => fill(
             CONFIGURE,
@@ -880,9 +895,20 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
     Ok(secured(step, script))
 }
 
-/// The script of the Download step. A release without a checked file still gets a script: on a server that has the release it
+/// The script that puts the release of `spec` in the place of the one the server has. Only the upgrade runs it: it has stopped the
+/// server and copied the data before.
+///
+/// # Errors
+///
+/// No checked file of the release is known for `triple` (`azworkspace-install-not-checked`).
+pub fn replace_script(spec: &Spec, triple: &str) -> Outcome<StepScript> {
+    spec.files_for(triple)?;
+    Ok(secured(StepId::Download, download_script(spec, triple, PRELUDE, true)))
+}
+
+/// The script of the Download step. On a server that has another release it changes nothing, unless `replace` is set. A release without a checked file still gets a script: on a server that has the release it
 /// says `unchanged`, on any other it stops with `AZ-ERROR=not-checked` before it fetches anything.
-fn download_script(spec: &Spec, triple: &str, prelude: &str) -> String {
+fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: bool) -> String {
     let texts = |program: Program, version: &str| match stalwart_files::find(&spec.files, program, version, triple) {
         Some(file) => (sh_quote(&file.sha256), file.size.to_string(), file.addresses.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ")),
         None => (sh_quote(""), "0".to_string(), String::new()),
@@ -893,6 +919,7 @@ fn download_script(spec: &Spec, triple: &str, prelude: &str) -> String {
         DOWNLOAD,
         &[
             ("PRELUDE", prelude),
+            ("REPLACE", if replace { "1" } else { "0" }),
             ("VERSION", &sh_quote(&spec.release.stalwart)),
             ("CLI_VERSION", &sh_quote(&spec.release.cli)),
             ("TRIPLE", &sh_quote(triple)),
