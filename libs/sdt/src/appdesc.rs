@@ -142,6 +142,8 @@ pub struct AppDescription {
     pub languages: Vec<String>,
     /// The controls that do nothing in the browser yet. The build lists them, and the package carries their number.
     pub idle_controls: Vec<IdleControl>,
+    /// The text of the `azproxy.json` that the author wrote: its keys win over everything here.
+    pub site_file: Option<String>,
 }
 
 fn refuse(code: &'static str, app: &str, detail: impl AsRef<str>) -> SdtError {
@@ -238,7 +240,7 @@ fn path_refusal(app: &str, path: &str, limits: &Limits) -> Option<SdtError> {
     if path.ends_with('/') {
         return Some(refuse("sdt-app-path", app, format!("the path {path:?} ends with /: a file has a name")));
     }
-    if path == "/sdt.toml" || path == "/sdt.sig" || path == ROUTES_FILE {
+    if matches!(path, "/azproxy.json" | "/azproxy.schema.json" | "/sdt.toml" | "/sdt.sig") || path == ROUTES_FILE {
         return Some(refuse("sdt-app-path", app, format!("the path {path} is written by the packager: give the file another path")));
     }
     None

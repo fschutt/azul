@@ -1,15 +1,16 @@
 //! `write_app_folder` and `package_app`: the folder of a web-lifted app and its signed `.sdt` file.
 //!
-//! [`write_app_folder`] writes the files of an [`AppDescription`], the route table `/app/routes.json` and the `sdt.toml` of the author's
-//! part (no `[build]`, `[sign]` or `[files]`), so that a build machine that holds no owner key hands the folder to a computer that does:
-//! `azproxy package FOLDER FILE.sdt`. [`package_app`] is that folder and the packager of `azproxy package` in one call.
+//! [`write_app_folder`] writes the files of an [`AppDescription`], the route table `/app/routes.json` and the `azproxy.json` of the site, so
+//! that a build machine that holds no owner key hands the folder to a computer that does: `azproxy package FOLDER FILE.sdt`. [`package_app`]
+//! is that folder and the packager of `azproxy package` in one call.
 //!
-//! What the `sdt.toml` says (design notes 3, 4 and 7 of `azproxy_app_sdt_design_2026-12-17`):
+//! The `azproxy.json` is the one of the author ([`AppDescription::site_file`]) with what it does not say filled in. The app adds:
 //!
-//! - one `[[rewrite]]` for each route, so that a deep link, a reload or a pasted address is answered with the shell (or with the
+//! - its name, title, icon and languages, and one entry of `pages` for each route;
+//! - one rule of `rewrites` for each route, so that a deep link, a reload or a pasted address is answered with the shell (or with the
 //!   pre-rendered page of the route) on every edge server; the rules are in the order the client takes a route: the most literal
 //!   segments first, the route that was registered first on a tie, and every route but `/` also with a trailing slash (the client drops empty segments);
-//! - `[client.app]`, `[[client.runtimes]]` and `[client] requires` for the browser;
+//! - `client.app`, `client.runtimes` and `client.requires` for the browser;
 //! - the headers: `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy` for every path (the edge adds `Cross-Origin-Opener-Policy`
 //!   and `Cross-Origin-Embedder-Policy` to every answer of an app that requires `cross-origin-isolation`), and one `Content-Security-Policy`
 //!   that names the scripts and styles written inline in the pages of the app by their SHA-256 hashes, so that `'unsafe-inline'` stays out.
@@ -22,13 +23,15 @@ use std::{
 use azul_crypto::{hash::sha256_parts, rng::Rng};
 
 use crate::{
-    appdesc::{literal_segments, validate, AppDescription, ROUTES_FILE},
+    appdesc::{literal_segments, validate, AppDescription, RuntimeDesc, ROUTES_FILE},
     error::{Result, SdtError},
     json::{to_text, Json},
     keys::OwnerKeys,
     limits::Limits,
-    pack::{self, Ledger, Packaged, AZPROXY_VERSION, LEAST_AZPROXY},
+    pack::{self, Ledger, Packaged, AZPROXY_VERSION},
     pattern::Pattern,
+    sitefile::FILE,
+    sitefill::{fill_from_app, AppFacts, Filled},
     text::{base64_std, hex},
 };
 
@@ -37,7 +40,7 @@ pub const MAX_INLINE: usize = 16;
 /// The most pages of values that get a rule of their own. The address of a page without one is answered through its folder, with one redirect to
 /// the closing `/`.
 const MAX_PAGE_RULES: usize = 512;
-/// The longest value of a header that `sdt.toml` sets.
+/// The longest value of a header.
 const HEADER_MAX: usize = 4096;
 /// The features that a page is denied unless the app names them.
 static DENIED: [&str; 8] = ["camera", "microphone", "geolocation", "payment", "usb", "serial", "bluetooth", "hid"];
@@ -45,16 +48,18 @@ static DENIED: [&str; 8] = ["camera", "microphone", "geolocation", "payment", "u
 /// What [`write_app_folder`] wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppFolder {
-    /// The files of the site, without `sdt.toml` and the route table.
+    /// The files of the site, without `azproxy.json` and the route table.
     pub files: usize,
     pub bytes: u64,
     pub routes: usize,
-    /// The `[[rewrite]]` tables.
+    /// The rules of `rewrites` that the app added.
     pub rewrites: usize,
     /// What was noticed in the shell pages and went on: one sentence each.
     pub warnings: Vec<String>,
-    /// The text of the `sdt.toml` that was written.
-    pub sdt_toml: String,
+    /// The text of the `azproxy.json` that was written.
+    pub site_text: String,
+    /// The routes that the author's `azproxy.json` did not name.
+    pub added: Vec<String>,
 }
 
 /// What [`package_app`] made.
@@ -226,15 +231,7 @@ pub fn scan_inline(html: &[u8], shown: &str) -> Inline {
     found
 }
 
-fn quoted(text: &str) -> String {
-    format!("\"{text}\"")
-}
-
-fn list_of(words: &[String]) -> String {
-    format!("[{}]", words.iter().map(|word| quoted(word)).collect::<Vec<_>>().join(", "))
-}
-
-/// One `[[rewrite]]`: where from, where to, and whether a file at the path wins.
+/// One rule of `rewrites`: where from, where to, and whether it stands back behind a file at the path.
 type Rule = (String, String, bool);
 
 /// The rewrites of the routes, in the order the client takes a route.
@@ -292,18 +289,16 @@ fn policy_for(desc: &AppDescription, inline: &Inline) -> String {
     )
 }
 
-fn site_toml(desc: &AppDescription, pages: &[Inline], rules: &[Rule]) -> Result<String> {
+/// What the packer adds to the `azproxy.json` of the app: the rules of the routes, the headers, and the tables for the browser.
+fn packed_part(desc: &AppDescription, pages: &[Inline], rules: &[Rule]) -> Result<String> {
     let app = desc.name.as_str();
-    let mut text = String::new();
-    text.push_str("# Written by the build of the app (package_app). It holds the routes, the runtimes and the headers of the site.\n");
-    text.push_str(&format!("format = 2\nmin_azproxy = {}\n\n", quoted(LEAST_AZPROXY)));
-    text.push_str(&format!("[site]\nname = {}\nhosts = {}\nkind = \"client-run\"\n\n[package]\nroot = \".\"\n\n", quoted(app), list_of(&desc.hosts)));
-    for (from, to, only_if_missing) in rules {
-        text.push_str(&format!("[[rewrite]]\nfrom = {}\nto = {}\nonly_if_missing = {only_if_missing}\n\n", quoted(from), quoted(to)));
-    }
+    let s = |text: &str| Json::Str(text.to_string());
+    let list = |words: &[String]| Json::Arr(words.iter().map(|word| s(word)).collect());
+    let object = |members: Vec<(&str, Json)>| Json::Obj(members.into_iter().map(|(key, value)| (key.to_string(), value)).collect());
+    let rewrites = rules.iter().map(|(from, to, only_if_missing)| object(vec![("from", s(from)), ("to", s(to)), ("only_if_missing", Json::Bool(*only_if_missing))])).collect();
     // The header rules match the path of the request, and a deep link such as /user/42 is answered with the shell: one policy for every
     // path holds the hashes of the inline scripts and styles of all pages of the app. (The two headers of cross-origin isolation are not
-    // written here: the edge sends them on every answer of a site whose `[client] requires` names `cross-origin-isolation`.)
+    // written here: the edge sends them on every answer of a site whose `client.requires` names `cross-origin-isolation`.)
     let mut inline = Inline::default();
     for page in pages {
         for (from, to) in [(&page.scripts, &mut inline.scripts), (&page.styles, &mut inline.styles)] {
@@ -318,32 +313,48 @@ fn site_toml(desc: &AppDescription, pages: &[Inline], rules: &[Rule]) -> Result<
     if policy.len() > HEADER_MAX {
         return Err(SdtError::input("sdt-app-network", format!("{app}: the content security policy of the app is {} bytes and a header is at most {HEADER_MAX}: name fewer hosts to fetch from, or put inline scripts and styles into files", policy.len())));
     }
-    let every = vec![
-        ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
-        ("Referrer-Policy".to_string(), "same-origin".to_string()),
-        ("Permissions-Policy".to_string(), permissions_policy(desc)),
-        ("Content-Security-Policy".to_string(), policy),
-    ];
-    let set = |pairs: &[(String, String)]| pairs.iter().map(|(name, value)| format!("{name} = {}", quoted(value))).collect::<Vec<_>>().join(", ");
-    text.push_str(&format!("[[header]]\nmatch = \"/*\"\nset = {{ {} }}\n\n", set(&every)));
-    text.push_str("[client]\n");
+    let set = object(vec![("X-Content-Type-Options", s("nosniff")), ("Referrer-Policy", s("same-origin")), ("Permissions-Policy", s(&permissions_policy(desc))), ("Content-Security-Policy", s(&policy))]);
+    let network = if desc.network.is_empty() { s("none") } else { list(&desc.network) };
+    let state = object(vec![("persist", s(&desc.persist)), ("quota_mb", Json::Int(desc.quota_mb))]);
+    let mut client = Vec::new();
     if !desc.requires.is_empty() {
-        text.push_str(&format!("requires = {}\n", list_of(&desc.requires)));
+        client.push(("requires", list(&desc.requires)));
     }
-    text.push_str(&format!("\n[client.app]\nshell = {}\nstate = {{ persist = {}, quota_mb = {} }}\n", quoted(&desc.shell), quoted(&desc.persist), desc.quota_mb));
-    if desc.network.is_empty() {
-        text.push_str("network = \"none\"\n");
-    } else {
-        text.push_str(&format!("network = {}\n", list_of(&desc.network)));
+    client.push(("app", object(vec![("shell", s(&desc.shell)), ("state", state), ("network", network)])));
+    if !desc.runtimes.is_empty() {
+        let row = |runtime: &RuntimeDesc| {
+            let mut row = vec![("id", s(&runtime.id)), ("src", s(&runtime.src)), ("load", s(&runtime.load))];
+            if !runtime.requires.is_empty() {
+                row.push(("requires", list(&runtime.requires)));
+            }
+            object(row)
+        };
+        client.push(("runtimes", Json::Arr(desc.runtimes.iter().map(row).collect())));
     }
-    for runtime in &desc.runtimes {
-        text.push_str(&format!("\n[[client.runtimes]]\nid = {}\nsrc = {}\nload = {}\n", quoted(&runtime.id), quoted(&runtime.src), quoted(&runtime.load)));
-        if !runtime.requires.is_empty() {
-            text.push_str(&format!("requires = {}\n", list_of(&runtime.requires)));
-        }
-    }
-    text.push_str("\n[optimize]\nvariants = [\"br\", \"gzip\"]\nhashed_names = \"detect\"\n");
-    Ok(text)
+    let optimize = object(vec![("variants", list(&["br".to_string(), "gzip".to_string()])), ("hashed_names", s("detect"))]);
+    Ok(to_text(&object(vec![
+        ("format", Json::Int(3)),
+        ("rewrites", Json::Arr(rewrites)),
+        ("headers", Json::Arr(vec![object(vec![("match", s("/*")), ("set", set)])])),
+        ("client", object(client)),
+        ("optimize", optimize),
+    ])))
+}
+
+/// The `azproxy.json` of the app: the one of the author with everything that it does not say filled in.
+fn site_file(desc: &AppDescription, pages: &[Inline], rules: &[Rule]) -> Result<Filled> {
+    let more = packed_part(desc, pages, rules)?;
+    let routes: Vec<String> = desc.routes.iter().map(|route| route.pattern.clone()).collect();
+    let facts = AppFacts {
+        name: &desc.name,
+        title: Some(desc.title.as_str()).filter(|title| !title.is_empty()),
+        hosts: &desc.hosts,
+        icon: desc.icon.as_deref(),
+        languages: &desc.languages,
+        routes: &routes,
+        idle_controls: desc.idle_controls.len() as u64,
+    };
+    fill_from_app(desc.site_file.as_deref(), &facts, Some(&more), AZPROXY_VERSION)
 }
 
 fn routes_json(desc: &AppDescription) -> String {
@@ -393,12 +404,12 @@ fn put(dir: &Path, path: &str, bytes: &[u8]) -> Result<()> {
     fs::write(&target, bytes).map_err(|error| SdtError::io(format!("{} cannot be written: {error}", target.display())))
 }
 
-/// Writes the folder of the app: its files, `/app/routes.json` and `sdt.toml`.
+/// Writes the folder of the app: its files, `/app/routes.json` and `azproxy.json`.
 ///
 /// # Errors
 ///
 /// The refusals of [`validate`]; `sdt-app-folder` when `dir` is a file or a folder that holds something; `sdt-app-network` for a policy that
-/// is over the size of a header; `sdt-io` for the disk.
+/// is over the size of a header; what the reader of `azproxy.json` says about the author's file; `sdt-io` for the disk.
 pub fn write_app_folder(desc: &AppDescription, dir: &Path, limits: &Limits) -> Result<AppFolder> {
     validate(desc, limits)?;
     match fs::read_dir(dir) {
@@ -421,7 +432,7 @@ pub fn write_app_folder(desc: &AppDescription, dir: &Path, limits: &Limits) -> R
         pages.push(inline);
     }
     let rules = rewrites(desc);
-    let toml = site_toml(desc, &pages, &rules)?;
+    let site = site_file(desc, &pages, &rules)?;
     fs::create_dir_all(dir).map_err(|error| SdtError::io(format!("{} cannot be made: {error}", dir.display())))?;
     let mut bytes = 0u64;
     for file in &desc.files {
@@ -429,8 +440,8 @@ pub fn write_app_folder(desc: &AppDescription, dir: &Path, limits: &Limits) -> R
         bytes += file.bytes.len() as u64;
     }
     put(dir, ROUTES_FILE, routes_json(desc).as_bytes())?;
-    put(dir, "/sdt.toml", toml.as_bytes())?;
-    Ok(AppFolder { files: desc.files.len(), bytes, routes: desc.routes.len(), rewrites: rules.len(), warnings, sdt_toml: toml })
+    put(dir, FILE, site.text.as_bytes())?;
+    Ok(AppFolder { files: desc.files.len(), bytes, routes: desc.routes.len(), rewrites: rules.len(), warnings, site_text: site.text, added: site.added })
 }
 
 /// The folder of the app written next to the file, packaged, and removed: `<out_dir>/<name>.sdt`.

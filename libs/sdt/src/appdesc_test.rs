@@ -69,6 +69,7 @@ pub(crate) fn tiny_app() -> AppDescription {
         icon: None,
         languages: vec!["en".to_string()],
         idle_controls: Vec::new(),
+        site_file: None,
     }
 }
 

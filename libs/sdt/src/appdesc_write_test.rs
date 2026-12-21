@@ -13,7 +13,8 @@ use crate::{
     },
     pack::FixedLedger,
     sdtfile::{self, OpenOptions},
-    sitemeta::{self, Kind, Mode, Options, SiteMeta},
+    sitefile,
+    sitemeta::{self, Kind, SiteMeta},
     source::FileSource,
     suite::Suite,
 };
@@ -38,14 +39,10 @@ fn package(desc: &AppDescription, out_dir: &Path) -> Result<PackagedApp> {
     package_with(desc, out_dir, &owner(), None)
 }
 
-fn author(text: &str) -> SiteMeta {
-    sitemeta::parse(text, &Options { mode: Mode::Author, program_version: AZPROXY_VERSION.to_string() }, &Limits::default()).unwrap()
-}
-
 fn folder_meta(desc: &AppDescription) -> (AppFolder, SiteMeta) {
     let dir = TempDir::new("sdt-app");
     let folder = write_app_folder(desc, &dir.path().join("site"), &Limits::default()).unwrap();
-    let meta = author(&folder.sdt_toml);
+    let meta = sitefile::parse(&folder.site_text, AZPROXY_VERSION).unwrap().meta;
     (folder, meta)
 }
 
@@ -140,6 +137,23 @@ fn a_page_of_values_is_answered_before_the_route_it_belongs_to() {
     assert!(table.contains("\"first_paint\":\"/app/route/user-id.html\",\"pages\":[\"/user/42\"]"), "{table}");
 }
 
+/// What the author wrote stays, what the app knows is filled in, and what the app added is said.
+#[test]
+fn the_file_of_the_author_wins_and_the_rest_comes_from_the_app() {
+    let mut desc = page_app();
+    desc.site_file = Some("{ \"format\": 3, \"site\": { \"hosts\": [\"mine.example.org\"] }, \"pages\": [{ \"match\": \"/user/:id\", \"paths\": [\"/user/42\"] }] }".to_string());
+    let (folder, meta) = folder_meta(&desc);
+    assert_eq!((meta.site.hosts.as_slice(), meta.site.name.as_str()), (["mine.example.org".to_string()].as_slice(), "Pages"));
+    assert_eq!(folder.added, ["/", "/about"]);
+    assert!(meta.web.app);
+    assert_eq!((meta.web.idle_controls, meta.web.icon.as_deref(), meta.web.languages.len()), (1, Some("/icon.png"), 2));
+    desc.site_file = Some("{ \"format\": 3, \"pages\": [{ \"match\": \"/about\", \"render\": \"5m\" }] }".to_string());
+    let dir = TempDir::new("sdt-app");
+    let error = write_app_folder(&desc, &dir.path().join("site"), &Limits::default()).unwrap_err();
+    assert!(error.detail.contains("pages[0].render"), "{}", error.detail);
+    assert!(names(dir.path()).is_empty(), "nothing is written when the file of the author is refused");
+}
+
 /// A program that has many users: the packager writes rules up to its limit, and the pages are all there.
 #[test]
 fn more_pages_than_rules_are_still_packaged() {
@@ -184,7 +198,7 @@ fn the_route_table_is_a_plain_file_of_the_site_with_the_layout_of_each_route() {
     let expected = r#"{"version":1,"app":{"name":"Tiny","id":"io.example.tiny","title":"Tiny","lang":"en","theme":"light","mode":"dark"},"shell":"/index.html","start":"/","routes":[{"pattern":"/","params":[],"layout":"layout-home","layout_url":"HOME","first_paint":"/index.html"},{"pattern":"/about","params":[],"layout":"layout-home","layout_url":"HOME","first_paint":"/pages/about.html"},{"pattern":"/user/:id","params":["id"],"layout":"layout-user","layout_url":"USER","first_paint":null},{"pattern":"/user/new","params":[],"layout":"layout-home","layout_url":"HOME","first_paint":null}]}
 "#;
     assert_eq!(text, expected.replace("HOME", &home).replace("USER", &user));
-    assert_eq!(names(&site), ["app", "az", "index.html", "pages", "sdt.toml"]);
+    assert_eq!(names(&site), ["app", "az", "azproxy.json", "index.html", "pages"]);
     assert_eq!(fs::read(site.join("index.html")).unwrap(), INDEX_HTML.as_bytes());
     assert_eq!(fs::read(site.join("pages/about.html")).unwrap(), ABOUT_HTML.as_bytes());
 }
