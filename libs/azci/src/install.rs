@@ -258,6 +258,11 @@ fn script_failure(output: &Output, step: &str) -> Failure {
     let (code, why) = match word {
         "checksum" => ("checksum", "the program that arrived is not the one that was sent (its sha384 differs)".to_string()),
         "smoke" => ("smoke", "the smoke job did not print the expected line".to_string()),
+        "store-check" => {
+            let said: Vec<&str> = output.stderr.lines().filter(|line| !line.starts_with("AZ-ERROR=")).collect();
+            let said: String = said.join("\n").chars().take(400).collect();
+            ("store-check", format!("the folders of the node are refused by the new program, and the old program stays in place:\n{said}"))
+        }
         other if !other.is_empty() => ("script", format!("the script said {other}")),
         _ => {
             let tail: Vec<&str> = output.stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
@@ -391,12 +396,48 @@ fn install_binary_script(stage: &str, want_sha384: &str) -> String {
          else\n\
            cp \"$STAGE/azci\" {THERE_BIN}.new\n\
            {mode_like}\n\
+           if [ -f {THERE_BIN} ]; then\n\
+             if ! SAID=$({THERE_BIN}.new __store-check 2>&1); then\n\
+               rm -f {THERE_BIN}.new\n\
+               printf '%s\\n' \"$SAID\" >&2\n\
+               echo 'AZ-ERROR=store-check' >&2\n\
+               exit 42\n\
+             fi\n\
+             ln -f {THERE_BIN} {THERE_BIN}.prev\n\
+             echo 'AZ-PREV=yes'\n\
+           fi\n\
            mv -f {THERE_BIN}.new {THERE_BIN}\n\
            echo 'AZ-STATE=changed'\n\
          fi\n",
         stage_q = sh_quote(stage),
         want_q = sh_quote(want_sha384),
     )
+}
+
+/// Puts the program back that was there before this install, and says in the failure whether that worked.
+fn put_back(ssh: &dyn SshTransport, target: &Target, mut why: Failure) -> Failure {
+    let restored = match ssh.run(target, &format!("set -e; cd {THERE_DIR}; mv -f azci.prev azci\n"), SCRIPT_TIMEOUT) {
+        Ok(out) if out.code == 0 => Ok(()),
+        Ok(out) => Err(format!("exit {}: {}", out.code, out.stderr.trim().chars().take(200).collect::<String>())),
+        Err(words) => Err(describe_ssh(&words)),
+    };
+    why.message = match restored {
+        Ok(()) => format!("{}; the old program is back", why.message),
+        Err(e) => format!("{}; and the old program could not be put back: {e}", why.message),
+    };
+    why
+}
+
+/// The smoke job of an install: a job on the node prints the line that was sent.
+fn run_smoke(ssh: &dyn SshTransport, target: &Target) -> Result<(), Failure> {
+    let smoke = ssh.run(target, &smoke_script(), SCRIPT_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
+    if smoke.code != 0 {
+        return Err(script_failure(&smoke, "the smoke job failed"));
+    }
+    if !smoke.stdout.contains("hello from AzCI") {
+        return Err(Failure::failed("smoke", format!("the smoke job failed; its log:\n{}", smoke.stdout)));
+    }
+    Ok(())
 }
 
 fn pinned_wasmer_digest(target: &str) -> Option<String> {
@@ -454,7 +495,10 @@ fn ensure_wasmer(ssh: &dyn SshTransport, target: &Target, store_root: &Path, os:
             sh_quote(&stage),
             sh_quote(&digest)
         );
-        let out = ssh.run(target, &script, COPY_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
+        let out = ssh.run(target, &script, COPY_TIMEOUT).map_err(|w| {
+            cleanup_stage(ssh, target, &stage);
+            failure_of_ssh(&w)
+        })?;
         if out.code != 0 {
             return Err(script_failure(&out, "sending Wasmer to the node"));
         }
@@ -527,23 +571,23 @@ pub fn run_in_process(
         cleanup_stage(ssh, &target, &stage);
         return Err(failure_of_ssh(&words));
     }
-    let installed = ssh.run(&target, &install_binary_script(&stage, &program.sha384), SCRIPT_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
+    let installed = ssh.run(&target, &install_binary_script(&stage, &program.sha384), SCRIPT_TIMEOUT).map_err(|w| {
+        cleanup_stage(ssh, &target, &stage);
+        failure_of_ssh(&w)
+    })?;
     if installed.code != 0 {
         return Err(script_failure(&installed, "installing the program"));
     }
     let changed = parse_state(&installed.stdout) == StepState::Changed;
+    // a program that was there before is kept as azci.prev, and goes back when the new one does not work on this node
+    let had_one = installed.stdout.lines().any(|line| line.trim() == "AZ-PREV=yes");
+    let undo = |why: Failure| if had_one { put_back(ssh, &target, why) } else { why };
 
     on(&Event::step(3, "Wasmer on the node".to_string()));
-    ensure_wasmer(ssh, &target, store_root, os, cpu)?;
+    ensure_wasmer(ssh, &target, store_root, os, cpu).map_err(&undo)?;
 
     on(&Event::step(4, "a smoke job".to_string()));
-    let smoke = ssh.run(&target, &smoke_script(), SCRIPT_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
-    if smoke.code != 0 || !smoke.stdout.contains("hello from AzCI") {
-        if smoke.code != 0 {
-            return Err(script_failure(&smoke, "the smoke job failed"));
-        }
-        return Err(Failure::failed("smoke", format!("the smoke job failed; its log:\n{}", smoke.stdout)));
-    }
+    run_smoke(ssh, &target).map_err(&undo)?;
     let facts = ssh
         .run(&target, &format!("{THERE_BIN} __facts\n"), SCRIPT_TIMEOUT)
         .ok()
@@ -561,6 +605,7 @@ pub fn run_in_process(
         port: ssh_port,
         key,
         control: None,
+        pins: None,
         kex: crate::ssh_kex::Kex { allow_classical: args.allow_classical_kex, known: None },
     };
     let node_file = nodes_dir.join(&name);
@@ -676,7 +721,10 @@ impl update::Fleet for TransportFleet<'_> {
             update::mode_like_script(THERE_BIN, &format!("{THERE_BIN}.new")),
             update::digest_script(&format!("{THERE_BIN}.new")),
         );
-        let out = self.ssh.run(&target, &script, SCRIPT_TIMEOUT).map_err(|words| describe_ssh(&words))?;
+        let out = self.ssh.run(&target, &script, SCRIPT_TIMEOUT).map_err(|words| {
+            cleanup_stage(self.ssh, &target, &stage);
+            describe_ssh(&words)
+        })?;
         if out.code != 0 {
             let said: String = out.stderr.trim().chars().take(200).collect();
             return Err(format!("copying the program failed (exit {}): {said}", out.code));
