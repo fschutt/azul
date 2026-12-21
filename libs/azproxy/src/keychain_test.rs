@@ -251,11 +251,11 @@ fn damaged_keys_in_the_keyring_are_named_and_never_replaced() {
 
 #[test]
 fn two_computers_of_one_name_each_make_their_own_keys() {
-    let dir = TempDir::new("azproxy-keychain");
+    let (first, second) = (TempDir::new("azproxy-keychain"), TempDir::new("azproxy-keychain"));
     let (_, one) = ring();
     let (_, two) = ring();
-    let a = one.owner_keys(&home(&dir), true).unwrap();
-    let b = two.owner_keys(&home(&dir), true).unwrap();
+    let a = one.owner_keys(&home(&first), true).unwrap();
+    let b = two.owner_keys(&home(&second), true).unwrap();
     assert_ne!(a.publisher(), b.publisher());
 }
 
@@ -504,4 +504,33 @@ fn an_imported_owner_key_goes_into_the_keyring_and_never_into_a_file() {
     assert_eq!(keychain.import_owner_key("not a key").unwrap_err().code, "owner-key");
     assert!(Keychain::files().import_owner_key(&text).is_err());
     assert!(!home.owner_key_file().exists(), "never a file");
+}
+
+/// The keys are in the keyring. The same computer over ssh, a build without a keyring, and a keyring that lost the
+/// entries all stop: none of them makes a second owner key or a second control key.
+#[test]
+fn keys_that_are_in_the_keyring_are_never_made_a_second_time() {
+    let dir = TempDir::new("azproxy-keychain-ref");
+    let home = home(&dir);
+    let (memory, keychain) = ring();
+    let publisher = keychain.owner_keys(&home, true).unwrap().publisher();
+    keychain.control_keys(&home, true).unwrap();
+    assert!(!home.owner_key_file().exists() && !home.control_key_file().exists());
+    let ssh = Keychain::in_keyring(Arc::new(Refusing(KeyringError::Unavailable)));
+    for other in [&ssh, &Keychain::files()] {
+        assert_eq!(other.owner_keys(&home, true).unwrap_err().code, "keyring-unavailable");
+        assert_eq!(other.control_keys(&home, true).unwrap_err().code, "keyring-unavailable");
+    }
+    assert_eq!(ssh.has_owner_key(&home).unwrap_err().code, "keyring-unavailable");
+    let (_, emptied) = ring();
+    assert_eq!(emptied.owner_keys(&home, true).unwrap_err().code, "keyring-entry-gone");
+    assert_eq!(emptied.control_keys(&home, true).unwrap_err().code, "keyring-entry-gone");
+    assert!(!home.owner_key_file().exists() && !home.control_key_file().exists(), "no key in a file");
+    assert_eq!(keychain.owner_keys(&home, true).unwrap().publisher(), publisher);
+    // the notes beside the keys hold no key
+    let owner = memory.get(OWNER_ITEM).unwrap().unwrap();
+    for entry in std::fs::read_dir(home.dir()).unwrap().flatten().filter(|e| e.path().is_file()) {
+        let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+        assert!(!owner.lines().filter_map(|l| l.split_once(' ')).any(|(_, v)| v.len() >= 32 && text.contains(v)), "{:?}", entry.path());
+    }
 }

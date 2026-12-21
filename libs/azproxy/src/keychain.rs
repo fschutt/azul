@@ -17,9 +17,16 @@
 //! keys and they differ, nothing is removed or replaced: the command stops and says which two to look at.
 //!
 //! A system that says it has no keyring (no Secret Service on a Linux server, a headless runner) keeps the
-//! keys in the file, and one line says so.
+//! keys in the file, and one line says so. Beside the place of the file, `owner.key.ref` and `control.key.ref` say that a
+//! key is in the keyring. Where one is there and the keyring is not (a session over ssh on the same computer), the
+//! command stops: a second owner key would make pages that the proxies refuse.
 
-use std::{any::Any, fs, io, path::Path, sync::Arc};
+use std::{
+    any::Any,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
@@ -175,11 +182,15 @@ impl Keychain {
         let mut notes = Vec::new();
         let file = home.owner_key_file();
         let Some(store) = &self.store else {
+            if is_in_keyring(&file) {
+                return Err(not_reached("owner key"));
+            }
             let keys = file_keys(&file, create, &mut OsRng)?;
             return Ok(Held { keys, notes });
         };
         let ring = Ring(store.as_ref());
         match ring.get() {
+            Err(ShelfError::Unavailable) if is_in_keyring(&file) => Err(not_reached("owner key")),
             Err(ShelfError::Unavailable) => {
                 notes.push(format!("this computer has no keyring: the owner key is kept in {} (readable by you only)", file.display()));
                 let keys = file_keys(&file, create, &mut OsRng)?;
@@ -191,11 +202,13 @@ impl Keychain {
                 if file.is_file() {
                     settle_old_file(&file, &text, &mut notes)?;
                 }
+                note_in_keyring(&file, OWNER_ITEM)?;
                 Ok(Held { keys, notes })
             }
             Ok(None) if file.is_file() => {
                 let keys = read_file(&file)?;
                 custody::keep(&ring, &keys).map_err(failure)?;
+                note_in_keyring(&file, OWNER_ITEM)?;
                 match fs::remove_file(&file) {
                     Ok(()) => notes.push(format!("the owner key moved from {} into the keyring of this computer (service {OWNER_SERVICE}, item {OWNER_ITEM}); the file is removed", file.display())),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -203,8 +216,10 @@ impl Keychain {
                 }
                 Ok(Held { keys, notes })
             }
+            Ok(None) if is_in_keyring(&file) => Err(entry_gone("owner key", &file)),
             Ok(None) => {
                 let keys = custody::owner_keys(&ring, create, &mut OsRng).map_err(failure)?;
+                note_in_keyring(&file, OWNER_ITEM)?;
                 Ok(Held { keys, notes })
             }
         }
@@ -224,6 +239,7 @@ impl Keychain {
         let Some(store) = &self.store else { return Ok(file.is_file()) };
         match Ring(store.as_ref()).get() {
             Ok(Some(_)) => Ok(true),
+            Err(ShelfError::Unavailable) if is_in_keyring(&file) => Err(not_reached("owner key")),
             Ok(None) | Err(ShelfError::Unavailable) => Ok(file.is_file()),
             Err(error) => Err(failure(Custody::Shelf(error))),
         }
@@ -278,13 +294,18 @@ impl Keychain {
         let file = home.control_key_file();
         let mut notes = Vec::new();
         let text = match &self.store {
+            None if is_in_keyring(&file) => return Err(not_reached("control key")),
             None => control_file_text(&file, create)?,
             Some(store) => match store.get(CONTROL_ITEM) {
-                Ok(Some(text)) => Zeroizing::new(text),
+                Ok(Some(text)) => {
+                    note_in_keyring(&file, CONTROL_ITEM)?;
+                    Zeroizing::new(text)
+                }
                 Ok(None) if file.is_file() => {
                     let text = read_text(&file)?;
                     crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key in {} is damaged and was left as it is: {refusal}", file.display())))?;
                     keep_control(store.as_ref(), &text)?;
+                    note_in_keyring(&file, CONTROL_ITEM)?;
                     match fs::remove_file(&file) {
                         Ok(()) => notes.push(format!("the control key moved from {} into the keyring of this computer (service {OWNER_SERVICE}, item {CONTROL_ITEM}); the file is removed", file.display())),
                         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -292,12 +313,15 @@ impl Keychain {
                     }
                     text
                 }
+                Ok(None) if is_in_keyring(&file) => return Err(entry_gone("control key", &file)),
                 Ok(None) if create => {
                     let text = new_control_text()?;
                     keep_control(store.as_ref(), &text)?;
+                    note_in_keyring(&file, CONTROL_ITEM)?;
                     text
                 }
                 Ok(None) => return Err(no_control_key()),
+                Err(KeyringError::Unavailable) if is_in_keyring(&file) => return Err(not_reached("control key")),
                 Err(KeyringError::Unavailable) => {
                     notes.push(format!("this computer has no keyring: the control key is kept in {} (readable by you only)", file.display()));
                     control_file_text(&file, create)?
@@ -308,6 +332,35 @@ impl Keychain {
         let keys = crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key is damaged and was left as it is: {refusal}")))?;
         Ok(HeldControl { keys, notes })
     }
+}
+
+/// The file beside the place of the key file `file` that says the key is in the keyring. No secret.
+fn reference_of(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".ref");
+    PathBuf::from(name)
+}
+
+fn is_in_keyring(file: &Path) -> bool {
+    !file.is_file() && reference_of(file).is_file()
+}
+
+/// Notes that the key of `file` is the entry `item` of the keyring.
+fn note_in_keyring(file: &Path, item: &str) -> Result<(), Failure> {
+    let reference = reference_of(file);
+    if reference.is_file() {
+        return Ok(());
+    }
+    perm::write_file(&reference, format!("azlin-key-ref 1\nstore=keyring\nservice={OWNER_SERVICE}\nitem={item}\n").as_bytes(), 0o600, true)
+}
+
+fn not_reached(what: &str) -> Failure {
+    Failure::new(exit::FAILED, "keyring-unavailable", format!("the {what} is in the keyring of this computer, and this program reaches no keyring here. No new key was made. Run the command in a session of the desktop"))
+}
+
+fn entry_gone(what: &str, file: &Path) -> Failure {
+    let reference = reference_of(file);
+    Failure::config("keyring-entry-gone", format!("the {what} was in the keyring of this computer (service {OWNER_SERVICE}) and is not there any more. No new key was made. Remove {} to start with a new one", reference.display()))
 }
 
 /// Keeps the control key `text` in the keyring and reads it back.
