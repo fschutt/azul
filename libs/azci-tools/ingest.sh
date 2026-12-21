@@ -18,6 +18,7 @@
 #
 # WASMER=<path> picks the wasmer binary. Without one, the machine (uname -sm) picks the pinned release: Linux x86_64, Linux aarch64 and macOS arm64 have one
 # (the keys linux_amd64, linux_aarch64 and darwin_arm64 of tools.json); another machine needs WASMER=<path>. AZCI_PLATFORM=<key> overrides the key.
+# AZCI_JOBS=<n> sets the parallel jobs of the C builds (default: the processors of the machine), for a machine that others share.
 # AZCI_WORK (default /work) is where a build happens. The source tree is mounted there at run time.
 # A package of a third party (a row with "publisher" in tools.json) runs its smoke test without network, as root in a new network namespace
 # (`sudo -n unshare -n`, which a runner of GitHub has), with a Wasmer folder of its own. The result says "offline": true. Where that is not possible the
@@ -525,7 +526,7 @@ def build_sysroot(t):
             raise RuntimeError(f"{p['file']}: its sha384 is {got}, tools.json records {p['sha384']}")
         patches.append(str(path))
     env = dict(os.environ, AZCI_SYSROOT_SOURCE=str(source), AZCI_SYSROOT_PATCHES="\n".join(patches), AZCI_SYSROOT_WORK=str(work),
-               AZCI_SYSROOT_OUT=str(work / "out"), AZCI_JOBS=str(min(os.cpu_count() or 2, 8)))
+               AZCI_SYSROOT_OUT=str(work / "out"), AZCI_JOBS=os.environ.get("AZCI_JOBS") or str(min(os.cpu_count() or 2, 8)))
     env.pop("GH_TOKEN", None)  # the build scripts of wasix-libc do not get the token
     env.pop("GITHUB_TOKEN", None)
     p = subprocess.run(["bash", str(HERE / s["build"])], env=env, capture_output=True, timeout=5400)
@@ -614,7 +615,7 @@ def build_perl_tree(t):
             tar.extractall(work / "cpanm", filter="data")
         adds = ["--add", f"{work / 'cpanm' / ('App-cpanminus-' + pins['cpanm_version']) / 'bin' / 'cpanm'}=bin/cpanm"]
     stage = work / "stage"
-    env = dict(os.environ, AZCI_STAGE=str(stage), AZCI_JOBS=str(os.cpu_count() or 2))
+    env = dict(os.environ, AZCI_STAGE=str(stage), AZCI_JOBS=os.environ.get("AZCI_JOBS") or str(os.cpu_count() or 2))
     p = subprocess.run(["bash", str(HERE / "perl-wasix" / "build.sh")], cwd=src, env=env, capture_output=True, timeout=5400)
     text = (p.stdout + p.stderr).decode("utf-8", "replace")
     if p.returncode:
@@ -696,7 +697,7 @@ def build_tree(t):
     stage = work / "stage"
     stage.mkdir()
     env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib", AZCI_TOOLS_DIR=str(HERE), AZCI_STAGE=str(stage),
-               AZCI_JOBS=str(os.cpu_count() or 2))
+               AZCI_JOBS=os.environ.get("AZCI_JOBS") or str(os.cpu_count() or 2))
     run_build_lines(t, folders[0], env)
     if not any(stage.iterdir()):
         raise RuntimeError(f"the build lines left $AZCI_STAGE ({stage}) empty")
