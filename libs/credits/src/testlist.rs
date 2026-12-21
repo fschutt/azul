@@ -93,20 +93,22 @@ impl Machine {
 }
 
 /// A network with its account: the owner key, the owner's machine and a member's, and the
-/// machines of Azlin.
-struct Net {
-    world: Box<dyn World>,
+/// machines of Azlin. A server's own tests drive it too. A letter names who signs: `o` the owner's
+/// machine, `m` the member's, `n` a node of Azlin, `s` its storage service.
+pub struct Net {
+    pub world: Box<dyn World>,
     owner_key: Machine,
     owner: Machine,
     member: Machine,
     node: Machine,
     store: Machine,
-    account: String,
-    now: u64,
+    pub account: String,
+    /// The clock of everybody, in unix seconds.
+    pub now: u64,
 }
 
 /// An answer: the value of a good one, else status and refusal.
-type Answer<T> = Result<T, (u16, CreditsRefusal)>;
+pub type Answer<T> = Result<T, (u16, CreditsRefusal)>;
 
 fn prices() -> Prices {
     Prices {
@@ -134,7 +136,8 @@ impl Net {
     }
 
     /// With the member list registered.
-    fn new(make: Make<'_>) -> Net {
+    #[must_use]
+    pub fn new(make: Make<'_>) -> Net {
         let mut net = Net::bare(make);
         let list = net.list(1, &[("founder", 'o'), ("member", 'm')]);
         assert_eq!(net.register(&list), Ok(200));
@@ -142,7 +145,8 @@ impl Net {
     }
 
     /// With `units` of credit in EUR.
-    fn funded(make: Make<'_>, units: u64) -> Net {
+    #[must_use]
+    pub fn funded(make: Make<'_>, units: u64) -> Net {
         let mut net = Net::new(make);
         net.top_up(units);
         net
@@ -165,18 +169,13 @@ impl Net {
         DevicesRequest { account: self.account.clone(), list, signature }
     }
 
-    fn send(&mut self, by: char, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    pub fn send(&mut self, by: char, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
         let headers = self.headers(by, method, path, body);
         self.world.call(method, path, &headers, body, self.now)
     }
 
-    fn headers(&self, by: char, method: &str, path: &str, body: &[u8]) -> Vec<(String, String)> {
-        let m = match by {
-            'o' => &self.owner,
-            'm' => &self.member,
-            'n' => &self.node,
-            _ => &self.store,
-        };
+    pub fn headers(&self, by: char, method: &str, path: &str, body: &[u8]) -> Vec<(String, String)> {
+        let m = self.machine(by);
         let signature = m.sign(SIGN_DOMAIN, &signed_message(method, path, self.now, body), self.now);
         vec![
             (DEVICE_HEADER.into(), m.id.clone()),
@@ -185,12 +184,32 @@ impl Net {
         ]
     }
 
-    fn post<T: DeserializeOwned>(&mut self, by: char, path: &str, body: &impl Serialize) -> Answer<T> {
+    /// The device id of `by` and its signature set over `message` as a request.
+    ///
+    /// # Panics
+    /// When the system gives no randomness.
+    #[must_use]
+    pub fn sign(&self, by: char, message: &[u8]) -> (String, Vec<u8>) {
+        let m = self.machine(by);
+        let set = m.sign(SIGN_DOMAIN, message, self.now);
+        (m.id.clone(), crate::server::unhex(&set, 1 << 16).expect("hex"))
+    }
+
+    fn machine(&self, by: char) -> &Machine {
+        match by {
+            'o' => &self.owner,
+            'm' => &self.member,
+            'n' => &self.node,
+            _ => &self.store,
+        }
+    }
+
+    pub fn post<T: DeserializeOwned>(&mut self, by: char, path: &str, body: &impl Serialize) -> Answer<T> {
         let body = serde_json::to_vec(body).expect("a body");
         read(self.send(by, "POST", path, &body))
     }
 
-    fn get<T: DeserializeOwned>(&mut self, by: char, path: &str) -> Answer<T> {
+    pub fn get<T: DeserializeOwned>(&mut self, by: char, path: &str) -> Answer<T> {
         read(self.send(by, "GET", path, b""))
     }
 
@@ -201,17 +220,17 @@ impl Net {
         }
     }
 
-    fn status(&mut self) -> CreditsStatus {
+    pub fn status(&mut self) -> CreditsStatus {
         let path = format!("/v1/credits/status?account={}", self.account);
         self.get('o', &path).expect("a status")
     }
 
-    fn balance(&mut self) -> (u64, u64, u64) {
+    pub fn balance(&mut self) -> (u64, u64, u64) {
         let s = self.status();
         (s.balance_micros, s.held_micros, s.owed_micros)
     }
 
-    fn order(&self, units: u64) -> TopupOrder {
+    pub fn order(&self, units: u64) -> TopupOrder {
         TopupOrder {
             account: self.account.clone(),
             amount_micros: units * 1_000_000,
@@ -223,7 +242,7 @@ impl Net {
         }
     }
 
-    fn open_topup(&mut self, units: u64) -> TopupAnswer {
+    pub fn open_topup(&mut self, units: u64) -> TopupAnswer {
         let order = self.order(units);
         let t: TopupAnswer = self.post('o', "/v1/credits/topup", &order).expect("a top-up");
         assert_eq!((t.state.as_str(), t.code.as_deref()), ("open", None));
@@ -231,16 +250,16 @@ impl Net {
         t
     }
 
-    fn topup_state(&mut self, id: &str) -> TopupAnswer {
+    pub fn topup_state(&mut self, id: &str) -> TopupAnswer {
         self.get('o', &format!("/v1/credits/topup/{id}")).expect("a top-up")
     }
 
-    fn redeem(&mut self, code: &str) -> Answer<CreditsStatus> {
+    pub fn redeem(&mut self, code: &str) -> Answer<CreditsStatus> {
         let body = RedeemRequest { account: self.account.clone(), code: code.into() };
         self.post('o', "/v1/credits/redeem", &body)
     }
 
-    fn top_up(&mut self, units: u64) -> TopupAnswer {
+    pub fn top_up(&mut self, units: u64) -> TopupAnswer {
         let t = self.open_topup(units);
         self.world.payment(&t, Payment::Paid, self.now);
         let paid = self.topup_state(&t.id);
@@ -249,7 +268,7 @@ impl Net {
         paid
     }
 
-    fn hold_request(&self, job: &str, cpu_s: u64) -> HoldRequest {
+    pub fn hold_request(&self, job: &str, cpu_s: u64) -> HoldRequest {
         HoldRequest {
             account: self.account.clone(),
             project: "azul".into(),
@@ -262,34 +281,38 @@ impl Net {
         }
     }
 
-    fn hold(&mut self, by: char, job: &str, cpu_s: u64) -> Answer<HoldAnswer> {
+    pub fn hold(&mut self, by: char, job: &str, cpu_s: u64) -> Answer<HoldAnswer> {
         let r = self.hold_request(job, cpu_s);
         self.post(by, "/v1/credits/hold", &r)
     }
 
-    fn settle(&mut self, by: char, hold: &str, cpu_s: u64) -> Answer<SettleAnswer> {
+    pub fn settle(&mut self, by: char, hold: &str, cpu_s: u64) -> Answer<SettleAnswer> {
         self.post(by, "/v1/credits/settle", &SettleRequest { hold: hold.into(), cpu_s, egress_bytes: 0 })
     }
 
-    fn limit(&mut self, by: char, project: Option<&str>, member: Option<String>, units: u64) -> Answer<CreditsStatus> {
+    pub fn limit(&mut self, by: char, project: Option<&str>, member: Option<String>, units: u64) -> Answer<CreditsStatus> {
         let c = LimitChange { account: self.account.clone(), project: project.map(Into::into), member, monthly_micros: units * 1_000_000, on: true, key: None };
         let r = self.post(by, "/v1/credits/limit", &c);
         self.now += 1;
         r
     }
 
-    fn raise_all(&mut self, units: u64) {
+    pub fn raise_all(&mut self, units: u64) {
         self.limit('o', None, None, units).expect("raised");
         self.limit('o', Some("azul"), None, units).expect("raised");
     }
 
-    fn report(&mut self, by: char, bytes: u64) -> Answer<StorageAnswer> {
+    pub fn report(&mut self, by: char, bytes: u64) -> Answer<StorageAnswer> {
         let r = StorageReport { account: self.account.clone(), project: "azul".into(), namespace: "cache".into(), bytes };
         self.post(by, "/v1/credits/storage", &r)
     }
 }
 
-fn read<T: DeserializeOwned>((status, body): (u16, Vec<u8>)) -> Answer<T> {
+/// An answer read as `T`, or as a refusal with its code and message.
+///
+/// # Panics
+/// When it is neither.
+pub fn read<T: DeserializeOwned>((status, body): (u16, Vec<u8>)) -> Answer<T> {
     if (200..300).contains(&status) {
         return Ok(serde_json::from_slice(&body).unwrap_or_else(|e| panic!("{status}: {e}: {}", String::from_utf8_lossy(&body))));
     }
@@ -764,15 +787,22 @@ fn refunds(make: Make<'_>) {
     assert_eq!(code(net.post::<RefundAnswer>('o', "/v1/credits/refund", &r)), is(409, "above_available"));
 }
 
-fn set_auto(net: &mut Net, by: char, on: bool, month: u64) -> Answer<CreditsStatus> {
+/// Sets the automatic top-up: ten once less than five are there, at most `month` in a month.
+///
+/// # Errors
+/// The server's refusal.
+pub fn set_auto(net: &mut Net, by: char, on: bool, month: u64) -> Answer<CreditsStatus> {
     let r = AutoRequest { account: net.account.clone(), on, below_micros: 5_000_000, amount_micros: 10_000_000, month_max_micros: month * 1_000_000 };
     let a = net.post(by, "/v1/credits/auto", &r);
     net.now += 1;
     a
 }
 
-/// A paid top-up whose way to pay is kept.
-fn keep_method(net: &mut Net) {
+/// A paid top-up of five whose way to pay is kept.
+///
+/// # Panics
+/// When the server does not take it.
+pub fn keep_method(net: &mut Net) {
     let order = TopupOrder { keep_method: true, ..net.order(5) };
     assert_eq!(code(net.post::<TopupAnswer>('m', "/v1/credits/topup", &order)), is(403, "owner_only"));
     let t: TopupAnswer = net.post('o', "/v1/credits/topup", &order).expect("a top-up");
