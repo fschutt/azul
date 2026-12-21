@@ -572,7 +572,7 @@ first frame, screenshots, and reports whether the engine actually started:
 
 ```sh
 cargo run -p azul-doc -- mobile run android apps/writer
-cargo run -p azul-doc -- mobile run ios AzWriter --windowed
+cargo run -p azul-doc -- mobile run ios apps/writer --windowed
 ```
 
 It exits non-zero when nothing in the device log came from the Rust side, or
