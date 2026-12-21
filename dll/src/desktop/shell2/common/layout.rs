@@ -1434,7 +1434,11 @@ pub fn regenerate_layout(
                 LogCategory::Layout,
                 "[regenerate_layout] Overlaying window controls (NoTitle)"
             );
-            let controls = csd::create_controls_only_styled_dom(system_style, icon_provider);
+            let controls = csd::create_controls_only_styled_dom(
+                system_style,
+                icon_provider,
+                csd::ink_of(&user_styled_dom),
+            );
             let drawn = csd::drawn_controls_titlebar(
                 layout_window,
                 &controls,
