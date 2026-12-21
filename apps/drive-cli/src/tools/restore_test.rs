@@ -32,25 +32,7 @@ fn nothing_is_restored_beside_the_log_of_the_database_that_was_there() {
 
     let to = w.path("app.db").display().to_string();
     fs::write(&to, b"the damaged database").unwrap();
-    for ending in ["-wal", "-shm", "-journal"] {
-        let log = format!("{to}{ending}");
-        fs::write(&log, b"its log").unwrap();
-        let args = [
-            "restore",
-            "db",
-            "sqlite",
-            "sqlite-app",
-            "--to",
-            &to,
-            "--overwrite-confirm",
-            &to,
-        ];
-        let refused = w.run(&args, b"");
-        assert_eq!(refused.code, 73, "{ending}: {}", refused.stderr);
-        assert!(refused.stderr.contains(&log), "{}", refused.stderr);
-        assert_eq!(fs::read(&to).unwrap(), b"the damaged database");
-        fs::remove_file(&log).unwrap();
-    }
+    let beside = |ending: &str| std::path::PathBuf::from(format!("{to}{ending}"));
     let args = [
         "restore",
         "db",
@@ -61,7 +43,27 @@ fn nothing_is_restored_beside_the_log_of_the_database_that_was_there() {
         "--overwrite-confirm",
         &to,
     ];
+    for ending in ["-wal", "-journal"] {
+        fs::write(beside(ending), b"its log").unwrap();
+        fs::write(beside("-shm"), b"an index").unwrap();
+        let refused = w.run(&args, b"");
+        assert_eq!(refused.code, 73, "{ending}: {}", refused.stderr);
+        assert!(
+            refused.stderr.contains(&format!("{to}{ending}")),
+            "{}",
+            refused.stderr
+        );
+        assert_eq!(fs::read(&to).unwrap(), b"the damaged database");
+        assert!(beside("-shm").exists(), "a refusal touches nothing");
+        fs::remove_file(beside(ending)).unwrap();
+    }
+    // What our own backup of a database nobody has open leaves: an empty log and its index.
+    fs::write(beside("-wal"), b"").unwrap();
     let done = w.run(&args, b"");
     assert_eq!(done.code, 0, "{}", done.stderr);
     assert_eq!(fs::read(&to).unwrap(), b"SQLite format 3\0 good pages");
+    assert!(
+        !beside("-wal").exists() && !beside("-shm").exists(),
+        "they went with the old one"
+    );
 }

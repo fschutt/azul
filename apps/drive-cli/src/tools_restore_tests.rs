@@ -356,7 +356,7 @@ fn a_sqlite_file_is_written_whole_checked_and_never_replaced_by_accident() {
     assert_eq!(fs::read(&target).unwrap(), b"SQLite format 3\0 pretend pages pretend pages");
     assert_eq!(mode_of(&target), 0o600);
     assert!(out.stderr.contains("PRAGMA integrity_check says ok"), "{}", out.stderr);
-    assert!(started(&w).iter().any(|s| s == &format!("sqlite3 -readonly -list -noheader {to} PRAGMA integrity_check")), "{:?}", started(&w));
+    assert!(started(&w).iter().any(|s| s == &format!("sqlite3 -list -noheader {to} PRAGMA integrity_check")), "{:?}", started(&w));
 
     fs::write(&target, b"the file that was there").unwrap();
     let refused = restore(&mut w, &["sqlite", &set, "--to", &to]);
