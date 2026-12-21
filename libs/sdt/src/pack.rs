@@ -402,7 +402,7 @@ fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner:
     let excludes = Excludes::new(&meta.package.exclude)?;
     out_inside_root(request.out, &root_dir, &excludes)?;
     check_old_declaration(request.folder, &root_dir)?;
-    let skip_top: &[&str] = if meta.package.root == "." { &[sitefile::FILE, sitefile::OLD_FILE] } else { &[] };
+    let skip_top: &[&str] = if meta.package.root == "." { &[sitefile::FILE, sitefile::OLD_FILE, sitefile::SCHEMA_FILE] } else { &[] };
     let found = walk(&root_dir, &excludes, skip_top, limits)?;
     let tree = Tree::new(&found.files);
     let root_abs = fs::canonicalize(&root_dir).map(|path| path.to_string_lossy().to_string()).unwrap_or_default();

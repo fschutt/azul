@@ -78,6 +78,10 @@ pub use suite::Suite;
 pub use writer::{write, Build, Input, Keys, Recipient, Written};
 
 #[cfg(test)]
+#[path = "docs_test.rs"]
+mod docs;
+
+#[cfg(test)]
 #[path = "fixtures_test.rs"]
 mod fixtures;
 

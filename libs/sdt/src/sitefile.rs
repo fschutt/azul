@@ -35,6 +35,8 @@ use crate::{
 pub const FILE: &str = "azproxy.json";
 /// The name of the file of before.
 pub const OLD_FILE: &str = "sdt.toml";
+/// The schema that a person may keep beside the file, for the help of an editor. It is no file of the site.
+pub const SCHEMA_FILE: &str = "azproxy.schema.json";
 
 /// The keys that need a newer azproxy than 0.2.0, by their place in the signed text, and the version that reads them. [`parse`] raises
 /// `min_azproxy` by it, so a person never has to know.

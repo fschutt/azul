@@ -13,7 +13,7 @@ A site is in one of two modes:
 - `auto`: a verified file goes live at once.
 - `staged`: a verified file is kept on every server. The version that is live keeps answering, and `deploy --percent` says who sees the new one.
 
-The first version of a site goes live for everybody at once. After it the site is in the mode `staged`. With `first = "staged"` under `[deploy]` in `sdt.toml`, the first version is also kept back: visitors get a 503 with the words that no version is released, until you run `azproxy deploy --percent 100`. The WordPress template sets this.
+The first version of a site goes live for everybody at once. After it the site is in the mode `staged`. With `"first": "staged"` under `deploy` in `azproxy.json`, the first version is also kept back: visitors get a 503 with the words that no version is released, until you run `azproxy deploy --percent 100`. The WordPress template sets this.
 
 A share of N percent gives N of every 100 visitors the new version, and the rest keep the live one. A visitor stays on one version. The first request picks a bucket from 0 to 9999 and sets it in a cookie for a day. A client without a cookie gets its bucket from a hash of the site, the version, its address and its User-Agent. When the share rises, nobody goes back to the old version. While a share is on, answers are private to one visitor in a cache (`Vary: Cookie`, `Cache-Control: private`).
 
@@ -102,7 +102,7 @@ azproxy status [NAME] [--network NAME] [--site HOST] [--long] [--json]
 azproxy site (list | show HOST | remove HOST | mode HOST (staged | auto)) [--proxy NAME | --network NAME | --root DIR] [--yes] [--json]
 ```
 
-- `--percent N`: the share of the visitors that get the new version, a whole number from 0 to 100. The default is `[deploy] percent` of `sdt.toml`, else 100. At 0 the version is on the servers and nobody sees it.
+- `--percent N`: the share of the visitors that get the new version, a whole number from 0 to 100. The default is `deploy.percent` of `azproxy.json`, else 100. At 0 the version is on the servers and nobody sees it.
 - `--site HOST`: one of the hosts of the file, or with no file the site to give a share to.
 - `--network NAME`, `--proxy NAME`, `--root DIR`: every server of a network, one server, or a proxy that runs on this computer. The default is the network the site was deployed to, else the only network there is.
 - `--version N`: with a folder, the number of this build. With no folder, the version that gets the share.
