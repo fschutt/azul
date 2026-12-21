@@ -776,11 +776,14 @@ fn an_app_behind_plain_pages_is_reached_by_its_share_and_by_a_preview_link() {
         }
         assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
         assert!(fake.seen()[1].contains("version=2"), "{:?}", fake.seen());
+        // The second step of the installer is a POST, and a browser may send its cookies in two headers.
+        let post = ask(&format!("POST /setup.php HTTP/1.1\r\nHost: {HOST}\r\nCookie: theme=dark\r\n{owner}Content-Length: 3\r\nConnection: close\r\n\r\na=b"));
+        assert!(post.starts_with("HTTP/1.1 200") && fake.seen()[2].starts_with("POST /setup.php ") && fake.seen()[2].ends_with("body=a=b"), "{post} {:?}", fake.seen());
         assert!(ask(&request("/", "")).ends_with("plain page"));
         assert!(ask(&request("/xmlrpc.php", owner)).starts_with("HTTP/1.1 403"));
         let link = ask(&request("/?azp-preview=tok1", ""));
         assert!(link.starts_with("HTTP/1.1 302") && link.contains("Set-Cookie: azp-preview=tok1"), "{link}");
-        assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
+        assert_eq!(fake.seen().len(), 3, "{:?}", fake.seen());
     });
 
     let dir = TempDir::new("app-first-share");
@@ -803,7 +806,9 @@ fn an_app_behind_plain_pages_is_reached_by_its_share_and_by_a_preview_link() {
 fn a_page_for_an_error_that_is_a_script_is_not_sent() {
     let dir = TempDir::new("app-error-page");
     let text = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "error_403 = \"/config/mail.php\"\nerror_503 = \"/index.php\"\ndeny = [\"/xmlrpc.php\"]");
-    let site = with_scripts(&dir, 1, &text);
+    let loaded = |number: u64, text: &str| Site::load_with(with_scripts(&dir, number, text).dir(), Some(&Limits::default())).unwrap();
+    assert!(error_page(&loaded(2, &text.replace("/index.php", "/notes.txt"))).is_some(), "a page that is no script is there");
+    let site = loaded(1, &text);
     assert!(error_page(&site).is_none());
     with_server(&dir, Shared::new(Some(site)), |ask, _| {
         let answer = ask(&format!("GET /xmlrpc.php HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
