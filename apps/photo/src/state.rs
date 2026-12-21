@@ -364,6 +364,9 @@ pub struct PhotoState {
     pub view: View,
     /// The view has been fitted to a real size.
     pub view_ready: bool,
+    /// The view shows the whole document, as it was fitted: another window size fits it again.
+    /// A zoom or a pan of the user's own ends that.
+    pub fitted: bool,
     pub buf: ViewBuffer,
     pub colors: ViewColors,
     pub overlays: Overlays,
@@ -418,6 +421,7 @@ impl PhotoState {
                 height: 1,
             },
             view_ready: false,
+            fitted: true,
             buf: ViewBuffer::new(1, 1),
             colors: ViewColors::for_mode(false),
             overlays: Overlays::default(),
@@ -450,13 +454,15 @@ impl PhotoState {
     }
 
     /// The canvas node is `width` x `height` physical pixels: fit the
-    /// document the first time, keep zoom and pan after; redraw all.
+    /// document the first time and while it is [`Self::fitted`], keep zoom
+    /// and pan after; redraw all.
     pub fn set_view_size(&mut self, width: u32, height: u32) -> Effects {
         let (width, height) = (width.max(1), height.max(1));
         let (dw, dh) = self.engine.size();
-        if !self.view_ready && width > 1 && height > 1 {
+        if (!self.view_ready || self.fitted) && width > 1 && height > 1 {
             self.view = View::fit(dw, dh, width, height);
             self.view_ready = true;
+            self.fitted = true;
         } else {
             self.view.width = width;
             self.view.height = height;
@@ -650,6 +656,7 @@ impl PhotoState {
     pub fn zoom_to(&mut self, zoom: f32, about: Option<(f32, f32)>) -> Effects {
         let (vx, vy) = about.unwrap_or((self.view.width as f32 / 2.0, self.view.height as f32 / 2.0));
         self.view.zoom_about(zoom, vx, vy);
+        self.fitted = false;
         let mut e = self.render_all();
         e.dom = true;
         e
@@ -665,6 +672,7 @@ impl PhotoState {
     pub fn fit(&mut self) -> Effects {
         let (dw, dh) = self.engine.size();
         self.view = View::fit(dw, dh, self.view.width, self.view.height);
+        self.fitted = true;
         let mut e = self.render_all();
         e.dom = true;
         e
@@ -674,6 +682,7 @@ impl PhotoState {
     pub fn actual_pixels(&mut self) -> Effects {
         let (dw, dh) = self.engine.size();
         self.view.zoom = 1.0;
+        self.fitted = false;
         self.view.center(dw, dh);
         let mut e = self.render_all();
         e.dom = true;
@@ -1160,6 +1169,7 @@ impl PhotoState {
                 self.refresh()
             }
             Some(Drag::Pan { at, pan }) => {
+                self.fitted = false;
                 self.view.pan_x = (pan.0 + vx - at.0).round();
                 self.view.pan_y = (pan.1 + vy - at.1).round();
                 self.render_all()
@@ -1321,6 +1331,22 @@ mod tests {
         assert!(up.dom, "the History panel shows the stroke");
         assert_eq!(s.buf.rgba(70, 50), [255, 0, 0, 255], "the view shows it");
         assert_eq!(s.engine.history().0.last().map(String::as_str), Some("Brush"));
+    }
+
+    #[test]
+    fn a_fitted_picture_is_fitted_to_every_window_size_and_a_zoomed_one_is_left_alone() {
+        let _words = crate::l10n::in_english();
+        let mut s = PhotoState::new(Document::with_background(400, 300, [255, 255, 255, 255]), "Test", "u");
+        let _ = s.set_view_size(100, 75);
+        let small = s.view.zoom;
+        let _ = s.set_view_size(200, 150);
+        assert!((s.view.zoom - small * 2.0).abs() < 0.001, "twice the window, twice the picture");
+        let _ = s.zoom_to(1.5, None);
+        let _ = s.set_view_size(300, 200);
+        assert_eq!(s.view.zoom, 1.5);
+        let _ = s.fit();
+        let _ = s.set_view_size(100, 75);
+        assert!((s.view.zoom - small).abs() < 0.001);
     }
 
     #[test]

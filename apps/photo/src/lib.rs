@@ -182,6 +182,9 @@ pub struct PhotoApp {
     pub canvas_image: Option<ImageRef>,
     /// The canvas's physical pixels per logical pixel.
     pub hidpi: f32,
+    /// The canvas got another size after the window was built: the rulers and
+    /// the zoom shown are of the one before, until the next rebuild.
+    pub chrome_stale: bool,
     /// A layer row pressed in the Layers panel (drag to reorder).
     pub layer_drag: Option<LayerId>,
     pub export_format: ExportFormat,
@@ -551,6 +554,7 @@ pub fn start() {
         busy: 0,
         canvas_image: None,
         hidpi: 1.0,
+        chrome_stale: false,
         layer_drag: None,
         export_format: ExportFormat::Png,
         jpeg_quality: 85,

@@ -1248,6 +1248,7 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let a = &mut *guard;
+    a.chrome_stale = false;
     // flora and its spins ("flora:green"): the workspace is flora's desk.
     let flora = theme == "flora" || theme.starts_with("flora:");
     if a.dark != dark || a.s.colors != view::ViewColors::for_look(dark, flora) {

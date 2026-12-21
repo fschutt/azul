@@ -132,6 +132,7 @@ extern "C" fn render_canvas(mut data: RefAny, info: RenderImageCallbackInfo) -> 
     }
     if (w, h) != (app.s.view.width, app.s.view.height) || !app.s.view_ready {
         let _ = app.s.set_view_size(w, h);
+        app.chrome_stale = true;
         app.canvas_image = None;
         say(&format!("AZPHOTO_VIEW {w}x{h}"));
     }
@@ -210,7 +211,13 @@ extern "C" fn on_move(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let e = app.s.pointer_move(x, y, pressure, mods(&info));
-    after_pointer(app, &app_ref, &mut info, e)
+    let stale = app.chrome_stale && !app.s.dragging();
+    let update = after_pointer(app, &app_ref, &mut info, e);
+    if stale {
+        Update::RefreshDom
+    } else {
+        update
+    }
 }
 
 extern "C" fn on_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -258,6 +265,7 @@ extern "C" fn on_wheel(mut data: RefAny, mut info: CallbackInfo) -> Update {
         let zoom = app.s.view.zoom * factor;
         app.s.zoom_to(zoom, about)
     } else {
+        app.s.fitted = false;
         app.s.view.pan_x = (app.s.view.pan_x - delta.x * app.hidpi).round();
         app.s.view.pan_y = (app.s.view.pan_y - delta.y * app.hidpi).round();
         app.s.render_all()
