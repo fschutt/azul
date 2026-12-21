@@ -53,8 +53,8 @@ Every async `HttpRequestConfig` call returns a `RequestId` immediately and invok
 extern "C" fn on_fetch_clicked(data: RefAny, _info: CallbackInfo) -> Update {
     let cfg = HttpRequestConfig::create()
         .with_timeout(10)
-        .with_user_agent("my-app/1.0".into());
-    let _request = cfg.http_get("https://example.org/api".into(), data, on_response);
+        .with_user_agent("my-app/1.0");
+    let _request = cfg.http_get("https://example.org/api", data, on_response);
     Update::DoNothing
 }
 

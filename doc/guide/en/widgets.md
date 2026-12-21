@@ -57,7 +57,7 @@ mix widgets and hand-rolled markup freely.
 use azul::prelude::*;
 
 let dom = Dom::create_div()
-    .with_child(Button::create("OK".into()).dom());
+    .with_child(Button::create("OK").dom());
 ```
 
 This page covers the leaf widgets. For text and numeric input, and the larger
@@ -104,7 +104,7 @@ extern "C" fn on_click(_data: RefAny, _info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-let dom = Button::create("Save".into())
+let dom = Button::create("Save")
     .with_button_type(ButtonType::Primary)
     .with_on_click(RefAny::new(()), on_click)
     .dom();
@@ -166,8 +166,8 @@ extern "C" fn on_path(_d: RefAny, _i: CallbackInfo, _s: FileInputState) -> Updat
     Update::RefreshDom
 }
 
-let dom = FileInput::create(None.into())
-    .with_default_text("Open project...".into())
+let dom = FileInput::create(OptionString::None)
+    .with_default_text("Open project...")
     .with_on_path_change(RefAny::new(()), on_path)
     .dom();
 ```
@@ -225,7 +225,7 @@ use azul::prelude::*;
 let marker = Uuid::short();
 let bar = ProgressBar::create(0.0)
     .dom()
-    .with_marker(Some(marker.clone()).into());
+    .with_marker(Some(marker.clone()));
 
 // In any callback (a timer tick, a network writeback, a pen-pressure event):
 extern "C" fn on_tick(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -253,7 +253,7 @@ group box: a thin border with the title text inset into the top edge.
 use azul::prelude::*;
 
 let dom = Frame::create(
-    "Network".into(),
+    "Network",
     Dom::create_div(),
 ).dom();
 ```
@@ -277,7 +277,7 @@ before calling `dom()`. For one-off styling, prefer adding CSS to the produced
 ```rust,no_run
 use azul::prelude::*;
 
-let dom = Button::create("Save".into())
+let dom = Button::create("Save")
     .dom()
     .with_css("min-width: 120px;");
 ```

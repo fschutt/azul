@@ -50,8 +50,8 @@ The widgets page shows [`TextInput`](https://azul.rs/ui/widgets/#w-TextInput) wi
 use azul::prelude::*;
 
 let input = TextInput::create()
-    .with_placeholder("Your name".into())
-    .with_text("Felix".into())
+    .with_placeholder("Your name")
+    .with_text("Felix")
     .dom();
 ```
 

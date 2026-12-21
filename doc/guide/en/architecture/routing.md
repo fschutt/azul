@@ -157,7 +157,7 @@ parameter as a string.
 extern "C" 
 fn layout_user(_: RefAny, info: LayoutCallbackInfo) -> Dom {
     let id = info.get_route_param("id");
-    Dom::create_h1_with_text(format!("User #{}", id.as_str()).into())
+    Dom::create_h1_with_text(format!("User #{}", id.as_str()))
 }
 ```
 
@@ -207,7 +207,7 @@ fn open_user(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let params = vec![StringPair { 
         key: "id".into(), 
         value: id.to_string().into() 
-    }].into();
+    }];
 
     info.switch_route("/user/:id", params);
 

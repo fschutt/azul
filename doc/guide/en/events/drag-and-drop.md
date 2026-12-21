@@ -61,11 +61,11 @@ Write payloads on `DragStart` and read them on `Drop`:
 
 ```rust,ignore
 // DragStart, on the source
-info.set_drag_data("application/x-myapp-task".into(), payload_bytes);
-info.set_drag_data("text/plain".into(), "Task 17".as_bytes().into());
+info.set_drag_data("application/x-myapp-task", payload_bytes);
+info.set_drag_data("text/plain", b"Task 17".to_vec());
 
 // Drop, on the target
-if let Some(bytes) = info.get_drag_data("application/x-myapp-task".into()).into_option() {
+if let Some(bytes) = info.get_drag_data("application/x-myapp-task").into_option() {
     // ...
 }
 ```

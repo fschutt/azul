@@ -113,8 +113,8 @@ info.change_node_image(dom_id, node_id, new_image, UpdateImageType::Content);
 To pass decoded assets from background tasks into future layouts, update the named image cache:
 
 ```rust,ignore
-info.add_image_to_cache("logo".into(), image_ref);
-info.remove_image_from_cache("logo".into());
+info.add_image_to_cache("logo", image_ref);
+info.remove_image_from_cache("logo");
 ```
 
 `ImageRef` shares uploads across clones by content hash and frees memory when the final reference drops.

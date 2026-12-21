@@ -56,7 +56,7 @@ let state = RefAny::new(EditorState {
     cursor: 0 
 });
 
-let _ = Dom::create_input_no_a11y("text".into(), "editor".into(), "hello".into())
+let _ = Dom::create_input_no_a11y("text", "editor", "hello")
     .with_dataset(OptionRefAny::Some(state));
 ```
 
@@ -105,12 +105,12 @@ struct CancelButtonMarker;
 fn dialog_buttons() -> Dom {
     Dom::create_div()
         .with_child(
-            Dom::create_button_no_a11y("Save".into())
+            Dom::create_button_no_a11y("Save")
                 .with_dataset(OptionRefAny::Some(RefAny::new(SaveButtonMarker)))
                 .with_callback(EventFilter::Hover(HoverEventFilter::MouseUp),
                                RefAny::new(()), on_dialog_click))
         .with_child(
-            Dom::create_button_no_a11y("Cancel".into())
+            Dom::create_button_no_a11y("Cancel")
                 .with_dataset(OptionRefAny::Some(RefAny::new(CancelButtonMarker)))
                 .with_callback(EventFilter::Hover(HoverEventFilter::MouseUp),
                                RefAny::new(()), on_dialog_click))

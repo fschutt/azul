@@ -155,9 +155,9 @@ one-shot system-info snapshot.
 From any callback, in any language binding:
 
 ```rust,ignore
-info.record_counter("documents_opened_total".into(), 1, StringPairVec::from_vec(vec![]));
-info.record_histogram("export_seconds".into(), elapsed, labels);
-info.record_gauge("open_tabs".into(), tabs as f64, labels);
+info.record_counter("documents_opened_total", 1, StringPairVec::from_vec(vec![]));
+info.record_histogram("export_seconds", elapsed, labels);
+info.record_gauge("open_tabs", tabs as f64, labels);
 ```
 
 Labels are sanitized and capped — six keys, 64-character values — and every

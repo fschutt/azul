@@ -36,8 +36,8 @@ Attach `AccessibilityInfo` or `SmallAriaInfo` to DOM nodes so Azul publishes rol
 ```rust,no_run
 use azul::prelude::*;
 let save = Dom::create_button(
-    "Save".into(),
-    SmallAriaInfo::label("Save the document".into())
+    "Save",
+    SmallAriaInfo::label("Save the document")
         .with_role(AccessibilityRole::PushButton),
 );
 ```
@@ -56,9 +56,9 @@ pub struct SmallAriaInfo {
 
 ```rust,no_run
 use azul::prelude::*;
-let aria = SmallAriaInfo::label("Submit form".into())
+let aria = SmallAriaInfo::label("Submit form")
     .with_role(AccessibilityRole::PushButton)
-    .with_description("Sends the form to the server.".into());
+    .with_description("Sends the form to the server.");
 ```
 
 `label` provides the accessible name; `role` overrides the tag-inferred role; `description` supplies secondary context.
@@ -106,7 +106,7 @@ HTML tags map to default roles automatically; set `role` when custom markup impl
 
 ```rust,no_run
 use azul::prelude::*;
-let tab = SmallAriaInfo::label("Settings tab".into())
+let tab = SmallAriaInfo::label("Settings tab")
     .with_role(AccessibilityRole::PageTab);
 ```
 

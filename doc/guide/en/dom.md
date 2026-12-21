@@ -39,10 +39,10 @@ Build a tree by chaining `Dom` constructors and child methods:
 
 ```rust,no_run
 let my_dom = Dom::create_div()
-    .with_id("container".into())
-    .with_class("panel".into())
+    .with_id("container")
+    .with_class("panel")
     .with_child(Dom::create_p_with_text("Hello World"))
-    .with_child(Button::create("Click Me".into()).dom());
+    .with_child(Button::create("Click Me").dom());
 ```
 
 For large lists or tables, `DomBuilder` writes directly into flat arenas without per-node heap allocations:
@@ -50,12 +50,12 @@ For large lists or tables, `DomBuilder` writes directly into flat arenas without
 ```rust,no_run
 let mut builder = DomBuilder::create();
 builder.open(NodeType::Div);
-builder.add_id("container".into());
-builder.add_class("panel".into());
+builder.add_id("container");
+builder.add_class("panel");
 builder.open(NodeType::P);
-builder.add_text("Hello World".into());
+builder.add_text("Hello World");
 builder.close();
-builder.add_dom(Button::create("Click Me".into()).dom());
+builder.add_dom(Button::create("Click Me").dom());
 let my_dom = builder.finish();
 ```
 
@@ -65,7 +65,7 @@ let my_dom = builder.finish();
 
 ```rust,no_run
 let xml_text = "<html><body><div class=\"panel\">Hello World</div></body></html>";
-let parsed = Xml::from_str(xml_text.into()).into_result().unwrap();
+let parsed = Xml::from_str(xml_text).into_result().unwrap();
 let dom: Dom = Dom::create_from_parsed_xml(parsed);
 ```
 
