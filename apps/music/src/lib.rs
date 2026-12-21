@@ -51,6 +51,7 @@ pub mod playlists;
 pub mod queue;
 pub mod sample;
 pub mod scan;
+pub mod session;
 
 pub mod app;
 pub mod ui;

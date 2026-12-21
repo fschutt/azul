@@ -18,6 +18,7 @@ names! {
     TOOLBAR = "toolbar";
     BACK = "back";
     FORWARD = "forward";
+    SETTINGS = "settings-button";
     /// The search field.
     SEARCH = "search";
     /// The status line (in the tool bar).

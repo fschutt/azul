@@ -34,6 +34,7 @@ use crate::{
     playlists::{Playlist, PLAYLISTS_DIR},
     queue::{PlayQueue, Previous, Repeat},
     sample, scan,
+    session::{self, Session, SESSION_FILE},
 };
 
 // ==== The app's facts ====
@@ -84,6 +85,7 @@ const TICK_MS: u64 = 250;
 /// The write-back tags of the app's file jobs.
 const TAG_LOAD: u64 = 1;
 const TAG_SAVE: u64 = 2;
+const TAG_SESSION: u64 = 3;
 
 // ==== State ====
 
@@ -133,6 +135,10 @@ pub struct Music {
     /// The library file was read (or found missing).
     pub loaded: bool,
     pub scanning: bool,
+    /// The volume or the queue changed since the session file was written, and when it was
+    /// (seconds since 1970).
+    pub session_changed: bool,
+    pub session_s: u64,
     /// The status line.
     pub status: String,
     /// The window's size.
@@ -182,6 +188,8 @@ impl Music {
             ticking: false,
             loaded: false,
             scanning: false,
+            session_changed: false,
+            session_s: 0,
             status: String::new(),
             window: args.size.unwrap_or((1200.0, 760.0)),
             args,
@@ -397,13 +405,14 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         (
             s.kit.clone(),
             s.root_and_key(LIBRARY_FILE)
-                .zip(s.root_and_key(&format!("{PLAYLISTS_DIR}/"))),
+                .zip(s.root_and_key(&format!("{PLAYLISTS_DIR}/")))
+                .zip(s.root_and_key(SESSION_FILE)),
         )
     }) else {
         return Update::DoNothing;
     };
     kit::on_window_created(&kit_ref, &mut info);
-    if let Some(((root, library_key), (_, playlists_prefix))) = keys {
+    if let Some((((root, library_key), (_, playlists_prefix)), (_, session_key))) = keys {
         kit::spawn_file_jobs(
             &mut info,
             &root,
@@ -413,6 +422,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
                     prefix: playlists_prefix,
                     suffix: String::from(".json"),
                 },
+                FileJob::Get { key: session_key },
             ],
             app,
             TAG_LOAD,
@@ -440,16 +450,32 @@ extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
         }
         return Update::RefreshDom;
     }
+    if reply.tag == TAG_SESSION {
+        for why in reply.outcomes.iter().filter_map(FileOutcome::error) {
+            println!("AZMUSIC_ERROR {why}");
+        }
+        return Update::DoNothing;
+    }
     let mut library = Library::default();
     let mut playlists = Vec::new();
+    let mut last = Session::default();
     for outcome in reply.outcomes {
         match outcome {
+            FileOutcome::Got {
+                key,
+                result: Ok(Some(bytes)),
+            } if key.ends_with(SESSION_FILE) => {
+                last = Session::from_json(&String::from_utf8_lossy(&bytes));
+            }
             FileOutcome::Got {
                 result: Ok(Some(bytes)),
                 ..
             } => match Library::from_json(&String::from_utf8_lossy(&bytes)) {
                 Ok(l) => library = l,
-                Err(why) => s.status = why,
+                Err(why) => {
+                    println!("AZMUSIC_ERROR {why}");
+                    s.status = azul_appkit::l10n::t("azmusic-library-unread");
+                }
             },
             FileOutcome::GotAll { files, .. } => {
                 for (_, bytes) in files {
@@ -471,12 +497,58 @@ extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
     let empty = library.tracks.is_empty();
     s.set_library(library);
     s.loaded = true;
+    resume(&mut s, last, &mut info, &app);
     let sample = s.args.sample;
     drop(s);
     if empty && sample {
         write_sample(&app, &mut info);
     }
     Update::RefreshDom
+}
+
+/// The session of the last run: its volume, and its queue with the song held where it was - Play
+/// goes on from there.
+fn resume(s: &mut Music, last: Session, info: &mut CallbackInfo, app: &RefAny) {
+    if let Some(volume) = last.volume {
+        s.volume = volume;
+        s.unmuted = volume;
+        s.state.volume = volume;
+    }
+    let track = last.queue.current().and_then(|id| s.track(id));
+    let Some(track) = track.filter(|t| std::path::Path::new(&t.path).exists()) else {
+        s.queue.shuffle = last.queue.shuffle;
+        s.queue.repeat = last.queue.repeat;
+        return;
+    };
+    s.queue = last.queue;
+    let player_id = player(s).preload_file(AzString::from(track.path.as_str()), last.position_s);
+    s.playing.push((player_id, track.id));
+    ensure_ticking(s, info, app);
+}
+
+/// Writes the session file, on a Thread.
+fn save_session(app: &RefAny, s: &mut Music, info: &mut CallbackInfo) {
+    let Some((root, key)) = s.root_and_key(SESSION_FILE) else {
+        return;
+    };
+    s.session_changed = false;
+    s.session_s = now_s();
+    let session = Session {
+        queue: s.queue.clone(),
+        position_s: if s.state.finished { 0.0 } else { s.state.position_s },
+        volume: Some(if s.volume > 0.0 { s.volume } else { s.unmuted }),
+    };
+    kit::spawn_file_jobs(
+        info,
+        &root,
+        vec![FileJob::Put {
+            key,
+            bytes: session.to_json().into_bytes(),
+        }],
+        app.clone(),
+        TAG_SESSION,
+        on_files as WriteBackCallbackType,
+    );
 }
 
 /// Saves the library (and `playlists`) into the data tree, on a Thread.
@@ -538,6 +610,7 @@ pub fn write_sample(app: &RefAny, info: &mut CallbackInfo) {
         version: 1,
         folder: String::from("sample"),
         tracks,
+        ..Library::default()
     };
     println!(
         "AZMUSIC_LIBRARY {} {}",
@@ -572,6 +645,9 @@ struct ScanInit {
 }
 
 struct Scanned {
+    folder: PathBuf,
+    /// The folder could be opened.
+    readable: bool,
     found: usize,
     tracks: Vec<Track>,
 }
@@ -584,6 +660,7 @@ extern "C" fn scan_thread(mut init: RefAny, mut sender: ThreadSender, _receiver:
     else {
         return;
     };
+    let readable = std::fs::read_dir(&folder).is_ok();
     let files = scan::audio_files(&folder);
     let found = files.len();
     let mut tracks = Vec::with_capacity(found);
@@ -611,7 +688,12 @@ extern "C" fn scan_thread(mut init: RefAny, mut sender: ThreadSender, _receiver:
     }
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_done,
-        RefAny::new(Scanned { found, tracks }),
+        RefAny::new(Scanned {
+            folder,
+            readable,
+            found,
+            tracks,
+        }),
     )));
 }
 
@@ -645,6 +727,8 @@ pub fn start_scan(app: &RefAny, info: &mut CallbackInfo) -> Update {
 /// The scan is in: merged into the library (known files keep their ids), saved.
 extern "C" fn on_scanned(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some(scanned) = msg.downcast_mut::<Scanned>().map(|mut m| Scanned {
+        folder: std::mem::take(&mut m.folder),
+        readable: m.readable,
         found: m.found,
         tracks: std::mem::take(&mut m.tracks),
     }) else {
@@ -654,6 +738,29 @@ extern "C" fn on_scanned(mut data: RefAny, mut msg: RefAny, mut info: CallbackIn
     let Some(mut s) = data.downcast_mut::<Music>() else {
         return Update::DoNothing;
     };
+    if scanned.folder != s.music_folder() {
+        // Another folder was chosen while this one was read.
+        s.scanning = false;
+        drop(s);
+        return start_scan(&app, &mut info);
+    }
+    let unread = scanned.found.saturating_sub(scanned.tracks.len());
+    let unread = (unread > 0)
+        .then(|| azul_appkit::l10n::t_args("azmusic-files-unread", &[("count", azul_appkit::l10n::Arg::from(unread))]));
+    if scanned.tracks.is_empty() {
+        // A folder that is not there (a drive not plugged in) or holds no music: the library and
+        // the playlists stay.
+        println!("AZMUSIC_SCAN {} 0 0", scanned.found);
+        s.scanning = false;
+        s.status = azul_appkit::l10n::t_args(
+            if scanned.readable { "azmusic-folder-no-music" } else { "azmusic-folder-unreadable" },
+            &[("folder", azul_appkit::l10n::Arg::from(scanned.folder.display().to_string()))],
+        );
+        if let Some(files) = unread {
+            s.status = files;
+        }
+        return Update::RefreshDom;
+    }
     let mut library = s.library();
     library.version = 1;
     library.folder = s.music_folder().to_string_lossy().into_owned();
@@ -679,13 +786,6 @@ extern "C" fn on_scanned(mut data: RefAny, mut msg: RefAny, mut info: CallbackIn
             ))
     });
     println!("AZMUSIC_SCAN {} {added} {removed}", scanned.found);
-    let known: std::collections::HashSet<String> =
-        library.tracks.iter().map(|t| t.id.clone()).collect();
-    let mut playlists = s.playlists.clone();
-    for p in &mut playlists {
-        p.retain_known(|id| known.contains(id));
-    }
-    s.playlists = playlists.clone();
     let count = library.tracks.len();
     s.set_library(library);
     s.scanning = false;
@@ -698,7 +798,12 @@ extern "C" fn on_scanned(mut data: RefAny, mut msg: RefAny, mut info: CallbackIn
             ("removed", azul_appkit::l10n::Arg::from(removed.to_string())),
         ],
     );
-    save(&app, &s, &mut info, &playlists);
+    if let Some(files) = unread {
+        s.status = format!("{} {files}", s.status);
+    }
+    // The playlists keep their songs, also those the scan did not find: the pages show what is
+    // there, and a song that comes back is in its place.
+    save(&app, &s, &mut info, &[]);
     Update::RefreshDom
 }
 
@@ -723,12 +828,17 @@ fn now_s() -> u64 {
 
 /// Plays the queue's current track now (what was handed over for later is dropped).
 fn play_current(s: &mut Music, info: &mut CallbackInfo, app: &RefAny) {
-    let Some(id) = s.queue.current().map(str::to_string) else {
-        return;
+    let (id, track) = loop {
+        let Some(id) = s.queue.current().map(str::to_string) else {
+            return;
+        };
+        match s.track(&id) {
+            Some(track) => break (id, track),
+            // No longer in the library: the one after it.
+            None => s.queue.drop_current(),
+        }
     };
-    let Some(track) = s.track(&id) else {
-        return;
-    };
+    s.session_changed = true;
     let player_id = player(s).load_file(AzString::from(track.path.as_str()));
     s.playing.push((player_id, id.clone()));
     s.queued_next = None;
@@ -741,11 +851,15 @@ fn queue_upcoming(s: &mut Music) {
     if s.queued_next.is_some() || s.player.is_none() || s.queue.current().is_none() {
         return;
     }
-    let Some(next) = s.queue.upcoming().map(str::to_string) else {
-        return;
-    };
-    let Some(track) = s.track(&next) else {
-        return;
+    let (next, track) = loop {
+        let Some(next) = s.queue.upcoming().map(str::to_string) else {
+            return;
+        };
+        match s.track(&next) {
+            Some(track) => break (next, track),
+            None if s.queue.drop_upcoming() => {}
+            None => return,
+        }
     };
     let player_id = player(s).queue_file(AzString::from(track.path.as_str()));
     s.playing.push((player_id, next));
@@ -808,20 +922,68 @@ fn now_playing(s: &Music) -> NowPlayingInfo {
     }
 }
 
+/// A file did not open: said, and the queue goes on without it. A machine without an output says
+/// so and keeps the queue.
+fn on_failed(s: &mut Music, info: &mut CallbackInfo, app: &RefAny, failed: u64) {
+    let why = s
+        .player
+        .as_ref()
+        .and_then(|p| p.error_message().into_option())
+        .map_or_else(String::new, |why| why.as_str().to_string());
+    println!("AZMUSIC_ERROR {why}");
+    if why.contains("no audio output") {
+        s.status = azul_appkit::l10n::t("azmusic-no-output");
+        return;
+    }
+    let id = library_id(s, failed);
+    if let Some(track) = id.as_deref().and_then(|id| s.track(id)) {
+        s.status = azul_appkit::l10n::t_args(
+            "azmusic-not-played",
+            &[("title", azul_appkit::l10n::Arg::from(track.display_title()))],
+        );
+    }
+    if s.queued_next == Some(failed) {
+        s.queued_next = None;
+        if s.queue.drop_upcoming() {
+            queue_upcoming(s);
+        }
+    } else if id.is_some() && id.as_deref() == s.queue.current() {
+        s.queue.drop_current();
+        if s.queue.current().is_some() {
+            play_current(s, info, app);
+        } else if let Some(p) = s.player.as_ref() {
+            p.stop();
+        }
+    }
+}
+
 /// Every 250 ms: follow the player - the seek bar, the times and the meter in place; the queue
 /// moves on at a track change (then the window is rebuilt and the desktop told).
 extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let app = data.clone();
     let Some(mut s) = data.downcast_mut::<Music>() else {
         return TimerCallbackReturn::terminate_unchanged();
     };
+    let since = now_s().saturating_sub(s.session_s);
+    if (s.session_changed && since >= 1) || (s.state.playing && since >= session::EVERY_S) {
+        save_session(&app, &mut s, &mut info.callback_info);
+    }
     let Some(state) = s.player.as_ref().map(AudioPlayer::get_state) else {
         return TimerCallbackReturn::continue_unchanged();
     };
     let before = s.state;
     s.state = state;
-    let changed = state.track != before.track
+    let failed = state.failed_track != 0 && state.failed_track != before.failed_track;
+    let changed = failed
+        || state.track != before.track
         || state.playing != before.playing
         || state.finished != before.finished;
+    if failed {
+        on_failed(&mut s, &mut info.callback_info, &app, state.failed_track);
+    }
+    if changed {
+        s.session_changed = true;
+    }
     if state.track != before.track && state.track != 0 && Some(state.track) == s.queued_next {
         // The handed-over track is heard: the queue moves on, the one after it is handed over.
         s.queue.advance();
@@ -1051,6 +1213,8 @@ pub fn transport(
             }
             s.volume = value;
             s.state.volume = value;
+            s.session_changed = true;
+            ensure_ticking(s, info, app);
         }
     }
 }
@@ -1152,6 +1316,14 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         focus_search(&mut info);
         return Update::DoNothing;
     }
+    // The settings page has the plain keys: Space and Enter press its buttons, they do not play.
+    let media = matches!(
+        key,
+        VirtualKeyCode::PlayPause | VirtualKeyCode::NextTrack | VirtualKeyCode::PrevTrack | VirtualKeyCode::MediaStop
+    );
+    if kit::settings_open(&kit_ref) && !media {
+        return Update::DoNothing;
+    }
     let Some(mut s) = data.downcast_mut::<Music>() else {
         return Update::DoNothing;
     };
@@ -1237,6 +1409,7 @@ pub extern "C" fn on_media_control(mut data: RefAny, info: CallbackInfo) -> Upda
             }
             s.volume = request.volume;
             s.state.volume = request.volume;
+            s.session_changed = true;
         }
         MediaControlKind::OpenUri => {}
     }

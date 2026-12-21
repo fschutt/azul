@@ -115,3 +115,12 @@ azmusic-playlist-n = Wiedergabeliste { $n }
 azmusic-playlist-made = „{ $name }“ erstellt ({ $songs })
 azmusic-added-to = Zu „{ $name }“ hinzugefügt
 azmusic-by = von
+azmusic-folder-unreadable = { $folder } lässt sich nicht öffnen. Die Mediathek bleibt, wie sie ist.
+azmusic-folder-no-music = In { $folder } wurde keine Musik gefunden.
+azmusic-files-unread = { $count ->
+    [one] 1 Datei war nicht lesbar.
+   *[other] { $count } Dateien waren nicht lesbar.
+ }
+azmusic-not-played = { $title } konnte nicht abgespielt werden.
+azmusic-no-output = Dieser Computer hat keine Tonausgabe.
+azmusic-library-unread = Die Mediathek-Datei war nicht lesbar. Durchsuchen Sie den Musikordner erneut.

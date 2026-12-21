@@ -153,6 +153,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
+
     #[must_use]
     pub fn of(library: &Library) -> Catalog {
         Catalog {
@@ -832,6 +833,7 @@ mod tests {
             version: 1,
             folder: "/music".into(),
             tracks,
+            ..Library::default()
         }
     }
 

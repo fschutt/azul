@@ -347,6 +347,14 @@ fn toolbar(s: &Music, app: &RefAny, look: &Look) -> Dom {
             ids::FORWARD,
             forward,
         ))
+        .with_child(round_button(
+            look,
+            ("settings", "azmusic-settings"),
+            26.0,
+            false,
+            ids::SETTINGS,
+            Some((app.clone(), on_settings as CallbackType)),
+        ))
         .with_child(Dom::create_div().with_css("flex-grow: 1;"))
         .with_child(
             text(
@@ -555,6 +563,13 @@ fn empty_library(s: &Music, app: &RefAny) -> Dom {
                 .with_theme(UiTheme::Flat)
                 .dom()
                 .with_id(ids::EMPTY),
+        )
+        .with_child(
+            Button::create(label("azmusic-choose-folder"))
+                .with_on_click(app.clone(), on_choose_folder as ButtonOnClickCallbackType)
+                .with_theme(UiTheme::Flat)
+                .dom()
+                .with_css("align-self: center; margin: 8px;"),
         )
         .with_child(
             Button::create(label("azmusic-use-sample"))
@@ -2082,6 +2097,19 @@ extern "C" fn on_volume(mut data: RefAny, mut info: CallbackInfo, state: SliderS
         state.value,
     );
     Update::DoNothing
+}
+
+/// The settings, or back from them.
+extern "C" fn on_settings(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some(kit_ref) = data.downcast_ref::<Music>().map(|s| s.kit.clone()) else {
+        return Update::DoNothing;
+    };
+    if kit::settings_open(&kit_ref) {
+        kit::close_settings(&kit_ref);
+    } else {
+        kit::open_settings(&kit_ref, None);
+    }
+    Update::RefreshDom
 }
 
 extern "C" fn on_scan(data: RefAny, mut info: CallbackInfo) -> Update {

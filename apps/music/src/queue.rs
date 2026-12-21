@@ -6,8 +6,10 @@
 //! ([`PlayQueue::upcoming`]) so the app hands it to the `AudioPlayer` in advance, and moves on
 //! ([`PlayQueue::advance`]) when the player reports that the next track is heard.
 
+use serde::{Deserialize, Serialize};
+
 /// How the queue repeats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Repeat {
     /// Stop after the last track.
     #[default]
@@ -31,7 +33,8 @@ pub enum Previous {
 pub const RESTART_AFTER_S: f64 = 3.0;
 
 /// The queue: track ids, the play order (a permutation when shuffled) and where it is.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PlayQueue {
     /// The tracks, in the order they were queued.
     pub items: Vec<String>,
@@ -178,6 +181,49 @@ impl PlayQueue {
         }
     }
 
+    /// Whether the play order names queued tracks only, each at most once, and the queue is in it
+    /// (a queue read from a file may say anything).
+    #[must_use]
+    pub fn is_sound(&self) -> bool {
+        let mut seen = vec![false; self.items.len()];
+        self.order
+            .iter()
+            .all(|i| seen.get_mut(*i).is_some_and(|s| !std::mem::replace(s, true)))
+            && self.pos.is_none_or(|p| p < self.order.len())
+    }
+
+    /// The current track cannot be played: it leaves the play order, and the one after it is
+    /// current (the first again on repeat, none after the last).
+    pub fn drop_current(&mut self) {
+        let Some(p) = self.pos.filter(|p| *p < self.order.len()) else {
+            return;
+        };
+        self.order.remove(p);
+        self.pos = if p < self.order.len() {
+            Some(p)
+        } else if self.repeat == Repeat::Off || self.order.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+    }
+
+    /// The upcoming track cannot be played: it leaves the play order. False when nothing but the
+    /// current track is left to come.
+    pub fn drop_upcoming(&mut self) -> bool {
+        let (Some(p), Some(next)) = (self.pos, self.next_pos(true)) else {
+            return false;
+        };
+        if next == p {
+            return false;
+        }
+        self.order.remove(next);
+        if next < p {
+            self.pos = Some(p - 1);
+        }
+        true
+    }
+
     /// Nothing queued.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -265,6 +311,42 @@ mod tests {
             Previous::Restart,
             "at the start: start over"
         );
+    }
+
+    #[test]
+    fn a_track_that_cannot_be_played_leaves_the_queue_and_the_next_one_is_current() {
+        let mut q = PlayQueue::new(ids(4), 1);
+        q.drop_current();
+        assert_eq!(q.current(), Some("t2"));
+        assert!(q.drop_upcoming());
+        assert_eq!((q.current(), q.upcoming()), (Some("t2"), None));
+        assert!(!q.drop_upcoming(), "nothing comes");
+        q.repeat = Repeat::All;
+        assert_eq!(q.upcoming(), Some("t0"));
+        assert!(q.drop_upcoming());
+        assert_eq!((q.current(), q.upcoming()), (Some("t2"), Some("t2")));
+        q.drop_current();
+        assert_eq!(q.current(), None, "an unplayable queue ends");
+        assert!(q.is_sound());
+    }
+
+    #[test]
+    fn a_queue_survives_its_file_and_a_damaged_one_is_not_sound() {
+        let mut q = PlayQueue::new(ids(5), 2);
+        q.set_shuffle(true, 7);
+        q.repeat = Repeat::All;
+        let text = serde_json::to_string(&q).expect("writes");
+        let back: PlayQueue = serde_json::from_str(&text).expect("reads");
+        assert_eq!(back, q);
+        assert!(back.is_sound());
+        for damaged in [
+            r#"{"items":["a"],"order":[0,3],"pos":0}"#,
+            r#"{"items":["a","b"],"order":[1,1],"pos":0}"#,
+            r#"{"items":["a"],"order":[0],"pos":4}"#,
+        ] {
+            let q: PlayQueue = serde_json::from_str(damaged).expect("reads");
+            assert!(!q.is_sound(), "{damaged}");
+        }
     }
 
     #[test]

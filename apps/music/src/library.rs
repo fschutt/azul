@@ -95,7 +95,13 @@ pub struct Library {
     /// The music folder the tracks were scanned from.
     pub folder: String,
     pub tracks: Vec<Track>,
+    /// The tracks the last scans no longer found (a drive that was not plugged in, another music
+    /// folder): one that comes back is the same track, in its playlists.
+    pub gone: Vec<Track>,
 }
+
+/// The most tracks remembered as gone.
+const MAX_GONE: usize = 50_000;
 
 impl Library {
     /// The library from its file's text, or why not.
@@ -238,26 +244,40 @@ impl Library {
         scanned: Vec<Track>,
         mut new_id: impl FnMut() -> String,
     ) -> (usize, usize) {
-        let known: std::collections::HashMap<String, (String, u64)> = self
-            .tracks
+        // (id, added, still in the library) by path; the library's own win over the gone ones.
+        let known: std::collections::HashMap<&str, (&str, u64, bool)> = self
+            .gone
             .iter()
-            .map(|t| (t.path.clone(), (t.id.clone(), t.added_s)))
+            .map(|t| (t, false))
+            .chain(self.tracks.iter().map(|t| (t, true)))
+            .map(|(t, here)| (t.path.as_str(), (t.id.as_str(), t.added_s, here)))
             .collect();
         let before = self.tracks.len();
         let mut kept = 0;
         let mut tracks = Vec::with_capacity(scanned.len());
         for mut t in scanned {
-            match known.get(&t.path) {
-                Some((id, added_s)) => {
-                    t.id = id.clone();
+            match known.get(t.path.as_str()) {
+                Some((id, added_s, here)) => {
+                    t.id = (*id).to_string();
                     t.added_s = *added_s;
-                    kept += 1;
+                    kept += usize::from(*here);
                 }
                 None => t.id = new_id(),
             }
             tracks.push(t);
         }
+        drop(known);
         let added = tracks.len() - kept;
+        let found: std::collections::HashSet<&str> = tracks.iter().map(|t| t.path.as_str()).collect();
+        let missing = |t: &Track| !found.contains(t.path.as_str());
+        let mut gone: Vec<Track> = std::mem::take(&mut self.tracks)
+            .into_iter()
+            .chain(std::mem::take(&mut self.gone))
+            .filter(missing)
+            .collect();
+        gone.truncate(MAX_GONE);
+        drop(found);
+        self.gone = gone;
         self.tracks = tracks;
         (added, before.saturating_sub(kept))
     }
@@ -291,6 +311,7 @@ mod tests {
                 track("Low Tide", "Ada Park", "Field Notes", 1, 241.0),
                 track("Untitled", "Ada Park", "", 0, 60.0),
             ],
+            ..Library::default()
         }
     }
 
@@ -450,5 +471,22 @@ mod tests {
         assert_eq!(lib.tracks[k].added_s, 42, "and it was added when it first was");
         let fresh = lib.index_of("new-1").expect("the new file");
         assert_eq!(lib.tracks[fresh].added_s, 0, "the app dates the new ones");
+    }
+
+    #[test]
+    fn a_track_that_comes_back_is_the_same_track() {
+        let _words = crate::l10n::in_english();
+        let mut lib = sample();
+        let all = lib.tracks.clone();
+        let low = all[2].id.clone();
+        // A drive is not plugged in: one track is missing, then it is there again.
+        let (added, removed) = lib.merge_scan(all[..2].to_vec(), || "new".into());
+        assert_eq!((added, removed), (0, 2));
+        assert!(lib.index_of(&low).is_none());
+        let scanned = all.iter().cloned().map(|t| Track { id: String::new(), ..t }).collect();
+        let (added, removed) = lib.merge_scan(scanned, || "new".into());
+        assert_eq!((added, removed), (2, 0));
+        assert_eq!(lib.index_of(&low), Some(2), "its playlists still name it");
+        assert!(lib.gone.is_empty());
     }
 }

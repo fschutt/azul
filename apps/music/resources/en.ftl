@@ -115,3 +115,12 @@ azmusic-playlist-n = Playlist { $n }
 azmusic-playlist-made = Made “{ $name }” ({ $songs })
 azmusic-added-to = Added to “{ $name }”
 azmusic-by = by
+azmusic-folder-unreadable = { $folder } cannot be opened. The library stays as it is.
+azmusic-folder-no-music = No music found in { $folder }.
+azmusic-files-unread = { $count ->
+    [one] 1 file could not be read.
+   *[other] { $count } files could not be read.
+ }
+azmusic-not-played = { $title } could not be played.
+azmusic-no-output = This computer has no sound output.
+azmusic-library-unread = The library file could not be read. Scan the music folder again.
