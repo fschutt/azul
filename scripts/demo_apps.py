@@ -91,6 +91,7 @@ def load(path=MANIFEST):
         m = tomllib.load(fh)
     for app in m.get("app", []):
         app.setdefault("qa_only", False)
+        app.setdefault("cut", False)
         if app["qa_only"] is True:
             # an app that exists only as a QA build (AzSelfTest): the library it links IS its QA library, and it asks for QA builds
             app["e2e"] = True
@@ -116,7 +117,10 @@ def load(path=MANIFEST):
     # m["qa_app"], so that everything that reads m["app"] (the page, the asset list, the status table, the shipped plan, the publish step)
     # cannot ship it by forgetting to skip it. What builds the QA variants and what checks the manifest read both lists.
     m["qa_app"] = [a for a in m.get("app", []) if a["qa_only"] is True]
-    m["app"] = [a for a in m.get("app", []) if a["qa_only"] is not True]
+    # An app that says `cut = true` was taken out of the release: its code stays in the workspace and its tests run, and no run builds,
+    # publishes or lists it. It is kept apart in m["cut_app"] for the same reason. `plan --only` may still name it, for a build by hand.
+    m["cut_app"] = [a for a in m.get("app", []) if a["cut"] is True and a["qa_only"] is not True]
+    m["app"] = [a for a in m.get("app", []) if a["qa_only"] is not True and a["cut"] is not True]
     return m
 
 
@@ -217,12 +221,13 @@ def select(m, only):
     """`m` with only the apps named in `only` (a list of packages; empty or None: all of them). A name that is no app is an error."""
     if not only:
         return m
-    known = {a["package"] for a in m["app"]}
+    listed = list(m["app"]) + list(m.get("cut_app", []))
+    known = {a["package"] for a in listed}
     unknown = sorted(set(only) - known)
     if unknown:
         raise ValueError(f"demo_apps: --only names {unknown}, which are no apps of the release in scripts/demo_apps.toml ({sorted(known)})")
     chosen = dict(m)
-    chosen["app"] = [a for a in m["app"] if a["package"] in only]
+    chosen["app"] = [a for a in listed if a["package"] in only]
     return chosen
 
 
@@ -285,7 +290,7 @@ def check(m=None):
     m = m or load()
     errors = []
     err = errors.append
-    apps = list(m["app"]) + list(m.get("qa_app", []))
+    apps = list(m["app"]) + list(m.get("qa_app", [])) + list(m.get("cut_app", []))
     names = [a["package"] for a in apps]
     for dup in sorted({n for n in names if names.count(n) > 1}):
         err(f"{dup} is listed twice")
@@ -381,6 +386,10 @@ def check(m=None):
         qa_only = a.get("qa_only") is True
         if not isinstance(a.get("qa_only", False), bool):
             err(f"{where} qa_only must be true or false, not {a['qa_only']!r}: anything but true leaves the app in the list of the release")
+        if not isinstance(a.get("cut", False), bool):
+            err(f"{where} cut must be true or false, not {a['cut']!r}: anything but true leaves the app in the list of the release")
+        elif a.get("cut") and qa_only:
+            err(f"{where} is qa_only and cut: a QA-only app is no app of the release already")
         if qa_only and any(x not in MOBILE for x in a.get("platforms", [])):
             err(f"{where} is qa_only (built only as a QA build, for the phones) and lists platforms {a['platforms']}: android and ios only")
         if any(x in MOBILE for x in a["platforms"]):
@@ -1187,6 +1196,7 @@ def main(argv):
         if not errors:
             m = load()
             qa = f" (+ {len(m['qa_app'])} QA-only)" if m["qa_app"] else ""
+            qa += f" (+ {len(m['cut_app'])} cut)" if m["cut_app"] else ""
             print(f"demo_apps: ok - {len(m['app'])} apps{qa}, "
                   f"{sum(len(columns_of(a)) for a in m['app'])} built files")
         return 1 if errors else 0
@@ -1211,7 +1221,8 @@ def main(argv):
         if len(rest) != 1:
             print("usage: demo_apps.py cargo-package <name>", file=sys.stderr)
             return 2
-        for a in load()["app"]:
+        m = load()
+        for a in m["app"] + m["cut_app"]:
             if a["package"] == rest[0]:
                 print(a["cargo_package"])
                 return 0
@@ -1222,7 +1233,8 @@ def main(argv):
         if len(rest) != 1:
             print("usage: demo_apps.py desktop-lib <package>", file=sys.stderr)
             return 2
-        for a in load()["app"]:
+        m = load()
+        for a in m["app"] + m["cut_app"]:
             if a["package"] == rest[0] and any(p in DESKTOP for p in a["platforms"]):
                 print(a["desktop_lib"])
                 return 0
@@ -1248,7 +1260,7 @@ def main(argv):
             print("usage: demo_apps.py mobile-lib <package>", file=sys.stderr)
             return 2
         m = load()
-        for a in list(m["app"]) + list(m["qa_app"]):
+        for a in m["app"] + m["qa_app"] + m["cut_app"]:
             if a["package"] == rest[0] and any(p in MOBILE for p in a["platforms"]):
                 print(a["mobile_lib"])
                 return 0
@@ -1260,7 +1272,7 @@ def main(argv):
             print("usage: demo_apps.py e2e-lib <package>", file=sys.stderr)
             return 2
         m = load()
-        for a in list(m["app"]) + list(m["qa_app"]):
+        for a in m["app"] + m["qa_app"] + m["cut_app"]:
             if a["package"] == rest[0] and a.get("e2e"):
                 print(a["e2e_lib"])
                 return 0

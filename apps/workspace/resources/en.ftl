@@ -120,6 +120,7 @@ azworkspace-app-available = { $installed } → { $available }
 azworkspace-app-staged = { $installed } → { $available }, ready
 azworkspace-app-skipped = { $installed }, { $available } skipped
 azworkspace-app-failed = { $installed }, check failed
+azworkspace-app-retired = { $installed }, no longer updated
 azworkspace-check = Check for updates
 azworkspace-update-all = { $count ->
     [0] Update all
@@ -151,6 +152,7 @@ azworkspace-uninstall-text = Removes the app and its previous version from this 
 azworkspace-owner-elsewhere = Not installed by Azlin Workspace
 azworkspace-owner-readonly = Installed for every user of this computer
 azworkspace-update-through = Update through { $manager }
+azworkspace-uninstall-through = Uninstall it through { $manager }
 azworkspace-copied-command = Copied: { $command }
 azworkspace-updated = { $app } is now { $version }.
 azworkspace-update-failed = { $app } was not updated: { $reason }

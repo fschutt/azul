@@ -78,3 +78,23 @@ fn the_update_settings_have_the_channel_auto_update_the_source_and_the_group() {
         assert!(has_id(&dom, id), "{id}");
     }
 }
+
+#[test]
+fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    let mut one = sample_installed(1_800_000_000).remove(0);
+    one.entry = model::entry("azpasswordmanager").expect("still known");
+    one.status = Status::Unchecked;
+    one.previous = Some("0.1.0".to_string());
+    m.apps = vec![one];
+    m.sample_apps = true;
+    assert!(versions(&m.apps[0]).ends_with("no longer updated"), "{}", versions(&m.apps[0]));
+    let dom = apps_page(&m, &RefAny::new(0u8));
+    assert!(has_id(&dom, "workspace-uninstall-azpasswordmanager"));
+    assert!(!has_id(&dom, "workspace-update-azpasswordmanager") && !has_id(&dom, "workspace-revert-azpasswordmanager"));
+    assert!(!has_id(&settings_page(&m, &RefAny::new(0u8)), "workspace-channel-azpasswordmanager"), "it has no channel to choose");
+    m.apps[0].owner = Owner::Homebrew;
+    let dom = apps_page(&m, &RefAny::new(0u8));
+    assert!(!has_id(&dom, "workspace-copy-azpasswordmanager"), "there is no command that updates it");
+}

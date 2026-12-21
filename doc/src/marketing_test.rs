@@ -606,7 +606,7 @@ fn no_page_of_the_site_ends_with_the_name_of_a_product_or_an_app_as_a_bare_link(
 #[test]
 fn the_releases_page_of_an_app_leads_back_in_its_head_and_the_page_does_not_end_with_the_name() {
     let (dir, _) = written_site();
-    for slug in ["contacts", "present", "passwords", "drive"] {
+    for slug in ["contacts", "present", "tasks", "drive"] {
         let html = fs::read_to_string(dir.path().join(format!("apps/{slug}/releases/index.html"))).unwrap();
         let back = format!("<p class=\"app-links\"><a href=\"/apps/{slug}\">&larr; ");
         assert!(html.contains(&back), "apps/{slug}/releases has no link back: {html}");
