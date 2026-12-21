@@ -1,13 +1,14 @@
-//! Tooltip widget — wraps an arbitrary anchor [`Dom`] and shows a small text
-//! popup near it while the pointer hovers, hiding it again on leave.
+//! Tooltip widget — wraps an arbitrary anchor [`Dom`] that has a tip: a small
+//! text near it while the pointer rests on it or the keyboard is on it.
 //!
-//! The tip is shown in the operating system's tooltip window
-//! (`CallbackInfo::show_tooltip_for` the anchor's box, a window of the
-//! platform's tooltip kind), opened under the anchor - above it where the
-//! screen has no room - on `MouseEnter` and closed on `MouseLeave`. A window is not clipped by the anchor's ancestors and does
-//! not move the page. The tip's styled node stays in the DOM, hidden: it is
-//! the anchor's accessible description and the look the window's text
-//! follows where a platform draws the tooltip itself.
+//! The tip is the window's one tooltip, a surface of its own that no ancestor
+//! clips and that does not move the page. The widget only says what it has to
+//! say, when the pointer or the focus comes (`CallbackInfo::show_tooltip`), and
+//! takes it back when they leave; when the tip opens, where it stands and when
+//! it goes is the window's rule, as for a `title` (`crate::tooltip`). The tip's
+//! styled node stays in the DOM, hidden: it is the anchor's accessible
+//! description, and its skin is the look of every tooltip
+//! (`tooltip::TooltipLook`).
 //!
 //! Key types: [`Tooltip`].
 
@@ -17,6 +18,7 @@ use azul_core::{
         AttributeType, Dom, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class,
         IdOrClassVec,
     },
+    events::FocusEventFilter,
     refany::{OptionRefAny, RefAny},
 };
 use azul_css::{
@@ -320,6 +322,13 @@ impl Tooltip {
         // itself is drawn on hover only; read on its own it would be a stray
         // text after the anchor, so it is hidden from assistive technology.
         let mut anchor = self.anchor;
+        // The focus goes to the anchor, not to the wrapper around it.
+        for (event, cb) in [
+            (FocusEventFilter::FocusReceived, on_tooltip_enter as usize),
+            (FocusEventFilter::FocusLost, on_tooltip_leave as usize),
+        ] {
+            anchor.add_callback(EventFilter::Focus(event), marker.clone(), cb);
+        }
         let mut anchor_info = anchor
             .root
             .get_accessibility_info()
@@ -371,37 +380,18 @@ struct TooltipText(
     AzString,
 );
 
-/// How far from its anchor the tooltip window opens, in logical px.
-const TIP_GAP: f32 = 4.0;
-
-/// Pointer entered the wrapper: open the tooltip window under the anchor
-/// (above it where the screen has no room below) with the tip's text.
+/// The pointer entered the wrapper, or the keyboard focus came to the anchor: the tip's text.
 extern "C" fn on_tooltip_enter(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(text) = data.downcast_ref::<TooltipText>().map(|t| t.0.clone()) else {
         return Update::DoNothing;
     };
-    if text.as_str().trim().is_empty() {
-        return Update::DoNothing;
-    }
-    match info.get_hit_node_rect() {
-        // The anchor grown by the gap on both sides, so the gap holds whichever
-        // side of the anchor the tooltip opens on.
-        Some(rect) => info.show_tooltip_for(
-            text,
-            azul_core::geom::LogicalRect::new(
-                azul_core::geom::LogicalPosition::new(rect.origin.x, rect.origin.y - TIP_GAP),
-                azul_core::geom::LogicalSize::new(
-                    rect.size.width,
-                    rect.size.height + TIP_GAP + TIP_GAP,
-                ),
-            ),
-        ),
-        None => info.show_tooltip(text),
+    if !text.as_str().trim().is_empty() {
+        info.show_tooltip(text);
     }
     Update::DoNothing
 }
 
-/// Pointer left the wrapper: close the tooltip window.
+/// The pointer or the focus left: no more to say.
 extern "C" fn on_tooltip_leave(_data: RefAny, mut info: CallbackInfo) -> Update {
     info.hide_tooltip();
     Update::DoNothing
@@ -1195,7 +1185,7 @@ mod autotest_generated {
     }
 
     #[test]
-    fn dom_binds_no_callbacks_on_the_anchor_or_the_tip() {
+    fn dom_binds_the_focus_on_the_anchor_and_nothing_on_the_tip() {
         let dom = Tooltip::new(
             Dom::create_div()
                 .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("a")),
@@ -1203,12 +1193,19 @@ mod autotest_generated {
         )
         .dom();
 
-        for (i, child) in dom.children.as_ref().iter().enumerate() {
-            assert!(
-                child.root.callbacks.as_ref().is_empty(),
-                "child {i} must not carry hover handlers of its own"
-            );
-        }
+        let bound = |child: usize| {
+            let callbacks = dom.children.as_ref()[child].root.callbacks.as_ref();
+            callbacks.iter().map(|c| (c.event, c.callback.cb)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bound(0),
+            vec![
+                (EventFilter::Focus(FocusEventFilter::FocusReceived), on_tooltip_enter as usize),
+                (EventFilter::Focus(FocusEventFilter::FocusLost), on_tooltip_leave as usize),
+            ],
+            "the anchor hears the keyboard, and no hover of its own"
+        );
+        assert!(bound(1).is_empty(), "the tip hears nothing");
     }
 
     #[test]
@@ -1339,7 +1336,7 @@ mod autotest_generated {
             on_tooltip_leave(payload_of(&dom, HoverEventFilter::MouseLeave), info)
         });
         assert!(
-            left.iter().any(|c| matches!(c, CallbackChange::HideTooltip)),
+            left.iter().any(|c| matches!(c, CallbackChange::HideTooltip { .. })),
             "leaving the anchor closes the tooltip window, {left:?}"
         );
         assert!(css_writes(&left).is_empty(), "nothing on the page is restyled");

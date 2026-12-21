@@ -223,12 +223,6 @@ impl Default for E2eScriptHandle {
     }
 }
 
-/// How tall the pointer's box is, the box a tooltip shown at the pointer
-/// keeps clear, in logical px: a standard arrow cursor below its hot spot. The
-/// tooltip opens below that, as the platforms place theirs, or above the hot
-/// spot where the screen has no room below.
-pub(crate) const TOOLTIP_BELOW_POINTER: f32 = 20.0;
-
 /// Represents a change made by a callback that will be applied after the callback returns
 ///
 /// This transaction-based system provides:
@@ -11189,7 +11183,7 @@ mod autotest_generated {
         );
         assert_queues!(
             |i: &mut CallbackInfo| i.hide_tooltip(),
-            CallbackChange::HideTooltip
+            CallbackChange::HideTooltip { .. }
         );
     }
 
@@ -11383,37 +11377,6 @@ mod autotest_generated {
             );
             assert!(
                 matches!(&changes[2], CallbackChange::ShowTooltip { text, .. } if text.as_str().len() == 100_000)
-            );
-        });
-    }
-
-    /// A tooltip shown at the pointer opens BELOW it, as the platforms' own
-    /// tooltips do. Opened under the pointer, the tooltip window took the
-    /// pointer from the control it explains: the control heard MouseLeave,
-    /// hid the tooltip, heard MouseEnter again and showed it - the flicker on
-    /// AzDrive's disabled "Move to".
-    #[test]
-    fn a_tooltip_at_the_pointer_opens_below_it() {
-        let cursor = LogicalPosition::new(120.0, 80.0);
-        with_info_at_cursor(node_none(), OptionLogicalPosition::Some(cursor), |info| {
-            info.show_tooltip(AzString::from("Select a file to move it"));
-            let changes = info.take_changes();
-            let Some(CallbackChange::ShowTooltip { anchor, .. }) = changes.first() else {
-                panic!("show_tooltip records a ShowTooltip, {changes:?}");
-            };
-            let position = crate::placement::FloatingPlacement::tooltip(*anchor)
-                .preferred_origin(LogicalSize::zero());
-            assert_eq!(position.x, cursor.x, "the tooltip starts where the pointer is");
-            assert!(
-                position.y >= cursor.y + 16.0,
-                "the tooltip opens at y {} under a pointer at y {}: it covers the pointer",
-                position.y,
-                cursor.y
-            );
-            assert_eq!(
-                anchor.origin, cursor,
-                "the box the tooltip must not cover starts at the pointer, so a tooltip with no \
-                 room below flips above the pointer, not above the point below it"
             );
         });
     }

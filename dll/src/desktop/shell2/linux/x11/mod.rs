@@ -7164,11 +7164,17 @@ impl PlatformWindow for X11Window {
 
     // Tooltip Methods (X11 Implementation)
 
-    fn show_tooltip_from_callback(&mut self, text: &str, anchor: azul_core::geom::LogicalRect) {
-        self.show_tooltip(text, anchor);
+    fn show_tooltip_window(&mut self, tip: &azul_layout::tooltip::TooltipView) {
+        self.show_tooltip(tip);
     }
 
-    fn hide_tooltip_from_callback(&mut self) {
+    fn fade_tooltip_window(&mut self, opacity: f32) {
+        if let Some(tooltip) = self.tooltip.as_mut() {
+            tooltip.set_opacity(opacity);
+        }
+    }
+
+    fn hide_tooltip_window(&mut self) {
         self.hide_tooltip();
     }
 
@@ -7314,9 +7320,8 @@ impl X11Window {
         )
     }
 
-    /// Show a tooltip with `text` for `anchor`, the box it explains in this
-    /// window's logical coordinates (X11 implementation)
-    fn show_tooltip(&mut self, text: &str, anchor: azul_core::geom::LogicalRect) {
+    /// Show `tip`, placed in this window's logical coordinates (X11 implementation)
+    fn show_tooltip(&mut self, tip: &azul_layout::tooltip::TooltipView) {
         // Create tooltip window if needed
         if self.tooltip.is_none() {
             match tooltip::TooltipWindow::new(
@@ -7341,7 +7346,8 @@ impl X11Window {
         // Show tooltip
         let mapping = self.screen_mapping();
         if let Some(tooltip) = self.tooltip.as_mut() {
-            if let Err(e) = tooltip.show(text, anchor, mapping) {
+            tooltip.set_opacity(tip.opacity);
+            if let Err(e) = tooltip.show(tip, mapping) {
                 log_error!(LogCategory::Window, "[X11] Failed to show tooltip: {}", e);
             }
         }

@@ -309,6 +309,8 @@ pub struct HeadlessWindow {
     /// The `<webview>` backend: the shared recorder, no browser
     /// (`common::webview::HeadlessWebViews`).
     pub webviews: crate::desktop::shell2::common::webview::HeadlessWebViews,
+    /// The last orders for the window's tooltip, oldest first: `show <text>`, `hide`.
+    pub tooltip_log: VecDeque<String>,
 }
 
 impl HeadlessWindow {
@@ -317,6 +319,15 @@ impl HeadlessWindow {
     #[must_use]
     pub const fn webview_recorder(&self) -> &azul_layout::managers::webview::WebViewRecorder {
         self.webviews.recorder()
+    }
+
+    /// One more order for the tooltip; of a long run only the last ones are kept.
+    fn note_tooltip(&mut self, order: String) {
+        const KEPT: usize = 64;
+        if self.tooltip_log.len() == KEPT {
+            self.tooltip_log.pop_front();
+        }
+        self.tooltip_log.push_back(order);
     }
 
     /// Creates a standalone headless window with `LayoutWindow`, `CommonWindowState`, and
@@ -427,6 +438,7 @@ impl HeadlessWindow {
             accessibility_adapter: A11yActionQueue::new(),
             publish_presented_frame: debug_server::is_debug_enabled(),
             webviews: crate::desktop::shell2::common::webview::HeadlessWebViews::default(),
+            tooltip_log: VecDeque::new(),
         })
     }
 
@@ -2429,12 +2441,15 @@ impl PlatformWindow for HeadlessWindow {
         }
     }
 
-    fn show_tooltip_from_callback(&mut self, _text: &str, _anchor: azul_core::geom::LogicalRect) {
-        // No-op — no visual surface to show a tooltip on
+    fn show_tooltip_window(&mut self, tip: &azul_layout::tooltip::TooltipView) {
+        // No surface to show it on: what a scenario asks for is in the layout window's manager.
+        self.note_tooltip(format!("show {}", tip.text.as_str()));
     }
 
-    fn hide_tooltip_from_callback(&mut self) {
-        // No-op
+    fn fade_tooltip_window(&mut self, _opacity: f32) {}
+
+    fn hide_tooltip_window(&mut self) {
+        self.note_tooltip("hide".to_string());
     }
 
     fn window_follows_position_changes(&self) -> bool {
@@ -12664,6 +12679,10 @@ mod tests {
 
     // Stationary press near a scroll edge stays a click without autoscrolling (`tests/a_press_on_text_at_the_edge_of_a_scrolling_box_is_a_click.rs`).
     mod a_press_on_text_at_the_edge_of_a_scrolling_box_is_a_click;
+
+    // The window's tooltip opens once, stays while the pointer moves inside its element and goes when
+    // it has left (`tests/a_tooltip_stays_while_the_pointer_is_on_its_element.rs`).
+    mod a_tooltip_stays_while_the_pointer_is_on_its_element;
 
     // An idle page asks for no frame in ten seconds, a page with a caret only for its blinks
     // (`tests/an_idle_page_asks_for_no_frame_and_a_caret_only_for_its_blinks.rs`).
