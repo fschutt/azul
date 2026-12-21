@@ -520,9 +520,15 @@ pub(crate) fn drop_audio(s: &mut MeetState, origin: Option<u64>) {
 /// This participant's audio state, as its control message tells the others.
 pub(crate) fn my_state(s: &MeetState) -> audio::PeerState {
     audio::PeerState {
-        muted: !s.mic_on,
+        muted: !is_heard(s),
         deafened: s.deafened,
+        hand: s.call.hand,
     }
+}
+
+/// Whether the others hear this side: its microphone is on, and the system lets the app use it.
+pub(crate) fn is_heard(s: &MeetState) -> bool {
+    s.mic_on && (s.tone_mic || !s.mic_denied)
 }
 
 /// Sends `message` to the peers behind `handles`, reliably and in order.

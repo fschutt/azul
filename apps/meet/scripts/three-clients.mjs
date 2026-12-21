@@ -231,7 +231,8 @@ try {
       videoFrom(cleo.port, 'Ada', 'camera', 90),
     );
     const sentBefore = await until("Ada's 90p sending line before the drop", () => sending(ada.port, 'camera', 90));
-    await click(run, ada.port, 'Drop a video packet');
+    await click(run, ada.port, '#__azmeet_more');
+    await click(run, ada.port, '#__azmeet_drop');
     const gap = await within(15000, async () => {
       const v = await videoFrom(cleo.port, 'Ada', 'camera', 90);
       return v && v.gaps > before.gaps ? v : null;
@@ -278,7 +279,7 @@ try {
   }
 
   // 6. Cleo leaves: two people are within the mesh cap again.
-  await click(run, cleo.port, 'Leave');
+  await click(run, cleo.port, '#__azmeet_leave');
   await until("Cleo's window to return to the start screen", async () =>
     (await texts(cleo.port)).some((t) => t.includes('You left the meeting')),
   );

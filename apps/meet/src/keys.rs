@@ -1,84 +1,87 @@
-//! AzMeet's keyboard: the table the settings list (azlin-appkit's `Shortcut`) and the one rule
-//! the window's key handler asks, so the list and the keys cannot drift apart. The window's keys
-//! (Mod+, opens the settings, F1 the shortcuts, Escape closes them) are the kit's
-//! (`azul_appkit::ui::handle_key`, asked first). Pure: no azul types, unit-tested here.
+//! AzMeet's keyboard: the table the settings list (azlin-appkit's `Shortcut`), the tooltips read and the window's key handler
+//! asks, so the list, the tips and the keys cannot drift apart. The window's keys (Mod+, opens the settings, F1 the shortcuts,
+//! Escape closes them) are the kit's (`azul_appkit::ui::handle_key`, asked first). Pure: no azul types, unit-tested here.
 
 use azul_appkit::Shortcut;
 
-/// What a key does.
+/// What a key does. All but the two devices act in a call only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     /// The microphone on or off.
     ToggleMic,
     /// The camera on or off.
     ToggleCamera,
+    /// The screen shared or not.
+    ToggleShare,
+    /// The menu of reactions.
+    Reactions,
+    /// The captions on or off.
+    ToggleCaptions,
+    /// The hand up or down.
+    ToggleHand,
+    /// The gallery or the speaker view.
+    ToggleView,
+    /// The chat, the people and the tools at the side.
+    Chat,
+    People,
+    Tools,
+    /// The meeting's link.
+    Details,
+    /// The call is left.
+    Leave,
 }
 
-/// The keys AzMeet reads (the window maps azul's `VirtualKeyCode` onto these).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
-    D,
-    E,
-    Other,
-}
-
-/// AzMeet's own shortcuts, as the settings list them ("Mod" is Cmd on macOS, Ctrl elsewhere);
-/// the kit lists its window keys after them.
-pub const SHORTCUTS: [Shortcut; 2] = [
+/// AzMeet's own shortcuts, as the settings list them ("Mod" is Cmd on macOS, Ctrl elsewhere); the kit lists its window keys after
+/// them. In the order of [`COMMANDS`].
+pub static SHORTCUTS: [Shortcut; 12] = [
     Shortcut::new("azmeet-shortcuts-call", "Mod+D", "azmeet-shortcut-mic"),
     Shortcut::new("azmeet-shortcuts-call", "Mod+E", "azmeet-shortcut-camera"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+S", "azmeet-share-screen"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+R", "azmeet-react"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+T", "azmeet-captions"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+H", "azmeet-raise-hand"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+G", "azmeet-shortcut-view"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+C", "azmeet-tab-chat"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+P", "azmeet-tab-people"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+O", "azmeet-tools"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+I", "azmeet-details"),
+    Shortcut::new("azmeet-shortcuts-call", "Mod+Shift+Q", "azmeet-shortcut-leave"),
 ];
 
-/// What `key` does; `primary`: the platform's shortcut modifier is held
-/// (`KeyModifiers::primary_down`).
+/// What each entry of [`SHORTCUTS`] does.
+static COMMANDS: [Command; 12] = [
+    Command::ToggleMic,
+    Command::ToggleCamera,
+    Command::ToggleShare,
+    Command::Reactions,
+    Command::ToggleCaptions,
+    Command::ToggleHand,
+    Command::ToggleView,
+    Command::Chat,
+    Command::People,
+    Command::Tools,
+    Command::Details,
+    Command::Leave,
+];
+
+/// The keys of `command` as the table writes them.
 #[must_use]
-pub fn command_for(key: Key, primary: bool) -> Option<Command> {
-    match key {
-        Key::D if primary => Some(Command::ToggleMic),
-        Key::E if primary => Some(Command::ToggleCamera),
-        _ => None,
+pub fn keys_of(command: Command) -> &'static str {
+    COMMANDS.iter().position(|c| *c == command).map_or("", |at| SHORTCUTS[at].keys)
+}
+
+/// What the letter `key` (upper case) does; `primary`: the platform's shortcut modifier is held (`KeyModifiers::primary_down`).
+#[must_use]
+pub fn command_for(key: char, primary: bool, shift: bool) -> Option<Command> {
+    if !primary {
+        return None;
     }
+    SHORTCUTS
+        .iter()
+        .position(|s| s.keys.ends_with(key) && s.keys.contains("Shift") == shift)
+        .map(|at| COMMANDS[at])
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A table entry's keys as the handler sees them.
-    fn parse(keys: &str) -> (Key, bool) {
-        let mut primary = false;
-        let mut key = Key::Other;
-        for part in keys.split('+') {
-            match part {
-                "Mod" => primary = true,
-                "D" => key = Key::D,
-                "E" => key = Key::E,
-                other => panic!("the table names a key the handler cannot see: {other}"),
-            }
-        }
-        (key, primary)
-    }
-
-    #[test]
-    fn every_listed_shortcut_runs_a_command_and_none_is_listed_twice() {
-        for s in SHORTCUTS {
-            let (key, primary) = parse(s.keys);
-            assert!(command_for(key, primary).is_some(), "{} ({}) runs nothing", s.keys, s.action);
-        }
-        let mut keys: Vec<&str> = SHORTCUTS.iter().map(|s| s.keys).collect();
-        keys.extend(azul_appkit::shortcuts::KIT_SHORTCUTS.iter().map(|s| s.keys));
-        let all = keys.len();
-        keys.sort_unstable();
-        keys.dedup();
-        assert_eq!(keys.len(), all, "a key listed twice, here or beside the kit's");
-    }
-
-    #[test]
-    fn the_call_keys_need_the_shortcut_modifier() {
-        assert_eq!(command_for(Key::D, true), Some(Command::ToggleMic));
-        assert_eq!(command_for(Key::E, true), Some(Command::ToggleCamera));
-        assert_eq!(command_for(Key::D, false), None, "a plain D is typing");
-        assert_eq!(command_for(Key::E, false), None);
-        assert_eq!(command_for(Key::Other, true), None);
-    }
-}
+#[path = "keys_test.rs"]
+mod keys_test;

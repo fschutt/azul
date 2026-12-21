@@ -62,6 +62,16 @@
     "op": "wait_settled"
    },
    {
+    "op": "azmeet_stage",
+    "facts": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "find_node_by_text",
     "text": "Share link"
    },
@@ -79,7 +89,7 @@
    },
    {
     "op": "print",
-    "text": "picture: the room on a phone: the link row of the bottom pane says Share link"
+    "text": "picture: the room on a phone: the link row of its facts says Share link"
    },
    {
     "op": "take_screenshot"
