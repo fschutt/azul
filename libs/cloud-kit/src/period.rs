@@ -1464,14 +1464,31 @@ pub fn redeem_voucher_for_new_drive(
     code: &str,
     tier: &str,
 ) -> Result<VoucherAnswer, TokenError> {
-    let named = format!(
-        "{} {}",
-        hex(&blake3_256(code.trim().as_bytes())[..8]),
-        tier.trim()
-    );
-    let call = shared
-        .outbox()
-        .open(azlin_contract::IdempotentScope::Voucher, NEW_DRIVE, &named)?;
+    let hash = voucher_hash(code);
+    let outbox = shared.outbox();
+    let scope = azlin_contract::IdempotentScope::Voucher;
+    // One note per voucher, named by its code alone. A voucher whose answer was lost is spent: asked again
+    // it is the SAME request, of the size it was asked for with, whatever the dialog shows by now, and a
+    // second voucher does not take its note away.
+    let mut drive = voucher_note(code);
+    let mut open = outbox.pending(scope, &drive).map(|(_, tier)| tier);
+    if open.is_none() {
+        // The one note for every voucher that versions before kept: `<hash> <tier>`.
+        let old = outbox.pending(scope, NEW_DRIVE).map(|(_, words)| words);
+        if let Some(words) = old.filter(|words| words.split(' ').next() == Some(hash.as_str())) {
+            drive = String::from(NEW_DRIVE);
+            open = Some(words);
+        }
+    }
+    let words = open.unwrap_or_else(|| tier.trim().to_string());
+    let tier = words.strip_prefix(&format!("{hash} ")).unwrap_or(&words);
+    let call = outbox.open(scope, &drive, &words)?;
+    if let Err(why) = call.kept() {
+        return Err(TokenError::Config(format!(
+            "The voucher is not sent: the note that would keep its key for a retry could not be written \
+             ({why}), and a retry with another key would find it spent."
+        )));
+    }
     match server.redeem_voucher(code, None, tier, call.key()) {
         Ok(redeemed @ crate::token::VoucherRedeemed::NewDrive(_)) => Ok(VoucherAnswer {
             redeemed,
@@ -1492,6 +1509,16 @@ pub fn redeem_voucher_for_new_drive(
             Err(e)
         }
     }
+}
+
+/// A voucher as the outbox names it: never the code itself.
+fn voucher_hash(code: &str) -> String {
+    hex(&blake3_256(code.trim().as_bytes())[..8])
+}
+
+/// The outbox's note of the voucher `code` that makes a new drive.
+pub(crate) fn voucher_note(code: &str) -> String {
+    format!("{NEW_DRIVE}-{}", voucher_hash(code))
 }
 
 /// The outbox's name for the drive a call makes (a voucher's new drive): no drive id exists yet.
