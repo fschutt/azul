@@ -204,3 +204,15 @@ fn a_folder_with_none_of_the_items_is_not_an_old_layout_and_nothing_is_made() {
     assert_eq!(run(&missing).unwrap(), None);
     assert!(!missing.root().exists());
 }
+
+#[test]
+fn a_start_deletes_the_token_of_a_site_that_was_removed_while_the_proxy_did_not_run() {
+    let dir = TempDir::new("azproxy-migrate");
+    let proxy = Store::new(dir.path().join("state"));
+    let grave = proxy.sites_dir().join(".removed").join("a.test-1");
+    fs::create_dir_all(&grave).unwrap();
+    fs::write(grave.join("acme-dns.txt"), "x").unwrap();
+    let said = heal(&proxy).unwrap();
+    assert!(said.len() == 1 && said[0].starts_with("deleted ") && !grave.join("acme-dns.txt").exists(), "{said:?}");
+    assert!(heal(&proxy).unwrap().is_empty());
+}

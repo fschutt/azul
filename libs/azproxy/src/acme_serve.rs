@@ -145,6 +145,7 @@ impl Renewer<'_> {
     /// One pass over the sites that have an `acme.txt`; `memory` is what the passes before it left. The clock is read for each site: an
     /// order over DNS waits for minutes, and a hold or a request that came in that time is not one of the future.
     pub fn pass_with(&self, clock: &dyn Fn() -> u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
+        acme_dns::forget_removed(self.proxy, false).iter().for_each(|line| log(line));
         for host in self.proxy.site_names() {
             let Ok(site) = self.proxy.site(&host) else { continue };
             if site.acme_file().is_file() {
