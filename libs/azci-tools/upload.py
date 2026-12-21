@@ -306,6 +306,8 @@ def put(db, key, data):
     parts = [data[i : i + CHUNK] for i in range(0, len(data), CHUNK)]
     for seq, part in enumerate(parts):
         db.run("INSERT OR REPLACE INTO chunks (digest, seq, data) VALUES (?, ?, ?)", (key, seq, part))
+    # an upload that stopped, packed by another encoder, may have left more parts than these
+    db.run("DELETE FROM chunks WHERE digest = ? AND seq >= ?", (key, len(parts)))
     count, size = db.run("SELECT COUNT(*), SUM(LENGTH(data)) FROM chunks WHERE digest = ?", (key,))[0]
     if (count, size) != (len(parts), len(data)):
         sys.exit(f"{key[:40]}: the store holds {count} chunks / {size} bytes, sent {len(parts)} / {len(data)}")
@@ -372,7 +374,7 @@ def provenance(t, label):
         sys.exit(f"{label}: {why}. Nothing was uploaded.")
 
     p = t.get("provenance")
-    if not isinstance(p, dict) or not {"base", "patches"} <= set(p) <= {"base", "patches", "publisher", "crate_patches"}:
+    if not isinstance(p, dict) or not {"base", "patches"} <= set(p) <= {"base", "patches", "publisher", "crate_patches", "added"}:
         refuse("no provenance with base and patches (make ingest.json with the current ingest.sh)")
     if "publisher" in p:
         publisher_problem = publisher_refusal(p["publisher"])
@@ -406,6 +408,19 @@ def provenance(t, label):
             refuse(f"{patch['file']} is not in this repository")
         if hashlib.sha384(file.read_bytes()).hexdigest() != patch["sha384"]:
             refuse(f"{patch['file']} is not the patch that was applied (its sha384 differs)")
+    added = p.get("added", [])  # files of this repository that ingest.sh put into a package made from an archive
+    if not isinstance(added, list) or "added" in p and not added:
+        refuse("provenance.added must be a non-empty list when it is there")
+    for entry in added:
+        if not isinstance(entry, dict) or set(entry) != {"file", "sha384", "to", "why"} or not all(isinstance(v, str) for v in entry.values()):
+            refuse("an added file needs file, sha384, to and why")
+        if any(not entry[k] or "\n" in entry[k] for k in ("to", "why")):
+            refuse(f"{entry['file']}: to and why must be one line")
+        file = REPO / entry["file"]
+        if not file.is_file():
+            refuse(f"{entry['file']} is not in this repository")
+        if hashlib.sha384(file.read_bytes()).hexdigest() != entry["sha384"]:
+            refuse(f"{entry['file']} is not the file that was added (its sha384 differs)")
     return json.dumps(p, sort_keys=True, separators=(",", ":"))
 
 
@@ -654,11 +669,35 @@ def export_folder(out, folder):
     print(f"folder {folder}: {len(tools)} tools, {len(artifacts)} artifacts, {len(written)} blobs, {total} bytes stored")
 
 
+def signed_digests(db):
+    """{object key: digest} of the newest signed tools list that the store holds; empty when it holds none."""
+    held = [r for r in db.run("SELECT version, digest, encoding, chunks FROM tools WHERE name = 'azlin-tools-list' AND target = 'list'") if r[0].isdigit()]
+    if not held:
+        return {}
+    _, digest, encoding, chunks = max(held, key=lambda r: int(r[0]))
+    if encoding != "identity":
+        sys.exit(f"the signed tools list of the store is packed ({encoding}), and this script reads it as it is. Nothing was uploaded.")
+    signed = {}
+    for line in stored_bytes(db, digest, encoding, chunks).decode().splitlines():
+        words = line.split(" ")
+        if words[0] == "tool" and len(words) >= 5:
+            signed[("tools", *words[1:4])] = words[4]
+        elif words[0] == "module" and len(words) == 2 + len(ARTIFACT_KEY):
+            signed[("artifacts", *words[1:-1])] = words[-1]
+    return signed
+
+
 def upload(db, out, list_file):
     items = planned(out)  # all are checked before one is sent
     check_conformance(items, out)
     expected = check_list(items, out, list_file)  # every digest and size, before the first byte
     migrate(db)
+    # A node takes only the bytes that the signed list names. Other bytes under the same key would stop that tool on every node until the next list.
+    signed = signed_digests(db)
+    changed = [label for table, label, t, *_ in items
+               if signed.get(tuple(object_key(table, t)), expected[tuple(object_key(table, t))][0]) != expected[tuple(object_key(table, t))][0]]
+    if changed:
+        sys.exit(f"The signed tools list names other bytes for: {', '.join(changed)}. Give the new build a new version. Nothing was uploaded.")
     work = out / "pack-work"
     for table, label, t, extra, kind, encoding in items:
         data = plain_bytes(table, t, out)
