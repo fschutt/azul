@@ -831,8 +831,7 @@ fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
     };
     let parsed = args::parse(command, words_of_job.get(2..).unwrap_or(&[]))?;
     if what == Some("command") {
-        let program = parsed.rest.first().map_or("", |p| engines::engine_of_tool(p));
-        return engines::check_extra(program, parsed.rest.get(1..).unwrap_or(&[]));
+        return engines::check_command(&parsed.rest);
     }
     let engine = parsed.positionals.first().and_then(|word| engines::engine_of(word)).unwrap_or("");
     let database = parsed.positionals.get(1);
