@@ -35,7 +35,7 @@ fn key(field: ConnectField) -> Field {
 }
 
 /// The certificate of a page on its card: what each server showed when it was last looked at, and the button that looks.
-pub(crate) fn certificate_part(st: &ConnectUi, model: &Workspace, app: &RefAny, page: &str) -> Vec<Dom> {
+pub(crate) fn certificate_part(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
     if served(model, page).is_none() {
         return Vec::new();
     }
@@ -49,7 +49,12 @@ pub(crate) fn certificate_part(st: &ConnectUi, model: &Workspace, app: &RefAny, 
         let words = format!("{}: {}", model.proxy_label(server), ws_look::say(&kind.words()));
         rows.push(pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![light, plain(&words)]).with_id(format!("workspace-page-cert-{i}").as_str()));
     }
-    rows.push(controls(vec![button(app, "azworkspace-sitecert-look", "workspace-page-cert-look", act(ConnectAct::Look { page: page.to_string() }))]));
+    let mut buttons = vec![button(app, "azworkspace-sitecert-look", "workspace-page-cert-look", act(ConnectAct::Look { page: page.to_string() }))];
+    if st.kinds.get(page).into_iter().flatten().any(|(_, kind)| matches!(kind, CertKind::Kept { .. })) {
+        let stop = Act::Ask(Box::new(act(ConnectAct::StopRenewal { page: page.to_string() })));
+        buttons.push(gbutton(app, "azworkspace-sitecert-stop", "workspace-page-cert-stop", stop, f.may_manage_servers(model), "azworkspace-pages-not-allowed"));
+    }
+    rows.push(controls(buttons));
     rows
 }
 
@@ -175,7 +180,6 @@ fn credentials(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, p
                 "workspace-connect-token",
                 "gap: 3px;",
             ));
-            rows.push(muted(&t("azworkspace-pageconnect-token-note")).with_id("workspace-connect-token-note"));
         }
         Way::Provider(_) if !st.key_saved => {
             rows.push(ws_look::secret_field(
@@ -314,6 +318,9 @@ fn step_row(st: &ConnectUi, app: &RefAny, page: &str, step: Step) -> Dom {
         }
         if stop.fix == ConnectFix::ReplaceCertificate {
             buttons.push(primary(app, "azworkspace-pageconnect-replace", "workspace-connect-replace-certificate", act(ConnectAct::ReplaceCertificate)));
+        }
+        if stop.fix == ConnectFix::SendToken {
+            buttons.push(primary(app, "azworkspace-pageconnect-send-token", "workspace-connect-send-token", act(ConnectAct::SendToken)));
         }
         if matches!(stop.fix, ConnectFix::NewToken | ConnectFix::TokenPermission | ConnectFix::AddZone) && st.way() == Some(Way::Cloudflare) {
             buttons.push(button(app, "azworkspace-pageconnect-new-token", "workspace-connect-new-token", act(ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() }))));

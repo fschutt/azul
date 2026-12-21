@@ -158,7 +158,7 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
     match page.mode {
         PageMode::Proxy => {
             rows.extend(proxy_part(model, f, app, page));
-            rows.extend(crate::ws_connect_ui::certificate_part(connect, model, app, id));
+            rows.extend(crate::ws_connect_ui::certificate_part(connect, model, f, app, id));
         }
         PageMode::Link => rows.extend(link_part(model, f, app, page)),
     }

@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 26] = [
+const SCENES: [&str; 27] = [
     "pages",
     "pages-empty",
     "pages-limited",
@@ -48,6 +48,7 @@ const SCENES: [&str; 26] = [
     "sheet-page-connect-provider-key",
     "sheet-page-connect-served",
     "sheet-page-connect-no-owner-key",
+    "sheet-page-connect-ask-token",
 ];
 
 /// A share link that is made up: the key is the digit 1 sixty-four times.
@@ -263,6 +264,14 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             // the network main serves shop.example.com already: Registered sends nothing
             let fake = FakeConnect::new();
             fake.serve_already(CASE_SHOP_HOST);
+            ws.services.backends.connect = Arc::new(fake);
+            press(ws, Act::PageConnect(ConnectAct::Start));
+        }
+        "sheet-page-connect-ask-token" => {
+            shop_connect(ws, "target");
+            // the authority does not reach port 80: the DNS proof would leave the token on the servers
+            let fake = FakeConnect::new();
+            fake.fail_http_proof();
             ws.services.backends.connect = Arc::new(fake);
             press(ws, Act::PageConnect(ConnectAct::Start));
         }

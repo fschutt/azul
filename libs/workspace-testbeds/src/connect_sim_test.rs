@@ -5,7 +5,7 @@ use std::{net::IpAddr, sync::Arc};
 
 use azworkspace_core::{
     cloudflare::{Cloudflare, Endpoints},
-    connect::{certify, register, resolves, ConnectFix, Connector, Plan, Points, Proof, Resolved, Serve, Step},
+    connect::{certify, register, resolves, ConnectFix, Connector, Plan, Points, Proof, Resolved, Serve, Step, Yes},
     connect_fake::FakeConnect,
     dns::{Kind, StaticDns},
     limits::Limits,
@@ -70,7 +70,7 @@ fn every_step_is_green_with_a_zone_token() {
     let serve = Serve::Network("main".to_string());
     register(&fake, &serve, HOST, &Points::Folder("site".to_string())).expect("registered");
     let token = Secret::new(ZONE_TOKEN);
-    assert_eq!(certify(&fake, &serve, HOST, true, Some(&token), false).map(|(proof, _)| proof), Ok(Proof::Http));
+    assert_eq!(certify(&fake, &serve, HOST, true, Some(&token), Yes::default()).map(|(proof, _)| proof), Ok(Proof::Http));
 }
 
 #[test]

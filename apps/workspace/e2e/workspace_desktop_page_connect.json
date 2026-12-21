@@ -501,6 +501,42 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-page-connect-ask-token"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-fix-certificate"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-send-token"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-connect-again-certificate"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The proof over HTTP failed: Connect asks before the token goes to the servers, which would keep it"
+      },
+      {
+        "op": "take_screenshot"
       }
     ]
   }

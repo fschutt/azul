@@ -282,6 +282,13 @@ fn a_failed_http_proof_falls_back_to_the_dns_proof_with_the_token_in_memory() {
     fake.fail_http_proof();
     fill(&mut ws, &page, TOKEN);
     go(&mut ws, ConnectAct::Start);
+    // the servers keep the token: nothing is sent before the person says yes
+    let stop = stop_at(&ws, Step::Certificate);
+    assert_eq!((stop.fix, stop.words.key.as_str()), (ConnectFix::SendToken, "azworkspace-connect-cert-failed"));
+    assert!(!fake.calls().iter().any(|line| line.contains("dns")), "{:?}", fake.calls());
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-send-token") && has_id(&dom, "workspace-connect-fix-certificate"));
+    go(&mut ws, ConnectAct::SendToken);
     assert_eq!(rows(&ws), ["done"; 5]);
     assert_eq!(fake.calls().last().map(String::as_str), Some("certificate shop.example.com dns token"));
     assert!(fake.calls().iter().all(|line| !line.contains(TOKEN)));
@@ -347,6 +354,26 @@ fn the_page_says_which_certificate_its_servers_show_and_keeps_it_when_the_sheet_
     press(&mut ws, Act::CloseSheet);
     assert_eq!(ws.connect_ui.kinds[&page][0].1, CertKind::SelfSigned);
     assert!(fake.calls().is_empty(), "a look orders nothing");
+}
+
+#[test]
+fn stop_renewal_asks_first_and_the_servers_keep_nothing() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, fake) = shop();
+    let card = |ws: &Ws| crate::ws_host_pages::page_card(ws, &RefAny::new(()), &page);
+    assert!(!has_id(&card(&ws), "workspace-page-cert-stop"));
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    press(&mut ws, Act::CloseSheet);
+    assert!(has_id(&card(&ws), "workspace-page-cert-stop"));
+    let stop = Act::PageConnect(ConnectAct::StopRenewal { page: page.clone() });
+    press(&mut ws, Act::Ask(Box::new(stop.clone())));
+    assert!(matches!(ws.sheet, Sheet::Question(_)));
+    assert_eq!(crate::ws_question::words(&ws, &stop).1.get("host"), Some(CASE_SHOP_HOST));
+    press(&mut ws, Act::Sure(Box::new(stop)));
+    assert_eq!(fake.calls().last().map(String::as_str), Some("stop renewal shop.example.com main"));
+    assert!(matches!(ws.connect_ui.kinds[&page][0].1, CertKind::ByHand { .. }), "{:?}", ws.connect_ui.kinds);
+    assert!(!has_id(&card(&ws), "workspace-page-cert-stop"));
 }
 
 #[test]

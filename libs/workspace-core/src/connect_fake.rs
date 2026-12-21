@@ -27,6 +27,8 @@ struct State {
     by_person: Option<CertKind>,
     /// The machines report a certificate that they do not show (what a server that holds any file did).
     only_says: bool,
+    /// The machines were told to renew nothing any more.
+    stopped: bool,
     calls: Vec<String>,
 }
 
@@ -168,6 +170,7 @@ impl ConnectBackend for FakeConnect {
             return Ok(());
         }
         state.by_person = None;
+        state.stopped = false;
         state.certified.retain(|(have, _)| have != host);
         if state.certified.len() < MAX_CALLS {
             state.certified.push((host.to_string(), proof));
@@ -180,10 +183,19 @@ impl ConnectBackend for FakeConnect {
         let [_, name] = serve.flag();
         let kind = match &state.by_person {
             Some(kind) => kind.clone(),
+            None if state.certified.iter().any(|(have, _)| have == host) && state.stopped => CertKind::ByHand { by: "Let's Encrypt".to_string() },
             None if state.certified.iter().any(|(have, _)| have == host) => CertKind::Kept { by: "Let's Encrypt".to_string() },
             None => CertKind::StandIn,
         };
         Ok(vec![(name, kind)])
+    }
+
+    fn stop_renewal(&self, serve: &Serve, host: &str) -> Result<(), Words> {
+        let [_, name] = serve.flag();
+        let mut state = self.state();
+        log(&mut state, format!("stop renewal {host} {name}"));
+        state.stopped = true;
+        Ok(())
     }
 
     fn import_owner_key(&self, text: &Secret) -> Result<(), Words> {

@@ -9,6 +9,7 @@ use azworkspace_core::words::Words;
 use crate::{
     ws::Ws,
     ws_actions::Act,
+    ws_connect::ConnectAct,
     ws_look::{self, button, controls, danger, plain},
     ws_pages::PagesAct,
 };
@@ -24,6 +25,10 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
         Act::MakeMailbox(address) => ("azworkspace-ask-password-title", Words::new("azworkspace-ask-password").arg("address", address), "azworkspace-ask-password-go"),
         Act::Pages(PagesAct::Mode { page: id, .. }) => ("azworkspace-ask-mode-title", Words::new("azworkspace-ask-mode").arg("page", page(id)), "azworkspace-ask-mode-go"),
         Act::Pages(PagesAct::ClearLink(id)) => ("azworkspace-ask-link-title", Words::new("azworkspace-ask-link").arg("page", page(id)), "azworkspace-ask-link-go"),
+        Act::PageConnect(ConnectAct::StopRenewal { page: id }) => {
+            let host = ws.workspace.page(id).map(|page| page.address.clone()).unwrap_or_default();
+            ("azworkspace-ask-renewal-title", Words::new("azworkspace-ask-renewal").arg("host", host), "azworkspace-ask-renewal-go")
+        }
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }

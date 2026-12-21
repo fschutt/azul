@@ -290,7 +290,15 @@ impl PagesBackend for AzproxyPages {
     }
 
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError> {
-        self.for_network(&site.network, &site.remove_args(), self.keychain()?).map(|(delivery, _)| delivery)
+        // what renews the certificate goes first, the token of a DNS proof with it: the folder of a removed site is kept on the server
+        let off = ["acme", "off", &site.host, "--network", &site.network].map(str::to_string);
+        let renewal = self.for_network(&site.network, &off, self.keychain()?);
+        let (delivery, _) = self.for_network(&site.network, &site.remove_args(), self.keychain()?)?;
+        // a server that kept the token is told, also when it took the page down; one that did not answer is in the delivery
+        if delivery.complete() {
+            renewal?;
+        }
+        Ok(delivery)
     }
 
     fn set_pinned(&self, plan: &PinPlan) -> Result<Delivery, PagesError> {

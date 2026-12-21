@@ -115,6 +115,7 @@ fn the_connect_scenes_walk_the_shop_through_the_sheets() {
         ("sheet-page-connect-provider-key", "page-connect-credentials"),
         ("sheet-page-connect-served", "page-connect-progress"),
         ("sheet-page-connect-no-owner-key", "page-connect-progress"),
+        ("sheet-page-connect-ask-token", "page-connect-progress"),
     ] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
