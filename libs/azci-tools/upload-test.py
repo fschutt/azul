@@ -29,7 +29,21 @@ OUT = WORK / "out"
 SENTENCE = "Nothing is uploaded before the owner's go (open question T2). This is a dry run: no store is contacted."
 
 
+def prove(args):
+    """conformance.json for the files of the folder that upload.py gets, as conformance/run.py writes it after a green run. A folder with the file
+    `unproven` keeps the one it has."""
+    for folder in (pathlib.Path(a) for a in args):
+        if not (folder / "ingest.json").is_file() or (folder / "unproven").exists():
+            continue
+        digest = lambda t: "sha384:" + hashlib.sha384((folder / t["file"]).read_bytes()).hexdigest()
+        tools = [t for t in json.loads((folder / "ingest.json").read_text())["tools"] if t["ok"] and (folder / t["file"]).is_file()]
+        engine = [digest(t) for t in tools if t["name"] == "wasmer"]
+        (folder / "conformance.json").write_text(json.dumps({"engine_sha384": engine[0] if engine else "sha384:aa", "complete": True, "counts": {"ok": 9},
+                                                             "tools": {t["name"]: {"sha384": digest(t), "proven": True, "cases": {"ok": ["a"]}} for t in tools}}))
+
+
 def run(*args, env=None, expect=0):
+    prove(args)
     e = {k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}
     e.update(env or {})
     r = subprocess.run([sys.executable, UPLOAD, *args], capture_output=True, text=True, env=e)
@@ -39,6 +53,7 @@ def run(*args, env=None, expect=0):
 
 def result(*args, env=None):
     """(exit code, output) of upload.py, without asserting."""
+    prove(args)
     e = {k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}
     e.update(env or {})
     r = subprocess.run([sys.executable, UPLOAD, *args], capture_output=True, text=True, env=e)
@@ -203,6 +218,7 @@ check(store.stat().st_size == size_before, "the dry run writes nothing")
 # 5. no encoder for azc1
 azc = WORK / "policy-azc1.json"
 azc.write_text(json.dumps({"default": "identity", "kinds": {"webc": "azc1"}}))
+prove([str(OUT)])
 r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(OUT)], capture_output=True, text=True,
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, "AZCI_POLICY": str(azc), "PATH": "/usr/bin:/bin"})
 check(r.returncode != 0 and "no encoder for azc1" in r.stderr, "azc1 without the azci encoder stops with a message")
@@ -320,10 +336,12 @@ pinned = {"AZCI_TOOLS_JSON": str(pin), "AZCI_POLICY": str(identity)}
 check("wasmer 7.6.0" in run("--dry-run", str(eng), env=pinned), "the engine with the pinned sha384 is listed")
 (eng / "files" / row["file"].split("/")[1]).write_bytes(engine + b"x")
 (eng / "ingest.json").write_text(json.dumps({"tools": [{**row, "sha256": hashlib.sha256(engine + b"x").hexdigest()}]}))
+prove([str(eng)])
 r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_output=True, text=True,
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, **pinned})
 check(r.returncode != 0 and "This is not the engine that was tested" in r.stderr and "1111111111" in r.stderr, "another build of the engine is refused and names the runs")
 (eng / "ingest.json").write_text(json.dumps({"tools": [{**row, "target": "aarch64-unknown-linux-gnu", "sha256": hashlib.sha256(engine + b"x").hexdigest()}]}))
+prove([str(eng)])
 r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_output=True, text=True,
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, **pinned})
 check(r.returncode != 0 and "pins no engine for this target" in r.stderr, "an engine for a target without a pin is refused")
@@ -334,6 +352,7 @@ check(r.returncode != 0 and "pins no engine for this target" in r.stderr, "an en
 for what, pin_set in (("another patch set", "sha384:" + "cc" * 48), ("no patch set", None)):
     stale_pin = WORK / "tools-pin-stale.json"
     stale_pin.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": PATCHES, "engines": {"x86_64-unknown-linux-gnu": {**ENGINE_PIN, "patch_set": pin_set, "stale": True}}}]}))
+    prove([str(eng)])
     r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_output=True, text=True,
                        env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, "AZCI_TOOLS_JSON": str(stale_pin), "AZCI_POLICY": str(identity)})
     check(r.returncode != 0 and "the pin is for the patch set" in r.stderr and PATCH_SET[:19] in r.stderr and "Nothing was uploaded" in r.stderr,
@@ -412,4 +431,25 @@ code, said = base_run({"repo": "x", "ref": "y", "commit": None, "overlay": {"rep
 check(code != 0 and "an overlay the same three" in said, "an overlay without ref and commit is refused")
 code, said = base_run({"repo": "x", "ref": "y", "commit": None, "mirror": "z"})
 check(code != 0 and "needs repo, ref and commit" in said, "another key in the base is still refused")
+
+# the conformance record: without it, for other bytes, for a tool without a case and after a false pass nothing is listed or sent
+(pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
+prove([str(pub_dir)])
+good = json.loads((pub_dir / "conformance.json").read_text())
+(pub_dir / "unproven").write_text("")
+def proven(change):
+    record = json.loads(json.dumps(good))
+    change(record)
+    (pub_dir / "conformance.json").write_text(json.dumps(record))
+    return result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
+check(proven(lambda r: None)[0] == 0, "a tool with a green conformance record is listed")
+for what, change, text in (("a false pass", lambda r: r["tools"]["make"].update(proven=False, cases={"FALSE PASS": ["make-recipe"]}), "make-recipe"),
+                           ("another file", lambda r: r["tools"]["make"].update(sha384="sha384:bb"), "another file"),
+                           ("no case", lambda r: r["tools"].pop("make"), "no case for it")):
+    code, said = proven(change)
+    check(code != 0 and text in said and "Nothing was uploaded" in said, f"a tool with {what} in its conformance record is refused")
+(pub_dir / "conformance.json").unlink()
+code, said = result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
+check(code != 0 and "run libs/azci-tools/conformance/run.py" in said, "a tool without a conformance record is refused")
+(pub_dir / "unproven").unlink()
 print("upload-test: all passed")
