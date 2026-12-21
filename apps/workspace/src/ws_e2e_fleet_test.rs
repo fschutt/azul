@@ -30,6 +30,7 @@ fn confirm(ws: &mut Ws) {
 
 #[test]
 fn every_scene_is_in_the_list_and_has_its_sheet() {
+    let _words = crate::l10n::in_english();
     for name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name}");
         scene(&mut empty().1, name);
@@ -285,6 +286,7 @@ fn a_new_person_gets_the_picked_domain() {
 /// The way of the owner: the page of an app that needs a database leads to the form, with the website and the access filled in.
 #[test]
 fn the_page_of_an_app_leads_to_its_database() {
+    let _words = crate::l10n::in_english();
     use azworkspace_core::databases::DbAccess;
     let (_dir, mut ws) = empty();
     scene(&mut ws, "connect-new");

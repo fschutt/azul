@@ -13,6 +13,8 @@ const PASSWORD: &str = "right-password";
 
 /// A window's worth of the screen: the sample, its owner, the servers and the open sheet.
 struct Bench {
+    /// The words of the servers are said while an answer is put in.
+    _words: azul_appkit::l10n::FluentWordsGuard,
     model: Workspace,
     stage: Stage,
     st: DatabasesUi,
@@ -29,7 +31,7 @@ fn bench() -> Bench {
     let servers = Arc::new(FakeDatabases::sample(Stage::NOW).with_password(PASSWORD));
     let mut stage = Stage::new(&owner);
     stage.backends.databases = servers.clone();
-    Bench { model, stage, st: DatabasesUi::default(), servers, sheet: None, said: None, copied: Vec::new(), saves: 0 }
+    Bench { _words: crate::l10n::in_english(), model, stage, st: DatabasesUi::default(), servers, sheet: None, said: None, copied: Vec::new(), saves: 0 }
 }
 
 impl Bench {
