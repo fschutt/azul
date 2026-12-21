@@ -370,10 +370,18 @@ pub fn prepare(
 ) -> Result<Job, String> {
     crate::retention::admit(store)?;
     let job = store.create(spec).map_err(|e| format!("new job: {e}"))?;
-    match fill(&job.work()) {
-        Ok(()) => Ok(job),
-        Err(why) => Err(failed(&job, why)),
+    if let Err(why) = fill(&job.work()) {
+        return Err(failed(&job, why));
     }
+    // the steps of a workflow job are judged before they are written; their scripts below the folder of azci are not read again
+    if crate::pipeline::base_is_faulty() && !crate::native_linux::is_step(&spec.command) {
+        let work = job.work();
+        let read = |path: &str| (!path.starts_with(".azci-job")).then(|| crate::pipeline::below(&work)(path)).flatten();
+        if let Some(place) = crate::pipeline::asked_for(&spec.command, &read) {
+            return Err(failed(&job, format!("{}, and the command asks for its status: {}", crate::pipeline::note(&place), crate::pipeline::fix())));
+        }
+    }
+    Ok(job)
 }
 
 /// Starts the supervisor of a prepared job. The secrets go to it over its stdin: they are

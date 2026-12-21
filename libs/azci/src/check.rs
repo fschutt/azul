@@ -26,7 +26,7 @@ use crate::{
     expr::Tri,
     kvm,
     lanes::Reason,
-    native_linux,
+    native_linux, pipeline,
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
@@ -470,6 +470,7 @@ pub fn reason_of(verdict: Verdict, what: &str, note: &str) -> Option<Reason> {
     let text = format!("{what} {note}").to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     match verdict {
+        Verdict::Native if has(&[&pipeline::MARK.to_ascii_lowercase()]) => Some(Reason::WasmLibFails),
         Verdict::Native if has(&[kvm::MARK, native_linux::NOTE_MARK, GEM_INSTALL_MARK]) => Some(Reason::Kernel),
         Verdict::Native if has(&GRAPHICS_WORDS) => Some(Reason::Graphics),
         Verdict::Native => Some(Reason::OsSdk),
@@ -1173,6 +1174,13 @@ impl Checker<'_> {
                     self.command(site, &command, 0, &mut seen);
                 }
                 self.functions.clear();
+                if pipeline::base_is_faulty() {
+                    let root = self.root;
+                    let read = |path: &str| root.and_then(|root| pipeline::below(root)(path));
+                    if let Some(place) = pipeline::find(script, kind, &read) {
+                        self.add(site, Need::Script, "pipeline", Verdict::Native, pipeline::note(&place));
+                    }
+                }
             }
             What::Uses { action, with, .. } => {
                 let with = self.scope.fill_all(with);

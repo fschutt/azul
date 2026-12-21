@@ -34,7 +34,7 @@ use crate::{
     job::{Code, Spec, Status, Store, LOST_AFTER_MS},
     ready::{self, Scope},
     lanes::{LaneModel, Reason},
-    native_linux, runner, secrets,
+    native_linux, pipeline, runner, secrets,
     shell::{self, Shell},
     speculate::copy_tree,
     step_class::{self, Class, Context as ClassContext, PathState},
@@ -1059,7 +1059,10 @@ pub fn guest_reason(script: &str, kind: Shell, lanes: &LaneModel) -> Option<(Rea
         let crates: Vec<String> = largest.iter().map(|(name, mb)| format!("{name} ({mb} MiB)")).collect();
         return Some((Reason::Memory, format!("{} over the {} MiB of a wasm instance; {}", crates.join(", "), lanes.cap_mb, lanes.source)));
     }
-    commands.iter().find_map(check::reason_of_command)
+    commands.iter().find_map(check::reason_of_command).or_else(|| {
+        let place = pipeline::base_is_faulty().then(|| pipeline::find(script, kind, &|_| None)).flatten()?;
+        Some((Reason::WasmLibFails, pipeline::note(&place)))
+    })
 }
 
 /// The program of the first command of a script that has a multi-line argument.
@@ -1129,6 +1132,11 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
             (Act::Run { script, interpreter, .. }, Place::Guest) => line_break_in(script, kind_of(interpreter)),
             _ => None,
         };
+        // the bash of a guest hides a failure before the last command of a pipeline: such a step is not run rather than passed
+        let piped = match (&planned.act, place) {
+            (Act::Run { script, interpreter, .. }, Place::Guest) if pipeline::base_is_faulty() => pipeline::find(script, kind_of(interpreter), &pipeline::below(&work)),
+            _ => None,
+        };
         match (&planned.act, &halted) {
             (_, Some(why)) if needs_run => {
                 report.state = StepState::NotRun;
@@ -1138,6 +1146,13 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                 let program = cut.as_deref().unwrap_or("");
                 report.state = StepState::NotRun;
                 report.reason = format!("{}: {}", check::line_break_note(program, Some(planned.number)), check::line_break_fix(program));
+                if !*keep_going {
+                    stopped = halt(options, format!("step {} could not run", planned.number));
+                }
+            }
+            (Act::Run { keep_going, .. }, _) if piped.is_some() => {
+                report.state = StepState::NotRun;
+                report.reason = piped.as_ref().map(|at| format!("{}: {}", pipeline::note(at), pipeline::fix())).unwrap_or_default();
                 if !*keep_going {
                     stopped = halt(options, format!("step {} could not run", planned.number));
                 }

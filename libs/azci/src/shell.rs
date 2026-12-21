@@ -131,6 +131,8 @@ struct Scanner<'a> {
     depth: usize,
     /// Here-documents whose bodies start after the next newline: delimiter and tab-stripping.
     pending: Vec<(String, bool)>,
+    /// The pipes read so far that connect two commands.
+    pipes: usize,
 }
 
 /// Whether an argument as written has a line break inside its quotes. A line break after a backslash joins the lines, and a line
@@ -220,7 +222,7 @@ pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
         Shell::Pwsh => powershell(script),
         Shell::Bash => {
             let mut found = Vec::new();
-            scan(script, &mut found, 0);
+            let _ = scan(script, &mut found, 0);
             // a call of a function the script defines is part of the script, not a program of the machine
             let functions = defined_functions(script);
             // a line of the step cache (`azci cache step restore ...`) is a step of AzCI itself, planned and run by the job
@@ -258,15 +260,24 @@ fn defined_functions(script: &str) -> std::collections::BTreeSet<String> {
     names
 }
 
-fn scan(script: &str, found: &mut Vec<Command>, depth: usize) {
+/// How many `|` and `|&` of a script connect two commands: the ones of a `case` pattern, of a `[[ ]]`, of quoted text and of a comment are
+/// not counted, the ones inside `$(...)` are.
+pub fn pipelines(script: &str) -> usize {
+    scan(script, &mut Vec::new(), 0)
+}
+
+/// Reads the commands of a script into `found`, and returns how many pipes connect them.
+fn scan(script: &str, found: &mut Vec<Command>, depth: usize) -> usize {
     let mut scanner = Scanner {
         chars: script.chars().collect(),
         at: 0,
         found,
         depth,
         pending: Vec::new(),
+        pipes: 0,
     };
     scanner.run();
+    scanner.pipes
 }
 
 fn is_name(text: &str) -> bool {
@@ -352,6 +363,12 @@ impl Scanner<'_> {
                     self.finish(&mut words, &mut cases);
                 }
                 '|' => {
+                    let pattern = cases.last() == Some(&true) || (words.first().is_some_and(|w| w.text == "case") && words.iter().any(|w| w.text == "in"));
+                    // `>|` writes over a file
+                    let redirect = self.at > 0 && self.chars[self.at - 1] == '>';
+                    if self.peek_at(1) != Some('|') && !pattern && !redirect {
+                        self.pipes += 1;
+                    }
                     self.at += if self.peek_at(1) == Some('|') || self.peek_at(1) == Some('&') {
                         2
                     } else {
@@ -633,7 +650,7 @@ impl Scanner<'_> {
                 self.at = (self.at + 1).min(self.chars.len());
                 text.push('`');
                 if self.depth < DEEPEST {
-                    scan(&inner, self.found, self.depth + 1);
+                    self.pipes += scan(&inner, self.found, self.depth + 1);
                 }
             }
             _ => {
@@ -651,7 +668,7 @@ impl Scanner<'_> {
         self.at = (end + 1).min(self.chars.len());
         text.push_str("(...)");
         if self.depth < DEEPEST {
-            scan(&inner, self.found, self.depth + 1);
+            self.pipes += scan(&inner, self.found, self.depth + 1);
         }
     }
 
