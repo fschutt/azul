@@ -62,7 +62,7 @@ fn the_new_ones_are_what_the_approved_set_does_not_cover() {
 fn an_app_asks_for_its_program_its_secrets_its_storage_and_its_database() {
     let run = |memory: u64, quota: u64| {
         format!(
-            "\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\", \"-t\", \"/app\"]\nport = \"auto\"\nworkdir = \"/app\"\nnetwork = \"loopback\"\nsecrets = [\"WP_SECRET\"]\nlimits = {{ memory_mb = {memory} }}\nmount = [{{ guest = \"/app\", from = \"tree\" }}, {{ guest = \"/data/db\", persist = \"db\", quota_mb = {quota} }}]\n\n[relay]\nalias = \"main\"\nmode = \"handles\"\n",
+            "\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\", \"-t\", \"/app\"]\nport = \"auto\"\nworkdir = \"/app\"\nnetwork = \"loopback\"\nsecrets = [\"WP_SECRET\"]\nlimits = {{ memory_mb = {memory} }}\nmount = [{{ guest = \"/app\", from = \"tree\" }}, {{ guest = \"/data/db\", persist = \"db\", quota_mb = {quota} }}]\n\n[run.env]\nWP_SECRET = \"${{secret:WP_SECRET}}\"\n\n[relay]\nalias = \"main\"\nmode = \"handles\"\n",
             "a".repeat(64)
         )
     };
