@@ -106,6 +106,8 @@ impl AzBackend {
                     match crate::web::config::parse_web_config(val) {
                         Ok(cfg) => return AzBackend::Web(cfg),
                         Err(e) => {
+                            // The options may hold the token of the server: they stay out of the log.
+                            let val = val.split('?').next().unwrap_or("");
                             // A server has no window to look at: the reason goes to stderr too.
                             if val.to_lowercase().starts_with("web") {
                                 eprintln!(
