@@ -209,6 +209,7 @@ fn deep_and_long_files_take_no_more_than_their_length() {
         review.file("x.php", text.as_bytes(), &facts, false);
         let out = &built(&[&text], true)[0];
         assert!(out.as_ref().map_or(0, String::len) < 16 * 1024 * 1024, "{}", &text[..40.min(text.len())]);
+        eprintln!("{:?} {}", started.elapsed(), &text[..30.min(text.len())]);
         assert!(started.elapsed().as_secs() < 120, "too slow at {}", &text[..40.min(text.len())]);
     }
 }

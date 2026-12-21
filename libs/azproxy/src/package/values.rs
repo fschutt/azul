@@ -50,6 +50,8 @@ static TEXTS: [&str; 34] = [
     "trim", "ltrim", "rtrim", "chop", "strtolower", "strtoupper", "ucfirst", "ucwords", "htmlspecialchars", "htmlentities", "html_entity_decode", "strip_tags", "addslashes", "stripslashes", "nl2br", "sprintf", "number_format", "date", "gmdate",
     "md5", "sha1", "implode", "join", "str_repeat", "str_pad", "basename", "dirname", "urlencode", "rawurlencode", "urldecode", "base64_encode", "serialize", "bin2hex", "gettype",
 ];
+/// More functions that leave their arguments as they are.
+static KEEPS: [&str; 14] = ["in_array", "array_key_exists", "array_search", "str_replace", "str_ireplace", "strpos", "stripos", "strrpos", "substr", "print_r", "var_dump", "isset", "function_exists", "method_exists"];
 static LIST_VARS: [&str; 9] = ["_GET", "_POST", "_COOKIE", "_SERVER", "_REQUEST", "_FILES", "_ENV", "GLOBALS", "argv"];
 /// How many variables are followed for one answer.
 const MAX_STEPS: usize = 4;
@@ -69,10 +71,19 @@ impl<'a> Values<'a> {
     #[must_use]
     pub fn new(tokens: &'a [Token], shape: &'a Outline) -> Values<'a> {
         let mut given: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        // The open round brackets, and whether each is of a call that may change what it is given.
+        let mut calls: Vec<(usize, bool)> = Vec::new();
         for (at, token) in tokens.iter().enumerate() {
+            while calls.last().is_some_and(|(close, _)| *close <= at) {
+                calls.pop();
+            }
+            if op(tokens, at, "(") {
+                let keeps = at > 0 && ident(tokens, at - 1).is_some_and(|name| [&LISTS[..], &NUMBERS, &TEXTS, &KEEPS].iter().any(|known| known.iter().any(|known| name.eq_ignore_ascii_case(known))));
+                calls.push((shape.pair[at].unwrap_or(tokens.len()), !keeps));
+            }
             let Tok::Var(name) = &token.tok else { continue };
             let assigned = matches!(tokens.get(at + 1).map(|token| &token.tok), Some(Tok::Op("=" | ".=" | "+=" | "-=" | "*=" | "/=" | "++" | "--" | "[" | "{")));
-            let by_other_ways = at > 0 && (op(tokens, at - 1, "&") || word(tokens, at - 1, "as") || word(tokens, at - 1, "global") || op(tokens, at - 1, "=>") || op(tokens, at - 1, "++") || op(tokens, at - 1, "--") || op(tokens, at - 1, ","));
+            let by_other_ways = at > 0 && (op(tokens, at - 1, "&") || word(tokens, at - 1, "as") || word(tokens, at - 1, "global") || op(tokens, at - 1, "=>") || op(tokens, at - 1, "++") || op(tokens, at - 1, "--") || op(tokens, at - 1, ",") && calls.last().map_or(true, |(_, changes)| *changes));
             if assigned || by_other_ways {
                 given.entry(name).or_default().push(at);
             }
@@ -179,15 +190,16 @@ impl<'a> Values<'a> {
         let Some(mut place) = self.last_given(name, at) else { return Value::Unknown };
         // `$x['a']`, read or written, leaves a list a list; what `$x` was before that counts.
         let mut offsets = 0;
+        let mut next = at;
         while op(tokens, place + 1, "[") {
             offsets += 1;
             match self.last_given(name, place).filter(|_| offsets <= MAX_OFFSETS) {
-                Some(before) => place = before,
+                Some(before) => (next, place) = (place, before),
                 None => return Value::Unknown,
             }
         }
         if offsets > 0 {
-            let is_list = op(tokens, place + 1, "=") && self.given_to(name, place + 1, steps) == Value::List;
+            let is_list = op(tokens, place + 1, "=") && self.given_to(name, next, steps) == Value::List;
             return if is_list { Value::List } else { Value::Unknown };
         }
         if !op(tokens, place + 1, "=") || op(tokens, place + 2, "&") {

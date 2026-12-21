@@ -21,7 +21,7 @@ fn each_kind_has_its_place_and_what_is_surely_right_has_none() {
     for (text, kind) in [
         ("if ($_GET['a'] == 0) {}", "compare-zero"),
         ("if (0 == $x) {}", "compare-zero"),
-        ("$n = count($a); if ($n == 'none') {}", "compare-zero"),
+        ("$n = strlen($a); if ($n == 'none') {}", "compare-zero"),
         ("count($row);", "count"),
         ("$x = null; echo count($x);", "count"),
         ("in_array(1, $list);", "list-argument"),
