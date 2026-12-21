@@ -126,14 +126,39 @@ fn keeper() -> Keeper {
 }
 
 #[test]
-fn a_look_with_no_file_says_there_is_no_certificate_yet() {
+fn a_look_with_no_file_serves_a_self_signed_pair_until_a_certificate_comes_and_says_which_of_the_two_it_is() {
     let dir = TempDir::new("azproxy-certs");
     let store = site(&dir);
     let keeper = keeper();
     let (status, log) = keeper.look(&store, &limits(), NOW);
-    assert_eq!((status.state, log), (State::None, None));
-    assert!(status.note.contains("azproxy cert"), "{}", status.note);
+    assert_eq!((status.state, status.names.clone()), (State::SelfSigned, vec!["a.test".to_string()]));
+    assert!(log.unwrap().contains("a self-signed pair answers HTTPS for a.test"));
+    assert!(status.note.contains("no certificate yet") && status.note.contains("azproxy cert"), "{}", status.note);
     assert_eq!(CertStatus::load(&store).unwrap().unwrap(), status);
+    let own = keeper.certificates.get("a.test").unwrap().leaf_sha256;
+    let (again, log) = keeper.look(&store, &limits(), NOW + 30);
+    assert_eq!((again.state, again.sha256, log), (State::SelfSigned, Some(own), None), "the same pair, said once");
+    // A proxy that starts again has the same pair: a CDN that was told of it sees no change.
+    let restarted = Keeper::new(Arc::new(Certificates::new()), Policy::Hybrid, "a.test".to_string());
+    assert_eq!(restarted.look(&store, &limits(), NOW + 60).0.sha256, Some(own));
+    // The certificate takes its place at the next look, in the same table, without a restart.
+    let real = pki_of(&["a.test"]);
+    put(&store, &bundle_of(&real));
+    let (status, log) = keeper.look(&store, &limits(), NOW + 90);
+    assert_eq!((status.state, status.sha256), (State::Serving, Some(azul_crypto::compat::sha256(&real.leaf_der))));
+    assert!(log.unwrap().starts_with("certificate "));
+    assert_eq!(keeper.look(&store, &limits(), NOW + 120).0.state, State::Serving);
+}
+
+#[test]
+fn a_self_signed_pair_near_its_end_is_made_new_by_a_look() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = site(&dir);
+    let keeper = keeper();
+    let first = keeper.look(&store, &limits(), NOW).0.sha256;
+    let (later, log) = keeper.look(&store, &limits(), NOW + 380 * 86_400);
+    assert_eq!(later.state, State::SelfSigned);
+    assert!(later.sha256 != first && log.is_some());
 }
 
 #[test]
@@ -210,7 +235,7 @@ fn a_bundle_file_over_the_cap_is_a_note_and_not_a_crash() {
     small.key_bytes = 1024;
     put(&store, &vec![b'x'; 5000]);
     let (status, _) = keeper().look(&store, &small, NOW);
-    assert_eq!(status.state, State::None);
+    assert_eq!(status.state, State::SelfSigned);
     assert!(status.note.contains("chain-bytes") || status.note.contains("bigger") || status.note.contains("larger"), "{}", status.note);
 }
 
@@ -301,10 +326,12 @@ fn a_look_does_not_take_a_certificate_for_another_host_and_the_old_one_keeps_ser
     let other = pki::make_with(&["b.test"], pki::LONG, 1, 3);
     put(&store, &bundle_of(&other));
     let (status, log) = keeper.look(&store, &limits(), NOW);
-    assert_eq!(status.state, State::None);
+    assert_eq!(status.state, State::SelfSigned);
     assert!(status.note.contains("not for a.test"), "{}", status.note);
-    assert!(log.unwrap().contains("not taken"));
-    assert!(keeper.certificates.get("a.test").is_none() && keeper.certificates.get("b.test").is_none(), "no table entry for either name");
+    assert!(log.unwrap().contains("not taken"), "why the file was not taken is said, not what stands in for it");
+    assert!(keeper.look(&store, &limits(), NOW + 10).0.note.contains("not for a.test"), "the next look says it again");
+    assert_eq!(keeper.certificates.get("a.test").unwrap().facts.names, ["a.test"], "the self-signed pair, and never the certificate of the other host");
+    assert!(keeper.certificates.get("b.test").is_none(), "no table entry for the other name");
     put(&store, &bundle_of(&own));
     assert_eq!(keeper.look(&store, &limits(), NOW + 30).0.state, State::Serving);
     put(&store, &bundle_of(&other));
@@ -327,8 +354,8 @@ fn every_site_has_its_own_keeper_and_its_own_entry_of_the_table() {
     }
     sites.push((proxy.ensure_site("c.test").unwrap(), Keeper::new(Arc::clone(&certificates), Policy::Hybrid, "c.test".to_string())));
     let states: Vec<State> = sites.iter().map(|(store, keeper)| keeper.look(store, &limits(), NOW).0.state).collect();
-    assert_eq!(states, [State::Serving, State::Serving, State::None], "a site with no file has none, and the others are not held up");
-    assert_eq!(certificates.hosts(), ["a.test", "b.test"]);
+    assert_eq!(states, [State::Serving, State::Serving, State::SelfSigned], "a site with no file has its self-signed pair, and the others are not held up");
+    assert_eq!(certificates.hosts(), ["a.test", "b.test", "c.test"]);
     assert_eq!(CertStatus::load(&sites[1].0).unwrap().unwrap().names, ["b.test"], "each site writes its own status file");
 }
 

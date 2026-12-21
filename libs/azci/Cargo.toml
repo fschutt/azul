@@ -16,7 +16,7 @@ default = ["gui", "metrics-db"]
 # The window, and with it the system keyring. A headless build (--no-default-features) has
 # the command line only, without azul: it runs jobs and gets their secrets from the machine
 # that sends them.
-gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-password-core", "dep:azlin-storage", "dep:azlin-storage-azul"]
+gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-storage", "dep:azlin-storage-azul"]
 # The database of a run's measurements (`--metrics-to`, `report`): an SQLite file. Without it the
 # command line still runs and measures; it cannot keep the numbers of a run in a file.
 metrics-db = ["dep:aegis"]
@@ -83,8 +83,6 @@ tar = { version = "0.4", default-features = false }
 serde_yaml = "0.9"
 # The made-up networks `plan --network fake:<file>` reads, and the cost model of the planner.
 toml = "1.2"
-# `secret to-password-manager` writes a vault of AzPasswordManager.
-azlin-password-core = { path = "../../libs/password-core", optional = true }
 # The gate every call into the system keyring stands behind, and the keyring of azul behind it.
 # Both are the ones the other apps use. The window's build only: a node has no keyring.
 azlin-storage = { path = "../../libs/storage", optional = true }

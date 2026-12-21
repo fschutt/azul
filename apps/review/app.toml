@@ -10,12 +10,12 @@ package = "AzReview"   # from code: scripts/demo_apps.toml
 dir = "apps/review"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.review"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzReview (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.review"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://review.azlin.io"   # from code: api.json apps.AzReview.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -60,7 +60,6 @@ freedesktop = ["Development"]   # new (the AzWorkspace table apps/workspace/src/
 kind = "camera"
 used = true
 used_in = "apps/review/src/recorder_ui.rs:302"   # from code: the first use in the sources
-declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: Info.plist NSCameraUsageDescription; CAMERA; Appx capability webcam
 purpose = { en = "Your camera picture appears in the recording window and is recorded with the review when you start a recording.", de = "Ihr Kamerabild erscheint im Aufnahmefenster und wird mit dem Review aufgezeichnet, wenn Sie eine Aufnahme starten." }   # new
 
@@ -68,7 +67,6 @@ purpose = { en = "Your camera picture appears in the recording window and is rec
 kind = "microphone"
 used = true
 used_in = "apps/review/src/recorder_ui.rs:359"   # from code: the first use in the sources
-declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: Info.plist NSMicrophoneUsageDescription; RECORD_AUDIO; Appx capability microphone
 purpose = { en = "Your voice is recorded for voice clips and for dictating a note while the pen rests on the code.", de = "Ihre Stimme wird für Sprachclips und zum Diktieren einer Notiz aufgenommen, während der Stift auf dem Code ruht." }   # new
 
@@ -76,7 +74,6 @@ purpose = { en = "Your voice is recorded for voice clips and for dictating a not
 kind = "speech_recognition"
 used = true
 used_in = "apps/review/src/voice.rs:32"   # from code: the first use in the sources
-declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: Info.plist NSSpeechRecognitionUsageDescription; RECORD_AUDIO; Appx capability microphone
 purpose = { en = "What you say while the pen rests on the code is turned into a note.", de = "Was Sie sagen, während der Stift auf dem Code ruht, wird in eine Notiz umgewandelt." }   # new
 
@@ -84,7 +81,6 @@ purpose = { en = "What you say while the pen rests on the code is turned into a 
 kind = "local_network"
 used = true
 used_in = "apps/review/src/board_view.rs:10"   # from code: the first use in the sources
-declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: Info.plist NSLocalNetworkUsageDescription; ACCESS_WIFI_STATE + CHANGE_WIFI_MULTICAST_STATE; Appx capability privateNetworkClientServer
 purpose = { en = "Azlin Review Companion on your phone is found on your Wi-Fi while the phone remote is switched on in the settings.", de = "Azlin Review-Begleiter auf Ihrem Telefon wird in Ihrem WLAN gefunden, solange die Telefon-Fernbedienung in den Einstellungen eingeschaltet ist." }   # new
 
@@ -92,7 +88,6 @@ purpose = { en = "Azlin Review Companion on your phone is found on your Wi-Fi wh
 kind = "screen_capture"
 used = true
 used_in = "apps/review/src/recorder_probe.rs:71"   # from code: the first use in the sources
-declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: no manifest entry (the system asks at the first use)
 purpose = { en = "Your screen is recorded with the review when you start a recording.", de = "Ihr Bildschirm wird mit dem Review aufgezeichnet, wenn Sie eine Aufnahme starten." }   # new
 

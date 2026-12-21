@@ -141,6 +141,10 @@ pub static RETIRED_APPS: [AppEntry; 2] = [
     app("azcode", "AzCode", "code", "azworkspace-app-azcode", 18, "Development;TextEditor;", 3),
 ];
 
+/// The programs as they were called before they were renamed (`azlin_config::RENAMED_APPS`): a copy that was installed under
+/// such a name has its folders, its program and its shortcuts under it, and is uninstalled under it.
+pub static FORMER_APPS: [AppEntry; 1] = [app("azkeys", "AzKeys", "key", "azworkspace-app-azpasswordmanager", 11, "Utility;Security;", 3)];
+
 /// The entry of `key` (the runtime and the retired apps too); a renamed app's former key is the app under its new
 /// name (an "Update now" of the old program, its registration folder).
 #[must_use]
@@ -1026,6 +1030,18 @@ fn rollback_marks(paths: &AppPaths) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
 ///
 /// What could not be removed, or the marks that could not be read.
 pub fn uninstall(places: &Places, entry: &AppEntry) -> Result<(), String> {
+    // the list shows a copy under the app's former name as the app: it goes too, or it would be back in the list
+    let former = azul_appkit::azlin_config::former_app_key(entry.key)
+        .and_then(|key| FORMER_APPS.iter().find(|a| a.key == key))
+        .filter(|former| places.app(former.key).registration().exists());
+    if let Some(former) = former {
+        uninstall_one(places, former)?;
+    }
+    uninstall_one(places, entry)
+}
+
+/// [`uninstall`] for the copy under exactly this name.
+fn uninstall_one(places: &Places, entry: &AppEntry) -> Result<(), String> {
     let paths = places.app(entry.key);
     let marks = rollback_marks(&paths)?;
     let removed = remove_app(places, entry, &paths);

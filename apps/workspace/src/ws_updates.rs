@@ -59,7 +59,7 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
         String::new()
     };
     let all_held = if m.busy || pending == 0 { t("azworkspace-nothing-to-update") } else { String::new() };
-    let mut children = vec![controls(vec![
+    let mut buttons = vec![
         button(&t("azworkspace-check"), "workspace-check", app.clone(), apps::on_check, ButtonType::Default, &check_held),
         button(
             &t_args("azworkspace-update-all", &[("count", Arg::from(pending))]),
@@ -69,7 +69,13 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
             ButtonType::Primary,
             &all_held,
         ),
-    ])];
+    ];
+    // more apps can be installed at any time; an empty list has the button in its card
+    if crate::can_install(m) && !m.apps.is_empty() {
+        let held = if m.busy { t("azworkspace-busy") } else { String::new() };
+        buttons.push(button(&t("azworkspace-install-start"), "workspace-install-start", app.clone(), crate::ws_overview::on_install, ButtonType::Default, &held));
+    }
+    let mut children = vec![controls(buttons)];
     if !model::has_source(&m.updates) && !m.sample_apps {
         children.push(muted(&t("azworkspace-source-none")).with_id(s("workspace-no-source")));
     }

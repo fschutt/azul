@@ -10,12 +10,12 @@ package = "AzContacts"   # from code: scripts/demo_apps.toml
 dir = "apps/contacts"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.contacts"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzContacts (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.contacts"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://contacts.azlin.io"   # from code: api.json apps.AzContacts.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -60,7 +60,11 @@ play = "PRODUCTIVITY"   # new: the Google Play category
 microsoft = "Productivity"   # new: the Microsoft Store category
 freedesktop = ["Office", "ContactManagement"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+# What AzContacts opens (a viewer: a vCard opens as the import preview - the people in it are added only when Import is pressed, the file is never
+# written back): the system's "Open with" and "Share to" lists offer the app for vCards, and its open handler (`set_open_handler`,
+# apps/contacts/src/ui.rs) opens the preview. A CSV is NOT declared: it is a generic type every spreadsheet shares, and claiming it would put
+# the address book into the list of every table the person opens; a CSV comes in through File's Import (the picker) and a drop on the desktop.
+[[document]]
 name = "vCard contact file"
 role = "viewer"
 extensions = ["vcf", "vcard"]

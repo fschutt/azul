@@ -21,7 +21,7 @@ fn account() -> Es256Key {
 }
 
 fn settings() -> Settings {
-    Settings { directory: DIRECTORY.to_string(), contact: None, terms: Some("https://ca.test/terms.pdf".to_string()) }
+    Settings { directory: DIRECTORY.to_string(), contact: None, terms: Some("https://ca.test/terms.pdf".to_string()), way: crate::acme_site::Way::Http, names: Vec::new() }
 }
 
 /// A server that the owner's command has set up: the account key and its thumbprint, the settings of the site.
@@ -562,4 +562,146 @@ fn the_state_file_is_read_as_a_state_nothing_or_a_sentence_that_names_the_file()
     std::fs::write(site.acme_state_file(), [0xff, 0xfe]).unwrap();
     let why = State::read(&site).unwrap_err();
     assert!(why.contains("acme") && why.contains("is not text"), "{why}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The proof over DNS, further names, and the sites that share a certificate.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/// The API of the DNS host over the zone that the authority reads: one zone `example.test`; a record is deleted by its text.
+struct ZoneApi(Zone);
+
+impl Transport for ZoneApi {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        let mut zone = self.0.lock().unwrap();
+        let path = call.url.strip_prefix(acme_dns::CLOUDFLARE_API).ok_or("another address")?;
+        let result = match call.method {
+            azul_storage::Method::Get if path.starts_with("/zones?name=") => {
+                if path.ends_with("=example.test") {
+                    serde_json::json!([{ "id": "z1", "name": "example.test" }])
+                } else {
+                    serde_json::json!([])
+                }
+            }
+            azul_storage::Method::Post => {
+                let made: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+                zone.push((made["name"].as_str().unwrap().to_string(), made["content"].as_str().unwrap().trim_matches('"').to_string()));
+                serde_json::json!({})
+            }
+            azul_storage::Method::Get => zone.iter().enumerate().map(|(index, (name, text))| serde_json::json!({ "id": format!("r{index}"), "type": "TXT", "name": name, "content": text, "comment": "azlin" })).collect(),
+            _ => {
+                let index: usize = path.rsplit('r').next().unwrap().parse().unwrap();
+                zone[index] = ("gone".to_string(), String::new());
+                serde_json::json!({})
+            }
+        };
+        Ok(HttpReply { status: 200, headers: Vec::new(), body: serde_json::json!({ "success": true, "result": result }).to_string().into_bytes() })
+    }
+}
+
+/// One pass whose connections are the authority and the DNS host of its zone.
+fn pass_dns(proxy: &Store, authority: &Arc<Ca>, now: u64, seed: u8) -> Vec<String> {
+    let handle = Arc::clone(authority);
+    let connect = move |address: &str, _: u64| -> Result<Box<dyn Transport>, String> {
+        if address == acme_dns::CLOUDFLARE_API {
+            Ok(Box::new(ZoneApi(handle.state.lock().unwrap().zone.clone())))
+        } else {
+            Ok(Box::new(SharedCa(Arc::clone(&handle))))
+        }
+    };
+    let mut log = Vec::new();
+    Renewer { proxy, limits: &limits(), connect: &connect, sleep: &no_sleep }.pass(now, &mut SeqRng::counting(seed, 4096), &mut |line| log.push(line.to_string()));
+    log
+}
+
+const WILD: &str = "*.example.test";
+
+fn wildcard_server(dir: &TempDir) -> Store {
+    let proxy = server(dir, "one");
+    let site = site_of(&proxy);
+    let settings = Settings { way: Way::Dns, names: vec![WILD.to_string()], ..settings() };
+    perm::write_file(&site.acme_file(), settings.to_text().as_bytes(), 0o600, true).unwrap();
+    acme_dns::Config::cloudflare(b"tok-secret".to_vec(), 30).unwrap().save(&site).unwrap();
+    proxy
+}
+
+#[test]
+fn a_wildcard_is_proven_over_dns_by_the_server_itself_and_renewed_without_a_person() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    let authority = authority_of(&[]);
+    let log = pass_dns(&proxy, &authority, NOW, 1);
+    assert!(log.iter().any(|line| line.contains("certificate issued: 89 days")), "{log:?}");
+    assert!(authority.problems().is_empty(), "{:?}", authority.problems());
+    let site = site_of(&proxy);
+    let first = std::fs::read(site.bundle_file()).unwrap();
+    assert_eq!(certs::check(&first, &limits(), Policy::Hybrid, NOW, Some(HOST)).unwrap().facts.names, [WILD], "www.example.test is one of the names of the wildcard");
+    assert!(pass_dns(&proxy, &authority, NOW + DAY, 2).is_empty());
+    // A third of the lifetime before the end and the spread of the servers after it: the same server asks again, with the token it has.
+    authority.with(|state| state.valid = (NOW + 80 * DAY, NOW + 170 * DAY));
+    let log = pass_dns(&proxy, &authority, NOW + 82 * DAY, 3);
+    assert!(log.iter().any(|line| line.contains("has come to its renewal point")) && log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
+    assert_ne!(std::fs::read(site.bundle_file()).unwrap(), first);
+    assert_eq!(authority.state.lock().unwrap().orders, 2);
+    let zone = authority.state.lock().unwrap().zone.clone();
+    assert!(zone.lock().unwrap().iter().all(|(name, _)| name == "gone"), "no record is left in the zone");
+    assert!(!format!("{log:?}{}", std::fs::read_to_string(site.acme_state_file()).unwrap()).contains("tok-secret"));
+}
+
+#[test]
+fn a_server_without_what_writes_the_record_fails_the_try_and_says_how_to_give_it() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    std::fs::remove_file(acme_dns::file(&site_of(&proxy))).unwrap();
+    let authority = authority_of(&[]);
+    let log = pass_dns(&proxy, &authority, NOW, 1);
+    assert!(log.iter().any(|line| line.contains("--dns-01 cloudflare --token -")), "{log:?}");
+    assert_eq!(State::load(&site_of(&proxy)).failures, 1);
+    assert!(authority.log().is_empty(), "the authority was not asked");
+}
+
+#[test]
+fn a_certificate_goes_to_the_sites_it_names_that_have_none_and_follows_every_renewal() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    let (shop, own, other) = (proxy.ensure_site("shop.example.test").unwrap(), proxy.ensure_site("own.example.test").unwrap(), proxy.ensure_site("shop.other.test").unwrap());
+    let theirs = pki::make(&["own.example.test"], (NOW - DAY, NOW + 300 * DAY), 5);
+    let theirs = certs::join_bundle(&theirs.chain_pem, &theirs.key_pem);
+    certs::import(&own, &theirs, &limits(), Policy::Hybrid, NOW).unwrap();
+    let authority = authority_of(&[]);
+    let log = pass_dns(&proxy, &authority, NOW, 1);
+    assert!(log.contains(&format!("shop.example.test: takes the certificate of {HOST}, which names it")), "{log:?}");
+    let bundle = |site: &Store| std::fs::read(site.bundle_file()).ok();
+    let first = bundle(&site_of(&proxy));
+    assert!(first.is_some() && bundle(&shop) == first);
+    assert_eq!(bundle(&own), Some(theirs.clone()), "a certificate that a person put there stays");
+    assert_eq!(bundle(&other), None, "a host that the certificate does not name gets nothing");
+    let held = acme_site::held_of_site(&shop, "shop.example.test", &limits(), NOW);
+    let note = note_of_site(&shop, &limits(), NOW, held.as_ref()).unwrap();
+    assert!(note.starts_with("89 days left, serving. It is the certificate of www.example.test"), "{note}");
+    assert_eq!(acme_site::short_of_site(&shop, NOW), Some(("comes with www.example.test".to_string(), false)));
+    // The renewal goes there too.
+    authority.with(|state| state.valid = (NOW + 80 * DAY, NOW + 170 * DAY));
+    pass_dns(&proxy, &authority, NOW + 82 * DAY, 3);
+    assert!(bundle(&shop) != first && bundle(&shop) == bundle(&site_of(&proxy)));
+    // A certificate that is put there by hand is the site's own from then on.
+    let mine = pki::make(&["shop.example.test"], (NOW - DAY, NOW + 300 * DAY), 6);
+    let mine = certs::join_bundle(&mine.chain_pem, &mine.key_pem);
+    certs::import(&shop, &mine, &limits(), Policy::Hybrid, NOW + 82 * DAY).unwrap();
+    pass_dns(&proxy, &authority, NOW + 83 * DAY, 4);
+    assert_eq!(bundle(&shop), Some(mine));
+}
+
+#[test]
+fn the_further_names_over_http_are_answered_by_their_sites_and_in_one_certificate() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let second = proxy.ensure_site("example.test").unwrap();
+    let with = Settings { names: vec!["example.test".to_string()], ..settings() };
+    perm::write_file(&site_of(&proxy).acme_file(), with.to_text().as_bytes(), 0o600, true).unwrap();
+    let authority = authority_of(&[&proxy]);
+    let log = pass(&proxy, &authority, &limits(), NOW, 1);
+    assert!(log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
+    let bytes = std::fs::read(second.bundle_file()).unwrap();
+    assert_eq!(certs::check(&bytes, &limits(), Policy::Hybrid, NOW, Some("example.test")).unwrap().facts.names, [HOST, "example.test"]);
 }

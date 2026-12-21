@@ -56,3 +56,22 @@ fn a_retired_app_is_not_offered_and_an_installed_copy_stays_until_it_is_uninstal
     assert!(installed(&engine, &f.places, &f.updates).is_empty());
     assert!(documents.exists(), "what the app kept stays");
 }
+
+#[test]
+fn a_copy_under_the_former_name_is_uninstalled_and_does_not_come_back() {
+    let dir = azul_storage::testing::TempDir::new("workspace-former");
+    let f = fetching(dir.path());
+    for former in &FORMER_APPS {
+        let now = azul_appkit::azlin_config::current_app_key(former.key);
+        assert_ne!(now, former.key, "{} is a former name", former.name);
+        place(&f.places, former, &file_with(dir.path(), "old"), &release("1.0.0"), Channel::Stable, 1).unwrap();
+        let program = f.places.app(former.key).current().join(former.file_name(f.places.os));
+        assert!(program.exists());
+        let engine = FakeEngine::default();
+        let apps = installed(&engine, &f.places, &f.updates);
+        assert_eq!(apps.iter().map(|a| a.entry.key).collect::<Vec<_>>(), [now]);
+        uninstall(&f.places, apps[0].entry).unwrap();
+        assert!(!program.exists(), "the program is gone");
+        assert!(installed(&engine, &f.places, &f.updates).is_empty(), "and the list does not show it again");
+    }
+}

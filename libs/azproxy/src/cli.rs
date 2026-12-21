@@ -22,7 +22,7 @@ use azlin_sdt::{
 
 use crate::{
     args::{self, Parsed},
-    acme, acme_owner, builds, certs, clock, commands,
+    acme, acme_dns, acme_owner, builds, certs, clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
     control, folders, help,
@@ -774,7 +774,7 @@ fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
 }
 
 /// The flags that only mean something with `--acme`.
-static ACME_ONLY_FLAGS: [&str; 13] = ["staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "dns-01", "token", "network"];
+static ACME_ONLY_FLAGS: [&str; 14] = ["name", "staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "dns-01", "token", "network"];
 
 /// Where a certificate goes.
 enum CertTarget<'a> {
@@ -821,6 +821,8 @@ fn acme_connect(home: &Home, now: u64) -> impl Fn(&str) -> Result<Box<dyn azul_s
 fn acme_ask<'a>(parsed: &'a Parsed, env: &Env, host: &'a str) -> Result<acme_owner::Ask<'a>, Failure> {
     Ok(acme_owner::Ask {
         host,
+        names: parsed.values("name").into_iter().map(str::to_string).collect(),
+        dns: None,
         staging: parsed.has("staging"),
         directory: parsed.value("acme-directory"),
         accept_terms: parsed.has("accept-terms"),
@@ -847,14 +849,17 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     if parsed.has("token") && !parsed.has("dns-01") {
         return Err(Failure::usage("cert: --token goes with --dns-01 cloudflare"));
     }
-    if parsed.has("dns-hook") || parsed.has("dns-01") {
-        return cert_dns_command(parsed, env, host, &target, out, err);
-    }
-    if parsed.has("dns-wait") {
+    if parsed.has("dns-wait") && !parsed.has("dns-hook") && !parsed.has("dns-01") {
         return Err(Failure::usage("cert: --dns-wait goes with --dns-hook or --dns-01"));
     }
+    // The command of the person runs here: for a proxy of this computer the proxy runs it itself at every renewal, for a server the
+    // certificate goes there as a file.
+    if parsed.has("dns-hook") && !matches!(target, CertTarget::Root(_)) {
+        return cert_hook_command(parsed, env, host, &target, out, err);
+    }
+    let dns = cert_dns_of(parsed, env)?;
     let home = home_of(env)?;
-    let ask = acme_ask(parsed, env, host)?;
+    let ask = acme_owner::Ask { dns, ..acme_ask(parsed, env, host)? };
     let connect = acme_connect(&home, env.now);
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
     let mut rng = azul_crypto::rng::OsRng;
@@ -879,81 +884,89 @@ fn cert_acme_remote(_env: &Env, _home: &Home, _scope: acme_owner::Scope<'_>, _as
     Err(no_ssh())
 }
 
-/// `cert HOST --acme --dns-hook COMMAND` or `--dns-01 cloudflare --token -`: the certificate is asked for from this computer with the
-/// proof `dns-01` and put on the servers as a file; it is not renewed by itself, and the words say so.
-fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+/// The command of `--dns-hook` with the variables of `--dns-hook-env`.
+fn dns_hook_of(program: &str, parsed: &Parsed, env: &Env) -> Result<acme::CommandHook, Failure> {
+    acme::CommandHook::from_flags(program, &parsed.values("dns-hook-env"), &|name| env.vars.get(name))
+}
+
+/// What a server needs to write the record of the proof over DNS by itself: the token of `--dns-01 cloudflare --token -`, or the command
+/// of `--dns-hook` for a proxy of this computer. `None` without those flags. The token is read before anything is asked or changed.
+fn cert_dns_of(parsed: &Parsed, env: &Env) -> Result<Option<acme_dns::Config>, Failure> {
+    let wait = wait_of(parsed, "dns-wait", acme::DNS_WAIT_DEFAULT, 0, acme::DNS_WAIT_MAX)?;
+    if let Some(program) = parsed.value("dns-hook") {
+        return acme_dns::Config::hook(&dns_hook_of(program, parsed, env)?, wait).map(Some);
+    }
+    match parsed.value("dns-01") {
+        None => Ok(None),
+        Some("cloudflare") => {
+            match parsed.value("token") {
+                None => return Err(Failure::usage("cert: --dns-01 cloudflare needs the token of the zone: --token - < FILE")),
+                Some("-") => {}
+                Some(_) => return Err(Failure::usage("--token takes - only: the token comes on the standard input, --token - < FILE")),
+            }
+            let read = env.stdin.as_ref().ok_or_else(|| Failure::usage("--token -: this program has no standard input to read"))?;
+            let bytes = read.read(acme_dns::TOKEN_MAX + 1).map_err(|error| Failure::io("the standard input", &error))?;
+            acme_dns::Config::cloudflare(bytes, wait).map(Some)
+        }
+        Some(provider) => Err(Failure::usage(format!("cert: --dns-01 takes cloudflare, not {provider}; for another DNS host give --dns-hook COMMAND"))),
+    }
+}
+
+/// `cert HOST --acme --dns-hook COMMAND` for servers: the certificate is asked for from this computer with the proof `dns-01` and put on
+/// the servers as a file; it is not renewed by itself, and the words say so.
+fn cert_hook_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
-    // The token is read first, before anything is asked or changed.
-    let dns_transport = UreqTransport::new();
-    let mut proof = match parsed.value("dns-01") {
-        Some(provider) => Some(dns_01_proof(provider, parsed, env, &dns_transport)?),
-        None => None,
-    };
+    let program = parsed.value("dns-hook").ok_or_else(|| Failure::usage("cert: --dns-hook COMMAND is needed"))?;
+    let mut hook = dns_hook_of(program, parsed, env)?;
+    let more: Vec<String> = parsed.values("name").into_iter().map(str::to_string).collect();
+    let names = acme::names_of(host, &more)?;
     let home = home_of(env)?;
-    let scope = match target {
-        CertTarget::Root(_) => "root",
-        CertTarget::Proxy(name) | CertTarget::Network(name) => *name,
-    };
+    let (CertTarget::Root(scope) | CertTarget::Proxy(scope) | CertTarget::Network(scope)) = target;
     let directory = acme_owner::directory_of(parsed.value("acme-directory"), parsed.has("staging"))?;
     if parsed.has("staging") {
         acme_owner::say_staging(err);
     }
     let settings = acme::Settings { directory, email: parsed.value("email").map(str::to_string), agree_terms: parsed.has("accept-terms"), dns_wait: wait_of(parsed, "dns-wait", acme::DNS_WAIT_DEFAULT, 0, acme::DNS_WAIT_MAX)? };
-    let request = acme::Request { host, scope, settings, renew: parsed.has("renew"), new_account: parsed.has("new-account"), limits: &limits, now: env.now };
-    let mut hook = match parsed.value("dns-hook") {
-        Some(program) => Some(acme::CommandHook::from_flags(program, &parsed.values("dns-hook-env"), &|name| env.vars.get(name))?),
-        None => None,
-    };
-    let dns = match (hook.as_mut(), proof.as_mut()) {
-        (Some(hook), _) => Some(hook as &mut dyn acme::DnsHook),
-        (None, Some(proof)) => Some(&mut **proof as &mut dyn acme::DnsHook),
-        (None, None) => None,
-    };
+    let request = acme::Request { host, names: &names, scope, settings, renew: parsed.has("renew"), new_account: parsed.has("new-account"), limits: &limits, now: env.now };
     let transport = acme_connect(&home, env.now)(&request.settings.directory).map_err(|why| acme_owner::no_transport(&why))?;
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
-    let obtained = acme::obtain(&home, &request, &*transport, dns, &mut azul_crypto::rng::OsRng, &sleep, err)?;
+    let obtained = acme::obtain(&home, &request, &*transport, Some(&mut hook), &mut azul_crypto::rng::OsRng, &sleep, err)?;
     let loaded = certs::check(&obtained.bundle, &limits, Policy::Hybrid, env.now, Some(host))?;
     let left = loaded.days_left(env.now);
     let status = match target {
-        CertTarget::Root(root) => {
-            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
-            let store = pick_site(&proxy, Some(host), true, &limits)?;
-            certs::import(&store, &obtained.bundle, &limits, Policy::Hybrid, env.now)?;
-            say(out, &format!("certificate for {host}: {left} days left\nin place: {}; the proxy takes it at its next look\n", store.bundle_file().display()))?;
-            exit::OK
-        }
-        CertTarget::Proxy(name) => cert_proxy(name, Some(host), &obtained.bundle, &loaded, env, out, err)?,
         CertTarget::Network(name) => {
             let net = networks::members_of(&home, name)?;
             networks::for_each_at_once(&net, "proxies took the certificate", out, err, &|member, out, err| cert_proxy(member, Some(host), &obtained.bundle, &loaded, env, out, err))
         }
+        CertTarget::Proxy(name) | CertTarget::Root(name) => cert_proxy(name, Some(host), &obtained.bundle, &loaded, env, out, err)?,
     };
-    say(out, &format!("This certificate came by the DNS proof and is a file on the servers: nothing renews it by itself. Run this command again before it runs out ({left} days from now). The proof over HTTP (without --dns-hook or --dns-01) is renewed by the servers themselves.\n"))?;
+    say(out, &format!("This certificate came by your command on this computer and is a file on the servers: run this command again before it runs out ({left} days from now). With --dns-01 cloudflare, and with the proof over HTTP, the servers renew it themselves.\n"))?;
     Ok(status)
 }
 
-/// The proof of `--dns-01 PROVIDER` (Cloudflare only), with the token of `--token -`.
+/// `acme off HOST`: the site is not kept by ACME any more; the certificate in place serves until it ends.
+fn acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
+    let ["off", host] = words.as_slice() else {
+        return Err(Failure::usage("acme: say what to do and for which site: azproxy acme off HOST --network NAME (to ask for a certificate: azproxy cert HOST --acme)"));
+    };
+    let host = host_of_site("acme off", host)?;
+    match cert_target(parsed).map_err(|failure| Failure::usage(failure.message.replacen("cert:", "acme off:", 1)))? {
+        CertTarget::Root(root) => acme_owner::off_local(&Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?), host, env.now, out),
+        CertTarget::Proxy(name) => acme_off_remote(env, acme_owner::Scope::Proxy(name), host, out, err),
+        CertTarget::Network(name) => acme_off_remote(env, acme_owner::Scope::Network(name), host, out, err),
+    }
+}
+
 #[cfg(feature = "install")]
-fn dns_01_proof<'a>(provider: &str, parsed: &Parsed, env: &Env, transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
-    dns_01_provider(provider)?;
-    let token = dns_token(parsed, env)?.ok_or_else(|| Failure::usage("cert: --dns-01 cloudflare needs the token of the zone: --token - < FILE"))?;
-    Ok(Box::new(crate::steer::CloudflareProof::new(transport, cloudflare_endpoints(env), token)))
+fn acme_off_remote(env: &Env, scope: acme_owner::Scope<'_>, host: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    acme_owner::run_off(&CliSsh::of(env), &home_of(env)?, scope, host, out, err)
 }
 
 #[cfg(not(feature = "install"))]
-fn dns_01_proof<'a>(provider: &str, _parsed: &Parsed, _env: &Env, _transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
-    dns_01_provider(provider)?;
+fn acme_off_remote(_env: &Env, _scope: acme_owner::Scope<'_>, _host: &str, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
-}
-
-/// The DNS hosts that `--dns-01` writes to by itself.
-fn dns_01_provider(provider: &str) -> Result<(), Failure> {
-    if provider == "cloudflare" {
-        Ok(())
-    } else {
-        Err(Failure::usage(format!("cert: --dns-01 takes cloudflare, not {provider}; for another DNS host give --dns-hook COMMAND")))
-    }
 }
 
 fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -1015,7 +1028,7 @@ fn cert_check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result
 /// What `cert --acme` asks of a server before it writes anything: the account key it was given makes this thumbprint, the settings are
 /// settings, and this is what the proxy listens on. Nothing is written and the authority is not asked.
 fn acme_check_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
-    let (config, _) = resolve(parsed)?;
+    let (config, store) = resolve(parsed)?;
     let host = parsed.value("site").ok_or_else(|| Failure::usage("acme-check: the host is needed: --site HOST"))?;
     if !crate::store::valid_site_name(host) {
         return Err(Failure::usage(format!("acme-check: {host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
@@ -1023,9 +1036,13 @@ fn acme_check_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failu
     let key_file = parsed.value("key-file").ok_or_else(|| Failure::usage("acme-check: the key file is needed: --key-file FILE"))?;
     let settings_file = parsed.value("settings-file").ok_or_else(|| Failure::usage("acme-check: the settings file is needed: --settings-file FILE"))?;
     let account = acme::read_key(Path::new(key_file), "the account key")?;
-    let bytes = azdrive_cli::tools::perm::read_capped(Path::new(settings_file), 4096)?;
+    let bytes = azdrive_cli::tools::perm::read_capped(Path::new(settings_file), crate::strict::MAX_BYTES as u64)?;
     let text = String::from_utf8(bytes).map_err(|_| Failure::config("file-line", "the ACME settings are not text"))?;
     let settings = crate::acme_site::Settings::parse(&text)?;
+    let missing = crate::acme_site::unanswered(&store, &settings);
+    if !missing.is_empty() {
+        return Err(acme_owner::no_site_for(&missing));
+    }
     let (https, redirect) = match &config.https {
         Some(https) => ("on", https.redirect_port.map_or_else(|| "none".to_string(), |port| port.to_string())),
         None => ("off", "none".to_string()),
@@ -1440,9 +1457,15 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                         if !production {
                             words.push("--staging".to_string());
                         }
-                        let parsed = args::parse(cert, &words)?;
-                        cert_acme_command(&parsed, env, &mut quiet, err)?;
-                        line.push_str(", with the certificate of the network");
+                        // The token of the proof over DNS is on the other servers and not on this computer.
+                        let over_dns = acme_owner::remembered(home, network, host).is_some_and(|settings| settings.way == crate::acme_site::Way::Dns);
+                        if over_dns {
+                            line.push_str(&format!("; its certificate is proven over DNS, and {new} needs the token of the zone: azproxy cert {host} --acme --network {network} --accept-terms --dns-01 cloudflare --token - < FILE"));
+                        } else {
+                            let parsed = args::parse(cert, &words)?;
+                            cert_acme_command(&parsed, env, &mut quiet, err)?;
+                            line.push_str(", with the certificate of the network");
+                        }
                     } else if *acme {
                         line.push_str(&format!("; the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}"));
                     }
@@ -2659,6 +2682,8 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),
+        "acme" => acme_command(&parsed, env, out, err),
+        "mcp" => crate::mcp::command(env, parsed.value("root"), parsed.has("tools"), &mut std::io::stdin().lock(), out),
         "cert-check" => cert_check_command(&parsed, env, out),
         "acme-check" => acme_check_command(&parsed, out),
         "serve" => serve_command(&parsed, env, out, err),

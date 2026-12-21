@@ -52,6 +52,9 @@ azlin-storage = { path = "../storage" }
 azlin-drive-cli = { path = "../../apps/drive-cli", default-features = false }
 # The system keyring through azul, behind a gate that is open for a command the person typed (feature `keyring`).
 azlin-storage-azul = { path = "../storage-azul", optional = true }
+# The Model Context Protocol of `azproxy mcp`: the messages, the caps and the count of the tokens, the same for every program. It needs
+# serde_json only.
+azlin-agent-kit = { path = "../agent-kit" }
 # The private-key finder that the SSH-key audit of AzWorkspace uses too (one detector): the secret scan of `azproxy package`.
 azlin-keyfind = { path = "../keyfind" }
 # azul linked statically, for the keyring of the release build (feature `keyring-static`); the server build never has it.

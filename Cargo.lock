@@ -855,6 +855,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-app-identity"
+version = "0.1.0"
+dependencies = [
+ "azul-dll",
+]
+
+[[package]]
 name = "azlin-appkit"
 version = "0.1.0"
 dependencies = [
@@ -901,7 +908,6 @@ dependencies = [
  "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-mesh-requests",
- "azlin-password-core",
  "azlin-pay-sandbox",
  "azlin-readcode",
  "azlin-secrets",
@@ -934,6 +940,7 @@ dependencies = [
 name = "azlin-azproxy"
 version = "0.3.0"
 dependencies = [
+ "azlin-agent-kit",
  "azlin-azrun",
  "azlin-crypto",
  "azlin-drive-cli",

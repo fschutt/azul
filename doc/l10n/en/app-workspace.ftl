@@ -22,6 +22,6 @@ app-workspace-s5-text-1 = Organize members into role-based departments and proje
     Restricted controls explain clearly why your role cannot change them.
 app-workspace-s5-alt-1 = People view showing team roles, groups, and mailbox details.
 app-workspace-s6-title = Install and update { -azlin } apps
-app-workspace-s6-text-1 = Press Install apps on the Overview and pick the apps to install into your own user directory with no admin prompts.
+app-workspace-s6-text-1 = Press Install apps in Updates and pick the apps to install into your own user directory with no admin prompts.
     Switch Stable or Beta channels and use Update, Revert, or Uninstall anytime.
 app-workspace-s6-alt-1 = App selection grid showing check boxes for installing { -azlin } apps.

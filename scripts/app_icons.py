@@ -8,51 +8,72 @@ the result is committed as `<dir>/icon.svg` next to the app's `app.toml` (doc/ap
     python3 -I scripts/app_icons.py svg [repo root]                 writes <dir>/icon.svg of every app from the drawing code
     python3 -I scripts/app_icons.py png <out dir> [sizes] [root]    reads <dir>/icon.svg, writes <out>/<slug>-<size>.png and
                                                                     <out>/index.html; sizes default to 1024,512,256,64,32,16
+    python3 -I scripts/app_icons.py window [package ...]            writes <dir>/icon.png, the picture a program carries for its windows
+                                                                    and the Dock when it runs without a package (committed)
+    python3 -I scripts/app_icons.py build <out dir> [package ...]   every picture the packages of all systems need, drawn once
+    python3 -I scripts/app_icons.py files <macos|windows|linux|android|ios> <package> <out dir>
+                                                                    the icon files of one app for one system: AppIcon.icns, app.ico,
+                                                                    share/icons/hicolor, the mipmaps, the AppIcon pictures
 
-The PNG step uses the first of resvg, rsvg-convert, Chrome (headless) or Inkscape that runs. The renders are not committed.
+A picture is drawn by the first of resvg, rsvg-convert, Chrome, Brave or Edge (headless) or Inkscape that runs; AZ_APP_ICONS names the
+folder of a `build` for a computer that has none. An icon that is missing or comes out empty ends the build. The renders are not committed,
+but for icon.png: it says in itself which icon.svg it was drawn from, and app_meta_check.py refuses one of an older drawing.
 """
-import glob
+import hashlib
 import math
 import os
+import pathlib
+import re
 import shutil
+import struct
 import subprocess
 import sys
-import tomllib
+import tempfile
+import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import app_meta  # noqa: E402  (the one reader of app.toml)
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-# slug, name, sidebar color
+# slug, sidebar color
 APPS = [
-    ("workspace", "Workspace", "#396A4E"),
-    ("docs", "Writer", "#27468F"),
-    ("sheets", "Sheets", "#2D6A3F"),
-    ("present", "Present", "#A0462A"),
-    ("mail", "Mail", "#1E5E7C"),
-    ("drive", "Drive", "#5B6A2C"),
-    ("meet", "Meet", "#6A3D78"),
-    ("chat", "Chat", "#2F7A78"),
-    ("calendar", "Calendar", "#8E2F3A"),
-    ("notes", "Notes", "#8F7020"),
-    ("tasks", "Tasks", "#4A5F8A"),
-    ("contacts", "Contacts", "#7C3F5A"),
-    ("passwords", "Passwords", "#3A3A42"),
-    ("code", "Code", "#23395B"),
-    ("forge", "Forge", "#5A3A22"),
-    ("review", "Review", "#8A2F2F"),
-    ("companion", "Companion", "#A44A3A"),
-    ("builder", "Builder", "#4D4A6E"),
-    ("widgets", "Widgets", "#2F4A85"),
-    ("music", "Music", "#7A2E55"),
-    ("photo", "Photo", "#6B4E2E"),
-    ("videocut", "Videocut", "#3B2F5A"),
-    ("paint", "Paint", "#9B3D22"),
-    ("reader", "Reader", "#5C4A33"),
-    ("pdf", "PDF", "#8E2420"),
-    ("setup", "Setup", "#3F6A5A"),
-    ("dashboard", "Dashboard", "#2E5E5A"),
-    ("monitor", "Monitor", "#375A3A"),
-    ("clock", "Clock", "#1F4E5F"),
-    ("calculator", "Calculator", "#4B4F55"),
+    ("workspace", "#396A4E"),
+    ("docs", "#27468F"),
+    ("sheets", "#2D6A3F"),
+    ("present", "#A0462A"),
+    ("mail", "#1E5E7C"),
+    ("drive", "#5B6A2C"),
+    ("meet", "#6A3D78"),
+    ("chat", "#2F7A78"),
+    ("calendar", "#8E2F3A"),
+    ("notes", "#8F7020"),
+    ("tasks", "#4A5F8A"),
+    ("contacts", "#7C3F5A"),
+    ("passwords", "#3A3A42"),
+    ("code", "#23395B"),
+    ("forge", "#5A3A22"),
+    ("review", "#8A2F2F"),
+    ("companion", "#A44A3A"),
+    ("builder", "#4D4A6E"),
+    ("widgets", "#2F4A85"),
+    ("music", "#7A2E55"),
+    ("photo", "#6B4E2E"),
+    ("videocut", "#3B2F5A"),
+    ("paint", "#9B3D22"),
+    ("reader", "#5C4A33"),
+    ("pdf", "#8E2420"),
+    ("setup", "#3F6A5A"),
+    ("dashboard", "#2E5E5A"),
+    ("monitor", "#375A3A"),
+    ("clock", "#1F4E5F"),
+    ("calculator", "#4B4F55"),
+    ("maps", "#3E7352"),
+    ("news", "#A65A1F"),
+    ("player", "#463A78"),
+    ("term", "#2B3038"),
+    ("erp", "#4A5A3A"),
+    ("selftest", "#2C6878"),
 ]
 
 
@@ -1277,6 +1298,89 @@ def a_calculator(C, col):
     return obj(s)
 
 
+def a_maps(C, col):
+    s = P("M232 300 L418 236 L606 300 L792 236 V724 L606 788 L418 724 L232 788 Z", C.lin([(0, "#fbf8ee"), (1, "#dcd5c0")]), 'stroke="#6b6248" stroke-width="4" stroke-linejoin="round"')
+    cl = C.clip('<path d="M232 300 L418 236 L606 300 L792 236 V724 L606 788 L418 724 L232 788 Z"/>')
+    s += f'<g clip-path="{cl}">'
+    s += P("M232 600 C360 520 430 700 560 640 S720 520 800 560 V800 H232 Z", C.lin([(0, "#8cc4e8"), (1, "#4a90c4")]))
+    s += P("M232 300 L418 236 V430 C350 470 290 440 232 470 Z", "#a9d08a")
+    s += '<path d="M260 780 C340 600 470 560 520 460 S640 340 800 330" stroke="#c9a23c" stroke-width="44" fill="none"/>'
+    s += '<path d="M260 780 C340 600 470 560 520 460 S640 340 800 330" stroke="#ffe58a" stroke-width="30" fill="none"/>'
+    s += P("M418 200 V760 L606 820 V280 Z", "#000", 'opacity=".07"') + "</g>"
+    pin = C.lin([(0, "#ff7a62"), (.5, "#e23a2a"), (1, "#9c1c14")])
+    s += f'<g filter="url(#ssh)">' + P("M560 624 C500 520 452 470 452 396 A108 108 0 0 1 668 396 C668 470 620 520 560 624 Z", pin, 'stroke="#6e120c" stroke-width="4"')
+    s += circ(560, 396, 44, C.lin([(0, "#ffffff"), (1, "#dcdcdc")])) + "</g>"
+    s += f'<ellipse cx="524" cy="344" rx="34" ry="18" fill="#fff" opacity=".45" transform="rotate(-35 524 344)"/>'
+    return obj(s)
+
+
+def a_news(C, col):
+    s = P("M716 330 H790 V730 A54 54 0 0 1 736 784 H700 Z", C.lin([(0, "#d8d2c2"), (1, "#b3ab96")]), 'stroke="#6e664f" stroke-width="4"')
+    s += rr(236, 244, 486, 540, 20, C.lin([(0, "#fffdf6"), (1, "#e9e4d4")]), 'stroke="#6e664f" stroke-width="4"')
+    s += rr(278, 288, 402, 62, 8, C.lin([(0, light(col, .25)), (1, dark(col, .15))]))
+    s += rr(278, 384, 188, 160, 10, C.lin([(0, "#9cc6e2"), (.6, "#d7e8ee"), (.62, "#7fa05a"), (1, "#55753a")]), 'stroke="#5a6a70" stroke-width="3"')
+    ink = "#5c574a"
+    for i in range(5):
+        s += rr(494, 388 + i * 34, 186 if i < 4 else 120, 14, 7, ink, 'opacity=".75"')
+    for i in range(5):
+        s += rr(278, 580 + i * 34, 402 if i < 4 else 250, 14, 7, ink, 'opacity=".6"')
+    wave = C.lin([(0, "#ffb45a"), (1, "#e2660e")])
+    s += f'<g filter="url(#ssh)">' + circ(690, 700, 96, wave, 'stroke="#8a3a04" stroke-width="4"') + circ(654, 736, 14, "#fff")
+    s += '<path d="M640 694 A56 56 0 0 1 696 750 M640 654 A96 96 0 0 1 736 750" stroke="#fff" stroke-width="18" fill="none" stroke-linecap="round"/></g>'
+    return obj(s)
+
+
+def a_player(C, col):
+    s = rr(212, 270, 600, 400, 40, C.lin([(0, "#5c6068"), (.1, "#2c2f35"), (1, "#141519")]), 'stroke="#08090b" stroke-width="4"')
+    s += rr(240, 298, 544, 344, 18, C.lin([(0, "#2a2358"), (.55, "#8a3a78"), (1, "#f08a4a")], 0, 0, 1, 1))
+    s += P("M240 316 A18 18 0 0 1 258 298 H766 A18 18 0 0 1 784 316 V380 Q500 400 240 520 Z", "#fff", 'opacity=".13"')
+    s += P("M452 670 H572 L596 748 H428 Z", C.lin([(0, "#3a3d44"), (1, "#7a7f88")])) + rr(368, 744, 288, 34, 17, chrome(C), 'stroke="#3a3e45" stroke-width="3"')
+    s += f'<g filter="url(#ssh)">' + circ(512, 470, 112, C.lin([(0, "#ffffff"), (1, "#cfd4dc")]), 'stroke="#4a4f58" stroke-width="4"')
+    s += P("M476 404 L590 470 L476 536 Z", C.lin([(0, light(col, .2)), (1, dark(col, .2))]), 'stroke-linejoin="round"') + "</g>"
+    return obj(s)
+
+
+def a_term(C, col):
+    s, (x, y, w, h) = window(C, "#6a7280", 212, 250, 600, 540)
+    s += rr(x, y, w, h, 16, C.lin([(0, "#20252c"), (1, "#0c0f13")]), 'stroke="#05070a" stroke-width="3"')
+    s += rr(x + 6, y + 6, w - 12, 60, 12, "#fff", 'opacity=".06"')
+    s += f'<g filter="url(#glow)"><path d="M{x + 60} {y + 90} L{x + 140} {y + 160} L{x + 60} {y + 230}" stroke="#58e08a" stroke-width="30" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    s += rr(x + 180, y + 214, 150, 30, 6, "#58e08a") + "</g>"
+    for i, width in enumerate((330, 220)):
+        s += rr(x + 60, y + 290 + i * 46, width, 18, 9, "#9aa6b4", 'opacity=".55"')
+    return obj(s)
+
+
+def a_erp(C, col):
+    s = rr(262, 210, 500, 600, 34, C.lin([(0, "#9a6a3a"), (1, "#5e3a1a")]), 'stroke="#3a220c" stroke-width="4"')
+    s += rr(300, 268, 424, 504, 12, C.lin([(0, "#fffdf6"), (1, "#e9e5d8")]), 'stroke="#8a8270" stroke-width="3"')
+    s += rr(412, 176, 200, 84, 22, chrome(C, False), 'stroke="#3e4248" stroke-width="4"') + circ(512, 204, 14, "#3e4248")
+    for i, shade in enumerate(("#3f8a4c", "#3f8a4c", "#d08a2a")):
+        yy = 320 + i * 72
+        s += rr(332, yy, 46, 46, 10, C.lin([(0, light(shade, .25)), (1, dark(shade, .1))]), f'stroke="{dark(shade, .4)}" stroke-width="3"')
+        s += f'<path d="M343 {yy + 23} L352 {yy + 33} L368 {yy + 12}" stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        s += rr(402, yy + 6, 270 - i * 40, 13, 6, "#5c574a", 'opacity=".8"') + rr(402, yy + 28, 180, 10, 5, "#5c574a", 'opacity=".45"')
+    for i, height in enumerate((60, 100, 140, 180)):
+        blue = C.lin([(0, "#7ab0ee"), (1, "#2a62b4")])
+        s += rr(344 + i * 88, 746 - height, 60, height, 8, blue, 'stroke="#1c4280" stroke-width="3"')
+    return obj(s)
+
+
+def a_selftest(C, col):
+    s = rr(330, 190, 364, 644, 58, C.lin([(0, "#5a6068"), (.06, "#2a2e34"), (1, "#0e1013")]), 'stroke="#050607" stroke-width="4"')
+    s += rr(352, 220, 320, 584, 34, C.lin([(0, "#f7fbfc"), (1, "#d3e2e6")]))
+    s += rr(464, 236, 96, 20, 10, "#15181c")
+    for i in range(5):
+        yy = 292 + i * 96
+        shade = "#2f9a4c" if i != 3 else "#d0453a"
+        s += circ(404, yy + 28, 26, C.lin([(0, light(shade, .3)), (1, dark(shade, .15))]), f'stroke="{dark(shade, .4)}" stroke-width="3"')
+        mark = f"M392 {yy + 28} L401 {yy + 38} L418 {yy + 17}" if i != 3 else f"M394 {yy + 18} L414 {yy + 38} M414 {yy + 18} L394 {yy + 38}"
+        s += f'<path d="{mark}" stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        s += rr(450, yy + 10, 190 - (i % 3) * 30, 14, 7, "#41525a", 'opacity=".85"') + rr(450, yy + 34, 120, 11, 5, "#41525a", 'opacity=".45"')
+    s += P("M352 254 A34 34 0 0 1 386 220 H600 L380 804 A34 34 0 0 1 352 770 Z", "#fff", 'opacity=".12"')
+    return obj(s)
+
+
 ART = {k[2:]: v for k, v in globals().items() if k.startswith("a_")}
 
 
@@ -1290,17 +1394,12 @@ def build_svg(slug, color):
 
 def app_dirs(root):
     """slug -> the folder of the app, read from every <dir>/app.toml."""
-    dirs = {}
-    for pattern in ("apps/*/app.toml", "examples/*/app.toml", "libs/*/app.toml"):
-        for path in glob.glob(os.path.join(root, pattern)):
-            slug = tomllib.load(open(path, "rb"))["app"]["slug"]
-            dirs[slug] = os.path.dirname(path)
-    return dirs
+    return {meta.slug: str(meta.path.parent) for meta in app_meta.load(root).values()}
 
 
 def write_svgs(root):
     dirs = app_dirs(root)
-    for slug, name, color in APPS:
+    for slug, color in APPS:
         if slug not in dirs:
             sys.exit(f"app_icons: no app.toml has the slug {slug!r}")
         with open(os.path.join(dirs[slug], "icon.svg"), "w") as f:
@@ -1308,7 +1407,106 @@ def write_svgs(root):
     print(f"app_icons: {len(APPS)} icon.svg written")
 
 
-CHROME = ("google-chrome", "chromium", "chromium-browser", "chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+# ---------------------------------------------------------------- PNG files
+class IconError(RuntimeError):
+    """An icon that cannot be made: no icon.svg, no renderer on this computer, or a picture that came out empty."""
+
+
+def png_read(data):
+    """(width, height, RGBA rows) of an 8 bit PNG that is not interlaced: what every renderer here writes."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise IconError("not a PNG")
+    at, idat, head = 8, b"", None
+    while at + 8 <= len(data):
+        (size,), kind = struct.unpack(">I", data[at:at + 4]), data[at + 4:at + 8]
+        body = data[at + 8:at + 8 + size]
+        if kind == b"IHDR":
+            head = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        at += 12 + size
+    if head is None or head[2] != 8 or head[3] not in (2, 6) or head[6] or not (0 < head[0] <= 4096 and 0 < head[1] <= 8192):
+        raise IconError(f"a PNG this script does not read: {head}")
+    width, height, step = head[0], head[1], 4 if head[3] == 6 else 3
+    raw, stride = zlib.decompress(idat), width * step
+    rows, prev = [], bytes(stride)
+    for y in range(height):
+        mode, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        if mode == 1:
+            for i in range(step, stride):
+                line[i] = (line[i] + line[i - step]) & 255
+        elif mode == 2:
+            line = bytearray((a + b) & 255 for a, b in zip(line, prev))
+        elif mode == 3:
+            for i in range(stride):
+                line[i] = (line[i] + (((line[i - step] if i >= step else 0) + prev[i]) >> 1)) & 255
+        elif mode == 4:
+            for i in range(stride):
+                a, b, c = (line[i - step] if i >= step else 0), prev[i], (prev[i - step] if i >= step else 0)
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        prev = bytes(line)
+        rows.append(prev if step == 4 else b"".join(prev[i:i + 3] + b"\xff" for i in range(0, stride, 3)))
+    return width, height, rows
+
+
+def png_write(rows, alpha=True):
+    """A PNG of RGBA rows; `alpha` False leaves the alpha out (the icon of an iOS app has none)."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    if not alpha:
+        rows = [b"".join(r[i:i + 3] for i in range(0, len(r), 4)) for r in rows]
+    width = len(rows[0]) // (4 if alpha else 3)
+    lines, prev = [], bytes(len(rows[0]))
+    for r in rows:
+        lines.append(b"\2" + bytes((a - b) & 255 for a, b in zip(r, prev)))        # each row as the difference to the one above
+        prev = r
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, len(rows), 8, 6 if alpha else 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(lines), 9)) + chunk(b"IEND", b""))
+
+
+def is_blank(rows):
+    """Whether a picture shows nothing: less than a tenth of it is painted, or it has hardly a colour."""
+    pixels = [r[i:i + 4] for r in rows for i in range(0, len(r), 4)]
+    painted = [p for p in pixels if p[3] > 24]
+    return len(painted) * 10 < len(pixels) or len(set(painted)) < 12
+
+
+def fill_corners(rows):
+    """The picture without its transparent corners: each takes the colour of the next painted pixel of its row (the system rounds the icon)."""
+    out = []
+    for r in rows:
+        px = [r[i:i + 4] for i in range(0, len(r), 4)]
+        solid = [i for i, p in enumerate(px) if p[3] > 250]
+        if solid:
+            first, last = min(solid[0] + 3, solid[-1]), max(solid[-1] - 3, solid[0])
+            px = [px[first]] * first + px[first:last + 1] + [px[last]] * (len(px) - last - 1)
+        out.append(px)
+    whole = [i for i, px in enumerate(out) if px[0][3] > 250]
+    if whole:
+        out = [out[min(max(i, whole[0]), whole[-1])] if px[0][3] <= 250 else px for i, px in enumerate(out)]
+    return [b"".join(p[:3] + b"\xff" for p in px) for px in out]
+
+
+# The part of the drawing each system wants (a viewBox of the 1024 grid) and the sizes of it. `full`: the macOS grid with its margin.
+# `tile`: the body to the edge, for systems without that margin. `bleed`: the body alone, no transparent corner (iOS rounds it).
+# `layer`: the foreground of an Android adaptive icon, 108 units of which the middle 72 show the body.
+VARIANTS = {
+    "full": ("0 0 1024 1024", (16, 32, 64, 128, 256, 512, 1024)),
+    "tile": ("88 88 848 848", (16, 20, 24, 32, 40, 48, 64, 72, 96, 128, 144, 192, 256, 512)),
+    "bleed": ("100 100 824 824", (120, 152, 167, 180, 1024)),
+    "layer": ("-106 -106 1236 1236", (108, 162, 216, 324, 432)),
+}
+VIEW_BOX = 'viewBox="0 0 1024 1024" width="1024" height="1024"'
+ANDROID = {"mdpi": (48, 108), "hdpi": (72, 162), "xhdpi": (96, 216), "xxhdpi": (144, 324), "xxxhdpi": (192, 432)}
+IOS = {"AppIcon60x60@2x.png": 120, "AppIcon60x60@3x.png": 180, "AppIcon76x76@2x.png": 152, "AppIcon83.5x83.5@2x.png": 167}
+# The elements of an .icns and the pixels of each: 16, 32, 128, 256 and 512 points, at one and two pixels a point.
+ICNS = ((b"icp4", 16), (b"icp5", 32), (b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024),
+        (b"ic11", 32), (b"ic12", 64), (b"ic13", 256), (b"ic14", 512))
+CHROME = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "brave-browser",
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+          "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
+SHEET = 1120    # the width of the page a browser draws every size of one icon on
 
 
 def runs(cmd):
@@ -1318,44 +1516,232 @@ def runs(cmd):
         return False
 
 
-def rasterizer(out):
-    """The first SVG renderer that runs: a function (svg, png, size) -> command line, and its name."""
-    if runs(["resvg", "--version"]):
-        return "resvg", lambda src, dst, z: ["resvg", "-w", str(z), "-h", str(z), src, dst]
-    if runs(["rsvg-convert", "--version"]):
-        return "rsvg-convert", lambda src, dst, z: ["rsvg-convert", "-w", str(z), "-h", str(z), "-o", dst, src]
-    for chrome in CHROME:
-        if (shutil.which(chrome) or os.path.isfile(chrome)) and runs([chrome, "--version"]):
-            work = os.path.join(out, ".chrome")
-            os.makedirs(work, exist_ok=True)
+def view_of(svg, box):
+    if VIEW_BOX not in svg:
+        raise IconError(f"the icon does not have {VIEW_BOX}")
+    return svg.replace(VIEW_BOX, f'viewBox="{box}" width="1024" height="1024"', 1)
 
-            def cmd(src, dst, z, chrome=chrome, work=work):
-                page = os.path.join(work, "page.html")
-                with open(page, "w") as f:
-                    f.write(f'<!DOCTYPE html><html><body style="margin:0;background:transparent">'
-                            f'<img src="file://{src}" width="{z}" height="{z}" style="display:block"></body></html>')
-                return [chrome, "--headless", "--disable-gpu", "--hide-scrollbars", f"--user-data-dir={work}/profile",
-                        "--default-background-color=00000000", f"--window-size={z},{z}", f"--screenshot={dst}", "file://" + page]
-            return "chrome", cmd
+
+def run_renderer(cmd, out):
+    try:
+        done = subprocess.run(cmd, capture_output=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise IconError(f"{cmd[0]}: {e}") from e
+    if done.returncode or not os.path.isfile(out):
+        raise IconError(f"{cmd[0]} drew no {os.path.basename(out)}: {done.stderr.decode('utf-8', 'replace').strip()[-300:]}")
+    with open(out, "rb") as f:
+        return f.read()
+
+
+def by_file(cmd):
+    """A renderer that is a program from one SVG to one PNG."""
+    def render(svg, jobs, work):
+        out = {}
+        for variant, size in jobs:
+            src, dst = os.path.join(work, f"{variant}.svg"), os.path.join(work, f"{variant}-{size}.png")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(view_of(svg, VARIANTS[variant][0]))
+            out[variant, size] = run_renderer(cmd(src, dst, size), dst)
+        return out
+    return render
+
+
+def by_browser(chrome):
+    """A headless browser draws every size on ONE page (it starts in seconds, not in milliseconds); the sizes are cut out of the picture."""
+    def render(svg, jobs, work):
+        places, x, y, row = {}, 0, 0, 0
+        for variant, size in sorted(jobs, key=lambda j: -j[1]):
+            if x + size > SHEET:
+                x, y, row = 0, y + row + 8, 0
+            places[variant, size] = (x, y)
+            x, row = x + size + 8, max(row, size)
+        height = y + row
+        for variant in {v for v, _ in jobs}:
+            with open(os.path.join(work, f"{variant}.svg"), "w", encoding="utf-8") as f:
+                f.write(view_of(svg, VARIANTS[variant][0]))
+        page, dst = os.path.join(work, "page.html"), os.path.join(work, "sheet.png")
+        with open(page, "w", encoding="utf-8") as f:
+            f.write('<!DOCTYPE html><html><body style="margin:0;background:transparent">' + "".join(
+                f'<img src="{v}.svg" width="{z}" height="{z}" style="position:absolute;left:{px}px;top:{py}px">'
+                for (v, z), (px, py) in places.items()) + "</body></html>")
+        data = run_renderer([chrome, "--headless", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
+                             f"--user-data-dir={work}/profile", "--no-first-run", "--default-background-color=00000000",
+                             f"--window-size={SHEET},{height}", f"--screenshot={dst}", pathlib.Path(page).as_uri()], dst)
+        width, tall, rows = png_read(data)
+        if width != SHEET or tall < height:
+            raise IconError(f"{os.path.basename(chrome)} drew {width}x{tall}, not {SHEET}x{height}")
+        return {key: png_write([r[px * 4:(px + key[1]) * 4] for r in rows[py:py + key[1]]]) for key, (px, py) in places.items()}
+    return render
+
+
+def rasterizer():
+    """(name, render) of the first SVG renderer that runs here: render(svg text, [(variant, size)], work folder) -> {(variant, size): PNG}."""
+    if runs(["resvg", "--version"]):
+        return "resvg", by_file(lambda src, dst, z: ["resvg", "-w", str(z), "-h", str(z), src, dst])
+    if runs(["rsvg-convert", "--version"]):
+        return "rsvg-convert", by_file(lambda src, dst, z: ["rsvg-convert", "-w", str(z), "-h", str(z), "-o", dst, src])
+    for chrome in CHROME:
+        path = shutil.which(chrome) or (chrome if os.path.isfile(chrome) else None)
+        if path and (path.endswith(".exe") or runs([path, "--version"])):
+            return os.path.basename(path), by_browser(path)
     if runs(["inkscape", "--version"]):
-        return "inkscape", lambda src, dst, z: ["inkscape", "--export-type=png", f"--export-filename={dst}", "-w", str(z), "-h", str(z), src]
-    sys.exit("app_icons: no SVG renderer runs (resvg, rsvg-convert, Chrome or Inkscape)")
+        return "inkscape", by_file(lambda src, dst, z: ["inkscape", "--export-type=png", f"--export-filename={dst}", "-w", str(z), "-h", str(z), src])
+    raise IconError("no program that draws an SVG runs here: install resvg, rsvg-convert (librsvg2-bin), Chrome or Inkscape")
+
+
+ALL_JOBS = tuple((variant, size) for variant, (_, sizes) in VARIANTS.items() for size in sizes)
+
+
+def render(meta, jobs=ALL_JOBS, made=None, tool=None):
+    """{(variant, size): PNG} of the icon.svg of an app. `made`: a folder that `app_icons.py build` wrote (a job without a renderer
+    reads it). An icon that is missing, cannot be drawn or comes out empty is an IconError: no app is packed with a blank icon."""
+    jobs = list(dict.fromkeys(jobs))
+    if made:
+        out = {}
+        for variant, size in jobs:
+            path = os.path.join(made, meta.slug, f"{variant}-{size}.png")
+            if not os.path.isfile(path):
+                raise IconError(f"{meta.package}: no {path} (app_icons.py build writes it)")
+            with open(path, "rb") as f:
+                out[variant, size] = f.read()
+    else:
+        path = os.path.join(meta.path.parent, "icon.svg")
+        try:
+            with open(path, encoding="utf-8") as f:
+                svg = f.read()
+        except OSError as e:
+            raise IconError(f"{meta.package}: {path}: {e.strerror}") from e
+        with tempfile.TemporaryDirectory(prefix="app-icon-") as work:
+            out = (tool or rasterizer())[1](svg, jobs, work)
+        for key in [k for k in jobs if k[0] == "bleed"]:
+            out[key] = png_write(fill_corners(png_read(out[key])[2]), alpha=False)
+    for variant, size in jobs:
+        head = out[variant, size][:26]
+        if head[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", head[16:24]) != (size, size):
+            raise IconError(f"{meta.package}: the {variant} icon of {size} px is not {size}x{size}")
+        if variant == "bleed" and head[25] != 2:
+            raise IconError(f"{meta.package}: the {variant} icon of {size} px has an alpha channel, which iOS refuses")
+    smallest = min(jobs, key=lambda j: (j[1] < 32, j[1]))
+    if is_blank(png_read(out[smallest])[2]):
+        raise IconError(f"{meta.package}: the icon comes out empty")
+    return out
+
+
+def color_of(slug):
+    return dict(APPS).get(slug, "#808080")
+
+
+def icns(pngs):
+    """The .icns of the `full` pictures."""
+    body = b"".join(kind + struct.pack(">I", 8 + len(pngs["full", size])) + pngs["full", size] for kind, size in ICNS)
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
+ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
+
+
+def ico(pngs):
+    """The .ico of the `tile` pictures."""
+    at, heads, body = 6 + 16 * len(ICO_SIZES), b"", b""
+    for size in ICO_SIZES:
+        data = pngs["tile", size]
+        heads += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), at + len(body))
+        body += data
+    return struct.pack("<HHH", 0, 1, len(ICO_SIZES)) + heads + body
+
+
+JOBS = {
+    "macos": tuple(("full", size) for size in sorted({size for _, size in ICNS})),
+    "windows": tuple(("tile", size) for size in ICO_SIZES),
+    "linux": tuple(("tile", size) for size in (16, 24, 32, 48, 64, 128, 256, 512)),
+    "android": tuple(j for flat, layer in ANDROID.values() for j in (("tile", flat), ("layer", layer))),
+    "ios": tuple(("bleed", size) for size in IOS.values()),
+}
+
+
+def icon_files(meta, system, made=None, tool=None):
+    """{relative path: bytes} of the icon of an app for `system`, a key of JOBS."""
+    pngs = render(meta, JOBS[system], made, tool)
+    if system == "macos":
+        return {"AppIcon.icns": icns(pngs)}
+    if system == "windows":
+        return {"app.ico": ico(pngs)}
+    if system == "ios":
+        return {name: pngs["bleed", size] for name, size in IOS.items()}
+    if system == "linux":
+        files = {f"share/icons/hicolor/{z}x{z}/apps/{meta.id}.png": pngs["tile", z] for _, z in JOBS["linux"]}
+        svg = view_of((meta.path.parent / "icon.svg").read_text(encoding="utf-8"), VARIANTS["tile"][0])
+        return {**files, f"share/icons/hicolor/scalable/apps/{meta.id}.svg": svg.encode("utf-8")}
+    files = {}
+    for density, (flat, layer) in ANDROID.items():
+        files[f"mipmap-{density}/ic_launcher.png"] = pngs["tile", flat]
+        files[f"mipmap-{density}/ic_launcher_layer.png"] = pngs["layer", layer]
+    files["values/ic_launcher.xml"] = ('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_back">'
+                                       f'{color_of(meta.slug)}</color>\n</resources>\n').encode()
+    files["mipmap-anydpi-v26/ic_launcher.xml"] = (
+        b'<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        b'    <background android:drawable="@color/ic_launcher_back" />\n    <foreground android:drawable="@mipmap/ic_launcher_layer" />\n</adaptive-icon>\n')
+    return files
+
+
+def write_files(out, found):
+    for rel, data in found.items():
+        path = os.path.join(out, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+
+def build(out, packages, root):
+    """Every picture of every app in <out>/<slug>/<variant>-<size>.png: one job draws them, the build jobs of all systems read them."""
+    tool = rasterizer()
+    metas = [app_meta.of(p, root) for p in packages] if packages else [m for m in app_meta.load(root).values() if m.id]
+    for meta in metas:
+        write_files(os.path.join(out, meta.slug), {f"{v}-{z}.png": data for (v, z), data in render(meta, tool=tool).items()})
+        print(f"app_icons: {meta.package}: {len(ALL_JOBS)} pictures with {tool[0]}", flush=True)
+
+
+WINDOW_ICON = ("full", 256)
+DRAWN_FROM = b"icon.svg sha256"
+
+
+def svg_sha256(folder):
+    return hashlib.sha256((pathlib.Path(folder) / "icon.svg").read_bytes()).hexdigest()
+
+
+def drawn_from(png):
+    """The sha256 of the icon.svg an icon.png was drawn from, "" when it does not say."""
+    found = re.search(rb"tEXt" + re.escape(DRAWN_FROM) + rb"\0([0-9a-f]{64})", png)
+    return found.group(1).decode() if found else ""
+
+
+def write_window_icons(packages, root):
+    """<dir>/icon.png of every app: the picture, and a tEXt chunk that names the drawing it was made from."""
+    tool = rasterizer()
+    metas = [app_meta.of(p, root) for p in packages] if packages else [m for m in app_meta.load(root).values() if m.id]
+    for meta in metas:
+        rows = png_read(render(meta, [WINDOW_ICON], tool=tool)[WINDOW_ICON])[2]
+        png = png_write(rows)
+        body = b"tEXt" + DRAWN_FROM + b"\0" + svg_sha256(meta.path.parent).encode()
+        chunk = struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body))
+        (meta.path.parent / "icon.png").write_bytes(png[:33] + chunk + png[33:])      # behind IHDR
+        print(f"app_icons: {meta.dir}/icon.png with {tool[0]}", flush=True)
 
 
 def write_pngs(out, sizes, root):
-    dirs = app_dirs(root)
     os.makedirs(out, exist_ok=True)
-    tool, cmd = rasterizer(out)
-    for slug, name, color in APPS:
-        src = os.path.join(dirs[slug], "icon.svg")
-        for z in sizes:
-            subprocess.run(cmd(src, os.path.join(out, f"{slug}-{z}.png"), z), check=True, capture_output=True, timeout=120)
-    shutil.rmtree(os.path.join(out, ".chrome"), ignore_errors=True)
-    write_index(out, sizes)
-    print(f"app_icons: {len(APPS) * len(sizes)} PNG written to {out} with {tool}")
+    tool, metas = rasterizer(), {m.slug: m for m in app_meta.load(root).values()}
+    unknown = [z for z in sizes if z not in VARIANTS["full"][1]]
+    if unknown:
+        raise IconError(f"sizes {unknown}: one of {list(VARIANTS['full'][1])}")
+    for slug, color in APPS:
+        for (_, z), data in render(metas[slug], [("full", z) for z in sizes], tool=tool).items():
+            write_files(out, {f"{slug}-{z}.png": data})
+    write_index(out, sizes, {slug: metas[slug].name() or slug for slug, _ in APPS})
+    print(f"app_icons: {len(APPS) * len(sizes)} PNG written to {out} with {tool[0]}")
 
 
-def write_index(out, sizes):
+def write_index(out, sizes, names):
     big = max(sizes)
     css = """
 body{margin:0;font:14px/1.4 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;background:#f3f1ec;color:#222}
@@ -1376,17 +1762,17 @@ h1{font-weight:600;margin:28px 32px 4px} h2{margin:36px 32px 12px;font-weight:60
 .phone .cell img{width:72px;height:72px} .phone .cell div{color:#fff;font-size:11.5px;text-shadow:0 1px 2px rgba(0,0,0,.6)}
 """
     def cells():
-        return "".join(f'<div class="cell"><img src="{s}-{big}.png" alt=""><div>{n}</div></div>' for s, n, _ in APPS)
+        return "".join(f'<div class="cell"><img src="{s}-{big}.png" alt=""><div>{n}</div></div>' for s, n in names.items())
     h = [f"<!DOCTYPE html><html lang=en><head><meta charset=utf-8><title>Azlin app icons</title><style>{css}</style></head><body>",
          "<h1>Azlin app icons</h1>",
          f'<h2>All apps, light</h2><div class="grid band">{cells()}</div>',
          f'<div class="dark band"><h2>All apps, dark</h2><div class="grid">{cells()}</div></div>',
-         '<h2>Dock</h2><div class="desk"><div class="dock">' + "".join(f'<img src="{s}-{big}.png" title="{n}" alt="">' for s, n, _ in APPS) + "</div></div>",
+         '<h2>Dock</h2><div class="desk"><div class="dock">' + "".join(f'<img src="{s}-{big}.png" title="{n}" alt="">' for s, n in names.items()) + "</div></div>",
          f'<h2>Phone home screen</h2><div class="phone">{cells()}</div>']
     for theme, bg in (("light", "#f3f1ec"), ("dark", "#1e1e20")):
         h.append(f'<div style="background:{bg};color:{"#eee" if theme == "dark" else "#222"};padding:4px 0 20px">'
                  f'<h2>Each size, {theme}</h2><div class="sizes">')
-        for s, n, _ in APPS:
+        for s, n in names.items():
             imgs = "".join(f'<img src="{s}-{z}.png" width="{z}" height="{z}" alt="">' for z in sorted(sizes, reverse=True) if z <= 256)
             h.append(f'<div class="srow"><span class="nm">{n}</span>{imgs}</div>')
         h.append("</div></div>")
@@ -1396,13 +1782,22 @@ h1{font-weight:600;margin:28px 32px 4px} h2{margin:36px 32px 12px;font-weight:60
 
 
 def main(argv):
-    if len(argv) >= 1 and argv[0] == "svg":
-        write_svgs(os.path.abspath(argv[1]) if len(argv) > 1 else ROOT)
-    elif len(argv) >= 2 and argv[0] == "png":
-        sizes = [int(z) for z in argv[2].split(",")] if len(argv) > 2 else [1024, 512, 256, 64, 32, 16]
-        write_pngs(os.path.abspath(argv[1]), sizes, os.path.abspath(argv[3]) if len(argv) > 3 else ROOT)
-    else:
-        sys.exit(__doc__)
+    try:
+        if len(argv) >= 1 and argv[0] == "svg":
+            write_svgs(os.path.abspath(argv[1]) if len(argv) > 1 else ROOT)
+        elif len(argv) >= 2 and argv[0] == "png":
+            sizes = [int(z) for z in argv[2].split(",")] if len(argv) > 2 else [1024, 512, 256, 64, 32, 16]
+            write_pngs(os.path.abspath(argv[1]), sizes, os.path.abspath(argv[3]) if len(argv) > 3 else ROOT)
+        elif len(argv) >= 2 and argv[0] == "build":
+            build(os.path.abspath(argv[1]), argv[2:], ROOT)
+        elif len(argv) >= 1 and argv[0] == "window":
+            write_window_icons(argv[1:], ROOT)
+        elif len(argv) == 4 and argv[0] == "files" and argv[1] in JOBS:
+            write_files(argv[3], icon_files(app_meta.find(argv[2]), argv[1], os.environ.get("AZ_APP_ICONS") or None))
+        else:
+            sys.exit(__doc__)
+    except (IconError, app_meta.MetaError) as e:
+        sys.exit(f"app_icons: {e}")
 
 
 if __name__ == "__main__":

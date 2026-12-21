@@ -4,7 +4,7 @@
 #
 #   scripts/remote.sh run <full sha> macos-15 'bash apps/review/scripts/mac_release.sh test' --codegen --artifacts 'dist/**'
 #
-# dist/ then holds AzReview.app (its libazul inside), the plain binary AzReview and libazul.dylib beside it. With the word `test`
+# dist/ then holds "Azlin Review.app" (its libazul inside), the plain binary AzReview and libazul.dylib beside it. With the word `test`
 # the check of every target and the unit tests of AzReview run last (the artifacts are made first, so that they are there when a
 # test fails); the job's result is then the gate's. Nothing here deletes anything. The Mac signs the files again (ad hoc) after
 # the download: a signature does not survive a changed install name.

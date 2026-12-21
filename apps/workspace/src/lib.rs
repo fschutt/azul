@@ -282,9 +282,9 @@ pub(crate) fn can_install(m: &Manager) -> bool {
     !m.ws.phone && !azul_appkit::form::touch_platform()
 }
 
-/// Whether an app of the catalog (not the runtime) is installed.
+/// Whether an app that is offered is installed. The runtime is no app, and a retired one is no reason to hide the way to the others.
 pub(crate) fn any_app(m: &Manager) -> bool {
-    m.apps.iter().any(|a| !a.entry.is_runtime())
+    m.apps.iter().any(|a| !a.entry.is_runtime() && !a.entry.is_retired())
 }
 
 /// Everything the window shows.

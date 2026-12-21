@@ -3,6 +3,7 @@
 
     demo_build.py desktop --leg linux|macos-arm64|macos-intel|windows --apps "AzA AzB" --lib <libazul.a|azul.lib>
                           --out <dir> --results <dir> [--target <triple>] [--deployment-target 11.0] [--run-check]
+                          [--runtime <dir>]          macOS: the folder with localai-runtime-<leg>.dylib, for the .app of an app with on-device AI
                           [--variant desktop-e2e]    the QA build against the artifact-only lib, staged as <Name>-e2e-<platform>
     demo_build.py android --target <triple> --apps "..." --libs <dir of lib artifacts> --out <dir> --results <dir> [--runtime <dir>]
     demo_build.py ios     --target <triple> --apps "..." --libs <dir of lib artifacts> --out <dir> --results <dir> [--runtime <dir>]
@@ -11,6 +12,10 @@
                           fails when the file is not there or the bundle does not hold it
     (android, ios)        [--variant mobile-e2e]: the QA build against the artifact-only lib variant of the manifest (the engine's
                           debug server), staged as <Name>-e2e-<column>, its result a file of its own with "variant" set
+
+A build takes the id, the names, the permissions and the icon of an app from its app.toml (scripts/app_meta.py): the APK and the iOS .app
+through AZ_APP_DIR, a macOS program also as <Name>-macos.app.tar.gz, a Windows program through the resource the linker puts into it.
+AZ_APP_ICONS names the folder a job before this one drew the pictures into (scripts/app_icons.py build).
 
 Every app is its own `cargo build` against the library its target built once (scripts/demo_lib.sh): the
 engine is never compiled here, and scripts/demo_gate.py reads cargo's JSON of every build and turns a
@@ -31,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -38,6 +44,9 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "ci"))
 import android_elf_check  # noqa: E402
+import app_bundle  # noqa: E402  (the .app of macOS, the icon and version resource of Windows)
+import app_icons  # noqa: E402
+import app_meta  # noqa: E402
 import check_localai_bundle  # noqa: E402  (the runtime library of the on-device AI: where a bundle keeps it, and the check of it)
 import demo_apps  # noqa: E402
 import demo_gate  # noqa: E402
@@ -282,8 +291,29 @@ def run_check(path, seconds=6):
     return f"exited {p.returncode} before {seconds}s: {(err[-1] if err else '')[:160]}"
 
 
+def desktop_command(app, target, features, link_args=()):
+    """The cargo command of one desktop program. The settings of the linker go behind `cargo rustc ... --`: they reach the program alone, and
+    the crates it shares with the next app stay built (RUSTFLAGS would build them again for every app)."""
+    cmd = ["cargo", "rustc" if link_args else "build", "--release", "-p", app["cargo_package"], "--bin", app["package"],
+           "--message-format=json-render-diagnostics"]
+    if target:
+        cmd += ["--target", target]
+    for f in features:
+        cmd += ["--features", f]
+    return cmd + (["--", *link_args] if link_args else [])
+
+
+def stage_macos_app(app, program, dst, runtime, deployment_target, ver):
+    """<dst>.app.tar.gz: the .app of a macOS program, with its icon, id, names and (for on-device AI) the runtime library, signed ad hoc."""
+    libs = [(runtime, check_localai_bundle.SHIPPED_NAME["macos-arm64"])] if runtime else []
+    with tempfile.TemporaryDirectory(prefix="macos-app-") as work:
+        made = app_bundle.macos_app(app["meta"], program, work, libs, ver["name"], ver["build"], deployment_target)
+        app_bundle.pack_app(made, dst)
+
+
 def desktop(args, job):
     leg = args.leg
+    ver = version_info()
     lib = pathlib.Path(args.lib).resolve()
     if not lib.is_file():
         sys.exit(f"demo_build: {lib} is not a file")
@@ -307,11 +337,25 @@ def desktop(args, job):
         if wrong:
             job.result(app, leg, args.target, "failed", wrong, first_error=wrong, variant=variant)
             continue
-        cmd = ["cargo", "build", "--release", "-p", app["cargo_package"], "--bin", pkg, "--message-format=json-render-diagnostics"]
-        if args.target:
-            cmd += ["--target", args.target]
-        for f in app["features"] + (app["e2e_features"] if variant else []):
-            cmd += ["--features", f]
+        # what the package of this system needs beside the program, before the build: a missing icon costs seconds here
+        runtime = None
+        try:
+            meta = app_meta.of(pkg)
+            link_args = []
+            if leg == "windows":
+                res = job.logs.resolve() / f"{tag}.res"
+                res.write_bytes(app_bundle.windows_res(meta, ver["name"], ver["build"]))
+                link_args = app_bundle.windows_link_args(res)
+            elif leg.startswith("macos") and not variant:
+                app_icons.icon_files(meta, "macos", app_bundle.made_icons())
+                if app["local_ai"]:
+                    runtime = pathlib.Path(args.runtime) / check_localai_bundle.staged_name(leg)
+                    if not args.runtime or not runtime.is_file():
+                        raise app_meta.MetaError(f"the runtime library {runtime.name} did not arrive: the on-device AI of {pkg} would not find it")
+        except (app_meta.MetaError, app_icons.IconError) as e:
+            job.result(app, leg, args.target, "failed", "the app has no whole identity", first_error=str(e)[:300], variant=variant)
+            continue
+        cmd = desktop_command(app, args.target, app["features"] + (app["e2e_features"] if variant else []), link_args)
         code, jpath, epath = job.run_cargo(cmd, env, tag)
         gate = None
         try:
@@ -349,6 +393,15 @@ def desktop(args, job):
             dst.unlink()
             job.drop_logs(jpath, epath)
             continue
+        if leg.startswith("macos") and not variant:
+            try:
+                stage_macos_app(app, dst, job.out / demo_apps.macos_app_name(app, leg), runtime, args.deployment_target, ver)
+            except (app_meta.MetaError, app_icons.IconError, OSError, subprocess.CalledProcessError) as e:
+                job.result(app, leg, args.target, "failed", "the .app could not be made", seconds=time.time() - started, gate=gate,
+                           first_error=str(e)[:300], variant=variant)
+                dst.unlink()
+                job.drop_logs(jpath, epath)
+                continue
         job.result(app, leg, args.target, "built", seconds=time.time() - started, artifact=dst, gate=gate, variant=variant,
                    initializers=apple_initializers(dst) if leg.startswith("macos") else None)
         job.drop_logs(jpath, epath)
@@ -391,22 +444,18 @@ def lib_file(libs_dir, artifact, kind, features=None, target=None):
     return flat
 
 
-def ios_plist_env(app):
-    """The Info.plist texts of an app as the environment build-ios.sh reads them: AZ_IOS_LOCAL_NETWORK (the Local Network prompt, with
-    NSBonjourServices _irohv1._udp), AZ_IOS_USAGE (one NS...UsageDescription=text per line) and AZ_IOS_BONJOUR_SERVICES."""
-    env = {}
-    ios = app.get("ios") or {}
-    if ios.get("local_network"):
-        env["AZ_IOS_LOCAL_NETWORK"] = ios["local_network"]
-    if ios.get("usage"):
-        env["AZ_IOS_USAGE"] = "\n".join(f"{k}={v}" for k, v in sorted(ios["usage"].items()))
-    if ios.get("bonjour_services"):
-        env["AZ_IOS_BONJOUR_SERVICES"] = ",".join(ios["bonjour_services"])
+def identity_env(app, variant=""):
+    """What the phone build scripts read of an app's identity: the folder of its app.toml (id, names, permissions, icon), the mark behind
+    the name of a QA build, and the folder with the pictures when a job before this one drew them."""
+    app_meta.of(app["package"])      # an error here, not half an hour into the build
+    env = {"AZ_APP_DIR": str(ROOT / app["dir"]), "AZ_APP_SUFFIX": "e2e" if variant else ""}
+    if app_bundle.made_icons():
+        env["AZ_APP_ICONS"] = str(pathlib.Path(app_bundle.made_icons()).resolve())
     return env
 
 
 def documents_env(app, work):
-    """AZ_DOCUMENTS (and AZ_IOS_FILE_SHARING): the app's [[app.documents]] and [app.links] as the JSON file the phone build scripts read
+    """AZ_DOCUMENTS: the app's [[document]] and [links] as the JSON file the phone build scripts read
     (scripts/documents_manifest.py); nothing for an app that declares none."""
     documents, links = app.get("documents") or [], app.get("links") or {}
     env = {}
@@ -415,31 +464,12 @@ def documents_env(app, work):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"documents": documents, "links": links}, sort_keys=True), encoding="utf-8")
         env["AZ_DOCUMENTS"] = str(path)
-    if (app.get("ios") or {}).get("file_sharing"):
-        env["AZ_IOS_FILE_SHARING"] = "1"
     return env
 
 
-def strings_dir(app, work):
-    """<work>/<lang>.lproj/InfoPlist.strings from the manifest's [app.ios.strings.<lang>]."""
-    strings = (app.get("ios") or {}).get("strings") or {}
-    if not strings:
-        return None
-    for lang, table in strings.items():
-        d = pathlib.Path(work) / f"{lang}.lproj"
-        d.mkdir(parents=True, exist_ok=True)
-        lines = []
-        for key, value in sorted(table.items()):
-            esc = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-            lines.append(f'"{key}" = "{esc}";')
-        (d / "InfoPlist.strings").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return pathlib.Path(work)
-
-
 def version_info():
-    run = os.environ.get("GITHUB_RUN_NUMBER", "1")
-    sha = os.environ.get("GITHUB_SHA", "")[:7] or "local"
-    return {"code": run, "name": f"0.2.0-{sha}", "build": run}
+    """The version of the release and the number of the run: every app of a release has the same two (doc/app_metadata.md, [version])."""
+    return {"name": app_bundle.release_version(), "build": os.environ.get("GITHUB_RUN_NUMBER", "1")}
 
 
 def phone(args, job, kind):
@@ -475,25 +505,17 @@ def phone(args, job, kind):
         work = job.logs / f"{tag}.work"
         work.mkdir(exist_ok=True)
         if kind == "android":
-            env.update(AZ_ANDROID_NO_DEPLOY="1", AZ_ANDROID_LINK_LIB=str(lib), AZ_ANDROID_BUILD_JSON=str(json_log),
-                       LABEL=app["name"] + (" e2e" if variant else ""), VERSION_NAME=ver["name"], VERSION_CODE=ver["code"])
-            perms = (app.get("android") or {}).get("permissions") or []
-            if perms:
-                env["AZ_ANDROID_PERMISSIONS"] = ",".join(perms)
+            env.update(identity_env(app, variant), AZ_ANDROID_NO_DEPLOY="1", AZ_ANDROID_LINK_LIB=str(lib), AZ_ANDROID_BUILD_JSON=str(json_log),
+                       VERSION_NAME=ver["name"], VERSION_CODE=ver["build"])
             env.update(documents_env(app, work / "documents"))
             if runtime:
                 env["AZ_ANDROID_LOCALAI_RUNTIME"] = str(runtime)
             cmd = ["bash", "scripts/build-android.sh", args.target, pkg, app["bundle_id"], app["cargo_package"]]
         else:
-            env.update(AZ_IOS_DRYRUN="1", AZ_IOS_LINK_LIB=str(lib), AZ_IOS_BUILD_JSON=str(json_log), APP_NAME=pkg,
+            env.update(identity_env(app, variant), AZ_IOS_DRYRUN="1", AZ_IOS_LINK_LIB=str(lib), AZ_IOS_BUILD_JSON=str(json_log), APP_NAME=pkg,
                        AZ_IOS_SYMBOL_JSON=str(job.results / f"{pkg}.{column}{'-e2e' if variant else ''}.symbols.json"),
-                       BUNDLE_ID=app["bundle_id"], DISPLAY_NAME=app["name"] + (" e2e" if variant else ""), VERSION="0.2.0",
-                       BUILD=ver["build"])
-            env.update(ios_plist_env(app))
+                       VERSION=ver["name"], BUILD=ver["build"])
             env.update(documents_env(app, work / "documents"))
-            sd = strings_dir(app, work / "strings")
-            if sd:
-                env["AZ_IOS_STRINGS_DIR"] = str(sd)
             if runtime:
                 env["AZ_IOS_LOCALAI_RUNTIME"] = str(runtime)
             cmd = ["bash", "scripts/build-ios.sh", args.target, app["cargo_package"]]
@@ -592,6 +614,7 @@ def main(argv):
     d.add_argument("--deployment-target", default="")
     d.add_argument("--run-check", action="store_true")
     d.add_argument("--variant", default="")
+    d.add_argument("--runtime", default="")
     for name in ("android", "ios"):
         p = sub.add_parser(name)
         p.add_argument("--target", required=True)
