@@ -219,12 +219,13 @@ fn the_lexer_finds_what_the_tokenizer_of_php_finds() {
         }
     }
     files.sort();
-    let mut child = Command::new("php").args(["-n", "-d", "short_open_tag=1", "-d", "memory_limit=2G", "-r", TOKENS_PHP]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("php is on the machine (or AZL_NO_PHP=1 says it is not)");
+    let mut child = Command::new("php").args(["-d", "short_open_tag=1", "-d", "memory_limit=2G", "-d", "display_errors=stderr", "-r", TOKENS_PHP]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("php is on the machine (or AZL_NO_PHP=1 says it is not)");
     let mut input = child.stdin.take().unwrap();
     let names: String = files.iter().map(|file| format!("{}\n", file.display())).collect();
     let writer = std::thread::spawn(move || input.write_all(names.as_bytes()));
     let output = child.wait_with_output().unwrap();
     writer.join().unwrap().unwrap();
+    assert!(output.status.success(), "the PHP of this machine did not read the files (it needs the extension tokenizer)");
     let theirs = String::from_utf8(output.stdout).unwrap();
     assert_eq!(theirs.lines().count(), files.len());
     let mut wrong = Vec::new();
