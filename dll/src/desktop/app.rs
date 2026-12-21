@@ -379,7 +379,10 @@ impl App {
 
         // Install built-in stderr logger (errors by default, AZ_LOG=off to silence) before window/font work; no-op if host set one.
         #[cfg(feature = "logging")]
-        crate::desktop::logging::init_default_logger(settings.shell.no_color);
+        crate::desktop::logging::init_default_logger(
+            settings.shell.no_color,
+            settings.shell.rust_log.as_ref(),
+        );
         lap("e2e_services_logger", &mut told);
         startup.mark("app_create:e2e_services_logger");
         // What was measured before the logger was there is said now.
