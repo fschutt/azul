@@ -619,8 +619,6 @@ fn pressed(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, press: Press)
     }
 }
 
-/// Starts the install of the ticked apps: the choices go into the config on the worker, the
-/// apps are fetched one after the other.
 /// The channel and auto-update of the wizard hold for every app from here on: the job writes them into the config, and the window
 /// goes on with them too, so that the rows, a check and a second install use what was chosen and not what the start had read.
 pub(crate) fn keep_choices(m: &mut Manager) {
@@ -628,6 +626,8 @@ pub(crate) fn keep_choices(m: &mut Manager) {
     m.updates.set_autoupdate(None, m.wizard.autoupdate());
 }
 
+/// Starts the install of the ticked apps: the choices go into the config on the worker, the
+/// apps are fetched one after the other.
 fn start_install(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) {
     if let Some(pm) = m.wizard.installing_through() {
         let runs = pm.install_runs(&m.wizard.selected());
