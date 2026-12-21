@@ -10,12 +10,12 @@ package = "AzPasswordManager"   # from code: scripts/demo_apps.toml
 dir = "apps/password-manager"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.passwords"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzPasswordManager (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.passwords"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://passwordmanager.azlin.io"   # from code: api.json apps.AzPasswordManager.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -60,7 +60,6 @@ freedesktop = ["Utility", "Security"]   # new (the AzWorkspace table apps/worksp
 kind = "biometric"
 used = true
 used_in = "apps/password-manager/src/jobs.rs:25"   # from code: the first use in the sources
-declared_today = []   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: Info.plist NSFaceIDUsageDescription; USE_BIOMETRIC
 purpose = { en = "Your fingerprint or your face unlocks the vault.", de = "Ihr Fingerabdruck oder Ihr Gesicht entsperrt den Tresor." }   # new
 

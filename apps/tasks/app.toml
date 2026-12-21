@@ -10,12 +10,12 @@ package = "AzTasks"   # from code: scripts/demo_apps.toml
 dir = "apps/tasks"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.tasks"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzTasks (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.tasks"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://tasks.azlin.io"   # from code: api.json apps.AzTasks.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -64,7 +64,6 @@ freedesktop = ["Office", "ProjectManagement"]   # new (the AzWorkspace table app
 kind = "notifications"
 used = true
 used_in = "apps/tasks/src/lib.rs:386"   # from code: the first use in the sources
-declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: POST_NOTIFICATIONS
 purpose = { en = "Reminders for your tasks appear as notifications at the time you set.", de = "Erinnerungen an Ihre Aufgaben erscheinen zur eingestellten Zeit als Benachrichtigungen." }   # new
 

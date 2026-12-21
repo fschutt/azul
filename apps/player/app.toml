@@ -1,0 +1,27 @@
+# apps/player/app.toml: the platform metadata of AzPlayer (doc/app_metadata.md).
+
+schema = 1
+
+[app]
+slug = "player"
+package = "AzPlayer"
+dir = "apps/player"
+ships = false   # in no group of doc/site_map.toml: built, not in a store
+platforms = ["linux", "macos", "windows"]
+bundle_id = "io.azlin.player"
+
+[name]
+en = "Azlin Player"
+de = "Azlin Player"
+
+[short_description]
+en = "A media center for music, pictures and video."
+de = "Ein Mediencenter für Musik, Bilder und Videos."
+
+[keywords]
+en = "player,video,music,pictures,media center"
+de = "Player,Video,Musik,Bilder,Mediencenter"
+
+[category]
+apple_macos = "public.app-category.entertainment"
+freedesktop = ["AudioVideo", "Player"]

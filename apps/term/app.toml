@@ -1,0 +1,27 @@
+# apps/term/app.toml: the platform metadata of AzTerm (doc/app_metadata.md).
+
+schema = 1
+
+[app]
+slug = "term"
+package = "AzTerm"
+dir = "apps/term"
+ships = false   # in no group of doc/site_map.toml: built, not in a store
+platforms = ["linux", "macos", "windows"]
+bundle_id = "io.azlin.term"
+
+[name]
+en = "Azlin Terminal"
+de = "Azlin Terminal"
+
+[short_description]
+en = "A terminal with tabs, 256 and true colors, and search in the output."
+de = "Ein Terminal mit Tabs, 256 und True-Color-Farben und Suche in der Ausgabe."
+
+[keywords]
+en = "terminal,shell,console,command line"
+de = "Terminal,Shell,Konsole,Befehlszeile"
+
+[category]
+apple_macos = "public.app-category.developer-tools"
+freedesktop = ["System", "TerminalEmulator"]
