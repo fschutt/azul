@@ -3330,6 +3330,16 @@ fn scanned(
             s.entries.len()
         );
     }
+    // The item being renamed is gone (deleted elsewhere): its field shows nowhere, and the
+    // keyboard would wait for it.
+    if s.find.is_none()
+        && s
+            .renaming
+            .as_ref()
+            .is_some_and(|r| !s.entries.iter().any(|e| e.key == r.key))
+    {
+        s.renaming = None;
+    }
     // A new folder waiting for its name is scrolled into view (it may sort far down).
     if let Some(key) = s.renaming.as_ref().map(|r| r.key.clone()) {
         ui_view::reveal_item(info, s, &key);
@@ -3600,9 +3610,12 @@ pub(crate) extern "C" fn on_job_done(
                     from,
                     to: to.clone(),
                 });
-                s.selection.set(vec![to]);
-                let prefix = s.prefix().to_string();
-                changed(&mut info, &handle, s, &drive_id, &prefix);
+                // The folder it is in, which need not be the one the window shows by now.
+                let folder = fileops::parent_of(&to);
+                if s.find.is_some() || showing(s, &drive_id, &folder) {
+                    s.selection.set(vec![to]);
+                }
+                changed(&mut info, &handle, s, &drive_id, &folder);
             }
             Err(e) => s.error(
                 Phrase::new("azdrive-rename-failed")
@@ -3622,15 +3635,22 @@ pub(crate) extern "C" fn on_job_done(
                     drive: drive_id.clone(),
                     key: key.clone(),
                 });
-                s.selection.set(vec![key.clone()]);
-                // Explorer: the new item waits for its name.
-                println!("AZDRIVE_RENAMING {key}");
-                s.renaming = Some(Renaming {
-                    text: key::last_segment(&key).to_string(),
-                    key,
-                });
-                let prefix = s.prefix().to_string();
-                changed(&mut info, &handle, s, &drive_id, &prefix);
+                let folder = fileops::parent_of(&key);
+                // Explorer: the new item waits for its name - where it is shown. The window may
+                // have gone to another folder while the drive made it.
+                if showing(s, &drive_id, &folder) {
+                    s.selection.set(vec![key.clone()]);
+                    println!("AZDRIVE_RENAMING {key}");
+                    s.renaming = Some(Renaming {
+                        text: browse::shown_name(
+                            key::last_segment(&key),
+                            key.ends_with('/'),
+                            s.settings.show_extensions,
+                        ),
+                        key,
+                    });
+                }
+                changed(&mut info, &handle, s, &drive_id, &folder);
             }
             Err(e) => s.error(
                 Phrase::new("azdrive-create-failed")

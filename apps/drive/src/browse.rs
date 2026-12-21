@@ -144,13 +144,7 @@ impl Entry {
     /// "File name extensions" is off (a folder keeps its whole name).
     #[must_use]
     pub fn display_name(&self, show_extensions: bool) -> String {
-        if show_extensions || self.is_folder {
-            return self.name.clone();
-        }
-        match extension_of(&self.name) {
-            Some(ext) => self.name[..self.name.len() - ext.len() - 1].to_string(),
-            None => self.name.clone(),
-        }
+        shown_name(&self.name, self.is_folder, show_extensions)
     }
 
     /// The Type column in the window's language: "File folder", "Text Document", "RS File".
@@ -170,6 +164,19 @@ impl Entry {
     #[must_use]
     pub fn is_hidden(&self) -> bool {
         self.name.starts_with('.')
+    }
+}
+
+/// The name `name` as the window shows it: a file's without its extension while extensions are
+/// hidden.
+#[must_use]
+pub fn shown_name(name: &str, is_folder: bool, show_extensions: bool) -> String {
+    if show_extensions || is_folder {
+        return name.to_string();
+    }
+    match extension_of(name) {
+        Some(ext) => name[..name.len() - ext.len() - 1].to_string(),
+        None => name.to_string(),
     }
 }
 

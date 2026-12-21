@@ -109,6 +109,33 @@ pub fn check_name_on(name: &str, system: System) -> Result<(), Text> {
     }
 }
 
+/// The whole name an item called `old` gets from the text typed in its rename field. The field
+/// leaves the extension out while extensions are hidden, so it is put back here - after the text
+/// itself was checked: an emptied field named `report.txt` `.txt`, a hidden file.
+///
+/// # Errors
+///
+/// The sentence, as a message ([`check_name`]).
+pub fn typed_name(
+    old: &str,
+    is_folder: bool,
+    typed: &str,
+    show_extensions: bool,
+) -> Result<String, Text> {
+    let typed = typed.trim();
+    if typed == old {
+        return Ok(old.to_string());
+    }
+    check_name(typed)?;
+    let hidden = browse::extension_of(old).filter(|_| !show_extensions && !is_folder);
+    let name = match hidden {
+        Some(ext) => format!("{typed}.{ext}"),
+        None => typed.to_string(),
+    };
+    check_name(&name)?;
+    Ok(name)
+}
+
 // ==== Plans ====
 
 /// What a transfer does.
@@ -851,6 +878,22 @@ mod tests {
         assert!(check_name("..").is_err());
         let reason = check_name("a|b").unwrap_err();
         assert_eq!(reason.keys(), ["azdrive-name-forbidden-chars"], "{reason}");
+    }
+
+    /// With extensions hidden the rename field holds the name alone: its extension comes back, an
+    /// emptied field is refused (it made `.txt`, which the list hides), and the whole name typed is
+    /// taken as it is (a new text document became `New Text Document.txt.txt`).
+    #[test]
+    fn a_typed_name_gets_the_hidden_extension_back_and_an_empty_one_is_refused() {
+        let hidden = |typed: &str| typed_name("report.txt", false, typed, false);
+        assert_eq!(hidden("summary").unwrap(), "summary.txt");
+        assert_eq!(hidden(" report ").unwrap(), "report.txt");
+        assert_eq!(hidden("report.txt").unwrap(), "report.txt");
+        let why = hidden("  ").unwrap_err();
+        assert_eq!(why.keys(), ["azdrive-name-empty"], "{why}");
+        assert_eq!(typed_name("report.txt", false, "a.md", true).unwrap(), "a.md");
+        assert_eq!(typed_name("v1.2", true, "v1.3", false).unwrap(), "v1.3", "a folder has no extension");
+        assert!(typed_name("report.txt", false, "a/b", false).is_err());
     }
 
     #[test]
