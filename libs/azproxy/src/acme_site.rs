@@ -4,14 +4,16 @@
 //! **The files.** `<state>/acme/account.key` (mode 0600, folder 0700): the account key of the network, the same on every server,
 //! written by `azproxy cert HOST --acme` from the owner's computer; `<state>/acme/account.thumbprint`: its thumbprint, public text.
 //! `sites/HOST/acme.txt`: the settings of the site (the authority's directory, the contact the person typed or `-`, the terms the person
-//! agreed to). A site that has this file is kept by ACME: the proxy asks for its certificate and renews it. `sites/HOST/state/acme.txt`:
+//! agreed to, the proof, further names of the certificate). A site that has this file is kept by ACME: the proxy asks for its certificate
+//! and renews it, until `azproxy acme off HOST` takes the file away ([`leave`]). `sites/HOST/acme-dns.txt`: what writes the record of the
+//! proof over DNS ([`crate::acme_dns`]). `sites/OTHER/tls/from`: the certificate of this site is the one of the host named there. `sites/HOST/state/acme.txt`:
 //! what the last tries found, in the words of the authority. `sites/HOST/state/acme-now`: a request for a certificate now.
 //!
 //! **The answer to the authority (`http-01`).** The authority asks `http://HOST/.well-known/acme-challenge/TOKEN` and may ask any server
 //! of the network, not the one that ordered the certificate. So every server answers every token with `TOKEN.THUMBPRINT`: the
 //! thumbprint is the hash of the PUBLIC account key, the same for all servers, and an answer is only good for the account whose
 //! thumbprint it holds. Nothing is stored for a token. The answer is given for GET on that path only, for a host that is a site of this
-//! proxy with an `acme.txt`, for a token of at most [`acme::TOKEN_MAX`] characters of `A-Z a-z 0-9 - _`; any other token on that path is a
+//! proxy with an `acme.txt` or is named in the one of another site, for a token of at most [`acme::TOKEN_MAX`] characters of `A-Z a-z 0-9 - _`; any other token on that path is a
 //! 404. It holds nothing of the request.
 //!
 //! **When a server asks.** A server asks for a certificate when it has none, when it has one that has run out, when the person said so
@@ -64,6 +66,27 @@ fn broken(what: &str, why: impl Into<String>) -> Failure {
     Failure::config("file-line", format!("{what}: {}", why.into()))
 }
 
+/// How a name is shown to be the person's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    /// The servers answer the authority on port 80 (`http-01`).
+    #[default]
+    Http,
+    /// The server writes a text record in the zone (`dns-01`, [`crate::acme_dns`]).
+    Dns,
+}
+
+impl Way {
+    /// The word of the settings file and of the protocol.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Way::Http => "http-01",
+            Way::Dns => "dns-01",
+        }
+    }
+}
+
 /// What a person says about the authority: written by `azproxy cert --acme`, read at every pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -73,13 +96,17 @@ pub struct Settings {
     pub contact: Option<String>,
     /// The terms of service the person agreed to (their address), when the authority has some.
     pub terms: Option<String>,
+    pub way: Way,
+    /// The names of the certificate besides the host of the site: other hosts, or a wildcard (`*.example.org`, with [`Way::Dns`] only).
+    pub names: Vec<String>,
 }
 
 impl Settings {
     /// The file's text.
     #[must_use]
     pub fn to_text(&self) -> String {
-        format!("{SETTINGS_HEADER}\ndirectory {}\ncontact {}\nterms {}\nchallenge http-01\n", self.directory, self.contact.as_deref().unwrap_or("-"), self.terms.as_deref().unwrap_or("-"))
+        let names = if self.names.is_empty() { String::new() } else { format!("names {}\n", self.names.join(",")) };
+        format!("{SETTINGS_HEADER}\ndirectory {}\ncontact {}\nterms {}\nchallenge {}\n{names}", self.directory, self.contact.as_deref().unwrap_or("-"), self.terms.as_deref().unwrap_or("-"), self.way.word())
     }
 
     /// Reads the file's text.
@@ -94,19 +121,34 @@ impl Settings {
         let optional = |value: &str| (value != "-").then(|| value.to_string());
         let contact = optional(lines.line("contact")?);
         let terms = optional(lines.line("terms")?);
-        if lines.line("challenge")? != "http-01" {
-            return Err(broken(what, "the challenge is http-01"));
-        }
+        let word = lines.line("challenge")?;
+        let way = [Way::Http, Way::Dns].into_iter().find(|way| way.word() == word).ok_or_else(|| broken(what, "the challenge is http-01 or dns-01"))?;
+        let names: Vec<String> = lines.optional("names")?.map(|names| names.split(',').map(str::to_string).collect()).unwrap_or_default();
         lines.end()?;
-        let settings = Settings { directory, contact, terms };
-        settings.to_client().check().map_err(|failure| broken(what, failure.message))?;
+        let settings = Settings { directory, contact, terms, way, names };
+        settings.to_client(0).check().map_err(|failure| broken(what, failure.message))?;
+        settings.check_names().map_err(|failure| broken(what, failure.message))?;
         Ok(settings)
     }
 
-    /// The settings of the client.
+    /// Whether the further names can be in a certificate, and proven the way the settings say.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a name that is none, too many names, or a wildcard without the proof over DNS.
+    pub fn check_names(&self) -> Result<(), Failure> {
+        let Some(first) = self.names.first() else { return Ok(()) };
+        acme::names_of(first, &self.names)?;
+        match self.names.iter().find(|name| self.way == Way::Http && name.starts_with("*.")) {
+            Some(name) => Err(acme::wildcard_needs_dns(name)),
+            None => Ok(()),
+        }
+    }
+
+    /// The settings of the client; `dns_wait` are the seconds between the record and the authority's look.
     #[must_use]
-    pub fn to_client(&self) -> acme::Settings {
-        acme::Settings { directory: self.directory.clone(), email: self.contact.clone(), agree_terms: self.terms.is_some(), dns_wait: 0 }
+    pub fn to_client(&self, dns_wait: u64) -> acme::Settings {
+        acme::Settings { directory: self.directory.clone(), email: self.contact.clone(), agree_terms: self.terms.is_some(), dns_wait }
     }
 
     /// Whether the authority is the staging service of Let's Encrypt: its certificates are good for nothing a browser trusts.
@@ -376,6 +418,48 @@ pub fn last_chance(held: &Held) -> u64 {
     held.not_after.saturating_sub(RETRY_DAYS * DAY).max(held.not_before)
 }
 
+/// The further names of `settings` that no site of `proxy` stands for: with [`Way::Http`] the authority asks `http://NAME/`, and a server
+/// answers for its sites only.
+#[must_use]
+pub fn unanswered(proxy: &Store, settings: &Settings) -> Vec<String> {
+    let sites = proxy.site_names();
+    settings.names.iter().filter(|name| settings.way == Way::Http && !sites.contains(name)).cloned().collect()
+}
+
+/// Takes a site off ACME: the settings, the server that orders, what writes the DNS record, a request that waits and what the last tries
+/// found go; the certificate in place stays and serves until it ends. Whether the site was kept by ACME.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn leave(site: &Store) -> Result<bool, Failure> {
+    let was = site.acme_file().is_file();
+    // The settings go first: a pass of the renewer that comes between finds a site that is not kept by ACME.
+    for path in [site.acme_file(), crate::acme_dns::file(site), site.acme_orderer_file(), site.acme_now_file(), site.acme_hold_file(), site.acme_state_file()] {
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&path.display().to_string(), &error)),
+            _ => {}
+        }
+    }
+    Ok(was)
+}
+
+/// The file that says whose certificate this site has: the text is the host whose certificate names this one too.
+#[must_use]
+pub fn from_file(site: &Store) -> PathBuf {
+    site.tls_dir().join("from")
+}
+
+/// The host whose certificate this site has, when it came from another site of this proxy that is kept by ACME still, with the store of
+/// that site.
+#[must_use]
+pub fn provider_of(site: &Store) -> Option<(String, Store)> {
+    let text = Store::read_text(&from_file(site)).ok()?;
+    let host = text.trim().to_string();
+    let provider = Store::new(site.proxy_root()).site(&host).ok()?;
+    provider.acme_file().is_file().then_some((host, provider))
+}
+
 /// The name of the server that orders the certificate of this site, when it is not this server: the text of `sites/HOST/acme-orderer`.
 /// `None` for a site that has no such file (this server orders for itself), and for a file that is not a name.
 #[must_use]
@@ -564,6 +648,8 @@ pub struct Responder {
 /// The longest thumbprint file that is read, and the length of a thumbprint (SHA-256 in base64url).
 const THUMBPRINT_FILE_MAX: u64 = 128;
 const THUMBPRINT_LEN: usize = 43;
+/// The most site folders that are looked at for a further name (a proxy has 256 sites at most).
+const NAMED_SITES_MAX: usize = 512;
 
 impl Responder {
     #[must_use]
@@ -571,11 +657,22 @@ impl Responder {
         Responder { acme_dir: proxy.acme_dir(), sites_dir: proxy.sites_dir() }
     }
 
-    /// `TOKEN.THUMBPRINT` for a host that is a site of this proxy with an `acme.txt`; `None` for any other host, and when the proxy has
-    /// no account key (no thumbprint file). The token is not stored and not looked at beyond its characters.
+    /// Whether the settings of another site name `host` as a further name of their certificate (the caller asks for hosts that are sites
+    /// only, so a stranger cannot make a server read these files with names that he makes up).
+    fn named_by_another(&self, host: &str) -> bool {
+        let entries = std::fs::read_dir(&self.sites_dir).into_iter().flatten().flatten().take(NAMED_SITES_MAX);
+        entries
+            .filter_map(|entry| Store::read_text(&entry.path().join("acme.txt")).ok())
+            .filter_map(|text| Settings::parse(&text).ok())
+            .any(|settings| settings.way == Way::Http && settings.names.iter().any(|name| name == host))
+    }
+
+    /// `TOKEN.THUMBPRINT` for a host that is a site of this proxy with an `acme.txt`, or a name in the one of another site; `None` for any
+    /// other host, and when the proxy has no account key (no thumbprint file). The token is not stored and not looked at beyond its
+    /// characters.
     #[must_use]
     pub fn answer(&self, host: &str, token: &str) -> Option<String> {
-        if !crate::store::valid_site_name(host) || !self.sites_dir.join(host).join("acme.txt").is_file() {
+        if !crate::store::valid_site_name(host) || !(self.sites_dir.join(host).join("acme.txt").is_file() || self.named_by_another(host)) {
             return None;
         }
         let path = format!("{PATH_PREFIX}{token}");
@@ -610,6 +707,11 @@ pub fn held_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Opti
 #[must_use]
 pub fn short_of_site(site: &Store, now: u64) -> Option<(String, bool)> {
     let host = site.site_name()?;
+    if !site.acme_file().is_file() {
+        let (provider, store) = provider_of(site)?;
+        let (words, failing) = short_of_site(&store, now)?;
+        return Some((format!("comes with {provider}{}", if failing { format!(" ({words})") } else { String::new() }), failing));
+    }
     Settings::load(site).ok()?;
     let state = State::load(site);
     let held = held_of_site(site, &host, &Limits::default(), now);
@@ -635,11 +737,16 @@ pub fn short(now: u64, held: Option<&Held>, state: &State) -> (String, bool) {
     }
 }
 
-/// The sentence of the note for a site, when the site is kept by ACME and has a certificate in use or none: `None` for a site without
-/// `acme.txt`. This is what `azproxy status` shows on the line `cert note`.
+/// The sentence of the note for a site, when the site is kept by ACME and has a certificate in use or none, or has the certificate of
+/// another site that is: `None` for every other site. This is what `azproxy status` shows on the line `cert note`.
 #[must_use]
 pub fn note_of_site(site: &Store, limits: &Limits, now: u64, held: Option<&Held>) -> Option<String> {
     let host = site.site_name()?;
+    if !site.acme_file().is_file() {
+        let (provider, _) = provider_of(site)?;
+        let held = held.filter(|held| now < held.not_after)?;
+        return Some(format!("{} left, serving. It is the certificate of {provider}, which names this host too and is renewed there.", days(held.not_after.saturating_sub(now) / DAY)));
+    }
     let settings = Settings::load(site).ok()?;
     let state = State::load(site);
     Some(note_with(&seed_of(site, &host), now, held, &state, &settings, limits, orderer_of_site(site).as_deref()))

@@ -30,7 +30,7 @@ use crate::{
 
 /// The version of the azproxy program that the packager belongs to (`min_azproxy` of a folder is checked against it). Every program
 /// that packs, the command line and AzDrive, passes this one, so that one folder gives one file whichever of them packs it.
-pub const AZPROXY_VERSION: &str = "0.2.0";
+pub const AZPROXY_VERSION: &str = "0.3.0";
 
 /// A file of fewer bytes than this gets no variant: the headers cost more than the bytes save.
 pub const VARIANT_MIN_BYTES: u64 = 512;

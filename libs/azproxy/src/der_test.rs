@@ -164,6 +164,8 @@ fn a_time_is_written_for_the_person_and_read_from_rfc_3339() {
     assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
     assert_eq!(utc_text(1_767_225_600), "2026-01-01 00:00 UTC");
     assert_eq!(utc_text(1_770_031_200), "2026-02-02 11:20 UTC");
+    assert_eq!(utc_time(1_770_031_205).as_deref(), Some("260202112005Z"));
+    assert_eq!((utc_time(2_524_607_999).as_deref(), utc_time(2_524_608_000)), (Some("491231235959Z"), None), "a UTCTime ends with the year 2049");
     assert_eq!(rfc3339("1970-01-01T00:00:00Z"), Some(0));
     assert_eq!(rfc3339("2026-01-01T00:00:00Z"), Some(1_767_225_600));
     assert_eq!(rfc3339("2026-01-01T00:00:00.123456Z"), Some(1_767_225_600));

@@ -216,32 +216,113 @@ fn words(template: &str) -> Vec<String> {
         .collect()
 }
 
-/// The hard deny rule a template breaks, as (code, reason).
-fn hard_rule(template: &str) -> Option<(&'static str, &'static str)> {
-    static WORDS: [(&str, &str); 7] = [
-        ("DROP", "DROP"),
-        ("GRANT", "GRANT"),
-        ("REVOKE", "REVOKE"),
-        ("ALTER", "ALTER"),
-        ("LOAD_FILE", "LOAD_FILE"),
-        ("SLEEP", "SLEEP"),
-        ("BENCHMARK", "BENCHMARK"),
-    ];
-    static PAIRS: [(&str, &str, &str); 4] = [("CREATE", "USER", "CREATE USER"), ("INTO", "OUTFILE", "INTO OUTFILE"), ("INTO", "DUMPFILE", "INTO DUMPFILE"), ("LOAD", "DATA", "LOAD DATA")];
-    static SCHEMAS: [&str; 3] = ["INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA", "MYSQL"];
-    let words = words(template);
-    for word in &words {
-        if let Some((_, reason)) = WORDS.iter().find(|(banned, _)| word == banned) {
-            return Some(("AZ_DENIED_HARD", reason));
+/// One token of a template, as the hard rules read it: a name or a keyword in upper case (quoted or not), a dot, or anything else.
+#[derive(Debug, PartialEq, Eq)]
+enum Token {
+    Word { text: String, quoted: bool },
+    Dot,
+    Other,
+}
+
+fn tokens(template: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
         }
-        let schema = word.split('.').next().unwrap_or("");
-        if SCHEMAS.contains(&schema) && (word.contains('.') || schema != "MYSQL") {
-            return Some(("AZ_DENIED_SCHEMA", "a system schema"));
+        if c == '`' || c == '"' {
+            let mut text = String::new();
+            for inner in chars.by_ref() {
+                if inner == c {
+                    break;
+                }
+                text.push(inner.to_ascii_uppercase());
+            }
+            out.push(Token::Word { text, quoted: true });
+        } else if c.is_alphanumeric() || c == '_' || c == '$' {
+            let mut text = c.to_ascii_uppercase().to_string();
+            while let Some(next) = chars.next_if(|next| next.is_alphanumeric() || *next == '_' || *next == '$') {
+                text.push(next.to_ascii_uppercase());
+            }
+            out.push(Token::Word { text, quoted: false });
+        } else if c == '.' {
+            out.push(Token::Dot);
+        } else {
+            out.push(Token::Other);
         }
     }
-    for pair in words.windows(2) {
-        if let Some((_, _, reason)) = PAIRS.iter().find(|(first, second, _)| pair[0] == *first && pair[1] == *second) {
+    out
+}
+
+/// The hard deny rule a template breaks, as (code, reason). The rules read tokens, so spaces, quotes and letter case around a name change
+/// nothing.
+#[must_use]
+pub fn hard_rule(template: &str) -> Option<(&'static str, &'static str)> {
+    // Statements that no visitor's browser runs, by their first word.
+    static FIRST: [(&str, &str); 22] = [
+        ("TRUNCATE", "TRUNCATE"),
+        ("RENAME", "RENAME"),
+        ("SHUTDOWN", "SHUTDOWN"),
+        ("KILL", "KILL"),
+        ("INSTALL", "INSTALL"),
+        ("UNINSTALL", "UNINSTALL"),
+        ("LOAD", "LOAD"),
+        ("CALL", "CALL"),
+        ("DO", "DO"),
+        ("HANDLER", "HANDLER"),
+        ("FLUSH", "FLUSH"),
+        ("RESET", "RESET"),
+        ("PURGE", "PURGE"),
+        ("CHANGE", "CHANGE"),
+        ("PREPARE", "PREPARE"),
+        ("EXECUTE", "EXECUTE"),
+        ("BEGIN", "a transaction"),
+        ("START", "a transaction"),
+        ("COMMIT", "a transaction"),
+        ("ROLLBACK", "a transaction"),
+        ("LOCK", "LOCK"),
+        ("XA", "a transaction"),
+    ];
+    // Keywords and functions that are refused wherever they stand.
+    static ANYWHERE: [(&str, &str); 9] = [("DROP", "DROP"), ("GRANT", "GRANT"), ("REVOKE", "REVOKE"), ("ALTER", "ALTER"), ("LOAD_FILE", "LOAD_FILE"), ("SLEEP", "SLEEP"), ("BENCHMARK", "BENCHMARK"), ("GET_LOCK", "GET_LOCK"), ("RELEASE_ALL_LOCKS", "RELEASE_ALL_LOCKS")];
+    static PAIRS: [(&str, &str, &str); 2] = [("INTO", "OUTFILE", "INTO OUTFILE"), ("INTO", "DUMPFILE", "INTO DUMPFILE")];
+    static MADE: [(&str, &str); 8] = [("USER", "CREATE USER"), ("ROLE", "CREATE ROLE"), ("FUNCTION", "CREATE FUNCTION"), ("PROCEDURE", "CREATE PROCEDURE"), ("TRIGGER", "CREATE TRIGGER"), ("EVENT", "CREATE EVENT"), ("SERVER", "CREATE SERVER"), ("PACKAGE", "CREATE PACKAGE")];
+    static SCHEMAS: [&str; 4] = ["INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA", "MYSQL", "SYS"];
+    let tokens = tokens(template);
+    let word = |at: usize| match tokens.get(at) {
+        Some(Token::Word { text, quoted: false }) => Some(text.as_str()),
+        _ => None,
+    };
+    if let Some((_, reason)) = word(0).and_then(|first| FIRST.iter().find(|(banned, _)| first == *banned)) {
+        return Some(("AZ_DENIED_HARD", reason));
+    }
+    for (at, token) in tokens.iter().enumerate() {
+        let Token::Word { text, quoted } = token else { continue };
+        let before_dot = tokens.get(at + 1) == Some(&Token::Dot);
+        let after_dot = at > 0 && tokens[at - 1] == Token::Dot;
+        if !after_dot && SCHEMAS.contains(&text.as_str()) && (before_dot || text == "INFORMATION_SCHEMA" || text == "PERFORMANCE_SCHEMA") {
+            return Some(("AZ_DENIED_SCHEMA", "a system schema"));
+        }
+        if *quoted || after_dot {
+            continue;
+        }
+        if let Some((_, reason)) = ANYWHERE.iter().find(|(banned, _)| text == banned) {
             return Some(("AZ_DENIED_HARD", reason));
+        }
+        if let Some((_, _, reason)) = PAIRS.iter().find(|(first, second, _)| text == first && word(at + 1) == Some(*second)) {
+            return Some(("AZ_DENIED_HARD", reason));
+        }
+    }
+    if word(0) == Some("CREATE") {
+        // `CREATE OR REPLACE DEFINER = x AGGREGATE FUNCTION ...`: what is made is the first of these words.
+        for text in (1..tokens.len()).filter_map(word) {
+            if ["TABLE", "VIEW", "INDEX", "DATABASE", "SCHEMA", "SEQUENCE"].contains(&text) {
+                break;
+            }
+            if let Some((_, reason)) = MADE.iter().find(|(banned, _)| text == *banned) {
+                return Some(("AZ_DENIED_HARD", reason));
+            }
         }
     }
     None

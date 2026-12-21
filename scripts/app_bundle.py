@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""app_bundle.py: packs a built program of an Azlin app with its identity (id, names, icon, permission texts of app.toml).
+
+    app_bundle.py macos <app> <program> <out dir> [--lib libazul.dylib ...]     <out>/<Name>.app, signed ad hoc
+    app_bundle.py macos-files <app> <X.app/Contents>                            only Info.plist, the names and the icon (azul-doc bundle macos)
+    app_bundle.py linux <app> <out dir>                                         <out>/share: desktop file, metainfo, icons
+    app_bundle.py windows <app> <out.res>                                       the icon and the version resource, for the linker
+
+<app> is the package, the slug or the folder of the app (AzNotes, notes, apps/notes). The pictures are drawn on this computer, or read
+from the folder AZ_APP_ICONS names (scripts/app_icons.py). A missing icon is an error and nothing is written.
+Standard library only.
+"""
+import argparse
+import gzip
+import os
+import pathlib
+import plistlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import app_icons  # noqa: E402
+import app_meta  # noqa: E402
+
+ROOT = HERE.parent
+
+
+def release_version():
+    """AZUL_VERSION of rust.yml's env: the one version of the release and so of every app."""
+    text = (ROOT / ".github" / "workflows" / "rust.yml").read_text(encoding="utf-8")
+    found = re.search(r'(?m)^  AZUL_VERSION:\s*"([^"]+)"', text)
+    return found.group(1) if found else "0.0.0"
+
+
+def made_icons():
+    return os.environ.get("AZ_APP_ICONS") or None
+
+
+# ---------------------------------------------------------------------------------------------
+# macOS
+# ---------------------------------------------------------------------------------------------
+def macos_files(meta, contents, icon, version="", build="1", deployment_target=""):
+    """What says who the app is in <X.app>/Contents: Info.plist, PkgInfo, the icon and the names of every language."""
+    contents = pathlib.Path(contents)
+    plist = app_meta.macos_plist(meta, version or release_version(), build, "AppIcon", deployment_target)
+    app_meta.write(contents, {"Info.plist": plistlib.dumps(plist, fmt=plistlib.FMT_XML), "PkgInfo": "APPL????"})
+    app_icons.write_files(str(contents / "Resources"), icon)
+    app_meta.write(contents / "Resources", {f"{lang}.lproj/InfoPlist.strings": app_meta.info_strings(meta, "macos", lang) for lang in meta.langs})
+
+
+def macos_app(meta, program, out, libs=(), version="", build="1", deployment_target="", icons=None, sign=True):
+    """<out>/<Name>.app with the program, the libraries `libs` [(file, name)] next to it, Info.plist, the icon and the names of every language."""
+    icon = app_icons.icon_files(meta, "macos", icons or made_icons())      # first: without an icon there is no app
+    codesign = shutil.which("codesign") if sign else None
+    if sign and not codesign:
+        raise app_meta.MetaError("codesign is not here: a macOS app is packed on a Mac")
+    app = pathlib.Path(out) / f"{meta.name()}.app"
+    if app.exists():
+        shutil.rmtree(app)
+    contents = app / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    macos_files(meta, contents, icon, version, build, deployment_target)
+    copied = []
+    for source, name in libs:
+        copied.append(contents / "MacOS" / name)
+        shutil.copyfile(source, copied[-1])
+    copied.append(contents / "MacOS" / meta.package)
+    shutil.copyfile(program, copied[-1])
+    for path in copied:
+        path.chmod(0o755)
+    if codesign:
+        # inside out: the signature of the bundle seals the ones of the libraries
+        for target in [*copied[:-1], app]:
+            subprocess.run([codesign, "--force", "--sign", "-", str(target)], check=True, capture_output=True)
+        subprocess.run([codesign, "--verify", "--strict", str(app)], check=True, capture_output=True)
+    return app
+
+
+def pack_app(app, dst):
+    """The .app as a .tar.gz, the same bytes for the same files: one file, with the modes a folder loses in an artifact store."""
+
+    app = pathlib.Path(app)
+    with open(dst, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0) as zipped, \
+            tarfile.open(fileobj=zipped, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for path in [app, *sorted(app.rglob("*"))]:
+            info = tar.gettarinfo(str(path), arcname=path.relative_to(app.parent).as_posix())
+            info.mtime = info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            if info.isreg():
+                with open(path, "rb") as fh:
+                    tar.addfile(info, fh)
+            else:
+                tar.addfile(info)
+
+
+# ---------------------------------------------------------------------------------------------
+# Linux
+# ---------------------------------------------------------------------------------------------
+def linux_files(meta, program, version="", icons=None):
+    """{path under the prefix: bytes}: the desktop file, the metainfo and the icons, all named by the id."""
+    texts = app_meta.linux_files(meta, program, version)
+    return {**{k: v.encode("utf-8") for k, v in texts.items()}, **app_icons.icon_files(meta, "linux", icons or made_icons())}
+
+
+# ---------------------------------------------------------------------------------------------
+# Windows
+# ---------------------------------------------------------------------------------------------
+LANG_IDS = {"en": 0x0409, "de": 0x0407}
+RT_ICON, RT_GROUP_ICON, RT_VERSION = 3, 14, 16
+
+
+def pad4(data):
+    return data + b"\0" * (-len(data) % 4)
+
+
+def res_entry(kind, name, lang, data):
+    """One resource of a .res file: type and name as numbers."""
+    head = struct.pack("<HHHH", 0xFFFF, kind, 0xFFFF, name) + struct.pack("<IHHII", 0, 0x1030, lang, 0, 0)
+    return struct.pack("<II", len(data), 8 + len(head)) + head + pad4(data)
+
+
+def version_node(key, value=b"", children=(), text=False):
+    """A block of VS_VERSIONINFO: length, value length (in characters for a text), type, the key and what is in it, each on 4 bytes."""
+    head = pad4(b"\0" * 6 + key.encode("utf-16-le") + b"\0\0")
+    body = head + value
+    for child in children:
+        body = pad4(body) + child
+    return struct.pack("<HHH", len(body), len(value) // 2 if text else len(value), 1 if text else 0) + body[6:]
+
+
+def version_info(meta, lang, version, build):
+    parts = [min(int(p), 0xFFFF) for p in re.findall(r"\d+", version)[:3]] + [min(int(build), 0xFFFF)]
+    while len(parts) < 4:
+        parts.insert(-1, 0)
+    high, low = parts[0] << 16 | parts[1], parts[2] << 16 | parts[3]
+    fixed = struct.pack("<13I", 0xFEEF04BD, 0x10000, high, low, high, low, 0x3F, 0, 0x40004, 1, 0, 0, 0)
+    rows = {"CompanyName": meta.common["developer"]["name"], "FileDescription": meta.name(lang), "FileVersion": version,
+            "InternalName": meta.id, "LegalCopyright": meta.common["developer"]["copyright"], "OriginalFilename": meta.package + ".exe",
+            "ProductName": meta.name(lang), "ProductVersion": version}
+    strings = [version_node(k, v.encode("utf-16-le") + b"\0\0", text=True) for k, v in rows.items()]
+    code = LANG_IDS[lang]
+    table = version_node("StringFileInfo", children=[version_node(f"{code:04x}04b0", children=strings, text=True)], text=True)
+    trans = version_node("VarFileInfo", children=[version_node("Translation", struct.pack("<HH", code, 1200))], text=True)
+    return version_node("VS_VERSION_INFO", fixed, [table, trans])
+
+
+def windows_res(meta, version="", build="1", icons=None):
+    """A .res file: the icon as resource 1 (Explorer, the taskbar and the engine's windows take it) and the version in each language."""
+    ico = app_icons.icon_files(meta, "windows", icons or made_icons())["app.ico"]
+    count = struct.unpack("<HHH", ico[:6])[2]
+    out = struct.pack("<II", 0, 32) + struct.pack("<HHHH", 0xFFFF, 0, 0xFFFF, 0) + b"\0" * 16      # the empty entry that marks a 32 bit .res
+    group = struct.pack("<HHH", 0, 1, count)
+    for i in range(count):
+        row = ico[6 + 16 * i:22 + 16 * i]
+        size, at = struct.unpack("<II", row[8:])
+        out += res_entry(RT_ICON, i + 1, LANG_IDS["en"], ico[at:at + size])
+        group += row[:12] + struct.pack("<H", i + 1)
+    out += res_entry(RT_GROUP_ICON, 1, LANG_IDS["en"], group)
+    for lang in meta.langs:
+        out += res_entry(RT_VERSION, 1, LANG_IDS[lang], version_info(meta, lang, version or release_version(), build))
+    return out
+
+
+def windows_link_args(res):
+    """The linker settings of a release program on Windows: no console window opens with it, and it carries its icon and version. A program
+    that is used from a terminal writes to that terminal (libs/start-mode takes the console of the process that started it)."""
+    return ["-C", "link-arg=/SUBSYSTEM:WINDOWS", "-C", "link-arg=/ENTRY:mainCRTStartup", "-C", f"link-arg={res}"]
+
+
+# ---------------------------------------------------------------------------------------------
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="system", required=True)
+    for system in ("macos", "macos-files", "linux", "windows"):
+        p = sub.add_parser(system)
+        p.add_argument("app")
+        if system == "macos":
+            p.add_argument("program")
+            p.add_argument("--lib", action="append", default=[])
+        p.add_argument("out")
+        p.add_argument("--version", default="")
+        p.add_argument("--build", default="1")
+    args = ap.parse_args(argv)
+    try:
+        meta = app_meta.find(args.app)
+        if args.system == "macos":
+            print(macos_app(meta, args.program, args.out, [(f, pathlib.Path(f).name) for f in args.lib], args.version, args.build))
+        elif args.system == "macos-files":
+            macos_files(meta, args.out, app_icons.icon_files(meta, "macos", made_icons()), args.version, args.build)
+        elif args.system == "linux":
+            app_icons.write_files(args.out, linux_files(meta, None, args.version))
+        else:
+            pathlib.Path(args.out).write_bytes(windows_res(meta, args.version, args.build))
+    except (app_meta.MetaError, app_icons.IconError, OSError, subprocess.CalledProcessError) as e:
+        detail = getattr(e, "stderr", b"") or b""
+        print(f"app_bundle: {e} {detail.decode('utf-8', 'replace')}".strip(), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

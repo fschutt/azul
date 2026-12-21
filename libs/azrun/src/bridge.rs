@@ -15,7 +15,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::IpAddr,
     os::unix::{
-        fs::{chown, DirBuilderExt, PermissionsExt},
+        fs::{chown, DirBuilderExt, MetadataExt, PermissionsExt},
         net::UnixStream,
     },
     path::{Path, PathBuf},
@@ -56,8 +56,61 @@ fn plain_components(path: &str) -> Result<Vec<&str>, String> {
     Ok(parts)
 }
 
+/// Gives the files the runner reads (`sdt.toml`, `tree/`, the folder of the version) the group and the modes that [`materialize`] gives
+/// them, where they are not so any more: a change of the owner of the whole folder of the proxy, or a copy from a backup, takes the group
+/// away while `tree.done` still stands. What is as wanted is left alone. A link is never followed. Returns how many were set.
+///
+/// # Errors
+///
+/// A sentence for a file that cannot be read or set.
+pub fn heal_shares(version_dir: &Path, group: u32) -> Result<usize, String> {
+    let mut healed = 0usize;
+    let mut look = |path: &Path, meta: &fs::Metadata| -> Result<(), String> {
+        let mode = if meta.is_dir() { 0o750 } else { 0o640 };
+        if meta.gid() == group && meta.permissions().mode() & 0o777 == mode {
+            return Ok(());
+        }
+        chown(path, None, Some(group)).map_err(|error| format!("{}: the group cannot be set: {error}", path.display()))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| format!("{}: {error}", path.display()))?;
+        healed += 1;
+        Ok(())
+    };
+    let meta_file = version_dir.join("sdt.toml");
+    if let Ok(meta) = fs::symlink_metadata(&meta_file) {
+        if meta.is_file() {
+            look(&meta_file, &meta)?;
+        }
+    }
+    let tree = version_dir.join("tree");
+    let meta = fs::symlink_metadata(&tree).map_err(|error| format!("{}: {error}", tree.display()))?;
+    look(&tree, &meta)?;
+    let mut pending = vec![tree];
+    let mut seen = 0usize;
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder).map_err(|error| format!("{}: {error}", folder.display()))? {
+            let entry = entry.map_err(|error| format!("{}: {error}", folder.display()))?;
+            seen += 1;
+            if seen > MAX_FILES * 2 {
+                return Err(format!("{} has more than {} entries", version_dir.display(), MAX_FILES * 2));
+            }
+            // `DirEntry::metadata` does not follow a link.
+            let meta = entry.metadata().map_err(|error| format!("{}: {error}", entry.path().display()))?;
+            if meta.is_dir() {
+                look(&entry.path(), &meta)?;
+                pending.push(entry.path());
+            } else if meta.is_file() {
+                look(&entry.path(), &meta)?;
+            }
+        }
+    }
+    let meta = fs::metadata(version_dir).map_err(|error| format!("{}: {error}", version_dir.display()))?;
+    look(version_dir, &meta)?;
+    Ok(healed)
+}
+
 /// Makes `tree/` of a version folder from the decoded files `f/N`: `names` are the entries of `[files]` that start with `files`, in
-/// the order of the table, so the N-th name is the file `f/N`. A folder that has its tree already is left as it is. With `group` the
+/// the order of the table, so the N-th name is the file `f/N`. A folder that has its tree already keeps it, and with `group` its files are
+/// looked at ([`heal_shares`]). With `group` the
 /// folders get mode 0750 and the files 0640 in that group. Returns the number of files.
 ///
 /// # Errors
@@ -67,6 +120,9 @@ pub fn materialize(version_dir: &Path, names: &[String], group: Option<u32>) -> 
     let tree = version_dir.join("tree");
     let done = version_dir.join(DONE_FILE);
     if tree.is_dir() && done.is_file() {
+        if let Some(group) = group {
+            heal_shares(version_dir, group)?;
+        }
         return Ok(names.len());
     }
     if names.len() > MAX_FILES {

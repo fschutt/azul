@@ -163,49 +163,6 @@ docker = true
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 needs = ["a network connection for the map tiles"]
-[app.android]
-permissions = ["android.permission.ACCESS_FINE_LOCATION"]
-[app.ios.usage]
-NSLocationWhenInUseUsageDescription = "AzMaps shows where you are on the map while the app is open."
-
-# What AzMaps opens ("Open with" and links; src/lib.rs `on_open`): the place files it imports (GPX, KML, KMZ, GeoJSON: viewers, it reads the
-# working copy into its saved lists and writes nothing back) and geo: links (a place on the map). CSV is not declared (a generic type: AzMaps
-# would claim every spreadsheet), nor the unpacked Google Takeout folder (a folder, the import dialog's), nor https map links (the browser's).
-# None of these types is the system's own, so each has a uti_conforms_to (an imported type declaration on iOS).
-[[app.documents]]
-name = "GPX track or places"
-role = "viewer"
-extensions = ["gpx"]
-mime = ["application/gpx+xml"]
-uti = "com.topografix.gpx"
-uti_conforms_to = ["public.xml"]
-
-[[app.documents]]
-name = "KML places"
-role = "viewer"
-extensions = ["kml"]
-mime = ["application/vnd.google-earth.kml+xml"]
-uti = "com.google.earth.kml"
-uti_conforms_to = ["public.xml"]
-
-[[app.documents]]
-name = "KMZ places"
-role = "viewer"
-extensions = ["kmz"]
-mime = ["application/vnd.google-earth.kmz"]
-uti = "com.google.earth.kmz"
-uti_conforms_to = ["public.zip-archive"]
-
-[[app.documents]]
-name = "GeoJSON places"
-role = "viewer"
-extensions = ["geojson"]
-mime = ["application/geo+json", "application/vnd.geo+json"]
-uti = "org.geojson.geojson"
-uti_conforms_to = ["public.json"]
-
-[app.links]
-schemes = ["geo"]
 
 [[app]]
 package = "AzPaint"
@@ -234,29 +191,6 @@ mobile_lib = "mobile-iroh"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 e2e_lib = "mobile-e2e-iroh"
 needs = ["a meeting server (the `meet` worker) to start or join a meeting"]
-[app.android]
-# The camera and the microphone, and what iroh's local discovery needs beside the multicast permission the Android template declares for
-# every app (CHANGE_WIFI_MULTICAST_STATE: the engine takes a WifiManager.MulticastLock): the same as AzCompanion lists.
-permissions = ["android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.ACCESS_WIFI_STATE"]
-[app.ios]
-# build-ios.sh writes NSLocalNetworkUsageDescription and NSBonjourServices = [_irohv1._udp] from this text: without them iOS silently drops
-# the local-network traffic of the app and the call goes through the relay only (the Simulator does not show the prompt: TN3179).
-local_network = "AzMeet finds the other people of a meeting on your Wi-Fi to connect to them directly."
-[app.ios.strings.de]
-NSLocalNetworkUsageDescription = "AzMeet findet die anderen Teilnehmer eines Meetings im WLAN, um direkte Verbindungen zu ihnen aufzubauen."
-[app.ios.usage]
-# iOS refuses the camera and the microphone without the text that says why (the engine refuses to start them and names the key):
-# these texts are the ones of the Android permissions above, in the words of the prompt. build-ios.sh writes them (AZ_IOS_USAGE).
-NSCameraUsageDescription = "AzMeet shows your camera to the other people in the meeting."
-NSMicrophoneUsageDescription = "AzMeet sends your voice to the other people in the meeting."
-
-# What AzMeet opens: the links of a room (azlin://meet/<room>#<secret>) in a mail, a message or an invitation of AzCalendar. The scheme is
-# shared with the other Azlin apps (azlin://drive/...): `hosts` narrows Android's filter to the `meet` host, and on iOS (no host filter for a
-# custom scheme) the open handler (apps/meet/src/share.rs `room_link_of`) leaves the other hosts alone. AzMeet opens no files: a
-# chat has no attachments yet, so there is no document type.
-[app.links]
-schemes = ["azlin"]
-hosts = ["meet"]
 
 [[app]]
 package = "AzChat"
@@ -271,22 +205,6 @@ mobile_lib = "mobile-iroh"
 e2e = true   # the QA variants too: the scenario files and the audit pictures of the phone and the desktop layouts (artifacts, never shipped)
 e2e_lib = "mobile-e2e-iroh"
 needs = ["a meeting server (the `meet` worker) to introduce the devices of a conversation"]
-[app.android]
-# What iroh's local discovery needs beside the multicast permission the Android template declares for every app.
-permissions = ["android.permission.ACCESS_WIFI_STATE"]
-[app.ios]
-# build-ios.sh writes NSLocalNetworkUsageDescription and NSBonjourServices = [_irohv1._udp] from this text: without them iOS silently drops
-# the local-network traffic of the app and the messages go through the relay only.
-local_network = "AzChat finds the other devices of a conversation on your Wi-Fi to send messages to them directly."
-[app.ios.strings.de]
-NSLocalNetworkUsageDescription = "AzChat findet die anderen Geräte einer Unterhaltung im WLAN, um Nachrichten direkt an sie zu senden."
-
-# What AzChat opens: the links of a conversation (azlin://chat/<room>#<secret>) in a mail, a message or an invitation. The scheme is shared
-# with the other Azlin apps (azlin://meet/..., azlin://drive/...): `hosts` narrows Android's filter to the `chat` host, and on iOS (no host
-# filter for a custom scheme) the open handler leaves the other hosts alone.
-[app.links]
-schemes = ["azlin"]
-hosts = ["chat"]
 
 [[app]]
 package = "AzWriter"
@@ -300,77 +218,18 @@ docker = true
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
-# What AzWriter opens ("Open with", "Share to"): the two kinds of file its import reads into a document of its own. Viewer types: the app reads
-# a COPY of the file and keeps the document in its own folder (writer/<id>.md), it never writes back into the origin, so it does not claim to
-# edit the file. (Plain text is left out: the import dialog does not offer it either.)
-[[app.documents]]
-name = "Markdown document"
-role = "viewer"
-extensions = ["md", "markdown"]
-mime = ["text/markdown"]
-uti = "net.daringfireball.markdown"
-
-[[app.documents]]
-name = "Word document"
-role = "viewer"
-extensions = ["docx"]
-mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
-uti = "org.openxmlformats.wordprocessingml.document"
-
-[[app.documents]]
-name = "Word 97 document"
-role = "viewer"
-extensions = ["doc", "dot"]
-mime = ["application/msword"]
-uti = "com.microsoft.word.doc"
-
-[[app.documents]]
-name = "Word document with macros"
-role = "viewer"
-extensions = ["docm"]
-mime = ["application/vnd.ms-word.document.macroEnabled.12"]
-uti = "org.openxmlformats.wordprocessingml.document.macroenabled"
-
-[[app.documents]]
-name = "Word template"
-role = "viewer"
-extensions = ["dotx"]
-mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.template"]
-uti = "org.openxmlformats.wordprocessingml.template"
-
-[[app.documents]]
-name = "Word template with macros"
-role = "viewer"
-extensions = ["dotm"]
-mime = ["application/vnd.ms-word.template.macroEnabled.12"]
-uti = "org.openxmlformats.wordprocessingml.template.macroenabled"
-
-[[app.documents]]
-name = "OpenDocument text"
-role = "viewer"
-extensions = ["odt"]
-mime = ["application/vnd.oasis.opendocument.text"]
-uti = "org.oasis-open.opendocument.text"
-
-[[app.documents]]
-name = "OpenDocument text template"
-role = "viewer"
-extensions = ["ott"]
-mime = ["application/vnd.oasis.opendocument.text-template"]
-
 [[app]]
 package = "AzCompanion"
 cargo_package = "azlin-companion"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
 dir = "apps/companion"
-name = "AzReview Companion"
+name = "AzReview Companion"   # the label of the website (doc/src/docgen/apps.rs); `check` holds it to the name in app.toml
 description = "the phone remote control of AzReview: pan and zoom the review from your phone"
 # Desktop and phone, like every app that has both (the owner, 2026-12-08: "for consistency we should ship desktop + mobile always"). The
 # desktop build is the same phone-first app in a resizable window (no safe area, the iOS look of the chrome); the macOS simulator window
 # (companion_sim) stays a development tool, never a demo and never built here.
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
-bundle_id = "com.azul.azreview_companion"
 mobile_lib = "mobile-iroh"
 # azul.iroh through the link crate (libs/review-link, feature `azul`), not in the app's own sources: the check reads only those,
 # so the app says it (an app that uses the iroh API in its own sources needs no such line)
@@ -378,13 +237,6 @@ iroh = true
 e2e = true   # the QA variant too (with the debug server the press of its keys can be scripted): the iroh twin of the QA library
 e2e_lib = "mobile-e2e-iroh"
 needs = ["AzReview on a Mac in the same network (the first build has a demo mode without one)"]
-# Installed from AzReview over a cable, re-signed there: the device .app is UNSIGNED on purpose.
-[app.android]
-permissions = [
-    "android.permission.ACCESS_WIFI_STATE",
-    "android.permission.CHANGE_WIFI_MULTICAST_STATE",
-    "android.permission.CAMERA",
-]
 # The first build has no network layer: its first screen offers "Try it without a Mac" (a stand-in Mac inside the
 # app); the boot test presses it (by its accessibility name) and looks again: the remote must come up, no crash.
 [app.smoke]
@@ -406,14 +258,6 @@ probe_after = ["Scanning the code comes with the next version"]
 # A bind that comes back fails the boot test of the emulator and of the simulator.
 log_present = ["AzCompanion: no Mac is paired: the local network is left alone until a pairing starts"]
 log_absent = ["[iroh::endpoint] endpoint; id="]
-[app.ios]
-# build-ios.sh writes NSLocalNetworkUsageDescription and NSBonjourServices = [_irohv1._udp] from this text
-local_network = "AzReview Companion finds AzReview on your Mac over your Wi-Fi to use your phone as its remote control."
-[app.ios.usage]
-NSCameraUsageDescription = "AzReview Companion scans the pairing code AzReview shows on your Mac."
-[app.ios.strings.de]
-NSLocalNetworkUsageDescription = "AzReview Companion findet AzReview auf dem Mac über das WLAN, damit das Telefon als Fernbedienung dient."
-NSCameraUsageDescription = "AzReview Companion liest den Kopplungscode, den AzReview auf dem Mac zeigt."
 
 [[app]]
 package = "AzBuilder"
@@ -460,16 +304,6 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
-# What AzCalendar opens: an iCalendar file (a calendar invitation in a mail, a download, "Open with"). A viewer: the file is read INTO the
-# calendars (apps/calendar/src/share.rs `open_file`, capped at 8 MiB and 5000 events) and never written back to where it came from.
-# The type is one the system knows (public.calendar-event), so it declares nothing of its own.
-[[app.documents]]
-name = "iCalendar file"
-role = "viewer"
-extensions = ["ics", "ical"]
-mime = ["text/calendar"]
-uti = "public.calendar-event"
-
 [[app]]
 package = "AzClock"
 cargo_package = "azlin-clock"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
@@ -503,17 +337,6 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e2e_build.sh, the phone libraries mobile-e2e): the audit pictures and the scenario files of the UI refactor (artifacts, never shipped)
 
-# What AzContacts opens (a viewer: a vCard opens as the import preview - the people in it are added only when Import is pressed, the file is never
-# written back): the system's "Open with" and "Share to" lists offer the app for vCards, and its open handler (`set_open_handler`,
-# apps/contacts/src/ui.rs) opens the preview. A CSV is NOT declared: it is a generic type every spreadsheet shares, and claiming it would put
-# the address book into the list of every table the person opens; a CSV comes in through File's Import (the picker) and a drop on the desktop.
-[[app.documents]]
-name = "vCard contact file"
-role = "viewer"
-extensions = ["vcf", "vcard"]
-mime = ["text/vcard", "text/x-vcard"]
-uti = "public.vcard"
-
 [[app]]
 package = "AzDashboard"
 cargo_package = "azlin-dashboard"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
@@ -546,16 +369,6 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too (desktop and phones): the audit pictures and the scenario files of the UI refactor (an artifact, never shipped)
 
-# The one way records come into AzERP from outside is a CSV (the register's own export, a list from a spreadsheet or a mail): the system offers the app for
-# these files and its open handler (`set_open_handler`, apps/erp/src/ui/share.rs) starts the import page with the preview. A viewer: the app
-# reads the file and never writes back into the origin.
-[[app.documents]]
-name = "CSV list"
-role = "viewer"
-extensions = ["csv"]
-mime = ["text/csv"]
-uti = "public.comma-separated-values-text"
-
 [[app]]
 package = "AzWorkspace"
 cargo_package = "azlin-workspace"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
@@ -585,10 +398,6 @@ local_ai = true   # it opens the runtime library of the on-device AI: the bundle
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 needs = ["an IMAP account"]
-# A mailto: link opens a message window with its recipients, subject and body (apps/mail/src/ui_open.rs, mailto.rs). No [[app.documents]]
-# is declared: a .eml file has no window of its own to open in yet, and what an app declares it has to handle (the ledger of AzMail, G8).
-[app.links]
-schemes = ["mailto"]
 # AzMail compiled azul-core on every desktop platform (the full run of 2026-11-28 refused it on macOS arm64: "engine crates compiled: azul-core,
 # azul-css"; the earlier "built on macOS Intel with no engine crate" came from an experiment ref that allowed it, and ld64 tolerates the
 # duplicates that rust-lld and link.exe refuse): azlin-mail-core used `azul_core::tls::MailTls` (the connection policy of every mail client of the tree,
@@ -645,23 +454,6 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variants too (the desktop QA build of scripts/ci/desktop_e2e_build.sh, the phone libraries mobile-e2e): the audit pictures and the scenario files of the UI refactor (artifacts, never shipped)
 
-# What AzNotes opens (a viewer: a file or a shared text becomes a page of its own, a copy - the file it came from is never written back): the
-# system's "Open with" and "Share to" lists offer the app for these, and its open handler (`set_open_handler`, apps/notes/src/jobs.rs)
-# makes pages of them. Plain text is declared because "share this text to my notes" is what a notes app is for.
-[[app.documents]]
-name = "Markdown document"
-role = "viewer"
-extensions = ["md", "markdown"]
-mime = ["text/markdown"]
-uti = "net.daringfireball.markdown"
-
-[[app.documents]]
-name = "Text document"
-role = "viewer"
-extensions = ["txt"]
-mime = ["text/plain"]
-uti = "public.plain-text"
-
 [[app]]
 package = "AzPasswordManager"
 cargo_package = "azlin-password-manager"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
@@ -709,29 +501,6 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
-# What AzReader opens (the books `library::Format` reads; a viewer: it never writes a book back): the system's "Open with" and "Share to" lists
-# offer it for these files, and its open handler (`set_open_handler`, apps/reader/src/lib.rs) puts them in the library.
-[[app.documents]]
-name = "EPUB book"
-role = "viewer"
-extensions = ["epub"]
-mime = ["application/epub+zip"]
-uti = "org.idpf.epub-container"
-
-[[app.documents]]
-name = "Text book"
-role = "viewer"
-extensions = ["txt", "text"]
-mime = ["text/plain"]
-uti = "public.plain-text"
-
-[[app.documents]]
-name = "HTML book"
-role = "viewer"
-extensions = ["html", "htm"]
-mime = ["text/html"]
-uti = "public.html"
-
 [[app]]
 package = "AzSetup"
 cargo_package = "azlin-setup"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
@@ -752,71 +521,6 @@ weight = 3
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the scenario files of apps/sheets/e2e run in the host e2e (the desktop build) and on the phones
 
-# What AzSheets opens ("Open with", "Share to"): an Excel workbook. A viewer type: the app reads a COPY of the file and saves the workbook
-# into its own folder (sheets/<id>.xlsx). A file the system hands over is never written back, so the app does not claim to edit it; only a file the
-# person picks in the Open dialog of a desktop (or names on the command line) is also written back by Save.
-[[app.documents]]
-name = "Excel workbook"
-role = "viewer"
-extensions = ["xlsx"]
-mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
-uti = "org.openxmlformats.spreadsheetml.sheet"
-
-[[app.documents]]
-name = "Excel 97 workbook"
-role = "viewer"
-extensions = ["xls", "xlt"]
-mime = ["application/vnd.ms-excel"]
-uti = "com.microsoft.excel.xls"
-
-[[app.documents]]
-name = "Excel workbook with macros"
-role = "viewer"
-extensions = ["xlsm"]
-mime = ["application/vnd.ms-excel.sheet.macroEnabled.12"]
-uti = "org.openxmlformats.spreadsheetml.sheet.macroenabled"
-
-[[app.documents]]
-name = "Excel template"
-role = "viewer"
-extensions = ["xltx"]
-mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.template"]
-uti = "org.openxmlformats.spreadsheetml.template"
-
-[[app.documents]]
-name = "Excel template with macros"
-role = "viewer"
-extensions = ["xltm"]
-mime = ["application/vnd.ms-excel.template.macroEnabled.12"]
-uti = "org.openxmlformats.spreadsheetml.template.macroenabled"
-
-[[app.documents]]
-name = "Excel binary workbook"
-role = "viewer"
-extensions = ["xlsb"]
-mime = ["application/vnd.ms-excel.sheet.binary.macroEnabled.12"]
-
-[[app.documents]]
-name = "OpenDocument spreadsheet"
-role = "viewer"
-extensions = ["ods"]
-mime = ["application/vnd.oasis.opendocument.spreadsheet"]
-uti = "org.oasis-open.opendocument.spreadsheet"
-
-[[app.documents]]
-name = "OpenDocument spreadsheet template"
-role = "viewer"
-extensions = ["ots"]
-mime = ["application/vnd.oasis.opendocument.spreadsheet-template"]
-
-# A CSV or TSV table opens as a new workbook (the app pastes it into an empty one); saving it makes it an .xlsx of the app's own folder.
-[[app.documents]]
-name = "CSV table"
-role = "viewer"
-extensions = ["csv", "tsv"]
-mime = ["text/csv", "text/tab-separated-values"]
-uti = "public.comma-separated-values-text"
-
 [[app]]
 package = "AzShow"
 cargo_package = "azlin-show"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
@@ -827,82 +531,6 @@ platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the scenario files of apps/show/e2e run in the host e2e (the desktop build) and on the phones
-
-# What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside), and a PowerPoint file. A viewer
-# type: the app reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin; a deck leaves as a
-# `.show` copy or a `.pptx` (File > Export). The `.show` type is the app's own, so its identifier is declared to the system (conforming to
-# public.json: a deck is JSON). The MIME type is the one the engine's table gives a `.show` file (layout/src/mime.rs): that is the type another app's share
-# sheet puts on the file, and a receiver's filter that names another type is not offered the file (scripts/test_documents_manifest.py
-# checks every declaration against the table).
-[[app.documents]]
-name = "AzShow presentation"
-role = "viewer"
-extensions = ["show"]
-mime = ["application/vnd.azul.show"]
-uti = "com.azul.azshow.deck"
-uti_conforms_to = ["public.json"]
-
-[[app.documents]]
-name = "PowerPoint presentation"
-role = "viewer"
-extensions = ["pptx"]
-mime = ["application/vnd.openxmlformats-officedocument.presentationml.presentation"]
-uti = "org.openxmlformats.presentationml.presentation"
-
-[[app.documents]]
-name = "PowerPoint 97 presentation"
-role = "viewer"
-extensions = ["ppt", "pps", "pot"]
-mime = ["application/vnd.ms-powerpoint"]
-uti = "com.microsoft.powerpoint.ppt"
-
-[[app.documents]]
-name = "PowerPoint presentation with macros"
-role = "viewer"
-extensions = ["pptm"]
-mime = ["application/vnd.ms-powerpoint.presentation.macroEnabled.12"]
-uti = "org.openxmlformats.presentationml.presentation.macroenabled"
-
-[[app.documents]]
-name = "PowerPoint slide show"
-role = "viewer"
-extensions = ["ppsx"]
-mime = ["application/vnd.openxmlformats-officedocument.presentationml.slideshow"]
-uti = "org.openxmlformats.presentationml.slideshow"
-
-[[app.documents]]
-name = "PowerPoint slide show with macros"
-role = "viewer"
-extensions = ["ppsm"]
-mime = ["application/vnd.ms-powerpoint.slideshow.macroEnabled.12"]
-uti = "org.openxmlformats.presentationml.slideshow.macroenabled"
-
-[[app.documents]]
-name = "PowerPoint template"
-role = "viewer"
-extensions = ["potx"]
-mime = ["application/vnd.openxmlformats-officedocument.presentationml.template"]
-uti = "org.openxmlformats.presentationml.template"
-
-[[app.documents]]
-name = "PowerPoint template with macros"
-role = "viewer"
-extensions = ["potm"]
-mime = ["application/vnd.ms-powerpoint.template.macroEnabled.12"]
-uti = "org.openxmlformats.presentationml.template.macroenabled"
-
-[[app.documents]]
-name = "OpenDocument presentation"
-role = "viewer"
-extensions = ["odp"]
-mime = ["application/vnd.oasis.opendocument.presentation"]
-uti = "org.oasis-open.opendocument.presentation"
-
-[[app.documents]]
-name = "OpenDocument presentation template"
-role = "viewer"
-extensions = ["otp"]
-mime = ["application/vnd.oasis.opendocument.presentation-template"]
 
 [[app]]
 package = "AzTasks"
@@ -947,50 +575,3 @@ qa_only = true
 # The QA library with iroh: the row of the local network (iroh's LAN discovery) is one of the rows.
 mobile_lib = "mobile-e2e-iroh"
 e2e_lib = "mobile-e2e-iroh"
-[app.android]
-# What the rows of the capabilities that need a permission need declared (`pm grant` / the row's own request answers them):
-# camera and microphone (the capture rows and the recogniser), location (the geolocation row), activity recognition (the step counter).
-permissions = [
-  "android.permission.CAMERA",
-  "android.permission.RECORD_AUDIO",
-  "android.permission.ACCESS_FINE_LOCATION",
-  "android.permission.ACCESS_COARSE_LOCATION",
-  "android.permission.ACTIVITY_RECOGNITION",
-]
-[app.ios]
-# build-ios.sh writes NSLocalNetworkUsageDescription and NSBonjourServices = [_irohv1._udp] from this text (the Simulator does not show the prompt: TN3179).
-local_network = "AzSelfTest uses the local network to prove that discovery on it works."
-[app.ios.usage]
-NSCameraUsageDescription = "AzSelfTest opens the camera to prove that it works."
-NSMicrophoneUsageDescription = "AzSelfTest opens the microphone to prove that it works."
-NSLocationWhenInUseUsageDescription = "AzSelfTest reads your location to prove that it works."
-NSFaceIDUsageDescription = "AzSelfTest asks for Face ID to prove that the sheet works."
-NSMotionUsageDescription = "AzSelfTest reads the motion sensors to prove that they work."
-NSSpeechRecognitionUsageDescription = "AzSelfTest listens to you to prove that speech recognition works."
-
-# What AzSelfTest opens, for the rows files.open_in / files.share_in (the proof of "Open with" and "Share to": scripts/ci/android_files_proof.py,
-# scripts/ci/ios_files_proof.py): a type of its own, text and Markdown, and every other file (a QA app may take anything: the rows of the
-# limits send it 3 MiB of zeros). The declaration is the ONE place a phone build reads (scripts/documents_manifest.py).
-[[app.documents]]
-name = "AzSelfTest probe file"
-role = "viewer"
-extensions = ["azt"]
-mime = ["application/vnd.azul.selftest"]
-uti = "com.azul.selftest.probe"
-uti_conforms_to = ["public.data"]
-
-# an editor: Android adds ACTION_EDIT (the write-back row: a file opened WITH a write grant is saved back), iOS opens it in place
-[[app.documents]]
-name = "Text and Markdown"
-role = "editor"
-extensions = ["md", "markdown", "txt"]
-mime = ["text/markdown", "text/plain"]
-
-[[app.documents]]
-name = "Any file"
-role = "viewer"
-mime = ["*/*"]
-uti = "public.data"
-
-[app.links]
-schemes = ["azselftest"]

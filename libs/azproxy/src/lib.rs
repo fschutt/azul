@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 pub mod acme;
+pub mod acme_dns;
 pub mod acme_owner;
 pub mod acme_serve;
 pub mod acme_site;
@@ -62,6 +63,7 @@ pub mod limits;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;
+pub mod mcp;
 pub mod memory;
 pub mod folders;
 pub mod localserve;
@@ -75,6 +77,7 @@ pub mod packager;
 pub mod pages;
 pub mod plan;
 pub mod place;
+pub mod service_state;
 pub mod serving;
 pub mod pool;
 pub mod position;
@@ -89,6 +92,7 @@ pub mod relay;
 pub mod remote;
 pub mod rollout;
 pub mod runner;
+pub mod selfsigned;
 pub mod serve;
 pub mod server;
 pub mod site;

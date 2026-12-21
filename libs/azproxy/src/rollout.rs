@@ -284,8 +284,7 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
                 Some(pin_room.saturating_sub(idx))
             } else {
                 memory.map(|m| {
-                    let (idx, _) = crate::memory::measure_version_memory(&dir);
-                    m.budget_for_site(&host, false, idx, limits)
+                    m.budget_for_site(&host, false, crate::memory::measure_version_memory(&dir), limits)
                 })
             };
             load_root(store, limits, &root, body_budget)

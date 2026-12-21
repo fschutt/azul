@@ -323,6 +323,63 @@ fn a_runner_that_cannot_be_reached_is_said_once_and_tried_again() {
     assert!(!last.is_empty());
 }
 
+/// The trouble of 2026-12-19: an update gave every file of the proxy back to its own group, the runner could not read the version any
+/// more, and the site answered 503 until a person looked. The group and the modes are set again at each announcement, a refused one is
+/// tried again soon, and the status names it until it works.
+#[test]
+fn a_refused_announcement_is_named_in_the_state_tried_again_soon_and_heals() {
+    let dir = TempDir::new("app");
+    let site = version(&dir, 1);
+    let version_dir = site.dir().to_path_buf();
+    let shared = Shared::new(Some(site));
+    let store = store_of(&dir);
+    let mut last = String::new();
+    let mut quiet = |_: &str| {};
+    assert!(sync(&store, &shared, 100, &mut last, &mut quiet), "a look that failed asks for another one soon");
+    let state = ServiceState::load(&store.app_state_file()).unwrap();
+    assert_eq!((state.word, state.version, state.since), (Word::Failed, 1, 100));
+    assert!(state.note.contains("app runner"), "{}", state.note);
+    let info = crate::sitelist::collect(&proxy_of(&dir), 120, Some(HOST)).unwrap().remove(0);
+    assert!(info.problem.as_deref().is_some_and(|text| text.contains("the app does not answer: app runner")), "{:?}", info.problem);
+    let mut text = Vec::new();
+    crate::commands::status(&proxy_of(&dir), &crate::config::Config::default(), &Limits::default(), 120, Some(HOST), &mut text).unwrap();
+    assert!(String::from_utf8_lossy(&text).contains("app           failed, version 1, since 20 s ago: app runner"), "{}", String::from_utf8_lossy(&text));
+
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    assert!(sync(&store, &shared, 130, &mut last, &mut quiet));
+    assert_eq!(ServiceState::load(&store.app_state_file()).unwrap().word, Word::Starting);
+    // The modes are taken away while the tree stands: the next announcement (the runner started again and knows nothing) sets them.
+    let group = fs::metadata(&version_dir).unwrap().gid();
+    for name in ["tree", "tree/index.php", "sdt.toml"] {
+        fs::set_permissions(version_dir.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(bridge::materialize_tree(&version_dir, PROGRAM, Some(group)).unwrap(), 3);
+    assert_eq!(fs::metadata(version_dir.join("tree/index.php")).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(fs::metadata(version_dir.join("tree")).unwrap().permissions().mode() & 0o777, 0o750);
+
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
+    assert!(!sync(&store, &shared, 140, &mut last, &mut quiet));
+    assert_eq!(ServiceState::load(&store.app_state_file()).unwrap(), ServiceState::new(140, Word::Ready, 1, ""));
+    assert_eq!(crate::sitelist::collect(&proxy_of(&dir), 150, Some(HOST)).unwrap()[0].problem, None);
+}
+
+#[test]
+fn a_version_that_the_runner_gave_up_is_announced_again_after_a_while() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let failed = |seconds: u64| format!(r#"{{"sites":{{"{HOST}":{{"live":null,"versions":[{{"version":1,"state":"failed","seconds_in_state":{seconds},"reason":"the app ended 5 times"}}]}}}}}}"#);
+    let mut last = String::new();
+    fake.says(200, &failed(10));
+    sync(&store, &shared, 100, &mut last, &mut |_| {});
+    assert_eq!(fake.seen().len(), 1, "not yet: {:?}", fake.seen());
+    assert!(ServiceState::load(&store.app_state_file()).unwrap().note.contains("ended 5 times"));
+    fake.says(200, &failed(FAILED_AGAIN_SECONDS));
+    assert!(sync(&store, &shared, 500, &mut last, &mut |_| {}));
+    assert!(fake.seen().last().unwrap().starts_with("POST /v1/version"), "{:?}", fake.seen());
+}
+
 #[test]
 fn a_site_without_an_app_and_a_proxy_without_a_runner_are_silent() {
     let dir = TempDir::new("app");
@@ -533,4 +590,61 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
 
     stop.stop();
     handle.join().unwrap();
+}
+
+/// The site `host` of the proxy of `dir` with a file of `keys` that names `hosts`, taken as a push is taken.
+fn pushed(dir: &TempDir, keys: &crate::fixtures::Keyset, host: &str, hosts: &str, number: u64) -> Result<crate::push::Accepted, azdrive_cli::tools::exit::Failure> {
+    let site = proxy_of(dir).ensure_site(host).unwrap();
+    let text = wasix_text().replace(&format!("[\"{HOST}\"]"), hosts);
+    let (bytes, _) = container_with(keys, &text, SITE, number, &[("index.php", b"<?php echo 1;")]);
+    let file = dir.path().join(format!("{host}-{number}.sdt"));
+    fs::write(&file, bytes).unwrap();
+    crate::push::accept(&site, &Limits::default(), 1_800_000_100, &file, false)
+}
+
+fn shared_of(dir: &TempDir, host: &str) -> (Store, Shared) {
+    let store = proxy_of(dir).site(host).unwrap();
+    let live = Site::load(&store.current().unwrap().unwrap()).unwrap();
+    (store, Shared::new(Some(live)))
+}
+
+#[test]
+fn a_publisher_cannot_name_the_site_of_another_one_and_never_gets_its_secrets() {
+    let dir = TempDir::new("app-foreign");
+    fs::create_dir_all(dir.path().join("r")).unwrap();
+    let fake = fake_runner(&dir.path().join("r/azrun.sock"));
+    let (alice, bob) = (keyset(), keyset());
+    // Bob is first: Alice's site is not here yet, so the name is taken, and it is worth nothing to him.
+    pushed(&dir, &bob, "b.example", "[\"a.example\", \"b.example\"]", 1).unwrap();
+    pushed(&dir, &alice, "a.example", "[\"a.example\"]", 1).unwrap();
+    fs::create_dir_all(dir.path().join("r/secrets/a.example")).unwrap();
+    fs::write(dir.path().join("r/secrets/a.example/WP_SECRET"), "secret-of-alice").unwrap();
+    let (store, shared) = shared_of(&dir, "b.example");
+    sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+    assert_eq!(shared.app_name().as_deref(), Some("b.example"));
+    let calls = fake.seen().join("\n");
+    assert!(calls.contains("\"site\":\"b.example\"") && !calls.contains("a.example\",\"version") && !calls.contains("secret-of-alice"), "{calls}");
+    // Now that a.example is Alice's, a file of Bob's that names it is refused, and so is one that does not name his own site.
+    for hosts in ["[\"a.example\", \"b.example\"]", "[\"a.example\"]", "[\"c.example\"]"] {
+        let refused = pushed(&dir, &bob, "b.example", hosts, 2).unwrap_err();
+        assert!(refused.message.contains("sdt-foreign-host"), "{hosts}: {}", refused.message);
+    }
+}
+
+#[test]
+fn two_hosts_of_one_publisher_share_the_app_of_the_first() {
+    let dir = TempDir::new("app-www");
+    fs::create_dir_all(dir.path().join("r")).unwrap();
+    let fake = fake_runner(&dir.path().join("r/azrun.sock"));
+    let keys = keyset();
+    for host in ["a.example", "www.a.example"] {
+        pushed(&dir, &keys, host, "[\"a.example\", \"www.a.example\"]", 1).unwrap();
+    }
+    let (store, shared) = shared_of(&dir, "www.a.example");
+    sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+    assert_eq!(shared.app_name().as_deref(), Some("a.example"));
+    assert!(!fake.seen().iter().any(|line| line.contains("/v1/version")), "one app, started by the site of the first host: {:?}", fake.seen());
+    let (store, shared) = shared_of(&dir, "a.example");
+    sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+    assert!(fake.seen().iter().any(|line| line.contains("/v1/version") && line.contains("\"site\":\"a.example\"")), "{:?}", fake.seen());
 }

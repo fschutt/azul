@@ -30,6 +30,20 @@ import check_localai_bundle as clb  # noqa: E402
 import demo_apps  # noqa: E402
 import demo_build  # noqa: E402
 import demo_publish  # noqa: E402
+import icon_fixture  # noqa: E402
+
+_ICONS = tempfile.TemporaryDirectory()
+_ICONS_VAR = mock.patch.dict(os.environ, {"AZ_APP_ICONS": _ICONS.name})
+
+
+def setUpModule():
+    icon_fixture.write(_ICONS.name, ("AzMail", "AzMeet", "AzWidgets"))      # made up: the preflight host draws no SVG
+    _ICONS_VAR.start()
+
+
+def tearDownModule():
+    _ICONS_VAR.stop()
+    _ICONS.cleanup()
 
 NAMES = clb.REQUIRED_EXPORTS
 
@@ -150,7 +164,7 @@ class NamesTest(unittest.TestCase):
 
     def test_where_each_bundle_keeps_the_library(self):
         self.assertEqual(clb.path_in_bundle("linux", "AzMail"), "libazul_localai_candle.so")
-        self.assertEqual(clb.path_in_bundle("macos-intel", "AzMail"), "libazul_localai_candle.dylib")
+        self.assertEqual(clb.path_in_bundle("macos-intel", "AzMail"), "Azlin Mail.app/Contents/MacOS/libazul_localai_candle.dylib")
         self.assertEqual(clb.path_in_bundle("windows", "AzMail"), "azul_localai_candle.dll")
         self.assertEqual(clb.path_in_bundle("android-arm64", "AzMail"), "lib/arm64-v8a/libazul_localai_candle.so")
         self.assertEqual(clb.path_in_bundle("android-x86_64", "AzMail"), "lib/x86_64/libazul_localai_candle.so")
@@ -173,12 +187,12 @@ class NamesTest(unittest.TestCase):
 class BundleTest(unittest.TestCase):
     def test_a_desktop_archive_holds_the_library_next_to_the_program(self):
         for column in clb.DESKTOP:
-            good = tar_gz({"AzMail-x": b"program", clb.SHIPPED_NAME[column]: library(column)})
+            good = tar_gz({"AzMail-x": b"program", clb.path_in_bundle(column, "AzMail"): library(column)})
             self.assertEqual(clb.check_bundle(good, "AzMail", column), [], column)
             without = tar_gz({"AzMail-x": b"program"})
             problems = clb.check_bundle(without, "AzMail", column)
             self.assertEqual(len(problems), 1, column)
-            self.assertIn(f"has no {clb.SHIPPED_NAME[column]}", problems[0])
+            self.assertIn(f"has no {clb.path_in_bundle(column, 'AzMail')}", problems[0])
             self.assertIn("runtime was not found", problems[0])
 
     def test_a_library_in_a_folder_of_the_archive_is_not_next_to_the_program(self):
@@ -190,7 +204,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(clb.check_bundle(archive, "AzMail", "linux"), [])
 
     def test_the_library_must_be_the_one_of_the_column(self):
-        archive = tar_gz({"AzMail-macos": b"program", clb.DYLIB: library("macos-intel")})
+        archive = tar_gz({clb.path_in_bundle("macos-arm64", "AzMail"): library("macos-intel")})
         self.assertEqual(len(clb.check_bundle(archive, "AzMail", "macos-arm64")), 1)
 
     def test_an_app_that_offers_no_on_device_ai_must_not_carry_the_library(self):
@@ -465,6 +479,10 @@ class PublishTest(unittest.TestCase):
         out.mkdir(parents=True)
         for n in names:
             (out / n).write_bytes(b"binary of " + n.encode())
+            column = "macos-intel" if n.endswith("-macos-intel") else "macos-arm64"
+            runtime = root / clb.staged_name(column)
+            runtime.write_bytes(library(column))
+            icon_fixture.stage_app(out, n, [(runtime, clb.DYLIB)] if n.startswith("AzMail") else [])      # the macOS job packs it in
         return root
 
     def runtime_dir(self, root, columns=clb.DESKTOP):
@@ -482,18 +500,18 @@ class PublishTest(unittest.TestCase):
             out = root / "release"
             demo_publish.assemble(run, out, "0.2.0", "abc", runtime_dir=self.runtime_dir(root))
             with tarfile.open(out / "AzMail-linux.tar.gz") as t:
-                self.assertEqual(sorted(t.getnames()), sorted(["AzMail-linux", clb.SO]))
+                self.assertEqual(sorted(n for n in t.getnames() if not n.startswith("share/")), sorted(["AzMail-linux", clb.SO]))
                 self.assertEqual(t.getmember(clb.SO).mode, 0o755)
                 self.assertEqual(t.extractfile(clb.SO).read(), library("linux"))
             with tarfile.open(out / "AzMail-macos.tar.gz") as t:
-                self.assertEqual(sorted(t.getnames()), sorted(["AzMail-macos", clb.DYLIB, "README-macOS.txt", "unquarantine.sh"]))
-                self.assertEqual(t.extractfile(clb.DYLIB).read(), library("macos-arm64"))
+                self.assertEqual({n.split("/")[0] for n in t.getnames()}, {"Azlin Mail.app", "README-macOS.txt", "unquarantine.sh"})
+                self.assertEqual(t.extractfile(clb.path_in_bundle("macos-arm64", "AzMail")).read(), library("macos-arm64"))
             with tarfile.open(out / "AzMail-macos-intel.tar.gz") as t:
-                self.assertEqual(t.extractfile(clb.DYLIB).read(), library("macos-intel"))
+                self.assertEqual(t.extractfile(clb.path_in_bundle("macos-intel", "AzMail")).read(), library("macos-intel"))
             with tarfile.open(out / "AzMail-windows.exe.tar.gz") as t:
                 self.assertEqual(sorted(t.getnames()), sorted([clb.DLL, "AzMail-windows.exe"]))
             with tarfile.open(out / "AzWidgets-linux.tar.gz") as t:
-                self.assertEqual(t.getnames(), ["AzWidgets-linux"])
+                self.assertEqual([n for n in t.getnames() if not n.startswith("share/")], ["AzWidgets-linux"])
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(clb.main(["assets", str(out)]), 0)
             self.assertIn("ok   AzMail-linux.tar.gz", printed.getvalue())
@@ -515,7 +533,7 @@ class PublishTest(unittest.TestCase):
             root = pathlib.Path(d)
             demo_publish.assemble(self.run_dir(root, ["AzWidgets-linux"]), root / "out", "0.2.0", "abc")
             with tarfile.open(root / "out" / "AzWidgets-linux.tar.gz") as t:
-                self.assertEqual(t.getnames(), ["AzWidgets-linux"])
+                self.assertEqual([n for n in t.getnames() if not n.startswith("share/")], ["AzWidgets-linux"])
 
     def test_the_check_of_the_assets_finds_an_archive_made_without_the_library(self):
         with tempfile.TemporaryDirectory() as d:

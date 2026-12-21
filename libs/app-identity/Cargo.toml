@@ -1,0 +1,24 @@
+[package]
+name = "azlin-app-identity"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Who an Azlin app is, at run time: the id of its app.toml goes into AppConfig::app_id
+    (the Wayland app_id, the X11 class, the Windows AppUserModelID, the notifications), and
+    its icon into the Dock and the windows of a program that was started without a package.
+"""
+publish = false
+
+[lib]
+name = "azlin_app_identity"
+path = "src/lib.rs"
+
+[dependencies]
+# No link mode here: the app's own azul dependency has it.
+azul = { path = "../../dll", package = "azul-dll", default-features = false }
+
+[features]
+# The unit tests link libazul, as the apps do.
+link = ["azul/link-dynamic"]

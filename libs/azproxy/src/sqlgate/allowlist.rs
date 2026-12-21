@@ -48,12 +48,22 @@ impl Kind {
         }
     }
 
-    /// The kind of a template, by its first word: `SELECT`, `SHOW` and `WITH ... SELECT` read, `SET` is a session setting, every
-    /// other statement writes. A guess for the proposal; the admin's lint decides.
+    /// The kind of a template: `SELECT`, `SHOW`, `EXPLAIN` and `DESCRIBE` read, `SET` is a session setting, every other statement
+    /// writes. `WITH` is what the statement after its named queries is. A `SELECT` that locks rows or writes a file or a variable
+    /// (`FOR UPDATE`, `INTO`) writes. What is not known writes.
     #[must_use]
     pub fn guess(template: &str) -> Kind {
-        let first = template.split(|c: char| !c.is_ascii_alphabetic()).find(|word| !word.is_empty()).unwrap_or("");
-        if ["SELECT", "SHOW", "WITH", "EXPLAIN", "DESCRIBE"].iter().any(|word| first.eq_ignore_ascii_case(word)) {
+        let words = top_words(template);
+        let mut words = words.iter().map(String::as_str);
+        let mut first = words.next().unwrap_or("");
+        if first == "WITH" {
+            first = words.find(|word| ["SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "VALUES", "TABLE"].contains(word)).unwrap_or("");
+        }
+        if first == "SELECT" {
+            let rest: Vec<&str> = words.collect();
+            let locks = rest.contains(&"INTO") || rest.windows(2).any(|pair| pair[0] == "FOR" && ["UPDATE", "SHARE"].contains(&pair[1]));
+            if locks { Kind::Write } else { Kind::Read }
+        } else if ["SHOW", "EXPLAIN", "DESCRIBE", "DESC", "VALUES"].contains(&first) {
             Kind::Read
         } else if first.eq_ignore_ascii_case("SET") {
             Kind::Session
@@ -61,6 +71,38 @@ impl Kind {
             Kind::Write
         }
     }
+}
+
+/// The words of a template outside every pair of parentheses and outside quoted names, in upper case.
+fn top_words(template: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let (mut depth, mut quote) = (0usize, None::<char>);
+    for c in template.chars().chain(std::iter::once(' ')) {
+        if let Some(mark) = quote {
+            if c == mark {
+                quote = None;
+            }
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+            word.push(c.to_ascii_uppercase());
+            continue;
+        }
+        if !word.is_empty() {
+            if depth == 0 {
+                out.push(std::mem::take(&mut word));
+            }
+            word.clear();
+        }
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '`' | '"' => quote = Some(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The rule of one slot of a template.
@@ -471,8 +513,12 @@ pub fn text_store_toml(entries: &[Entry]) -> String {
 fn toml_value(value: &Value) -> String {
     match value {
         Value::Int(number) => number.to_string(),
-        Value::Number(text) => toml_string(text),
-        Value::Bytes(bytes) => toml_string(&String::from_utf8_lossy(bytes)),
+        // Named, so that a number is read back as a number and bytes that are no text are read back as they were.
+        Value::Number(text) => format!("{{ number = {} }}", toml_string(text)),
+        Value::Bytes(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => toml_string(text),
+            Err(_) => format!("{{ hex = \"{}\" }}", hex(bytes)),
+        },
     }
 }
 

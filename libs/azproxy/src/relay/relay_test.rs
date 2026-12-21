@@ -1,12 +1,10 @@
 use std::{
-    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    os::unix::net::UnixStream,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread,
@@ -17,16 +15,19 @@ use serde_json::{json, Value as Json};
 use zeroize::Zeroizing;
 
 use super::{
+    Counts, ADDRESS_FACTOR, MAX_COUNTED, WINDOW_MS, visitor_rules,
+    backend, store, resultcache,
     audit::{self, AuditEvent, AuditLog, Decision},
     backend::{parse_backend_url, BackendConfig, BackendKind, BindValue, Column, QueryResult, RelayError, SqlBackend, TlsMode},
     libsql::LibSqlBackend,
     mysql::{scramble_native_password, sha1_digest, MySqlBackend},
-    serve_unix_socket,
-    store::{approve_statement, disable_statement, enable_statement, list_statements, load_allowlist, load_config, push_statements, relay_config_summary, save_config, secret_read, secret_write, RelayConfig, RelayMode, WritePolicy},
+    store::{approve_statement, disable_statement, enable_statement, list_statements, load_allowlist, load_config, parse_entries, push_statements, relay_config_summary, save_config, secret_read, secret_write, BrowserAccess, RelayConfig, WritePolicy},
     Relay, RelayRequest, VisitorClaims,
 };
 use crate::sqlgate::{
-    allowlist::{Allowlist, Entry, Rule},
+    allowlist::{Allowlist, Entry, Kind, Rule},
+    classify::hard_rule,
+    resultcache::Tables,
     normalize::{normalize, Dialect, Limits as NormLimits, Value as SqlValue},
 };
 
@@ -133,6 +134,7 @@ fn parse_backend_url_redacts_secrets_and_validates_schemes() {
     assert!(!mdbg.contains("s3cr3t"), "password must never appear in Debug: {mdbg}");
     assert!(matches!(my, BackendConfig::MySql { ref host, port: 3307, ref user, ref database, tls: TlsMode::Disabled, .. } if host == "127.0.0.1" && user == "wp_user" && database.as_deref() == Some("wp")));
 
+    assert!(MySqlBackend::connect("db.example.org", 3306, "u", Zeroizing::new("p".into()), None, &TlsMode::Disabled, Duration::from_secs(1)).unwrap_err().to_string().contains("plaintext"), "TLS is never off for another machine by accident");
     let err = parse_backend_url("http://remote.example.org:8080", None, None).unwrap_err();
     assert!(matches!(err, RelayError::BadConfig(_)));
     let err = parse_backend_url("postgres://u:pw@db.example.org/app", None, None).unwrap_err();
@@ -408,6 +410,7 @@ fn audit_chain_verifies_detects_tamper_rotates_and_exports_json_csv() {
         kind: "read".into(),
         decision: Decision::Allow,
         reason: reason.into(),
+        count: 1,
         rows,
     };
     log.append(&ev("h1", "AZ_OK", 2), 100).unwrap();
@@ -418,10 +421,10 @@ fn audit_chain_verifies_detects_tamper_rotates_and_exports_json_csv() {
     assert_eq!((rep.entries, rep.first_seq, rep.last_seq), (3, 1, 3));
 
     // JSON and CSV export (including formula injection neutralization).
-    let json_text = audit::export_json(&path).unwrap();
+    let json_text = audit::export_json(&path, None).unwrap();
     let parsed: Json = serde_json::from_str(&json_text).unwrap();
     assert_eq!(parsed.as_array().unwrap().len(), 3);
-    let csv = audit::export_csv(&path).unwrap();
+    let csv = audit::export_csv(&path, None).unwrap();
     assert!(csv.contains("\"'=SUM(A1:A2)\""), "formula cell must be neutralized: {csv}");
 
     let original = fs::read_to_string(&path).unwrap();
@@ -449,7 +452,7 @@ fn audit_chain_verifies_detects_tamper_rotates_and_exports_json_csv() {
 
     // Rotation preserves chain continuity.
     let rot_path = dir.path().join("rot.jsonl");
-    let rot = AuditLog::open(&rot_path, 300, 3).unwrap();
+    let rot = AuditLog::open(&rot_path, 400, 3).unwrap();
     let r1 = rot.append(&ev("a1", "AZ_OK", 1), 1).unwrap();
     let r2 = rot.append(&ev("a2", "AZ_OK", 2), 2).unwrap();
     assert_eq!(r2.prev_hash, r1.hash);
@@ -459,172 +462,551 @@ fn audit_chain_verifies_detects_tamper_rotates_and_exports_json_csv() {
     assert_eq!(rep2.head_hash, r2.hash);
 }
 
+/// A relay of one approved statement for each `(sql, rules)`, on `backend`.
+fn relay_of(statements: &[(&str, Option<Vec<Rule>>)], backend: Arc<dyn SqlBackend>, change: impl FnOnce(&mut RelayConfig), audit: Option<Arc<AuditLog>>) -> (Relay, Vec<Entry>) {
+    let mut list = Allowlist::new(false, 100);
+    let entries: Vec<Entry> = statements.iter().enumerate().map(|(n, (sql, rules))| make_entry(sql, &format!("s{n}"), rules.clone())).collect();
+    for entry in &entries {
+        list.insert(entry.clone()).unwrap();
+    }
+    let mut cfg = RelayConfig { site: "shop.test".into(), stmts_per_10s: 1_000, ..RelayConfig::default() };
+    change(&mut cfg);
+    (Relay::new(cfg, list, backend, audit), entries)
+}
+
+fn ask(relay: &Relay, handle: &str, args: Json, visitor: &VisitorClaims) -> (u16, Json) {
+    let answer = relay.handle_http(json!({ "handle": handle, "args": args }).to_string().as_bytes(), visitor);
+    (answer.status, serde_json::from_slice(&answer.body).unwrap())
+}
+
+fn column(name: &str, org_name: &str) -> Column {
+    Column { name: name.into(), org_name: org_name.into(), sql_type: "INT".into() }
+}
+
+fn one_row() -> QueryResult {
+    QueryResult { columns: vec![column("id", "id")], rows: vec![vec![BindValue::Int(10)]], affected: 0, last_insert_id: None, truncated: false }
+}
+
+fn visitor(token: &str) -> VisitorClaims {
+    VisitorClaims { token: token.as_bytes().to_vec(), ..VisitorClaims::default() }
+}
+
 #[test]
-fn relay_handles_claims_disabled_row_cap_secret_columns_and_no_raw_sql_in_audit() {
+fn a_visitor_runs_approved_statements_only_with_the_values_of_the_token() {
     let dir = TempDir::new("pipeline");
     let audit_path = dir.path().join("audit.jsonl");
     let audit = Arc::new(AuditLog::open(&audit_path, 1024 * 1024, 2).unwrap());
-
-    let own = make_entry("SELECT id, password, api_key FROM orders WHERE user_id = ? AND role = ?", "own_orders", Some(vec![Rule::Set("user.id".into()), Rule::Check("user.role".into())]));
-    let handle = own.handle.clone();
-    let id = own.id.clone();
-
-    let mut list = Allowlist::new(false, 100);
-    list.insert(own).unwrap();
-
-    let mock_result = QueryResult {
-        columns: vec![
-            Column { name: "id".into(), sql_type: "INT".into() },
-            Column { name: "password".into(), sql_type: "TEXT".into() },
-            Column { name: "api_key".into(), sql_type: "TEXT".into() },
-        ],
-        rows: vec![
-            vec![BindValue::Int(1), BindValue::Text("secret1".into()), BindValue::Text("key1".into())],
-            vec![BindValue::Int(2), BindValue::Text("secret2".into()), BindValue::Text("key2".into())],
-        ],
-        affected: 0,
-        last_insert_id: None,
-        truncated: false,
-    };
-    let backend = MockBackend::new(mock_result);
-    let mut cfg = RelayConfig::default();
-    cfg.site = "shop.test".into();
-    cfg.row_cap = 1;
-    cfg.mode = RelayMode::Handles;
-    let relay = Relay::new(cfg, list, Arc::clone(&backend) as Arc<dyn SqlBackend>, Some(Arc::clone(&audit)));
-
-    let mut claims = BTreeMap::new();
-    claims.insert("user.id".into(), SqlValue::Int(7));
-    claims.insert("user.role".into(), SqlValue::Bytes(b"buyer".to_vec()));
-    let visitor = VisitorClaims { token: b"tok-a".to_vec(), claims, can_write: false };
-
-    // Raw SQL refused in handles mode.
-    let raw_resp = relay.handle_http("POST", "/_azl/sql", &[], br#"{"sql":"SELECT password FROM orders"}"#, &visitor);
-    assert_eq!(raw_resp.status, 403);
-
-    // Check claim mismatch refused.
-    let bad_bind = json!({ "handle": handle, "args": [999, "admin"] }).to_string();
-    let bad_resp = relay.handle_http("POST", "/_azl/sql", &[], bad_bind.as_bytes(), &visitor);
-    assert_eq!(bad_resp.status, 403);
-
-    // Valid handle call: Set replaces 999 with 7, row_cap truncates to 1, password & api_key stripped!
-    let ok_body = json!({ "handle": handle, "args": [999, "buyer"] }).to_string();
-    let ok_resp = relay.handle_http("POST", "/_azl/sql", &[], ok_body.as_bytes(), &visitor);
-    assert_eq!(ok_resp.status, 200);
-    let parsed: Json = serde_json::from_slice(&ok_resp.body).unwrap();
-    assert_eq!(parsed["columns"].as_array().unwrap().len(), 1);
-    assert_eq!(parsed["columns"][0]["name"], "id");
-    assert_eq!(parsed["rows"], json!([[1]]));
-    assert_eq!(parsed["truncated"], json!(true));
-    assert_eq!(backend.last_call().unwrap().1, vec![BindValue::Int(7), BindValue::Text("buyer".into())]);
-
-    // Runtime disable blocks immediately.
-    relay.disable_statement(&id);
-    let dis_resp = relay.handle_http("POST", "/_azl/sql", &[], ok_body.as_bytes(), &visitor);
-    assert_eq!(dis_resp.status, 403);
-
-    // Audit log must never contain raw SQL or secret column values.
-    let raw_audit = fs::read_to_string(&audit_path).unwrap();
-    assert!(!raw_audit.contains("SELECT password"), "raw SQL leaked into audit: {raw_audit}");
-    assert!(!raw_audit.contains("secret1"), "secret value leaked into audit: {raw_audit}");
-    assert!(raw_audit.contains(&id), "audit should record statement id");
-    assert!(audit::verify(&audit_path).is_ok());
-}
-
-#[test]
-fn relay_result_cache_hit_visitor_scoping_and_write_invalidation() {
-    let read_entry = make_entry("SELECT id FROM posts WHERE slug = ?", "post_by_slug", None);
-    let write_entry = make_entry("UPDATE posts SET title = ? WHERE id = ?", "update_post", None);
-    let (rh, wh) = (read_entry.handle.clone(), write_entry.handle.clone());
-    let mut list = Allowlist::new(false, 100);
-    list.insert(read_entry).unwrap();
-    list.insert(write_entry).unwrap();
-
     let backend = MockBackend::new(QueryResult {
-        columns: vec![Column { name: "id".into(), sql_type: "INT".into() }],
-        rows: vec![vec![BindValue::Int(10)]],
-        affected: 0,
-        last_insert_id: None,
-        truncated: false,
+        columns: vec![column("id", "id"), column("password", "password"), column("p", "api_key")],
+        rows: vec![vec![BindValue::Int(1), BindValue::Text("secret1".into()), BindValue::Text("key1".into())], vec![BindValue::Int(2), BindValue::Text("secret2".into()), BindValue::Text("key2".into())]],
+        ..one_row()
     });
-    let mut cfg = RelayConfig::default();
-    cfg.cache_enabled = true;
-    cfg.cache_ttl_s = 60;
-    let relay = Relay::new(cfg, list, Arc::clone(&backend) as Arc<dyn SqlBackend>, None);
+    let rules = Some(vec![Rule::Set("user.id".into()), Rule::Check("user.role".into())]);
+    let (relay, entries) = relay_of(&[("SELECT id, password, api_key AS p FROM orders WHERE user_id = ? AND role = ?", rules)], Arc::clone(&backend) as Arc<dyn SqlBackend>, |cfg| cfg.row_cap = 1, Some(audit));
+    let handle = entries[0].handle.as_str();
+    let mut buyer = visitor("tok-a");
+    buyer.claims.insert("user.id".into(), SqlValue::Int(7));
+    buyer.claims.insert("user.role".into(), SqlValue::Bytes(b"buyer".to_vec()));
 
-    let va = VisitorClaims { token: b"visitor-a".to_vec(), ..VisitorClaims::default() };
-    let vb = VisitorClaims { token: b"visitor-b".to_vec(), ..VisitorClaims::default() };
-    let read_req = RelayRequest { handle: Some(rh.clone()), sql: None, args: vec![BindValue::Text("hello".into())], alias: None };
+    for text in [r#"{"sql":"SELECT password FROM orders"}"#, r#"{"sql":"SELECT 1","handle":"abc"}"#] {
+        let refused = relay.handle_http(text.as_bytes(), &buyer);
+        assert_eq!(refused.status, 403);
+        assert!(String::from_utf8_lossy(&refused.body).contains("AZ_DENIED_TEXT"));
+    }
+    assert_eq!(ask(&relay, "0123456789ab", json!([]), &buyer).0, 403, "a handle that nobody approved");
+    assert_eq!(ask(&relay, "x) ; DROP TABLE t; --", json!([]), &buyer).0, 400);
+    assert_eq!(ask(&relay, handle, json!([999, "admin"]), &buyer).0, 403, "another role than the one of the token");
+    assert_eq!(ask(&relay, handle, json!([999, "buyer"]), &VisitorClaims::anonymous()).0, 403, "a visitor without claims");
+    assert_eq!(backend.call_count(), 0);
 
-    let (_, c1) = relay.execute(&read_req, &va).unwrap();
-    let (_, c2) = relay.execute(&read_req, &va).unwrap();
-    let (_, c3) = relay.execute(&read_req, &vb).unwrap();
-    assert!(!c1 && c2 && !c3, "A miss, A hit, B miss due to separate token scope");
-    assert_eq!(backend.call_count(), 2);
+    let (status, answer) = ask(&relay, handle, json!([999, "buyer"]), &buyer);
+    assert_eq!((status, &answer["rows"], &answer["truncated"]), (200, &json!([[1]]), &json!(true)), "one row, and no secret column under any name");
+    assert_eq!(answer["columns"], json!([{ "name": "id", "type": "INT" }]));
+    assert_eq!(backend.last_call().unwrap().1, vec![BindValue::Int(7), BindValue::Text("buyer".into())], "the id is the one of the token");
 
-    // Write touching `posts` invalidates cached reads.
-    let write_req = RelayRequest { handle: Some(wh), sql: None, args: vec![BindValue::Text("new".into()), BindValue::Int(10)], alias: None };
-    relay.execute(&write_req, &va).unwrap();
-    let (_, c4) = relay.execute(&read_req, &va).unwrap();
-    assert!(!c4, "read after write must miss cache");
-    assert_eq!(backend.call_count(), 4);
+    // Disabled, or in no version that visitors are shown: refused at once.
+    relay.set_offered(Some(std::collections::HashSet::new()));
+    assert_eq!(ask(&relay, handle, json!([999, "buyer"]), &buyer).0, 403);
+    relay.set_offered(Some([handle.to_string()].into()));
+    assert_eq!(ask(&relay, handle, json!([999, "buyer"]), &buyer).0, 200);
+    relay.set_allowlist(Allowlist::new(false, 10));
+    assert_eq!(ask(&relay, handle, json!([999, "buyer"]), &buyer).0, 403);
+
+    drop(relay);
+    let log = fs::read_to_string(&audit_path).unwrap();
+    assert!(log.contains(&entries[0].id) && !log.contains("SELECT") && !log.contains("secret1"), "{log}");
+    assert!(audit::verify_all(&audit_path).is_ok());
+}
+
+/// Review rows 4 and 5: a token is no sign-in, and nothing writes that is not allowed to twice.
+#[test]
+fn a_write_needs_the_owners_yes_and_a_visitor_who_signed_in() {
+    let backend = MockBackend::new(QueryResult::empty_ok(1, None));
+    let write = [("UPDATE posts SET title = ? WHERE id = ?", None)];
+    let body = json!(["new", 1]);
+    let try_as = |browser: BrowserAccess, who: WritePolicy, visitor: &VisitorClaims| {
+        let (relay, entries) = relay_of(&write, Arc::clone(&backend) as Arc<dyn SqlBackend>, |cfg| (cfg.browser, cfg.who_may_write) = (browser, who), None);
+        ask(&relay, &entries[0].handle, body.clone(), visitor).0
+    };
+    let known = VisitorClaims { signed_in: true, ..visitor("known") };
+    let writer = VisitorClaims { can_write: true, ..known.clone() };
+    assert_eq!(try_as(BrowserAccess::Read, WritePolicy::Any, &writer), 403, "a browser reads only, unless the owner says otherwise");
+    assert_eq!(try_as(BrowserAccess::Off, WritePolicy::Any, &writer), 403);
+    assert_eq!(try_as(BrowserAccess::Write, WritePolicy::ReadOnly, &writer), 403);
+    assert_eq!(try_as(BrowserAccess::Write, WritePolicy::Authenticated, &visitor("some token")), 403, "a token alone is no sign-in");
+    assert_eq!(try_as(BrowserAccess::Write, WritePolicy::Claim, &known), 403);
+    assert_eq!(try_as(BrowserAccess::Write, WritePolicy::Claim, &VisitorClaims { can_write: true, ..visitor("x") }), 403);
+    assert_eq!(backend.call_count(), 0);
+    assert_eq!(try_as(BrowserAccess::Write, WritePolicy::Authenticated, &known), 200);
+    assert_eq!(try_as(BrowserAccess::Write, WritePolicy::Claim, &writer), 200);
+    assert!(visitor_rules(&RelayConfig::default()).read_only, "the database itself refuses a write of a visitor");
 }
 
 #[test]
-fn relay_burst_queue_returns_503_with_retry_after_on_overflow() {
-    let e = make_entry("SELECT id FROM items", "items", None);
-    let h = e.handle.clone();
-    let mut list = Allowlist::new(false, 100);
-    list.insert(e).unwrap();
+fn an_answer_is_shared_when_it_holds_nothing_of_the_token_and_dropped_when_its_table_is_written() {
+    let backend = MockBackend::new(one_row());
+    let statements = [("SELECT id FROM posts WHERE slug = ?", None), ("SELECT id FROM orders WHERE user_id = ?", Some(vec![Rule::Set("user.id".to_string())]))];
+    let (relay, entries) = relay_of(&statements, Arc::clone(&backend) as Arc<dyn SqlBackend>, |cfg| cfg.cache_ttl_s = 60, None);
+    let mut people = [visitor("a"), visitor("b")];
+    for (n, one) in people.iter_mut().enumerate() {
+        one.claims.insert("user.id".into(), SqlValue::Int(n as i64));
+    }
+    let cached = |at: usize, who: &VisitorClaims| relay.execute(&RelayRequest { handle: entries[at].handle.clone(), args: vec![BindValue::Text("x".into())], alias: None }, who).unwrap().1;
+    assert!(!cached(0, &people[0]) && cached(0, &people[0]) && cached(0, &people[1]), "a public answer is one for everybody");
+    assert!(!cached(1, &people[0]) && cached(1, &people[0]) && !cached(1, &people[1]), "an answer for one visitor is his");
+    relay.app_wrote("UPDATE `posts` SET title = 'x' WHERE ID = 1");
+    assert!(!cached(0, &people[0]) && cached(1, &people[0]), "a write of the app drops the answers from its table");
+}
 
-    let backend = MockBackend::with_delay(QueryResult::empty_ok(0, None), Duration::from_millis(120));
-    let mut cfg = RelayConfig::default();
-    cfg.max_running = 1;
-    cfg.max_read_queue = 0;
-    cfg.cache_enabled = false;
-    cfg.conns_per_token = 16;
-    cfg.stmts_per_10s = 1000;
-    let relay = Arc::new(Relay::new(cfg, list, backend, None));
-
-    let r1 = Arc::clone(&relay);
-    let h1 = h.clone();
-    let t1 = thread::spawn(move || r1.handle_http("POST", "/_azl/sql", &[], json!({ "handle": h1 }).to_string().as_bytes(), &VisitorClaims::anonymous()));
-    thread::sleep(Duration::from_millis(20));
-    let r2 = relay.handle_http("POST", "/_azl/sql", &[], json!({ "handle": h }).to_string().as_bytes(), &VisitorClaims::anonymous());
-    assert_eq!(r2.status, 503);
-    assert!(r2.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("retry-after")));
-    assert_eq!(t1.join().unwrap().status, 200);
+/// Review row 19: a write that ends while a read is on its way.
+#[test]
+fn a_read_that_began_before_a_write_is_not_kept() {
+    let mut cache = resultcache::Cache::new(resultcache::Settings { enabled: true, ttl_ms: 60_000, max_entries: 10, max_bytes: 1024, max_entry_bytes: 512 });
+    let (a, b) = (resultcache::tables_of("SELECT * FROM a, b AS x WHERE a.id = x.id"), resultcache::tables_of("DELETE FROM b"));
+    assert_eq!(a, Tables::Known(vec!["a".into(), "b".into()]), "both names of a list with a comma");
+    let mark = cache.mark(&a);
+    cache.write(&b);
+    assert!(!cache.put_since(b"k", b"old", &a, mark, 0));
+    let mark = cache.mark(&a);
+    cache.write(&Tables::Known(vec!["c".into()]));
+    assert!(cache.put_since(b"k", b"new", &a, mark, 0));
+    cache.write(&Tables::Unknown);
+    assert_eq!(cache.get(b"k", 1), resultcache::Lookup::Miss);
 }
 
 #[test]
-fn relay_rate_limit_stmts_per_10s_returns_429() {
-    let e = make_entry("SELECT id FROM items", "items", None);
-    let h = e.handle.clone();
-    let mut list = Allowlist::new(false, 100);
-    list.insert(e).unwrap();
-    let mut cfg = RelayConfig::default();
-    cfg.stmts_per_10s = 2;
-    cfg.cache_enabled = false;
-    let relay = Relay::new(cfg, list, MockBackend::new(QueryResult::empty_ok(0, None)), None);
-    let body = json!({ "handle": h }).to_string();
-    assert_eq!(relay.handle_http("POST", "/_azl/sql", &[], body.as_bytes(), &VisitorClaims::anonymous()).status, 200);
-    assert_eq!(relay.handle_http("POST", "/_azl/sql", &[], body.as_bytes(), &VisitorClaims::anonymous()).status, 200);
-    let limited = relay.handle_http("POST", "/_azl/sql", &[], body.as_bytes(), &VisitorClaims::anonymous());
-    assert_eq!(limited.status, 429);
-    assert!(limited.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("retry-after")));
+fn a_full_queue_answers_503_and_a_visitor_over_his_limit_429_both_with_the_time_to_wait() {
+    let backend = MockBackend::with_delay(QueryResult::empty_ok(0, None), Duration::from_millis(150));
+    let (relay, entries) = relay_of(&[("SELECT id FROM items", None)], backend, |cfg| (cfg.max_running, cfg.max_read_queue, cfg.cache_enabled) = (1, 0, false), None);
+    let (relay, handle) = (Arc::new(relay), entries[0].handle.clone());
+    let first = thread::spawn({
+        let (relay, handle) = (Arc::clone(&relay), handle.clone());
+        move || ask(&relay, &handle, json!([]), &VisitorClaims::anonymous()).0
+    });
+    thread::sleep(Duration::from_millis(40));
+    let busy = relay.handle_http(json!({ "handle": handle }).to_string().as_bytes(), &VisitorClaims::anonymous());
+    assert_eq!(busy.status, 503);
+    assert!(busy.headers.iter().any(|(name, _)| name == "Retry-After"));
+    assert_eq!(first.join().unwrap(), 200);
+
+    let (relay, entries) = relay_of(&[("SELECT id FROM items", None)], MockBackend::new(one_row()), |cfg| cfg.stmts_per_10s = 2, None);
+    let codes: Vec<u16> = (0..3).map(|_| ask(&relay, &entries[0].handle, json!([]), &visitor("a")).0).collect();
+    assert_eq!(codes, [200, 200, 429]);
+    assert_eq!(ask(&relay, &entries[0].handle, json!([]), &visitor("b")).0, 200, "another visitor has his own limit");
+    // A client that takes a new token for each request meets the limit of its address.
+    let from = |n: u32| VisitorClaims { address: Some("192.0.2.9".parse().unwrap()), ..visitor(&format!("t{n}")) };
+    let passed = (0..40).filter(|n| ask(&relay, &entries[0].handle, json!([]), &from(*n)).0 == 200).count();
+    assert_eq!(passed, 2 * ADDRESS_FACTOR as usize);
+}
+
+/// Review row 27: whoever sends new names all the time fills no memory.
+#[test]
+fn the_counts_of_visitors_stay_under_their_cap() {
+    let mut counts = Counts::default();
+    for n in 0..(MAX_COUNTED as u32 + 5_000) {
+        if let Some(key) = counts.enter(&n.to_le_bytes(), 1, 200, 4) {
+            counts.leave(&key);
+        }
+    }
+    assert!(counts.map.len() <= MAX_COUNTED + 1, "{}", counts.map.len());
+    assert!(counts.enter(b"one more", 2, 200, 4).is_none(), "the newcomers share one count, and it is used up");
+    assert!(counts.enter(b"one more", WINDOW_MS + 2, 200, 4).is_some(), "a window later there is room");
+}
+
+/// Review row 20.
+#[test]
+fn a_visitor_sees_the_number_of_a_database_error_and_nothing_of_its_text() {
+    let error = RelayError::Backend("MySQL error 1062: Duplicate entry 'alice@example.com' for key 'users.email'".into());
+    assert_eq!(error.visitor_text(), "MySQL error 1062");
+    assert_eq!(RelayError::Auth("the database refuses the user".into()).visitor_text(), "the database does not answer");
+    assert_eq!(RelayError::Io("10.0.0.5:3306: refused".into()).visitor_text(), "the database does not answer");
+    assert_eq!(RelayError::Backend("libSQL error: no such table: users".into()).visitor_text(), "the database refused the statement");
+}
+
+/// Review row 5.
+#[test]
+fn the_kind_of_a_statement_is_what_it_does_and_not_its_first_word() {
+    for (text, kind) in [
+        ("WITH x AS (SELECT ?) DELETE FROM users WHERE id = ?", Kind::Write),
+        ("with recursive x AS (SELECT ? UNION SELECT a FROM x) SELECT * FROM x", Kind::Read),
+        ("WITH x AS (SELECT ?) `SELECT`", Kind::Write),
+        ("SELECT id FROM t FOR UPDATE", Kind::Write),
+        ("SELECT id INTO x FROM t", Kind::Write),
+        ("SELECT id, (SELECT a FROM u FOR UPDATE) FROM t", Kind::Read),
+        ("(SELECT id FROM t)", Kind::Write),
+        ("ANALYZE DELETE FROM t", Kind::Write),
+        ("SHOW TABLES", Kind::Read),
+    ] {
+        assert_eq!(Kind::guess(text), kind, "{text}");
+    }
+    let entry = make_entry("DELETE FROM users WHERE id = ?", "gone", None);
+    let (manifest, text) = store::halves_of(&[entry], BackendKind::MySql);
+    assert!(parse_entries(&manifest, &text).is_ok());
+    assert!(parse_entries(&manifest.replace("\"write\"", "\"read\""), &text).unwrap_err().contains("called a read"));
+    assert!(parse_entries(&manifest.replace("kind = \"write\"\n", ""), &text).unwrap_err().contains("no kind"));
+}
+
+/// Review row 14.
+#[test]
+fn a_hard_rule_is_not_walked_around_with_spaces_quotes_or_letter_case() {
+    for text in [
+        "SELECT * FROM mysql . user",
+        "SELECT * FROM `mysql`.`user`",
+        "select * from Mysql.user",
+        "SELECT * FROM information_schema.tables",
+        "SELECT * FROM sys.session",
+        "CREATE OR REPLACE USER x",
+        "CREATE OR REPLACE DEFINER = a AGGREGATE FUNCTION f",
+        "CREATE ROLE r",
+        "CREATE TRIGGER a BEFORE INSERT ON t",
+        "TRUNCATE t",
+        "RENAME TABLE a TO b",
+        "SELECT a INTO OUTFILE ?",
+        "SELECT load_file(?)",
+        "SELECT Sleep (?)",
+        "SHUTDOWN",
+        "KILL ?",
+        "LOAD XML INFILE ?",
+        "START TRANSACTION",
+        "LOCK TABLES t WRITE",
+        "SELECT GET_LOCK(?, ?)",
+        "CALL p(?)",
+    ] {
+        assert!(hard_rule(text).is_some(), "{text}");
+    }
+    for text in ["SELECT mysql FROM t", "SELECT t.drop FROM t", "SELECT `sleep` FROM t", "SELECT TRUNCATE(a, ?) FROM t", "SELECT a.sys, b.x FROM a JOIN b", "INSERT INTO kills VALUES (?)", "SELECT id FROM wp_posts WHERE post_status = ?"] {
+        assert_eq!(hard_rule(text), None, "{text}");
+    }
+}
+
+/// Review row 26, and what a fixed value has to stay.
+#[test]
+fn approved_statements_read_back_as_they_were_and_a_push_that_fails_leaves_the_old_ones() {
+    let dir = TempDir::new("store");
+    for sql in ["SELECT id FROM t WHERE price > 1.5", "SELECT id FROM t WHERE n = 18446744073709551615", "SELECT id FROM t WHERE x = 1e3 AND y = 'ä\"\\n' AND z = X'FF00'", "SELECT id FROM t WHERE a = -5 AND b = ?"] {
+        let entry = approve_statement(dir.path(), sql, "n", "main", BackendKind::MySql, TEST_SITE_KEY).unwrap();
+        assert!(store::load_entries(dir.path()).unwrap().contains(&entry), "{sql}");
+    }
+    assert!(approve_statement(dir.path(), "DROP TABLE t", "n", "main", BackendKind::MySql, TEST_SITE_KEY).is_err());
+    let before = store::load_entries(dir.path()).unwrap();
+    assert!(push_statements(dir.path(), b"[[stmt]]\nhandle = \"x\"\nkind = \"read\"\n", b"").is_err());
+    assert_eq!(store::load_entries(dir.path()).unwrap(), before);
+    fs::write(dir.path().join("statements.json"), "{\"manifest\":").unwrap();
+    assert_eq!(store::load_entries(dir.path()).unwrap().len(), before.len() - 1, "a damaged file: the pair before is used");
+}
+
+/// Review row 32.
+#[test]
+fn a_statement_for_libsql_is_read_as_sqlite_reads_it() {
+    let dir = TempDir::new("store");
+    let entry = approve_statement(dir.path(), r#"SELECT "id" FROM "t" WHERE path = 'C:\new'"#, "n", "main", BackendKind::LibSql, TEST_SITE_KEY).unwrap();
+    assert_eq!(entry.rules, vec![Rule::Fixed(SqlValue::Bytes(br"C:\new".to_vec()))]);
+    assert_eq!(store::load_entries(dir.path()).unwrap(), vec![entry]);
+}
+
+/// Review row 15.
+#[test]
+fn a_deny_list_that_cannot_be_read_stops_the_relay_and_loses_no_entry() {
+    let dir = TempDir::new("store");
+    let entry = approve_statement(dir.path(), "SELECT id FROM t", "n", "main", BackendKind::MySql, TEST_SITE_KEY).unwrap();
+    disable_statement(dir.path(), &entry.id).unwrap();
+    fs::remove_file(dir.path().join("disabled.txt")).unwrap();
+    fs::create_dir(dir.path().join("disabled.txt")).unwrap();
+    assert!(load_allowlist(dir.path(), false, 100).is_err());
+    assert!(disable_statement(dir.path(), "other").is_err(), "a list that is not known is not written new");
+}
+
+/// Review row 25.
+#[test]
+fn a_number_keeps_its_digits() {
+    assert_eq!(BindValue::from_sqlgate_value(&SqlValue::Number("18446744073709551615".into())), BindValue::Decimal("18446744073709551615".into()));
+    assert_eq!(BindValue::from_sqlgate_value(&SqlValue::Number("12345678901234567.89".into())), BindValue::Decimal("12345678901234567.89".into()));
+    assert_eq!(BindValue::from_json(&json!(18_446_744_073_709_551_615u64)).unwrap(), BindValue::Decimal("18446744073709551615".into()));
+    assert!(BindValue::from_json(&serde_json::from_str("123456789012345678901").unwrap()).is_err());
+    assert_eq!(BindValue::from_json(&json!(1.5)).unwrap(), BindValue::Float(1.5));
+}
+
+fn event(stmt: &str, kind: &str) -> AuditEvent {
+    AuditEvent { site: "a.test".into(), alias: "main".into(), stmt: stmt.into(), kind: kind.into(), decision: Decision::Allow, reason: "AZ_OK".into(), count: 1, rows: 0 }
+}
+
+/// Review rows 11 and 12.
+#[test]
+fn the_audit_log_verifies_over_its_segments_and_sees_what_is_missing() {
+    let dir = TempDir::new("audit");
+    let path = dir.path().join("audit.jsonl");
+    let log = AuditLog::open(&path, 2_000, 3).unwrap();
+    for n in 0..40 {
+        log.append(&event(&format!("s{n}"), "read"), n).unwrap();
+    }
+    log.flush().unwrap();
+    let report = audit::verify_all(&path).unwrap();
+    assert_eq!(report.last_seq, 40);
+    assert!(report.first_seq > 1 && report.entries == 41 - report.first_seq, "the oldest went, and the anchor says where it begins: {report:?}");
+    assert_eq!(audit::newest(&path, 7).unwrap().iter().map(|r| r.seq).collect::<Vec<_>>(), (34..=40).rev().collect::<Vec<_>>());
+    drop(log);
+    let log = AuditLog::open(&path, 2_000, 3).unwrap();
+    assert_eq!(log.append(&event("more", "write"), 50).unwrap().seq, 41, "the chain goes on after a start");
+    log.flush().unwrap();
+    assert!(audit::verify_all(&path).is_ok());
+
+    let copy = |name: &str| {
+        let to = dir.path().join(name);
+        fs::create_dir(&to).unwrap();
+        for entry in fs::read_dir(dir.path()).unwrap().flatten().filter(|entry| entry.path().is_file()) {
+            fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+        to.join("audit.jsonl")
+    };
+    let cut = copy("cut");
+    let text = fs::read_to_string(&cut).unwrap();
+    let whole: Vec<&str> = text.lines().collect();
+    fs::write(&cut, whole[..whole.len() - 1].iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    assert!(audit::verify_all(&cut).unwrap_err().reason.contains("cut off"));
+    let missing = copy("missing");
+    fs::remove_file(missing.with_file_name("audit.jsonl.2")).unwrap();
+    assert!(audit::verify_all(&missing).is_err());
+    // The newest segment is gone (a rotation that was cut short): the chain goes on from the one before.
+    let short = copy("short");
+    fs::remove_file(&short).unwrap();
+    let last = audit::newest(&short, 1).unwrap()[0].seq;
+    assert_eq!(AuditLog::open(&short, 2_000, 3).unwrap().append(&event("on", "read"), 60).unwrap().seq, last + 1);
+}
+
+/// Review row 11: half a line at the end, as a full disk or a lost power leaves it.
+#[test]
+fn a_torn_line_is_taken_out_and_the_log_says_so() {
+    let dir = TempDir::new("audit");
+    let path = dir.path().join("audit.jsonl");
+    let log = AuditLog::open(&path, 0, 3).unwrap();
+    log.append(&event("one", "write"), 1).unwrap();
+    drop(log);
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str("{\"seq\":2,\"ts\":");
+    fs::write(&path, text).unwrap();
+    let log = AuditLog::open(&path, 0, 3).unwrap();
+    log.append(&event("two", "write"), 2).unwrap();
+    let records = audit::read_records(&path).unwrap();
+    assert_eq!(records.iter().map(|r| r.reason.as_str()).collect::<Vec<_>>(), ["AZ_OK", "AZ_AUDIT_TORN", "AZ_OK"]);
+    assert!(audit::verify_all(&path).is_ok());
+}
+
+/// Review row 11: nobody writes while no entry can say so, and it ends by itself.
+#[test]
+fn a_log_that_cannot_be_written_stops_the_writes_of_visitors_until_it_can() {
+    let dir = TempDir::new("audit");
+    let folder = dir.path().join("log");
+    let log = Arc::new(AuditLog::open(folder.join("audit.jsonl"), 0, 3).unwrap());
+    let (relay, entries) = relay_of(&[("DELETE FROM t WHERE id = ?", None), ("SELECT id FROM t", None)], MockBackend::new(one_row()), |cfg| (cfg.browser, cfg.who_may_write) = (BrowserAccess::Write, WritePolicy::Any), Some(Arc::clone(&log)));
+    fs::remove_dir(&folder).unwrap();
+    let write = || ask(&relay, &entries[0].handle, json!([1]), &visitor("a"));
+    assert_eq!(write().0, 200, "the first one is only noticed after it ran");
+    assert_eq!(relay.audit_trouble(), Some(1));
+    let (status, answer) = write();
+    assert_eq!((status, answer["error"].as_str()), (403, Some("AZ_AUDIT_DOWN")));
+    assert_eq!(ask(&relay, &entries[1].handle, json!([]), &visitor("a")).0, 200, "reading goes on");
+    fs::create_dir(&folder).unwrap();
+    assert_eq!(write().0, 200);
+    assert_eq!(relay.audit_trouble(), None);
 }
 
 #[test]
-fn relay_unlisted_text_mode_allows_select_and_blocks_hard_deny() {
-    let mut cfg = RelayConfig::default();
-    cfg.mode = RelayMode::Text;
-    cfg.who_may_write = WritePolicy::Authenticated;
-    let relay = Relay::new(cfg, Allowlist::new(true, 100), MockBackend::new(QueryResult::empty_ok(0, None)), None).with_unlisted_text(true);
-    let anon = VisitorClaims::anonymous();
-    assert_eq!(relay.handle_http("POST", "/_azl/sql", &[], br#"{"sql":"SELECT id FROM wp_posts WHERE ID = 1"}"#, &anon).status, 200);
-    assert_eq!(relay.handle_http("POST", "/_azl/sql", &[], br#"{"sql":"DROP TABLE wp_posts"}"#, &anon).status, 403);
-    assert_eq!(relay.handle_http("POST", "/_azl/sql", &[], br#"{"sql":"SELECT 1; DELETE FROM wp_posts"}"#, &anon).status, 403);
-    assert_eq!(relay.handle_http("POST", "/_azl/sql", &[], br#"{"sql":"DELETE FROM wp_posts WHERE ID = 1"}"#, &anon).status, 403);
+fn requests_that_are_refused_are_summed_up_and_a_write_is_its_own_entry() {
+    let dir = TempDir::new("audit");
+    let path = dir.path().join("audit.jsonl");
+    let log = Arc::new(AuditLog::open(&path, 0, 3).unwrap());
+    let (relay, entries) = relay_of(&[("DELETE FROM t WHERE id = ?", None)], MockBackend::new(QueryResult::empty_ok(1, None)), |cfg| (cfg.browser, cfg.who_may_write, cfg.stmts_per_10s) = (BrowserAccess::Write, WritePolicy::Any, 100_000), Some(log));
+    for _ in 0..500 {
+        assert_eq!(ask(&relay, "nothing", json!([]), &visitor("a")).0, 403);
+    }
+    ask(&relay, &entries[0].handle, json!([1]), &visitor("a"));
+    relay.flush_audit();
+    let records = audit::read_records(&path).unwrap();
+    assert_eq!(records.iter().map(|r| (r.decision, r.count, r.rows)).collect::<Vec<_>>(), [(Decision::Allow, 1, 2 - 1), (Decision::Deny, 500, 0)]);
+}
+
+/// A server of the tests: greets, takes any password, then answers each command with the packets the list has for it.
+fn scripted_db(answers: Vec<Vec<Vec<u8>>>) -> (u16, thread::JoinHandle<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+        let caps: u32 = (1 << 9) | (1 << 15) | (1 << 19);
+        let mut hello = vec![10];
+        hello.extend_from_slice(b"8.0.36-mock\0\x01\0\0\012345678\0");
+        hello.extend_from_slice(&(caps as u16).to_le_bytes());
+        hello.extend_from_slice(&[45, 2, 0]);
+        hello.extend_from_slice(&((caps >> 16) as u16).to_le_bytes());
+        hello.push(21);
+        hello.extend_from_slice(&[0u8; 10]);
+        hello.extend_from_slice(b"abcdefghijkl\0mysql_native_password\0");
+        srv_write_pkt(&mut sock, 0, &hello);
+        let _ = srv_read_pkt(&mut sock);
+        srv_write_pkt(&mut sock, 2, &OK);
+        let mut seen = Vec::new();
+        for answer in answers {
+            seen.push(srv_read_pkt(&mut sock).1);
+            for (n, packet) in answer.iter().enumerate() {
+                srv_write_pkt(&mut sock, n as u8 + 1, packet);
+            }
+        }
+        let mut rest = Vec::new();
+        let _ = sock.read_to_end(&mut rest);
+        seen.push(rest);
+        seen
+    });
+    (port, handle)
+}
+
+const OK: [u8; 7] = [0x00, 0, 0, 2, 0, 0, 0];
+const EOF: [u8; 5] = [0xFE, 0, 0, 2, 0];
+
+fn client(port: u16) -> MySqlBackend {
+    MySqlBackend::connect("127.0.0.1", port, "app", Zeroizing::new("x".into()), None, &TlsMode::Disabled, Duration::from_secs(2)).unwrap()
+}
+
+/// Review row 1: after an answer that was not read to its end, no other caller gets the connection.
+#[test]
+fn a_connection_whose_answer_was_not_read_to_its_end_serves_nobody_again() {
+    let more = vec![0xFE, 0, 0, 0x0A, 0];
+    let open_transaction = vec![0x00, 0, 0, 3, 0, 0, 0];
+    let cases: Vec<(&str, Vec<Vec<u8>>, bool)> = vec![
+        ("a call with a second result", vec![vec![1], srv_col_def("id", 0x03), EOF.to_vec(), vec![1, b'7'], more], false),
+        ("a row that is cut", vec![vec![1], srv_col_def("id", 0x03), EOF.to_vec(), vec![9, b'7'], EOF.to_vec()], false),
+        ("a row with too much in it", vec![vec![1], srv_col_def("id", 0x03), EOF.to_vec(), vec![1, b'7', 1, b'8'], EOF.to_vec()], false),
+        ("a transaction that is left open", vec![open_transaction], true),
+        ("a file of this machine", vec![b"\xFB/etc/passwd".to_vec()], false),
+        ("a count of columns that is 0", vec![vec![0xFC, 0, 0]], false),
+        ("4097 columns", vec![vec![0xFC, 1, 16]], false),
+        ("2^40 columns", vec![[&[0xFE][..], &(1u64 << 40).to_le_bytes()].concat()], false),
+        ("2^63 columns", vec![[&[0xFE][..], &(1u64 << 63).to_le_bytes()].concat()], false),
+        ("an empty packet", vec![vec![]], false),
+    ];
+    for (what, answer, fine) in cases {
+        let (port, server) = scripted_db(vec![answer]);
+        let db = client(port);
+        let result = db.execute("SELECT 1", &[], 10);
+        assert_eq!(result.is_ok(), fine, "{what}: {result:?}");
+        assert!(result.is_ok() || result.unwrap_err().is_connection_error(), "{what}");
+        assert!(!db.reusable(), "{what}");
+        drop(db);
+        server.join().unwrap();
+    }
+    // An error of the statement is a whole answer.
+    let (port, server) = scripted_db(vec![vec![b"\xFF\x26\x04#23000Duplicate entry".to_vec()], vec![OK.to_vec()]]);
+    let db = client(port);
+    assert_eq!(db.execute("INSERT", &[], 10).unwrap_err(), RelayError::Backend("MySQL error 1062: Duplicate entry".into()));
+    assert!(db.reusable() && db.execute("SELECT 1", &[], 10).is_ok());
+    drop(db);
+    server.join().unwrap();
+}
+
+/// Review row 1, through the pool: the second visitor gets a new connection and his own row.
+#[test]
+fn the_pool_gives_a_spoiled_connection_to_nobody() {
+    let made = Arc::new(AtomicUsize::new(0));
+    struct Once(usize, std::sync::atomic::AtomicBool);
+    impl SqlBackend for Once {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Mock
+        }
+        fn check(&self) -> Result<(), RelayError> {
+            Ok(())
+        }
+        fn reusable(&self) -> bool {
+            self.1.load(Ordering::SeqCst)
+        }
+        fn execute(&self, sql: &str, _args: &[BindValue], _row_cap: usize) -> Result<QueryResult, RelayError> {
+            self.1.store(sql != "spoil", Ordering::SeqCst);
+            match sql {
+                "protocol" => Err(RelayError::Protocol("x".into())),
+                "panic" => panic!("a fault in the reader"),
+                _ => Ok(QueryResult::empty_ok(self.0 as u64, None)),
+            }
+        }
+    }
+    let count = Arc::clone(&made);
+    let pool = Arc::new(backend::DbPool::new(BackendKind::Mock, 1, Duration::from_secs(1), Box::new(move || Ok(Box::new(Once(count.fetch_add(1, Ordering::SeqCst) + 1, true.into())) as Box<dyn SqlBackend>))));
+    let who = |sql: &str| pool.execute(sql, &[], 1).unwrap().affected;
+    assert_eq!((who("a"), who("a")), (1, 1));
+    who("spoil");
+    assert_eq!(who("a"), 2);
+    assert!(pool.execute("protocol", &[], 1).is_err());
+    assert_eq!(who("a"), 3);
+    let crashed = Arc::clone(&pool);
+    assert!(thread::spawn(move || crashed.execute("panic", &[], 1)).join().is_err());
+    assert_eq!(who("a"), 4, "and the place of the pool is free again");
+}
+
+/// Review row 9: the binary protocol leaves out a time of midnight.
+#[test]
+fn a_datetime_at_midnight_and_the_zero_date_keep_their_time() {
+    let mut prepared = vec![0x00, 1, 0, 0, 0, 3, 0, 1, 0, 0, 0, 0];
+    prepared.truncate(12);
+    let cols = || vec![srv_col_def("d", 0x0A), srv_col_def("t", 0x0C), srv_col_def("z", 0x07)];
+    let mut first = vec![prepared, srv_col_def("?", 0x08), EOF.to_vec()];
+    first.extend(cols());
+    first.push(EOF.to_vec());
+    let mut second = vec![vec![3]];
+    second.extend(cols());
+    second.push(EOF.to_vec());
+    second.push(vec![0x00, 0, 4, 0xEA, 0x07, 1, 1, 4, 0xEA, 0x07, 1, 1, 0]);
+    second.push(EOF.to_vec());
+    let (port, server) = scripted_db(vec![first, second]);
+    let db = client(port);
+    let rows = db.execute("SELECT d, t, z FROM x WHERE id = ?", &[BindValue::Int(1)], 10).unwrap().rows;
+    assert_eq!(rows, vec![vec![BindValue::Text("2026-01-01".into()), BindValue::Text("2026-01-01 00:00:00".into()), BindValue::Text("0000-00-00 00:00:00".into())]]);
+    drop(db);
+    server.join().unwrap();
+}
+
+/// Review row 18: a server that never ends its answer holds a connection for the time of one statement.
+#[test]
+fn an_answer_has_one_deadline_and_a_cut_of_rows_reads_no_further() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        // The greeting itself never ends: one byte every 50 ms.
+        let (mut sock, _) = listener.accept().unwrap();
+        while wait.try_recv().is_err() && sock.write_all(&[200]).is_ok() {
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let started = std::time::Instant::now();
+    let error = MySqlBackend::connect("127.0.0.1", port, "app", Zeroizing::new("x".into()), None, &TlsMode::Disabled, Duration::from_millis(400)).unwrap_err();
+    assert!(error.is_connection_error() && started.elapsed() < Duration::from_secs(2), "{error}");
+    let _ = go.send(());
+    server.join().unwrap();
+
+    let rows = vec![vec![1], srv_col_def("id", 0x03), EOF.to_vec(), vec![1, b'1'], vec![1, b'2'], vec![1, b'3']];
+    let (port, server) = scripted_db(vec![rows]);
+    let db = client(port);
+    let result = db.execute("SELECT id FROM big", &[], 2).unwrap();
+    assert!(result.truncated && result.rows.len() == 2 && !db.reusable());
+    drop(db);
+    server.join().unwrap();
 }
 
 #[test]
@@ -651,7 +1033,7 @@ fn relay_store_and_secret_write_permissions_and_traversal_refused() {
     save_config(&relay_dir, &cfg).unwrap();
     assert_eq!(load_config(&relay_dir).unwrap(), cfg);
 
-    let entry = approve_statement(&relay_dir, "SELECT id FROM users WHERE email = ?", "user_by_email", "main", TEST_SITE_KEY).unwrap();
+    let entry = approve_statement(&relay_dir, "SELECT id FROM users WHERE email = ?", "user_by_email", "main", BackendKind::MySql, TEST_SITE_KEY).unwrap();
     let list = load_allowlist(&relay_dir, false, 100).unwrap();
     assert_eq!(list.len(), 1);
     disable_statement(&relay_dir, &entry.id).unwrap();
@@ -665,66 +1047,3 @@ fn relay_store_and_secret_write_permissions_and_traversal_refused() {
     assert!(push_statements(&relay_dir, b"format = \"azl-statement-manifest\"\n", b"").is_ok());
 }
 
-#[test]
-fn relay_unix_socket_serves_len_prefixed_ndjson_and_http() {
-    let dir = TempDir::new("sock");
-    let sock_path = dir.path().join("r.sock");
-    let e = make_entry("SELECT id FROM items", "items", None);
-    let h = e.handle.clone();
-    let mut list = Allowlist::new(false, 100);
-    list.insert(e).unwrap();
-    let relay = Arc::new(Relay::new(RelayConfig::default(), list, MockBackend::new(QueryResult::empty_ok(0, None)), None));
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_srv = Arc::clone(&stop);
-    let sp = sock_path.clone();
-    let srv = thread::spawn(move || serve_unix_socket(&sp, relay, stop_srv).unwrap());
-
-    for _ in 0..100 {
-        if sock_path.exists() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-
-    let req = json!({ "handle": h }).to_string();
-
-    // 1) 4-byte BE length-prefixed JSON
-    {
-        let mut s = UnixStream::connect(&sock_path).unwrap();
-        s.write_all(&(req.len() as u32).to_be_bytes()).unwrap();
-        s.write_all(req.as_bytes()).unwrap();
-        s.flush().unwrap();
-        let mut len_buf = [0u8; 4];
-        s.read_exact(&mut len_buf).unwrap();
-        let mut resp_buf = vec![0u8; u32::from_be_bytes(len_buf) as usize];
-        s.read_exact(&mut resp_buf).unwrap();
-        let v: Json = serde_json::from_slice(&resp_buf).unwrap();
-        assert_eq!(v["affected"], json!(0));
-    }
-
-    // 2) Newline-delimited JSON
-    {
-        let mut s = UnixStream::connect(&sock_path).unwrap();
-        s.write_all(format!("{req}\n").as_bytes()).unwrap();
-        s.flush().unwrap();
-        let mut line = String::new();
-        BufReader::new(s).read_line(&mut line).unwrap();
-        let v: Json = serde_json::from_str(&line).unwrap();
-        assert_eq!(v["affected"], json!(0));
-    }
-
-    // 3) HTTP/1.1 POST /_azl/sql
-    {
-        let mut s = UnixStream::connect(&sock_path).unwrap();
-        let wire = format!("POST /_azl/sql HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{req}", req.len());
-        s.write_all(wire.as_bytes()).unwrap();
-        s.flush().unwrap();
-        let mut resp = String::new();
-        s.read_to_string(&mut resp).unwrap();
-        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
-        assert!(resp.contains("\"affected\":0"), "{resp}");
-    }
-
-    stop.store(true, Ordering::SeqCst);
-    srv.join().unwrap();
-}

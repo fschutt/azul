@@ -3,7 +3,7 @@
 //! The order is deterministic first, and every step can only keep a function on the server:
 //! 1. The rule set of the detected framework names the functions, hooks and routes that stay on the server: password hashing and
 //!    checks, sessions and nonces, auth and capability checks, payment, mail, file writes and uploads, secrets and config reads,
-//!    admin actions, cron. WordPress is the first set; Drupal, Laravel, Symfony, Joomla and phpBB follow in the same form.
+//!    admin actions, cron. The set of WordPress is here, the others are in `serverside_sets.rs`.
 //! 2. Every function, framework or not: a call into crypto, mail, files, the network or a shell, a read of the session, cookies,
 //!    uploads, the environment or a secret constant, and a written SQL text that changes a user, session or auth table, keep it on
 //!    the server.
@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     detect::Framework,
     phpscan::{lex, Lexed, Tok, Token},
+    serverside_sets,
 };
 
 /// Where a function runs.
@@ -77,6 +78,8 @@ pub struct RuleSet {
     pub functions: &'static [&'static str],
     pub client_calls: &'static [&'static str],
     pub hook_prefixes: &'static [&'static str],
+    /// Endings of a function's own name (`_cron`, `::handle`) that keep it on the server.
+    pub own_endings: &'static [&'static str],
     pub routes: &'static [&'static str],
 }
 
@@ -136,6 +139,7 @@ pub static WORDPRESS: RuleSet = RuleSet {
         "is_single", "is_page", "is_archive", "is_search", "is_404", "wp_enqueue_style", "wp_enqueue_script", "get_search_form",
     ],
     hook_prefixes: &["wp_ajax_", "admin_post_", "admin_init", "admin_menu", "login_", "wp_login", "authenticate", "auth_cookie", "set_logged_in_cookie", "user_register", "profile_update", "password_reset", "wp_mail", "phpmailer_init", "cron_schedules", "rest_api_init", "xmlrpc_", "upload_", "wp_handle_upload", "comment_post", "woocommerce_payment", "woocommerce_checkout"],
+    own_endings: &[],
     routes: &["/wp-admin/*", "/wp-login.php", "/wp-cron.php", "/xmlrpc.php", "/wp-comments-post.php", "/wp-json/*", "/wp-signup.php", "/wp-activate.php", "/wp-trackback.php"],
 };
 
@@ -144,6 +148,12 @@ pub static WORDPRESS: RuleSet = RuleSet {
 pub fn rule_set(framework: &Framework) -> Option<&'static RuleSet> {
     match framework {
         Framework::WordPress => Some(&WORDPRESS),
+        Framework::Drupal { old: true, .. } => Some(&serverside_sets::DRUPAL_7),
+        Framework::Drupal { old: false, .. } => Some(&serverside_sets::DRUPAL),
+        Framework::Laravel { .. } => Some(&serverside_sets::LARAVEL),
+        Framework::Symfony => Some(&serverside_sets::SYMFONY),
+        Framework::Joomla { .. } => Some(&serverside_sets::JOOMLA),
+        Framework::PhpBb { .. } => Some(&serverside_sets::PHPBB),
         _ => None,
     }
 }
@@ -352,6 +362,11 @@ pub fn decide(framework: &Framework, functions: &[Function], hooks: &[(String, S
                 server.insert(index, format!("{}: the callback of the hook {hook}", set.framework));
             } else if let Some(call) = function.calls.iter().chain(function.methods.iter()).find(|call| set.functions.contains(&call.as_str())) {
                 server.insert(index, format!("{}: {call}", set.framework));
+            } else {
+                let name = function.name.to_ascii_lowercase();
+                if let Some(ending) = set.own_endings.iter().find(|ending| name.ends_with(*ending)) {
+                    server.insert(index, format!("{}: a function named *{ending}", set.framework));
+                }
             }
         }
     }

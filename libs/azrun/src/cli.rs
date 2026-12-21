@@ -17,6 +17,7 @@ use crate::{
     client,
     engine::Engine,
     instance::Context,
+    leftover,
     limits::Limits,
     mounts,
     plan::{Announce, Mode},
@@ -263,7 +264,12 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         mounts::make_private_dir(cache).map_err(|error| format!("azrun serve: {}: {error}", cache.display()))?;
     }
     let socket = flags.one("--socket").map_or_else(|| home.join("azrun.sock"), PathBuf::from);
+    let _home = leftover::claim(&home).map_err(|why| format!("azrun serve: {why}"))?;
     let listener = server::bind(&socket).map_err(|why| format!("azrun serve: {why}"))?;
+    let left = leftover::sweep(&home);
+    if left > 0 {
+        let _ = writeln!(out, "azrun: {left} process(es) that an earlier run left were ended");
+    }
     let ports = PortPool::new(limits.port_first, limits.port_last);
     let context = Arc::new(Context { home: home.clone(), engine, limits, ports });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });

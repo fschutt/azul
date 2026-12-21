@@ -71,7 +71,7 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
     let started = Instant::now();
     let secrets = instance.plan.secret_values();
     let mut spawned = match child::spawn(&line, logs, &secrets, 8192) {
-        Ok(spawned) => spawned,
+        Ok(spawned) => spawned.noted_in(instance.run_dir()),
         Err(error) => {
             logs.line("job", &format!("{name}: the engine cannot be started: {error}"));
             return JobResult { name, code: None, timed_out: false, skipped: true, note: error.to_string() };

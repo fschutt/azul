@@ -13,6 +13,7 @@ import os
 import pathlib
 import plistlib
 import re
+import struct
 import subprocess
 import sys
 import tarfile
@@ -20,15 +21,20 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from xml.etree import ElementTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import app_bundle  # noqa: E402
+import app_icons  # noqa: E402
+import app_meta  # noqa: E402
 import demo_apps  # noqa: E402
 import demo_build  # noqa: E402
 import demo_gate  # noqa: E402
 import demo_icon  # noqa: E402
 import demo_publish  # noqa: E402
 import demo_status_now  # noqa: E402
+import icon_fixture  # noqa: E402
 sys.path.insert(0, str(HERE / "ci"))
 import azbuilder_proof  # noqa: E402
 import png_compare  # noqa: E402
@@ -44,9 +50,16 @@ def setUpModule():
     # them on the made-up APKs of these tests, which have no manifest and no signature, and failed twice). No test of this file is about
     # an SDK, so none sees one, wherever it is run.
     _NO_SDK.start()
+    # the pictures of the apps: made up, the preflight host draws no SVG
+    global _ICONS, _ICONS_VAR
+    _ICONS = tempfile.TemporaryDirectory()
+    _ICONS_VAR = mock.patch.dict(os.environ, {"AZ_APP_ICONS": icon_fixture.write(_ICONS.name)})
+    _ICONS_VAR.start()
 
 
 def tearDownModule():
+    _ICONS_VAR.stop()
+    _ICONS.cleanup()
     _NO_SDK.stop()
 
 
@@ -661,7 +674,12 @@ def qa_only_manifest(directory, package="AzPaint"):
     assert "qa_only = true" in block and 'platforms = ["android", "ios"]' in block, block
     path = pathlib.Path(directory) / "demo_apps.toml"
     path.write_text(head + found + block + sep + tail, encoding="utf-8")
-    return demo_apps.load(path)
+    m = demo_apps.load(path)
+    app = next(a for a in m["qa_app"] if a["package"] == package)       # its app.toml says the same platforms
+    data = copy.deepcopy(app["meta"].data)
+    data["app"]["platforms"] = ["android", "ios"]
+    app["meta"] = app_meta.AppMeta(data, app["meta"].common, app["meta"].path)
+    return m
 
 
 class DesktopDebugLibTest(unittest.TestCase):
@@ -1324,17 +1342,18 @@ class WorkflowContractTest(unittest.TestCase):
 
 
 class BuildTest(unittest.TestCase):
-    def test_the_german_strings_are_written_escaped(self):
-        app = {"ios": {"strings": {"de": {"K": 'a "b" \\ c\nd'}}}}
-        with tempfile.TemporaryDirectory() as d:
-            demo_build.strings_dir(app, d)
-            text = (pathlib.Path(d) / "de.lproj" / "InfoPlist.strings").read_text(encoding="utf-8")
-        self.assertEqual(text, '"K" = "a \\"b\\" \\\\ c\\nd";\n')
+    def test_a_windows_program_opens_no_console_and_the_settings_reach_the_program_alone(self):
+        app = {"cargo_package": "azlin-x", "package": "AzX"}
+        cmd = demo_build.desktop_command(app, "", ["f"], app_bundle.windows_link_args("C:/w/AzX.res"))
+        self.assertEqual(cmd[:3], ["cargo", "rustc", "--release"])
+        behind = cmd[cmd.index("--") + 1:]
+        self.assertEqual(behind, ["-C", "link-arg=/SUBSYSTEM:WINDOWS", "-C", "link-arg=/ENTRY:mainCRTStartup", "-C", "link-arg=C:/w/AzX.res"])
+        self.assertEqual(demo_build.desktop_command(app, "t", [])[:2], ["cargo", "build"])
+        self.assertNotIn("--", demo_build.desktop_command(app, "t", []))
 
-    def test_an_app_without_strings_writes_nothing(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.assertIsNone(demo_build.strings_dir({}, d))
-            self.assertEqual(list(pathlib.Path(d).iterdir()), [])
+    def test_every_app_of_a_release_has_one_version_and_the_number_of_the_run(self):
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_NUMBER": "77", "GITHUB_SHA": "abcdef0123"}):
+            self.assertEqual(demo_build.version_info(), {"name": demo_apps.azul_version(), "build": "77"})
 
     def test_the_first_error_is_the_first_compiler_error_with_its_place(self):
         err = {"reason": "compiler-message", "package_id": APP, "message": {
@@ -1465,7 +1484,7 @@ class FloorApkTest(unittest.TestCase):
 
 class PurposeStringsTest(unittest.TestCase):
     """iOS refuses a camera, a microphone or a location without the Info.plist text that says why (and the engine now refuses to
-    start the feature, naming the key): the texts come from the manifest through AZ_IOS_USAGE, none is a default of the scripts."""
+    start the feature, naming the key): the texts come from the permissions of the app.toml, none is a default of the scripts."""
 
     def setUp(self):
         self.m = demo_apps.load()
@@ -1473,34 +1492,51 @@ class PurposeStringsTest(unittest.TestCase):
     def app(self, name):
         return next(a for a in self.m["app"] if a["package"] == name)
 
-    def test_every_sensor_permission_an_app_asks_for_on_android_has_its_purpose_string_on_ios(self):
-        self.assertEqual([e for e in demo_apps.check(self.m) if "UsageDescription" in e], [])
-
     def test_the_phone_apps_that_use_the_camera_the_microphone_or_the_location_say_why(self):
-        meet = self.app("AzMeet")["ios"]["usage"]
-        self.assertIn("NSCameraUsageDescription", meet)
-        self.assertIn("NSMicrophoneUsageDescription", meet)
-        self.assertIn("NSLocationWhenInUseUsageDescription", self.app("AzMaps")["ios"]["usage"])
-        self.assertIn("NSCameraUsageDescription", self.app("AzCompanion")["ios"]["usage"])
+        def usage(name):
+            return app_meta.usage_texts(self.app(name)["meta"], "ios")
+        self.assertIn("NSCameraUsageDescription", usage("AzMeet"))
+        self.assertIn("NSMicrophoneUsageDescription", usage("AzMeet"))
+        self.assertIn("NSLocationWhenInUseUsageDescription", usage("AzMaps"))
+        self.assertIn("NSCameraUsageDescription", usage("AzCompanion"))
+        self.assertEqual(usage("AzCalendar"), {})
 
-    def test_a_missing_key_is_an_error_that_names_the_key_and_the_permission_it_stands_for(self):
-        del self.app("AzMeet")["ios"]["usage"]["NSMicrophoneUsageDescription"]
-        errors = demo_apps.check(self.m)
-        self.assertTrue(any("AzMeet" in e and "NSMicrophoneUsageDescription" in e and "RECORD_AUDIO" in e for e in errors), errors)
+    def with_permission(self, name, **permission):
+        app = self.app(name)
+        data = copy.deepcopy(app["meta"].data)
+        data["permission"] = [permission]
+        app["meta"] = app_meta.AppMeta(data, app["meta"].common, app["meta"].path)
+        return demo_apps.check(self.m)
 
-    def test_a_key_that_is_no_usage_description_or_has_no_text_is_an_error(self):
-        self.app("AzMeet")["ios"]["usage"]["NSCameraUsageDescription"] = "  "
-        self.app("AzMaps")["ios"]["usage"]["CFBundleName"] = "x"
-        errors = demo_apps.check(self.m)
-        self.assertTrue(any("AzMeet" in e and "NSCameraUsageDescription" in e and "text" in e for e in errors), errors)
-        self.assertTrue(any("AzMaps" in e and "CFBundleName" in e for e in errors), errors)
+    def test_a_permission_without_its_text_in_a_language_is_an_error(self):
+        errors = self.with_permission("AzMaps", kind="location", purpose={"en": "Your position is shown.", "de": " "})
+        self.assertTrue(any("AzMaps" in e and "location" in e and "purpose.de" in e for e in errors), errors)
+
+    def test_a_kind_nobody_knows_is_an_error(self):
+        errors = self.with_permission("AzMaps", kind="telepathy", purpose={"en": "x", "de": "x"})
+        self.assertTrue(any("AzMaps" in e and "telepathy" in e for e in errors), errors)
 
     def test_the_texts_say_something_to_a_person(self):
-        for a in self.m["app"]:
-            for key, text in ((a.get("ios") or {}).get("usage") or {}).items():
-                self.assertGreaterEqual(len(text), 25, (a["package"], key))
-                self.assertTrue(text.endswith("."), (a["package"], key))
-                self.assertNotRegex(text, r"(?i)todo|lorem|xxx|placeholder")
+        for a in self.m["app"] + self.m["qa_app"]:
+            for kind, purpose in a["meta"].permissions:
+                for lang, text in purpose.items():
+                    self.assertGreaterEqual(len(text), 25, (a["package"], kind, lang))
+                    self.assertTrue(text.endswith("."), (a["package"], kind, lang))
+                    self.assertNotRegex(text, r"(?i)todo|lorem|xxx|placeholder")
+
+    def test_a_second_id_name_or_permission_in_the_build_list_is_an_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "demo_apps.toml"
+            text = demo_apps.MANIFEST.read_text(encoding="utf-8")
+            path.write_text(text.replace('package = "AzPaint"\n', 'package = "AzPaint"\nbundle_id = "com.azul.AzPaint"\n'), encoding="utf-8")
+            m = demo_apps.load(path)
+        self.assertEqual(next(a for a in m["app"] if a["package"] == "AzPaint")["bundle_id"], "io.azlin.paint")
+        errors = demo_apps.check(m)
+        self.assertTrue(any("AzPaint" in e and "`bundle_id`" in e and "app.toml" in e for e in errors), errors)
+
+    def test_an_app_without_an_app_toml_is_an_error(self):
+        self.app("AzPaint")["meta"] = None
+        self.assertTrue(any("AzPaint" in e and "app.toml is missing" in e for e in demo_apps.check(self.m)))
 
     def test_the_ios_build_script_runs_the_symbol_gate_after_the_bundle_and_before_it_signs(self):
         text = (HERE / "build-ios.sh").read_text(encoding="utf-8")
@@ -1572,12 +1608,11 @@ class IrohLibraryTest(unittest.TestCase):
         self.assertTrue(all("scripts/demo_apps.toml (iroh = true)" in e for e in errors if "mobile_lib" in e))
 
     def test_an_app_that_uses_iroh_on_ios_says_why_it_wants_the_local_network(self):
-        del self.app("AzMeet")["ios"]["local_network"]
-        errors = self.errors("AzMeet", "local_network")
-        self.assertEqual(len(errors), 1, errors)
-        self.assertIn("NSBonjourServices", errors[0])
-        self.app("AzMeet")["platforms"] = ["linux", "android"]        # no iOS build: nothing to say to iOS
-        self.assertEqual(self.errors("AzMeet", "local_network"), [])
+        app = self.app("AzMeet")
+        data = copy.deepcopy(app["meta"].data)
+        data["permission"] = [p for p in data["permission"] if p["kind"] != "local_network"]
+        app["meta"] = app_meta.AppMeta(data, app["meta"].common, app["meta"].path)
+        self.assertTrue(self.errors("AzMeet", "local_network", "NSBonjourServices"))
 
     def test_an_app_that_only_a_desktop_builds_is_not_held_to_a_phone_library(self):
         self.app("AzMeet")["platforms"] = ["linux", "windows"]
@@ -1622,17 +1657,19 @@ class IrohLibraryTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 demo_build.main(argv + ["--apps", "AzWidgets", "--variant", "mobile-e2e-iroh"])
 
-    def test_the_multicast_permission_of_the_engines_lock_comes_with_every_app_and_the_two_iroh_apps_list_the_wifi_state(self):
-        template = (demo_apps.ROOT / "scripts" / "android" / "AndroidManifest.xml").read_text(encoding="utf-8")
-        self.assertIn("android.permission.CHANGE_WIFI_MULTICAST_STATE", template)   # the lock of dll/src/desktop/extra/iroh/multicast_lock.rs
-        for name in ("AzMeet", "AzCompanion"):
-            self.assertIn("android.permission.ACCESS_WIFI_STATE", self.app(name)["android"]["permissions"], name)
+    def test_the_apps_that_use_iroh_hold_the_wifi_permissions_and_the_others_do_not(self):
+        lock = "android.permission.CHANGE_WIFI_MULTICAST_STATE"       # the lock of dll/src/desktop/extra/iroh/multicast_lock.rs
+        for name in ("AzMeet", "AzCompanion", "AzChat"):
+            asked = app_meta.android_permissions(self.app(name)["meta"])
+            self.assertIn(lock, asked, name)
+            self.assertIn("android.permission.ACCESS_WIFI_STATE", asked, name)
+        self.assertNotIn(lock, app_meta.android_permissions(self.app("AzCalculator")["meta"]))
 
     def test_azmeet_asks_ios_for_the_local_network_and_the_bonjour_service_of_iroh_in_two_languages(self):
-        ios = self.app("AzMeet")["ios"]
-        self.assertIn("Wi-Fi", ios["local_network"])
-        self.assertIn("NSLocalNetworkUsageDescription", ios["strings"]["de"])
-        self.assertIn("WLAN", ios["strings"]["de"]["NSLocalNetworkUsageDescription"])
+        meta = self.app("AzMeet")["meta"]
+        self.assertIn("Wi-Fi", app_meta.apple_plist(meta, "ios")["NSLocalNetworkUsageDescription"])
+        self.assertEqual(app_meta.apple_plist(meta, "ios")["NSBonjourServices"], ["_irohv1._udp"])
+        self.assertRegex(app_meta.info_strings(meta, "ios", "de"), '"NSLocalNetworkUsageDescription" = "[^"]*WLAN')
 
 
 class WorkspacePhoneBuildTest(unittest.TestCase):
@@ -2220,64 +2257,142 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
 
 
 class IosPlistTest(unittest.TestCase):
-    """The Info.plist of an iOS app is rendered by build-ios.sh from the texts of the manifest: this runs that section of the script
-    for real (bash, sed, python3) with the environment demo_build.py gives it and reads the plist back."""
+    """The Info.plist of an iOS app is rendered by build-ios.sh from its app.toml: this runs those sections of the script for real (bash,
+    sed, python3) with the environment demo_build.py gives it and reads the bundle back."""
 
-    def render(self, package):
+    def render(self, package, variant="", environment=None):
         text = (HERE / "build-ios.sh").read_text(encoding="utf-8")
-        start = text.index('PLIST_EXTRA_FILE="$(mktemp)"')
-        end = text.index('rm -f "$PLIST_EXTRA_FILE"') + len('rm -f "$PLIST_EXTRA_FILE"')
+        def section(first, last):
+            start = text.index(first)
+            return text[start:text.index(last, start) + len(last)]
+        script = (section('APP_FILES=""\n', "\nfi\n") + section('PLIST_EXTRA_FILE="$(mktemp)"', 'rm -f "$PLIST_EXTRA_FILE"')
+                  + "\n" + section("HAVE_ICON=0\n", "plistlib.FMT_XML)\nPY\n"))
         app = next(a for a in demo_apps.load()["app"] if a["package"] == package)
         with tempfile.TemporaryDirectory() as d:
             bundle = pathlib.Path(d) / f"{package}.app"
             bundle.mkdir()
-            env = dict(os.environ, **demo_build.ios_plist_env(app), ASSET_ROOT=str(demo_apps.ROOT), APP_NAME=package,
-                       BUNDLE_ID=app["bundle_id"], DISPLAY_NAME=app["name"], VERSION="0.2.0", BUILD="1", MIN_OS="16.0",
+            identity = demo_build.identity_env(app, variant) if environment is None else environment
+            env = dict(os.environ, **identity, ASSET_ROOT=str(demo_apps.ROOT), APP_NAME=package, WORKSPACE_ROOT=d, TARGET="aarch64-apple-ios",
+                       BUNDLE_ID="org.example.none", DISPLAY_NAME="none", VERSION="0.2.0", BUILD="1", MIN_OS="16.0", IS_SIM="0",
                        BUNDLE_DIR=str(bundle))
-            subprocess.run(["bash", "-c", "set -euo pipefail\n" + text[start:end]], env=env, check=True)
-            return plistlib.loads((bundle / "Info.plist").read_bytes()), app
+            subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], env=env, check=True)
+            files = {p.relative_to(bundle).as_posix(): p.read_bytes() for p in bundle.rglob("*") if p.is_file()}
+            return plistlib.loads(files["Info.plist"]), app, files
 
     def test_the_companion_asks_for_the_local_network_and_names_the_bonjour_service_of_its_link(self):
-        plist, app = self.render("AzCompanion")
+        plist, app, _ = self.render("AzCompanion")
         # without these two keys iOS refuses the lookup of the Mac (the denied prompt is what its "Local Network is off" screen shows)
-        self.assertEqual(plist["NSLocalNetworkUsageDescription"], app["ios"]["local_network"])
+        texts = app_meta.usage_texts(app["meta"], "ios")
+        self.assertEqual(plist["NSLocalNetworkUsageDescription"], texts["NSLocalNetworkUsageDescription"])
         self.assertEqual(plist["NSBonjourServices"], ["_irohv1._udp"])
-        self.assertEqual(plist["NSCameraUsageDescription"], app["ios"]["usage"]["NSCameraUsageDescription"])
+        self.assertEqual(plist["NSCameraUsageDescription"], texts["NSCameraUsageDescription"])
 
-    def test_an_app_that_does_not_use_the_local_network_does_not_ask_for_it(self):
-        plist, _ = self.render("AzWidgets")
-        self.assertNotIn("NSLocalNetworkUsageDescription", plist)
+    def test_an_app_that_uses_no_capability_asks_for_none(self):
+        plist, _, _ = self.render("AzWidgets")
         self.assertNotIn("NSBonjourServices", plist)
         self.assertFalse([k for k in plist if k.endswith("UsageDescription")])
 
-    def test_the_meeting_app_says_why_it_wants_the_camera_and_the_microphone(self):
-        plist, app = self.render("AzMeet")
-        for key, text in app["ios"]["usage"].items():
-            self.assertEqual(plist[key], text)
+    def test_the_meeting_app_says_why_it_wants_the_camera_and_the_microphone_in_both_languages(self):
+        plist, app, files = self.render("AzMeet")
         self.assertEqual(sorted(k for k in plist if k.endswith("UsageDescription")),
                          ["NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSMicrophoneUsageDescription"])
-        # AzMeet uses iroh: its direct path on the local network needs the prompt and the Bonjour service, as the companion's does
-        self.assertEqual(plist["NSLocalNetworkUsageDescription"], app["ios"]["local_network"])
-        self.assertEqual(plist["NSBonjourServices"], ["_irohv1._udp"])
+        german = files["de.lproj/InfoPlist.strings"].decode("utf-8")
+        for key in app_meta.usage_texts(app["meta"], "ios"):
+            self.assertIn(f'"{key}" = ', german)
+        self.assertIn('"CFBundleDisplayName" = "Azlin Meet";', german)
+
+    def test_the_bundle_has_the_names_the_privacy_manifest_and_the_icon_of_the_app(self):
+        plist, _, files = self.render("AzShow")
+        self.assertEqual(plist["CFBundleDisplayName"], "Azlin Present")
+        self.assertIn('"CFBundleDisplayName" = "Azlin Präsentationen";', files["de.lproj/InfoPlist.strings"].decode("utf-8"))
+        self.assertEqual(plist["CFBundleLocalizations"], ["en", "de"])
+        self.assertEqual(plist["UIDeviceFamily"], [1, 2])
+        self.assertIs(plistlib.loads(files["PrivacyInfo.xcprivacy"])["NSPrivacyTracking"], False)
+        for name, size in app_icons.IOS.items():
+            self.assertEqual(struct.unpack(">IIBB", files[name][16:26]), (size, size, 8, 2), "an iOS icon has no alpha")
+        self.assertEqual(plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"], ["AppIcon60x60"])
+
+    def test_a_qa_build_says_so_behind_its_name(self):
+        plist, _, files = self.render("AzMeet", variant="mobile-e2e-iroh")
+        self.assertEqual(plist["CFBundleDisplayName"], "Azlin Meet e2e")
+        self.assertIn('"CFBundleDisplayName" = "Azlin Meet e2e";', files["de.lproj/InfoPlist.strings"].decode("utf-8"))
+
+    def test_an_app_that_is_not_ours_keeps_what_its_builder_says(self):
+        plist, _, _ = self.render("AzWidgets", environment={"AZ_IOS_USAGE": 'NSCameraUsageDescription=Tom & "Jerry" <b>look</b>.'})
+        self.assertEqual(plist["CFBundleIdentifier"], "org.example.none")
+        # the texts are escaped: a quote, an ampersand and a tag are text, not markup
+        self.assertEqual(plist["NSCameraUsageDescription"], 'Tom & "Jerry" <b>look</b>.')
+
+    def test_a_missing_icon_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"AZ_APP_ICONS": d}), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.render("AzWidgets")
+        self.assertEqual(caught.exception.returncode, 10)
 
     def test_every_phone_app_renders_a_plist_with_its_identity_and_the_oldest_ios(self):
         for app in demo_apps.load()["app"]:
             if "ios" not in app["platforms"]:
                 continue
-            plist, _ = self.render(app["package"])
+            plist, _, _ = self.render(app["package"])
             self.assertEqual(plist["CFBundleIdentifier"], app["bundle_id"], app["package"])
+            self.assertTrue(plist["CFBundleIdentifier"].startswith("io.azlin."), app["package"])
             self.assertEqual(plist["CFBundleExecutable"], app["package"])
             self.assertEqual(plist["MinimumOSVersion"], "16.0")
 
-    def test_a_text_with_xml_in_it_cannot_break_the_plist(self):
-        # the texts are escaped: a quote, an ampersand and a tag are text, not markup
-        env = demo_build.ios_plist_env({"ios": {"usage": {"NSCameraUsageDescription": 'Tom & "Jerry" <b>look</b>.'}}})
-        self.assertEqual(env["AZ_IOS_USAGE"], 'NSCameraUsageDescription=Tom & "Jerry" <b>look</b>.')
 
+class AndroidIdentityTest(unittest.TestCase):
+    """The manifest and the resources of an APK, by the sections of build-android.sh that write them (no SDK: aapt2 is not run)."""
+
+    def render(self, package, environment=None):
+        text = (HERE / "build-android.sh").read_text(encoding="utf-8")
+        def section(first, last):
+            start = text.index(first)
+            return text[start:text.index(last, start) + len(last)]
+        script = ('HAS_JAVA=1\nCONFIG_CHANGES_EXTRA=""\n' + section('APP_RES=""\n', 'mkdir -p "$BUILD_DIR/lib/$ABI"')
+                  + "\n" + section('MANIFEST_TEMPLATE="$ASSET_ROOT', '-z "$ICON_ATTR" && "${AZ_ANDROID_NO_ICON:-}" != "1" ]]; then\n')
+                  + ":\nfi\n" + section('TEMPLATE_PERMISSIONS=()', '"$MANIFEST_TEMPLATE" > "$MANIFEST_OUT"'))
+        app = next(a for a in demo_apps.load()["app"] if a["package"] == package)
+        with tempfile.TemporaryDirectory() as d:
+            identity = demo_build.identity_env(app) if environment is None else environment
+            env = dict(os.environ, **identity, ASSET_ROOT=str(demo_apps.ROOT), WORKSPACE_ROOT=d, APP_NAME=package, ABI="x86_64",
+                       PACKAGE="org.example.none", LABEL="none", LIB_NAME="x", VERSION_CODE="7", VERSION_NAME="0.2.0")
+            subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], env=env, check=True)
+            build = pathlib.Path(d) / "target" / "android-bundle" / f"{package}-x86_64"
+            files = {p.relative_to(build).as_posix(): p.read_bytes() for p in build.rglob("*") if p.is_file()}
+            root = ElementTree.fromstring(files["AndroidManifest.xml"])
+            space = "{http://schemas.android.com/apk/res/android}"
+            asked = [e.get(space + "name").replace("android.permission.", "") for e in root.iter("uses-permission")]
+            return root, asked, root.find("application").get(space + "label"), files
+
+    def test_an_app_without_capabilities_asks_for_the_three_every_app_keeps(self):
+        root, asked, label, files = self.render("AzCalculator")
+        self.assertEqual(root.get("package"), "io.azlin.calculator")
+        self.assertEqual(asked, ["INTERNET", "ACCESS_NETWORK_STATE", "VIBRATE"])
+        self.assertEqual(label, "@string/app_name")
+        self.assertIn('<string name="app_name">Azlin Rechner</string>', files["res/values-de/strings.xml"].decode("utf-8"))
+        self.assertIn("res/mipmap-xxxhdpi/ic_launcher.png", files)
+        self.assertIn("res/mipmap-anydpi-v26/ic_launcher.xml", files)
+        self.assertIn("res/values/azul_theme.xml", files)
+
+    def test_a_meeting_asks_for_what_it_uses_and_each_once(self):
+        _, asked, _, _ = self.render("AzMeet")
+        self.assertEqual(asked, ["INTERNET", "ACCESS_NETWORK_STATE", "VIBRATE", "CAMERA", "RECORD_AUDIO", "ACCESS_WIFI_STATE",
+                                 "CHANGE_WIFI_MULTICAST_STATE"])
+
+    def test_the_notifications_of_an_app_that_posts_them_are_asked_for_once(self):
+        _, asked, _, _ = self.render("AzClock")
+        self.assertEqual(asked.count("POST_NOTIFICATIONS"), 1)
+        self.assertNotIn("USE_BIOMETRIC", asked)
+
+    def test_an_app_that_is_not_ours_keeps_the_permissions_of_the_template(self):
+        root, asked, label, _ = self.render("AzCalculator", environment={"AZ_ANDROID_PERMISSIONS": "android.permission.CAMERA"})
+        self.assertEqual((root.get("package"), label), ("org.example.none", "none"))
+        self.assertIn("POST_NOTIFICATIONS", asked)
+        self.assertIn("CAMERA", asked)
 
 
 class DocumentsDeclarationTest(unittest.TestCase):
-    """The files and links an app opens ([[app.documents]], [app.links]): ONE place, read by both phone builds."""
+    """The files and links an app opens ([[document]] and [links] of its app.toml): ONE place, read by both phone builds."""
 
     def test_an_app_that_declares_nothing_gets_no_environment(self):
         self.assertEqual(demo_build.documents_env({"package": "AzX"}, pathlib.Path(tempfile.mkdtemp())), {})
@@ -2285,12 +2400,11 @@ class DocumentsDeclarationTest(unittest.TestCase):
     def test_the_declarations_reach_the_build_scripts_as_a_json_file(self):
         work = pathlib.Path(tempfile.mkdtemp())
         app = {"documents": [{"name": "E-book", "extensions": ["epub"], "mime": ["application/epub+zip"]}],
-               "links": {"schemes": ["azreader"]}, "ios": {"file_sharing": True}}
+               "links": {"schemes": ["azreader"]}}
         env = demo_build.documents_env(app, work)
         data = json.loads(pathlib.Path(env["AZ_DOCUMENTS"]).read_text(encoding="utf-8"))
         self.assertEqual(data["documents"][0]["name"], "E-book")
         self.assertEqual(data["links"], {"schemes": ["azreader"]})
-        self.assertEqual(env["AZ_IOS_FILE_SHARING"], "1")
 
     def test_the_shipped_manifest_declares_valid_types_for_the_qa_app(self):
         manifest = demo_apps.load()
@@ -2556,6 +2670,7 @@ class PublishTest(unittest.TestCase):
         out.mkdir(parents=True)
         for n in names:
             (out / n).write_bytes(b"binary of " + n.encode())
+            icon_fixture.stage_app(out, n)
         (out / "logs").mkdir()
         (out / "logs" / "AzWidgets-linux").write_bytes(b"a log that happens to share the name")
         return root
@@ -2568,11 +2683,24 @@ class PublishTest(unittest.TestCase):
             self.assertEqual(sorted(x["name"] for x in listing),
                              ["AzWidgets-linux.tar.gz", "AzWidgets-macos.tar.gz", "AzWidgets-windows.exe.tar.gz"])
             with tarfile.open(out / "AzWidgets-macos.tar.gz") as t:
-                self.assertEqual(sorted(t.getnames()), ["AzWidgets-macos", "README-macOS.txt", "unquarantine.sh"])
-                self.assertEqual(t.getmember("AzWidgets-macos").mode, 0o755)
-                self.assertIn(b'exec "./AzWidgets-macos"', t.extractfile("unquarantine.sh").read())
+                names = t.getnames()
+                self.assertEqual(sorted({n.split("/")[0] for n in names}), ["Azlin Widgets.app", "README-macOS.txt", "unquarantine.sh"])
+                self.assertEqual(t.getmember("Azlin Widgets.app/Contents/MacOS/AzWidgets").mode, 0o755)
+                self.assertIn(b'exec open "./Azlin Widgets.app"', t.extractfile("unquarantine.sh").read())
             with tarfile.open(out / "AzWidgets-linux.tar.gz") as t:
-                self.assertEqual(t.getnames(), ["AzWidgets-linux"])
+                self.assertEqual(t.getmember("AzWidgets-linux").mode, 0o755)
+                entry = t.extractfile("share/applications/io.azlin.widgets.desktop").read().decode("utf-8")
+                self.assertIn("\nExec=AzWidgets-linux %U\n", entry)
+                self.assertIn("\nIcon=io.azlin.widgets\n", entry)
+                self.assertIn("share/icons/hicolor/256x256/apps/io.azlin.widgets.png", t.getnames())
+                self.assertIn("share/metainfo/io.azlin.widgets.metainfo.xml", t.getnames())
+
+    def test_a_macos_program_without_its_app_stops_the_publication(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.run_dir(pathlib.Path(d), ["AzWidgets-macos"])
+            (root / "demoapps-x" / "demos-out" / "AzWidgets-macos.app.tar.gz").unlink()
+            with self.assertRaises(app_meta.MetaError):
+                demo_publish.assemble(root, pathlib.Path(d) / "release", "0.2.0", "abc")
 
     def test_a_phone_file_is_shipped_as_it_is_and_the_listing_names_every_asset(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2744,7 +2872,7 @@ class VerdictTest(unittest.TestCase):
 
     def verdict(self, d, after, **kw):
         home, shot = self.pictures(d, after)
-        argv = ["--out", str(pathlib.Path(d) / "result.json"), "--app", "AzX", "--id", "com.azul.AzX", "--alive", kw.get("alive", "1"),
+        argv = ["--out", str(pathlib.Path(d) / "result.json"), "--app", "AzX", "--id", "io.azlin.x", "--alive", kw.get("alive", "1"),
                 "--alive-after", kw.get("alive_after", "1"), "--fatal", kw.get("fatal", ""), "--baseline", home, "--after", shot]
         if "resumed" in kw:
             argv += ["--resumed", kw["resumed"]]
@@ -2856,14 +2984,14 @@ class VerdictTest(unittest.TestCase):
 
     def test_the_platforms_own_launch_numbers_are_read_from_the_logs_and_never_decide(self):
         # `am start -W` prints TotalTime, the activity manager logs "Displayed <pkg>/<activity>: +1s234ms": informational only
-        start = "Starting: Intent { cmp=com.azul.AzWidgets/com.azul.app.AzulActivity }\nStatus: ok\nLaunchState: COLD\nTotalTime: 1311\nWaitTime: 1325\n"
+        start = "Starting: Intent { cmp=io.azlin.widgets/com.azul.app.AzulActivity }\nStatus: ok\nLaunchState: COLD\nTotalTime: 1311\nWaitTime: 1325\n"
         log = ("11-26 07:01:02.123  1234  1260 I ActivityTaskManager: Displayed com.android.launcher/.Launcher: +300ms\n"
-               "11-26 07:01:04.456  1234  1260 I ActivityTaskManager: Displayed com.azul.AzWidgets/com.azul.app.AzulActivity: +1s234ms\n")
+               "11-26 07:01:04.456  1234  1260 I ActivityTaskManager: Displayed io.azlin.widgets/com.azul.app.AzulActivity: +1s234ms\n")
         self.assertEqual(smoke_verdict.parse_total_time(start), 1311)
-        self.assertEqual(smoke_verdict.parse_displayed(log, "com.azul.AzWidgets"), 1234)
-        self.assertEqual(smoke_verdict.parse_displayed(log.replace("+1s234ms", "+842ms"), "com.azul.AzWidgets"), 842)
-        self.assertEqual(smoke_verdict.parse_displayed(log.replace("+1s234ms", "+2s0ms"), "com.azul.AzWidgets"), 2000)
-        self.assertIsNone(smoke_verdict.parse_displayed(log, "com.azul.AzMaps"))
+        self.assertEqual(smoke_verdict.parse_displayed(log, "io.azlin.widgets"), 1234)
+        self.assertEqual(smoke_verdict.parse_displayed(log.replace("+1s234ms", "+842ms"), "io.azlin.widgets"), 842)
+        self.assertEqual(smoke_verdict.parse_displayed(log.replace("+1s234ms", "+2s0ms"), "io.azlin.widgets"), 2000)
+        self.assertIsNone(smoke_verdict.parse_displayed(log, "io.azlin.maps"))
         self.assertIsNone(smoke_verdict.parse_total_time("Error: Activity class does not exist."))
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -2873,7 +3001,7 @@ class VerdictTest(unittest.TestCase):
             home.write_bytes(synthetic_png(96, 160, home_screen))
             shot = root / "after.png"
             shot.write_bytes(synthetic_png(96, 160, app_screen))
-            argv = ["--out", str(root / "r.json"), "--app", "AzX", "--id", "com.azul.AzWidgets", "--alive", "1", "--alive-after", "1",
+            argv = ["--out", str(root / "r.json"), "--app", "AzX", "--id", "io.azlin.widgets", "--alive", "1", "--alive-after", "1",
                     "--baseline", str(home), "--after", str(shot)]
             self.assertEqual(smoke_verdict.main(argv + ["--start-log", str(root / "start.log"), "--logcat", str(root / "logcat.txt")]), 0)
             r = json.loads((root / "r.json").read_text())
@@ -2933,7 +3061,7 @@ class VerdictTest(unittest.TestCase):
             (root / "same.png").write_bytes(synthetic_png(96, 160, app_screen))
             (root / "other.png").write_bytes(synthetic_png(96, 160, lambda x, y: (30, 90, 200, 255) if (x + y) % 5 else (250, 250, 250, 255)))
             (root / "tap.json").write_text(json.dumps({"label": "Try it", "found": "by its name", "alive": True, "fatal": None}))
-            base = ["--out", str(root / "r.json"), "--app", "AzX", "--id", "com.azul.AzX", "--alive", "1", "--alive-after", "1",
+            base = ["--out", str(root / "r.json"), "--app", "AzX", "--id", "io.azlin.x", "--alive", "1", "--alive-after", "1",
                     "--baseline", str(root / "home.png"), "--after", str(root / "before.png"), "--tap", str(root / "tap.json")]
             self.assertEqual(smoke_verdict.main(base + ["--tap-before", str(root / "before.png"), "--tap-after", str(root / "same.png")]), 1)
             r = json.loads((root / "r.json").read_text())
@@ -2970,7 +3098,7 @@ class VerdictTest(unittest.TestCase):
             (root / "home.png").write_bytes(synthetic_png(96, 160, home_screen))
             (root / "after.png").write_bytes(synthetic_png(96, 160, app_screen))
             (root / "logcat.txt").write_text(logcat)
-            argv = ["--out", str(root / "r.json"), "--app", "AzX", "--id", "com.azul.AzX", "--alive", "1", "--alive-after", "1",
+            argv = ["--out", str(root / "r.json"), "--app", "AzX", "--id", "io.azlin.x", "--alive", "1", "--alive-after", "1",
                     "--baseline", str(root / "home.png"), "--after", str(root / "after.png")]
             self.assertEqual(smoke_verdict.main(argv + ["--startup-log", str(root / "logcat.txt"), "--startup-log", str(root / "none.txt")]), 0)
             r = json.loads((root / "r.json").read_text())
@@ -3459,6 +3587,7 @@ class AssembleLimitsTest(unittest.TestCase):
         d.mkdir()
         for n in names:
             (d / n).write_bytes(b"binary of " + n.encode() + b"." * size)
+            icon_fixture.stage_app(d, n)
         return d
 
     def test_a_full_publication_has_the_files_of_the_manifest_and_two_more_and_fits_the_limit_of_a_release(self):

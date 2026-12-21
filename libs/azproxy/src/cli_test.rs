@@ -757,7 +757,7 @@ mod cert_acme {
         let dir = TempDir::new("azproxy-cli");
         let env = env(&dir);
         let root = dir.path().join("lib");
-        for flag in ["--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--dns-01 cloudflare", "--token -", "--network main"] {
+        for flag in ["--name b.test", "--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--dns-01 cloudflare", "--token -", "--network main"] {
             let (code, out, err) = go(&env, &format!("cert --root {} --cert /nonexistent --key /nonexistent {flag}", root.display()));
             let name = flag.split(' ').next().unwrap();
             assert_eq!(code, 64, "{flag}: {err}");
@@ -796,20 +796,37 @@ mod cert_acme {
             assert_eq!(code, 64, "{line}: {err}");
             assert!(out.is_empty() && err.starts_with("azproxy: ") && err.contains(says), "{line}: {out:?} {err:?}");
         }
-        // The token is read by the build for the owner's computer only; the build for a server says it has no such part.
         for (line, says) in [
             ("cert example.test --acme --network main --dns-01 cloudflare", "--dns-01 cloudflare needs the token of the zone"),
             ("cert example.test --acme --network main --dns-01 cloudflare --token -", "no standard input to read"),
         ] {
             let (code, out, err) = go(&env, line);
-            if cfg!(feature = "install") {
-                assert_eq!(code, 64, "{line}: {err}");
-                assert!(out.is_empty() && err.contains(says), "{line}: {out:?} {err:?}");
-            } else {
-                assert!(code != 0 && err.contains("has no ssh part"), "{line}: {err}");
-            }
+            assert_eq!(code, 64, "{line}: {err}");
+            assert!(out.is_empty() && err.contains(says), "{line}: {out:?} {err:?}");
         }
         assert!(!dir.path().join("home").join("acme").exists(), "no account key was made");
+    }
+
+    #[test]
+    fn acme_off_takes_a_host_and_says_what_it_needs() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let root = dir.path().join("lib");
+        for (line, says) in [
+            ("acme", "azproxy acme off HOST"),
+            ("acme off", "azproxy acme off HOST"),
+            ("acme on example.test --network main", "azproxy acme off HOST"),
+            ("acme off example.test", "acme off: say which servers"),
+            ("acme off Example.Test --network main", "is not a host name"),
+        ] {
+            let (code, out, err) = go(&env, line);
+            assert!(code == 64 && out.is_empty() && err.contains(says), "{line}: {code} {err}");
+        }
+        let site = Store::new(&root).ensure_site("example.test").unwrap();
+        std::fs::write(site.acme_file(), Settings { directory: acme::LETS_ENCRYPT.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Http, names: Vec::new() }.to_text()).unwrap();
+        let (code, out, err) = go(&env, &format!("acme off example.test --root {}", root.display()));
+        assert!(code == 0 && out.contains("example.test is off ACME; certificate none: the self-signed pair answers"), "{out}{err}");
+        assert!(!site.acme_file().exists());
     }
 
     #[test]
@@ -840,7 +857,7 @@ mod cert_acme {
 
     fn settings_file(dir: &TempDir, directory: &str) -> std::path::PathBuf {
         let path = dir.path().join("acme.txt");
-        std::fs::write(&path, Settings { directory: directory.to_string(), contact: None, terms: None }.to_text()).unwrap();
+        std::fs::write(&path, Settings { directory: directory.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Http, names: Vec::new() }.to_text()).unwrap();
         path
     }
 
@@ -914,7 +931,7 @@ mod cert_acme {
         let env = env(&dir);
         let (code, text, _) = go(&env, "help cert");
         assert_eq!(code, 0);
-        for word in ["--acme", "--accept-terms", "--staging", "--new-account", "--email", "waiting for the CA's weekly limit", "it is renewed when the command runs again", "RFC 9773", "https://letsencrypt.org/docs/rate-limits/"] {
+        for word in ["--acme", "--accept-terms", "--staging", "--new-account", "--email", "waiting for the CA's weekly limit", "so that they renew by themselves", "--name", "azproxy acme off HOST", "RFC 9773", "https://letsencrypt.org/docs/rate-limits/"] {
             assert!(text.contains(word), "{word}: {text}");
         }
         assert!(!text.contains("Planned") && !text.contains("planned"), "{text}");
@@ -2068,7 +2085,7 @@ mod deploy_acme {
             &target(&bed, lacking()),
             &|scope, ask, out, err| {
                 // The deploy asks the authority that its flags name; the test bed has one authority, which answers at its own directory.
-                let own = acme_owner::Ask { directory: Some(DIRECTORY), ..*ask };
+                let own = acme_owner::Ask { directory: Some(DIRECTORY), ..ask.clone() };
                 acme_owner::run_remote(&ssh, &bed.home, scope, &own, &connect, &mut SeqRng::counting(1, 4096), &|_| {}, out, err)
             },
             &mut out,

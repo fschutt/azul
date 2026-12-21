@@ -138,7 +138,9 @@ has 'HTTPS is on, and there is no certificate yet' "$base/install4.log"
 test "$(tail -n 1 "$base/install4.log")" = "Next: azproxy cert --proxy here --site HOST --cert FILE --key FILE"
 wait_for '<h1>two</h1>' 60
 got="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: smoke.test' "http://127.0.0.1:$redirect_port/")"
-[ "$got" = 503 ] || { echo "FAIL: the redirect answered $got before there was a certificate, expected 503"; exit 1; }
+[ "$got" = 308 ] || { echo "FAIL: the redirect answered $got while the self-signed pair serves, expected 308"; exit 1; }
+self="$(openssl s_client -connect "127.0.0.1:$https_port" -servername smoke.test </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer)"
+case "$self" in *smoke.test*smoke.test*) ;; *) echo "FAIL: no self-signed pair before the certificate: $self"; exit 1 ;; esac
 mkcert() { # name
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$base/$1.key" -out "$base/$1.pem" -days 30 -subj "/CN=smoke.test" -addext "subjectAltName=DNS:smoke.test" 2>/dev/null
   chmod 600 "$base/$1.key"
@@ -231,7 +233,7 @@ got="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: nobody.test' "$url/")"
 [ "$(served)" = "$(printed two)" ] || { echo "FAIL: the certificate of $site changed"; exit 1; }
 over="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$base/two.pem" --resolve "smoke.test:$https_port:127.0.0.1" -H 'Host: two.test' "https://smoke.test:$https_port/")"
 [ "$over" = 421 ] || { echo "FAIL: a request for two.test over the certificate of smoke.test answered $over, expected 421"; exit 1; }
-if curl -s -o /dev/null --cacert "$base/two.pem" --resolve "two.test:$https_port:127.0.0.1" "https://two.test:$https_port/"; then echo "FAIL: https answered for a site that has no certificate"; exit 1; fi
+if curl -s -o /dev/null --cacert "$base/two.pem" --resolve "two.test:$https_port:127.0.0.1" "https://two.test:$https_port/"; then echo "FAIL: the certificate of $site was good for two.test"; exit 1; fi
 "$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'sites         2' "$base/status.log"
 has 'site          two.test' "$base/status.log"

@@ -10,12 +10,12 @@ package = "AzCompanion"   # from code: scripts/demo_apps.toml
 dir = "apps/companion"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.companion"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.azreview_companion (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.companion"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://companion.azlin.io"   # from code: api.json apps.AzCompanion.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -60,7 +60,6 @@ freedesktop = ["Development"]   # new (the AzWorkspace table apps/workspace/src/
 kind = "local_network"
 used = true
 used_in = "libs/review-link/src/iroh_link.rs:22"   # from code: the first use in the sources
-declared_today = ["android", "ios"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: Info.plist NSLocalNetworkUsageDescription; ACCESS_WIFI_STATE + CHANGE_WIFI_MULTICAST_STATE; Appx capability privateNetworkClientServer
 purpose = { en = "Azlin Review is found on your Wi-Fi, so that your phone can serve as its remote control.", de = "Azlin Review wird in Ihrem WLAN gefunden, damit Ihr Telefon als Fernbedienung dienen kann." }   # new
 
@@ -68,7 +67,6 @@ purpose = { en = "Azlin Review is found on your Wi-Fi, so that your phone can se
 kind = "camera"
 used = false   # the sources name no use of it yet; the declaration stays and the use is built (M-14)
 used_in = ""   # from code: the first use in the sources
-declared_today = ["android", "ios"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: Info.plist NSCameraUsageDescription; CAMERA; Appx capability webcam
 purpose = { en = "The pairing code that Azlin Review shows on your computer is read with the camera.", de = "Der Kopplungscode, den Azlin Review auf Ihrem Computer zeigt, wird mit der Kamera gelesen." }   # new
 

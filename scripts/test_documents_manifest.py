@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import app_meta  # noqa: E402
 import documents_manifest as dm  # noqa: E402
 
 ANDROID = "{http://schemas.android.com/apk/res/android}"
@@ -168,10 +169,10 @@ class Ios(unittest.TestCase):
 
     def test_a_type_the_app_defines_is_imported_with_its_tags(self):
         show = {"name": "Show", "role": "editor", "extensions": ["show"], "mime": ["application/vnd.azul.show"],
-                "uti": "com.azul.show", "uti_conforms_to": ["public.data"]}
+                "uti": "io.azlin.present.deck", "uti_conforms_to": ["public.data"]}
         plist = dm.ios_plist([show], {})
         (declared,) = plist["UTImportedTypeDeclarations"]
-        self.assertEqual(declared["UTTypeIdentifier"], "com.azul.show")
+        self.assertEqual(declared["UTTypeIdentifier"], "io.azlin.present.deck")
         self.assertEqual(declared["UTTypeConformsTo"], ["public.data"])
         self.assertEqual(declared["UTTypeTagSpecification"]["public.filename-extension"], ["show"])
         self.assertEqual(declared["UTTypeTagSpecification"]["public.mime-type"], ["application/vnd.azul.show"])
@@ -186,10 +187,10 @@ class Ios(unittest.TestCase):
         self.assertNotIn("LSItemContentTypes", entry)
 
     def test_schemes_become_url_types_but_not_the_ones_the_system_keeps(self):
-        plist = dm.ios_plist([], {"schemes": ["https", "azmeet", "mailto", "http"]}, bundle_id="com.azul.AzMeet")
+        plist = dm.ios_plist([], {"schemes": ["https", "azmeet", "mailto", "http"]}, bundle_id="io.azlin.meet")
         (url,) = plist["CFBundleURLTypes"]
         self.assertEqual(url["CFBundleURLSchemes"], ["azmeet", "mailto"])
-        self.assertEqual(url["CFBundleURLName"], "com.azul.AzMeet")
+        self.assertEqual(url["CFBundleURLName"], "io.azlin.meet")
         self.assertEqual(dm.ios_plist([], {"schemes": ["https"]}), {})
 
     def test_file_sharing_is_opt_in_and_shows_the_documents_folder_in_files(self):
@@ -232,7 +233,7 @@ class Cli(unittest.TestCase):
 
 
 class RealManifest(unittest.TestCase):
-    """The declarations of the real manifest (scripts/demo_apps.toml) against the engine's one table of extensions and types
+    """The declarations of the apps (the [[document]] tables of their app.toml) against the engine's one table of extensions and types
     (layout/src/mime.rs): the type another app's share sheet puts on a file is the table's, the type a receiver's filter names is the
     manifest's, and an app whose declaration names another type is never offered the file it declared."""
 
@@ -244,27 +245,19 @@ class RealManifest(unittest.TestCase):
         self.assertGreater(len(rows), 50, "the table was not read: its rows are no longer written as (\"ext\", \"type\"),")
         return rows
 
-    def manifest(self):
-        try:
-            import tomllib
-        except ImportError:  # Python before 3.11: the files gate installs tomli
-            import tomli as tomllib
-        with open(self.ROOT / "scripts/demo_apps.toml", "rb") as fh:
-            return tomllib.load(fh)
-
     def test_a_declared_extension_the_table_knows_is_declared_with_the_tables_type(self):
         table = self.table()
         problems = []
         declared_any = False
-        for app in self.manifest().get("app", []):
-            for doc in app.get("documents", []):
+        for meta in app_meta.load().values():
+            for doc in meta.documents:
                 declared_any = True
                 declared = doc.get("mime", [])
                 for extension in doc.get("extensions", []):
                     known = table.get(extension.lower())
                     if known and declared and known not in declared:
-                        problems.append(f'{app["package"]}: "{doc["name"]}" declares {declared} for .{extension}, the table says {known}')
-        self.assertTrue(declared_any, "no app declares a document type: the manifest was not read")
+                        problems.append(f'{meta.package}: "{doc["name"]}" declares {declared} for .{extension}, the table says {known}')
+        self.assertTrue(declared_any, "no app declares a document type: no app.toml was read")
         self.assertEqual(problems, [])
 
 

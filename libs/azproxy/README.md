@@ -347,6 +347,15 @@ server configs: one that knows the hybrid groups only, one that knows the classi
 hybrid group gets a classical group, and `azproxy status` counts those. `install --tls-require-post-quantum` refuses such
 a browser.
 
+### HTTPS before there is a certificate
+
+A site that has no certificate answers HTTPS with a self-signed pair of the server, `sites/HOST/tls/self-signed.pem` (mode 0600, an ES256
+key, 397 days, made new 30 days before its end). The proxy makes it at its first look at the site, so a new server answers before the
+name of the site is in DNS: behind a CDN that takes any certificate of the origin (Cloudflare in the mode Full) the site works at once; a
+browser that comes directly warns. `azproxy status` says `self-signed` where it says `serving` for a certificate, `site list` says
+`self-signed, no certificate yet`, and `deploy --acme` still orders. The first certificate that is put in place (`tls/bundle.pem`) takes
+over at the next look, without a restart.
+
 ### A certificate from a certificate authority (ACME)
 
 `azproxy cert HOST --acme --network NAME --accept-terms` (or `--proxy NAME` for one server, or `--root DIR` for a proxy that runs
@@ -399,17 +408,45 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
   the lifetime or less is left, or there is no certificate).
 * **A server that leaves.** A server that is taken out of a network, or removed without `--uninstall`, still holds the account key;
   `azproxy remove` and `azproxy network remove` print the line that makes a new account (`azproxy cert HOST --acme --network NAME
-  --new-account`), and the servers that stay get the new key. `remove --uninstall` deletes the key on the server.
-* **The other proof.** `--dns-hook COMMAND` runs `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE` on this computer for the
-  proof over DNS (`dns-01`) and puts the certificate on the servers as a file. Nothing renews that certificate by itself: run the
-  command again before it ends. The command says so.
+  --new-account`), and the servers that stay get the new key. `remove --uninstall` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
+  run `azproxy acme off HOST --proxy NAME` before it leaves, or make a new token at the DNS host and delete the old one.
+* **Several names.** `--name NAME`, once for each, puts further names in the certificate (16 at most): other hosts, or a wildcard
+  (`--name '*.example.org'`, with the proof over DNS). A name that a wildcard among them covers is left out of the order, as authorities
+  ask. With the proof over HTTP every further name must be a site of the server, because it answers for its sites only. The certificate
+  goes to every other site of the server that it names and that has none that serves, and to that site again with every renewal
+  (`tls/from` there names the host it came from). A site that is kept by ACME itself, or that was given a certificate by hand, keeps its own.
+* **The proof over DNS (`dns-01`).** For a wildcard, and for a server whose port 80 the authority does not reach. With
+  `--dns-01 cloudflare --token - < FILE` the servers write the text record `_acme-challenge.HOST` through the API of Cloudflare, at the
+  first order and at every renewal, wait `--dns-wait` seconds and delete it again; no other record is read or changed. The token goes the
+  way of the account key, over ssh on the standard input, to `sites/HOST/acme-dns.txt` of every server (mode 0600): make one with the
+  permission Zone DNS Edit for this one zone, because whoever reads that file on the server can change the zone. This computer keeps no copy.
+  Run again without the flags, the command keeps the proof, the names and the token that the servers have. For another DNS host,
+  `--dns-hook COMMAND` runs `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE`: with `--root DIR` the proxy runs it itself at
+  every renewal (its variables are in the same file); for servers it runs on this computer, the certificate is a file on them, and the
+  command has to be run again before it ends.
+* **Off.** `azproxy acme off HOST --network NAME` (or `--proxy`, `--root`) deletes the settings, the token and the state of the tries on
+  every server. The certificate in place serves until it ends. The account key stays, for the other sites.
 * **Post-quantum.** The connection to the directory of the authority is the one connection of azproxy that may use a classical key
   exchange group, because the authority takes no hybrid group; it is the host of the directory and no other, and each use is one
   line in the log. Everything else is hybrid or refused.
 * **Tests.** The tests run a certificate authority of their own in the process (`ca_test.rs`). `smoke-acme.sh` runs Pebble (the test
   authority of the ACME working group, pinned by its SHA-256, downloaded on the runner only) against two servers on `127.0.0.1` and
-  `127.0.0.2`: issue, renewal with the key of the account unchanged, and the messages for a wrong port, a taken port and a name that does not
-  point at the server. A real authority is never asked from a test.
+  `127.0.0.2`: issue, renewal with the key of the account unchanged, `acme off`, and the messages for a wrong port, a taken port and a name that does not
+  point at the server. `smoke-acme.sh --here PROGRAM` runs Pebble against one proxy as an ordinary user, on ports of the loopback: the
+  self-signed pair, a renewal that nobody asks for, a wildcard over DNS and its renewal, `acme off`, and the read tools of `azproxy mcp`.
+  A real authority is never asked from a test.
+
+## An AI agent (`azproxy mcp`)
+
+`azproxy mcp` gives an agent program six tools over stdin and stdout (the Model Context Protocol, through `libs/agent-kit`): the list of
+the sites, the state of the servers, the versions of a site, a deploy that stays staged, a share of the visitors, and the way back. For
+Claude Code: `claude mcp add azproxy -- azproxy mcp`; for the proxy of this computer alone: `azproxy mcp --root DIR`.
+
+Each tool runs the verb that a person would type (`site list`, `status`, `site show`, `deploy PATH --percent 0`, `deploy --percent N`,
+`rollback`) with the keys of this computer, so it has the same checks and the same refusals. The three that change something answer a call
+without `confirm: true` with one sentence that names the effect, and change nothing. An answer is cut at 8,000 bytes, a message at 1 MiB.
+No tool prints a key, a token or a preview link, confirms the host key of a server, installs or removes. The first version of a new site
+goes live at once, as it does from the command line, and the tool says so before it does it.
 
 ## The owner's key
 
@@ -559,9 +596,9 @@ the restart.
 
 * The rest of the control plane (the pull of a control link, and uninstall), and an
   optimisation of the pages.
-* A certificate from an authority that renews by itself with the proof over DNS (the certificate of `--dns-hook` is a file), one for
-  several names or a wildcard, and the proof over TLS (`tls-alpn-01`). A command that takes a site off ACME (`acme.txt` in the folder of
-  the site is deleted by hand; the certificate in place serves until it ends).
+* The proof over TLS (`tls-alpn-01`). The handshake of that challenge names the host and not the token, so the server that ordered is the
+  only one that could answer, and the authority may ask any server of a network; the header of `acme.rs` says where it would go.
+* A DNS host other than Cloudflare that the servers write to by themselves (`--dns-hook` with `--root` covers a proxy of this computer).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
 * A signed self-update.
 
@@ -570,7 +607,7 @@ the restart.
 `cargo test -p azlin-azproxy` (and `--no-default-features` for the program that runs on a server). `smoke.sh` runs the
 whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation, a public
 link through the simulator, a deploy of a file, and a second site with its own page and certificate. `smoke-acme.sh` runs the certificate from an
-authority (Pebble) on two servers, issue and renewal. `smoke-network.sh` runs a network
+authority (Pebble) on two servers, issue and renewal, and with `--here` as an ordinary user on one. `smoke-network.sh` runs a network
 of two proxies on one server (the first and an instance) with three sites against the same sshd. Runners only.
 `smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions,
 `deploy --percent` and `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`update`, `discover`, `announce`, `remove`). Also runners

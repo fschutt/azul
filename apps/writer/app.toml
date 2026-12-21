@@ -10,12 +10,12 @@ package = "AzWriter"   # from code: scripts/demo_apps.toml
 dir = "apps/writer"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.docs"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzWriter (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.docs"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://docs.azlin.io"   # from code: api.json apps.AzWriter.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -60,56 +60,59 @@ play = "PRODUCTIVITY"   # new: the Google Play category
 microsoft = "Productivity"   # new: the Microsoft Store category
 freedesktop = ["Office", "WordProcessor"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+# What AzWriter opens ("Open with", "Share to"): the two kinds of file its import reads into a document of its own. Viewer types: the app reads
+# a COPY of the file and keeps the document in its own folder (writer/<id>.md), it never writes back into the origin, so it does not claim to
+# edit the file. (Plain text is left out: the import dialog does not offer it either.)
+[[document]]
 name = "Markdown document"
 role = "viewer"
 extensions = ["md", "markdown"]
 mime = ["text/markdown"]
 uti = "net.daringfireball.markdown"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Word document"
 role = "viewer"
 extensions = ["docx"]
 mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
 uti = "org.openxmlformats.wordprocessingml.document"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Word 97 document"
 role = "viewer"
 extensions = ["doc", "dot"]
 mime = ["application/msword"]
 uti = "com.microsoft.word.doc"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Word document with macros"
 role = "viewer"
 extensions = ["docm"]
 mime = ["application/vnd.ms-word.document.macroEnabled.12"]
 uti = "org.openxmlformats.wordprocessingml.document.macroenabled"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Word template"
 role = "viewer"
 extensions = ["dotx"]
 mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.template"]
 uti = "org.openxmlformats.wordprocessingml.template"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Word template with macros"
 role = "viewer"
 extensions = ["dotm"]
 mime = ["application/vnd.ms-word.template.macroEnabled.12"]
 uti = "org.openxmlformats.wordprocessingml.template.macroenabled"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "OpenDocument text"
 role = "viewer"
 extensions = ["odt"]
 mime = ["application/vnd.oasis.opendocument.text"]
 uti = "org.oasis-open.opendocument.text"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "OpenDocument text template"
 role = "viewer"
 extensions = ["ott"]

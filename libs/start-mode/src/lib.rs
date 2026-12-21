@@ -12,6 +12,10 @@
 //!   the exit code [`EXIT_NO_DISPLAY`], never a crash.
 //! - Any other first argument: the command line.
 //!
+//! On Windows a release program is a window program (scripts/app_bundle.py links it so), and none opens a console window. Started
+//! from a terminal it writes to that terminal: [`terminal_here`] and [`print_help`] take the console of the program that started it
+//! first. Output that goes into a file or a pipe needs none of this.
+//!
 //! The words `-h` and `--help` are no part of the rule: a program asks [`asks_for_help`] first, whatever the machine has, and prints
 //! its help with [`print_help`] on stdout, then ends with the code 0. A wrong switch or a missing value is no help: the program
 //! says it on stderr and ends with the code 2.
@@ -60,6 +64,8 @@ static GUI_WORD: &str = "gui";
 
 /// Whether `-h` or `--help` is one of the arguments (without the program name): the start asks for the help.
 pub fn asks_for_help<S: AsRef<str>>(args: &[S]) -> bool {
+    #[cfg(windows)]
+    take_console();     // the first question of every such start: what it prints from here on, a wrong switch too, reaches the terminal
     args.iter().any(|arg| matches!(arg.as_ref(), "-h" | "--help"))
 }
 
@@ -69,8 +75,18 @@ pub fn write_help(out: &mut dyn std::io::Write, text: &str) {
     let _ = writeln!(out, "{}", text.trim_end()).and_then(|()| out.flush());
 }
 
+/// Takes the console of the program that started this one, so that what is printed appears there. Windows only: a window program
+/// starts without a console. Nothing happens when there is none to take, or when this process has one.
+#[cfg(windows)]
+fn take_console() {
+    // SAFETY: the call takes a constant and no pointer; its failure (no console there, or one here already) is the answer "nothing to do".
+    let _ = unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+}
+
 /// Prints the help text on stdout. The caller ends the program with [`EXIT_HELP`].
 pub fn print_help(text: &str) {
+    #[cfg(windows)]
+    take_console();
     write_help(&mut std::io::stdout().lock(), text);
 }
 
@@ -116,6 +132,8 @@ fn alone_in_console() -> bool {
 /// Whether a person is at a shell: a terminal on stdin or on stdout, and, on Windows, not the console that a double click made.
 pub fn terminal_here() -> bool {
     use std::io::IsTerminal;
+    #[cfg(windows)]
+    take_console();
     let tty = std::io::stdin().is_terminal() || std::io::stdout().is_terminal();
     #[cfg(windows)]
     return tty && !alone_in_console();

@@ -305,7 +305,7 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
         Body::Proxy { limits } => (write_limits(store, limits).map_err(apply_failed)?, true),
         Body::Rollout { host, new, old, percent } => (set_rollout(store, host, &Rollout { new: *new, old: *old, percent: *percent, issued: record.issued })?, false),
         Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
-        Body::Pin { host, pinned } => (set_pin(store, host, *pinned)?, false),
+        Body::Pin { host, pinned } => (set_pin(store, host, *pinned, now)?, false),
     };
     Ok((record, said, restart))
 }
@@ -410,11 +410,16 @@ fn set_grants(store: &Store, host: &str, grants: &[PreviewGrant], now: u64) -> R
 }
 
 /// Pins or unpins a site in memory (`control/pinned.txt`), refusing if pinning would exceed `pin_budget_bytes`.
-fn set_pin(store: &Store, host: &str, pinned: bool) -> Result<String, Refusal> {
+fn set_pin(store: &Store, host: &str, pinned: bool, now: u64) -> Result<String, Refusal> {
     if pinned {
         let site = site_of(store, host)?;
         let mut limits = Limits::default();
         load_limits(store, &mut limits).map_err(|failure| Refusal::new("record-apply", failure.message))?;
+        // The proxy that runs knows its config file and its flags too: what it wrote a moment ago is what counts.
+        if let Some(running) = crate::status::MemoryStatus::load_fresh(store, now) {
+            limits.memory_mb = running.total_bytes / (1024 * 1024);
+            limits.surge_headroom_mb = running.surge_headroom_bytes / (1024 * 1024);
+        }
         let required = match site.current().map_err(|failure| Refusal::new("record-apply", failure.message))? {
             Some(dir) => {
                 let (index_bytes, body_bytes) = crate::memory::measure_version_memory(&dir);

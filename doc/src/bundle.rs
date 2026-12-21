@@ -23,13 +23,16 @@
 //! sign the dylibs and then the bundle ad-hoc (inside out, never `--deep`),
 //! and register it with `lsregister`.
 //!
+//! * **An Azlin app** (a crate with an `app.toml` next to its `Cargo.toml`, doc/app_metadata.md) takes its id, its names in
+//!   every language, its icon and the texts of its prompts from that file ([`app_toml_identity`]); `scripts/app_bundle.py`
+//!   writes them, as it does for the release. A missing icon ends the command. What follows is for every other crate.
 //! * **The icon** comes from `--icon <path>` or the crate's `[package.metadata.bundle] icon`
 //!   (the `cargo-bundle` key, [`configured_icons`]): an `.icns` is copied, square PNGs of the
 //!   sizes an `.icns` holds are wrapped into one as they are ([`icns_from_pngs`]; no `iconutil`,
 //!   no resampling).
 //! * **The id** (`CFBundleIdentifier`) comes from `--bundle-id`, else the crate's
 //!   `[package.metadata.bundle] identifier` (the id the app sets as `AppConfig::app_id`,
-//!   [`default_bundle_id`]), else `com.azul.<binary>`. The running app keeps the bundle's id
+//!   [`default_bundle_id`]), else the default of the toolkit. The running app keeps the bundle's id
 //!   and logs a warning when its `app_id` names another app.
 //! * **The libraries**: by default the build's own ([`DylibScope::Build`]); `--portable` also
 //!   takes Homebrew's and MacPorts' - everything outside `/usr/lib` and `/System`
@@ -436,6 +439,48 @@ pub fn configured_identifier(cargo_toml: &str) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
+/// The id and the name in the `app.toml` of a crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppTomlIdentity {
+    /// `[app] bundle_id`: `io.azlin.<slug>`.
+    pub id: String,
+    /// `[name]` in the default language: the name of the `.app`.
+    pub name: String,
+}
+
+/// The identity in the `app.toml` next to a crate's `Cargo.toml` (doc/app_metadata.md), `None` when the crate has none.
+/// Everything else in the file is read by `scripts/app_meta.py`, the one reader the release builds use.
+///
+/// # Errors
+///
+/// An `app.toml` that does not parse, or names no id or no name: an app must not get the default id by a mistake in it.
+pub fn app_toml_identity(crate_dir: &Path) -> anyhow::Result<Option<AppTomlIdentity>> {
+    let path = crate_dir.join("app.toml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => anyhow::bail!("{}: {e}", path.display()),
+    };
+    parse_app_toml(&text)
+        .map(Some)
+        .map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))
+}
+
+/// [`app_toml_identity`] of the text of the file.
+fn parse_app_toml(text: &str) -> Result<AppTomlIdentity, String> {
+    let file: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    let value = |table: &str, key: &str| {
+        file.get(table)
+            .and_then(|t| t.get(key))
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("[{table}] has no {key}"))
+    };
+    Ok(AppTomlIdentity { id: value("app", "bundle_id")?, name: value("name", "en")? })
+}
+
 /// The default `CFBundleIdentifier`: the crate's configured identifier in
 /// its Apple form (no `_`; the running app accepts that form as the same
 /// id), else the id derived from the binary ([`bundle_id_for`]).
@@ -595,8 +640,9 @@ fn print_usage() {
     println!("  --exe <path>         bundle this binary instead of looking in target/");
     println!("  --bundle-id <id>     CFBundleIdentifier (default: `identifier` of");
     println!("                       [package.metadata.bundle] - the id the app sets as");
-    println!("                       AppConfig::app_id - else com.azul.<binary>, the id an");
-    println!("                       unnamed app gives itself unbundled and on Windows)");
+    println!("                       AppConfig::app_id - else the id an unnamed app gives itself");
+    println!("                       unbundled and on Windows). A crate with an app.toml has its");
+    println!("                       id, name and icon there: these three switches are refused");
     println!("  --name <name>        the app's name (default: the binary's)");
     println!("  --icon <path>        an .icns, or a square PNG of 16..1024 px (default: `icon` of");
     println!("                       [package.metadata.bundle] in the crate's Cargo.toml)");
@@ -853,12 +899,21 @@ fn bundle_macos(
     )?;
     let manifest = target.manifest_dir.join("Cargo.toml");
     let manifest_text = fs::read_to_string(&manifest).ok();
+    // An Azlin app: its app.toml says who it is.
+    let identity = app_toml_identity(&target.manifest_dir)?;
+    if identity.is_some() && (a.bundle_id.is_some() || a.name.is_some() || a.icon.is_some()) {
+        anyhow::bail!(
+            "--bundle-id, --name and --icon are for a crate without an app.toml: {} names the id, the names and the icon",
+            target.manifest_dir.join("app.toml").display()
+        );
+    }
     let version = manifest_text
         .as_deref()
         .and_then(package_version)
         .unwrap_or_else(|| "0.1.0".to_string());
     // `--icon`, else the crate's `[package.metadata.bundle] icon`.
     let icon_sources: Vec<PathBuf> = match &a.icon {
+        _ if identity.is_some() => Vec::new(),
         Some(p) => vec![user_path(project_root, p)],
         None => manifest_text
             .as_deref()
@@ -894,13 +949,18 @@ fn bundle_macos(
         .ok_or_else(|| anyhow::anyhow!("{} has no usable file name", exe_src.display()))?
         .to_string();
     let spec = MacBundleSpec {
-        app_name: a.name.clone().unwrap_or_else(|| executable.clone()),
+        app_name: identity
+            .as_ref()
+            .map(|i| i.name.clone())
+            .or_else(|| a.name.clone())
+            .unwrap_or_else(|| executable.clone()),
         // The crate's declared identifier, else from the BINARY's name, like
         // the running app derives its identity (desktop::app_identity) - not
         // from the package name.
-        bundle_id: a
-            .bundle_id
-            .clone()
+        bundle_id: identity
+            .as_ref()
+            .map(|i| i.id.clone())
+            .or_else(|| a.bundle_id.clone())
             .unwrap_or_else(|| default_bundle_id(manifest_text.as_deref(), &executable)),
         executable,
         version,
@@ -946,6 +1006,8 @@ fn bundle_macos(
     println!("[bundle]   CFBundleIdentifier {}", spec.bundle_id);
     if icon.is_some() {
         println!("[bundle]   icon -> Contents/Resources/{ICON_FILE}");
+    } else if identity.is_some() {
+        println!("[bundle]   the names, the icon and the texts of the prompts: app.toml, by scripts/app_bundle.py");
     } else if icon_sources.is_empty() {
         println!(
             "[bundle]   no icon (--icon <path>, or `icon` in [package.metadata.bundle] of {})",
@@ -970,8 +1032,17 @@ fn bundle_macos(
     }
     fs::create_dir_all(&paths.macos)?;
     fs::copy(&exe_src, &paths.executable)?;
-    fs::write(&paths.info_plist, info_plist(&spec))?;
-    fs::write(paths.contents.join("PkgInfo"), "APPL????")?;
+    if identity.is_some() {
+        // The writer of the release builds: one list of what a permission is called on macOS, one way an icon is drawn.
+        run(Command::new("python3")
+            .arg(target.workspace_root.join("scripts").join("app_bundle.py"))
+            .arg("macos-files")
+            .arg(&target.manifest_dir)
+            .arg(&paths.contents))?;
+    } else {
+        fs::write(&paths.info_plist, info_plist(&spec))?;
+        fs::write(paths.contents.join("PkgInfo"), "APPL????")?;
+    }
     if let Some(icns) = &icon {
         fs::create_dir_all(&paths.resources)?;
         fs::write(paths.resources.join(ICON_FILE), icns)?;
@@ -1506,6 +1577,45 @@ usage = [
             "no identifier: the id derived from the binary, as before"
         );
         assert_eq!(default_bundle_id(None, "AzWidgets"), "com.azul.azwidgets");
+    }
+
+    #[test]
+    fn an_app_toml_gives_the_id_and_the_name_and_a_broken_one_is_an_error() {
+        let text = "[app]\nslug = \"show\"\nbundle_id = \"io.azlin.present\"\n\n[name]\nen = \"Azlin Present\"\nde = \"Azlin Präsentationen\"\n";
+        assert_eq!(
+            parse_app_toml(text),
+            Ok(AppTomlIdentity { id: "io.azlin.present".to_string(), name: "Azlin Present".to_string() })
+        );
+        for (broken, why) in [
+            (text.replace("bundle_id", "bundle"), "bundle_id"),
+            (text.replace("io.azlin.present", "  "), "bundle_id"),
+            (text.replace("en =", "fr ="), "[name] has no en"),
+            (text.replace("[name]", "[name"), ""),
+        ] {
+            let said = parse_app_toml(&broken).expect_err("no identity in it");
+            assert!(said.contains(why), "{said}");
+        }
+    }
+
+    #[test]
+    fn every_app_of_the_repository_has_an_azlin_id_and_a_crate_without_the_file_has_none() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut seen = Vec::new();
+        for entry in std::fs::read_dir(root.join("apps")).expect("apps/").flatten() {
+            if !entry.path().is_dir() {
+                continue; // apps/app_common.toml, notes
+            }
+            if let Some(identity) = app_toml_identity(&entry.path()).expect("a whole app.toml") {
+                assert!(identity.id.starts_with("io.azlin."), "{identity:?}");
+                assert!(identity.name.starts_with("Azlin "), "{identity:?}");
+                seen.push(identity.id);
+            }
+        }
+        let count = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert!(count > 30 && seen.len() == count, "{seen:?}");
+        assert_eq!(app_toml_identity(&root.join("doc")).expect("no error"), None);
     }
 
     #[test]

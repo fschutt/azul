@@ -56,7 +56,7 @@ fn a_raw_php_site_is_detected_and_its_build_is_written() {
     let ini = fs::read_to_string(build.join("app/azrun.ini")).unwrap();
     assert!(ini.contains("short_open_tag = On") && ini.ends_with("\nauto_prepend_file = /app/azrun-prepend.php\n"), "{ini}");
     let sdt = fs::read_to_string(build.join("sdt.toml")).unwrap();
-    let meta = sitemeta::parse(&sdt, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &SdtLimits::default()).unwrap();
+    let meta = sitemeta::parse(&sdt, &Options { mode: Mode::Author, program_version: env!("CARGO_PKG_VERSION").to_string() }, &SdtLimits::default()).unwrap();
     assert_eq!(meta.package.browser_baseline, Some(vec!["es2020".to_string()]));
     let script = azlin_sdt::browser_check::script(&["es2020"]);
     let name = azlin_sdt::browser_check::file_name(&script);

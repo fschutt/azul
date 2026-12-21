@@ -34,6 +34,10 @@ pub enum Class {
     Live,
     /// Public by design (a browser key): a warning.
     Public,
+    /// Shown in the report, not refused: a name that says password or token with a plain word in a file of program code
+    /// (`'password' => 'hashed'`; a file of settings, or a line about a database or mail account, is [`Class::Live`] whatever the
+    /// value), and what is found in the code of a package manager or of the framework.
+    Listed,
 }
 
 /// One secret, by place and kind. It never holds the value.
@@ -234,6 +238,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         return out;
     }
     let browser = is_browser_file(path);
+    let code = is_program_code(path);
     // The whole file once more for the keys: keyfind reads the lines after a marker and says whether the key is encrypted.
     let keys = keyfind::scan(bytes, &keyfind::Limits { max_bytes: bytes.len().max(1), max_hits: limits.max_findings });
     let encrypted = |line: usize| keys.hits.iter().any(|hit| hit.line as usize == line && hit.encrypted == Some(true));
@@ -244,6 +249,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         let line = &line[..line.len().min(limits.max_line_bytes)];
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         for (kind, class, span) in scan_line_spans(line, browser) {
+            let class = if class == Class::Live && code && BY_NAME.contains(&kind) && span.is_some_and(|(start, end)| is_word_of_code(line, &line[start..end])) { Class::Listed } else { class };
             if let (Some(values), Some((start, end)), Class::Live) = (values.as_deref_mut(), span, class) {
                 values.keep(&line[start..end], format!("{path}:{}", at + 1), limits.max_findings);
             }
@@ -256,6 +262,23 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
     }
     out.truncate(limits.max_findings);
     out
+}
+
+/// The kinds that a name announces and no form of the value proves.
+pub static BY_NAME: [&str; 5] = ["password", "secret", "token", "api-key", "sql-password"];
+
+/// A file of program code whose name does not say that it holds settings.
+fn is_program_code(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    let settings = ["config", "conf.", "setting", "database", "connect", "credential", "secret", "init", "db", "param"].iter().any(|word| name.contains(word)) || lower.split('/').any(|part| part == "config");
+    !settings && (super::detect::is_php_path(&lower) || is_browser_file(&lower) || lower.ends_with(".test"))
+}
+
+/// A value without a digit in a line that names no account: a word of the program (`'token' => 'Token'`).
+fn is_word_of_code(line: &[u8], value: &[u8]) -> bool {
+    let lower = line.to_ascii_lowercase();
+    !value.iter().any(u8::is_ascii_digit) && !["db_", "dbp", "db-", "mysql", "smtp", "ftp", "connect"].iter().any(|word| find(&lower, word.as_bytes(), 0).is_some())
 }
 
 /// A file that a browser gets as it is: a key in it is public already.

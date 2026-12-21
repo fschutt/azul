@@ -84,6 +84,7 @@ pub fn text(outcome: &Outcome) -> String {
                 (SecretClass::Live, false) => "LIVE   ",
                 (SecretClass::Live, true) => "marked ",
                 (SecretClass::Public, _) => "public ",
+                (SecretClass::Listed, _) => "listed ",
             };
             let _ = writeln!(out, "  {class} {} {} ({})", finding.place(), finding.kind, source_of(finding));
         }

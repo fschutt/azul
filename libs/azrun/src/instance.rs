@@ -199,6 +199,12 @@ impl Instance {
         }
     }
 
+    /// The folder of the processes of this version.
+    #[must_use]
+    pub fn run_dir(&self) -> &std::path::Path {
+        &self.run_dir
+    }
+
     #[must_use]
     pub fn mounts(&self) -> &[MountPath] {
         &self.mounts
@@ -415,7 +421,8 @@ impl Instance {
             self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
             let started = Instant::now();
             let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes) {
-                Ok(mut spawned) => {
+                Ok(spawned) => {
+                    let mut spawned = spawned.noted_in(&self.run_dir);
                     {
                         let mut live = self.lock();
                         live.port = Some(port);

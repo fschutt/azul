@@ -189,7 +189,7 @@ pub struct SiteMemory {
 }
 
 /// Live proxy-wide memory accounting written to `<proxy_root>/memory.txt` every five seconds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemoryStatus {
     /// When, in seconds since 1970.
     pub checked: u64,

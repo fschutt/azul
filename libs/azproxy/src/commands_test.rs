@@ -249,6 +249,9 @@ mod https {
         assert!(shown.contains("certificate   kept: the file holds one that was not taken, the old one serves, 74 days left"), "{shown}");
         assert!(shown.contains("cert note     the private key is not the key of the certificate"), "{shown}");
         assert!(shown.contains("12 with a hybrid post-quantum key exchange, 0 with a classical one, as of the last look 1 min ago\n"), "{shown}");
+        cert.state = CertState::SelfSigned;
+        cert.save(&store).unwrap();
+        assert!(text(&proxy, &config(&dir), now).contains("certificate   self-signed: made by this server until a certificate is in place, a.test and 2 more"));
         cert.state = CertState::None;
         cert.sha256 = None;
         cert.not_after = 0;
@@ -268,7 +271,7 @@ mod https {
         cert.save(&store).unwrap();
         let shown = text(&proxy, &config(&dir), now);
         assert!(shown.contains("cert note     the file's own note") && !shown.contains("authority"), "a site that a person keeps has the note of the file: {shown}");
-        let settings = Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None };
+        let settings = Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Http, names: Vec::new() };
         azdrive_cli::tools::perm::write_file(&store.acme_file(), settings.to_text().as_bytes(), 0o600, true).unwrap();
         let shown = text(&proxy, &config(&dir), now);
         assert!(shown.contains("cert note     no certificate yet: this proxy asks the authority for one now.") && !shown.contains("the file's own note"), "{shown}");

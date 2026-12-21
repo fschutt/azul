@@ -18,7 +18,7 @@ fn held(lifetime_days: u64, left_days: u64) -> Held {
 }
 
 fn settings() -> Settings {
-    Settings { directory: acme::LETS_ENCRYPT.to_string(), contact: None, terms: Some("https://letsencrypt.org/documents/LE-SA-v1.5-February-24-2025.pdf".to_string()) }
+    Settings { directory: acme::LETS_ENCRYPT.to_string(), contact: None, terms: Some("https://letsencrypt.org/documents/LE-SA-v1.5-February-24-2025.pdf".to_string()), way: crate::acme_site::Way::Http, names: Vec::new() }
 }
 
 fn seed(n: u8) -> Vec<u8> {
@@ -27,10 +27,10 @@ fn seed(n: u8) -> Vec<u8> {
 
 #[test]
 fn the_settings_of_a_site_are_written_and_read_again() {
-    let with = Settings { directory: acme::LETS_ENCRYPT_STAGING.to_string(), contact: Some("me@example.org".to_string()), terms: Some("https://example.org/terms".to_string()) };
+    let with = Settings { directory: acme::LETS_ENCRYPT_STAGING.to_string(), contact: Some("me@example.org".to_string()), terms: Some("https://example.org/terms".to_string()), way: crate::acme_site::Way::Http, names: Vec::new() };
     assert_eq!(Settings::parse(&with.to_text()).unwrap(), with);
     assert!(with.staging());
-    let without = Settings { directory: acme::LETS_ENCRYPT.to_string(), contact: None, terms: None };
+    let without = Settings { directory: acme::LETS_ENCRYPT.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Http, names: Vec::new() };
     let text = without.to_text();
     assert!(text.starts_with("azproxy-acme 1\ndirectory https://acme-v02.api.letsencrypt.org/directory\ncontact -\nterms -\nchallenge http-01\n"), "{text}");
     assert_eq!(Settings::parse(&text).unwrap(), without);
@@ -43,7 +43,9 @@ fn settings_that_are_not_the_file_are_refused_with_code_78() {
     for (what, text) in [
         ("another version", good.replace("azproxy-acme 1", "azproxy-acme 2")),
         ("a directory that is not https", good.replace("https://acme-v02", "http://acme-v02")),
-        ("another challenge", good.replace("http-01", "dns-01")),
+        ("another challenge", good.replace("http-01", "tls-alpn-01")),
+        ("a wildcard with the proof over HTTP", format!("{good}names *.example.org\n")),
+        ("a name that is none", format!("{good}names a.example.org,b c\n")),
         ("a line too many", format!("{good}extra x\n")),
         ("lines out of order", "azproxy-acme 1\ncontact -\ndirectory https://x.test/d\nterms -\nchallenge http-01\n".to_string()),
         ("an address that is none", good.replace("contact -", "contact not-an-address")),
@@ -383,4 +385,47 @@ fn the_seed_of_a_server_is_its_own_and_the_certificate_in_use_is_read_from_its_f
     let other = proxy.ensure_site("c.test").unwrap();
     assert_eq!(note_of_site(&other, &limits(), NOW, None), None);
     assert_eq!(short_of_site(&other, NOW), None);
+}
+
+#[test]
+fn the_proof_and_the_further_names_are_in_the_settings_and_a_file_of_an_earlier_version_reads_as_before() {
+    let old = "azproxy-acme 1\ndirectory https://ca.test/d\ncontact -\nterms -\nchallenge http-01\n";
+    let read = Settings::parse(old).unwrap();
+    assert_eq!((read.way, read.names.len(), read.to_text().as_str()), (Way::Http, 0, old));
+    let wild = Settings { way: Way::Dns, names: vec!["*.example.org".to_string(), "example.net".to_string()], ..read };
+    assert!(wild.to_text().ends_with("challenge dns-01\nnames *.example.org,example.net\n"));
+    assert_eq!(Settings::parse(&wild.to_text()).unwrap(), wild);
+}
+
+#[test]
+fn a_host_that_another_site_names_is_answered_and_one_that_is_proven_over_dns_is_not() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let proxy = proxy_with_account(&dir, THUMB);
+    let responder = Responder::new(&proxy);
+    let put = |way: Way| perm::write_file(&proxy.site(HOST).unwrap().acme_file(), Settings { way, names: vec!["www.a.test".to_string()], ..settings() }.to_text().as_bytes(), 0o600, true).unwrap();
+    assert_eq!(responder.answer("www.a.test", "tok"), None);
+    put(Way::Http);
+    assert_eq!(responder.answer("www.a.test", "tok"), Some(format!("tok.{THUMB}")));
+    put(Way::Dns);
+    assert_eq!(responder.answer("www.a.test", "tok"), None);
+    let asked = Settings { names: vec!["www.a.test".to_string(), HOST.to_string()], ..settings() };
+    assert_eq!(unanswered(&proxy, &asked), ["www.a.test"], "no site stands for it yet");
+    assert!(unanswered(&proxy, &Settings { way: Way::Dns, ..asked }).is_empty());
+}
+
+#[test]
+fn a_site_that_leaves_acme_keeps_its_certificate_and_loses_everything_that_renews_it() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let proxy = proxy_with_account(&dir, THUMB);
+    let site = proxy.site(HOST).unwrap();
+    crate::acme_dns::Config::cloudflare(b"tok".to_vec(), 0).unwrap().save(&site).unwrap();
+    let gone = [site.acme_file(), crate::acme_dns::file(&site), site.acme_orderer_file(), site.acme_now_file(), site.acme_hold_file(), site.acme_state_file()];
+    perm::make_private_dir(&site.tls_dir()).unwrap();
+    for path in gone.iter().skip(2).chain([&site.bundle_file()]) {
+        std::fs::write(path, "x").unwrap();
+    }
+    assert!(leave(&site).unwrap());
+    assert!(gone.iter().all(|path| !path.exists()) && site.bundle_file().exists());
+    assert_eq!(note_of_site(&site, &limits(), 1, None), None);
+    assert!(!leave(&site).unwrap(), "a second time says that the site was not kept by ACME");
 }

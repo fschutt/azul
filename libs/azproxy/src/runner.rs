@@ -33,6 +33,12 @@ use crate::{
     sync::{Pass, Syncer},
 };
 
+/// A site whose bodies were evicted gets them back when a visitor asked for it within this time.
+pub const REFILL_HIT_SECONDS: u64 = 300;
+
+/// See [`Runner::stamp`].
+type Stamp = (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>, bool);
+
 /// What a look needs besides the store.
 pub struct Runner<'a> {
     pub store: &'a Store,
@@ -51,8 +57,14 @@ impl Runner<'_> {
     fn load_site(&self, dir: &std::path::Path) -> Result<Site, azdrive_cli::tools::exit::Failure> {
         if let Some(pool) = self.memory {
             let host = self.store.site_name().unwrap_or_default();
-            let (index_bytes, _) = crate::memory::measure_version_memory(dir);
-            let budget = pool.budget_for_site(&host, self.shared.is_pinned(), index_bytes, self.limits);
+            let sizes = crate::memory::measure_version_memory(dir);
+            let pinned = self.shared.is_pinned();
+            let budget = pool.budget_for_site(&host, pinned, sizes, self.limits);
+            // Two versions of a pinned site that do not fit its budget together: the one that is live gives its bodies up first, and its
+            // files come from the disk for the moment that the new one takes to load.
+            if pinned && budget < sizes.1.saturating_add(self.shared.memory_usage().1) {
+                self.shared.release_bodies();
+            }
             Site::load_with_budget(dir, budget)
         } else {
             Site::load_with(dir, Some(self.limits))
@@ -63,6 +75,32 @@ impl Runner<'_> {
         if let Some(pool) = self.memory {
             pool.refresh_from_shared();
         }
+    }
+
+    /// Loads the bodies of the live version again when they are not in memory and may be: the site was pinned just now, or its bodies
+    /// were evicted, visitors ask for it, and the pool has room without taking from another site. Returns whether it did.
+    pub fn refill(&self, now: u64) -> bool {
+        let Some(pool) = self.memory else { return false };
+        let Some(live) = self.shared.get().filter(|_| self.shared.picture().split.is_none()) else { return false };
+        let pinned = self.shared.is_pinned();
+        let asked_for = now.saturating_sub(self.shared.last_hit()) <= REFILL_HIT_SECONDS;
+        if !pinned && (live.pinned_bytes() > 0 || !asked_for) {
+            return false;
+        }
+        let sizes = crate::memory::measure_version_memory(live.dir());
+        if sizes.1 <= live.pinned_bytes() {
+            return false;
+        }
+        let host = self.store.site_name().unwrap_or_default();
+        let budget = if pinned { pool.budget_for_site(&host, true, sizes, self.limits) } else { pool.free_room(&host).min(self.limits.pin_bytes(sizes.0)) };
+        // A version that does not fit whole gets what it has now, or nothing: it would be read again at every look.
+        if budget < sizes.1 && (live.pinned_bytes() > 0 || !pinned) {
+            return false;
+        }
+        let Ok(site) = Site::load_with_budget(live.dir(), budget) else { return false };
+        let taken = self.shared.refill(site);
+        self.note_memory();
+        taken
     }
 
     fn idle(&self, now: u64, state: State, note: String) -> Pass {
@@ -141,12 +179,12 @@ impl Runner<'_> {
     }
 
     /// What a change of the plan or of the versions on the disk looks like: the live version, the date of the plan file, the number
-    /// of decoded versions and the date of the certificate file. The wait between two looks ends when it changes.
-    fn stamp(&self) -> (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>) {
+    /// of decoded versions, the date of the certificate file and whether the site is pinned. The wait between two looks ends when it changes.
+    fn stamp(&self) -> Stamp {
         let planned = std::fs::metadata(self.store.plan_file()).and_then(|meta| meta.modified()).ok();
         // A certificate that was put in place (by `cert`, or by the loop of ACME) is taken at once, like a version that was pushed.
         let certificate = std::fs::metadata(self.store.bundle_file()).and_then(|meta| meta.modified()).ok();
-        (self.current_name(), planned, self.store.versions().len(), certificate)
+        (self.current_name(), planned, self.store.versions().len(), certificate, self.shared.is_pinned())
     }
 
     /// The seconds to wait after `failures` looks in a row that could not reach the place.
@@ -188,7 +226,9 @@ impl Runner<'_> {
             }
         };
         tell(self.shared);
+        let mut repeated = 0u32;
         while !stop.load(Ordering::SeqCst) {
+            let before = self.stamp();
             let planned = self.take_plan();
             if planned != last_plan {
                 if let Some(note) = &planned {
@@ -198,6 +238,7 @@ impl Runner<'_> {
             }
             let pass = self.step(clock());
             tell(self.shared);
+            let _ = self.refill(clock());
             let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
             if let Some(keeper) = self.keeper {
                 if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
@@ -211,6 +252,13 @@ impl Runner<'_> {
             }
             failures = if pass.status.state == State::Down { failures.saturating_add(1) } else { 0 };
             let named = self.stamp();
+            // Something came while the look was on (a push, a plan, a pin): the look may have passed it by, so it is made again at once,
+            // and not after the wait. A look that changes these itself ends after three.
+            if named != before && repeated < 3 {
+                repeated += 1;
+                continue;
+            }
+            repeated = 0;
             round = round.wrapping_add(1);
             for tick in 0..self.limits.wait_spread(failures, crate::limits::seed_of(self.store.root(), round)).saturating_mul(10) {
                 if stop.load(Ordering::SeqCst) {

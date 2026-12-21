@@ -10,12 +10,12 @@ package = "AzShow"   # from code: scripts/demo_apps.toml
 dir = "apps/show"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.present"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzShow (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.present"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://present.azlin.io"   # from code: api.json apps.AzShow.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -60,71 +60,77 @@ play = "PRODUCTIVITY"   # new: the Google Play category
 microsoft = "Productivity"   # new: the Microsoft Store category
 freedesktop = ["Office", "Presentation"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+# What AzShow opens ("Open with", "Share to"): its own `.show` file, a deck as one JSON file (its pictures inside), and a PowerPoint file. A viewer
+# type: the app reads a COPY, keeps the deck in its own folder (show/<id>/deck.json) and never writes back into the origin; a deck leaves as a
+# `.show` copy or a `.pptx` (File > Export). The `.show` type is the app's own, so its identifier is declared to the system (conforming to
+# public.json: a deck is JSON). The MIME type is the one the engine's table gives a `.show` file (layout/src/mime.rs): that is the type another app's share
+# sheet puts on the file, and a receiver's filter that names another type is not offered the file (scripts/test_documents_manifest.py
+# checks every declaration against the table).
+[[document]]
 name = "AzShow presentation"
 role = "viewer"
 extensions = ["show"]
 mime = ["application/vnd.azul.show"]
-uti = "com.azul.azshow.deck"
+uti = "io.azlin.present.deck"
 uti_conforms_to = ["public.json"]
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "PowerPoint presentation"
 role = "viewer"
 extensions = ["pptx"]
 mime = ["application/vnd.openxmlformats-officedocument.presentationml.presentation"]
 uti = "org.openxmlformats.presentationml.presentation"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "PowerPoint 97 presentation"
 role = "viewer"
 extensions = ["ppt", "pps", "pot"]
 mime = ["application/vnd.ms-powerpoint"]
 uti = "com.microsoft.powerpoint.ppt"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "PowerPoint presentation with macros"
 role = "viewer"
 extensions = ["pptm"]
 mime = ["application/vnd.ms-powerpoint.presentation.macroEnabled.12"]
 uti = "org.openxmlformats.presentationml.presentation.macroenabled"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "PowerPoint slide show"
 role = "viewer"
 extensions = ["ppsx"]
 mime = ["application/vnd.openxmlformats-officedocument.presentationml.slideshow"]
 uti = "org.openxmlformats.presentationml.slideshow"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "PowerPoint slide show with macros"
 role = "viewer"
 extensions = ["ppsm"]
 mime = ["application/vnd.ms-powerpoint.slideshow.macroEnabled.12"]
 uti = "org.openxmlformats.presentationml.slideshow.macroenabled"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "PowerPoint template"
 role = "viewer"
 extensions = ["potx"]
 mime = ["application/vnd.openxmlformats-officedocument.presentationml.template"]
 uti = "org.openxmlformats.presentationml.template"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "PowerPoint template with macros"
 role = "viewer"
 extensions = ["potm"]
 mime = ["application/vnd.ms-powerpoint.template.macroEnabled.12"]
 uti = "org.openxmlformats.presentationml.template.macroenabled"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "OpenDocument presentation"
 role = "viewer"
 extensions = ["odp"]
 mime = ["application/vnd.oasis.opendocument.presentation"]
 uti = "org.oasis-open.opendocument.presentation"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "OpenDocument presentation template"
 role = "viewer"
 extensions = ["otp"]

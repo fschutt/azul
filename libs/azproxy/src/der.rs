@@ -165,11 +165,9 @@ pub fn facts(certificate: &[u8]) -> Option<Facts> {
     Some(Facts { not_before: time(not_before_tag, not_before)?, not_after: time(not_after_tag, not_after)?, names, public_key: public_key.to_vec(), serial: serial.to_vec(), authority_key })
 }
 
-/// Seconds since 1970 as `2026-02-01 11:20 UTC`.
-#[must_use]
-pub fn utc_text(seconds: u64) -> String {
+/// The year, the month and the day (proleptic Gregorian calendar) of seconds since 1970.
+fn civil(seconds: u64) -> (i64, i64, i64) {
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);
-    let rest = seconds % 86_400;
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z.rem_euclid(146_097);
@@ -178,8 +176,23 @@ pub fn utc_text(seconds: u64) -> String {
     let month_part = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month_part + 2) / 5 + 1;
     let month = if month_part < 10 { month_part + 3 } else { month_part - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year_of_era + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// Seconds since 1970 as `2026-02-01 11:20 UTC`.
+#[must_use]
+pub fn utc_text(seconds: u64) -> String {
+    let (year, month, day) = civil(seconds);
+    let rest = seconds % 86_400;
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
+}
+
+/// Seconds since 1970 as the text of a `UTCTime` (`YYMMDDHHMMSSZ`), which ends with the year 2049; `None` after it.
+#[must_use]
+pub fn utc_time(seconds: u64) -> Option<String> {
+    let (year, month, day) = civil(seconds);
+    let rest = seconds % 86_400;
+    (year < 2050).then(|| format!("{:02}{month:02}{day:02}{:02}{:02}{:02}Z", year % 100, rest / 3600, rest % 3600 / 60, rest % 60))
 }
 
 /// A time of RFC 3339 (`2026-12-15T04:05:06Z`, a fraction of a second and an offset `+01:00` allowed) as seconds since 1970; `None` for

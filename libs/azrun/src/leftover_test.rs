@@ -1,0 +1,108 @@
+use std::{
+    os::{fd::AsRawFd, unix::process::CommandExt},
+    process::{Command, Stdio},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
+
+use super::*;
+use crate::{child, engine::Line, limits::Limits, logs::Logs, testkit::Scratch};
+
+fn sh(script: &str) -> Line {
+    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: None, panic_tag: None }
+}
+
+fn logs() -> Arc<Logs> {
+    Logs::open(None, &Limits::default())
+}
+
+fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
+    for _ in 0..250 {
+        if check() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("not within five seconds: {what}");
+}
+
+/// Whether a process runs (one that ended and that nobody waited for does not).
+fn runs(pid: u32) -> bool {
+    if cfg!(target_os = "linux") { started_at(pid).is_some() } else { sys::alive(pid) }
+}
+
+/// A runner for the test below: it starts an app and waits. Runs only when the test program was started as it.
+#[test]
+fn runner_that_is_killed_entry() {
+    let Ok(dir) = std::env::var("AZRUN_KILLED_RUNNER_DIR") else { return };
+    let app = child::spawn(&sh("sleep 300"), &logs(), &[], 4096).unwrap();
+    fs::write(Path::new(&dir).join("app.part"), app.pid().to_string()).unwrap();
+    fs::rename(Path::new(&dir).join("app.part"), Path::new(&dir).join("app")).unwrap();
+    thread::sleep(Duration::from_secs(300));
+}
+
+/// 2026-12-21: a test program that was killed left its app running, which held a lock of the build host for hours.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_app_ends_when_its_runner_is_killed() {
+    let scratch = Scratch::new("killed");
+    let line = Line {
+        argv: vec![std::env::current_exe().unwrap().display().to_string(), "runner_that_is_killed_entry".to_string(), "--nocapture".to_string(), "--test-threads".to_string(), "1".to_string()],
+        env: vec![("AZRUN_KILLED_RUNNER_DIR".to_string(), scratch.path().display().to_string()), ("PATH".to_string(), "/usr/bin:/bin".to_string())],
+        cwd: None,
+        panic_tag: None,
+    };
+    let mut runner = child::spawn(&line, &logs(), &[], 4096).unwrap();
+    let file = scratch.path().join("app");
+    wait_until("the app was started", || file.exists());
+    let app: u32 = fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert!(runs(app));
+    // The group of the runner is not the one of its app: only the runner gets the signal.
+    runner.kill();
+    let _ = runner.end(Duration::from_secs(1));
+    wait_until("the app ended with its runner", || !runs(app));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_next_runner_ends_what_an_earlier_one_left_and_nothing_else() {
+    let scratch = Scratch::new("sweep");
+    let run_dir = scratch.path().join("run/blog.test/v1");
+    // Started without this crate's care, as something that an app started itself would be.
+    let start = |script: &str| Command::new("/bin/sh").args(["-c", script]).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut left = start("sleep 300 & sleep 300");
+    let mut other = start("sleep 300");
+    std::mem::forget(Note::write(&run_dir, left.id()).unwrap());
+    // The number of a process that got it later: the moment differs.
+    fs::write(run_dir.join(NOTES).join(other.id().to_string()), "1").unwrap();
+    fs::write(run_dir.join(NOTES).join("not a number"), "1").unwrap();
+
+    let held = claim(scratch.path()).unwrap();
+    assert!(claim(scratch.path()).unwrap_err().contains("another azrun"), "one runner for a home");
+    assert_eq!(sweep(scratch.path()), 1);
+    wait_until("the group that was left ended", || left.try_wait().unwrap().is_some() && !sys::group_alive(left.id()));
+    let innocent = runs(other.id());
+    sys::signal_group(other.id(), true);
+    let _ = other.wait();
+    assert!(innocent, "a process with the number of an old one stays");
+    assert_eq!(sweep(scratch.path()), 0, "the notes are gone");
+    drop(held);
+    assert!(claim(scratch.path()).is_ok());
+}
+
+#[test]
+fn an_app_gets_no_file_that_its_runner_was_started_with() {
+    let scratch = Scratch::new("files");
+    let path = scratch.path().join("lock");
+    // Open for programs that are started, as a shell opens it (`exec 9> lock`).
+    let file = File::create(&path).unwrap();
+    sys::keep_open(file.as_raw_fd());
+    let out = scratch.path().join("out");
+    let script = format!("if [ -e /dev/fd/{} ]; then echo open > {out}; else echo closed > {out}; fi", file.as_raw_fd(), out = out.display());
+    let plain = Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
+    assert!(plain.success());
+    assert_eq!(fs::read_to_string(&out).unwrap(), "open\n", "a program that is started without care has it");
+    child::spawn(&sh(&script), &logs(), &[], 4096).unwrap().wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
+    assert_eq!(fs::read_to_string(&out).unwrap(), "closed\n");
+}

@@ -20,6 +20,13 @@
 //! on the others as a certificate that is theirs. A server that did not get one by itself asks, as before, when the hold runs out, and
 //! a week before the end of the one it holds. Run the command again to bring a renewed certificate to the others.
 //!
+//! **The proof over DNS.** With `--dns-01 cloudflare` the token of the zone goes the way of the account key to
+//! `sites/HOST/acme-dns.txt` of every server (mode 0600), and the servers write the record and renew by themselves; nothing is asked of
+//! port 80. This computer keeps no copy of the token. What it keeps is `<home>/acme/site-SCOPE-HOST.txt`: the settings of the last
+//! run (the proof and the names, no secret), so that the command that is run again without those flags asks for the same certificate.
+//!
+//! `azproxy acme off HOST` ([`run_off`]) takes a site off ACME on every server; the certificate in place serves until it ends.
+//!
 //! Which servers get the key: the ones the command is given (a network, or one proxy). A server that is taken out of a network still holds
 //! the key; `azproxy remove --uninstall` deletes it with the folder, and a person who removes a server without that makes a new account
 //! (`cert HOST --acme --new-account`) so that the key it holds is good for nothing.
@@ -36,7 +43,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     acme::{self, Client},
-    acme_serve, acme_site,
+    acme_dns, acme_serve,
+    acme_site::{self, Way},
     home::Home,
     store::Store,
 };
@@ -60,6 +68,8 @@ pub struct Plan {
     /// The server of the network that orders the certificate, when this plan is for another server that takes it; `None` for the server
     /// that orders (and for a proxy that is on its own).
     pub orderer: Option<String>,
+    /// What writes the record of the proof over DNS. `None` with [`Way::Dns`] in the settings is a server that keeps what it has.
+    pub dns: Option<acme_dns::Config>,
 }
 
 impl Plan {
@@ -70,7 +80,7 @@ impl Plan {
         if !acme::valid_name(host) {
             return Err(Failure::usage(format!("{host:?} is not a host name for a certificate: lower case letters, digits, - and . with at least one dot")));
         }
-        Ok(Plan { host: host.to_string(), settings, key_pem: acme::key_pem(account), thumbprint: acme::thumbprint(account), renew, wait_seconds, orderer: None })
+        Ok(Plan { host: host.to_string(), settings, key_pem: acme::key_pem(account), thumbprint: acme::thumbprint(account), renew, wait_seconds, orderer: None, dns: None })
     }
 
     /// The plan for a server that takes the certificate of the server `orderer` and does not ask the authority for it: the same key and
@@ -150,11 +160,15 @@ impl Facts {
     }
 
     /// One sentence for a server that cannot answer the authority, with the command that fixes it; `None` for one that can (or that
-    /// cannot tell).
+    /// cannot tell). The proof over DNS asks nothing of port 80.
     #[must_use]
-    pub fn problem(&self, name: &str) -> Option<String> {
+    pub fn problem(&self, name: &str, way: Way) -> Option<String> {
         if !self.https {
-            return Some(format!("{name}: HTTPS is off on this server, so nothing answers the authority on port 80. Turn it on: azproxy install --server {name} --public"));
+            let why = if way == Way::Http { ", so nothing answers the authority on port 80" } else { ", so it serves no certificate" };
+            return Some(format!("{name}: HTTPS is off on this server{why}. Turn it on: azproxy install --server {name} --public"));
+        }
+        if way == Way::Dns {
+            return None;
         }
         match (self.redirect, &self.port80) {
             (None, _) => Some(format!("{name}: the server has no listener on port 80 (the redirect is off), and the authority asks only there. Turn it on: azproxy install --server {name} --public")),
@@ -215,8 +229,19 @@ impl Reported {
 ///
 /// An IO failure (74).
 pub fn install_local(proxy: &Store, plan: &Plan) -> Result<(), Failure> {
+    let missing = acme_site::unanswered(proxy, &plan.settings);
+    if !missing.is_empty() {
+        return Err(no_site_for(&missing));
+    }
     perm::make_private_dir(proxy.root())?;
     let site = proxy.ensure_site(&plan.host)?;
+    match (&plan.dns, plan.settings.way) {
+        (Some(dns), _) => dns.save(&site)?,
+        (None, Way::Dns) => acme_dns::Config::load(&site).map(|_| ())?,
+        (None, Way::Http) => {
+            let _ = std::fs::remove_file(acme_dns::file(&site));
+        }
+    }
     perm::make_private_dir(&proxy.acme_dir())?;
     perm::write_file(&proxy.acme_account_file(), plan.key_pem.as_bytes(), 0o600, true)?;
     perm::write_file(&proxy.acme_thumbprint_file(), format!("{}\n", plan.thumbprint).as_bytes(), 0o600, true)?;
@@ -225,6 +250,13 @@ pub fn install_local(proxy: &Store, plan: &Plan) -> Result<(), Failure> {
         perm::write_file(&site.acme_now_file(), b"", 0o600, true)?;
     }
     Ok(())
+}
+
+/// The refusal for further names that no site of a server stands for.
+#[must_use]
+pub fn no_site_for(names: &[String]) -> Failure {
+    let list = names.join(", ");
+    Failure::new(exit::REFUSED, "acme-names", format!("this server has no site {list}, so it does not answer the authority for that name: deploy the site first, or prove the names over DNS (--dns-01 cloudflare --token -)"))
 }
 
 /// The sentence about the terms: what a person must have read before the account is made.
@@ -276,9 +308,13 @@ impl Scope<'_> {
 }
 
 /// What the person asked for with `cert HOST --acme`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Ask<'a> {
     pub host: &'a str,
+    /// The further names of the certificate (`--name`).
+    pub names: Vec<String>,
+    /// What writes the record, when the person chose the proof over DNS.
+    pub dns: Option<acme_dns::Config>,
     pub staging: bool,
     /// `letsencrypt`, `letsencrypt-staging` or an address; `None` is Let's Encrypt.
     pub directory: Option<&'a str>,
@@ -314,15 +350,72 @@ pub fn check_terms(connect: Connect<'_>, directory: &str, email: Option<&str>, a
     Ok(terms)
 }
 
+/// The file of the settings of the last run for a host of `scope` on this computer: the proof and the names, no secret.
+fn settings_file(home: &Home, scope: &str, host: &str) -> std::path::PathBuf {
+    acme::acme_dir(home).join(format!("site-{scope}-{host}.txt"))
+}
+
+/// The settings of the last run for `host` on the servers of `scope`, from this computer; `None` when there was none (or the file is
+/// damaged: the run then says everything anew).
+#[must_use]
+pub fn remembered(home: &Home, scope: &str, host: &str) -> Option<acme_site::Settings> {
+    acme_site::Settings::parse(&Store::read_text(&settings_file(home, scope, host)).ok()?).ok()
+}
+
+/// Keeps the settings of a run, or forgets them.
+#[cfg(feature = "install")]
+fn remember(home: &Home, scope: &str, host: &str, settings: Option<&acme_site::Settings>) -> Result<(), Failure> {
+    let path = settings_file(home, scope, host);
+    match settings {
+        Some(settings) => {
+            perm::make_private_dir(&acme::acme_dir(home))?;
+            perm::write_file(&path, settings.to_text().as_bytes(), 0o600, true)
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+            Ok(())
+        }
+    }
+}
+
+/// The proof and the further names of a request: what the person said, and what was said the last time (`before`) for what was not. A
+/// line for each thing that is taken over.
+fn way_and_names(ask: &Ask<'_>, before: Option<&acme_site::Settings>, err: &mut dyn Write) -> (Way, Vec<String>) {
+    let mut names: Vec<String> = Vec::new();
+    for name in &ask.names {
+        if name != ask.host && !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    let host = ask.host;
+    let mut kept = Vec::new();
+    if let Some(before) = before.filter(|before| names.is_empty() && !before.names.is_empty()) {
+        names.clone_from(&before.names);
+        kept.push(format!("the names {}", names.join(", ")));
+    }
+    let way = match (&ask.dns, before) {
+        (Some(_), _) => Way::Dns,
+        (None, Some(before)) if before.way == Way::Dns => {
+            kept.push("the proof over DNS with the token that the servers have".to_string());
+            Way::Dns
+        }
+        _ => Way::Http,
+    };
+    if !kept.is_empty() {
+        let _ = writeln!(err, "{host}: as before, {} (azproxy acme off {host} starts afresh)", kept.join(" and "));
+    }
+    (way, names)
+}
+
 /// The settings and the account key for a request, before anything is put on a server: the terms of the authority are read and must be
-/// accepted, and the account key of `scope` (a network or a proxy) is made when there is none.
+/// accepted, and the account key of `scope` (a network or a proxy) is made when there is none. `before` are the settings of the last run.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for words that cannot be used; a refusal (2, `terms-not-accepted`) for terms that were not accepted; the failures
 /// of the question for the directory; an IO failure (74).
 #[allow(clippy::too_many_arguments)]
-pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, connect: Connect<'_>, rng: &mut dyn Rng, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<Plan, Failure> {
+pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, before: Option<&acme_site::Settings>, connect: Connect<'_>, rng: &mut dyn Rng, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<Plan, Failure> {
     let directory = directory_of(ask.directory, ask.staging)?;
     if ask.staging {
         say_staging(err);
@@ -330,13 +423,18 @@ pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, connect: Connect<'_>, rn
     if ask.wait_seconds == 0 || ask.wait_seconds > WAIT_MAX {
         return Err(Failure::usage(format!("cert: --wait is from 1 to {WAIT_MAX} seconds")));
     }
-    let terms = check_terms(connect, &directory, ask.email, ask.accept_terms, rng, sleep, err)?;
+    let (way, names) = way_and_names(ask, before, err);
+    acme::names_of(ask.host, &names)?;
+    let mut settings = acme_site::Settings { directory: directory.clone(), contact: ask.email.map(str::to_string), terms: None, way, names };
+    settings.check_names()?;
+    settings.terms = check_terms(connect, &directory, ask.email, ask.accept_terms, rng, sleep, err)?;
     let (account, created) = acme::account_key(home, scope, &directory, rng, ask.new_account)?;
     if created {
         let _ = writeln!(err, "a new account key for {} is in {} (mode 0600): it goes to every server of {scope}, and nowhere else", acme::host_name(&directory), acme::account_file(home, scope, &directory)?.display());
     }
-    let settings = acme_site::Settings { directory, contact: ask.email.map(str::to_string), terms };
-    let plan = Plan::new(ask.host, settings, &account, ask.renew, ask.wait_seconds)?;
+    // The server waits after it wrote the record, before the authority looks: that time comes on top.
+    let dns_wait = if way == Way::Dns { ask.dns.as_ref().map_or(acme::DNS_WAIT_DEFAULT, |dns| dns.wait) } else { 0 };
+    let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
     let _ = writeln!(out, "account of {scope} at {}: key {}", acme::host_name(&plan.settings.directory), plan.thumbprint);
     Ok(plan)
 }
@@ -348,29 +446,60 @@ pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, connect: Connect<'_>, rn
 /// The failures of [`prepare`] and [`install_local`].
 #[allow(clippy::too_many_arguments)]
 pub fn run_local(home: &Home, proxy: &Store, ask: &Ask<'_>, connect: Connect<'_>, rng: &mut dyn Rng, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let plan = prepare(home, "root", ask, connect, rng, sleep, out, err)?;
+    let before = proxy.site(ask.host).ok().and_then(|site| acme_site::Settings::load(&site).ok());
+    let plan = prepare(home, "root", ask, before.as_ref(), connect, rng, sleep, out, err)?;
     install_local(proxy, &plan)?;
     let _ = writeln!(out, "in place for {}: the account key and the settings. The proxy asks {} for the certificate at its next pass (about {} seconds) and renews it by itself", ask.host, acme::host_name(&plan.settings.directory), acme_serve::PASS_SECONDS);
     let _ = writeln!(out, "Next: azproxy status --root {}   (the line cert note says what came of it)", proxy.root().display());
     Ok(exit::OK)
 }
 
+/// What `acme off` says about one server: `was` is whether the site was kept by ACME there, `certificate` the line of its status.
+fn off_words(name: &str, host: &str, was: bool, certificate: &str) -> String {
+    let now = if was { "is off ACME" } else { "was not kept by ACME" };
+    let left = if certificate.is_empty() { String::new() } else { format!("; certificate {certificate}") };
+    format!("{name}: {host} {now}{left}")
+}
+
+fn off_next(host: &str, flag: &str) -> String {
+    format!("Next: azproxy cert {flag} --site {host} --cert FILE --key FILE   (before the certificate in place ends, or azproxy cert {host} --acme {flag} to be renewed again)")
+}
+
+/// `acme off HOST --root DIR`: a proxy that runs on this computer.
+///
+/// # Errors
+///
+/// A failure (2) for a proxy that has no such site, an IO failure (74).
+pub fn off_local(proxy: &Store, host: &str, now: u64, out: &mut dyn Write) -> Result<i32, Failure> {
+    let site = proxy.site(host)?;
+    if !site.root().is_dir() {
+        return Err(Failure::new(exit::REFUSED, "unknown-site", format!("acme off: this proxy has no site {host}")));
+    }
+    let was = acme_site::leave(&site)?;
+    let root = proxy.root().display().to_string();
+    let certificate = acme_site::held_of_site(&site, host, &crate::limits::Limits::default(), now).map_or_else(|| "none: the self-signed pair answers".to_string(), |held| format!("serving until {}", crate::der::utc_text(held.not_after)));
+    let _ = writeln!(out, "{}", off_words(&root, host, was, &certificate));
+    let _ = writeln!(out, "{}", off_next(host, &format!("--root {root}")));
+    Ok(exit::OK)
+}
+
 #[cfg(feature = "install")]
-pub use remote::{bundle_of, run_on, run_remote, script, Reply, Step};
+pub use remote::{bundle_of, run_off, run_on, run_remote, script, Reply, Step};
 
 #[cfg(feature = "install")]
 mod remote {
     use azul_crypto::Rng;
     use azworkspace_core::ssh::{SshTransport, Target};
 
-    use super::{prepare, Ask, Connect, Facts, Plan, Reported, Scope};
+    use super::{off_next, off_words, prepare, remember, remembered, Ask, Connect, Facts, Plan, Reported, Scope};
     use crate::{
+        acme_site::Way,
         certs,
         home::{split_login, Home},
         limits::Limits,
         networks, orderer,
         random::hex_token,
-        remote::{site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+        remote::{pick, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
         tls::Policy,
         unit::Instance,
     };
@@ -402,9 +531,10 @@ mod remote {
     pub fn script(plan: &Plan, instance: &Instance, step: Step, rng: &mut dyn Rng) -> Result<String, Failure> {
         let key = plan.key_pem.as_str();
         let settings = plan.settings.to_text();
+        let dns = plan.dns.as_ref().map(crate::acme_dns::Config::to_text);
         let marker = loop {
             let word = format!("AZPROXY_END_{}", hex_token(rng, 8)?.to_ascii_uppercase());
-            if !key.contains(&word) && !settings.contains(&word) {
+            if !key.contains(&word) && !settings.contains(&word) && !dns.as_ref().is_some_and(|dns| dns.contains(&word)) {
                 break word;
             }
         };
@@ -424,20 +554,34 @@ mod remote {
             None => "az_rm \"$ROOT/sites/$SITE/acme-orderer\"\n".to_string(),
         };
         let newline = |text: &str| if text.ends_with('\n') { "" } else { "\n" };
-        // The words of the person come last: no placeholder of this program is looked for in them.
-        Ok(text
+        let dns_file = "\"$ROOT/sites/$SITE/acme-dns.txt\"";
+        let dns_lines = match (&dns, plan.settings.way) {
+            (Some(dns), _) => format!("cat > \"$TMP/dns\" <<'{marker}'\n{}{marker}\naz_put 0600 {dns_file} < \"$TMP/dns\"\n", dns.as_str()),
+            (None, Way::Dns) => String::new(),
+            (None, Way::Http) => format!("az_rm {dns_file}\n"),
+        };
+        let has_dns = if dns.is_none() && plan.settings.way == Way::Dns { format!("if ! $AS test -f {dns_file}; then echo 'AZ-ERROR=no-dns-token' >&2; exit 47; fi\n") } else { String::new() };
+        // The words of the person come last: no placeholder of this program is looked for in them. What writes the record is put between
+        // two halves that were filled before, so that no other word can bring it to another place.
+        let site = site_fragment(Some(&plan.host))?;
+        let fill = |text: &str| text
             .replace("@ROOT@", &instance.root())
             .replace("@BIN@", &instance.binary())
             .replace("@PRIVILEGE@", &instance.privilege())
             .replace("@FUNCTIONS@", FILE_FUNCTIONS)
             .replace("@CONFIG@", &instance.config_flag())
-            .replace("@SITE@", &site_fragment(Some(&plan.host))?)
+            .replace("@SITE@", &site)
+            .replace("@HASDNS@", &has_dns)
             .replace("@ORDERER@", &orderer_lines)
             .replace("@MARKER@", &marker)
             .replace("@RENEW@", if plan.renew { "1" } else { "0" })
             .replace("@TRIES@", &tries.to_string())
             .replace("@KEY@", &format!("{key}{}", newline(key)))
-            .replace("@SETTINGS@", &format!("{settings}{}", newline(&settings))))
+            .replace("@SETTINGS@", &format!("{settings}{}", newline(&settings)));
+        Ok(match text.split_once("@DNS@") {
+            Some((before, after)) => format!("{}{dns_lines}{}", fill(before), fill(after)),
+            None => fill(&text),
+        })
     }
 
     const PRELUDE: &str = r##"set -eu
@@ -450,7 +594,7 @@ trap 'rm -rf "$TMP"' EXIT
 chmod 0700 "$TMP"
 "##;
 
-    const CHECK: &str = r##"cat > "$TMP/key" <<'@MARKER@'
+    const CHECK: &str = r##"@HASDNS@cat > "$TMP/key" <<'@MARKER@'
 @KEY@@MARKER@
 chmod 0600 "$TMP/key"
 cat > "$TMP/settings" <<'@MARKER@'
@@ -475,7 +619,7 @@ az_put 0600 "$ROOT/sites/$SITE/state/acme-hold" < "$TMP/hold"
 az_put 0600 "$ROOT/acme/account.key" < "$TMP/key"
 sed -n 's/^AZ-ACME-THUMBPRINT=//p' "$TMP/check" > "$TMP/thumb"
 az_put 0600 "$ROOT/acme/account.thumbprint" < "$TMP/thumb"
-az_put 0600 "$ROOT/sites/$SITE/acme.txt" < "$TMP/settings"
+@DNS@az_put 0600 "$ROOT/sites/$SITE/acme.txt" < "$TMP/settings"
 @ORDERER@echo "AZ-SITE=$SITE"
 echo 'AZ-STATE=armed'
 "##;
@@ -510,6 +654,79 @@ echo "AZ-ACME-OUTCOME=$($AS sed -n 's/^outcome //p' "$ROOT/sites/$SITE/state/acm
 echo "AZ-SITE=$SITE"
 echo 'AZ-STATE=changed'
 "##;
+
+    /// Takes a site off ACME: the settings go first, so that a pass of the renewer that comes between finds a site that is not kept by it.
+    const OFF: &str = r##"WAS=no
+if $AS test -f "$ROOT/sites/$SITE/acme.txt"; then WAS=yes; fi
+az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-dns.txt" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
+OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
+echo "AZ-ACME-WAS=$WAS"
+echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
+echo "AZ-SITE=$SITE"
+echo 'AZ-STATE=changed'
+"##;
+
+    fn off_script(host: &str, instance: &Instance) -> Result<String, Failure> {
+        Ok(format!("{PRELUDE}{OFF}")
+            .replace("@ROOT@", &instance.root())
+            .replace("@BIN@", &instance.binary())
+            .replace("@PRIVILEGE@", &instance.privilege())
+            .replace("@FUNCTIONS@", FILE_FUNCTIONS)
+            .replace("@CONFIG@", &instance.config_flag())
+            .replace("@SITE@", &site_fragment(Some(host))?))
+    }
+
+    /// The connection to the proxy `name`, whose host key is the one that was confirmed, and the instance it is.
+    fn reach<'a>(ssh: &'a dyn SshTransport, home: &Home, name: &str) -> Result<(Remote<'a>, Instance), Failure> {
+        let record = home.record(name)?;
+        let (user, host) = split_login(&record.login)?;
+        let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
+        let remote = Remote::new(ssh, target);
+        remote.validate()?;
+        let mut never = |_: &azworkspace_core::ssh::HostKey| false;
+        trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
+        let instance = record.server()?;
+        Ok((remote, instance))
+    }
+
+    fn servers_of(home: &Home, scope: Scope<'_>) -> Result<Vec<String>, Failure> {
+        match scope {
+            Scope::Network(network) => Ok(networks::members_of(home, network)?.members),
+            Scope::Proxy(name) => home.record(name).map(|_| vec![name.to_string()]),
+        }
+    }
+
+    /// `acme off HOST`: on every server of the network, or on one. A server that does not answer keeps the site on ACME and is named;
+    /// the others are done.
+    ///
+    /// # Errors
+    ///
+    /// A failure for an unknown network or proxy (2), or a host that is no name (64); a server that failed is in the exit status.
+    pub fn run_off(ssh: &dyn SshTransport, home: &Home, scope: Scope<'_>, host: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+        let mut status = exit::OK;
+        for name in servers_of(home, scope)? {
+            let done = reach(ssh, home, &name).and_then(|(remote, instance)| remote.run_ok(&off_script(host, &instance)?, SCRIPT_SECONDS, "acme off"));
+            match done {
+                Ok(output) => {
+                    let was = pick(&output, "AZ-ACME-WAS").is_some_and(|word| word == "yes");
+                    let _ = writeln!(out, "{}", off_words(&name, host, was, &Reported::read(&output.stdout).certificate));
+                }
+                Err(failure) => {
+                    let _ = writeln!(err, "azproxy: {name}: {host} is still on ACME: {}", failure.message);
+                    if status == exit::OK {
+                        status = failure.exit;
+                    }
+                }
+            }
+        }
+        if status == exit::OK {
+            remember(home, scope.name(), host, None)?;
+            let _ = writeln!(out, "{}", off_next(host, &scope.flag()));
+        } else {
+            let _ = writeln!(out, "Next: azproxy acme off {host} {}   (again, for the servers that did not answer)", scope.flag());
+        }
+        Ok(status)
+    }
 
     /// What a server answered.
     pub struct Reply {
@@ -549,16 +766,10 @@ echo 'AZ-STATE=changed'
     /// proxy that is not installed, or an answer that has no facts.
     #[allow(clippy::too_many_arguments)]
     pub fn run_on(ssh: &dyn SshTransport, home: &Home, name: &str, plan: &Plan, step: Step, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Reply, Failure> {
-        let record = home.record(name)?;
-        let (user, host) = split_login(&record.login)?;
-        let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
-        let remote = Remote::new(ssh, target);
-        remote.validate()?;
-        let mut never = |_: &azworkspace_core::ssh::HostKey| false;
-        trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
-        let instance = record.server()?;
+        let (remote, instance) = reach(ssh, home, name)?;
         let text = script(plan, &instance, step, rng)?;
         let words = match step {
+            Step::Check if plan.settings.way == Way::Dns => "is HTTPS on?",
             Step::Check => "can it answer the authority on port 80?",
             Step::Arm => "putting the account key and the settings in place",
             Step::Go => "asking for the first certificate and waiting for the report",
@@ -587,26 +798,23 @@ echo 'AZ-STATE=changed'
     /// server's first try failed (it tries again by itself, with the authority's words in the status).
     #[allow(clippy::too_many_arguments)]
     pub fn run_remote(ssh: &dyn SshTransport, home: &Home, scope: Scope<'_>, ask: &Ask<'_>, connect: Connect<'_>, rng: &mut dyn Rng, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-        let names: Vec<String> = match scope {
-            Scope::Network(network) => networks::members_of(home, network)?.members,
-            Scope::Proxy(name) => {
-                home.record(name)?;
-                vec![name.to_string()]
-            }
-        };
-        let plan = prepare(home, scope.name(), ask, connect, rng, sleep, out, err)?;
+        let names = servers_of(home, scope)?;
+        let before = remembered(home, scope.name(), ask.host);
+        let plan = prepare(home, scope.name(), ask, before.as_ref(), connect, rng, sleep, out, err)?;
         let count = names.len();
         let ordering: Option<String> = if count > 1 { orderer::orderer(&names, &plan.host).map(str::to_string) } else { None };
         let steps = if ordering.is_some() { 4 } else { 3 };
-        let _ = writeln!(err, "[1/{steps}] checking {count} server{}: HTTPS on, the redirect on port 80, port 80 ours", if count == 1 { "" } else { "s" });
+        let way = plan.settings.way;
+        let looks = if way == Way::Dns { "HTTPS on" } else { "HTTPS on, the redirect on port 80, port 80 ours" };
+        let _ = writeln!(err, "[1/{steps}] checking {count} server{}: {looks}", if count == 1 { "" } else { "s" });
         let mut problems = Vec::new();
         for name in &names {
             match run_on(ssh, home, name, &plan, Step::Check, rng, err) {
-                Ok(Reply { facts: Some(facts), .. }) => match facts.problem(name) {
+                Ok(Reply { facts: Some(facts), .. }) => match facts.problem(name, way) {
                     Some(problem) => problems.push(problem),
                     None if facts.thumbprint != plan.thumbprint => problems.push(format!("{name}: the server made another thumbprint of the account key than this computer did: this program on the server is not the same version. Install it again: azproxy install --server {name}")),
                     None => {
-                        let _ = writeln!(out, "{name}: can answer the authority on port 80");
+                        let _ = writeln!(out, "{name}: {}", if way == Way::Dns { "writes the DNS record itself" } else { "can answer the authority on port 80" });
                     }
                 },
                 Ok(_) => problems.push(format!("{name}: the server's answer has no facts")),
@@ -623,7 +831,7 @@ echo 'AZ-STATE=changed'
                 format!("cert: {} of {count} server{} cannot answer the authority; nothing was changed on any of them. Fix what is said above and run the command again", problems.len(), if count == 1 { "" } else { "s" }),
             ));
         }
-        let _ = writeln!(err, "[2/{steps}] putting the account key and the settings on {count} server{}", if count == 1 { "" } else { "s" });
+        let _ = writeln!(err, "[2/{steps}] putting the account key{} and the settings on {count} server{}", if plan.dns.is_some() { ", what writes the DNS record" } else { "" }, if count == 1 { "" } else { "s" });
         for (done, name) in names.iter().enumerate() {
             let own = match &ordering {
                 Some(first) if first != name => plan.taking_from(first)?,
@@ -637,6 +845,8 @@ echo 'AZ-STATE=changed'
                 )
             })?;
         }
+        // What the next run takes over when it is not said again: the proof and the names.
+        remember(home, scope.name(), &plan.host, Some(&plan.settings))?;
         let mut bad = 0;
         let mut first_failure = exit::OK;
         if let Some(first) = &ordering {
@@ -673,7 +883,7 @@ echo 'AZ-STATE=changed'
                 bad += others.len() + usize::from(!counted);
             }
         } else {
-            let _ = writeln!(err, "[3/3] every server answers the authority now; asking for the certificates, up to {} seconds for each", plan.wait_seconds);
+            let _ = writeln!(err, "[3/3] every server has the settings now; asking for the certificates, up to {} seconds for each", plan.wait_seconds);
             for name in &names {
                 report(name, run_on(ssh, home, name, &plan, Step::Go, rng, err), &mut bad, &mut first_failure, out, err);
             }
