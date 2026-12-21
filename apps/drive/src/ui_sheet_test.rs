@@ -105,3 +105,17 @@ fn a_local_folder_has_a_package_as_page_row_before_properties() {
     assert!(!labels(&item_rows(&folder("site"), true, false)).contains(&"azdrive-menu-package-page"), "a cloud folder: none");
     assert!(!labels(&item_rows(&file("site.html"), false, false)).contains(&"azdrive-menu-package-page"), "a file: none");
 }
+
+/// A phone has no context menu: an item in the trash is put back from its sheet, and nothing
+/// outside the trash offers it.
+#[test]
+fn an_item_in_the_trash_has_a_restore_row_after_open() {
+    let trashed = Entry {
+        key: String::from(".azdrive-trash/20261221-101500-1/report.pdf"),
+        ..file("report.pdf")
+    };
+    let rows = item_rows(&trashed, false, false);
+    assert_eq!(rows[2].label, "azdrive-menu-restore");
+    assert_eq!(rows[2].act, ItemAct::Do(Action::RestoreFromTrash));
+    assert!(!labels(&item_rows(&file("report.pdf"), false, false)).contains(&"azdrive-menu-restore"));
+}

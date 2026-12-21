@@ -173,6 +173,9 @@ mod actions;
 mod transfer_actions;
 #[cfg(test)]
 mod delete_tests;
+/// Which actions a picker and a browsed source refuse, and what a removed drive takes with it.
+#[cfg(test)]
+mod actions_test;
 /// The copies of an older AzDrive that stay on the computer, and what the start says about them (X-DELTA-SYNC9-11).
 #[cfg(test)]
 mod legacy_copies_tests;
@@ -1063,6 +1066,17 @@ pub(crate) enum UndoOp {
 }
 
 impl UndoOp {
+    /// The drive it happened on.
+    #[must_use]
+    pub fn drive(&self) -> &str {
+        match self {
+            UndoOp::Rename { drive, .. }
+            | UndoOp::Trash { drive, .. }
+            | UndoOp::Move { drive, .. }
+            | UndoOp::Create { drive, .. } => drive,
+        }
+    }
+
     /// "Undo rename of "a.txt"" (the ribbon's Undo, the message while it runs).
     #[must_use]
     pub fn label(&self) -> Text {
@@ -2638,7 +2652,9 @@ pub(crate) fn go(
     s.recent.insert(0, place.clone());
     s.recent.truncate(RECENT_PLACES);
     s.place = place;
-    s.clear_notice();
+    // The notices stay (each leaves by itself in a few seconds): what was said just before the
+    // window moves - a drive added, a drive removed whose keys stay here, the copies an older
+    // AzDrive left, told once - was never on the screen.
     s.editing_path = false;
     s.location_text.clear();
     s.sheet = None;
@@ -2894,12 +2910,37 @@ pub(crate) fn reload_settings(
 }
 
 /// The settings the Options' Cancel leaves: those the Options found when they opened, with
-/// the recovery as it is now. The recovery is no page setting but the record of what was done
+/// what was done meanwhile as it is now: a drive paired with a folder (or stopped) from the
+/// sidebar or the Options, a pin, a search. Putting those back forgot a pairing whose files were
+/// already syncing. A pairing's own settings are the page's: they come back. The recovery is no
+/// page setting but the record of what was done
 /// with the codes and the contacts (a recovery noted or finished, a drill, a share made), at the
 /// token server as on this computer: putting it back would forget a drive this computer holds.
 pub(crate) fn settings_after_cancel(found: model::Settings, now: &model::Settings) -> model::Settings {
+    let synced = now
+        .synced
+        .iter()
+        .map(|pair| {
+            found
+                .synced
+                .iter()
+                .find(|was| {
+                    was.drive_id == pair.drive_id
+                        && was.prefix == pair.prefix
+                        && was.folder == pair.folder
+                })
+                .unwrap_or(pair)
+                .clone()
+        })
+        .collect();
     model::Settings {
+        synced,
         recovery: now.recovery.clone(),
+        pinned: now.pinned.clone(),
+        saved_searches: now.saved_searches.clone(),
+        recent_searches: now.recent_searches.clone(),
+        indexed_drives: now.indexed_drives.clone(),
+        residence_country: now.residence_country.clone(),
         ..found
     }
 }

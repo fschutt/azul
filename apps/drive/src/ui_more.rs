@@ -1,5 +1,5 @@
 //! What File held before the location took its place: New tab, New window, Open terminal here,
-//! Delete history, Keyboard shortcuts, Options, About and Close. They are behind the more button
+//! Open the trash, Delete history, Keyboard shortcuts, Options, About and Close. They are behind the more button
 //! (`more_horiz`) beside the location's pen - the widget's `LocationBar::with_more`, which reports
 //! `MoreClicked` - as a menu under the button on a desktop and as the quick-action sheet on a
 //! phone. The rows are data ([`rows`]) so that both are made of one list; a row that cannot run
@@ -56,6 +56,7 @@ pub(crate) fn rows() -> Vec<Row> {
                 ("azdrive-file-azterm", Action::OpenTerminal { azterm: true }),
             ],
         },
+        item("azdrive-menu-open-trash", "delete", Action::OpenTrash),
         Row::Separator,
         Row::Group {
             label: "azdrive-file-delete-history",
