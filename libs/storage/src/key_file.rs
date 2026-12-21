@@ -89,7 +89,7 @@ pub enum Reason {
 impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Reason::NoKeyring => f.write_str("this computer has no keyring"),
+            Reason::NoKeyring => f.write_str("this program reaches no keyring here"),
             Reason::NotOpened => f.write_str("the keyring is not opened yet"),
             Reason::Refused => f.write_str("the keyring was not opened"),
             Reason::Failed(why) => write!(f, "the keyring failed: {why}"),

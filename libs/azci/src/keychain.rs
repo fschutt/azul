@@ -158,6 +158,23 @@ mod absent {
     }
 }
 
+/// Where the keys of this machine in its network are kept, for a command the person typed ([`Dialogs::Allowed`]) or for the
+/// listener and the followers of jobs ([`Dialogs::Never`]). They are entries of the keyring that the Azlin apps share, because
+/// AzWorkspace takes machines out of the network with the owner key. A build without the window has no keyring.
+#[cfg(all(feature = "gui", feature = "mesh"))]
+pub fn machine_keys(dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
+    let app = azul_storage_azul::azul_keyring::AppKeyrings::opened_for("an AzCI command");
+    match dialogs {
+        Dialogs::Allowed => app.user(),
+        Dialogs::Never => app.background(),
+    }
+}
+
+#[cfg(all(not(feature = "gui"), feature = "mesh"))]
+pub fn machine_keys(_dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
+    std::sync::Arc::new(azul_storage::key_file::NoKeyring)
+}
+
 /// A test build reads its `AZ_*` switches, among them the keyring kept in a file, when
 /// azul creates an app. The command line has no other reason to create one.
 #[cfg(all(feature = "gui", feature = "test-hooks"))]
