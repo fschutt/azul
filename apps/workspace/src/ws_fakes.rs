@@ -59,6 +59,23 @@ pub(crate) fn discovery_dns() -> StaticDns {
         .with("ns2.ownns.example", Kind::A, &["203.0.113.54"])
 }
 
+/// The zone of the shop that "Connect" of a page points at a network: at Cloudflare, with a token for this zone only.
+pub(crate) const CASE_SHOP_ZONE: &str = "example.com";
+/// The host name of the shop.
+pub(crate) const CASE_SHOP_HOST: &str = "shop.example.com";
+/// The zone-scoped token of the sample run: Zone Read and DNS Edit on `example.com`, nothing else.
+pub(crate) const SAMPLE_ZONE_TOKEN: &str = "sample-zone-token-example-com-0000000000";
+/// The addresses of the two servers of the network `main` of the sample (documentation addresses).
+pub(crate) const SHOP_ADDRESSES: [&str; 2] = ["198.51.100.31", "198.51.100.32"];
+
+/// The DNS of "Connect" in a sample run: the cases of the discovery, the shop's zone at Cloudflare, and the shop's host
+/// answering with the two servers of the network.
+pub(crate) fn connect_dns() -> StaticDns {
+    discovery_dns()
+        .with(CASE_SHOP_ZONE, Kind::Ns, &["anna.ns.cloudflare.com", "bob.ns.cloudflare.com"])
+        .with(CASE_SHOP_HOST, Kind::A, &SHOP_ADDRESSES)
+}
+
 /// A DNS that holds the first `found` of `records` with the value wanted, and nothing else: what
 /// the check reads back in a sample run. `found` larger than the list holds them all.
 pub(crate) fn dns_answering(records: &[Expected], found: usize) -> StaticDns {
@@ -162,6 +179,9 @@ impl SampleHttp {
         let zone = account.add_zone(CASE_CONNECT, "active");
         // a line of the user's own, not Azlin's: it stays unless the user says to replace it
         account.put_record(&zone, "TXT", CASE_CONNECT, OLD_SPF, None, None);
+        // the shop's zone, with a token that sees it alone ("Connect" of a page)
+        let _shop = account.add_zone(CASE_SHOP_ZONE, "active");
+        account.add_zone_token(SAMPLE_ZONE_TOKEN, &[CASE_SHOP_ZONE], true);
         let net = azworkspace_testbeds::net::VirtualNet::new();
         net.add("api.cloudflare.com", Arc::new(account));
         SampleHttp { cloudflare: net, vm, buy }

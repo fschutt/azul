@@ -1,0 +1,238 @@
+//! The program for a server, fetched from the signed manifest of the release when none is beside this program.
+//!
+//! `install` copies `azproxy-<triple>` (a static musl build) to the server. When the folder of this program has no such file,
+//! this module fetches it from the same source as `install.sh`: `<source>/azproxy/manifest` and `manifest.sig`, signed by the
+//! release key under the domain `azlin-install-manifest v1` (suite 3: Ed25519 and ML-DSA-87, both must verify), then the file
+//! that the line `file server-<arch>-linux NAME SHA256 SIZE` names, checked for its size and its SHA-256. The checks are those of
+//! `install.sh`: the program is `azproxy`, the manifest was issued at most 400 days ago and at most two days ahead, a file name is
+//! a plain name. The program is kept in `<home>/programs/azproxy-<triple>` (mode 0755) and taken from there while the manifest
+//! names the same SHA-256.
+//!
+//! The source is `https://...` or a folder with an absolute path (`file://` taken off), as `AZLIN_INSTALL_SOURCE` is for the
+//! install scripts. The release key is the one this build was made with (`AZPROXY_RELEASE_PUBLIC_KEY` at build time).
+
+use std::path::{Path, PathBuf};
+
+use azdrive_cli::{
+    tools::{
+        exit::{self, Failure},
+        perm,
+    },
+    transport::UreqTransport,
+};
+use azlin_sdt::{text::hex, Suite};
+use azul_crypto::{
+    registry::SUITE_STRONG_1024,
+    sig::{verify, SigSet, Verdict, VerifyKeys},
+    Policy,
+};
+use azul_storage::{CallLimits, HttpCall, Method, Transport};
+
+use crate::install::BINARY_MAX;
+
+/// The domain that the release key signs a manifest under (`azlin_sign`, `azlin_verify`).
+pub const DOMAIN: &str = "azlin-install-manifest v1";
+
+/// The source of the install scripts when `AZLIN_INSTALL_SOURCE` is not set.
+pub static DEFAULT_SOURCE: &str = "https://tools.azlin.io/install";
+
+/// The variable that names another source, as for the install scripts.
+pub static SOURCE_VARIABLE: &str = "AZLIN_INSTALL_SOURCE";
+
+/// The public key of the release (5,248 hex digits), when this build was made with one.
+pub static RELEASE_KEY: Option<&str> = option_env!("AZPROXY_RELEASE_PUBLIC_KEY");
+
+/// A manifest is a few lines.
+pub const MANIFEST_MAX: u64 = 1 << 20;
+
+/// The signature set of suite 3 is 4,765 bytes.
+pub const SIGNATURE_MAX: u64 = 1 << 16;
+
+/// The oldest manifest taken, in days (the limit of the install scripts).
+pub const MAX_AGE_DAYS: u64 = 400;
+
+/// How far ahead of this clock a manifest may be issued, in seconds (two days).
+pub const AHEAD_SECONDS: u64 = 2 * 86_400;
+
+/// Where the program for a server comes from when none is beside this program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerSource {
+    /// `https://...` or a folder with an absolute path; it holds `azproxy/manifest`.
+    pub base: String,
+    /// The folder the fetched programs are kept in.
+    pub cache: PathBuf,
+    /// The public key of the release, as hex; none in a build without one.
+    pub release: Option<String>,
+    /// Seconds since 1970 now.
+    pub now: u64,
+}
+
+/// The platform of a manifest line for the program of a server of `triple`.
+#[must_use]
+pub fn platform_of(triple: &str) -> Option<&'static str> {
+    match triple {
+        "x86_64-unknown-linux-musl" => Some("server-x86_64-linux"),
+        "aarch64-unknown-linux-musl" => Some("server-aarch64-linux"),
+        _ => None,
+    }
+}
+
+/// The file of a manifest for one platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+fn refused(code: &str, message: String) -> Failure {
+    Failure::new(exit::REFUSED, code, message)
+}
+
+fn bad(message: impl Into<String>) -> Failure {
+    Failure::config("manifest", message.into())
+}
+
+/// The release key of this build, or why there is none.
+///
+/// # Errors
+///
+/// No key, or one that is no suite 3 bundle.
+pub fn release_keys(release: Option<&str>) -> Result<VerifyKeys, Failure> {
+    let text = release.map(str::trim).filter(|text| !text.is_empty()).ok_or_else(|| refused("no-release-key", "this build of azproxy holds no release key, so it fetches no program for a server".to_string()))?;
+    if text.len() > 16_384 || text.len() % 2 != 0 {
+        return Err(bad("the release key of this build is no key"));
+    }
+    let bytes = (0..text.len()).step_by(2).map(|at| u8::from_str_radix(text.get(at..at + 2).unwrap_or("x"), 16)).collect::<Result<Vec<u8>, _>>().map_err(|_| bad("the release key of this build is not hex"))?;
+    VerifyKeys::from_bytes(SUITE_STRONG_1024, &bytes).map_err(|error| bad(format!("the release key of this build is not a suite 3 key: {error:?}")))
+}
+
+/// Whether `signature` is a good signature of the release under suite 3 over `manifest`.
+///
+/// # Errors
+///
+/// A failure (78) that says why it is not.
+pub fn check_signature(release: &VerifyKeys, manifest: &[u8], signature: &[u8]) -> Result<(), Failure> {
+    let policy = Policy::strongest();
+    let set = SigSet::from_bytes(signature, &policy.limits).map_err(|error| bad(format!("the signature of the manifest is not a signature set: {error:?}")))?;
+    if set.suite != SUITE_STRONG_1024 {
+        return Err(bad(format!("the manifest is signed under suite {}, the release key is suite 3", set.suite.0)));
+    }
+    match verify(&policy, release, DOMAIN, manifest, &set) {
+        Verdict::Verified(verified) if verified.suite == SUITE_STRONG_1024 && verified.post_quantum => Ok(()),
+        Verdict::Verified(_) => Err(bad("the manifest verified, but not under the post-quantum suite 3")),
+        Verdict::Unverified(failure) => Err(bad(format!("the manifest is not signed by the release key: {:?}", failure.reason))),
+    }
+}
+
+/// The file the manifest lists for `platform`, after the checks of the install scripts.
+///
+/// # Errors
+///
+/// A failure (78) for a manifest that is not one of azproxy, too old, from the future, or with a file line that is not
+/// well formed; (2) when it lists no file for the platform.
+pub fn listed(manifest: &str, platform: &str, now: u64) -> Result<Listed, Failure> {
+    let mut lines = manifest.lines();
+    match lines.next() {
+        Some("azlin-install-manifest 1" | "azlin-install-manifest 2") => {}
+        _ => return Err(bad("the manifest does not start with azlin-install-manifest 1 or 2")),
+    }
+    let (mut program, mut issued, mut found) = (None, None, Vec::new());
+    for line in lines {
+        let words: Vec<&str> = line.split(' ').collect();
+        match words.as_slice() {
+            ["program", name] => program = Some(*name),
+            ["issued", seconds] => issued = Some(seconds.parse::<u64>().ok().filter(|_| seconds.len() <= 12).ok_or_else(|| bad("the issued line of the manifest is no time"))?),
+            ["file", on, rest @ ..] if *on == platform => found.push(rest.to_vec()),
+            _ => {}
+        }
+    }
+    if program != Some("azproxy") {
+        return Err(bad("the manifest is not the one of azproxy"));
+    }
+    let issued = issued.ok_or_else(|| bad("the manifest has no issued line"))?;
+    if issued > now.saturating_add(AHEAD_SECONDS) {
+        return Err(bad("the manifest is issued in the future: check the date and time of this computer"));
+    }
+    let days = now.saturating_sub(issued) / 86_400;
+    if days > MAX_AGE_DAYS {
+        return Err(bad(format!("the manifest was issued {days} days ago, over the limit of {MAX_AGE_DAYS} days")));
+    }
+    let words = match found.as_slice() {
+        [] => return Err(refused("no-server-build", format!("the manifest of azproxy lists no program for {platform} yet"))),
+        [one] => one,
+        _ => return Err(bad(format!("the manifest lists {platform} more than once"))),
+    };
+    let [name, sha256, size] = words.as_slice() else {
+        return Err(bad(format!("the file line for {platform} has {} words after the platform", words.len())));
+    };
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.starts_with('.') {
+        return Err(bad(format!("the manifest names a file that is not a plain name: {name}")));
+    }
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+        return Err(bad(format!("the SHA-256 of {name} is not 64 lower-case hex digits")));
+    }
+    let size = size.parse::<u64>().ok().filter(|size| *size > 0 && *size <= BINARY_MAX).ok_or_else(|| bad(format!("the size of {name} is not a number from 1 to {BINARY_MAX}")))?;
+    Ok(Listed { name: (*name).to_string(), sha256: (*sha256).to_string(), size })
+}
+
+/// Reads `path` under the source: an https address, or a folder with an absolute path.
+fn read(base: &str, path: &str, max: u64) -> Result<Vec<u8>, Failure> {
+    let base = base.trim_end_matches('/');
+    if base.starts_with("https://") {
+        let url = format!("{base}/{path}");
+        let call = HttpCall { method: Method::Get, url: url.clone(), headers: Vec::new(), body: Vec::new(), content_type: String::new(), limits: CallLimits::object(max) };
+        let reply = UreqTransport::new().send(&call).map_err(|why| Failure::new(exit::TRY_LATER, "source-unreachable", format!("{url} cannot be reached: {why}")))?;
+        if reply.status != 200 {
+            return Err(Failure::new(exit::TRY_LATER, "source-unreachable", format!("{url} answered {}", reply.status)));
+        }
+        if reply.body.len() as u64 > max {
+            return Err(bad(format!("{url} is larger than {max} bytes")));
+        }
+        return Ok(reply.body);
+    }
+    let folder = Path::new(base.strip_prefix("file://").unwrap_or(base));
+    if !folder.is_absolute() {
+        return Err(refused("bad-source", format!("{base} is neither an https address nor a folder with an absolute path")));
+    }
+    perm::read_capped(&folder.join(path), max)
+}
+
+/// The program for a server of `triple`: the kept one when the manifest names its SHA-256, else fetched and kept.
+///
+/// # Errors
+///
+/// (2) no release key in this build, a triple that has no server program, no program for it in the manifest; (75) the source
+/// cannot be reached; (78) a manifest or a program that fails a check (nothing is kept then); (74) the disk.
+pub fn fetch(source: &ServerSource, triple: &str) -> Result<PathBuf, Failure> {
+    let platform = platform_of(triple).ok_or_else(|| refused("no-server-build", format!("there is no program of azproxy for a server of {triple}")))?;
+    let release = release_keys(source.release.as_deref())?;
+    let manifest = read(&source.base, "azproxy/manifest", MANIFEST_MAX)?;
+    let signature = read(&source.base, "azproxy/manifest.sig", SIGNATURE_MAX)?;
+    check_signature(&release, &manifest, &signature)?;
+    let text = std::str::from_utf8(&manifest).map_err(|_| bad("the manifest is not text"))?;
+    let file = listed(text, platform, source.now)?;
+    let kept = source.cache.join(format!("azproxy-{triple}"));
+    if kept.is_file() {
+        if let Ok(bytes) = perm::read_capped(&kept, BINARY_MAX) {
+            if hex(&Suite::V1.digest(&[&bytes])) == file.sha256 {
+                return Ok(kept);
+            }
+        }
+    }
+    let bytes = read(&source.base, &format!("azproxy/{}", file.name), file.size)?;
+    if bytes.len() as u64 != file.size {
+        return Err(bad(format!("{} has {} bytes, the manifest says {}", file.name, bytes.len(), file.size)));
+    }
+    let sha256 = hex(&Suite::V1.digest(&[&bytes]));
+    if sha256 != file.sha256 {
+        return Err(bad(format!("{} has the SHA-256 {sha256}, the manifest says {}", file.name, file.sha256)));
+    }
+    std::fs::create_dir_all(&source.cache).map_err(|error| Failure::io(&source.cache.display().to_string(), &error))?;
+    perm::write_file(&kept, &bytes, 0o755, true)?;
+    Ok(kept)
+}
+
+#[cfg(test)]
+#[path = "server_program_test.rs"]
+mod tests;

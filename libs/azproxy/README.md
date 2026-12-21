@@ -136,6 +136,27 @@ installed. The others run the old program until they are installed again.
   (`connect`, `follow`, `deploy`, `accept`, `cert`, `status`, `set`, `site remove`, `control-link`), so `--proxy NAME` is all that is
   typed. Without `--instance` nothing changes: the names are the old ones, and the unit text is the same bytes.
 
+## A service of the user
+
+On a server where the login has no root and no `sudo`, the proxy runs as a service of that user:
+
+```text
+azproxy install --ssh me@pages.example.org --mode user --public --https-port 8443 --redirect-port 8081
+```
+
+Every file is in the home of the user: the program `~/.local/bin/azproxy`, the settings `~/.config/azproxy/azproxy.conf`,
+the state folder `~/.local/share/azproxy` and the unit `~/.config/systemd/user/azproxy.service`. An instance adds
+`-NAME` as above. The table of these paths is `unit::Instance`, and every script reads its paths from there.
+
+* The service is started with `systemctl --user`. The install asks the manager of the user to linger, so the service runs
+  when the user is signed out. Where the server does not allow that, the answer names the command for root:
+  `loginctl enable-linger USER`.
+* A user takes ports from 1024 up on most servers (`net.ipv4.ip_unprivileged_port_start`). The install reads the limit of
+  the server and refuses a lower port with the two ways out: higher ports, or the `sysctl` line for root.
+* The record of the proxy gets the line `mode user`. A proxy that is installed again keeps its mode, and `--mode` with the
+  other mode is refused (`remove NAME --uninstall` first).
+* The app runner (`--runner`) is a service of the system, so `--mode user --runner` is refused.
+
 ## The folder, shared with AzWorkspace
 
 The folder of azproxy is `$AZPROXY_HOME`, else `$XDG_CONFIG_HOME/azproxy`, else `~/.config/azproxy`. AzWorkspace asks this
@@ -394,8 +415,8 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 
 The keys that sign a page and open it again are one entry of the system keyring: service `io.azlin.azproxy`, item
 `owner-key`, the text of the key file (versioned by its first line and its suite number). AzDrive reads the same
-entry. The entry is there in a build with the cargo feature `keyring`; that feature links libazul, so the build for a
-server never has it, and it is not on by default. Without it, or on a computer whose system says it has no keyring,
+entry. The entry is there in a build with the cargo feature `desktop` (or `keyring`); the build for a server never has it, and it
+is not on by default. Without it, or on a computer whose system says it has no keyring,
 the keys are the file `owner.key` in the folder of azproxy (mode 0600), as before.
 
 Only `package`, `deploy` of a folder and `connect` (which pins the owner key) reach for the key. The program makes its keyring at start behind a gate that
@@ -404,9 +425,14 @@ A file of the first version moves into the keyring once: the keys are put there,
 is the file removed, with one line on the error output. A keyring that does not give the keys back leaves the file. A
 keyring and a file that hold different keys stop the command and change nothing.
 
-The build for the owner is `cargo build -p azlin-azproxy --release --features keyring`. The build for a server stays
-`--no-default-features` (`libs/deliver/build-server-binaries.sh` does that). `keyring` is not a default feature: a default
-feature would link libazul into `cargo test -p azlin-azproxy` of the workflow `server-tools.yml`, and that runner has none.
+The release build for the owner's desktop (macOS, Windows, a Linux desktop) has the feature `desktop`: `install` and the
+keyring, with azul linked into the program (`keyring-static`), one file with nothing beside it. `build-release.sh OUT_DIR`
+makes it for this computer, named for `make-manifest.sh`. So the command line and AzWorkspace on one computer use the same
+entry: AzWorkspace reads `io.azlin.azproxy`/`owner-key` and `control-key` too, and moves `owner.key` and `control.key` of the
+folder of azproxy into the keyring the same way. The build for a server stays `--no-default-features`, its keys files
+(`libs/deliver/build-server-binaries.sh` does that). `keyring` (azul linked at run time, `AZ_LINK_PATH`) is for the tests
+below. Neither is a default feature: a default feature would link azul into `cargo test -p azlin-azproxy` of the workflow
+`server-tools.yml`.
 
 The feature has been compiled on a runner (`cargo check --features keyring`). Its two tests (`keychain_test.rs`, behind
 `#[cfg(feature = "keyring")]`) run in one runner step only: `cargo build -p azul-dll --features build-dll` (with the
@@ -415,6 +441,17 @@ That step does not use the system keyring. It makes the keyring of the system an
 written. It also shows that a command that needs no key gets the keyring behind a closed gate, which turns every call away
 before the system is asked. The other tests use a keyring in memory, which is not the system keyring. What the system
 keyring does (its prompt, its entry) is untested until `azproxy package` runs with this build on a computer that has one.
+
+## The program for a server
+
+`install` and `update` copy `azproxy-<triple>` (a static musl build, keys in files) to the server: the file `--binary` names, else
+the one beside this program, else the one of the signed manifest of the release. That manifest is the one of the install
+scripts: `<source>/azproxy/manifest` and `manifest.sig` (the source is `AZLIN_INSTALL_SOURCE`, else `https://tools.azlin.io/install`),
+signed by the release key under `azlin-install-manifest v1`, suite 3. Its line `file server-x86_64-linux NAME SHA256 SIZE` (or
+`server-aarch64-linux`) names the program; its size and SHA-256 are checked, and it is kept in `programs/` of the folder of
+azproxy while the manifest names the same SHA-256. The release key is the one the program was built with
+(`AZPROXY_RELEASE_PUBLIC_KEY`); a build without one fetches nothing. `build-release.sh` builds both server programs beside the
+desktop program, named for `make-manifest.sh` (`server-x86_64-linux=...`, `server-aarch64-linux=...`).
 
 ## The record of a proxy
 

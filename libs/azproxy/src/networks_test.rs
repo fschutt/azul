@@ -7,7 +7,7 @@ fn home_with(names: &[&str]) -> (TempDir, Home) {
     let dir = TempDir::new("azproxy-networks");
     let home = Home::new(dir.path().join("home"));
     for name in names {
-        home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+        home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     }
     (dir, home)
 }
@@ -195,4 +195,24 @@ fn a_network_with_no_proxy_is_refused_where_a_proxy_is_needed() {
     assert_eq!(members_of(&home, "none").unwrap_err().code, "unknown-network");
     go(&home, &["add", "later", "one"]).0.unwrap();
     assert_eq!(members_of(&home, "later").unwrap().members, ["one"]);
+}
+
+#[test]
+fn at_once_the_servers_run_together_and_their_lines_come_in_the_order_of_the_network() {
+    let network = Network { name: "main".to_string(), epoch: 0, members: vec!["a".to_string(), "b".to_string(), "c".to_string()] };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let begun = std::time::Instant::now();
+    let status = for_each_at_once(&network, "proxies took the file", &mut out, &mut err, &|name, out, _err| {
+        // a is the slowest: at once, the three take as long as a; one after the other they would take three times as long.
+        std::thread::sleep(std::time::Duration::from_millis(if name == "a" { 600 } else { 300 }));
+        let _ = writeln!(out, "{name}: done");
+        if name == "b" {
+            return Err(Failure::new(exit::TRY_LATER, "no-answer", "nothing answers"));
+        }
+        Ok(exit::OK)
+    });
+    assert!(begun.elapsed() < std::time::Duration::from_millis(1100), "{:?}", begun.elapsed());
+    assert_eq!(status, exit::TRY_LATER);
+    assert_eq!(String::from_utf8(out).unwrap(), "a: done\nb: done\nc: done\nnetwork main: 2 of 3 proxies took the file; it did not work for b\n");
+    assert_eq!(String::from_utf8(err).unwrap(), "azproxy: b: nothing answers\n");
 }

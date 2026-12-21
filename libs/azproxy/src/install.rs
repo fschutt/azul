@@ -37,10 +37,10 @@ use crate::{
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
-    remote::{link_guard, pick, pick_key, privilege_line, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+    remote::{link_guard, pick, pick_key, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
     proxy_protocol::Trusted,
     tls::Policy,
-    unit::{Instance, BINARY_PATH},
+    unit::{Instance, Mode},
 };
 
 /// The largest program this command copies.
@@ -74,6 +74,11 @@ pub struct InstallArgs {
     pub runner: bool,
     /// The folder with the programs and packages of the runner (`--runner-files`); the folder of this program when not given.
     pub runner_files: Option<PathBuf>,
+    /// A service of the system or of the user (`--mode`); when not given, what the record of the proxy says, else the system.
+    pub mode: Option<Mode>,
+    /// Where the program for the server is fetched from when none is named and none is beside this program (see
+    /// [`crate::server_program`]); none: it is not fetched.
+    pub server_source: Option<crate::server_program::ServerSource>,
 }
 
 /// Whether the proxy takes records of the control key of this computer.
@@ -109,6 +114,11 @@ pub struct Installed {
     pub ssh_port: u16,
     /// The instance on the server, when it is not the first proxy there.
     pub instance: Option<String>,
+    /// A service of the system or of the user.
+    pub mode: Mode,
+    /// For a service of the user: whether its manager lingers, so that the service runs when the user is signed out. `None` for a
+    /// service of the system.
+    pub lingers: Option<bool>,
     /// What the program on the server says it is (`azproxy 0.1.0`).
     pub version: String,
     /// Whether anything on the server changed (false: it was as wanted).
@@ -132,8 +142,15 @@ impl Installed {
     /// The lines `install` prints, the last one the next command.
     #[must_use]
     pub fn to_text(&self) -> String {
-        let which = self.instance.as_deref().map_or_else(String::new, |other| format!(", instance {other}"));
+        let mut which = self.instance.as_deref().map_or_else(String::new, |other| format!(", instance {other}"));
+        if self.mode == Mode::User {
+            which.push_str(", a service of the user");
+        }
         let mut text = format!("{} is installed on {} as {:?}{which} ({})\n", self.version, self.login, self.name, if self.changed { "changed" } else { "unchanged: it was as wanted" });
+        if self.lingers == Some(false) {
+            let user = self.login.split_once('@').map_or(self.login.as_str(), |(user, _)| user);
+            text.push_str(&format!("the service stops when {user} signs out: as root on the server run loginctl enable-linger {user}\n"));
+        }
         text.push_str(&format!("it answers on port {} (HTTP {}{})\n", self.port, self.http, match self.http.as_str() { "503" => ": no page yet", "421" => ": the proxy has several sites and the check names none", _ => "" }));
         match self.control {
             Control::Set => text.push_str("it takes records signed by the control key of this computer from now on (azproxy site remove, azproxy set)\n"),
@@ -160,6 +177,8 @@ impl Installed {
             "login": self.login,
             "ssh_port": self.ssh_port,
             "instance": self.instance,
+            "mode": self.mode.word(),
+            "lingers": self.lingers,
             "version": self.version,
             "changed": self.changed,
             "port": self.port,
@@ -307,19 +326,31 @@ pub struct Facts {
     pub arch: String,
     pub triple: &'static str,
     pub installed: String,
+    /// The lowest port a user without privileges may listen on (`net.ipv4.ip_unprivileged_port_start`, 1024 when the server
+    /// does not say).
+    pub port_start: u16,
 }
 
-/// The first script: what the server is, and a private folder for the program.
+/// The first script: what the server is, and a private folder for the program. For a service of the user it also asks
+/// whether the user has a systemd manager of its own.
 #[must_use]
-pub fn probe_script(stage: &str) -> String {
+pub fn probe_script(stage: &str, instance: &Instance) -> String {
+    let user_lines = match instance.mode() {
+        Mode::System => String::new(),
+        Mode::User => "XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; export XDG_RUNTIME_DIR\n\
+             if systemctl --user show-environment >/dev/null 2>&1; then echo 'USER_SYSTEMD=1'; else echo 'USER_SYSTEMD=0'; fi\n\
+             echo \"PORT_START=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null)\"\n"
+            .to_string(),
+    };
     format!(
         "set -u\n\
          echo \"KERNEL=$(uname -s)\"\n\
          echo \"ARCH=$(uname -m)\"\n\
          if [ \"$(id -u)\" = 0 ]; then echo 'PRIVILEGE=root'; elif sudo -n true 2>/dev/null; then echo 'PRIVILEGE=sudo'; else echo 'PRIVILEGE=none'; fi\n\
          if [ -d /run/systemd/system ]; then echo 'SYSTEMD=1'; else echo 'SYSTEMD=0'; fi\n\
-         echo \"INSTALLED=$({BINARY_PATH} version 2>/dev/null | head -n 1)\"\n\
+         {user_lines}echo \"INSTALLED=$({binary} version 2>/dev/null | head -n 1)\"\n\
          if mkdir -m 0700 {stage} 2>/dev/null; then echo 'STAGE=ok'; else echo 'STAGE=no'; fi\n",
+        binary = instance.binary(),
         stage = sh_quote(stage)
     )
 }
@@ -328,9 +359,9 @@ pub fn probe_script(stage: &str) -> String {
 ///
 /// # Errors
 ///
-/// A failure that says what the server must be: Linux on x86_64 or aarch64, with systemd, and root or
-/// `sudo` without a password.
-pub fn parse_probe(output: &Output) -> Result<Facts, Failure> {
+/// A failure that says what the server must be: Linux on x86_64 or aarch64, with systemd, and for a service of the system root
+/// or `sudo` without a password; for a service of the user, a systemd manager of the user that answers.
+pub fn parse_probe(output: &Output, mode: Mode) -> Result<Facts, Failure> {
     let value = |name: &str| pick(output, name).unwrap_or_default();
     let unfit = |code: &str, why: &str| Failure::new(exit::REFUSED, code, format!("the server cannot take azproxy: {why}"));
     if value("KERNEL") != "Linux" {
@@ -338,16 +369,44 @@ pub fn parse_probe(output: &Output) -> Result<Facts, Failure> {
     }
     let arch = value("ARCH");
     let triple = triple_for(&arch).map_err(|_| unfit("cpu", &format!("its CPU is {arch:?}; x86_64 and aarch64 are supported")))?;
-    if value("PRIVILEGE") == "none" || value("PRIVILEGE").is_empty() {
-        return Err(unfit("no-sudo", "the user is not root and sudo asks for a password; use root, or allow sudo without a password for this user"));
+    if mode == Mode::System && (value("PRIVILEGE") == "none" || value("PRIVILEGE").is_empty()) {
+        return Err(unfit("no-sudo", "the user is not root and sudo asks for a password; use root, allow sudo without a password for this user, or install the proxy as a service of this user: --mode user"));
     }
     if value("SYSTEMD") != "1" {
         return Err(unfit("no-systemd", "it does not run systemd; this version installs a systemd service only"));
     }
+    if mode == Mode::User && value("USER_SYSTEMD") != "1" {
+        return Err(unfit("no-user-systemd", "the user has no systemd manager of its own (systemctl --user does not answer). Let it keep one: as root on the server run loginctl enable-linger USER"));
+    }
     if value("STAGE") != "ok" {
         return Err(unfit("no-stage", "a private folder cannot be made in /tmp"));
     }
-    Ok(Facts { arch, triple, installed: value("INSTALLED") })
+    let port_start = value("PORT_START").parse::<u16>().unwrap_or(1024);
+    Ok(Facts { arch, triple, installed: value("INSTALLED"), port_start })
+}
+
+/// The ports the proxy listens on after this install: `port`, and with `--https-bind` the port of HTTPS (443 when not given) and of
+/// the redirect (80 when not given, none for 0).
+#[must_use]
+pub fn listening_ports(port: u16, args: &InstallArgs) -> Vec<u16> {
+    let mut ports = vec![port];
+    if args.https_bind.is_some() {
+        ports.push(args.https_port.unwrap_or(443));
+        ports.push(args.redirect_port.unwrap_or(80));
+    }
+    ports
+}
+
+/// For a service of the user: the ports below what the server lets a user take (`port_start`), each once, in the order given.
+#[must_use]
+pub fn low_ports(ports: &[u16], port_start: u16) -> Vec<u16> {
+    let mut low: Vec<u16> = Vec::new();
+    for port in ports.iter().copied().filter(|port| *port != 0 && *port < port_start) {
+        if !low.contains(&port) {
+            low.push(port);
+        }
+    }
+    low
 }
 
 /// The CPU an ELF program is for, from its first bytes.
@@ -367,18 +426,49 @@ pub fn elf_arch(head: &[u8]) -> Result<&'static str, Failure> {
     }
 }
 
-/// Which file is the program for this server: the one named, else `azproxy-<triple>` beside this program.
+/// The loader an ELF program names (its `PT_INTERP`): a program linked against the C library of the system has one, a static program
+/// (the musl targets) has none. `None` also for a head that is too short or not a 64-bit little-endian ELF file.
+#[must_use]
+pub fn elf_interpreter(bytes: &[u8]) -> Option<String> {
+    let field = |at: usize, len: usize| bytes.get(at..at.checked_add(len)?);
+    let u16_at = |at: usize| field(at, 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |at: usize| field(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u64_at = |at: usize| field(at, 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+    if bytes.len() < 64 || &bytes[..4] != b"\x7fELF" || bytes[4] != 2 || bytes[5] != 1 {
+        return None;
+    }
+    let table = usize::try_from(u64_at(0x20)?).ok()?;
+    let size = usize::from(u16_at(0x36)?);
+    let count = usize::from(u16_at(0x38)?).min(256);
+    (0..count).find_map(|index| {
+        let at = table.checked_add(index.checked_mul(size)?)?;
+        if u32_at(at)? != 3 {
+            return None;
+        }
+        let start = usize::try_from(u64_at(at.checked_add(8)?)?).ok()?;
+        let length = usize::try_from(u64_at(at.checked_add(32)?)?).ok()?.min(256);
+        let text = bytes.get(start..start.checked_add(length)?)?;
+        Some(String::from_utf8_lossy(text).trim_end_matches('\0').to_string())
+    })
+}
+
+/// Which file is the program for this server: the one named, else `azproxy-<triple>` beside this program, else the one of the
+/// signed manifest of the release, fetched from `source` and kept ([`crate::server_program::fetch`]).
 ///
 /// # Errors
 ///
-/// A failure (2) that says what to build and how to name it.
-pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, triple: &str) -> Result<PathBuf, Failure> {
+/// A failure (2) that says what to build and how to name it, when there is no source; the failure of the fetch otherwise.
+pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, source: Option<&crate::server_program::ServerSource>, triple: &str) -> Result<PathBuf, Failure> {
     if let Some(file) = explicit {
         return if file.is_file() { Ok(file.to_path_buf()) } else { Err(Failure::new(exit::REFUSED, "no-binary", format!("there is no program file {}", file.display()))) };
     }
     let name = format!("azproxy-{triple}");
     if let Some(found) = beside.map(|dir| dir.join(&name)).filter(|file| file.is_file()) {
         return Ok(found);
+    }
+    // A build without the release key cannot check a manifest: it says what to build, as before.
+    if let Some(source) = source.filter(|source| source.release.is_some()) {
+        return crate::server_program::fetch(source, triple);
     }
     Err(Failure::new(
         exit::REFUSED,
@@ -396,14 +486,30 @@ pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, triple: &str)
 #[allow(clippy::too_many_arguments)]
 pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool, https: Option<&str>, proxy_from: Option<&str>, control_public: &str, instance: &Instance) -> String {
     let (service, user, root, config, instance_flag) = (instance.service(), instance.user(), instance.root(), instance.config_path(), instance.instance_flag());
+    let (binary, unit, systemctl, config_dir) = (instance.binary(), instance.unit_path(), instance.systemctl(), instance.config_dir());
+    // A service of the system has a user of its own; one of the user runs as the user that signs in, in folders of its home.
+    let (make_user, make_root, owner, query) = match instance.mode() {
+        Mode::System => (
+            format!("if ! id {user} >/dev/null 2>&1; then\n  $SUDO useradd --system --user-group --home-dir \"$ROOT\" --no-create-home --shell /usr/sbin/nologin {user}\n  CHANGED=1\nfi\n"),
+            format!("$SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT\"\n"),
+            format!("$SUDO chown -R -h {user}:{user} \"$ROOT\"\n"),
+            "systemctl",
+        ),
+        Mode::User => (String::new(), "install -d -m 0700 \"$ROOT\"\ninstall -d -m 0755 \"$(dirname \"$BIN\")\" \"$(dirname \"$UNIT\")\"\n".to_string(), String::new(), "systemctl --user"),
+    };
+    // A service of the user lives on after the user signs out only when the manager of the user lingers.
+    let linger = match instance.mode() {
+        Mode::System => "",
+        Mode::User => "if [ \"$(loginctl show-user \"$(id -un)\" -p Linger --value 2>/dev/null || true)\" = yes ]; then echo 'LINGER=yes'; elif loginctl enable-linger >/dev/null 2>&1; then echo 'LINGER=yes'; CHANGED=1; else echo 'LINGER=no'; fi\n",
+    };
     format!(
         r#"set -eu
 {privilege}{functions}STAGE={stage}
 WANT={sha256}
-BIN={BINARY_PATH}
+BIN={binary}
 CONF={config}
 ROOT={root}
-UNIT=/etc/systemd/system/{service}
+UNIT={unit}
 BIND={bind}
 PORT={port}
 FORCE={force}
@@ -420,12 +526,7 @@ CHANGED=0
 BIN_CHANGED=0
 CONF_CHANGED=0
 UNIT_CHANGED=0
-if ! id {user} >/dev/null 2>&1; then
-  $SUDO useradd --system --user-group --home-dir "$ROOT" --no-create-home --shell /usr/sbin/nologin {user}
-  CHANGED=1
-fi
-{guard}$SUDO install -d -m 0700 -o {user} -g {user} "$ROOT"
-$SUDO install -d -m 0755 /etc/azproxy
+{make_user}{guard}{make_root}$SUDO install -d -m 0755 {config_dir}
 if ! $SUDO cmp -s "$STAGE/azproxy" "$BIN" 2>/dev/null; then
   $SUDO install -m 0755 "$STAGE/azproxy" "$BIN.new"
   $SUDO mv -f "$BIN.new" "$BIN"
@@ -469,25 +570,24 @@ case "$CONTROL_RC:$CONTROL_OUT" in
   2:*) echo 'CONTROL=other' ;;
   *) echo 'AZ-ERROR=trust' >&2; exit 43 ;;
 esac
-$SUDO chown -R -h {user}:{user} "$ROOT"
-printf '%s\n' "$KEYS" | grep '^BRIDGE_PUBLIC='
+{owner}printf '%s\n' "$KEYS" | grep '^BRIDGE_PUBLIC='
 case "$KEYS" in *AZ-STATE=changed*) CHANGED=1 ;; esac
 $SUDO "$BIN" print-unit --root "$ROOT"{instance_flag} > "$STAGE/unit"
 if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
   $SUDO install -m 0644 "$STAGE/unit" "$UNIT"
-  $SUDO systemctl daemon-reload
+  {systemctl} daemon-reload
   UNIT_CHANGED=1
   CHANGED=1
 fi
-$SUDO systemctl enable {service} >/dev/null 2>&1 || true
-ACTIVE=$(systemctl is-active {service} 2>/dev/null || true)
+{systemctl} enable {service} >/dev/null 2>&1 || true
+ACTIVE=$({query} is-active {service} 2>/dev/null || true)
 if [ "$ACTIVE" != active ]; then
-  $SUDO systemctl start {service}
+  {systemctl} start {service}
   CHANGED=1
 elif [ "$BIN_CHANGED" = 1 ] || [ "$CONF_CHANGED" = 1 ] || [ "$UNIT_CHANGED" = 1 ]; then
-  $SUDO systemctl restart {service}
+  {systemctl} restart {service}
 fi
-echo "VERSION=$("$BIN" version | head -n 1)"
+{linger}echo "VERSION=$("$BIN" version | head -n 1)"
 if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
 "#,
         stage = sh_quote(stage),
@@ -500,7 +600,7 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         proxy_given = u8::from(proxy_from.is_some()),
         poll = Config::default().poll_seconds,
         control = if control_public.ends_with('\n') { control_public.to_string() } else { format!("{control_public}\n") },
-        privilege = privilege_line(&user),
+        privilege = instance.privilege(),
         functions = FILE_FUNCTIONS,
         guard = link_guard("\"$ROOT\""),
     )
@@ -509,21 +609,24 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
 /// The third script: is the service up, and does it answer.
 #[must_use]
 pub fn check_script(instance: &Instance) -> String {
-    let (service, config, root) = (instance.service(), instance.config_path(), instance.root());
+    let (service, config, root, binary, journal) = (instance.service(), instance.config_path(), instance.root(), instance.binary(), instance.journal());
+    let (privilege, query) = match instance.mode() {
+        Mode::System => ("if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n".to_string(), "systemctl"),
+        Mode::User => (instance.privilege(), "systemctl --user"),
+    };
     format!(
         r#"set -u
-if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
-for _ in $(seq 1 20); do
-  if [ "$(systemctl is-active {service} 2>/dev/null || true)" = active ]; then break; fi
+{privilege}for _ in $(seq 1 20); do
+  if [ "$({query} is-active {service} 2>/dev/null || true)" = active ]; then break; fi
   sleep 1
 done
-echo "SERVICE=$(systemctl is-active {service} 2>/dev/null || true)"
+echo "SERVICE=$({query} is-active {service} 2>/dev/null || true)"
 PORT=$(sed -n 's/^port //p' {config} | head -n 1)
 HOST=$(sed -n 's/^bind //p' {config} | head -n 1)
 case "$HOST" in 0.0.0.0) HOST=127.0.0.1 ;; '::') HOST='::1' ;; esac
 CODE=''
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  CODE=$({BINARY_PATH} probe --host "$HOST" --port "$PORT" 2>/dev/null | sed -n 's/^AZ-HTTP=//p') || true
+  CODE=$({binary} probe --host "$HOST" --port "$PORT" 2>/dev/null | sed -n 's/^AZ-HTTP=//p') || true
   if [ -n "$CODE" ]; then break; fi
   sleep 1
 done
@@ -531,6 +634,7 @@ echo "BIND=$(sed -n 's/^bind //p' {config} | head -n 1)"
 echo "PORT=$PORT"
 echo "HTTP=$CODE"
 if grep -q '^https-bind ' {config}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
+echo "REDIRECT=$(sed -n 's/^redirect-port //p' {config} | head -n 1)"
 if $SUDO find {root} -maxdepth 4 -name bundle.pem -path '*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 FIREWALL=none
 CLOSED=''
@@ -552,8 +656,8 @@ elif command -v firewall-cmd > /dev/null 2>&1 && [ "$($SUDO firewall-cmd --state
 fi
 echo "FIREWALL=$FIREWALL"
 echo "FIREWALL_CLOSED=$CLOSED"
-if [ "$(systemctl is-active {service} 2>/dev/null || true)" != active ]; then
-  $SUDO journalctl -u {service} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
+if [ "$({query} is-active {service} 2>/dev/null || true)" != active ]; then
+  {journal} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
 fi
 "#
     )
@@ -675,6 +779,15 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
             let what = known.instance.as_deref().map_or_else(|| "the first proxy".to_string(), |other| format!("the instance {other}"));
             return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is {what} of {login}; give this one another name with --name")));
         }
+        if args.mode.is_some_and(|mode| mode != known.mode) {
+            return Err(Failure::new(exit::REFUSED, "mode-taken", format!("the proxy {name:?} on {login} is a service of the {}: give --mode {} or leave --mode out. To move it, remove it first (azproxy remove {name} --uninstall) and install it again", if known.mode == Mode::User { "user" } else { "system" }, known.mode.word())));
+        }
+    }
+    // The mode is what was given, else what the record says: a proxy that is brought to a new version stays where it is.
+    let mode = args.mode.or_else(|| home.record(&name).ok().map(|known| known.mode)).unwrap_or_default();
+    let instance = instance.in_mode(mode);
+    if mode == Mode::User && args.runner {
+        return Err(Failure::usage("install --mode user --runner: the app runner is a service of the system; install it with root or sudo, and leave --mode user out"));
     }
     // The folder of the runner files is looked at before the server is asked anything.
     let runner_folder = args.runner_files.as_deref().or(beside);
@@ -695,15 +808,27 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let fingerprint = trust_host(ssh, home, host, ssh_port, args.host_key.as_deref(), ask)?;
     on(&Event::step(1, format!("connected to {login}:{ssh_port}, host key {fingerprint}")));
     let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
-    let facts = parse_probe(&remote.run_ok(&probe_script(&stage), SCRIPT_SECONDS, "asking the server what it is")?)?;
+    let facts = parse_probe(&remote.run_ok(&probe_script(&stage, &instance), SCRIPT_SECONDS, "asking the server what it is")?, mode)?;
+    if mode == Mode::User {
+        let low = low_ports(&listening_ports(port, args), facts.port_start);
+        if !low.is_empty() {
+            let list = low.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
+            return Err(Failure::new(exit::REFUSED, "low-port", format!("a service of the user cannot listen on port {list}: this server lets a user take ports from {} up. Give ports from {} up (--port, --https-port, --redirect-port), or as root on the server let every user take them: sysctl -w net.ipv4.ip_unprivileged_port_start={}", facts.port_start, facts.port_start, low.iter().min().copied().unwrap_or(80))));
+        }
+    }
     // The files of the runner are found and read as soon as the CPU is known: a missing one stops the install before the proxy is copied.
     let runner_files = if args.runner { Some(crate::app_install::prepare(runner_folder, &facts)?) } else { None };
 
-    let binary = find_binary(args.binary.as_deref(), beside, facts.triple)?;
+    let binary = find_binary(args.binary.as_deref(), beside, args.server_source.as_ref(), facts.triple)?;
     let bytes = perm::read_capped(&binary, BINARY_MAX)?;
     let built_for = elf_arch(&bytes)?;
     if built_for != facts.arch.replace("amd64", "x86_64").replace("arm64", "aarch64") {
         return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("{} is built for {built_for} and the server is {}: build it for the server", binary.display(), facts.arch)));
+    }
+    // A program that needs the loader of the system runs only where the C library is as new as the one it was built with; a server
+    // with an older one prints a warning for each start or does not start it at all.
+    if let Some(loader) = elf_interpreter(&bytes) {
+        return Err(Failure::new(exit::REFUSED, "not-static", format!("{} needs the C library of the system ({loader}), and a server with another version of it may not start it: build it with --target {}-unknown-linux-musl, which makes a program that needs nothing", binary.display(), built_for)));
     }
     let sha256 = hex(&Suite::V1.digest(&[&bytes]));
     on(&Event::step(2, format!("copying {} ({built_for}, {:.1} MiB) to the server", binary.display(), bytes.len() as f64 / (1024.0 * 1024.0))));
@@ -725,7 +850,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
         let log: Vec<&str> = checked.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).collect();
         return Err(Failure::new(exit::FAILED, "not-running", format!("{service} is {active:?} and {} on its port{}", if http.is_empty() { "does not answer" } else { "answers" }, if log.is_empty() { String::new() } else { format!(". Its log:\n{}", log.join("\n")) })));
     }
-    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string) };
+    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string), peer_port: peer_port_of(&checked), mode };
     home.save_record(&configured)?;
     if let Some(prepared) = &runner_files {
         crate::app_install::run(&remote, &instance, prepared, rng, on)?;
@@ -747,9 +872,18 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     } else {
         format!("azproxy follow LINK --proxy {name} --site HOST")
     };
-    let report = Installed { name, login, ssh_port, instance: instance.name().map(str::to_string), version, changed, port: listening_on, http, control, wants_certificate, follows, firewall, next };
+    // A service of the user whose manager does not linger stops when the user signs out.
+    let lingers = (mode == Mode::User).then(|| pick(&installed, "LINGER").is_some_and(|word| word == "yes"));
+    let report = Installed { name, login, ssh_port, instance: instance.name().map(str::to_string), mode, lingers, version, changed, port: listening_on, http, control, wants_certificate, follows, firewall, next };
     let _ = out.write_all(report.to_text().as_bytes());
     Ok(report)
+}
+
+/// The port the peers of a network ask this server on (its redirect listener), when it is not 80: what the server said its settings
+/// hold. `None` for 80, and for a server without HTTPS or without a redirect listener (its peers then ask port 80 and find nothing).
+fn peer_port_of(checked: &Output) -> Option<u16> {
+    let https_on = pick(checked, "HTTPS").is_some_and(|word| word == "on");
+    pick(checked, "REDIRECT").and_then(|port| port.parse::<u16>().ok()).filter(|port| https_on && *port != 80 && *port != 0)
 }
 
 #[cfg(test)]

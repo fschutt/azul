@@ -34,7 +34,7 @@ fn the_end_of_a_head_is_the_empty_line() {
 #[test]
 fn a_request_is_read_with_its_path_decoded_and_its_query_dropped() {
     let request = parse(b"GET /a%20b/%C3%A4.html?x=1#top HTTP/1.1\r\nHost: example\r\nIf-None-Match: \"abc\"").unwrap();
-    assert_eq!(request, Request { path: "/a b/\u{e4}.html".to_string(), if_none_match: Some("\"abc\"".to_string()), host: Some("example".to_string()), query: Some("x=1".to_string()), ..Request::default() });
+    assert_eq!(request, Request { path: "/a b/\u{e4}.html".to_string(), if_none_match: Some("\"abc\"".to_string()), host: Some("example".to_string()), query: Some("x=1".to_string()), keep_alive: true, ..Request::default() });
     assert_eq!(parse(b"HEAD / HTTP/1.0").unwrap().method, Method::Head);
     assert_eq!(parse(b"OPTIONS * HTTP/1.1").unwrap().path, "*");
     assert_eq!(parse(b"GET /x HTTP/1.1\nHost: a").unwrap().path, "/x");
@@ -462,4 +462,53 @@ fn a_path_that_starts_with_two_slashes_is_the_path_with_one_and_a_preview_redire
     assert_eq!((response.status, response.header("Location")), (302, Some("/evil.example/")));
     assert_eq!(parse(b"GET ///a//b HTTP/1.1").unwrap().path, "/a//b");
     assert_eq!(parse(b"GET /%2F%2Fevil.example/ HTTP/1.1").unwrap().path, "/evil.example/", "the slashes of a path that was written %2F are the same slashes");
+}
+
+#[test]
+fn a_request_keeps_the_connection_when_it_is_http_1_1_with_no_close_and_no_body() {
+    let keeps = |head: &str| parse(head.as_bytes()).unwrap().keep_alive;
+    assert!(keeps("GET / HTTP/1.1\r\nHost: x"));
+    assert!(keeps("GET / HTTP/1.1\r\nHost: x\r\nConnection: keep-alive"));
+    assert!(keeps("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0"));
+    assert!(!keeps("GET / HTTP/1.0\r\nHost: x"));
+    assert!(!keeps("GET / HTTP/1.1\r\nHost: x\r\nConnection: close"));
+    assert!(!keeps("GET / HTTP/1.1\r\nHost: x\r\nconnection: Keep-Alive, Close"));
+    assert!(!keeps("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 30"));
+    assert!(!keeps("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked"));
+}
+
+/// A writer that counts its calls.
+struct Counted {
+    bytes: Vec<u8>,
+    writes: usize,
+}
+
+impl std::io::Write for Counted {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_small_body_goes_out_in_the_write_of_the_head_and_the_head_says_whether_the_connection_stays() {
+    let mut response = plain(200, "hello", 0);
+    set_connection(&mut response, true);
+    let mut out = Counted { bytes: Vec::new(), writes: 0 };
+    write_response(&mut out, &response, None).unwrap();
+    let text = String::from_utf8(out.bytes).unwrap();
+    assert_eq!(out.writes, 1, "{text}");
+    assert!(text.contains("Connection: keep-alive\r\n") && !text.contains("Connection: close") && text.ends_with("\r\n\r\nhello\n"), "{text}");
+    set_connection(&mut response, false);
+    assert_eq!(response.header("Connection"), Some("close"));
+    assert_eq!(response.headers.iter().filter(|(name, _)| *name == "Connection").count(), 1);
+    let big = bytes(200, vec![7; JOINED_BODY_BYTES + 1], 0);
+    let mut out = Counted { bytes: Vec::new(), writes: 0 };
+    write_response(&mut out, &big, None).unwrap();
+    assert_eq!(out.writes, 2);
 }

@@ -11,7 +11,7 @@ fn home_with(names: &[&str]) -> (TempDir, Home) {
     let dir = TempDir::new("azproxy-mesh");
     let home = Home::new(dir.path().join("home"));
     for name in names {
-        home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+        home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     }
     (dir, home)
 }
@@ -28,7 +28,7 @@ fn after(home: &Home, request: &Request, proxy: &str) -> (Result<(), Failure>, S
 }
 
 fn site(host: &str) -> SiteInfo {
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false }), problem: None }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false }), problem: None, publisher: None }
 }
 
 fn listing(names: &[&str], hosts: &[&str]) -> Listing {
@@ -224,6 +224,22 @@ fn a_network_without_places_or_sites_adds_no_lines_and_one_server_orders_nothing
 }
 
 #[test]
+fn a_site_that_only_one_server_of_the_network_holds_is_ordered_by_that_server() {
+    // Seen on two VPS: vps1 also serves wp.example.org of another network, and the picture said vps2 orders it.
+    let (_dir, home) = home_with(&["vps1", "vps2"]);
+    let mut shown = listing(&["vps1", "vps2"], &["both.test"]);
+    let mut only = shown.proxies[0].sites.as_ref().unwrap()[0].clone();
+    only.host = "wp.example.org".to_string();
+    shown.proxies[0].sites.as_mut().unwrap().push(only);
+    for _ in 0..2 {
+        let mesh = Mesh::new(&home, "main", &shown);
+        assert!(mesh.orders.contains(&("wp.example.org".to_string(), "vps1".to_string())), "{:?}", mesh.orders);
+        assert!(mesh.orders.contains(&("both.test".to_string(), orderer::orderer(&["vps1", "vps2"], "both.test").unwrap().to_string())), "{:?}", mesh.orders);
+        shown.proxies.reverse();
+    }
+}
+
+#[test]
 fn a_place_file_that_cannot_be_read_is_said_in_the_picture_and_does_not_stop_it() {
     let (_dir, home) = home_with(&["one", "two"]);
     home.save_place("two", &Position::parse("1,2", None).unwrap()).unwrap();
@@ -265,7 +281,7 @@ fn a_name_points_at_the_servers_when_it_has_an_address_of_one_of_them() {
 #[test]
 fn a_login_that_is_an_address_is_not_looked_up() {
     let (_dir, home) = home_with(&[]);
-    home.save_record(&ProxyRecord { name: "direct".to_string(), login: "root@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+    home.save_record(&ProxyRecord { name: "direct".to_string(), login: "root@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let found = pointing_of(&home, "pages.example.org", &["direct"]);
     assert!(found.points());
     assert_eq!(found.servers, [("direct".to_string(), vec!["192.0.2.10".parse::<IpAddr>().unwrap()])]);

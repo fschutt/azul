@@ -404,6 +404,28 @@ impl<'a> Cloudflare<'a> {
         self.send_batches(zone_id, ids, &[])
     }
 
+    /// Adds one TXT record `fqdn` with the text `text` and the comment [`COMMENT`], beside every record that stands at that name: the
+    /// proof of a certificate authority (`_acme-challenge.HOST`), where several texts may stand at once. Nothing is read or replaced.
+    ///
+    /// # Errors
+    ///
+    /// As [`Cloudflare::apply`].
+    pub fn add_txt(&self, zone_id: &str, fqdn: &str, text: &str, ttl: u32) -> Outcome<()> {
+        let body = json!({ "type": "TXT", "name": fqdn, "ttl": ttl, "comment": COMMENT, "content": text });
+        self.send_batches(zone_id, &[], &[body])
+    }
+
+    /// Deletes the records `ids` and creates `wanted` (with the comment [`COMMENT`]) in one batch, so a name is never left without
+    /// its records half way. The caller has read the records and picked the ids; nothing is planned here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Cloudflare::apply`]. A refused batch changes nothing.
+    pub fn swap_records(&self, zone_id: &str, ids: &[String], wanted: &[Expected]) -> Outcome<()> {
+        let posts: Vec<Value> = wanted.iter().map(post_body).collect();
+        self.send_batches(zone_id, ids, &posts)
+    }
+
     /// Sends the deletes and the creates in as few batch calls as the cap allows: the deletes
     /// first, then the creates (Cloudflare runs a batch in that order). A short plan is ONE call.
     fn send_batches(&self, zone_id: &str, deletes: &[String], posts: &[Value]) -> Outcome<()> {

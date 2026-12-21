@@ -1,0 +1,137 @@
+use azul_crypto::{
+    rng::OsRng,
+    sig::{sig_keygen, sign, SigningKeys},
+};
+use azul_storage::testing::TempDir;
+
+use super::*;
+
+const NOW: u64 = 1_800_000_000;
+
+fn release() -> SigningKeys {
+    sig_keygen(SUITE_STRONG_1024, &mut OsRng).unwrap().1
+}
+
+fn release_hex(keys: &SigningKeys) -> String {
+    hex(&keys.verify_keys().to_bytes())
+}
+
+fn sha(bytes: &[u8]) -> String {
+    hex(&Suite::V1.digest(&[bytes]))
+}
+
+fn manifest(program: &[u8], issued: u64) -> String {
+    format!(
+        "azlin-install-manifest 2\nprogram azproxy\nversion 0.1.0\nserial 3\nissued {issued}\nnext azproxy --help\nfile aarch64-macos azproxy-aarch64-macos {} 4\nfile server-x86_64-linux azproxy-server-x86_64-linux {} {}\n",
+        "ab".repeat(32),
+        sha(program),
+        program.len()
+    )
+}
+
+/// A source folder with the manifest `text` signed by `keys`, and the program for x86_64 servers.
+fn source(dir: &TempDir, keys: &SigningKeys, text: &str, program: &[u8]) -> ServerSource {
+    let folder = dir.path().join("source/azproxy");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("manifest"), text).unwrap();
+    std::fs::write(folder.join("manifest.sig"), sign(&Policy::strongest(), keys, DOMAIN, text.as_bytes(), &mut OsRng).unwrap().to_bytes()).unwrap();
+    std::fs::write(folder.join("azproxy-server-x86_64-linux"), program).unwrap();
+    ServerSource { base: format!("file://{}", dir.path().join("source").display()), cache: dir.path().join("home/programs"), release: Some(release_hex(keys)), now: NOW }
+}
+
+#[test]
+fn a_server_program_of_a_signed_manifest_is_fetched_checked_and_kept() {
+    let dir = TempDir::new("azproxy-server-program");
+    let keys = release();
+    let program = b"\x7fELF a static program".to_vec();
+    let from = source(&dir, &keys, &manifest(&program, NOW - 86_400), &program);
+    let kept = fetch(&from, "x86_64-unknown-linux-musl").unwrap();
+    assert_eq!(kept, dir.path().join("home/programs/azproxy-x86_64-unknown-linux-musl"));
+    assert_eq!(std::fs::read(&kept).unwrap(), program);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+    // The kept program is taken while the manifest names its SHA-256: the file of the source is not read again.
+    std::fs::write(dir.path().join("source/azproxy/azproxy-server-x86_64-linux"), b"other bytes").unwrap();
+    assert_eq!(std::fs::read(fetch(&from, "x86_64-unknown-linux-musl").unwrap()).unwrap(), program);
+}
+
+#[test]
+fn a_manifest_of_another_key_or_a_program_that_does_not_match_keeps_nothing() {
+    let dir = TempDir::new("azproxy-server-program");
+    let (keys, other) = (release(), release());
+    let program = b"\x7fELF a static program".to_vec();
+    let mut from = source(&dir, &other, &manifest(&program, NOW), &program);
+    from.release = Some(release_hex(&keys));
+    let refused = fetch(&from, "x86_64-unknown-linux-musl").unwrap_err();
+    assert_eq!(refused.code, "manifest");
+    assert!(refused.message.contains("not signed by the release key"), "{}", refused.message);
+    assert!(!from.cache.exists());
+
+    let from = source(&dir, &keys, &manifest(&program, NOW), b"\x7fELF another program");
+    let refused = fetch(&from, "x86_64-unknown-linux-musl").unwrap_err();
+    assert!(refused.message.contains("the manifest says"), "{}", refused.message);
+    assert!(!from.cache.join("azproxy-x86_64-unknown-linux-musl").exists());
+}
+
+#[test]
+fn a_manifest_that_lists_no_program_for_the_server_or_a_build_without_a_release_key_says_so() {
+    let dir = TempDir::new("azproxy-server-program");
+    let keys = release();
+    let program = b"\x7fELF".to_vec();
+    let from = source(&dir, &keys, &manifest(&program, NOW), &program);
+    assert_eq!(fetch(&from, "aarch64-unknown-linux-musl").unwrap_err().code, "no-server-build");
+    assert_eq!(fetch(&from, "x86_64-unknown-linux-gnu").unwrap_err().code, "no-server-build");
+    let without = ServerSource { release: None, ..from.clone() };
+    assert_eq!(fetch(&without, "x86_64-unknown-linux-musl").unwrap_err().code, "no-release-key");
+    let relative = ServerSource { base: "source".to_string(), ..from };
+    assert_eq!(fetch(&relative, "x86_64-unknown-linux-musl").unwrap_err().code, "bad-source");
+}
+
+#[test]
+fn the_checks_of_the_install_scripts_apply_to_the_manifest() {
+    let program = b"\x7fELF".to_vec();
+    let good = manifest(&program, NOW);
+    assert_eq!(listed(&good, "server-x86_64-linux", NOW).unwrap(), Listed { name: "azproxy-server-x86_64-linux".to_string(), sha256: sha(&program), size: 4 });
+    let old = manifest(&program, NOW - 401 * 86_400);
+    assert!(listed(&old, "server-x86_64-linux", NOW).unwrap_err().message.contains("401 days ago"));
+    let ahead = manifest(&program, NOW + 3 * 86_400);
+    assert!(listed(&ahead, "server-x86_64-linux", NOW).unwrap_err().message.contains("in the future"));
+    assert!(listed(&good.replace("program azproxy", "program azci"), "server-x86_64-linux", NOW).unwrap_err().message.contains("not the one of azproxy"));
+    assert!(listed(&good.replace("issued", "made"), "server-x86_64-linux", NOW).unwrap_err().message.contains("no issued line"));
+    assert!(listed(&good.replace("azlin-install-manifest 2", "azlin-install-manifest 9"), "server-x86_64-linux", NOW).is_err());
+    assert!(listed(&good.replace("azproxy-server-x86_64-linux", "../azproxy"), "server-x86_64-linux", NOW).unwrap_err().message.contains("not a plain name"));
+    let twice = format!("{good}file server-x86_64-linux again {} 4\n", sha(&program));
+    assert!(listed(&twice, "server-x86_64-linux", NOW).unwrap_err().message.contains("more than once"));
+    let level = good.replace(" 4\n", " 4 x86-64-v2\n");
+    assert!(listed(&level, "server-x86_64-linux", NOW).unwrap_err().message.contains("words after the platform"));
+    assert!(listed(&good.replace(&sha(&program), &"AB".repeat(32)), "server-x86_64-linux", NOW).unwrap_err().message.contains("hex digits"));
+}
+
+#[test]
+fn install_fetches_the_program_when_none_is_beside_this_one() {
+    let dir = TempDir::new("azproxy-server-program");
+    let keys = release();
+    let program = b"\x7fELF a static program".to_vec();
+    let from = source(&dir, &keys, &manifest(&program, NOW), &program);
+    let beside = dir.path().join("bin");
+    std::fs::create_dir_all(&beside).unwrap();
+    let found = crate::install::find_binary(None, Some(&beside), Some(&from), "x86_64-unknown-linux-musl").unwrap();
+    assert_eq!(found, from.cache.join("azproxy-x86_64-unknown-linux-musl"));
+    // A program beside this one wins, and nothing is fetched for it.
+    std::fs::write(beside.join("azproxy-x86_64-unknown-linux-musl"), b"local").unwrap();
+    assert_eq!(crate::install::find_binary(None, Some(&beside), Some(&from), "x86_64-unknown-linux-musl").unwrap(), beside.join("azproxy-x86_64-unknown-linux-musl"));
+    // A build without the release key says what to build.
+    let without = ServerSource { release: None, ..from };
+    let refused = crate::install::find_binary(None, Some(&beside), Some(&without), "aarch64-unknown-linux-musl").unwrap_err();
+    assert_eq!(refused.code, "no-binary");
+}
+
+#[test]
+fn the_platform_of_a_server_program_is_named_for_the_manifest() {
+    assert_eq!(platform_of("x86_64-unknown-linux-musl"), Some("server-x86_64-linux"));
+    assert_eq!(platform_of("aarch64-unknown-linux-musl"), Some("server-aarch64-linux"));
+    assert_eq!(platform_of("x86_64-apple-darwin"), None);
+}

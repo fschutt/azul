@@ -190,7 +190,13 @@ impl Mesh {
         }
         // Only a site that is served over HTTPS has a certificate to order.
         let secure = |host: &String| listing.proxies.iter().any(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|info| info.host == *host && info.certificate.is_some())));
-        let orders = if names.len() >= 2 { listing.hosts().into_iter().filter(secure).filter_map(|host| orderer::orderer(&names, &host).map(|who| (host.clone(), who.to_string()))).collect() } else { Vec::new() };
+        // The order is among the servers that hold the site: a site of another network that one member also serves is ordered there.
+        let holders = |host: &String| -> Vec<String> { listing.proxies.iter().filter(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|info| info.host == *host))).map(|proxy| proxy.proxy.clone()).collect() };
+        let orders = if names.len() >= 2 {
+            listing.hosts().into_iter().filter(secure).filter_map(|host| { let held = holders(&host); orderer::orderer(&held, &host).map(|who| (host.clone(), who.to_string())) }).collect()
+        } else {
+            Vec::new()
+        };
         Mesh { network: network.to_string(), members, orders }
     }
 

@@ -76,6 +76,8 @@ struct Rec {
 
 struct State {
     tokens: Vec<Token>,
+    /// Tokens that see only some zones: the token's value and the names of its zones. A token not listed sees every zone.
+    scopes: Vec<(String, Vec<String>)>,
     zones: Vec<ZoneEntry>,
     records: Vec<Rec>,
     next_id: u64,
@@ -131,6 +133,7 @@ impl CloudflareSim {
         CloudflareSim {
             state: Arc::new(Mutex::new(State {
                 tokens: Vec::new(),
+                scopes: Vec::new(),
                 zones: Vec::new(),
                 records: Vec::new(),
                 next_id: 1,
@@ -157,6 +160,17 @@ impl CloudflareSim {
     /// A token with the rights and status of `token`.
     pub fn add_token_with(&self, token: Token) {
         self.with(|s| s.tokens.push(token));
+    }
+
+    /// An active token that sees only the zones named (Zone Read on them), with DNS Edit when `can_edit`. The list of zones
+    /// does not show the others, and a call on another zone's id is refused (403, code 10000), as Cloudflare does for a
+    /// token whose resources leave the zone out.
+    pub fn add_zone_token(&self, value: &str, zones: &[&str], can_edit: bool) {
+        let names: Vec<String> = zones.iter().map(|zone| zone.trim().trim_end_matches('.').to_ascii_lowercase()).collect();
+        self.with(|s| {
+            s.tokens.push(Token { value: value.to_string(), status: "active".to_string(), can_read: true, can_edit });
+            s.scopes.push((value.to_string(), names));
+        });
     }
 
     /// A zone of the account (`active`, or `pending` before the name servers are switched).
@@ -557,6 +571,16 @@ fn route(s: &mut State, call: &HttpCall, path: &str, query: &str) -> HttpReply {
         return failure(401, 1000, "Invalid API Token.");
     };
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let scope: Option<Vec<String>> = s.scopes.iter().find(|(value, _)| *value == token.value).map(|(_, zones)| zones.clone());
+    let sees = |zone_name: &str| scope.as_ref().is_none_or(|zones| zones.iter().any(|z| z == zone_name));
+    if let [first, zone_id, ..] = segments.as_slice() {
+        if *first == "zones" {
+            let name = s.zones.iter().find(|z| z.id == *zone_id).map(|z| z.name.clone());
+            if name.is_some_and(|name| !sees(&name)) {
+                return failure(403, 10000, "Authentication error.");
+            }
+        }
+    }
     match (call.method, segments.as_slice()) {
         (Method::Get, ["user", "tokens", "verify"]) => {
             if token.status != "active" {
@@ -569,7 +593,7 @@ fn route(s: &mut State, call: &HttpCall, path: &str, query: &str) -> HttpReply {
                 return failure(403, 10000, "Authentication error.");
             }
             let wanted = query_value(query, "name").map(|n| n.to_ascii_lowercase());
-            let list: Vec<&ZoneEntry> = s.zones.iter().filter(|z| wanted.as_ref().is_none_or(|n| *n == z.name)).collect();
+            let list: Vec<&ZoneEntry> = s.zones.iter().filter(|z| wanted.as_ref().is_none_or(|n| *n == z.name) && sees(&z.name)).collect();
             let per_page = query_value(query, "per_page").and_then(|v| v.parse::<usize>().ok()).unwrap_or(20).clamp(5, 50);
             let page = query_value(query, "page").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
             let slice: Vec<Value> = list

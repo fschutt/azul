@@ -370,9 +370,9 @@ mod remote {
         limits::Limits,
         networks, orderer,
         random::hex_token,
-        remote::{privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+        remote::{site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
         tls::Policy,
-        unit::{Instance, BINARY_PATH},
+        unit::Instance,
     };
     use azdrive_cli::tools::exit::{self, Failure};
     use std::io::Write;
@@ -427,8 +427,8 @@ mod remote {
         // The words of the person come last: no placeholder of this program is looked for in them.
         Ok(text
             .replace("@ROOT@", &instance.root())
-            .replace("@BIN@", BINARY_PATH)
-            .replace("@PRIVILEGE@", &privilege_line(&instance.user()))
+            .replace("@BIN@", &instance.binary())
+            .replace("@PRIVILEGE@", &instance.privilege())
             .replace("@FUNCTIONS@", FILE_FUNCTIONS)
             .replace("@CONFIG@", &instance.config_flag())
             .replace("@SITE@", &site_fragment(Some(&plan.host))?)

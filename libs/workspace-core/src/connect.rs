@@ -1,0 +1,632 @@
+//! "Connect an address" on the Pages page: a host name in a zone at Cloudflare is pointed at the servers of a network, and the
+//! page gets its certificate. The steps, in this order:
+//!
+//! 1. [`Step::Token`]: the token is active and sees the zone of the host ([`Connector::token`]).
+//! 2. [`Step::Records`]: the address records of the host, one per server, not proxied, TTL 300 ([`Connector::records`]). A
+//!    record of somebody else at the host (another address, an alias, or one behind Cloudflare's proxy, the orange cloud) is
+//!    replaced only when the person said so ([`Plan::replace`]); records of Azlin with an address that is no server any more go.
+//! 3. [`Step::Resolves`]: DNS answers with exactly those addresses ([`resolves`]); asked again until [`RESOLVE_WAIT_SECONDS`].
+//! 4. [`Step::Registered`]: azproxy takes the site (`deploy LINK|FOLDER --site HOST --network NET`, [`deploy_args`]).
+//! 5. [`Step::Certificate`]: the proof over HTTP when port 80 of the servers is reached, else the DNS proof with the same token
+//!    ([`proof_for`], [`cert_args`]); a certificate of the DNS proof is renewed by the app, which warns [`RENEW_WARN_DAYS`] ahead.
+//!
+//! Every stop carries the fix the sheet shows ([`ConnectFix`]). Nothing here sleeps or keeps the token: the caller holds both.
+//!
+//! Before the steps, [`find_provider`] reads the name servers of the host's zone and says which way the records are
+//! written ([`Way`]): with a Cloudflare token, with the saved key of another provider ([`provider_records`]), or by the
+//! person from the rows of [`manual_rows`]. Steps 4 and 5 go through a [`ConnectBackend`], so this crate never calls azproxy:
+//! the app holds the real one, the tests and the sample run hold `connect_fake::FakeConnect`.
+
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    cloudflare::{CfRecord, Change, Cloudflare},
+    cloudflare_edge::is_cloudflare_edge,
+    dns::DnsLookup,
+    dns_records::{page_records, verify, ChecklistRow, Expected, State},
+    dns_writer::{DnsWriter, Handoff, RowsWriter, Wanted},
+    domain_connect::find_zone,
+    presets::{dns_host, DnsHost},
+    providers::{ProviderApi, ProviderId, ProviderWriter},
+    stalwart_plan::Secret,
+    words::Words,
+};
+
+/// How long the app asks DNS again before it says the records do not arrive.
+pub const RESOLVE_WAIT_SECONDS: u64 = 600;
+
+/// The seconds between two questions to DNS.
+pub const RESOLVE_EVERY_SECONDS: u64 = 15;
+
+/// A certificate of the DNS proof is renewed by the app; it warns this many days before the end.
+pub const RENEW_WARN_DAYS: u64 = 30;
+
+/// The most servers one address points at (the most members of an azproxy network).
+pub const MOST_ADDRESSES: usize = 15;
+
+/// One step of the flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    Token,
+    Records,
+    Resolves,
+    Registered,
+    Certificate,
+}
+
+impl Step {
+    pub const ALL: [Step; 5] = [Step::Token, Step::Records, Step::Resolves, Step::Registered, Step::Certificate];
+
+    /// The words of the step's row.
+    #[must_use]
+    pub fn words(self) -> Words {
+        Words::new(match self {
+            Step::Token => "azworkspace-connect-step-token",
+            Step::Records => "azworkspace-connect-step-records",
+            Step::Resolves => "azworkspace-connect-step-resolves",
+            Step::Registered => "azworkspace-connect-step-registered",
+            Step::Certificate => "azworkspace-connect-step-certificate",
+        })
+    }
+}
+
+/// What the sheet offers when a step stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConnectFix {
+    /// Paste a new token (this one is not active, or Cloudflare refused it).
+    NewToken,
+    /// The token needs the permissions Zone Read and DNS Edit on the zone.
+    TokenPermission,
+    /// No zone of the token holds the host: add the domain to Cloudflare first (the move-DNS flow).
+    AddZone,
+    /// The zone is pending: its name servers are not Cloudflare's yet.
+    SwitchNameServers,
+    /// Records of somebody else stand at the host: replace them (the person confirms the list).
+    ReplaceRecords,
+    /// DNS does not answer with the servers yet: wait, or look at the records.
+    WaitForDns,
+    /// The certificate could not be had over HTTP: use the DNS proof.
+    UseDnsProof,
+    /// Cloudflare or a server did not answer: try again.
+    TryAgain,
+    /// This computer has no owner key: import it (into the keychain).
+    ImportKey,
+}
+
+impl ConnectFix {
+    #[must_use]
+    pub fn words(self) -> Words {
+        Words::new(match self {
+            ConnectFix::NewToken => "azworkspace-connect-fix-new-token",
+            ConnectFix::TokenPermission => "azworkspace-connect-fix-token-permission",
+            ConnectFix::AddZone => "azworkspace-connect-fix-add-zone",
+            ConnectFix::SwitchNameServers => "azworkspace-connect-fix-name-servers",
+            ConnectFix::ReplaceRecords => "azworkspace-connect-fix-replace",
+            ConnectFix::WaitForDns => "azworkspace-connect-fix-wait-dns",
+            ConnectFix::UseDnsProof => "azworkspace-connect-fix-dns-proof",
+            ConnectFix::TryAgain => "azworkspace-connect-fix-try-again",
+            ConnectFix::ImportKey => "azworkspace-connect-fix-import-key",
+        })
+    }
+}
+
+/// Why a step stopped, and what fixes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stop {
+    pub step: Step,
+    pub words: Words,
+    pub fix: ConnectFix,
+}
+
+/// The key of the words a backend answers with when this computer has no owner key: the flow stops and offers the import.
+pub const NO_OWNER_KEY: &str = "azworkspace-connect-no-owner-key";
+
+impl Stop {
+    fn new(step: Step, words: Words, fix: ConnectFix) -> Stop {
+        Stop { step, words, fix }
+    }
+
+    /// A refusal of the backend on `step`: no owner key stops with [`ConnectFix::ImportKey`], anything else with
+    /// [`ConnectFix::TryAgain`].
+    #[must_use]
+    pub fn of_backend(step: Step, words: Words) -> Stop {
+        let fix = if words.key == NO_OWNER_KEY { ConnectFix::ImportKey } else { ConnectFix::TryAgain };
+        Stop::new(step, words, fix)
+    }
+
+    /// A refusal of Cloudflare, in the words of the client, with its fix. A refusal of the token stops on the Token row,
+    /// whichever step asked (a token without DNS Edit is refused only when the records are written).
+    fn of_cloudflare(step: Step, words: Words) -> Stop {
+        match words.key.as_str() {
+            "azworkspace-cf-token-inactive" => Stop::new(Step::Token, words, ConnectFix::NewToken),
+            "azworkspace-cf-token-denied" => Stop::new(Step::Token, words, ConnectFix::TokenPermission),
+            _ => Stop::new(step, words, ConnectFix::TryAgain),
+        }
+    }
+
+    /// A refusal of a provider's API, in the words of the client, with its fix.
+    fn of_provider(step: Step, words: Words) -> Stop {
+        match words.key.as_str() {
+            "azworkspace-prov-key-denied" | "azworkspace-prov-key-unreadable" => Stop::new(Step::Token, words, ConnectFix::NewToken),
+            "azworkspace-prov-no-zone" => Stop::new(Step::Token, words, ConnectFix::AddZone),
+            _ => Stop::new(step, words, ConnectFix::TryAgain),
+        }
+    }
+}
+
+/// What the person asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    /// The host name: `www.example.org`, or the apex.
+    pub host: String,
+    /// The addresses of the servers of the network.
+    pub addresses: Vec<IpAddr>,
+    /// The person confirmed that the records of somebody else at the host go.
+    pub replace: bool,
+}
+
+/// The host name as the steps use it: trimmed, lower case, no final dot, with a dot inside, at most 253 characters, labels of
+/// letters, digits and dashes.
+///
+/// # Errors
+///
+/// `azworkspace-connect-host-invalid` with the host.
+pub fn clean_host(host: &str) -> Result<String, Words> {
+    let shown: String = host.trim().chars().take(253).collect();
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let valid = host.contains('.') && host.len() <= 253 && host.split('.').all(|label| !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !label.starts_with('-') && !label.ends_with('-'));
+    if valid {
+        Ok(host)
+    } else {
+        Err(Words::new("azworkspace-connect-host-invalid").arg("host", shown))
+    }
+}
+
+impl Plan {
+    /// The plan, checked: a host name with a dot, 1 to [`MOST_ADDRESSES`] addresses, none twice.
+    ///
+    /// # Errors
+    ///
+    /// The words that say what is wrong.
+    pub fn new(host: &str, addresses: &[IpAddr], replace: bool) -> Result<Plan, Words> {
+        let host = clean_host(host)?;
+        if addresses.is_empty() || addresses.len() > MOST_ADDRESSES {
+            return Err(Words::new("azworkspace-connect-addresses-count").arg("most", MOST_ADDRESSES));
+        }
+        let mut seen: Vec<IpAddr> = Vec::new();
+        for address in addresses {
+            if !seen.contains(address) {
+                seen.push(*address);
+            }
+        }
+        Ok(Plan { host, addresses: seen, replace })
+    }
+
+    /// The records the host must have.
+    #[must_use]
+    pub fn expected(&self) -> Vec<Expected> {
+        page_records(&self.host, &self.addresses.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+}
+
+/// The zone the token sees for the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZoneFound {
+    pub id: String,
+    pub name: String,
+}
+
+/// What the records step did, or would do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordsDone {
+    /// `A 203.0.113.10`: made now.
+    pub created: Vec<String>,
+    /// Right already.
+    pub kept: Vec<String>,
+    /// Taken away: records of Azlin with an old address, and with [`Plan::replace`] the records of somebody else.
+    pub deleted: Vec<String>,
+}
+
+/// The records of somebody else that stand in the way (they are named in the stop, so the person sees what goes).
+#[must_use]
+pub fn in_the_way(plan: &Plan, records: &[CfRecord]) -> Vec<CfRecord> {
+    at_host(plan, records).into_iter().filter(|record| !record.is_ours() && !is_wanted(plan, record)).collect()
+}
+
+fn at_host(plan: &Plan, records: &[CfRecord]) -> Vec<CfRecord> {
+    records.iter().filter(|record| record.name.eq_ignore_ascii_case(&plan.host) && matches!(record.kind.as_str(), "A" | "AAAA" | "CNAME")).cloned().collect()
+}
+
+/// A record that is one of the wanted ones as it must be: an address of a server, not behind the proxy.
+fn is_wanted(plan: &Plan, record: &CfRecord) -> bool {
+    !record.proxied && (record.kind == "A" || record.kind == "AAAA") && record.content.trim().parse::<IpAddr>().is_ok_and(|address| plan.addresses.contains(&address))
+}
+
+fn shown(record: &CfRecord) -> String {
+    format!("{} {}{}", record.kind, record.content.trim(), if record.proxied { " (proxied)" } else { "" })
+}
+
+/// The calls of the steps that talk to Cloudflare.
+pub struct Connector<'a> {
+    cf: &'a Cloudflare<'a>,
+}
+
+impl<'a> Connector<'a> {
+    #[must_use]
+    pub fn new(cf: &'a Cloudflare<'a>) -> Connector<'a> {
+        Connector { cf }
+    }
+
+    /// Step 1: the token is active, and a zone of it holds the host and is active.
+    ///
+    /// # Errors
+    ///
+    /// A [`Stop`] with the fix.
+    pub fn token(&self, plan: &Plan) -> Result<ZoneFound, Stop> {
+        self.cf.verify_token().map_err(|words| Stop::of_cloudflare(Step::Token, words))?;
+        let zone = self.cf.find_zone(&plan.host).map_err(|words| Stop::of_cloudflare(Step::Token, words))?;
+        let zone = zone.ok_or_else(|| Stop::new(Step::Token, Words::new("azworkspace-connect-no-zone").arg("host", &plan.host), ConnectFix::AddZone))?;
+        if zone.status != "active" {
+            return Err(Stop::new(Step::Token, Words::new("azworkspace-connect-zone-pending").arg("zone", &zone.name).arg("servers", zone.name_servers.join(", ")), ConnectFix::SwitchNameServers));
+        }
+        Ok(ZoneFound { id: zone.id, name: zone.name })
+    }
+
+    /// Step 2: the address records, in one batch. Records of somebody else in the way stop the step unless the plan says replace.
+    ///
+    /// # Errors
+    ///
+    /// A [`Stop`]: records in the way ([`ConnectFix::ReplaceRecords`], the words name them), or a refusal of Cloudflare.
+    pub fn records(&self, plan: &Plan, zone: &ZoneFound) -> Result<RecordsDone, Stop> {
+        let records = self.cf.records(&zone.id).map_err(|words| Stop::of_cloudflare(Step::Records, words))?;
+        let here = at_host(plan, &records);
+        let foreign = in_the_way(plan, &records);
+        if !foreign.is_empty() && !plan.replace {
+            let list: Vec<String> = foreign.iter().map(shown).collect();
+            return Err(Stop::new(Step::Records, Words::new("azworkspace-connect-records-in-the-way").arg("host", &plan.host).arg("records", list.join(", ")), ConnectFix::ReplaceRecords));
+        }
+        let going: Vec<&CfRecord> = here.iter().filter(|record| !is_wanted(plan, record)).collect();
+        let staying: Vec<&CfRecord> = here.iter().filter(|record| is_wanted(plan, record)).collect();
+        let mut done = RecordsDone::default();
+        let mut wanted: Vec<Expected> = Vec::new();
+        for record in plan.expected() {
+            let label = format!("{} {}", record.kind.label(), record.value);
+            let there = staying.iter().any(|have| have.kind == record.kind.label() && have.content.trim().parse::<IpAddr>().ok() == record.value.parse::<IpAddr>().ok());
+            if there {
+                done.kept.push(label);
+            } else {
+                done.created.push(label);
+                wanted.push(record);
+            }
+        }
+        done.deleted = going.iter().map(|record| shown(record)).collect();
+        let ids: Vec<String> = going.iter().map(|record| record.id.clone()).collect();
+        if !ids.is_empty() || !wanted.is_empty() {
+            self.cf.swap_records(&zone.id, &ids, &wanted).map_err(|words| Stop::of_cloudflare(Step::Records, words))?;
+        }
+        Ok(done)
+    }
+}
+
+/// What DNS says about the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resolved {
+    /// Every address of the servers, and no other.
+    Done,
+    /// Not yet: ask again at this second.
+    Again { at: u64, missing: Vec<String> },
+}
+
+/// Step 3: DNS answers the host with the addresses of the servers. `since` is the second of the first question.
+///
+/// # Errors
+///
+/// A [`Stop`]: an address of Cloudflare's proxy (the orange cloud: the records step replaces it), or no answer after
+/// [`RESOLVE_WAIT_SECONDS`].
+pub fn resolves(dns: &dyn DnsLookup, plan: &Plan, since: u64, now: u64) -> Result<Resolved, Stop> {
+    let mut records = plan.expected();
+    verify(dns, &mut records);
+    let mut missing = Vec::new();
+    for record in &records {
+        match &record.state {
+            State::Found => {}
+            State::Wrong(found) if found.split(',').any(|address| is_cloudflare_edge(address.trim())) => {
+                return Err(Stop::new(Step::Resolves, Words::new("azworkspace-connect-orange-cloud").arg("host", &plan.host).arg("found", found), ConnectFix::ReplaceRecords));
+            }
+            State::Wrong(found) => missing.push(format!("{} {} ({found})", record.kind.label(), record.value)),
+            _ => missing.push(format!("{} {}", record.kind.label(), record.value)),
+        }
+    }
+    if missing.is_empty() {
+        return Ok(Resolved::Done);
+    }
+    if now.saturating_sub(since) >= RESOLVE_WAIT_SECONDS {
+        return Err(Stop::new(Step::Resolves, Words::new("azworkspace-connect-not-resolving").arg("host", &plan.host).arg("missing", missing.join(", ")).arg("minutes", RESOLVE_WAIT_SECONDS / 60), ConnectFix::WaitForDns));
+    }
+    Ok(Resolved::Again { at: now + RESOLVE_EVERY_SECONDS, missing })
+}
+
+/// Where the address points.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Points {
+    /// A public link of a page (`https://drive.azlin.io/l/...#pk=...`).
+    Link(String),
+    /// A folder or a `.sdt` file on this computer.
+    Folder(String),
+}
+
+impl Points {
+    /// What the person typed: a link of `https://`, else a folder or a file. `None` for an empty text.
+    #[must_use]
+    pub fn of_text(text: &str) -> Option<Points> {
+        let text = text.trim();
+        if text.is_empty() {
+            None
+        } else if text.starts_with("https://") {
+            Some(Points::Link(text.to_string()))
+        } else {
+            Some(Points::Folder(text.to_string()))
+        }
+    }
+}
+
+/// The machines that serve the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Serve {
+    /// Every server of an azproxy network, by the network's name.
+    Network(String),
+    /// One server with the pages role, by the name its proxy has on this computer.
+    Proxy(String),
+}
+
+impl Serve {
+    /// The flag and its value: `--network NAME` or `--proxy NAME`.
+    #[must_use]
+    pub fn flag(&self) -> [String; 2] {
+        match self {
+            Serve::Network(name) => ["--network".to_string(), name.clone()],
+            Serve::Proxy(name) => ["--proxy".to_string(), name.clone()],
+        }
+    }
+
+    /// The name, for the words.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Serve::Network(name) | Serve::Proxy(name) => name,
+        }
+    }
+}
+
+/// Step 4: the arguments of azproxy that register the site on the network (or the one server).
+#[must_use]
+pub fn deploy_args(points: &Points, host: &str, serve: &Serve) -> Vec<String> {
+    let what = match points {
+        Points::Link(link) => link.clone(),
+        Points::Folder(path) => path.clone(),
+    };
+    let mut args: Vec<String> = ["deploy", &what, "--site", host].iter().map(ToString::to_string).collect();
+    args.extend(serve.flag());
+    args
+}
+
+/// The proof of the certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Proof {
+    /// Over HTTP, port 80 of every server: the servers renew it by themselves.
+    Http,
+    /// A text record at Cloudflare, with the token: the app renews it.
+    Dns,
+}
+
+/// Step 5: the HTTP proof when the authority reaches port 80 of the servers, else the DNS proof.
+#[must_use]
+pub fn proof_for(port_80_reached: bool) -> Proof {
+    if port_80_reached {
+        Proof::Http
+    } else {
+        Proof::Dns
+    }
+}
+
+/// The arguments of azproxy that get the certificate. The DNS proof reads the token on its standard input (`--token -`): the caller
+/// hands it over in memory, never as an argument.
+#[must_use]
+pub fn cert_args(host: &str, serve: &Serve, proof: Proof) -> Vec<String> {
+    let mut args: Vec<String> = ["cert", host, "--acme"].iter().map(ToString::to_string).collect();
+    args.extend(serve.flag());
+    args.push("--accept-terms".to_string());
+    if proof == Proof::Dns {
+        args.extend(["--dns-01", "cloudflare", "--token", "-"].iter().map(ToString::to_string));
+    }
+    args
+}
+
+/// The warning of a certificate of the DNS proof that the app renews: from [`RENEW_WARN_DAYS`] before the end.
+#[must_use]
+pub fn renew_warning(proof: Proof, host: &str, days_left: u64) -> Option<Words> {
+    (proof == Proof::Dns && days_left <= RENEW_WARN_DAYS).then(|| Words::new("azworkspace-connect-renew-soon").arg("host", host).arg("days", days_left))
+}
+
+/// The keychain entry of the Cloudflare token of one zone: `azworkspace.cloudflare.zone-token.example.org`. A token that
+/// sees one zone is kept for that zone, beside the account-wide token of the move-DNS flow (`azworkspace.cloudflare.token`).
+#[must_use]
+pub fn zone_token_entry(zone: &str) -> String {
+    format!("azworkspace.cloudflare.zone-token.{}", zone.trim().trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// How the records of the host are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Way {
+    /// The app writes them with a Cloudflare token the person pastes.
+    Cloudflare,
+    /// The app writes them with the saved key of this provider.
+    Provider(ProviderId),
+    /// The person types them at the provider.
+    Manual,
+}
+
+/// Who looks after the DNS of the host, and the way the records are written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// The zone: the host, or the nearest name up the tree with name servers.
+    pub zone: String,
+    pub name_servers: Vec<String>,
+    /// The provider's name as it writes it (`Cloudflare`, `GoDaddy`); `None` when the name servers belong to no provider we know.
+    pub provider: Option<String>,
+    pub way: Way,
+}
+
+/// Finds the zone of `host` and its provider from the NS records. A provider with a writer of its own gets [`Way::Provider`];
+/// one we know without a writer, and an unknown one, get [`Way::Manual`].
+///
+/// # Errors
+///
+/// The host is no host name (`azworkspace-connect-host-invalid`), DNS could not be asked, or no zone was found
+/// (`azworkspace-connect-no-name-servers`).
+pub fn find_provider(dns: &dyn DnsLookup, host: &str) -> Result<Found, Words> {
+    let plan_host = clean_host(host)?;
+    let (zone, name_servers) = find_zone(dns, &plan_host)?.ok_or_else(|| Words::new("azworkspace-connect-no-name-servers").arg("host", &plan_host))?;
+    let (provider, way) = match dns_host(&name_servers) {
+        DnsHost::Known(preset) if preset.id == "cloudflare" => (Some(preset.name.to_string()), Way::Cloudflare),
+        DnsHost::Known(preset) => (Some(preset.name.to_string()), ProviderId::from_slug(preset.id).map_or(Way::Manual, Way::Provider)),
+        DnsHost::Unknown(_) | DnsHost::None => (None, Way::Manual),
+    };
+    Ok(Found { zone, name_servers, provider, way })
+}
+
+/// Step 2 for another provider: the address records through its API with the saved key. Records of somebody else in the way
+/// stop the step unless the plan says replace.
+///
+/// # Errors
+///
+/// A [`Stop`]: the key or the zone is refused (on the Token row), records in the way, or the provider does not answer.
+pub fn provider_records(api: &dyn ProviderApi, plan: &Plan, zone: &str) -> Result<RecordsDone, Stop> {
+    let wanted = Wanted::page(zone, &plan.host, &plan.addresses.iter().map(ToString::to_string).collect::<Vec<_>>());
+    let writer = ProviderWriter { api, replace_conflicts: plan.replace };
+    if !plan.replace {
+        // nothing is written while records of somebody else are in the way: the stop names them first
+        let (_, changes) = writer.plan(&wanted).map_err(|words| Stop::of_provider(Step::Records, words))?;
+        let foreign: Vec<String> = changes.iter().filter_map(|change| if let Change::Conflict(record, _) = change { Some(format!("{} {}", record.kind.label(), record.value)) } else { None }).collect();
+        if !foreign.is_empty() {
+            return Err(Stop::new(Step::Records, Words::new("azworkspace-connect-records-in-the-way").arg("host", &plan.host).arg("records", foreign.join(", ")), ConnectFix::ReplaceRecords));
+        }
+    }
+    let report = writer.write(&wanted).map_err(|words| Stop::of_provider(Step::Records, words))?;
+    if !report.written.conflicts.is_empty() {
+        return Err(Stop::new(Step::Records, Words::new("azworkspace-connect-records-in-the-way").arg("host", &plan.host).arg("records", report.written.conflicts.join(", ")), ConnectFix::ReplaceRecords));
+    }
+    Ok(RecordsDone { created: report.written.created, kept: report.written.kept, deleted: report.written.replaced })
+}
+
+/// Step 1 for another provider: the saved key works and the account holds the zone.
+///
+/// # Errors
+///
+/// A [`Stop`] on the Token row: the key is refused ([`ConnectFix::NewToken`]), the zone is not in the account
+/// ([`ConnectFix::AddZone`]), or the provider does not answer.
+pub fn provider_token(api: &dyn ProviderApi, zone: &str) -> Result<ZoneFound, Stop> {
+    api.check(zone).map_err(|words| Stop::of_provider(Step::Token, words))?;
+    Ok(ZoneFound { id: String::new(), name: zone.to_string() })
+}
+
+/// Step 2 by hand: the rows the person types at the provider, and the same as zone-file text to copy.
+#[must_use]
+pub fn manual_rows(plan: &Plan, zone: &str) -> (Vec<ChecklistRow>, String) {
+    let wanted = Wanted::page(zone, &plan.host, &plan.addresses.iter().map(ToString::to_string).collect::<Vec<_>>());
+    match RowsWriter.write(&wanted) {
+        Ok(report) => match report.handoff {
+            Handoff::CopyRows { rows, zone_text } => (rows, zone_text),
+            Handoff::Nothing | Handoff::OpenLink(_) => (Vec::new(), String::new()),
+        },
+        Err(_) => (Vec::new(), String::new()),
+    }
+}
+
+/// Steps 4 and 5 on the machines: azproxy in the app, a stand-in in the tests and the sample run. A call blocks: only a job
+/// makes it. The token of the DNS proof is handed over in memory and never kept.
+pub trait ConnectBackend: Send + Sync {
+    /// Whether this is the stand-in.
+    fn is_sample(&self) -> bool;
+
+    /// Whether the machines of `serve` already serve a site for `host`.
+    ///
+    /// # Errors
+    ///
+    /// The words of what failed (the machines could not be asked).
+    fn serves(&self, serve: &Serve, host: &str) -> Result<bool, Words>;
+
+    /// Registers the site of `host` on the machines of `serve`, with the content of `points`.
+    ///
+    /// # Errors
+    ///
+    /// The words of what failed.
+    fn register(&self, serve: &Serve, host: &str, points: &Points) -> Result<(), Words>;
+
+    /// Gets the certificate of `host` with `proof`; the DNS proof needs `token`.
+    ///
+    /// # Errors
+    ///
+    /// The words of what failed.
+    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words>;
+
+    /// Keeps the owner key `text` (the text of a key file, as pasted) in the keychain: never a file. Answers [`NO_OWNER_KEY`]
+    /// no more once it worked.
+    ///
+    /// # Errors
+    ///
+    /// The words of what failed (no key, another key is kept already, the keychain refused).
+    fn import_owner_key(&self, text: &Secret) -> Result<(), Words>;
+}
+
+/// What step 4 did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Registration {
+    /// The site was registered.
+    New,
+    /// The machines already served the site: nothing was sent.
+    AlreadyServed,
+}
+
+/// Step 4 through the backend: skipped when the machines already serve the site. When they cannot be asked, the site is
+/// registered (that call says what is wrong).
+///
+/// # Errors
+///
+/// A [`Stop`] on the Registered row ([`Stop::of_backend`]).
+pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points: &Points) -> Result<Registration, Stop> {
+    if matches!(backend.serves(serve, host), Ok(true)) {
+        return Ok(Registration::AlreadyServed);
+    }
+    backend.register(serve, host, points).map(|()| Registration::New).map_err(|words| Stop::of_backend(Step::Registered, words))
+}
+
+/// Step 5 through the backend: the HTTP proof when port 80 was reached; when it fails, or port 80 was not reached, the DNS
+/// proof with `token`. Returns the proof that worked.
+///
+/// # Errors
+///
+/// A [`Stop`] on the Certificate row: [`ConnectFix::ImportKey`] when there is no owner key, [`ConnectFix::UseDnsProof`] when the
+/// DNS proof is needed and there is no token, else [`ConnectFix::TryAgain`].
+pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_reached: bool, token: Option<&Secret>) -> Result<Proof, Stop> {
+    let http_failed = if proof_for(port_80_reached) == Proof::Http {
+        match backend.certificate(serve, host, Proof::Http, None) {
+            Ok(()) => return Ok(Proof::Http),
+            Err(words) if words.key == NO_OWNER_KEY => return Err(Stop::of_backend(Step::Certificate, words)),
+            Err(words) => Some(words),
+        }
+    } else {
+        None
+    };
+    let Some(token) = token else {
+        let words = http_failed.unwrap_or_else(|| Words::new("azworkspace-connect-port-80-closed").arg("host", host));
+        return Err(Stop::new(Step::Certificate, words, ConnectFix::UseDnsProof));
+    };
+    backend.certificate(serve, host, Proof::Dns, Some(token)).map(|()| Proof::Dns).map_err(|words| Stop::of_backend(Step::Certificate, words))
+}
+
+#[cfg(test)]
+#[path = "connect_test.rs"]
+mod tests;

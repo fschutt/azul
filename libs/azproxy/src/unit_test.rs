@@ -84,3 +84,39 @@ fn the_unit_lets_the_service_open_enough_files_for_the_connections_the_settings_
     let service = text.find("[Service]").unwrap();
     assert!(text.find("LimitNOFILE").unwrap() > service, "the line is in the section of the service");
 }
+
+#[test]
+fn a_service_of_the_user_has_every_path_in_the_home_and_a_unit_of_the_user() {
+    let user = Instance::default().in_mode(Mode::User);
+    assert_eq!(
+        (user.binary().as_str(), user.root().as_str(), user.config_path().as_str(), user.unit_path().as_str()),
+        ("$HOME/.local/bin/azproxy", "$HOME/.local/share/azproxy", "$HOME/.config/azproxy/azproxy.conf", "$HOME/.config/systemd/user/azproxy.service")
+    );
+    assert_eq!((user.config_flag().as_str(), user.instance_flag().as_str()), (" --config $HOME/.config/azproxy/azproxy.conf", " --mode user"));
+    assert_eq!((user.systemctl(), user.root_word().as_str(), user.as_line().as_str()), ("systemctl --user", "\"$HOME/.local/share/azproxy\"", "AS=''\n"));
+    assert!(user.privilege().starts_with("SUDO=''; AS=''\n") && user.privilege().contains("XDG_RUNTIME_DIR"));
+    let two = Instance::new(Some("two")).unwrap().in_mode(Mode::User);
+    assert_eq!((two.root().as_str(), two.config_path().as_str(), two.instance_flag().as_str()), ("$HOME/.local/share/azproxy-two", "$HOME/.config/azproxy/azproxy-two.conf", " --instance two --mode user"));
+    let text = unit_text("/home/me/.local/share/azproxy-two", &two).unwrap();
+    for line in ["ExecStart=%h/.local/bin/azproxy serve --config %h/.config/azproxy/azproxy-two.conf --root /home/me/.local/share/azproxy-two", "NoNewPrivileges=true", "SystemCallFilter=@system-service", "WantedBy=default.target"] {
+        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+    }
+    for absent in ["User=", "CAP_NET_BIND_SERVICE", "ProtectSystem", "multi-user.target"] {
+        assert!(!text.contains(absent), "{absent}\n{text}");
+    }
+}
+
+#[test]
+fn the_paths_of_a_service_of_the_system_are_the_ones_azproxy_always_had() {
+    let system = Instance::default();
+    assert_eq!(system.mode(), Mode::System);
+    assert_eq!((system.binary().as_str(), system.unit_path().as_str(), system.config_dir().as_str(), system.systemctl()), (BINARY_PATH, "/etc/systemd/system/azproxy.service", "/etc/azproxy", "$SUDO systemctl"));
+    assert_eq!(system.privilege(), system_privilege("azproxy"));
+    assert_eq!(system.root_word(), "'/var/lib/azproxy'");
+    assert_eq!(system.as_line(), "if [ \"$(id -u)\" = 0 ]; then AS='runuser -u azproxy --'; else AS='sudo -n -u azproxy'; fi\n");
+    assert_eq!(system.journal(), "$SUDO journalctl -u azproxy.service");
+    for word in ["system", "user"] {
+        assert_eq!(Mode::parse(word).unwrap().word(), word);
+    }
+    assert_eq!(Mode::parse("root"), None);
+}

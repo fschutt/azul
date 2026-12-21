@@ -34,7 +34,7 @@ fn add(bench: &Bench, version: u64, page: &str) -> [u8; 32] {
 
 fn info(host: &str, live: Option<u64>) -> SiteInfo {
     let version = |number: u64| VersionRef { version: number, root: format!("{number:064x}") };
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None, publisher: None }
 }
 
 fn down(name: &str, why: &str) -> ProxySites {
@@ -371,7 +371,7 @@ mod remote {
         let dir = TempDir::new("azproxy-sitelist-home");
         let home = Home::new(dir.path().join("home"));
         for name in ["one", "two"] {
-            home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+            home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
         }
         let mut network = azlin_sdt::network::Network::new("main").unwrap();
         network.add("one").unwrap();
@@ -441,6 +441,20 @@ mod remote {
         let empty = Home::new(other.path().join("home"));
         assert_eq!(listing(&none, &empty, &Scope::All, None, NOW).unwrap_err().code, "no-proxies");
         assert!(none.scripts().is_empty());
+    }
+
+    #[test]
+    fn a_line_on_the_standard_error_of_the_server_does_not_spoil_the_list() {
+        // Seen on a server with an older glibc: the loader warns on the standard error and the program runs.
+        let warning = "/usr/local/bin/azproxy: /lib/x86_64-linux-gnu/libc.so.6: weak version `GLIBC_2.39' not found";
+        let json = r#"{"network":null,"proxies":[{"address":"","error":null,"name":"/var/lib/azproxy","reachable":true,"sites":[]}],"sites":[]}"#;
+        assert_eq!(super::super::remote_list::answer_of(0, json, warning).unwrap().len(), 0);
+        let broken = super::super::remote_list::answer_of(0, "", warning).unwrap_err();
+        assert!(broken.message.contains("not a list of sites") && broken.message.contains("GLIBC_2.39"), "{}", broken.message);
+        let failed = super::super::remote_list::answer_of(78, "", "azproxy: the plan file is damaged").unwrap_err();
+        assert!(failed.message.contains("plan file is damaged"), "{}", failed.message);
+        let script = list_script(&Instance::default(), None);
+        assert!(script.contains("--json 2>\"$ERRF\"") && script.contains("AZ-ERR=") && !script.contains("--json 2>&1"), "{script}");
     }
 
     #[test]

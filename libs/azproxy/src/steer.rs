@@ -188,7 +188,7 @@ pub fn status_line(name: &str, network: &str, found: &[IpAddr], servers: &[Seen]
 }
 
 #[cfg(feature = "install")]
-pub use cloudflare_part::{read_token, write_records, Wrote, TOKEN_MAX};
+pub use cloudflare_part::{read_token, write_records, CloudflareProof, Wrote, PROOF_TTL, TOKEN_MAX};
 
 /// The records at the DNS host, through its API: Cloudflare, with a token that comes on the standard input (`--token -`) and lives in
 /// memory only. Only the name of the network is touched, and of its records only the ones azproxy wrote (the comment `azlin`): a
@@ -328,6 +328,50 @@ mod cloudflare_part {
         out.deleted = here.iter().filter(|record| record.is_ours()).map(shown).collect();
         out.foreign = here.iter().filter(|record| !record.is_ours()).map(shown).collect();
         Ok(out)
+    }
+
+    /// The seconds a record of the proof lives in the caches of resolvers: the least that Cloudflare takes.
+    pub const PROOF_TTL: u32 = 60;
+
+    /// The proof `dns-01` at Cloudflare (`cert HOST --acme --dns-01 cloudflare --token -`): the text record `_acme-challenge.HOST` is
+    /// added beside whatever stands at that name, with the comment `azlin`, and the cleanup deletes that one record again. Nothing
+    /// else of the zone is touched. The token lives in memory only.
+    pub struct CloudflareProof<'a> {
+        transport: &'a dyn Transport,
+        endpoints: Endpoints,
+        token: Secret,
+    }
+
+    impl<'a> CloudflareProof<'a> {
+        #[must_use]
+        pub fn new(transport: &'a dyn Transport, endpoints: Endpoints, token: Secret) -> CloudflareProof<'a> {
+            CloudflareProof { transport, endpoints, token }
+        }
+
+        /// The client and the id of the zone that holds `host`.
+        fn zone(&self, host: &str) -> Result<(Cloudflare<'a>, String), Failure> {
+            let cloudflare = Cloudflare::new(self.transport, self.token.clone(), self.endpoints.clone(), WorkspaceLimits::default());
+            let zone = cloudflare.find_zone(host).map_err(|words| failure(&words, host))?.ok_or_else(|| Failure::new(exit::REFUSED, "dns-no-zone", format!("no zone that this token sees at Cloudflare holds {host}")))?;
+            Ok((cloudflare, zone.id))
+        }
+    }
+
+    impl crate::acme::DnsHook for CloudflareProof<'_> {
+        fn present(&mut self, host: &str, value: &str) -> Result<(), Failure> {
+            let (cloudflare, zone) = self.zone(host)?;
+            cloudflare.add_txt(&zone, &crate::acme::record_name(host), value, PROOF_TTL).map_err(|words| failure(&words, host))
+        }
+
+        fn cleanup(&mut self, host: &str, value: &str) -> Result<(), Failure> {
+            let (cloudflare, zone) = self.zone(host)?;
+            let name = crate::acme::record_name(host);
+            let records = cloudflare.records(&zone).map_err(|words| failure(&words, host))?;
+            let ours: Vec<String> = records.into_iter().filter(|record| record.name == name && record.kind == "TXT" && record.is_ours() && azworkspace_core::cloudflare::txt_text(&record.content) == value).map(|record| record.id).collect();
+            if ours.is_empty() {
+                return Ok(());
+            }
+            cloudflare.delete_records(&zone, &ours).map_err(|words| failure(&words, host))
+        }
     }
 }
 

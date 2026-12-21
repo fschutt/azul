@@ -18,7 +18,7 @@ use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::pack::{self as sdt, FixedLedger};
 use azul_crypto::Rng;
 
-use crate::{home::Home, limits::Limits, packager, store::valid_site_name};
+use crate::{home::Home, limits::Limits, packager};
 
 pub use crate::packager::{Built, FolderRequest as PackRequest};
 
@@ -32,14 +32,6 @@ pub use crate::packager::{Built, FolderRequest as PackRequest};
 /// disk; (78) for a key file that is damaged.
 pub fn pack(home: &Home, request: &PackRequest<'_>, rng: &mut dyn Rng) -> Result<Built, Failure> {
     packager::package_folder(home, request, &Limits::default().sdt, rng)
-}
-
-fn site_of(site: &str) -> Result<&str, Failure> {
-    if valid_site_name(site) {
-        Ok(site)
-    } else {
-        Err(Failure::usage(format!("{site:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")))
-    }
 }
 
 /// The host name of the site that `azproxy serve --file` serves.
@@ -87,7 +79,7 @@ mod remote_pages {
     use azul_crypto::Rng;
     use azworkspace_core::ssh::SshTransport;
 
-    use super::{site_of, Path};
+    use super::Path;
     use crate::{
         builds,
         home::Home,
@@ -96,7 +88,16 @@ mod remote_pages {
         networks,
         push as pushing,
         records::{self, Body, PageState},
+        store::valid_site_name,
     };
+
+    fn site_of(site: &str) -> Result<&str, Failure> {
+        if valid_site_name(site) {
+            Ok(site)
+        } else {
+            Err(Failure::usage(format!("{site:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")))
+        }
+    }
 
     /// What one proxy did.
     #[derive(Clone, Debug, PartialEq, Eq)]

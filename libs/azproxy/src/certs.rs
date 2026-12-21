@@ -386,8 +386,8 @@ pub(crate) mod remote_cert {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, picked_site, privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
-        unit::{Instance, BINARY_PATH},
+        remote::{pick, picked_site, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+        unit::Instance,
     };
 
     /// The seconds the script waits for the proxy to take the certificate: its look is every `poll-seconds` (the
@@ -409,10 +409,10 @@ pub(crate) mod remote_cert {
                 break word;
             }
         };
-        let (root, user, config) = (instance.root(), instance.user(), instance.config_flag());
+        let (root, config) = (instance.root(), instance.config_flag());
         let chosen = site_fragment(site)?;
         Ok(format!(
-            "set -eu\n{privilege}ROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
+            "set -eu\n{privilege}ROOT={root}\nBIN={binary}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
              if ! \"$BIN\" cert-check --site \"$SITE\" < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
              az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
              az_put 0600 \"$ROOT/sites/$SITE/tls/bundle.pem\" < \"$TMP/bundle\"\n\
@@ -425,7 +425,8 @@ pub(crate) mod remote_cert {
              echo 'AZ-STATE=changed'\n",
             newline = if text.ends_with('\n') { "" } else { "\n" },
             tries = TAKE_SECONDS / 2,
-            privilege = privilege_line(&user),
+            privilege = instance.privilege(),
+            binary = instance.binary(),
         ))
     }
 

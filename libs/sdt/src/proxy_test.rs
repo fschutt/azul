@@ -256,6 +256,18 @@ fn an_instance_is_a_short_plain_name_and_a_record_may_carry_it_last() {
 }
 
 #[test]
+fn a_record_that_azproxy_writes_with_a_peer_port_and_a_mode_is_read() {
+    let text = format!("{}instance two\npeer-port 8080\nmode user\n", record(None, None));
+    assert_eq!(read_target("web", &text).unwrap().instance.as_deref(), Some("two"));
+    assert!(read_target("web", &format!("{}peer-port 8080\n", record(None, None))).is_ok());
+    assert!(read_target("web", &format!("{}mode user\n", record(None, None))).is_ok());
+    for (line, what) in [("peer-port 80", "bad peer-port"), ("peer-port 0", "bad peer-port"), ("mode root", "bad mode"), ("mode system", "bad mode")] {
+        let error = read_target("web", &format!("{}{line}\n", record(None, None))).unwrap_err();
+        assert!(error.detail.contains(what), "{line}: {}", error.detail);
+    }
+}
+
+#[test]
 fn the_site_id_of_a_host_is_made_once_and_kept_whatever_proxy_serves_it() {
     let dir = TempDir::new("sdt-proxy");
     let first = host_site_id(dir.path(), "docs.example.org", &mut SeqRng::counting(1, 16)).unwrap();

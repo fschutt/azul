@@ -263,6 +263,9 @@ impl Adopter<'_> {
             return Ok(done);
         }
         let site = put_in_place(&partial, &target, &self.limits)?;
+        // The signed file stays beside its version: a peer of the network that was off asks for it (`crate::catchup`) and checks it as
+        // a push is checked.
+        crate::catchup::keep_signed(part, &target);
         if pinned.is_none() {
             save_publisher(self.store, &file.sig.publisher)?;
         }

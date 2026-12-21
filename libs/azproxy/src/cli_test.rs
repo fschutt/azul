@@ -10,7 +10,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn env(dir: &TempDir) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, cloudflare_api: None }
 }
 
 fn go(env: &Env, line: &str) -> (i32, String, String) {
@@ -309,7 +309,7 @@ fn a_file_of_the_old_form_becomes_the_zip_form_with_the_next_version() {
     go(&env, &format!("keygen --root {}", root.display()));
     let bridge = Store::new(&root).bridge_key().unwrap();
     let home = Home::new(env.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     let site = dir.path().join("site");
     std::fs::create_dir_all(&site).unwrap();
@@ -588,7 +588,7 @@ fn list_says_there_is_nothing_or_one_line_for_each_proxy() {
     assert_eq!(code, 0);
     assert!(out.starts_with("no proxies yet"), "{out}");
     let home = Home::new(env.home.clone().unwrap());
-    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: Some("a.sdt".to_string()), drive: None, publisher: None, instance: None }).unwrap();
+    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: Some("a.sdt".to_string()), drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let (_, out, _) = go(&env, "list");
     assert_eq!(out, "web              u@example.org:22  http://example.org:8080/  follows a.sdt\nNext: azproxy status\n");
     assert_eq!(go(&Env { home: None, ..env.clone() }, "list").0, 78);
@@ -757,7 +757,7 @@ mod cert_acme {
         let dir = TempDir::new("azproxy-cli");
         let env = env(&dir);
         let root = dir.path().join("lib");
-        for flag in ["--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--network main"] {
+        for flag in ["--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--dns-01 cloudflare", "--token -", "--network main"] {
             let (code, out, err) = go(&env, &format!("cert --root {} --cert /nonexistent --key /nonexistent {flag}", root.display()));
             let name = flag.split(' ').next().unwrap();
             assert_eq!(code, 64, "{flag}: {err}");
@@ -782,6 +782,10 @@ mod cert_acme {
             ("cert example.test --acme --network main --site other.test".to_string(), "the host is example.test and --site says other.test"),
             ("cert example.test --acme --network main --dns-wait 5".to_string(), "--dns-wait goes with --dns-hook"),
             ("cert example.test --acme --network main --dns-hook-env TOKEN".to_string(), "--dns-hook-env goes with --dns-hook"),
+            ("cert example.test --acme --network main --dns-01 cloudflare --dns-hook-env TOKEN".to_string(), "--dns-hook-env goes with --dns-hook"),
+            ("cert example.test --acme --network main --token -".to_string(), "--token goes with --dns-01 cloudflare"),
+            ("cert example.test --acme --network main --dns-hook ./hook.sh --dns-01 cloudflare".to_string(), "give --dns-hook or --dns-01, not both"),
+            ("cert example.test --acme --network main --dns-01 route53 --token -".to_string(), "--dns-01 takes cloudflare, not route53"),
             ("cert example.test --acme --network main --dns-hook hook.sh".to_string(), "not looked up in PATH"),
             ("cert example.test --acme --network main --dns-hook ./hook.sh --dns-hook-env AZPROXY_NO_SUCH_VARIABLE_7".to_string(), "no variable AZPROXY_NO_SUCH_VARIABLE_7"),
             ("cert example.test --acme --network main --wait 0".to_string(), "--wait is from 1 to"),
@@ -791,6 +795,19 @@ mod cert_acme {
             let (code, out, err) = go(&env, &line);
             assert_eq!(code, 64, "{line}: {err}");
             assert!(out.is_empty() && err.starts_with("azproxy: ") && err.contains(says), "{line}: {out:?} {err:?}");
+        }
+        // The token is read by the build for the owner's computer only; the build for a server says it has no such part.
+        for (line, says) in [
+            ("cert example.test --acme --network main --dns-01 cloudflare", "--dns-01 cloudflare needs the token of the zone"),
+            ("cert example.test --acme --network main --dns-01 cloudflare --token -", "no standard input to read"),
+        ] {
+            let (code, out, err) = go(&env, line);
+            if cfg!(feature = "install") {
+                assert_eq!(code, 64, "{line}: {err}");
+                assert!(out.is_empty() && err.contains(says), "{line}: {out:?} {err:?}");
+            } else {
+                assert!(code != 0 && err.contains("has no ssh part"), "{line}: {err}");
+            }
         }
         assert!(!dir.path().join("home").join("acme").exists(), "no account key was made");
     }
@@ -1031,7 +1048,7 @@ fn signed_records_for_a_file_ask_nothing_send_nothing_and_name_the_proxy_by_its_
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let home = Home::new(dir.path().join("home"));
-    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let (_, public, _) = go(&env, "control-key");
     let file = dir.path().join("records.txt");
     let (code, out, err) = go(&env, &format!("site remove a.example.org --proxy web --out {}", file.display()));
@@ -1061,7 +1078,7 @@ fn valid_days_gives_the_records_an_end_and_says_that_only_proxies_of_this_versio
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let home = Home::new(dir.path().join("home"));
-    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let (_, public, _) = go(&env, "control-key");
     let public = public_from_text(&public).unwrap();
     let plain = dir.path().join("plain.txt");
@@ -1291,7 +1308,7 @@ fn list_json_has_a_row_for_each_proxy_and_the_networks_it_is_in() {
     assert_eq!(code, 0);
     assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap(), serde_json::json!({ "machines": [] }));
     let home = Home::new(env.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     assert_eq!(go(&env, "network create main web").0, 0);
     let json: serde_json::Value = serde_json::from_str(&go(&env, "list --json").1).unwrap();
@@ -1319,7 +1336,7 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
     assert_eq!(go(&env, "remove nope --yes").0, 2);
     assert_eq!(go(&env, "update").0, 2, "no proxy to update");
     let home = Home::new(env.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     assert_eq!(go(&env, "network create main web").0, 0);
     // Without --yes and without anybody to answer, nothing is changed; the question names the network the server leaves.
@@ -1442,7 +1459,7 @@ fn remove_uninstall_needs_the_server_and_cannot_be_forgotten_at_once() {
     assert_eq!(code, 64);
     assert!(err.contains("--uninstall deletes on the server"), "{err}");
     let home = Home::new(env.home.clone().unwrap());
-    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     // The question names what is deleted, and without an answer nothing happens.
     let parsed = args::parse(help::find("remove").unwrap(), &words("web --uninstall")).unwrap();
@@ -1530,7 +1547,7 @@ fn deploy_bench(dir: &TempDir, env: &Env, networks: &[&str]) -> (Home, PathBuf) 
     go(env, &format!("keygen --root {}", root.display()));
     let bridge = Store::new(&root).bridge_key().unwrap();
     let home = Home::new(env.home.clone().unwrap());
-    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     for name in networks {
         let mut network = azlin_sdt::network::Network::new(name).unwrap();
         network.add("web").unwrap();
@@ -1907,7 +1924,7 @@ mod deploy_acme {
     }
 
     fn record(name: &str, login: &str) -> ProxyRecord {
-        ProxyRecord { name: name.to_string(), login: login.to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
+        ProxyRecord { name: name.to_string(), login: login.to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
     }
 
     /// The deploy of version 7 of `host` to the proxy `web1` (installed on a login that is an address), with the flags `line`.
@@ -2098,13 +2115,19 @@ fn the_dns_token_comes_on_the_standard_input_and_is_checked_before_anything_is_d
     assert!(err.contains("--token takes - only") && !err.contains("tok-very"), "{err}");
     let (code, _, err) = go(&plain, "install --ssh root@203.0.113.7 --network main --token -");
     assert_eq!(code, 64, "{err}");
-    let with = Env { stdin: Some(token_in), ..plain.clone() };
+    let with = Env { stdin: Some(Input::new(token_in)), ..plain.clone() };
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --token -");
     assert_eq!(code, 64);
     assert!(err.contains("give --network NAME"), "{err}");
     let (code, _, err) = go(&with, "install --ssh root@203.0.113.7 --network main --token -");
     assert_eq!(code, 64);
     assert!(err.contains("has no DNS name yet"), "{err}");
+    // A program that calls run itself (AzWorkspace) hands over the token it holds in memory: no file, no argument, no variable.
+    let held = b"tok-in-memory\n".to_vec();
+    let memory = Env { stdin: Some(Input::new(move |cap| Ok(held.iter().copied().take(cap).collect()))), ..plain.clone() };
+    let (code, _, err) = go(&memory, "install --ssh root@203.0.113.7 --network main --token -");
+    assert_eq!(code, 64);
+    assert!(err.contains("has no DNS name yet") && !err.contains("tok-in-memory"), "{err}");
     let (code, _, err) = go(&with, "remove web --token -");
     assert_eq!(code, 64);
     assert!(err.contains("give --yes") && !err.contains("tok-very"), "{err}");
@@ -2179,4 +2202,17 @@ fn the_flag_of_the_key_exchange_is_taken_by_every_verb_wherever_it_stands() {
     assert_eq!(out, go(&env, "list").1);
     assert_eq!(go(&env, "--allow-classical-kex list").0, plain);
     assert!(help::all().contains("--allow-classical-kex"));
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn check_names_the_site_it_needs_and_the_network_it_cannot_guess() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(run(&words("check"), &env, &mut out, &mut err), 64);
+    assert!(String::from_utf8_lossy(&err).contains("azproxy check --site HOST"), "{}", String::from_utf8_lossy(&err));
+    let mut err = Vec::new();
+    assert_eq!(run(&words("check --site pages.test"), &env, &mut out, &mut err), 64);
+    assert!(String::from_utf8_lossy(&err).contains("there is no network yet"), "{}", String::from_utf8_lossy(&err));
 }

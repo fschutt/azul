@@ -940,6 +940,8 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-workspace-core",
+ "azul-dll",
+ "mimalloc",
  "rustls",
  "rustls-rustcrypto-azul",
  "serde_json",
@@ -2304,6 +2306,7 @@ name = "azlin-workspace"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit",
+ "azlin-azproxy",
  "azlin-deliver",
  "azlin-start-mode",
  "azlin-storage",

@@ -160,11 +160,14 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app
     } else {
         change(model, f, app, "azworkspace-pages-pause", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: true }))
     };
-    rows.push(controls(vec![
-        change(model, f, app, "azworkspace-pages-rename", "workspace-page-rename", act(PagesAct::Sheet(PageSheet::Rename { id: id.to_string() }))),
-        pause,
-        change(model, f, app, "azworkspace-pages-remove", "workspace-page-remove", act(PagesAct::Sheet(PageSheet::Remove { id: id.to_string() }))),
-    ]));
+    let mut actions = Vec::new();
+    if page.mode == PageMode::Proxy {
+        actions.push(crate::ws_connect_ui::card_button(model, f, app, id));
+    }
+    actions.push(change(model, f, app, "azworkspace-pages-rename", "workspace-page-rename", act(PagesAct::Sheet(PageSheet::Rename { id: id.to_string() }))));
+    actions.push(pause);
+    actions.push(change(model, f, app, "azworkspace-pages-remove", "workspace-page-remove", act(PagesAct::Sheet(PageSheet::Remove { id: id.to_string() }))));
+    rows.push(controls(actions));
     card("workspace-page-detail", rows)
 }
 

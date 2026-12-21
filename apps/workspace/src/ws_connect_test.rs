@@ -1,0 +1,493 @@
+//! "Connect" of a page in the window: the shop of the scenes (`shop.example.com`, the network `main` of two servers), the
+//! Cloudflare simulator with zone-scoped tokens, a static DNS and the stand-in of azproxy. No real token, no network.
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use azul::prelude::*;
+use azul_storage::keyring::{CountingKeyring, GatedKeyring, KeyringGate, KeyringStore};
+use azworkspace_core::{
+    connect::{zone_token_entry, ConnectFix, Proof, Step, Way},
+    connect_fake::FakeConnect,
+    dns::{DnsLookup, Kind, StaticDns},
+    limits::Limits,
+    providers::{ProviderId, SavedKey},
+    words::Outcome,
+};
+use azworkspace_testbeds::{
+    cloudflare_sim::{CloudflareSim, Token},
+    net::VirtualNet,
+};
+
+use super::*;
+use crate::{
+    has_id,
+    ws::{Services, Sheet, Ws},
+    ws_actions::Act,
+    ws_e2e::press,
+    ws_fakes::{CASE_SHOP_HOST, CASE_SHOP_ZONE, SHOP_ADDRESSES},
+};
+
+const TOKEN: &str = "zone-token-example-com-test-000000000";
+
+/// A DNS whose answers a test changes while the flow runs.
+struct SwitchDns(Mutex<StaticDns>);
+
+impl SwitchDns {
+    fn answering(addresses: &[&str]) -> Arc<SwitchDns> {
+        let dns = StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["anna.ns.cloudflare.com", "bob.ns.cloudflare.com"]).with(CASE_SHOP_HOST, Kind::A, addresses);
+        Arc::new(SwitchDns(Mutex::new(dns)))
+    }
+
+    fn answer(&self, addresses: &[&str]) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set(CASE_SHOP_HOST, Kind::A, addresses);
+    }
+}
+
+impl DnsLookup for SwitchDns {
+    fn lookup(&self, name: &str, kind: Kind) -> Outcome<Vec<String>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lookup(name, kind)
+    }
+}
+
+/// The Cloudflare account of the tests: the zone of the shop, a token for it alone, and the tokens that go wrong.
+struct Cf {
+    net: VirtualNet,
+    sim: CloudflareSim,
+    zone: String,
+}
+
+fn cloudflare() -> Cf {
+    let sim = CloudflareSim::new();
+    let zone = sim.add_zone(CASE_SHOP_ZONE, "active");
+    let _other = sim.add_zone("other.example", "active");
+    sim.add_zone_token(TOKEN, &[CASE_SHOP_ZONE], true);
+    sim.add_zone_token("token-of-another-zone", &["other.example"], true);
+    sim.add_zone_token("token-without-dns-edit", &[CASE_SHOP_ZONE], false);
+    sim.add_token_with(Token { value: "token-that-was-rolled".to_string(), status: "disabled".to_string(), can_read: true, can_edit: true });
+    let net = VirtualNet::new();
+    net.add("api.cloudflare.com", Arc::new(sim.clone()));
+    Cf { net, sim, zone }
+}
+
+/// The shop of the scenes with the world of a test: the account, the DNS, the stand-in of azproxy.
+fn shop_with(cf: &Cf, dns: Arc<dyn DnsLookup>, fake: &FakeConnect) -> (Ws, String) {
+    let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), azworkspace_core::admin_model::Workspace::default(), Limits::default(), Services::sample(), None);
+    crate::ws_e2e::scene(&mut ws, "page-connect-card").expect("the shop");
+    ws.services.http = Arc::new(cf.net.clone());
+    ws.services.connect_dns = dns;
+    ws.services.backends.connect = Arc::new(fake.clone());
+    let page = ws.pages_ui.page.clone().expect("the shop is open");
+    (ws, page)
+}
+
+fn shop() -> (Ws, String, Cf, FakeConnect) {
+    let cf = cloudflare();
+    let fake = FakeConnect::new();
+    let (ws, page) = shop_with(&cf, SwitchDns::answering(&SHOP_ADDRESSES), &fake);
+    (ws, page, cf, fake)
+}
+
+fn go(ws: &mut Ws, act: ConnectAct) {
+    press(ws, Act::PageConnect(act));
+}
+
+/// Card, host, provider, token, servers and source, as the person goes through them; "Connect" is not pressed yet.
+fn fill(ws: &mut Ws, page: &str, token: &str) {
+    go(ws, ConnectAct::Open { page: page.to_string() });
+    go(ws, ConnectAct::Find);
+    go(ws, ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() }));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Token), token);
+    go(ws, ConnectAct::Go(ConnectSheet::Target { page: page.to_string() }));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Source), "~/Sites/shop");
+}
+
+fn rows(ws: &Ws) -> Vec<&'static str> {
+    ws.connect_ui
+        .rows
+        .iter()
+        .map(|row| match row {
+            Row::Waiting => "waiting",
+            Row::Running => "running",
+            Row::Done => "done",
+            Row::Skipped => "skipped",
+            Row::Failed(_) => "failed",
+        })
+        .collect()
+}
+
+fn stop_at(ws: &Ws, step: Step) -> Stop {
+    match &ws.connect_ui.rows[index(step)] {
+        Row::Failed(stop) => stop.clone(),
+        other => panic!("{step:?} is {other:?}"),
+    }
+}
+
+fn show(ws: &Ws, which: &ConnectSheet) -> (&'static str, Dom) {
+    crate::ws_host_connect::sheet(ws, &RefAny::new(()), which)
+}
+
+fn open_sheet(ws: &Ws) -> ConnectSheet {
+    match &ws.sheet {
+        Sheet::PageConnect(sheet) => sheet.clone(),
+        other => panic!("no sheet of Connect: {other:?}"),
+    }
+}
+
+#[test]
+fn the_card_has_the_button_and_it_opens_the_host_of_the_page() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    let card = crate::ws_pages_ui::page_card(&ws.workspace, &ws.deploy_ui, &crate::screen::Stage::new("").facts(), &RefAny::new(()), &page);
+    assert!(has_id(&card, "workspace-page-connect"));
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    assert_eq!(ws.sheet, Sheet::PageConnect(ConnectSheet::Domain { page: page.clone() }));
+    assert_eq!(ws.connect_ui.drafts.host, CASE_SHOP_HOST);
+    go(&mut ws, ConnectAct::Find);
+    let found = ws.connect_ui.found.clone().expect("found");
+    assert_eq!((found.zone.as_str(), found.way, found.provider.as_deref()), (CASE_SHOP_ZONE, Way::Cloudflare, Some("Cloudflare")));
+    let (title, dom) = show(&ws, &open_sheet(&ws));
+    assert_eq!(title, "azworkspace-pageconnect-title-domain");
+    assert!(has_id(&dom, "workspace-connect-host") && has_id(&dom, "workspace-connect-provider") && has_id(&dom, "workspace-connect-next"));
+}
+
+#[test]
+fn a_member_who_may_not_change_the_pages_gets_no_sheet() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+    go(&mut ws, ConnectAct::Open { page });
+    assert!(!matches!(ws.sheet, Sheet::PageConnect(_)));
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pages-not-allowed"));
+}
+
+#[test]
+fn every_row_is_green_on_the_way_of_a_zone_token() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, cf, fake) = shop();
+    fill(&mut ws, &page, TOKEN);
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-target-0") && has_id(&dom, "workspace-connect-source") && has_id(&dom, "workspace-connect-start"));
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(ws.connect_ui.proof, Some(Proof::Http));
+    assert_eq!(ws.sheet, Sheet::PageConnect(ConnectSheet::Progress { page }));
+    let mut written: Vec<String> = cf.sim.records(&cf.zone).into_iter().filter(|(kind, name, ..)| kind == "A" && name == CASE_SHOP_HOST).map(|(_, _, content, ..)| content).collect();
+    written.sort();
+    assert_eq!(written, SHOP_ADDRESSES);
+    assert_eq!(fake.calls(), ["register shop.example.com --network main", "certificate shop.example.com http"]);
+    let (title, dom) = show(&ws, &open_sheet(&ws));
+    assert_eq!(title, "azworkspace-pageconnect-title-progress");
+    for slug in ["token", "records", "resolves", "registered", "certificate"] {
+        assert!(has_id(&dom, &format!("workspace-connect-row-{slug}")), "{slug}");
+        assert!(!has_id(&dom, &format!("workspace-connect-fix-{slug}")), "{slug}");
+    }
+}
+
+#[test]
+fn a_token_that_is_not_active_is_red_with_a_new_token() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    fill(&mut ws, &page, "token-that-was-rolled");
+    go(&mut ws, ConnectAct::Start);
+    let stop = stop_at(&ws, Step::Token);
+    assert_eq!(stop.fix, ConnectFix::NewToken);
+    assert_eq!(rows(&ws), ["failed", "waiting", "waiting", "waiting", "waiting"]);
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-fix-token") && has_id(&dom, "workspace-connect-again-token") && has_id(&dom, "workspace-connect-new-token"));
+}
+
+#[test]
+fn a_token_of_another_zone_is_red_on_the_token_row() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    fill(&mut ws, &page, "token-of-another-zone");
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(stop_at(&ws, Step::Token).fix, ConnectFix::AddZone);
+}
+
+#[test]
+fn a_token_without_dns_edit_is_red_on_the_token_row_and_nothing_is_written() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, cf, _) = shop();
+    fill(&mut ws, &page, "token-without-dns-edit");
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(stop_at(&ws, Step::Token).fix, ConnectFix::TokenPermission);
+    assert_eq!(rows(&ws)[1], "waiting");
+    assert!(cf.sim.records(&cf.zone).is_empty());
+    // a new token, and Try again from the token
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Credentials { page: page.clone() }));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Token), TOKEN);
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Target { page }));
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+}
+
+#[test]
+fn records_in_the_way_go_after_replace() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, cf, _) = shop();
+    cf.sim.put_record(&cf.zone, "A", CASE_SHOP_HOST, "203.0.113.80", None, None);
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    let stop = stop_at(&ws, Step::Records);
+    assert_eq!(stop.fix, ConnectFix::ReplaceRecords);
+    assert!(stop.words.get("records").unwrap_or_default().contains("203.0.113.80"));
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-replace") && has_id(&dom, "workspace-connect-fix-records"));
+    go(&mut ws, ConnectAct::Replace);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert!(!cf.sim.records(&cf.zone).iter().any(|(_, _, content, ..)| content == "203.0.113.80"));
+}
+
+#[test]
+fn dns_that_does_not_answer_yet_is_asked_again_by_the_timer() {
+    let _words = crate::l10n::in_english();
+    let cf = cloudflare();
+    let fake = FakeConnect::new();
+    let dns = SwitchDns::answering(&[]);
+    let (mut ws, page) = shop_with(&cf, dns.clone(), &fake);
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done", "done", "running", "waiting", "waiting"]);
+    let at = ws.connect_ui.next_at.expect("asked again later");
+    assert_eq!(crate::ws_host_connect::due(&ws, at - 1), None);
+    assert_eq!(crate::ws_host_connect::due(&ws, at), Some(ConnectAct::Poll));
+    // the records arrive; the timer's second comes
+    dns.answer(&SHOP_ADDRESSES);
+    ws.connect_ui.next_at = Some(0);
+    go(&mut ws, ConnectAct::Poll);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(ws.connect_ui.next_at, None);
+}
+
+#[test]
+fn an_orange_cloud_is_red_on_the_resolves_row() {
+    let _words = crate::l10n::in_english();
+    let cf = cloudflare();
+    let (mut ws, page) = shop_with(&cf, SwitchDns::answering(&["104.16.10.20"]), &FakeConnect::new());
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    let stop = stop_at(&ws, Step::Resolves);
+    assert_eq!((stop.fix, stop.words.key.as_str()), (ConnectFix::ReplaceRecords, "azworkspace-connect-orange-cloud"));
+}
+
+#[test]
+fn a_failed_http_proof_falls_back_to_the_dns_proof_with_the_token_in_memory() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, fake) = shop();
+    fake.fail_http_proof();
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(ws.connect_ui.proof, Some(Proof::Dns));
+    assert_eq!(fake.calls().last().map(String::as_str), Some("certificate shop.example.com dns token"));
+    assert!(fake.calls().iter().all(|line| !line.contains(TOKEN)));
+    assert!(!format!("{:?}", ws.connect_ui).contains(TOKEN), "no Debug output holds the token");
+}
+
+#[test]
+fn a_registration_that_fails_once_is_green_after_try_again() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, fake) = shop();
+    fake.fail_register_once();
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done", "done", "done", "failed", "waiting"]);
+    assert_eq!(stop_at(&ws, Step::Registered).fix, ConnectFix::TryAgain);
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-fix-registered") && has_id(&dom, "workspace-connect-again-registered"));
+    go(&mut ws, ConnectAct::Again(Step::Registered));
+    assert_eq!(rows(&ws), ["done"; 5]);
+}
+
+#[test]
+fn the_records_by_hand_are_shown_and_dns_decides() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, cf, _) = shop();
+    fill(&mut ws, &page, "");
+    go(&mut ws, ConnectAct::Way(Way::Manual));
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["skipped", "skipped", "done", "done", "done"]);
+    assert!(cf.sim.records(&cf.zone).is_empty(), "nothing was written by the app");
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-rows") && has_id(&dom, "workspace-connect-copy"));
+    let (rows, text) = manual(&ws.connect_ui).expect("the rows");
+    assert_eq!(rows.len(), 2);
+    assert!(SHOP_ADDRESSES.iter().all(|address| text.contains(address)));
+}
+
+#[test]
+fn every_sheet_has_a_name_and_a_title() {
+    let _words = crate::l10n::in_english();
+    let (ws, page, _, _) = shop();
+    for (which, name_of, title) in [
+        (ConnectSheet::Domain { page: page.clone() }, "page-connect-domain", "azworkspace-pageconnect-title-domain"),
+        (ConnectSheet::Credentials { page: page.clone() }, "page-connect-credentials", "azworkspace-pageconnect-title-credentials"),
+        (ConnectSheet::Target { page: page.clone() }, "page-connect-target", "azworkspace-pageconnect-title-target"),
+        (ConnectSheet::Progress { page: page.clone() }, "page-connect-progress", "azworkspace-pageconnect-title-progress"),
+    ] {
+        assert_eq!(name(&which), name_of);
+        assert_eq!(show(&ws, &which).0, title);
+    }
+}
+
+// ---- the keychain ----
+
+/// A closed gate over a keyring that counts, as at the start of the app (not a sample run).
+fn behind_a_gate(ws: &mut Ws) -> Arc<CountingKeyring> {
+    let counting = Arc::new(CountingKeyring::new());
+    let gate = KeyringGate::closed();
+    let person: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(counting.clone(), gate.clone()).opening_for("a workspace action"));
+    let timer: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(counting.clone(), gate.clone()));
+    ws.services = Services { sample_dns: None, keyring: person, timer_keyring: timer, gate, ..ws.services.clone() };
+    counting
+}
+
+/// The shop behind a closed gate over a keyring that counts.
+fn closed_shop() -> (Ws, String, Arc<CountingKeyring>) {
+    let cf = cloudflare();
+    let (mut ws, page) = shop_with(&cf, SwitchDns::answering(&SHOP_ADDRESSES), &FakeConnect::new());
+    let counting = behind_a_gate(&mut ws);
+    (ws, page, counting)
+}
+
+#[test]
+fn the_keychain_is_untouched_until_the_flow_runs_and_the_token_is_kept_for_its_zone() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, counting) = closed_shop();
+    assert_eq!(counting.operations(), 0, "the start reads nothing");
+    fill(&mut ws, &page, TOKEN);
+    assert_eq!(counting.operations(), 0, "the sheets before Connect read nothing");
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(counting.names(), [zone_token_entry(CASE_SHOP_ZONE)]);
+    assert_eq!(counting.counts(), (0, 1, 0), "one write, no read: the token was typed");
+    // closing forgets the token; the next flow reads it from the entry of the zone
+    ws.close_sheet();
+    assert!(ws.connect_ui.token.is_none() && ws.connect_ui.drafts.token.is_empty());
+    fill(&mut ws, &page, "");
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(counting.counts(), (1, 1, 0));
+}
+
+#[test]
+fn the_timer_never_reaches_the_keychain() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, counting) = closed_shop();
+    let dns = SwitchDns::answering(&[]);
+    ws.services.connect_dns = dns.clone();
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    let before = counting.operations();
+    ws.connect_ui.next_at = Some(0);
+    go(&mut ws, ConnectAct::Poll);
+    assert_eq!(counting.operations(), before, "asking DNS again reads no credential");
+}
+
+#[test]
+fn a_provider_key_is_pasted_saved_and_kept_in_the_keychain() {
+    let _words = crate::l10n::in_english();
+    let cf = cloudflare();
+    let dns = StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["hydrogen.ns.hetzner.com", "oxygen.ns.hetzner.com"]).with(CASE_SHOP_HOST, Kind::A, &SHOP_ADDRESSES);
+    let (mut ws, page) = shop_with(&cf, Arc::new(dns), &FakeConnect::new());
+    let counting = behind_a_gate(&mut ws);
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    assert_eq!(counting.operations(), 0);
+    go(&mut ws, ConnectAct::Find);
+    assert_eq!(ws.connect_ui.way(), Some(Way::Provider(ProviderId::Hetzner)));
+    assert!(!ws.connect_ui.key_saved);
+    assert_eq!(counting.counts(), (1, 0, 0), "Find asked whether a key is there");
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Credentials { page: page.clone() }));
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-provider-key-field") && has_id(&dom, "workspace-connect-save-key"));
+    assert!(!has_id(&dom, "workspace-connect-provider-key"));
+    // Save with nothing pasted keeps nothing
+    go(&mut ws, ConnectAct::SaveKey);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pageconnect-provider-key-empty"));
+    assert!(counting.names().is_empty());
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::ProviderKey), "  hetzner-dns-token-0000  ");
+    go(&mut ws, ConnectAct::SaveKey);
+    assert!(ws.connect_ui.key_saved);
+    assert!(ws.connect_ui.drafts.provider_key.is_empty(), "the pasted text is wiped");
+    assert_eq!(counting.names(), [ProviderId::Hetzner.entry_name()]);
+    let kept = SavedKey::load(ProviderId::Hetzner, counting.as_ref()).expect("readable").expect("kept");
+    assert_eq!(kept.get("token"), Some("hetzner-dns-token-0000"));
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(!has_id(&dom, "workspace-connect-provider-key-field") && has_id(&dom, "workspace-connect-provider-key"));
+}
+
+#[test]
+fn a_pasted_key_of_several_parts_fills_the_fields_in_order() {
+    let _words = crate::l10n::in_english();
+    let fields = pasted_fields(ProviderId::Porkbun, "pk1_abc\nsk1_def").expect("two parts");
+    assert_eq!(fields, [("api_key", "pk1_abc"), ("secret_key", "sk1_def")]);
+    assert!(pasted_fields(ProviderId::Hetzner, "one two").is_err(), "more parts than fields");
+    assert_eq!(pasted_fields(ProviderId::Ovh, "a b c").expect("the region is left out").len(), 3);
+}
+
+#[test]
+fn a_site_the_network_serves_is_skipped_and_the_row_says_so() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, fake) = shop();
+    fake.serve_already(CASE_SHOP_HOST);
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert!(ws.connect_ui.served);
+    assert_eq!(fake.calls(), ["certificate shop.example.com http"], "nothing was registered");
+    // Try again from the row: the flag is set again by the answer, not kept from before
+    go(&mut ws, ConnectAct::Again(Step::Registered));
+    assert!(ws.connect_ui.served);
+}
+
+#[test]
+fn the_page_takes_the_connected_host_as_its_address() {
+    let _words = crate::l10n::in_english();
+    let cf = cloudflare();
+    let www = "www.example.com";
+    let dns = StaticDns::new().with(CASE_SHOP_ZONE, Kind::Ns, &["anna.ns.cloudflare.com", "bob.ns.cloudflare.com"]).with(www, Kind::A, &SHOP_ADDRESSES);
+    let (mut ws, page) = shop_with(&cf, Arc::new(dns), &FakeConnect::new());
+    assert_eq!(ws.workspace.page(&page).map(|p| p.address.clone()).as_deref(), Some(CASE_SHOP_HOST));
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Host), www);
+    go(&mut ws, ConnectAct::Find);
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Credentials { page: page.clone() }));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Token), TOKEN);
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Target { page: page.clone() }));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Source), "~/Sites/shop");
+    let rev = ws.workspace.pages.rev;
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(ws.workspace.page(&page).map(|p| p.address.clone()).as_deref(), Some(www));
+    assert!(ws.workspace.pages.rev > rev, "changed through the setter of the Address sheet");
+}
+
+#[test]
+fn without_an_owner_key_registered_stops_and_the_imported_key_lets_it_go_on() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, fake) = shop();
+    fake.lose_owner_key();
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done", "done", "done", "failed", "waiting"]);
+    let stop = stop_at(&ws, Step::Registered);
+    assert_eq!((stop.fix, stop.words.key.as_str()), (ConnectFix::ImportKey, azworkspace_core::connect::NO_OWNER_KEY));
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-owner-key") && has_id(&dom, "workspace-connect-import-key"));
+    assert!(!has_id(&dom, "workspace-connect-again-registered"));
+    // nothing pasted: nothing happens
+    go(&mut ws, ConnectAct::ImportKey);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pageconnect-owner-key-empty"));
+    assert!(!fake.has_owner_key());
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::OwnerKey), "azproxy-owner-key 1 suite 3 root 00");
+    go(&mut ws, ConnectAct::ImportKey);
+    assert!(fake.has_owner_key());
+    assert!(ws.connect_ui.drafts.owner_key.is_empty(), "the pasted key is wiped");
+    assert_eq!(rows(&ws), ["done"; 5], "Registered ran again by itself");
+    assert!(!format!("{:?}", ws.connect_ui).contains("root 00"), "no Debug output holds the key");
+}
+

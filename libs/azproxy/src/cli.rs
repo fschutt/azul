@@ -44,7 +44,7 @@ use crate::{
     status::State,
     store::Store,
     tls::Policy,
-    unit::{Instance, CONFIG_PATH},
+    unit::{Instance, Mode, CONFIG_PATH},
 };
 
 /// What the command line is told about the computer.
@@ -67,10 +67,39 @@ pub struct Env {
     /// Seconds since 1970 now.
     pub now: u64,
     /// Reads at most this many bytes of the standard input (`--token -`); none in the tests.
-    pub stdin: Option<fn(usize) -> std::io::Result<Vec<u8>>>,
+    pub stdin: Option<Input>,
     /// `--allow-classical-kex` was given: ssh may fall back to a classical key exchange with a server that offers no
     /// post-quantum one, and the connection that does says so in one line. Off unless the command line says so.
     pub allow_classical_kex: bool,
+    /// The base address of the Cloudflare API on the loopback (`http://127.0.0.1:PORT/client/v4`), for a program that runs the local
+    /// stack of the testbeds; the real API when none. The command line never sets it.
+    pub cloudflare_api: Option<String>,
+}
+
+/// What `--token -` reads: at most the given number of bytes of the standard input of this program, or, in a program that calls [`run`]
+/// itself (AzWorkspace), the token it holds in memory. So the token never stands in the arguments or in the environment of a program.
+#[derive(Clone)]
+pub struct Input(Arc<dyn Fn(usize) -> std::io::Result<Vec<u8>> + Send + Sync>);
+
+impl Input {
+    pub fn new(read: impl Fn(usize) -> std::io::Result<Vec<u8>> + Send + Sync + 'static) -> Input {
+        Input(Arc::new(read))
+    }
+
+    /// At most `cap` bytes.
+    ///
+    /// # Errors
+    ///
+    /// The error of the reader.
+    pub fn read(&self, cap: usize) -> std::io::Result<Vec<u8>> {
+        (self.0)(cap)
+    }
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Input")
+    }
 }
 
 /// The flag of every command that reaches a server over ssh: a server that offers no post-quantum key exchange may be
@@ -97,6 +126,11 @@ impl std::fmt::Debug for Vars {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list().entries(self.0.iter().map(|(name, _)| name)).finish()
     }
+}
+
+/// The mode of `--mode WORD`.
+fn mode_of(word: &str) -> Result<Mode, Failure> {
+    Mode::parse(word).ok_or_else(|| Failure::usage(format!("--mode {word:?}: give system (a service of the system, with root or sudo) or user (a service of the user that signs in)")))
 }
 
 #[cfg(not(feature = "install"))]
@@ -545,7 +579,7 @@ fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, e
     }
     let network = scoped.value("network").unwrap_or_default();
     let net = networks::members_of(job.home, network)?;
-    Ok(networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err)))
+    Ok(networks::for_each_at_once(&net, "proxies took the file", out, err, &|name, out, err| push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err)))
 }
 
 /// The version that the rest of the visitors keep: the live one, or the old one of the share that is on.
@@ -740,7 +774,7 @@ fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
 }
 
 /// The flags that only mean something with `--acme`.
-static ACME_ONLY_FLAGS: [&str; 11] = ["staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "network"];
+static ACME_ONLY_FLAGS: [&str; 13] = ["staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "dns-01", "token", "network"];
 
 /// Where a certificate goes.
 enum CertTarget<'a> {
@@ -804,13 +838,20 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     }
     let host = cert_host(parsed)?.ok_or_else(|| Failure::usage("cert --acme: say the host the certificate is for: azproxy cert HOST --acme --network NAME"))?;
     let target = cert_target(parsed)?;
-    if parsed.has("dns-hook") {
+    if parsed.has("dns-hook") && parsed.has("dns-01") {
+        return Err(Failure::usage("cert: give --dns-hook or --dns-01, not both"));
+    }
+    if parsed.has("dns-hook-env") && !parsed.has("dns-hook") {
+        return Err(Failure::usage("cert: --dns-hook-env goes with --dns-hook"));
+    }
+    if parsed.has("token") && !parsed.has("dns-01") {
+        return Err(Failure::usage("cert: --token goes with --dns-01 cloudflare"));
+    }
+    if parsed.has("dns-hook") || parsed.has("dns-01") {
         return cert_dns_command(parsed, env, host, &target, out, err);
     }
-    for flag in ["dns-wait", "dns-hook-env"] {
-        if parsed.has(flag) {
-            return Err(Failure::usage(format!("cert: --{flag} goes with --dns-hook")));
-        }
+    if parsed.has("dns-wait") {
+        return Err(Failure::usage("cert: --dns-wait goes with --dns-hook or --dns-01"));
     }
     let home = home_of(env)?;
     let ask = acme_ask(parsed, env, host)?;
@@ -838,11 +879,17 @@ fn cert_acme_remote(_env: &Env, _home: &Home, _scope: acme_owner::Scope<'_>, _as
     Err(no_ssh())
 }
 
-/// `cert HOST --acme --dns-hook COMMAND`: the certificate is asked for from this computer with the proof `dns-01` and put on the servers
-/// as a file; it is not renewed by itself, and the words say so.
+/// `cert HOST --acme --dns-hook COMMAND` or `--dns-01 cloudflare --token -`: the certificate is asked for from this computer with the
+/// proof `dns-01` and put on the servers as a file; it is not renewed by itself, and the words say so.
 fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
+    // The token is read first, before anything is asked or changed.
+    let dns_transport = UreqTransport::new();
+    let mut proof = match parsed.value("dns-01") {
+        Some(provider) => Some(dns_01_proof(provider, parsed, env, &dns_transport)?),
+        None => None,
+    };
     let home = home_of(env)?;
     let scope = match target {
         CertTarget::Root(_) => "root",
@@ -858,7 +905,11 @@ fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<
         Some(program) => Some(acme::CommandHook::from_flags(program, &parsed.values("dns-hook-env"), &|name| env.vars.get(name))?),
         None => None,
     };
-    let dns = hook.as_mut().map(|hook| hook as &mut dyn acme::DnsHook);
+    let dns = match (hook.as_mut(), proof.as_mut()) {
+        (Some(hook), _) => Some(hook as &mut dyn acme::DnsHook),
+        (None, Some(proof)) => Some(&mut **proof as &mut dyn acme::DnsHook),
+        (None, None) => None,
+    };
     let transport = acme_connect(&home, env.now)(&request.settings.directory).map_err(|why| acme_owner::no_transport(&why))?;
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
     let obtained = acme::obtain(&home, &request, &*transport, dns, &mut azul_crypto::rng::OsRng, &sleep, err)?;
@@ -875,11 +926,34 @@ fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<
         CertTarget::Proxy(name) => cert_proxy(name, Some(host), &obtained.bundle, &loaded, env, out, err)?,
         CertTarget::Network(name) => {
             let net = networks::members_of(&home, name)?;
-            networks::for_each(&net, "proxies took the certificate", out, err, &mut |member, out, err| cert_proxy(member, Some(host), &obtained.bundle, &loaded, env, out, err))
+            networks::for_each_at_once(&net, "proxies took the certificate", out, err, &|member, out, err| cert_proxy(member, Some(host), &obtained.bundle, &loaded, env, out, err))
         }
     };
-    say(out, &format!("This certificate came by the DNS proof and is a file on the servers: nothing renews it by itself. Run this command again before it runs out ({left} days from now). The proof over HTTP (without --dns-hook) is renewed by the servers themselves.\n"))?;
+    say(out, &format!("This certificate came by the DNS proof and is a file on the servers: nothing renews it by itself. Run this command again before it runs out ({left} days from now). The proof over HTTP (without --dns-hook or --dns-01) is renewed by the servers themselves.\n"))?;
     Ok(status)
+}
+
+/// The proof of `--dns-01 PROVIDER` (Cloudflare only), with the token of `--token -`.
+#[cfg(feature = "install")]
+fn dns_01_proof<'a>(provider: &str, parsed: &Parsed, env: &Env, transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
+    dns_01_provider(provider)?;
+    let token = dns_token(parsed, env)?.ok_or_else(|| Failure::usage("cert: --dns-01 cloudflare needs the token of the zone: --token - < FILE"))?;
+    Ok(Box::new(crate::steer::CloudflareProof::new(transport, cloudflare_endpoints(env), token)))
+}
+
+#[cfg(not(feature = "install"))]
+fn dns_01_proof<'a>(provider: &str, _parsed: &Parsed, _env: &Env, _transport: &'a UreqTransport) -> Result<Box<dyn acme::DnsHook + 'a>, Failure> {
+    dns_01_provider(provider)?;
+    Err(no_ssh())
+}
+
+/// The DNS hosts that `--dns-01` writes to by itself.
+fn dns_01_provider(provider: &str) -> Result<(), Failure> {
+    if provider == "cloudflare" {
+        Ok(())
+    } else {
+        Err(Failure::usage(format!("cert: --dns-01 takes cloudflare, not {provider}; for another DNS host give --dns-hook COMMAND")))
+    }
 }
 
 fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -1031,7 +1105,8 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
             format!("Take {name} out of your list without asking {}? If the machine is on, the proxy keeps running there.", record.login)
         } else if how == machines::How::Uninstall {
             let instance = record.server()?;
-            format!("Delete azproxy on {}: {}, its settings, its folder {} with the keys and the pages on it, and its user? This cannot be undone.", record.login, instance.service(), instance.root())
+            let user = if instance.mode() == Mode::System { ", and its user" } else { "" };
+            format!("Delete azproxy on {}: {}, its settings, its folder {} with the keys and the pages on it{user}? This cannot be undone.", record.login, instance.service(), instance.root().replace("$HOME", "~"))
         } else {
             format!("Stop {} on {} and take {name} out of your list? Nothing is deleted on the server or here.", record.server()?.service(), record.login)
         };
@@ -1082,6 +1157,18 @@ fn remove_command(_parsed: &Parsed, _env: &Env, _ask: &mut dyn FnMut(&str) -> bo
     Err(no_ssh())
 }
 
+/// Where `install` and `update` fetch the program for a server that is not beside this program: the source of the install scripts
+/// (`AZLIN_INSTALL_SOURCE`, else the tools host), kept in the folder `programs` of azproxy.
+#[cfg(feature = "install")]
+fn server_source(home: &Home, env: &Env) -> crate::server_program::ServerSource {
+    crate::server_program::ServerSource {
+        base: env.vars.get(crate::server_program::SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| crate::server_program::DEFAULT_SOURCE.to_string()),
+        cache: home.programs_dir(),
+        release: crate::server_program::RELEASE_KEY.map(str::to_string),
+        now: env.now,
+    }
+}
+
 #[cfg(feature = "install")]
 fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
@@ -1090,9 +1177,9 @@ fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     let json = parsed.has("json");
     let beside = env.exe_dir.as_deref();
     let done = if json {
-        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, &mut std::io::sink(), err)?
+        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, Some(&server_source(&home, env)), &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, &mut std::io::sink(), err)?
     } else {
-        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, out, err)?
+        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, Some(&server_source(&home, env)), &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, out, err)?
     };
     let failed: Vec<&str> = done.iter().filter(|one| one.result.is_err()).map(|one| one.name.as_str()).collect();
     if json {
@@ -1250,6 +1337,8 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         instance: parsed.value("instance").map(str::to_string),
         runner: parsed.has("runner"),
         runner_files: parsed.value("runner-files").map(PathBuf::from),
+        mode: parsed.value("mode").map(mode_of).transpose()?,
+        server_source: Some(server_source(&home, env)),
     };
     if parsed.has("lan") {
         let located = crate::install::locate_on_lan(&args.ssh, &lan::DiscoverSettings::lan(std::time::Duration::from_secs(2)))?;
@@ -1280,6 +1369,15 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     Ok(if brought == exit::OK { changed } else { brought })
 }
 
+/// Where the calls to Cloudflare go: the real API, or the loopback base that [`Env::cloudflare_api`] names.
+#[cfg(feature = "install")]
+fn cloudflare_endpoints(env: &Env) -> azworkspace_core::cloudflare::Endpoints {
+    match env.cloudflare_api.as_deref() {
+        Some(base) => azworkspace_core::cloudflare::Endpoints::local(base),
+        None => azworkspace_core::cloudflare::Endpoints::production(),
+    }
+}
+
 /// The token of the DNS host from `--token -`: read from the standard input once, at the start of the command, before anything is
 /// changed. Only `-` is taken, so a token never stands in the arguments, and it is never put into the environment of another program.
 #[cfg(feature = "install")]
@@ -1288,8 +1386,8 @@ fn dns_token(parsed: &Parsed, env: &Env) -> Result<Option<azworkspace_core::stal
     if value != "-" {
         return Err(Failure::usage("--token takes - only: the token comes on the standard input, --token - < FILE"));
     }
-    let read = env.stdin.ok_or_else(|| Failure::usage("--token -: this program has no standard input to read"))?;
-    let bytes = read(crate::steer::TOKEN_MAX + 1).map_err(|error| Failure::io("the standard input", &error))?;
+    let read = env.stdin.as_ref().ok_or_else(|| Failure::usage("--token -: this program has no standard input to read"))?;
+    let bytes = read.read(crate::steer::TOKEN_MAX + 1).map_err(|error| Failure::io("the standard input", &error))?;
     crate::steer::read_token(bytes).map(Some)
 }
 
@@ -1357,7 +1455,9 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             Err(failure) => {
                 let _ = err.write_all(&quiet);
                 say(out, &format!("{}: not brought to {new}: {}\n", step.host(), failure.message))?;
-                if status == exit::OK {
+                // A server without the app runner takes no wasix site: a member of the network may be such a server, so that
+                // line is no failure of the install.
+                if status == exit::OK && failure.code != crate::push::NO_RUNNER {
                     status = failure.exit;
                 }
             }
@@ -1384,7 +1484,7 @@ fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &cr
     let transport = UreqTransport::new();
     let mut write = |name: &str, wanted: &[(std::net::IpAddr, String)]| -> Result<String, Failure> {
         let token = token.cloned().ok_or_else(|| Failure::usage("--token -: no token"))?;
-        crate::steer::write_records(&transport, azworkspace_core::cloudflare::Endpoints::production(), token, name, wanted).map(|wrote| wrote.line())
+        crate::steer::write_records(&transport, cloudflare_endpoints(env), token, name, wanted).map(|wrote| wrote.line())
     };
     let writer: Option<crate::steer::Writer<'_>> = if token.is_some() { Some(&mut write) } else { None };
     crate::steer::after_change(home, network, list, dns, writer, out)?;
@@ -2257,6 +2357,48 @@ fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     status_overview(parsed, env, named, network, out)
 }
 
+/// `check --site HOST`: the findings of [`crate::check`] for the site on every server of its network.
+#[cfg(feature = "install")]
+fn check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    let host = parsed.value("site").ok_or_else(|| Failure::usage("check: say which site: azproxy check --site HOST"))?;
+    let home = home_of(env)?;
+    let network = match (parsed.value("network"), folders::read(&home, host)?) {
+        (Some(network), _) => network.to_string(),
+        (None, Some(binding)) => binding.network,
+        (None, None) => match home.network_names().as_slice() {
+            [one] => one.clone(),
+            [] => return Err(Failure::usage("check: there is no network yet; a site is checked on the servers of its network (azproxy network create main PROXY...)")),
+            many => return Err(Failure::usage(format!("check: say which network: --network NAME (the networks: {})", many.join(", ")))),
+        },
+    };
+    let net = networks::members_of(&home, &network)?;
+    let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
+    let mut servers = Vec::with_capacity(net.members.len());
+    for name in &net.members {
+        let record = home.record(name)?;
+        let (_, login_host) = crate::home::split_login(&record.login)?;
+        let bare = login_host.trim_start_matches('[').trim_end_matches(']');
+        let addresses = bare.parse::<std::net::IpAddr>().map_or_else(|_| resolve(bare), |address| vec![address]);
+        servers.push(crate::check::Server { name: name.clone(), addresses });
+    }
+    need_ssh()?;
+    let ssh = CliSsh::default();
+    let listing = sitelist::listing(&ssh, &home, &sitelist::Scope::Network(network.clone()), Some(host), env.now)?;
+    let rows: Vec<(String, Result<Option<sitelist::SiteInfo>, String>)> = listing.proxies.iter().map(|proxy| (proxy.proxy.clone(), proxy.sites.clone().map(|sites| sites.into_iter().find(|site| site.host == host)))).collect();
+    let found = resolve(host);
+    let dns = if found.is_empty() { Err("the lookup of this computer finds none".to_string()) } else { Ok(found) };
+    let built = crate::builds::read(&home, host)?.last().map(|build| (build.version, azlin_sdt::text::hex(&build.root)));
+    let facts = crate::check::Facts { host, network: &network, servers: &servers, dns, rows: &rows, built, publisher: None };
+    let (text, fine) = crate::check::render(host, &network, &servers, &crate::check::findings(&facts));
+    say(out, &text)?;
+    Ok(if fine { exit::OK } else { exit::FAILED })
+}
+
+#[cfg(not(feature = "install"))]
+fn check_command(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
 /// Whether this computer has installed azproxy on a server (so `status` asks them, not a proxy that runs here).
 #[cfg(feature = "install")]
 fn has_servers(env: &Env) -> bool {
@@ -2349,7 +2491,8 @@ fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) 
     };
     let home = home_of(env)?;
     let record = home.record(name)?;
-    let config = record.server()?.config_flag();
+    let instance = record.server()?;
+    let config = instance.config_flag();
     let (user, host) = split_login(&record.login)?;
     let ssh = CliSsh::of(env);
     let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -2361,7 +2504,11 @@ fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) 
         Some(host) => return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)"))),
         None => String::new(),
     };
-    let answer = remote.run_ok(&format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO {BINARY_PATH} status{config}{only}\n"), SCRIPT_SECONDS, "status")?;
+    let program = match instance.mode() {
+        Mode::System => format!("if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO {BINARY_PATH}"),
+        Mode::User => format!("{}{}", instance.privilege(), instance.binary()),
+    };
+    let answer = remote.run_ok(&format!("set -eu\n{program} status{config}{only}\n"), SCRIPT_SECONDS, "status")?;
     say(out, &answer.stdout)?;
     Ok(exit::OK)
 }
@@ -2427,6 +2574,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "serve" => serve_command(&parsed, env, out, err),
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out, err),
+        "check" => check_command(&parsed, env, out),
         "network" => networks::run(&parsed, &home_of(env)?, out),
         "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(&parsed, env, out),
@@ -2440,9 +2588,11 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
             Ok(exit::OK)
         }
         "print-unit" => {
-            let instance = Instance::new(parsed.value("instance"))?;
-            // An instance that is given no folder has the folder of its own, not the one of the first proxy.
-            let root = if parsed.value("root").is_none() && instance.name().is_some() {
+            let mode = parsed.value("mode").map(mode_of).transpose()?.unwrap_or_default();
+            let instance = Instance::new(parsed.value("instance"))?.in_mode(mode);
+            // An instance that is given no folder has the folder of its own, not the one of the first proxy (a service of the
+            // user names its folder with --root: the script that installs it knows the home).
+            let root = if parsed.value("root").is_none() && instance.name().is_some() && mode == Mode::System {
                 PathBuf::from(instance.root())
             } else {
                 let (config, _) = resolve(&parsed)?;

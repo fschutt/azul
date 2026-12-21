@@ -62,6 +62,8 @@ mod buyvm_stock_tests;
 #[cfg(test)]
 mod cloudflare_sim_tests;
 #[cfg(test)]
+mod connect_sim_test;
+#[cfg(test)]
 mod dc_e2e_tests;
 #[cfg(test)]
 mod dc_sim_tests;

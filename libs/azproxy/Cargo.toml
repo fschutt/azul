@@ -22,6 +22,13 @@ install = ["dep:azlin-workspace-core"]
 # The owner's keys in the system keyring (`keychain.rs`), through the gate of azlin-storage-azul. It links libazul, so the
 # build for a server never has it, and the tests of this crate run without it (they use a keyring in memory).
 keyring = ["dep:azlin-storage-azul", "azlin-storage-azul/link-dynamic"]
+# The same keyring with azul linked into the program, one file with nothing beside it: for the release build of the command
+# line (feature `desktop`).
+keyring-static = ["dep:azlin-storage-azul", "azlin-storage-azul/azul", "dep:azul"]
+# The release build of the command line for a desktop (macOS, Windows, a Linux desktop): `install` and the owner's keys in the
+# system keyring, the entry that AzWorkspace and AzDrive read. The keyring is asked when a command needs a key, never at start.
+# The program of a server (`--no-default-features`, musl) has no keyring: its keys are files.
+desktop = ["install", "keyring-static"]
 # `acme-test-roots`: the proxy trusts the roots in `<state>/acme/test-roots.pem` for its authority and no others: the way a test bed (Pebble) is reached in
 # `smoke-acme.sh`. The program of a server and the release builds never have it.
 acme-test-roots = ["azlin-drive-cli/acme-test-roots"]
@@ -45,6 +52,8 @@ azlin-drive-cli = { path = "../../apps/drive-cli", default-features = false }
 azlin-storage-azul = { path = "../storage-azul", optional = true }
 # The private-key finder that the SSH-key audit of AzWorkspace uses too (one detector): the secret scan of `azproxy package`.
 azlin-keyfind = { path = "../keyfind" }
+# azul linked statically, for the keyring of the release build (feature `keyring-static`); the server build never has it.
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["std", "link-static"], optional = true }
 # The random source behind the roles (the key of the proxy, the stage folder). No primitive is named here.
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 # The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key
@@ -57,6 +66,10 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
+
+# The allocator of the program of a server (musl): the one of musl has a single lock for all threads (see main.rs).
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 azlin-storage = { path = "../storage", features = ["testing"] }

@@ -141,7 +141,7 @@ mod remote_part {
         home::{split_login, Home},
         install::{self, InstallArgs, Installed},
         remote::{pick, Remote, SCRIPT_SECONDS},
-        unit::{Instance, BINARY_PATH},
+        unit::{Instance, Mode, BINARY_PATH},
     };
 
     /// How far `remove` goes.
@@ -193,6 +193,8 @@ mod remote_part {
         pub left_on_server: Vec<String>,
         /// Whether the proxy was deleted from the server (`--uninstall`).
         pub uninstalled: bool,
+        /// What `--uninstall` deleted on the server, for the mode of the proxy (`its unit`, `its user`, ...): empty without it.
+        pub deleted: Vec<String>,
     }
 
     impl Removed {
@@ -200,7 +202,7 @@ mod remote_part {
         #[must_use]
         pub fn to_text(&self) -> String {
             let first = match self.stopped {
-                Stopped::Stopped if self.uninstalled => format!("{} on {} is stopped and deleted: its settings, its folder with the keys and the pages, and its user\n", self.service, self.login),
+                Stopped::Stopped if self.uninstalled => format!("{} on {} is stopped and deleted: {}\n", self.service, self.login, listed(&self.deleted)),
                 Stopped::Stopped => format!("{} on {} is stopped and will not start again\n", self.service, self.login),
                 Stopped::NotThere => format!("{} is not on {}: there was nothing to stop\n", self.service, self.login),
                 Stopped::NotAsked => format!("{} was not asked: {} may still run if the machine is there\n", self.login, self.service),
@@ -224,6 +226,7 @@ mod remote_part {
                 "record": self.record.display().to_string(),
                 "uninstalled": self.uninstalled,
                 "left_on_server": self.left_on_server,
+                "deleted": self.deleted,
             })
         }
     }
@@ -234,6 +237,9 @@ mod remote_part {
     #[must_use]
     pub fn remove_script(instance: &Instance, uninstall: bool) -> String {
         let (service, user, root, config) = (instance.service(), instance.user(), instance.root(), instance.config_path());
+        if instance.mode() == Mode::User {
+            return remove_user_script(instance, uninstall);
+        }
         let mut script = format!(
             "set -u\n\
              if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n\
@@ -256,6 +262,59 @@ mod remote_part {
             ));
         }
         script
+    }
+
+    /// [`remove_script`] for a service of the user: the same steps with `systemctl --user` and the folders in the home of the user,
+    /// and no user to delete.
+    fn remove_user_script(instance: &Instance, uninstall: bool) -> String {
+        let (service, root, config, config_dir, unit, binary) = (instance.service(), instance.root(), instance.config_path(), instance.config_dir(), instance.unit_path(), instance.binary());
+        let mut script = format!(
+            "set -u\n{privilege}\
+             if systemctl --user cat {service} >/dev/null 2>&1; then\n\
+               if systemctl --user disable --now {service} >/dev/null 2>&1; then echo 'SERVICE=stopped'; else echo 'AZ-ERROR=stop' >&2; exit 42; fi\n\
+             else\n\
+               echo 'SERVICE=none'\n\
+             fi\n",
+            privilege = instance.privilege()
+        );
+        if uninstall {
+            script.push_str(&format!(
+                "rm -f \"{unit}\"\n\
+                 systemctl --user daemon-reload >/dev/null 2>&1 || true\n\
+                 rm -f \"{config}\"\n\
+                 rmdir \"{config_dir}\" >/dev/null 2>&1 || true\n\
+                 case \"{root}\" in \"$HOME\"/.local/share/azproxy|\"$HOME\"/.local/share/azproxy-[a-z]*) rm -rf -- \"{root}\";; esac\n\
+                 if ls \"$HOME\"/.config/systemd/user/azproxy*.service >/dev/null 2>&1; then echo 'PROGRAM=kept'; else rm -f \"{binary}\"; echo 'PROGRAM=removed'; fi\n"
+            ));
+        }
+        script
+    }
+
+    /// `a, b, and c`: the parts of a list in a sentence.
+    fn listed(parts: &[String]) -> String {
+        match parts {
+            [] => String::new(),
+            [one] => one.clone(),
+            [first @ .., last] => format!("{}, and {last}", first.join(", ")),
+        }
+    }
+
+    /// What `--uninstall` deletes on the server for `instance`: a service of the system has a user of its own, one of the user has
+    /// none. The program is named when the script said that it went too (no other proxy of the server uses it).
+    fn deleted_parts(instance: &Instance, program_removed: bool) -> Vec<String> {
+        let mut parts = vec!["its unit".to_string(), "its settings".to_string(), "its folder with the keys and the pages".to_string()];
+        if instance.mode() == Mode::System {
+            parts.push("its user".to_string());
+        }
+        if program_removed {
+            parts.push(format!("the program {}", shown(&instance.binary())));
+        }
+        parts
+    }
+
+    /// A path of the server as a person reads it: `~` for the home of the user.
+    fn shown(path: &str) -> String {
+        path.replace("$HOME", "~")
     }
 
     /// Stops the service of the proxy `name` on its server and takes it out of the list of this computer. With [`How::Forget`]
@@ -291,12 +350,18 @@ mod remote_part {
         };
         let moved = home.retire_record(name, now)?;
         let uninstalled = how == How::Uninstall;
+        let program = shown(&instance.binary());
         let left_on_server = if uninstalled {
-            if program_kept { vec![format!("the program {BINARY_PATH} (another proxy of this server uses it)")] } else { Vec::new() }
+            if program_kept { vec![format!("the program {program} (another proxy of this server uses it)")] } else { Vec::new() }
         } else {
-            vec![format!("the user {}", instance.user()), format!("the folder {} (its keys and pages)", instance.root()), format!("the settings {}", instance.config_path()), format!("the program {BINARY_PATH}")]
+            let mut left = vec![format!("the folder {} (its keys and pages)", shown(&instance.root())), format!("the settings {}", shown(&instance.config_path())), format!("the program {program}")];
+            if instance.mode() == Mode::System {
+                left.insert(0, format!("the user {}", instance.user()));
+            }
+            left
         };
-        Ok(Removed { name: name.to_string(), login: record.login, service: instance.service(), stopped, record: moved, left_on_server, uninstalled })
+        let deleted = if uninstalled { deleted_parts(&instance, !program_kept) } else { Vec::new() };
+        Ok(Removed { name: name.to_string(), login: record.login, service: instance.service(), stopped, record: moved, left_on_server, uninstalled, deleted })
     }
 
     /// What `update` did for one proxy.
@@ -315,14 +380,14 @@ mod remote_part {
     ///
     /// A failure (2) when there is no proxy to update.
     #[allow(clippy::too_many_arguments)]
-    pub fn update(ssh: &dyn SshTransport, home: &Home, names: &[String], binary: Option<&Path>, beside: Option<&Path>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<Updated>, Failure> {
+    pub fn update(ssh: &dyn SshTransport, home: &Home, names: &[String], binary: Option<&Path>, beside: Option<&Path>, source: Option<&crate::server_program::ServerSource>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<Updated>, Failure> {
         let names: Vec<String> = if names.is_empty() { home.names() } else { names.to_vec() };
         if names.is_empty() {
             return Err(Failure::new(exit::REFUSED, "no-proxies", "there is no proxy to update. Install one: azproxy install --ssh USER@HOST"));
         }
         let mut done = Vec::new();
         for name in names {
-            let result = update_one(ssh, home, &name, binary, beside, ask, rng, out, err);
+            let result = update_one(ssh, home, &name, binary, beside, source, ask, rng, out, err);
             if let Err(failure) = &result {
                 let _ = writeln!(err, "azproxy: {name}: {}", failure.message);
             }
@@ -332,12 +397,12 @@ mod remote_part {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn update_one(ssh: &dyn SshTransport, home: &Home, name: &str, binary: Option<&Path>, beside: Option<&Path>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Installed, Failure> {
+    fn update_one(ssh: &dyn SshTransport, home: &Home, name: &str, binary: Option<&Path>, beside: Option<&Path>, source: Option<&crate::server_program::ServerSource>, ask: &mut dyn FnMut(&str, &HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Installed, Failure> {
         let record = home.record(name)?;
         let label = record.login.clone();
         // An instance needs its port, and gets the one it has: what is on the server is written again as it is.
         let (port, bind) = if record.instance.is_some() { (Some(record.port), Some(record.bind.clone())) } else { (None, None) };
-        let args = InstallArgs { ssh: format!("{}:{}", record.login, record.ssh_port), key: record.key.clone(), name: Some(record.name.clone()), binary: binary.map(Path::to_path_buf), port, bind, instance: record.instance.clone(), ..InstallArgs::default() };
+        let args = InstallArgs { ssh: format!("{}:{}", record.login, record.ssh_port), key: record.key.clone(), name: Some(record.name.clone()), binary: binary.map(Path::to_path_buf), port, bind, instance: record.instance.clone(), server_source: source.cloned(), ..InstallArgs::default() };
         install::run(ssh, home, &args, beside, &mut |key| ask(&label, key), rng, out, err)
     }
 }

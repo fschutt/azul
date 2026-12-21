@@ -12,7 +12,8 @@
 #   SECRET_FILE  the secret key of azlin_sign keygen (the release key is the owner's: a test uses a key
 #                of its own and throws it away)
 #   PLATFORM[@LEVEL]=FILE  the program for that platform (x86_64-linux, aarch64-linux, x86_64-macos,
-#                aarch64-macos, x86_64-windows, aarch64-windows); it is copied to
+#                aarch64-macos, x86_64-windows, aarch64-windows; server-x86_64-linux and server-aarch64-linux for the
+#                program of azproxy that `azproxy install` copies to a server, no LEVEL); it is copied to
 #                OUT_DIR/PROGRAM/PROGRAM-PLATFORM[-LEVEL] (with .exe on Windows). A platform of x86_64
 #                takes a LEVEL, the processor level the file is built for (x86-64-v2, x86-64-v3 or
 #                x86-64-v4: the baselines of libs/azci/src/artifact.rs), and one file for each level;
@@ -122,6 +123,8 @@ for entry in "$@"; do
   if [ "$platform" != "$spec" ]; then level="${spec#*@}"; fi
   case "$platform" in
     x86_64-linux | aarch64-linux | x86_64-macos | aarch64-macos) suffix="" ;;
+    # the program of azproxy for a server (static musl), which `azproxy install` fetches; the install scripts take no such line
+    server-x86_64-linux | server-aarch64-linux) suffix="" ;;
     x86_64-windows | aarch64-windows) suffix=".exe" ;;
     *) die "unknown platform '$platform'" ;;
   esac

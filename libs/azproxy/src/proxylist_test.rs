@@ -13,7 +13,7 @@ use crate::{
 const NOW: u64 = 1_800_000_000;
 
 fn member(name: &str, byte: u8) -> Member {
-    Member { name: name.to_string(), id: hex(&[byte; 16]), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None }
+    Member { name: name.to_string(), id: hex(&[byte; 16]), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None }
 }
 
 fn list(serial: u64, members: Vec<Member>) -> ProxyList {
@@ -132,7 +132,22 @@ fn the_redirect_listener_gives_a_held_list_and_nothing_else() {
     assert_eq!(answer(store.root(), "/.well-known/azproxy-list/other"), Some(None));
     assert_eq!(answer(store.root(), "/.well-known/azproxy-list/../control/owner.pub"), Some(None));
     assert_eq!(answer(store.root(), "/index.html"), None);
-    assert_eq!(peer_url("2001:db8::1".parse().unwrap(), "main"), "http://[2001:db8::1]/.well-known/azproxy-list/main");
+    assert_eq!(peer_url("2001:db8::1".parse().unwrap(), None, "main"), "http://[2001:db8::1]/.well-known/azproxy-list/main");
+    assert_eq!(peer_url("203.0.113.1".parse().unwrap(), Some(8080), "main"), "http://203.0.113.1:8080/.well-known/azproxy-list/main");
+}
+
+#[test]
+fn a_peer_on_another_port_than_80_is_named_with_its_port() {
+    let mut on_port = member("a", 1);
+    on_port.port = Some(8080);
+    let line = on_port.line();
+    assert!(line.contains(" port 8080"), "{line}");
+    assert_eq!(Member::from_line(&line).unwrap(), on_port);
+    assert!(!member("a", 1).line().contains(" port "));
+    for bad in ["port 80", "port 0", "port 70000", "port x", "port 8080 port 8081"] {
+        let text = format!("proxy a id {} addr 203.0.113.1 {bad}", hex(&[1; 16]));
+        assert_eq!(Member::from_line(&text).unwrap_err().code, "list-malformed", "{bad}");
+    }
 }
 
 /// The peers: each URL answers with the text of the store it names, as the redirect listener would.
@@ -159,7 +174,7 @@ fn a_server_takes_a_newer_list_from_a_peer_and_not_an_older_one() {
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let (a, b) = (server(&dir, "a", &public), server(&dir, "b", &public));
     let ids = [fingerprint(&a.bridge_public().unwrap()), fingerprint(&b.bridge_public().unwrap())];
-    let members = |serial| list(serial, vec![Member { name: "a".to_string(), id: ids[0].clone(), addresses: vec!["203.0.113.1".parse().unwrap()], place: None }, Member { name: "b".to_string(), id: ids[1].clone(), addresses: vec!["203.0.113.2".parse().unwrap()], place: None }]);
+    let members = |serial| list(serial, vec![Member { name: "a".to_string(), id: ids[0].clone(), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }, Member { name: "b".to_string(), id: ids[1].clone(), addresses: vec!["203.0.113.2".parse().unwrap()], place: None, port: None }]);
     accept(&a, &sign(&members(5), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     accept(&b, &sign(&members(4), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     let peers = Peers { by_url: vec![("http://203.0.113.1/.well-known/azproxy-list/main".to_string(), a.root().to_path_buf()), ("http://203.0.113.2/.well-known/azproxy-list/main".to_string(), b.root().to_path_buf())], asked: Mutex::new(Vec::new()) };
@@ -181,7 +196,7 @@ fn a_peer_that_offers_a_higher_list_that_is_not_signed_is_named_and_refused() {
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
     let b = server(&temp, "b", &public);
     let id_b = fingerprint(&b.bridge_public().unwrap());
-    let both = |serial| list(serial, vec![member("a", 1), Member { name: "b".to_string(), id: id_b.clone(), addresses: Vec::new(), place: None }]);
+    let both = |serial| list(serial, vec![member("a", 1), Member { name: "b".to_string(), id: id_b.clone(), addresses: Vec::new(), place: None, port: None }]);
     accept(&b, &sign(&both(1), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     // The peer a holds a list that a stranger signed with serial 9: it is written there by hand.
     let fake = temp.path().join("fake");

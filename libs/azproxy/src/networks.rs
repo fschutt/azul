@@ -222,6 +222,47 @@ pub fn for_each(network: &Network, done: &str, out: &mut dyn Write, err: &mut dy
     first_failure
 }
 
+/// [`for_each`] for all proxies at once, each in a thread of its own: a deploy to a network takes as long as its slowest server, not
+/// as long as all of them together. What each one writes is kept and written after the others, in the order of the network, so the
+/// lines of two servers never mix.
+pub fn for_each_at_once(network: &Network, done: &str, out: &mut dyn Write, err: &mut dyn Write, action: &(dyn Fn(&str, &mut dyn Write, &mut dyn Write) -> Result<i32, Failure> + Sync)) -> i32 {
+    let results: Vec<(Vec<u8>, Vec<u8>, i32)> = std::thread::scope(|scope| {
+        let running: Vec<_> = network
+            .members
+            .iter()
+            .map(|member| {
+                scope.spawn(move || {
+                    let (mut said, mut warned) = (Vec::new(), Vec::new());
+                    let status = match action(member, &mut said, &mut warned) {
+                        Ok(status) => status,
+                        Err(failure) => {
+                            let _ = writeln!(warned, "azproxy: {member}: {}", failure.message);
+                            failure.exit
+                        }
+                    };
+                    (said, warned, status)
+                })
+            })
+            .collect();
+        running.into_iter().map(|thread| thread.join().unwrap_or_else(|_| (Vec::new(), b"azproxy: the thread of a server ended early\n".to_vec(), exit::FAILED))).collect()
+    });
+    let mut first_failure = exit::OK;
+    let mut failed: Vec<&str> = Vec::new();
+    for (member, (said, warned, status)) in network.members.iter().zip(results) {
+        let _ = err.write_all(&warned);
+        let _ = out.write_all(&said);
+        if status != exit::OK {
+            failed.push(member);
+            if first_failure == exit::OK {
+                first_failure = status;
+            }
+        }
+    }
+    let total = network.members.len();
+    let _ = writeln!(out, "network {}: {} of {total} {done}{}", network.name, total - failed.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) });
+    first_failure
+}
+
 #[cfg(test)]
 #[path = "networks_test.rs"]
 mod tests;

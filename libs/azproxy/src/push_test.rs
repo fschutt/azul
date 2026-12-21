@@ -364,7 +364,7 @@ mod remote {
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
     }
 
     fn pushed(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>, file: &Path, cap: u64) -> (Result<(), Failure>, Scripted, String, String) {
@@ -533,7 +533,7 @@ mod instance {
         let file = setup.file("one.sdt", 1, &small_site());
         let dir = TempDir::new("azproxy-push-home");
         let home = Home::new(dir.path());
-        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
+        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()), peer_port: None, mode: crate::unit::Mode::System }).unwrap();
         let ssh = Scripted::new(1).answering(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted: version 1 is live (4 files)\nAZ-STATE=changed\n", "")]);
         pin(&home.known_hosts(), &ssh.key).unwrap();
         push_remote(&ssh, &home, "web", Some("pages.test"), &file, &[], 1 << 28, false, &mut SeqRng::new(&[0x11; 16]), &mut Vec::new(), &mut Vec::new()).unwrap();
@@ -614,4 +614,19 @@ fn a_push_that_is_refused_leaves_the_mode_of_the_site_as_it_was_and_one_that_is_
     assert_eq!(Plan::load(&setup.store).unwrap().mode, Mode::Staged);
     assert_eq!(setup.live().unwrap().version, 2, "nobody sees the staged version");
     assert_eq!(setup.store.floor().unwrap(), 2, "a version that is staged is not live: the floor stays");
+}
+
+#[test]
+fn a_wasix_file_on_a_proxy_without_the_runner_has_a_code_of_its_own() {
+    assert_eq!(refusal_code("kind wasix needs the app runner, and this proxy has none (there is no socket at /run/azrun/azrun.sock): put it on the server with azproxy install --runner (sdt-kind-wasix)"), NO_RUNNER);
+    assert_eq!(refusal_code("the file is too big (sdt-reject-files)"), "refused");
+}
+
+#[test]
+fn a_file_of_another_publisher_names_the_command_that_frees_the_site() {
+    let note = "the file is signed by the publisher 8c04 and this site is pinned to 1525 (sdt-reject-signer)";
+    let words = refused_words(note, "vps1", Some("static.example.org"));
+    assert!(words.starts_with("the proxy refused the file: the file is signed by the publisher 8c04"), "{words}");
+    assert!(words.contains("azproxy site remove static.example.org --proxy vps1 --yes") && words.ends_with("then deploy again"), "{words}");
+    assert_eq!(refused_words("the file is too big (sdt-reject-files)", "vps1", None), "the proxy refused the file: the file is too big (sdt-reject-files)");
 }
