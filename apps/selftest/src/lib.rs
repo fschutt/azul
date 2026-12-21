@@ -10,6 +10,7 @@
 //!   printed whenever the queue runs empty after a run. On Android a report longer than 3000 bytes leaves as numbered
 //!   parts, `AZ_SELFTEST_REPORT_PART i/n <slice>` (the slices joined in order are the JSON): logcat drops what is past
 //!   ~4000 bytes of a line without a word, and a full report of 30 rows is longer than that;
+//! * 'Send' hands the report file to the system's share sheet: a person without a cable mails it;
 //! * unattended (`AZ_SELFTEST=1`, `--selftest`, on Android `adb shell setprop debug.az.selftest 1`): runs every row
 //!   that needs no person (the others are listed with their instruction), writes the report, closes the window; the
 //!   process exits with 1 when a capability that says it is available failed.
@@ -23,6 +24,7 @@
 use std::{collections::VecDeque, time::Instant};
 
 use azul::{
+    dialog::{ShareItem, ShareRequest, ShareStatus},
     prelude::*,
     time::{Duration, SystemTimeDiff},
 };
@@ -61,6 +63,8 @@ pub struct SelfTest {
     started: Instant,
     report_due: bool,
     exit_code: i32,
+    /// Why the last "Send" did not open the share sheet, empty when it did.
+    send_note: String,
 }
 
 /// What the list draws of a row.
@@ -89,6 +93,7 @@ impl SelfTest {
             started: Instant::now(),
             report_due: false,
             exit_code: 0,
+            send_note: String::new(),
         };
         // Rows asked for by name (a harness that plays the person for one row: `AZ_SELFTEST_ROWS`, on Android the property
         // `debug.az.selftest_rows`) run on their own, attended or not; otherwise an unattended run does every row and an
@@ -339,29 +344,53 @@ impl SelfTest {
         )
     }
 
-    /// Prints the report line, writes the file; the exit code it asks for.
-    fn emit_report(&self) -> i32 {
-        let rows = self.results();
-        let ctx = Context {
+    /// Who ran the rows, for the report.
+    fn context(&self) -> Context {
+        Context {
             app: "AzSelfTest".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             platform: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
+            device: device_name(),
             unattended: self.unattended,
             total_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        };
+        }
+    }
+
+    /// Writes the report file and says where it is.
+    fn write_report(&self) -> std::io::Result<std::path::PathBuf> {
+        let path = report_path();
+        std::fs::write(&path, report::report_json(&self.context(), &self.results()))?;
+        Ok(path)
+    }
+
+    /// Prints the report line, writes the file; the exit code it asks for.
+    fn emit_report(&self) -> i32 {
+        let rows = self.results();
         // On Android one line when it fits, else numbered parts (logcat drops what is past ~4000 bytes of a line without a word);
         // elsewhere always the one line (the readers of iOS and the desktop grep that, and their consoles keep long lines).
         let limit = if cfg!(target_os = "android") { report::MAX_LINE_BYTES } else { usize::MAX };
-        for line in report::report_lines(&ctx, &rows, limit) {
+        for line in report::report_lines(&self.context(), &rows, limit) {
             println!("{line}");
         }
-        let path = report_path();
-        if let Err(e) = std::fs::write(&path, report::report_json(&ctx, &rows)) {
-            eprintln!("AzSelfTest: cannot write the report file {}: {e}", path.display());
+        if let Err(e) = self.write_report() {
+            eprintln!("AzSelfTest: cannot write the report file {}: {e}", report_path().display());
         }
         report::exit_code(&rows)
     }
+}
+
+/// The model and the system version of the phone ("Pixel 8, Android 16, BP2A.250705.008"), empty elsewhere.
+fn device_name() -> String {
+    #[cfg(target_os = "android")]
+    {
+        let model = android_property("ro.product.model");
+        let release = android_property("ro.build.version.release");
+        let build = android_property("ro.build.id");
+        format!("{model}, Android {release}, {build}")
+    }
+    #[cfg(not(target_os = "android"))]
+    String::new()
 }
 
 fn color_of(verdict: &Verdict) -> &'static str {
@@ -504,6 +533,30 @@ extern "C" fn on_run_all(mut data: RefAny, _info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
+/// The report file goes to the app the person picks in the system's share sheet (mail, a messenger, the files).
+extern "C" fn on_send(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let written = match data.downcast_ref::<SelfTest>() {
+        Some(state) => state.write_report(),
+        None => return Update::DoNothing,
+    };
+    let note = match written {
+        Ok(path) => {
+            let item = ShareItem::file(path.to_string_lossy().as_ref()).with_mime("application/json");
+            match info.share(ShareRequest::create().with_item(item).with_title("AzSelfTest report")) {
+                ShareStatus::Shown => String::new(),
+                ShareStatus::Unsupported(why) | ShareStatus::Failed(why) | ShareStatus::Refused(why) => {
+                    format!("Not sent: {}", why.as_str())
+                }
+            }
+        }
+        Err(e) => format!("Not sent: {e}"),
+    };
+    if let Some(mut state) = data.downcast_mut::<SelfTest>() {
+        state.send_note = note;
+    }
+    Update::RefreshDom
+}
+
 extern "C" fn on_run_row(mut data: RefAny, _info: CallbackInfo) -> Update {
     let (mut app, idx) = {
         let Some(click) = data.downcast_ref::<RowClick>() else {
@@ -549,7 +602,11 @@ extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         let Some(state) = data.downcast_ref::<SelfTest>() else {
             return Dom::create_body();
         };
-        (state.views(), state.summary(), state.active_widget(), state.header_button())
+        let mut summary = state.summary();
+        if !state.send_note.is_empty() {
+            summary = format!("{summary}. {}", state.send_note);
+        }
+        (state.views(), summary, state.active_widget(), state.header_button())
     };
     let header = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 10px 12px;")
@@ -562,6 +619,7 @@ extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
                         .with_css("margin: 0px; font-size: 12px; color: #6b7280;"),
                 ),
         )
+        .with_child(Button::create("Send").with_on_click(data.clone(), on_send).dom())
         .with_child(Button::create(button).with_on_click(data.clone(), on_button).dom());
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: column; overflow-y: auto; flex-grow: 1; min-height: 0px; padding: 0px 12px;");

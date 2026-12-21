@@ -82,6 +82,8 @@ pub struct Context {
     pub platform: String,
     /// `std::env::consts::ARCH`.
     pub arch: String,
+    /// The phone's model and system version, empty on a computer.
+    pub device: String,
     /// Whether no person was part of the run.
     pub unattended: bool,
     /// Milliseconds since the app started.
@@ -166,11 +168,12 @@ pub fn report_json(ctx: &Context, rows: &[RowResult]) -> String {
     let c = counts(rows);
     let mut j = String::new();
     j.push_str(&format!(
-        "{{\"app\":{},\"version\":{},\"platform\":{},\"arch\":{},\"unattended\":{},\"total_ms\":{},",
+        "{{\"app\":{},\"version\":{},\"platform\":{},\"arch\":{},\"device\":{},\"unattended\":{},\"total_ms\":{},",
         json_string(&ctx.app),
         json_string(&ctx.version),
         json_string(&ctx.platform),
         json_string(&ctx.arch),
+        json_string(&ctx.device),
         ctx.unattended,
         ctx.total_ms
     ));
