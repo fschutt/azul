@@ -175,7 +175,12 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
                 lines.push(stage_words(marker));
             }
             lines.push(Words::new(if marker.is_some_and(|m| m.rolling_back) { "azworkspace-upgrade-change-resume-back" } else { "azworkspace-upgrade-change-resume" }).arg("from", &from));
-            lines.push(Words::new("azworkspace-upgrade-change-rollback").arg("from", &from));
+            // a server that ran the new version is not taken back by itself (`upgrade_run`)
+            if marker.is_some_and(|m| m.data_may_have_changed() && !m.rolling_back) {
+                lines.push(Words::new("azworkspace-upgrade-change-stays"));
+            } else {
+                lines.push(Words::new("azworkspace-upgrade-change-rollback").arg("from", &from));
+            }
             lines.push(Words::new("azworkspace-upgrade-change-once"));
             primary(app, "azworkspace-upgrade-resume-go", "workspace-upgrade-go", act(UpAct::Go))
         }
@@ -281,6 +286,7 @@ fn ended(app: &RefAny, up: &UpUi, plan: Plan) -> Vec<Dom> {
             Finish::RolledBack { .. } if plan == Plan::Back => (Level::Ok, Vec::new()),
             Finish::RolledBack { why, .. } => (Level::Warn, vec![why]),
             Finish::RollbackFailed { why, rollback, .. } => (Level::Fail, vec![why, rollback]),
+            Finish::Undecided { why, .. } => (Level::Warn, vec![why]),
         };
         for (index, words) in why.into_iter().enumerate() {
             out.push(line_row(&format!("workspace-upgrade-why-{index}"), first, "", &say(words), Vec::new()));

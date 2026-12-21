@@ -71,6 +71,7 @@ fn finish_name(up: &UpUi) -> &'static str {
         Some(Finish::Upgraded { .. }) => "upgraded",
         Some(Finish::RolledBack { .. }) => "rolled-back",
         Some(Finish::RollbackFailed { .. }) => "rollback-failed",
+        Some(Finish::Undecided { .. }) => "undecided",
     }
 }
 

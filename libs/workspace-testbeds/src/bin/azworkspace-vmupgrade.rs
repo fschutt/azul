@@ -7,14 +7,16 @@
 //! ```
 //!
 //! It installs the OLD release (`--from`) with the app's own install code, makes a mailbox, sends
-//! one mail to it, and then runs the upgrade of the app three times:
+//! one mail to it, and then runs the upgrade of the app four times:
 //!
 //! 1. to `--to`, but the new server is broken after it started (the test stops it and takes its
 //!    program away): the app must go back by itself, put the old data back, keep the data of the
 //!    failed try, and leave the mail count as it was;
 //! 2. to a release that does not exist (`v9.9.9`): without a checked file the app must refuse it before it stops anything; with the
 //!    entry of a file that is not there it must go back by itself and touch no data;
-//! 3. to `--to`: the new version must run, the mail count must be as before, a second mail must
+//! 3. to `--to`, but the connection breaks after the copy, the old server is started again and takes a mail, and the user goes on; the
+//!    new server breaks: the app must go back, and the mail that came in between must be there;
+//! 4. to `--to`: the new version must run, the mail count must be as before, a second mail must
 //!    arrive, the copy from before must be on the server (and the copy of the first try moved
 //!    aside, not deleted), no marker is left, and port 25 answers.
 //!
@@ -40,7 +42,7 @@ use azworkspace_core::{
     stalwart_plan::{triple_for, Release, Secret, Spec, StepId, StepState, DEFAULT_CLI, DEFAULT_STALWART},
     stalwart_ssh::{apply_step, check_host, check_step, create_mailbox, install, Event, TcpReach},
     upgrade_run::{dir_of, Finish, Upgrade, UpStep, BACKUP_ROOT, MARKER_FILE},
-    words::Outcome,
+    words::{Outcome, Words},
 };
 
 const HELP: &str = "usage:
@@ -142,6 +144,8 @@ printf '#!/bin/sh\nexit 1\n' | $SUDO tee "$(readlink -f /opt/stalwart/bin)/stalw
 struct Breaker<'a> {
     inner: &'a OpenSsh,
     armed: AtomicBool,
+    /// Lose the connection once, before the replace step.
+    lose: AtomicBool,
 }
 
 impl SshTransport for Breaker<'_> {
@@ -152,6 +156,9 @@ impl SshTransport for Breaker<'_> {
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         if script.starts_with("# azlin-upgrade:start") && self.armed.swap(false, Ordering::SeqCst) {
             return self.inner.run(target, &format!("{script}{BREAK_AFTER_START}"), timeout + Duration::from_secs(120));
+        }
+        if script.contains("\nREPLACE=1\n") && self.lose.swap(false, Ordering::SeqCst) {
+            return Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host));
         }
         self.inner.run(target, script, timeout)
     }
@@ -312,7 +319,7 @@ fn run(options: &Options) -> Result<bool, String> {
         return Err(format!("cannot sign in as {}@{}", options.user, options.host));
     }
 
-    let ssh = Breaker { inner: &real, armed: AtomicBool::new(false) };
+    let ssh = Breaker { inner: &real, armed: AtomicBool::new(false), lose: AtomicBool::new(false) };
     if options.fresh {
         if !matches!(options.host.as_str(), "127.0.0.1" | "localhost") {
             return Err("--fresh takes the mail server away: it is allowed only for 127.0.0.1 and localhost".to_string());
@@ -398,7 +405,26 @@ fn run(options: &Options) -> Result<bool, String> {
     v.say(kept.is_empty(), format!("no data was moved (kept {kept:?})"));
     v.say(again.link == old_dir && !again.marker && again.port_25 && again.mails == before.mails, format!("nothing changed for the user ({again:?})"));
 
-    // 3. the real upgrade
+    // 3. the connection breaks after the copy, the old server is started again and takes a mail, and the user goes on; the new server
+    // breaks, so the copy is put back: the mail that came in between must be in it
+    ssh.lose.store(true, Ordering::SeqCst);
+    let lost = upgrade(&ssh, &target, &new, &limits, "the connection breaks before the new program is there");
+    v.say(lost.is_err(), format!("the app says the connection broke: {:?}", lost.as_ref().err()));
+    let started = ssh.run(&target, "SUDO=\"\"; [ \"$(id -u)\" -ne 0 ] && SUDO=\"sudo -n\"\n$SUDO systemctl start stalwart.service\nfor _ in $(seq 1 60); do [ \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)\" = 200 ] && break; sleep 1; done\necho UP\n", Duration::from_secs(90));
+    v.say(started.is_ok_and(|o| o.stdout.contains("UP")), "the old server runs again, as after a restart of the computer");
+    send_mail(&ssh, &target, &address, "the mail in between")?;
+    let between = wait_for_mails(&ssh, &target, &address, &password, 2)?;
+    v.say(between.mails == "2" && between.marker, format!("it takes a mail, and the marker is still there ({between:?})"));
+    ssh.armed.store(true, Ordering::SeqCst);
+    let reach = TcpReach::default();
+    let went_on = Upgrade::new(&ssh, &target, &reach, &limits)
+        .resume(&new, &mut |step: UpStep, event: &Event| println!("step {} {event:?}", step.name()))
+        .map_err(|w| format!("continue: {w}"))?;
+    v.say(matches!(went_on, Finish::RolledBack { .. }), format!("the new server breaks and the app goes back: {went_on:?}"));
+    let kept = facts(&ssh, &target, &address, &password)?;
+    v.say(kept.mails == "2" && kept.link == old_dir && !kept.marker && kept.port_25, format!("no mail is lost ({kept:?})"));
+
+    // 4. the real upgrade
     let third = upgrade(&ssh, &target, &new, &limits, &format!("upgrade to {}", options.to))?;
     let Finish::Upgraded { from, to, health, backup } = &third else {
         v.say(false, format!("expected the upgrade to work, it said {third:?}"));
@@ -408,7 +434,7 @@ fn run(options: &Options) -> Result<bool, String> {
     v.say(health.report.version.contains(options.to.trim_start_matches('v')), format!("the server says it is {:?}", health.report.version));
     let upgraded = facts(&ssh, &target, &address, &password)?;
     v.say(upgraded.link == new_dir && !upgraded.marker && upgraded.port_25, format!("the link is the new one, no marker, port 25 answers ({upgraded:?})"));
-    v.say(upgraded.mails == before.mails, format!("the mail count is {} before and {} after the upgrade", before.mails, upgraded.mails));
+    v.say(upgraded.mails == kept.mails, format!("the mail count is {} before and {} after the upgrade", kept.mails, upgraded.mails));
     v.say(backup.ends_with(&old_dir) && upgraded.backups.iter().any(|b| b == &old_dir), format!("the copy from before is in {backup}"));
     v.say(
         upgraded.backups.iter().any(|b| b.starts_with(&format!("{old_dir}-"))),
@@ -417,8 +443,8 @@ fn run(options: &Options) -> Result<bool, String> {
     let marker = Upgrade::new(&ssh, &target, &TcpReach::default(), &limits).marker().map_err(|w| format!("marker: {w}"))?;
     v.say(marker.is_none(), "the app finds no unfinished upgrade");
     send_mail(&ssh, &target, &address, "the second mail")?;
-    let last = wait_for_mails(&ssh, &target, &address, &password, 2)?;
-    v.say(last.mails == "2", format!("a second mail arrives on the new version ({:?})", last.mails));
+    let last = wait_for_mails(&ssh, &target, &address, &password, 3)?;
+    v.say(last.mails == "3", format!("another mail arrives on the new version ({:?})", last.mails));
     Ok(v.ok)
 }
 

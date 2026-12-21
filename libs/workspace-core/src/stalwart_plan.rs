@@ -461,6 +461,7 @@ S_SHA=@@SERVER_SHA@@
 C_SHA=@@TOOL_SHA@@
 if [ -z "$S_SHA" ]; then echo "AZ-ERROR=not-checked:$VER" >&2; exit 23; fi
 if [ -z "$C_SHA" ]; then echo "AZ-ERROR=not-checked:$CLI_VER" >&2; exit 23; fi
+@@GUARD@@if ! may_replace; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
 MISSING=''
 for t in curl tar xz sha256sum openssl; do command -v "$t" >/dev/null 2>&1 || MISSING="$MISSING $t"; done
 if [ -n "$MISSING" ]; then
@@ -502,6 +503,8 @@ $SUDO mkdir -p "$DIR"
 $SUDO install -m 0755 "$S" "$DIR/stalwart"
 $SUDO install -m 0755 "$C" "$DIR/stalwart-cli"
 (cd "$DIR" && sha256sum stalwart stalwart-cli) | $SUDO tee "$DIR/SHA256SUMS" >/dev/null
+# the download took a while: is it still allowed?
+if ! may_replace; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
 $SUDO ln -sfn "$DIR" /opt/stalwart/bin
 echo "VERSION=$("$DIR/stalwart" --version | head -1)"
 echo 'AZ-STATE=changed'
@@ -871,7 +874,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
     let script = match step {
         StepId::Connect => "echo 'AZ-STATE=unchanged'\n".to_string(),
         StepId::HostCheck => format!("{}{unchanged}", probe_script()),
-        StepId::Download => download_script(spec, triple, &prelude, false),
+        StepId::Download => download_script(spec, triple, &prelude, None),
         StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("FILE_FUNCTIONS", FILE_FUNCTIONS)]),
         StepId::Configure => fill(
             CONFIGURE,
@@ -897,19 +900,25 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
 }
 
 /// The script that puts the release of `spec` in the place of the one the server has. Only the upgrade runs it, after its steps
-/// Stop and Backup.
+/// Stop and Backup. `guard` is the text of the shell function `may_replace`, which says whether the server is still stopped with its
+/// data copied: the script asks it before the download and again before it changes the link, and stops with `AZ-ERROR=not-held` when
+/// it says no.
 ///
 /// # Errors
 ///
 /// No checked file of the release is known for `triple` (`azworkspace-install-not-checked`).
-pub fn replace_script(spec: &Spec, triple: &str) -> Outcome<StepScript> {
+pub fn replace_script(spec: &Spec, triple: &str, guard: &str) -> Outcome<StepScript> {
     spec.files_for(triple)?;
-    Ok(secured(StepId::Download, download_script(spec, triple, PRELUDE, true)))
+    Ok(secured(StepId::Download, download_script(spec, triple, PRELUDE, Some(guard))))
 }
 
-/// The script of the Download step. On a server that has another release it changes nothing, unless `replace` is set. A release without a checked file still gets a script: on a server that has the release it
+/// What a script of the set-up says to "may the program be replaced": it only gets there when there is nothing to replace.
+const NO_GUARD: &str = "may_replace() { return 0; }\n";
+
+/// The script of the Download step. On a server that has another release it changes nothing, unless it is the replace of an upgrade
+/// (`replace` is its guard). A release without a checked file still gets a script: on a server that has the release it
 /// says `unchanged`, on any other it stops with `AZ-ERROR=not-checked` before it fetches anything.
-fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: bool) -> String {
+fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: Option<&str>) -> String {
     let texts = |program: Program, version: &str| match stalwart_files::find(&spec.files, program, version, triple) {
         Some(file) => (sh_quote(&file.sha256), file.size.to_string(), file.addresses.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ")),
         None => (sh_quote(""), "0".to_string(), String::new()),
@@ -920,7 +929,8 @@ fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: bool) -> S
         DOWNLOAD,
         &[
             ("PRELUDE", prelude),
-            ("REPLACE", if replace { "1" } else { "0" }),
+            ("REPLACE", if replace.is_some() { "1" } else { "0" }),
+            ("GUARD", replace.unwrap_or(NO_GUARD)),
             ("VERSION", &sh_quote(&spec.release.stalwart)),
             ("CLI_VERSION", &sh_quote(&spec.release.cli)),
             ("TRIPLE", &sh_quote(triple)),

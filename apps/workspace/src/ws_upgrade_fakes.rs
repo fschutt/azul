@@ -151,8 +151,9 @@ impl State {
             "preflight" => {
                 let free = self.free_kb();
                 ok(&format!(
-                    "ARCH=x86_64\nCURRENT={}\nDATA_KB={DATA_KB}\nCONF_KB=20\nBIN_KB={BIN_KB}\nFREE_BACKUP_KB={free}\nFREE_OPT_KB={free}\nSAME_FS=1\nFIREWALL=ufw\n{}AZ-STATE=unchanged\n",
+                    "ARCH=x86_64\nCURRENT={}\nDATA_KB={DATA_KB}\nCONF_KB=20\nBIN_KB={BIN_KB}\nFREE_BACKUP_KB={free}\nFREE_OPT_KB={free}\nSAME_FS=1\nFIREWALL=ufw\nSERVICE={}\nNEWER=0\n{}AZ-STATE=unchanged\n",
                     self.link,
+                    if self.running { "active" } else { "inactive" },
                     self.marker_lines()
                 ))
             }
