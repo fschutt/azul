@@ -1,5 +1,9 @@
 //! A contact or an event another device saves while a program's save of it is on its way.
 
+use std::sync::Mutex;
+
+use azul_storage::{ByteRange, ListPage, ListRequest, ObjectInfo, Precondition};
+
 use super::*;
 use crate::memory::memory_test::ChangedAfterLook;
 
@@ -104,6 +108,78 @@ fn a_moved_occurrence_another_device_changed_is_not_written_over() {
     let answer = ask(&f.pim, "PUT", href, &[], &format!("{series}END:VCALENDAR\r\n"));
     assert_eq!(answer.status, Status::NO_CONTENT, "{}", text(&answer));
     assert_eq!((found("yoga@apple").title.as_str(), friday().title.as_str()), ("Yoga course", "Yoga with Ana"));
+}
+
+/// A drive that stops answering at one write, once.
+struct FailsOnce {
+    inner: Arc<MemoryDrive>,
+    /// How many writes go through before that one.
+    after: Mutex<Option<usize>>,
+}
+
+impl Drive for FailsOnce {
+    fn list(&self, request: &ListRequest) -> Result<ListPage, DriveError> {
+        self.inner.list(request)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
+        self.inner.get(key)
+    }
+    fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
+        self.inner.get_range(key, range)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), DriveError> {
+        self.inner.put(key, bytes)
+    }
+    fn put_if(&self, key: &str, bytes: &[u8], condition: &Precondition) -> Result<Option<String>, DriveError> {
+        let mut after = self.after.lock().unwrap();
+        match after.take() {
+            Some(0) => return Err(DriveError::Transport(String::from("the drive did not answer"))),
+            Some(more) => *after = Some(more - 1),
+            None => {}
+        }
+        self.inner.put_if(key, bytes, condition)
+    }
+    fn delete(&self, key: &str) -> Result<(), DriveError> {
+        self.inner.delete(key)
+    }
+    fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
+        self.inner.head(key)
+    }
+}
+
+/// The series was written first, without the day of the occurrence the program had moved, and the drive
+/// was gone before the event of that day: the next try heard 412, and the appointment was lost.
+#[test]
+fn a_series_that_was_cut_half_way_is_whole_after_the_next_try() {
+    let href = "/calendars/default/yoga.ics";
+    for after in 0..2 {
+        let f = fixture();
+        let drive = Arc::new(FailsOnce {
+            inner: f.calendar.clone(),
+            after: Mutex::new(Some(after)),
+        });
+        let pim = Pim::new(f.contacts.clone(), drive, Names::in_memory(), ADDRESS);
+        let new = [("If-None-Match", "*")];
+        let cut = ask(&pim, "PUT", href, &new, WEEKLY);
+        assert_eq!(cut.status, Status::BAD_GATEWAY, "write {after}: {}", text(&cut));
+        // The program looks at the calendar before it tries again.
+        let listing = ask(&pim, "PROPFIND", "/calendars/default/", &[("Depth", "1")], "");
+        assert_eq!(listing.status, Status::MULTI_STATUS);
+        let again = ask(&pim, "PUT", href, &new, WEEKLY);
+        assert_eq!(again.status, Status::CREATED, "write {after}: {}", text(&again));
+        let mut there: Vec<(String, NaiveDate)> = event::load(&*f.calendar)
+            .0
+            .into_iter()
+            .filter(|e| e.uid.starts_with("yoga@apple"))
+            .map(|e| (e.uid, e.date))
+            .collect();
+        there.sort();
+        let whole = [
+            (String::from("yoga@apple"), day(2026, 10, 1)),
+            (String::from("yoga@apple#20261008"), day(2026, 10, 9)),
+        ];
+        assert_eq!(there, whole, "write {after}: each once");
+    }
 }
 
 /// Without a connection the files are listed and cannot be read: the names programs had given their
