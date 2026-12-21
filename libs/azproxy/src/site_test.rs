@@ -333,13 +333,13 @@ fn lifted_app() -> azlin_sdt::appdesc::AppDescription {
     let wasm = |stem: &str, bytes: &[u8], role: &str| {
         let mut content = b"\0asm\x01\0\0\0".to_vec();
         content.extend_from_slice(bytes);
-        AppFile { path: content_name(stem, &content, "wasm"), bytes: content, role: role.to_string(), hashed: true }
+        AppFile { path: content_name(stem, &content, "wasm"), bytes: content, role: role.to_string(), hashed: true, ..AppFile::default() }
     };
-    let plain = |path: &str, bytes: &[u8], role: &str| AppFile { path: path.to_string(), bytes: bytes.to_vec(), role: role.to_string(), hashed: false };
+    let plain = |path: &str, bytes: &[u8], role: &str| AppFile { path: path.to_string(), bytes: bytes.to_vec(), role: role.to_string(), ..AppFile::default() };
     let core = wasm("/engine/core", b"core", "runtime");
     let main = wasm("/engine/main", b"main", "layout");
     let runtime = |id: &str, file: &AppFile| RuntimeDesc { id: id.to_string(), src: file.path.clone(), load: "eager".to_string(), requires: vec!["wasm".to_string()] };
-    let route = |pattern: &str, first_paint: Option<&str>| RouteDesc { pattern: pattern.to_string(), layout: "main".to_string(), first_paint: first_paint.map(str::to_string) };
+    let route = |pattern: &str, first_paint: Option<&str>| RouteDesc { pattern: pattern.to_string(), layout: "main".to_string(), first_paint: first_paint.map(str::to_string), ..RouteDesc::default() };
     AppDescription {
         name: "Lifted".to_string(),
         hosts: vec!["lifted.test".to_string()],

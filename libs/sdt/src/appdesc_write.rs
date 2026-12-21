@@ -34,6 +34,9 @@ use crate::{
 
 /// The most inline scripts, and the most inline styles, that one page of the app may hold: each is a hash in the policy.
 pub const MAX_INLINE: usize = 16;
+/// The most pages of values that get a rule of their own. The address of a page without one is answered through its folder, with one redirect to
+/// the closing `/`.
+const MAX_PAGE_RULES: usize = 512;
 /// The longest value of a header that `sdt.toml` sets.
 const HEADER_MAX: usize = 4096;
 /// The features that a page is denied unless the app names them.
@@ -239,11 +242,11 @@ type Rule = (String, String, bool);
 /// Each route is written with its trailing-slash twin, because the client drops empty segments (`/about/` and `/user/42/` are routes of the
 /// client). The front page `/` has none. A static route with a pre-rendered page is answered with that page whether or not a file is at its
 /// path (`only_if_missing = false`); any other route is answered with the shell only where no file is. The route `/` is the `index.html` of the
-/// site and needs no rule when the shell or its page is that file.
+/// site and needs no rule when the shell or its page is that file. The pages of values (`/user/42`) come first: each is one address.
 fn rewrites(desc: &AppDescription) -> Vec<Rule> {
     let mut order: Vec<usize> = (0..desc.routes.len()).collect();
     order.sort_by_key(|index| std::cmp::Reverse(literal_segments(&desc.routes[*index].pattern)));
-    let mut rules: Vec<Rule> = Vec::new();
+    let mut rules: Vec<Rule> = desc.routes.iter().flat_map(|route| &route.pages).take(MAX_PAGE_RULES).map(|page| (page.path.clone(), page.file.clone(), false)).collect();
     for index in order {
         let route = &desc.routes[index];
         let dynamic = route.pattern.split('/').any(|segment| segment.starts_with(':'));
@@ -351,13 +354,17 @@ fn routes_json(desc: &AppDescription) -> String {
         .map(|route| {
             let params: Vec<Json> = Pattern::parse(&route.pattern).map(|pattern| pattern.param_names().iter().map(|name| s(name)).collect()).unwrap_or_default();
             let layout_url = desc.runtimes.iter().find(|runtime| runtime.id == route.layout).map_or_else(String::new, |runtime| runtime.src.clone());
-            Json::Obj(vec![
+            let mut row = vec![
                 ("pattern".to_string(), s(&route.pattern)),
                 ("params".to_string(), Json::Arr(params)),
                 ("layout".to_string(), s(&route.layout)),
                 ("layout_url".to_string(), s(&layout_url)),
                 ("first_paint".to_string(), route.first_paint.as_deref().map_or(Json::Null, s)),
-            ])
+            ];
+            if !route.pages.is_empty() {
+                row.push(("pages".to_string(), Json::Arr(route.pages.iter().map(|page| s(&page.path)).collect())));
+            }
+            Json::Obj(row)
         })
         .collect();
     let app = Json::Obj(vec![

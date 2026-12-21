@@ -1,9 +1,12 @@
 //! The description of a web-lifted Azul app, and its checks.
 //!
-//! The dll variant whose `AzApp_run` writes a file instead of opening a window knows, at that point, everything that the site of the app
-//! is made of: the routes with their layout modules, the runtime module, the callbacks, the fonts, the images, the shell page. It hands
-//! them over as one [`AppDescription`], plain owned data with no azul type in it, and [`crate::appdesc_write::package_app`] turns it into
-//! one signed `.sdt` file of the kind `client-run`. A proxy that serves the file runs no code: the callbacks run in the visitor's browser.
+//! A program that is started with `AZ_BACKEND=App.sdt` opens no window: it renders each of its routes to a page and hands over what the
+//! site of the app is made of (the routes, the pages, the pictures, the fonts, and, with a lifter, the layout modules, the engine and the
+//! callbacks) as one [`AppDescription`], plain owned data with no azul type in it. [`crate::appdesc_write::package_app`] turns it into
+//! one signed `.sdt` file of the kind `client-run`. A proxy that serves the file runs no code of the app.
+//!
+//! A description without a lifter has no runtime, and the routes name no layout module. The pages, their styles and the links between them
+//! work, and the controls whose code is not in the browser are counted ([`AppDescription::idle_controls`]).
 //!
 //! No code here knows the layout of today's lifter. A file has a role and, when its name carries the hash of its content, a flag; the
 //! checks are about references (a route names a layout module, a runtime row names a file, the shell exists) and about names that claim to
@@ -34,8 +37,11 @@ pub const MAX_ROUTES: usize = 256;
 pub const MAX_SHELL_BYTES: usize = 8 * 1024 * 1024;
 /// The file the packager writes: the route table.
 pub const ROUTES_FILE: &str = "/app/routes.json";
-/// The most names of callbacks that a sentence lists.
-const NAMED_CALLBACKS: usize = 8;
+/// The one folder of the files that come from Azul and not from the app: two builds with the same library have the same bytes here, and a
+/// browser that has them loads them once for all versions of the app. Their names carry the hash of their content.
+pub const FRAMEWORK_DIR: &str = "/az/fw/";
+/// The most pages of one app that are rendered for the values of a `:name`.
+pub const MAX_VALUE_PAGES: usize = 2000;
 
 /// One file of the site. `path` is final: it is the path in the `.sdt` file and the URL of the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,6 +53,17 @@ pub struct AppFile {
     /// The name carries the hash of the content ([`content_name`]): the edge sends the file as immutable. A name that looks hashed and
     /// is not declared so, and a declared name whose hash is not the one of the bytes, are refused.
     pub hashed: bool,
+    /// The file is a part of Azul and lies in [`FRAMEWORK_DIR`].
+    pub framework: bool,
+}
+
+/// One page of a route with a `:name`: the values are in its address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AppPage {
+    /// The address: `/user/42`.
+    pub path: String,
+    /// The path of a file with the role `shell`: `/user/42/index.html`.
+    pub file: String,
 }
 
 /// One route of the app, as registered on `AppConfig`.
@@ -54,10 +71,23 @@ pub struct AppFile {
 pub struct RouteDesc {
     /// A path with `:name` segments (`/user/:id`).
     pub pattern: String,
-    /// The `id` of the runtime row that holds the lifted layout module of the route.
+    /// The `id` of the runtime row that holds the lifted layout module of the route; empty: no module, the page stays as it was rendered.
     pub layout: String,
     /// The path of a pre-rendered page (a file with the role `shell`) that answers the route; `None`: the shell answers it.
     pub first_paint: Option<String>,
+    /// The pages of a route with a `:name` that were rendered for the values the author gave.
+    pub pages: Vec<AppPage>,
+}
+
+/// A control that does nothing in the browser yet: its code was not lifted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IdleControl {
+    /// The route it is on.
+    pub route: String,
+    /// What a person sees: `button "Save"`.
+    pub control: String,
+    /// The name of its callback.
+    pub callback: String,
 }
 
 /// One runtime module: a row of `[[client.runtimes]]`.
@@ -106,8 +136,12 @@ pub struct AppDescription {
     pub permissions: Vec<String>,
     /// Words of [`REQUIRES`].
     pub requires: Vec<String>,
-    /// The names of the callbacks that did not lift: they would need a server.
-    pub server_only_callbacks: Vec<String>,
+    /// The path of a file with the role `icon`.
+    pub icon: Option<String>,
+    /// The languages the app has texts in (`en`, `de-DE`), the one of the pages first.
+    pub languages: Vec<String>,
+    /// The controls that do nothing in the browser yet. The build lists them, and the package carries their number.
+    pub idle_controls: Vec<IdleControl>,
 }
 
 fn refuse(code: &'static str, app: &str, detail: impl AsRef<str>) -> SdtError {
@@ -214,20 +248,12 @@ fn path_refusal(app: &str, path: &str, limits: &Limits) -> Option<SdtError> {
 ///
 /// # Errors
 ///
-/// One sentence that starts with the name of the app, with a stable code: `sdt-app-name`, `-callbacks`, `-host`, `-text`, `-path`, `-role`,
-/// `-hash`, `-shell`, `-runtime`, `-route`, `-persist`, `-network`, `-permission`, `-requires`.
+/// One sentence that starts with the name of the app, with a stable code: `sdt-app-name`, `-host`, `-text`, `-path`, `-role`,
+/// `-hash`, `-shell`, `-runtime`, `-route`, `-persist`, `-network`, `-permission`, `-requires`, `-icon`.
 pub fn validate(desc: &AppDescription, limits: &Limits) -> Result<()> {
     let app = desc.name.as_str();
     if !name_ok(app) {
         return Err(SdtError::input("sdt-app-name", format!("the name {app:?} is 1 to 64 letters, digits, - and _, starting with a letter or a digit (it is the name of the file: AzMeet.sdt)")));
-    }
-    if !desc.server_only_callbacks.is_empty() {
-        let names = &desc.server_only_callbacks;
-        let shown: Vec<&str> = names.iter().take(NAMED_CALLBACKS).map(String::as_str).collect();
-        let more = names.len().saturating_sub(NAMED_CALLBACKS);
-        let tail = if more > 0 { format!(", and {more} more") } else { String::new() };
-        let word = if names.len() == 1 { "callback runs" } else { "callbacks run" };
-        return Err(refuse("sdt-app-callbacks", app, format!("{} {word} only on a server ({}{tail}): lift them, or remove them", names.len(), shown.join(", "))));
     }
     check_identity(desc, app)?;
     check_files(desc, app, limits)?;
@@ -273,6 +299,14 @@ fn check_files(desc: &AppDescription, app: &str, limits: &Limits) -> Result<()> 
             return Err(refuse("sdt-app-role", app, format!("the file {} has the role {:?}, and the roles are {}", file.path, file.role, role_list())));
         }
         check_hash(app, file)?;
+        if file.framework != file.path.starts_with(FRAMEWORK_DIR) || (file.framework && !file.hashed) {
+            return Err(refuse("sdt-app-hash", app, format!("the file {}: a file of the framework lies below {FRAMEWORK_DIR} and carries the hash of its content in its name, and no other file lies there", file.path)));
+        }
+    }
+    if let Some(icon) = &desc.icon {
+        if !desc.files.iter().any(|file| file.path == *icon && file.role == "icon") {
+            return Err(refuse("sdt-app-icon", app, format!("the icon {icon} is not one of the files with the role \"icon\"")));
+        }
     }
     if let Some(file) = desc.files.iter().find(|file| folders.contains(file.path.as_str())) {
         return Err(refuse("sdt-app-path", app, format!("{} is a file and a folder: another path of the site lies below it", file.path)));
@@ -339,6 +373,10 @@ fn check_routes(desc: &AppDescription, app: &str) -> Result<()> {
     if desc.routes.is_empty() || desc.routes.len() > MAX_ROUTES {
         return Err(refuse("sdt-app-route", app, format!("{} routes are given and an app has 1 to {MAX_ROUTES} (an app with one window and no registered route has the route \"/\")", desc.routes.len())));
     }
+    if desc.languages.len() > 64 || desc.languages.iter().any(|tag| tag.is_empty() || tag.len() > 35 || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+        return Err(refuse("sdt-app-text", app, "the languages are at most 64 tags of letters, digits and - (en, pt-BR)"));
+    }
+    let mut shown: HashSet<&str> = HashSet::new();
     let mut shapes: Vec<String> = Vec::new();
     let mut patterns: Vec<Pattern> = Vec::new();
     for route in &desc.routes {
@@ -351,7 +389,7 @@ fn check_routes(desc: &AppDescription, app: &str) -> Result<()> {
             return Err(refuse("sdt-app-route", app, format!("the route {} takes the same paths as an earlier route (names of parameters do not make routes differ)", route.pattern)));
         }
         shapes.push(shape);
-        if !desc.runtimes.iter().any(|runtime| runtime.id == route.layout) {
+        if !route.layout.is_empty() && !desc.runtimes.iter().any(|runtime| runtime.id == route.layout) {
             return Err(refuse("sdt-app-route", app, format!("the route {} names the layout {:?}, which is no runtime id", route.pattern, route.layout)));
         }
         if let Some(page) = &route.first_paint {
@@ -361,7 +399,22 @@ fn check_routes(desc: &AppDescription, app: &str) -> Result<()> {
                 Some(_) => {}
             }
         }
+        for page in &route.pages {
+            let detail = if pattern.matches(&page.path).is_none() || page.path.contains([':', '*']) {
+                format!("the page {} is no address of the route {}", page.path, route.pattern)
+            } else if !shown.insert(page.path.as_str()) {
+                format!("the page {} is given twice", page.path)
+            } else if !desc.files.iter().any(|file| file.path == page.file && file.role == "shell") {
+                format!("the page {} names the file {}, which is no file with the role \"shell\"", page.path, page.file)
+            } else {
+                continue;
+            };
+            return Err(refuse("sdt-app-route", app, detail));
+        }
         patterns.push(pattern);
+    }
+    if shown.len() > MAX_VALUE_PAGES {
+        return Err(refuse("sdt-app-route", app, format!("{} pages are given for the values of routes and the most is {MAX_VALUE_PAGES}", shown.len())));
     }
     if !desc.start.starts_with('/') || !patterns.iter().any(|pattern| pattern.matches(&desc.start).is_some()) {
         return Err(refuse("sdt-app-route", app, format!("the start route {:?} is the path of one of the routes (example: /)", desc.start)));

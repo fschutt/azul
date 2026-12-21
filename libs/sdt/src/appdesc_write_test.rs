@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     app::{Load, Network, Persist},
     appdesc::{
-        tests::{plain_app, tiny_app, ABOUT_HTML, INDEX_HTML},
+        tests::{page_app, plain_app, tiny_app, ABOUT_HTML, INDEX_HTML},
         AppDescription, AppFile, RouteDesc,
     },
     pack::FixedLedger,
@@ -122,13 +122,47 @@ fn the_routes_become_rewrites_in_the_order_the_client_takes_them() {
     assert_eq!(take("/user/42/more"), None);
 }
 
+/// The program renders `/user/42` for itself, and any other user is answered with the page of the route.
+#[test]
+fn a_page_of_values_is_answered_before_the_route_it_belongs_to() {
+    let desc = page_app();
+    let (_, meta) = folder_meta(&desc);
+    let take = |path: &str| meta.rewrites.iter().find(|rule| Pattern::parse(&rule.from).unwrap().matches(path).is_some()).map(|rule| (rule.to.as_str(), rule.only_if_missing));
+    assert_eq!(take("/user/42"), Some(("/user/42/index.html", false)), "no redirect to a closing slash");
+    assert_eq!(take("/user/7"), Some(("/app/route/user-id.html", true)));
+    assert_eq!(take("/about"), Some(("/about/index.html", false)));
+    let dir = TempDir::new("sdt-app");
+    let made = package(&desc, dir.path()).unwrap();
+    assert!(made.warnings.is_empty(), "{:?}", made.warnings);
+    let site = dir.path().join("site");
+    write_app_folder(&desc, &site, &Limits::default()).unwrap();
+    let table = fs::read_to_string(site.join("app/routes.json")).unwrap();
+    assert!(table.contains("\"first_paint\":\"/app/route/user-id.html\",\"pages\":[\"/user/42\"]"), "{table}");
+}
+
+/// A program that has many users: the packager writes rules up to its limit, and the pages are all there.
+#[test]
+fn more_pages_than_rules_are_still_packaged() {
+    let mut desc = page_app();
+    for number in 100..1000 {
+        let path = format!("/user/{number}");
+        let file = format!("{path}/index.html");
+        desc.files.push(AppFile { path: file.clone(), bytes: b"<!DOCTYPE html><title>U</title>".to_vec(), role: "shell".to_string(), ..AppFile::default() });
+        desc.routes[2].pages.push(crate::appdesc::AppPage { path, file });
+    }
+    let (folder, meta) = folder_meta(&desc);
+    assert_eq!(meta.rewrites.len(), folder.rewrites);
+    assert!(folder.rewrites <= sitemeta::MAX_RULES, "{}", folder.rewrites);
+    assert_eq!(folder.files, 906);
+}
+
 #[test]
 fn a_tie_goes_to_the_route_that_was_registered_first() {
     let mut desc = tiny_app();
     desc.routes = vec![
-        RouteDesc { pattern: "/:a".to_string(), layout: "layout-home".to_string(), first_paint: Some("/pages/about.html".to_string()) },
-        RouteDesc { pattern: "/x".to_string(), layout: "layout-user".to_string(), first_paint: None },
-        RouteDesc { pattern: "/y".to_string(), layout: "layout-user".to_string(), first_paint: None },
+        RouteDesc { pattern: "/:a".to_string(), layout: "layout-home".to_string(), first_paint: Some("/pages/about.html".to_string()), pages: Vec::new() },
+        RouteDesc { pattern: "/x".to_string(), layout: "layout-user".to_string(), ..RouteDesc::default() },
+        RouteDesc { pattern: "/y".to_string(), layout: "layout-user".to_string(), ..RouteDesc::default() },
     ];
     desc.start = "/x".to_string();
     let (_, meta) = folder_meta(&desc);
@@ -295,12 +329,12 @@ fn the_folder_and_the_file_are_one_build_and_a_second_package_replaces_the_file_
 fn a_refused_app_leaves_no_file_and_no_folder() {
     let dir = TempDir::new("sdt-app");
     let mut desc = tiny_app();
-    desc.server_only_callbacks = vec!["on_join".to_string()];
-    assert_eq!(package(&desc, dir.path()).unwrap_err().code, "sdt-app-callbacks");
+    desc.hosts.clear();
+    assert_eq!(package(&desc, dir.path()).unwrap_err().code, "sdt-app-host");
     assert!(names(dir.path()).is_empty());
     // The packager refuses after the folder is written: a file under a secret name. The folder of the app is removed.
     let mut desc = tiny_app();
-    desc.files.push(AppFile { path: "/.env".to_string(), bytes: b"KEY=1".to_vec(), role: "data".to_string(), hashed: false });
+    desc.files.push(AppFile { path: "/.env".to_string(), bytes: b"KEY=1".to_vec(), role: "data".to_string(), ..AppFile::default() });
     let error = package(&desc, dir.path()).unwrap_err();
     assert_eq!(error.code, "sdt-secret-name", "{error}");
     assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));

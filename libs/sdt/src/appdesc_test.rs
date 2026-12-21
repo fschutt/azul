@@ -13,11 +13,11 @@ fn wasm(extra: &[u8]) -> Vec<u8> {
 }
 
 fn hashed(stem: &str, ext: &str, bytes: Vec<u8>, role: &str) -> AppFile {
-    AppFile { path: content_name(stem, &bytes, ext), bytes, role: role.to_string(), hashed: true }
+    AppFile { path: content_name(stem, &bytes, ext), bytes, role: role.to_string(), hashed: true, framework: stem.starts_with(FRAMEWORK_DIR) }
 }
 
 fn plain(path: &str, bytes: &[u8], role: &str) -> AppFile {
-    AppFile { path: path.to_string(), bytes: bytes.to_vec(), role: role.to_string(), hashed: false }
+    AppFile { path: path.to_string(), bytes: bytes.to_vec(), role: role.to_string(), ..AppFile::default() }
 }
 
 fn runtime(id: &str, file: &AppFile, load: &str) -> RuntimeDesc {
@@ -30,7 +30,7 @@ pub(crate) fn tiny_app() -> AppDescription {
     let home = hashed("/az/layout/layout_home", "wasm", wasm(b"h"), "layout");
     let user = hashed("/az/layout/layout_user", "wasm", wasm(b"u"), "layout");
     let runtimes = vec![runtime("azul-mini", &mini, "eager"), runtime("layout-home", &home, "eager"), runtime("layout-user", &user, "idle")];
-    let route = |pattern: &str, layout: &str, first_paint: Option<&str>| RouteDesc { pattern: pattern.to_string(), layout: layout.to_string(), first_paint: first_paint.map(str::to_string) };
+    let route = |pattern: &str, layout: &str, first_paint: Option<&str>| RouteDesc { pattern: pattern.to_string(), layout: layout.to_string(), first_paint: first_paint.map(str::to_string), pages: Vec::new() };
     AppDescription {
         name: "Tiny".to_string(),
         app_id: "io.example.tiny".to_string(),
@@ -66,7 +66,9 @@ pub(crate) fn tiny_app() -> AppDescription {
         network: vec!["api.tiny.test".to_string()],
         permissions: vec!["camera".to_string()],
         requires: Vec::new(),
-        server_only_callbacks: Vec::new(),
+        icon: None,
+        languages: vec!["en".to_string()],
+        idle_controls: Vec::new(),
     }
 }
 
@@ -83,7 +85,7 @@ pub(crate) fn plain_app() -> AppDescription {
         lang: "de".to_string(),
         start: "/".to_string(),
         shell: "/app.html".to_string(),
-        routes: vec![RouteDesc { pattern: "/".to_string(), layout: "main".to_string(), first_paint: None }],
+        routes: vec![RouteDesc { pattern: "/".to_string(), layout: "main".to_string(), ..RouteDesc::default() }],
         files: vec![
             plain("/app.html", b"<!DOCTYPE html><html lang=\"de\"><head><title>Plain</title></head><body><script src=\"/engine/boot.js\"></script></body></html>\n", "shell"),
             plain("/engine/boot.js", b"boot();\n", "loader"),
@@ -147,15 +149,64 @@ fn a_name_is_the_one_of_its_content_or_the_file_is_refused() {
     says(&error, "sdt-app-hash", "name it /az/loader.");
 }
 
+/// What the program writes without a lifter: pages, one style file of Azul, one of the app, no runtime.
+pub(crate) fn page_app() -> AppDescription {
+    let base = hashed("/az/fw/base", "css", b".az{all:unset}".to_vec(), "data");
+    let page = |path: &str, text: &str| plain(path, format!("<!DOCTYPE html><html lang=\"en\"><head><title>P</title><link rel=\"stylesheet\" href=\"{}\"></head><body>{text}</body></html>", base.path).as_bytes(), "shell");
+    let route = |pattern: &str, first_paint: &str| RouteDesc { pattern: pattern.to_string(), first_paint: Some(first_paint.to_string()), ..RouteDesc::default() };
+    let user = RouteDesc { pages: vec![AppPage { path: "/user/42".to_string(), file: "/user/42/index.html".to_string() }], ..route("/user/:id", "/app/route/user-id.html") };
+    AppDescription {
+        name: "Pages".to_string(),
+        hosts: vec!["pages.test".to_string()],
+        title: "Pages".to_string(),
+        lang: "en".to_string(),
+        start: "/".to_string(),
+        shell: "/index.html".to_string(),
+        routes: vec![route("/", "/index.html"), route("/about", "/about/index.html"), user],
+        files: vec![page("/index.html", "home"), page("/about/index.html", "about"), page("/app/route/user-id.html", "User"), page("/user/42/index.html", "User 42"), base.clone(), plain("/icon.png", b"\x89PNG", "icon")],
+        persist: "none".to_string(),
+        icon: Some("/icon.png".to_string()),
+        languages: vec!["en".to_string(), "de".to_string()],
+        idle_controls: vec![IdleControl { route: "/".to_string(), control: "button \"Save\"".to_string(), callback: "on_save".to_string() }],
+        ..AppDescription::default()
+    }
+}
+
 #[test]
-fn an_app_with_callbacks_that_did_not_lift_is_refused_with_their_names() {
-    let error = refused(|desc| desc.server_only_callbacks = vec!["on_join".to_string(), "on_mute".to_string(), "on_leave".to_string()]);
-    assert_eq!((error.code, error.detail.as_str()), ("sdt-app-callbacks", "Tiny: 3 callbacks run only on a server (on_join, on_mute, on_leave): lift them, or remove them"));
-    let error = refused(|desc| desc.server_only_callbacks = vec!["on_join".to_string()]);
-    assert_eq!(error.detail, "Tiny: 1 callback runs only on a server (on_join): lift them, or remove them");
-    let many: Vec<String> = (0..11).map(|number| format!("cb{number}")).collect();
-    let error = refused(|desc| desc.server_only_callbacks = many);
-    assert!(error.detail.contains("11 callbacks run only on a server (cb0, cb1, cb2, cb3, cb4, cb5, cb6, cb7, and 3 more)"), "{}", error.detail);
+fn an_app_without_a_lifter_is_pages_and_its_idle_controls_are_no_refusal() {
+    assert_eq!(validate(&page_app(), &Limits::default()), Ok(()));
+    let mut desc = page_app();
+    desc.routes[0].layout = "home".to_string();
+    says(&validate(&desc, &Limits::default()).unwrap_err(), "sdt-app-route", "names the layout \"home\", which is no runtime id");
+}
+
+#[test]
+fn a_page_of_values_is_an_address_of_its_route_once_with_a_file() {
+    let refused = |mutate: &dyn Fn(&mut RouteDesc)| {
+        let mut desc = page_app();
+        mutate(&mut desc.routes[2]);
+        validate(&desc, &Limits::default()).unwrap_err()
+    };
+    says(&refused(&|route| route.pages[0].path = "/about".to_string()), "sdt-app-route", "/about is no address of the route /user/:id");
+    says(&refused(&|route| route.pages[0].path = "/user/:id".to_string()), "sdt-app-route", "is no address");
+    says(&refused(&|route| route.pages.push(route.pages[0].clone())), "sdt-app-route", "given twice");
+    says(&refused(&|route| route.pages[0].file = "/none.html".to_string()), "sdt-app-route", "/none.html");
+}
+
+/// A visitor who has the framework keeps it over the versions of the app, so it is never mixed with the files of the app.
+#[test]
+fn the_files_of_the_framework_have_a_folder_of_their_own() {
+    let refused = |mutate: &dyn Fn(&mut AppFile)| {
+        let mut desc = page_app();
+        mutate(&mut desc.files[4]);
+        validate(&desc, &Limits::default()).unwrap_err()
+    };
+    says(&refused(&|file| file.framework = false), "sdt-app-hash", "/az/fw/");
+    says(&refused(&|file| file.path = content_name("/az/css/base", &file.bytes, "css")), "sdt-app-hash", "/az/fw/");
+    says(&refused(&|file| (file.path, file.hashed) = ("/az/fw/base.css".to_string(), false)), "sdt-app-hash", "/az/fw/");
+    let mut desc = page_app();
+    desc.icon = Some("/index.html".to_string());
+    says(&validate(&desc, &Limits::default()).unwrap_err(), "sdt-app-icon", "/index.html");
 }
 
 #[test]
