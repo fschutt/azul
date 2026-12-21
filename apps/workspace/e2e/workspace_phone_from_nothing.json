@@ -1043,10 +1043,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-connect-not-ready"
-      },
-      {
         "op": "scroll_into_view",
         "selector": "#workspace-connect-start",
         "block": "center",
@@ -1088,6 +1084,10 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-connect-not-ready"
       },
       {
         "op": "assert_exists",

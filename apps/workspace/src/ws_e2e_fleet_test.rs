@@ -7,8 +7,8 @@ use azworkspace_core::{connect::ConnectFix, limits::Limits};
 
 use super::*;
 use crate::{
-    ws::{Field, Services},
-    ws_connect::{ConnectAct, ConnectField, ConnectSheet, Row},
+    ws::Services,
+    ws_connect::Row,
     ws_guide::Step as Guide,
 };
 
@@ -35,6 +35,18 @@ fn every_scene_is_in_the_list_and_has_its_sheet() {
     let mut ws = empty();
     scene(&mut ws, "file-pushed");
     assert!(matches!(ws.sheet, Sheet::File(_)) && ws.file_ui.steps.len() == 2);
+    scene(&mut ws, "connect-first");
+    assert_eq!(ws.connect_ui.not_ready.len(), 2);
+    scene(&mut ws, "connect-by-hand");
+    assert!(matches!(&ws.connect_ui.rows[4], Row::Failed(stop) if stop.fix == ConnectFix::ReplaceCertificate));
+    scene(&mut ws, "connect-done");
+    assert!(ws.connect_ui.rows.iter().all(|row| matches!(row, Row::Done | Row::Skipped)), "{:?}", ws.connect_ui.rows);
+    scene(&mut ws, "first-code");
+    assert!(matches!(ws.sheet, Sheet::HostKey { .. }));
+    scene(&mut ws, "first-server");
+    assert_eq!((ws.workspace.servers.len(), ws.sheet == Sheet::None), (1, true));
+    scene(&mut ws, "fleet-taken-back");
+    assert!(ws.sheet == Sheet::None && !crate::ws_host_fleet::lines(&ws).is_empty());
     scene(&mut ws, "fleet-failed");
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-fleet-stopped"));
 }

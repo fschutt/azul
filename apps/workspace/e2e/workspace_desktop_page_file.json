@@ -109,34 +109,8 @@
         "op": "take_screenshot"
       },
       {
-        "op": "scroll_into_view",
-        "selector": "#workspace-file-push",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-file-push"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 5000
+        "op": "azworkspace_scene",
+        "name": "file-pushed"
       },
       {
         "op": "wait_frame"

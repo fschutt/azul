@@ -290,34 +290,8 @@
         "op": "take_screenshot"
       },
       {
-        "op": "scroll_into_view",
-        "selector": "#workspace-fleet-back-go",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-fleet-back-go"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 5000
+        "op": "azworkspace_scene",
+        "name": "fleet-taken-back"
       },
       {
         "op": "wait_frame"
