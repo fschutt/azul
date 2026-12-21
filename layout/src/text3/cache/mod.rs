@@ -101,6 +101,7 @@ mod line_order;
 pub use line_order::*;
 mod justification;
 pub use justification::*;
+mod caret_steps;
 #[allow(clippy::redundant_pub_crate)]
 mod char_classes;
 pub use char_classes::*;

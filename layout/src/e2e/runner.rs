@@ -8879,6 +8879,11 @@ mod screenshot_name_tests;
 #[cfg(test)]
 #[path = "assert_caret_tests.rs"]
 mod assert_caret_tests;
+// ==== The caret of a typed text ====
+// `assert_caret`, and the keys that move the caret from where typing leaves it.
+#[cfg(test)]
+#[path = "caret_ops_tests.rs"]
+mod caret_ops_tests;
 
 // ==== The on-screen keyboard over the debug server ====
 // `set_keyboard_inset` and `assert_above_keyboard`: the focused field is scrolled above a keyboard the scenario puts up. A child of

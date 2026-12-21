@@ -19320,6 +19320,21 @@ impl LayoutWindow {
         direction: azul_core::events::SelectionDirection,
         step: azul_core::events::SelectionStep,
     ) -> TextCursor {
+        use azul_core::events::{SelectionDirection, SelectionStep};
+        // The caret of a line without a character, and the one typing leaves behind the last
+        // character, stand at no cluster: Home, End, Up and Down answered "stay" for them, so
+        // Home after typing a word did nothing.
+        let forward = direction == SelectionDirection::Forward;
+        if let Some(stepped) = layout.step_at_an_empty_line(cursor, forward, step) {
+            return stepped;
+        }
+        if matches!(step, SelectionStep::Word | SelectionStep::Line | SelectionStep::VisualLine) {
+            let from = layout.on_a_cluster(*cursor);
+            if from != *cursor {
+                let stepped = Self::resolve_step_with(verify, dense, layout, &from, direction, step);
+                return if stepped == from { *cursor } else { stepped };
+            }
+        }
         if let Some(d) = dense {
             let dense_result = d.resolve_step(cursor, direction, step);
             if verify {
@@ -30212,6 +30227,8 @@ impl LayoutWindow {
             generated,
         );
 
+        self.seed_run_at_caret(dom_id, node_id, &mut content, &current_selection);
+
         // Capture pre-state for undo/redo BEFORE mutation
         let old_text = self.extract_text_from_inline_content(&content[generated..]);
         let old_cursor = current_selection.first().and_then(|sel| {
@@ -30794,6 +30811,36 @@ impl LayoutWindow {
                 source_node_id: style_node,
             }),
         );
+    }
+
+    /// The run a caret behind the last line break of a text stands in, when the text has none: the
+    /// app's "Dear\n" is a text and a break, and an edit writes into a run. (A text typed here has it:
+    /// an Enter makes the break and the empty run behind it.)
+    fn seed_run_at_caret(
+        &self,
+        dom_id: DomId,
+        node_id: NodeId,
+        content: &mut Vec<InlineContent>,
+        selections: &[Selection],
+    ) {
+        let behind = content.len();
+        let stands_there = selections.iter().any(|selection| {
+            let at = |cursor: &TextCursor| cursor.cluster_id.source_run as usize == behind;
+            match selection {
+                Selection::Cursor(cursor) => at(cursor),
+                Selection::Range(range) => at(&range.start) || at(&range.end),
+            }
+        });
+        if !stands_there || !matches!(content.last(), Some(InlineContent::LineBreak(_))) {
+            return;
+        }
+        let style_node = self.seed_style_node(dom_id, node_id);
+        content.push(InlineContent::Text(StyledRun {
+            text: Arc::from(""),
+            style: self.get_text_style_for_node(dom_id, style_node.unwrap_or(node_id)),
+            logical_start_byte: 0,
+            source_node_id: style_node,
+        }));
     }
 
     /// The node whose cascade the seeded empty run must carry: the first
@@ -35499,6 +35546,7 @@ impl LayoutWindow {
             current_selections,
             generated,
         );
+        self.seed_run_at_caret(dom_id, node_id, &mut content, &current_selections);
 
         let edit = if forward {
             crate::text3::edit::TextEdit::DeleteForward

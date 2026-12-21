@@ -560,61 +560,41 @@ impl DenseText {
             .any(super::cache::is_word_char)
     }
 
-    /// (d6e) Visual line start — cluster by id, min-x cluster on its
-    /// line, Leading affinity (mirrors the sparse flow).
+    /// (d6e) Line start in reading order, as the sparse flow: the first character of the line,
+    /// Leading.
     #[must_use]
     pub fn move_cursor_to_line_start(
         &self,
         cursor: azul_core::selection::TextCursor,
     ) -> azul_core::selection::TextCursor {
-        use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
+        use azul_core::selection::{CursorAffinity, TextCursor};
         let Some((_, line_ord)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
-        let l = &self.lines[line_ord];
-        let best = (l.clusters.0..l.clusters.1).min_by(|a, b| {
-            self.clusters[*a as usize]
-                .x
-                .partial_cmp(&self.clusters[*b as usize].x)
-                .unwrap_or(core::cmp::Ordering::Equal)
-        });
-        let Some(ci) = best else { return cursor };
-        let run = self.runs.iter().find(|r| r.clusters.contains(&ci));
-        let Some(run) = run else { return cursor };
+        let Some(cluster_id) = self.reading_order_ids(line_ord).min() else {
+            return cursor;
+        };
         TextCursor {
-            cluster_id: GraphemeClusterId {
-                source_run: run.source_run,
-                start_byte_in_run: self.clusters[ci as usize].start_byte,
-            },
+            cluster_id,
             affinity: CursorAffinity::Leading,
         }
     }
 
-    /// (d6e) Visual line end — max-x cluster on the line, Trailing.
+    /// (d6e) Line end in reading order: the last character of the line, Trailing.
     #[must_use]
     pub fn move_cursor_to_line_end(
         &self,
         cursor: azul_core::selection::TextCursor,
     ) -> azul_core::selection::TextCursor {
-        use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
+        use azul_core::selection::{CursorAffinity, TextCursor};
         let Some((_, line_ord)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
-        let l = &self.lines[line_ord];
-        let best = (l.clusters.0..l.clusters.1).max_by(|a, b| {
-            self.clusters[*a as usize]
-                .x
-                .partial_cmp(&self.clusters[*b as usize].x)
-                .unwrap_or(core::cmp::Ordering::Equal)
-        });
-        let Some(ci) = best else { return cursor };
-        let run = self.runs.iter().find(|r| r.clusters.contains(&ci));
-        let Some(run) = run else { return cursor };
+        let Some(cluster_id) = self.reading_order_ids(line_ord).max() else {
+            return cursor;
+        };
         TextCursor {
-            cluster_id: GraphemeClusterId {
-                source_run: run.source_run,
-                start_byte_in_run: self.clusters[ci as usize].start_byte,
-            },
+            cluster_id,
             affinity: CursorAffinity::Trailing,
         }
     }
@@ -981,6 +961,22 @@ impl DenseText {
                 start_byte_in_run: c.start_byte,
             },
             affinity,
+        })
+    }
+
+    /// The ids of the clusters on line `line_ord`: their order is the order the text is read in.
+    fn reading_order_ids(
+        &self,
+        line_ord: usize,
+    ) -> impl Iterator<Item = azul_core::selection::GraphemeClusterId> + '_ {
+        let (first, end) = self.lines.get(line_ord).map_or((0, 0), |line| line.clusters);
+        self.runs.iter().flat_map(move |run| {
+            (run.clusters.start.max(first)..run.clusters.end.min(end)).map(move |ci| {
+                azul_core::selection::GraphemeClusterId {
+                    source_run: run.source_run,
+                    start_byte_in_run: self.clusters[ci as usize].start_byte,
+                }
+            })
         })
     }
 

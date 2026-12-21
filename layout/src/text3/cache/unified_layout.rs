@@ -1,7 +1,6 @@
 //! A laid-out text: the positioned items, its lines, overflow and intrinsic sizes, and incremental relayout.
 
 use std::{
-    cmp::Ordering,
     collections::{
         hash_map::{DefaultHasher, HashMap},
         BTreeSet, HashSet,
@@ -373,6 +372,21 @@ impl UnifiedLayout {
         } else {
             (range.start, range.end)
         };
+        // The caret typing leaves, and the caret of an empty line, stand at no cluster: a selection
+        // from or to one was not drawn at all, and the next key replaced what nobody saw.
+        let (ends, empty_lines) = self.drawable_ends(start_cursor, end_cursor);
+        let mut rects: Vec<LogicalRect> = empty_lines
+            .iter()
+            .filter_map(|caret| self.get_cursor_rect(caret))
+            .map(|mut rect| {
+                // As wide as a space, about: a selected line break.
+                rect.size.width = rect.size.height / 4.0;
+                rect
+            })
+            .collect();
+        let Some((start_cursor, end_cursor)) = ends else {
+            return rects;
+        };
 
         // 3. Find the positioned items corresponding to the start and end of the selection.
         let Some(start_item) = cluster_map.get(&start_cursor.cluster_id) else {
@@ -382,7 +396,6 @@ impl UnifiedLayout {
             return Vec::new();
         };
 
-        let mut rects = Vec::new();
 
         // Helper to get the absolute visual X coordinate of a cursor. The logical
         // start (Leading) edge is the cluster's LEFT for LTR but its RIGHT for RTL;
@@ -580,6 +593,9 @@ impl UnifiedLayout {
     /// Calculates the visual rectangle for a cursor at a given logical position.
     #[must_use]
     pub fn get_cursor_rect(&self, cursor: &TextCursor) -> Option<LogicalRect> {
+        // A caret behind the last character of ITS run, also when another line or a bold word
+        // follows it.
+        let cursor = &self.on_a_cluster(*cursor);
         // Find the item and glyph corresponding to the cursor's cluster ID.
         let mut last_cluster: Option<(&PositionedItem, &ShapedCluster)> = None;
         for item in &self.items {
@@ -1121,7 +1137,7 @@ impl UnifiedLayout {
         result
     }
 
-    /// Moves a cursor to the visual start of its current line.
+    /// Moves a cursor to the start of its current line, in reading order.
     pub fn move_cursor_to_line_start(
         &self,
         cursor: TextCursor,
@@ -1155,16 +1171,12 @@ impl UnifiedLayout {
             ));
         }
 
+        // The start of the line as it is read: its first character, whatever side it stands on.
         let first_item_on_line = self
             .items
             .iter()
-            .filter(|i| i.line_index == current_item.line_index)
-            .min_by(|a, b| {
-                a.position
-                    .x
-                    .partial_cmp(&b.position.x)
-                    .unwrap_or(Ordering::Equal)
-            });
+            .filter(|i| i.line_index == current_item.line_index && i.item.as_cluster().is_some())
+            .min_by_key(|i| i.item.as_cluster().map(|c| c.source_cluster_id));
 
         if let Some(item) = first_item_on_line {
             if let ShapedItem::Cluster(c) = &item.item {
@@ -1191,7 +1203,7 @@ impl UnifiedLayout {
         cursor
     }
 
-    /// Moves a cursor to the visual end of its current line.
+    /// Moves a cursor to the end of its current line, in reading order.
     pub fn move_cursor_to_line_end(
         &self,
         cursor: TextCursor,
@@ -1225,16 +1237,12 @@ impl UnifiedLayout {
             ));
         }
 
+        // The end of the line as it is read: its last character, whatever side it stands on.
         let last_item_on_line = self
             .items
             .iter()
-            .filter(|i| i.line_index == current_item.line_index)
-            .max_by(|a, b| {
-                a.position
-                    .x
-                    .partial_cmp(&b.position.x)
-                    .unwrap_or(Ordering::Equal)
-            });
+            .filter(|i| i.line_index == current_item.line_index && i.item.as_cluster().is_some())
+            .max_by_key(|i| i.item.as_cluster().map(|c| c.source_cluster_id));
 
         if let Some(item) = last_item_on_line {
             if let ShapedItem::Cluster(c) = &item.item {

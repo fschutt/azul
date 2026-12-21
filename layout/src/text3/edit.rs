@@ -1142,8 +1142,24 @@ pub fn delete_backward(
                     return (new_content, new_cursor);
                 }
                 // Previous run is a non-text item — Backspace removes it.
-                Some(_) => {
+                Some(removed) => {
+                    let behind_is_empty = run.text.is_empty();
                     new_content.remove(run_idx - 1);
+                    // A line without a character joins the line before it: its empty run goes with
+                    // the break, or the caret would stand in a run that has no place of its own.
+                    if behind_is_empty && matches!(removed, InlineContent::LineBreak(_)) && run_idx >= 2 {
+                        if let Some(InlineContent::Text(line)) = new_content.get(run_idx - 2) {
+                            let new_cursor = TextCursor {
+                                cluster_id: GraphemeClusterId {
+                                    source_run: (run_idx - 2) as u32,
+                                    start_byte_in_run: line.text.len() as u32,
+                                },
+                                affinity: CursorAffinity::Leading,
+                            };
+                            new_content.remove(run_idx - 1);
+                            return (new_content, new_cursor);
+                        }
+                    }
                     let new_cursor = TextCursor {
                         cluster_id: GraphemeClusterId {
                             source_run: (run_idx - 1) as u32,

@@ -6571,5 +6571,446 @@
     "op": "take_screenshot"
    }
   ]
+ },
+ {
+  "name": "azul_widgets_caret_keys_after_typing",
+  "description": "Home, End, Up and Down from where typing leaves the caret, through a line without a character, and typing at the end of a line that is not the last.",
+  "steps": [
+   {
+    "op": "resize",
+    "width": 900,
+    "height": 700
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "set_system_animations",
+    "on": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "scroll_into_view",
+    "selector": "#form-full-name",
+    "block": "center",
+    "behavior": "instant"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "selector": "#form-full-name"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 0
+   },
+   {
+    "op": "text_input",
+    "text": "abc"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 3
+   },
+   {
+    "op": "key_down",
+    "key": "Home"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Home"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 0,
+    "moved": "left"
+   },
+   {
+    "op": "key_down",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 3,
+    "moved": "right",
+    "at_end": true
+   },
+   {
+    "op": "click",
+    "selector": "#form-notes"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 0
+   },
+   {
+    "op": "text_input",
+    "text": "Dear"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 5
+   },
+   {
+    "op": "key_down",
+    "key": "Up"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Up"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "moved": "up"
+   },
+   {
+    "op": "key_down",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 4,
+    "at_end": true
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 5,
+    "moved": "right",
+    "at_end": true
+   },
+   {
+    "op": "key_down",
+    "key": "Down"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Down"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "down"
+   },
+   {
+    "op": "key_down",
+    "key": "Return"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Return"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 7,
+    "moved": "down"
+   },
+   {
+    "op": "text_input",
+    "text": "ab"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 9,
+    "moved": "right",
+    "at_end": true
+   },
+   {
+    "op": "key_down",
+    "key": "Up"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Up"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "up"
+   },
+   {
+    "op": "key_down",
+    "key": "Up"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Up"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "moved": "up"
+   },
+   {
+    "op": "print",
+    "text": "SHOT Notes: the caret on the first of three lines"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
  }
 ]
