@@ -1076,7 +1076,6 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
             let listed = match message.reply_to.clone() {
                 Some(root) => {
                     s.show_thread(Some(root.clone()));
-                    s.preview_open = true;
                     root
                 }
                 None => id.to_string(),

@@ -64,6 +64,9 @@ pub(crate) struct Snapshot {
     pub live: usize,
     /// The devices connected peer to peer for chat.
     pub peers: usize,
+    /// The other people of the open conversation who are here now, and who write in it.
+    pub here: usize,
+    pub writes: usize,
 }
 
 /// `text` as a JSON string, quotes included: the quote and the backslash escaped, the control characters as `\n` / `\t` / `\r` or
@@ -123,6 +126,8 @@ impl Snapshot {
             format!("\"backup\":{}", quoted(self.backup)),
             format!("\"live\":{}", self.live),
             format!("\"peers\":{}", self.peers),
+            format!("\"here\":{}", self.here),
+            format!("\"writes\":{}", self.writes),
         ];
         format!("{{{}}}", parts.join(","))
     }

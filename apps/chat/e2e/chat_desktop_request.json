@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_phone_a_chosen_message_has_its_toolbar_in_the_list",
-    "description": "A tap on a message's text chooses it: the toolbar stands under it and the list makes room; react opens the picker.",
+    "name": "azchat_desktop_a_request_is_accepted",
+    "description": "A stranger's first words are a request: there is no field to answer in until it is accepted.",
     "only_on": [
       "linux",
       "windows",
@@ -10,26 +10,12 @@
     "steps": [
       {
         "op": "resize",
-        "width": 412,
-        "height": 915
+        "width": 1280,
+        "height": 800
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +25,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -57,7 +43,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_message-1"
+        "selector": "#__azchat_rail-home"
       },
       {
         "op": "wait_frame"
@@ -74,18 +60,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_message-tools"
+        "selector": "#__azchat_request-accept"
       },
       {
-        "op": "print",
-        "text": "SHOT Bernd's message chosen: reply, react, copy and report under it"
+        "op": "assert_exists",
+        "selector": "#__azchat_request-delete"
       },
       {
-        "op": "take_screenshot"
+        "op": "assert_exists",
+        "selector": "#__azchat_request-block"
       },
       {
         "op": "click",
-        "selector": "#__azchat_tool-react"
+        "selector": "#__azchat_request-accept"
       },
       {
         "op": "wait_frame"
@@ -101,12 +88,24 @@
         "op": "wait_frame"
       },
       {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.kind",
+        "equals": "direct"
+      },
+      {
         "op": "assert_exists",
-        "selector": "#__azchat_reactions-picker"
+        "selector": "#__azchat_composer-field"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_request-bar"
       },
       {
         "op": "print",
-        "text": "SHOT The picker of the eight reactions fits the width"
+        "text": "SHOT Accepted: a direct message like the others"
       },
       {
         "op": "take_screenshot"

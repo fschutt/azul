@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_phone_the_forms_and_screens_fit_the_width",
-    "description": "The new conversation form, the join form, the people and the storage fit a phone's width and scroll when they are longer than it is high.",
+    "name": "azchat_desktop_a_message_is_reported",
+    "description": "Report asks why; the report is kept on this device and the person can be blocked with it.",
     "only_on": [
       "linux",
       "windows",
@@ -10,26 +10,12 @@
     "steps": [
       {
         "op": "resize",
-        "width": 412,
-        "height": 915
+        "width": 1280,
+        "height": 800
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +25,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -56,8 +42,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "azchat_open",
-        "index": 1
+        "op": "click",
+        "selector": "#__azchat_more-13"
       },
       {
         "op": "wait_frame"
@@ -74,7 +60,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_band-new-conversation"
+        "selector": "#__azchat_item-tool-report"
       },
       {
         "op": "wait_frame"
@@ -90,19 +76,65 @@
         "op": "wait_frame"
       },
       {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "report"
+      },
+      {
         "op": "assert_exists",
-        "selector": "#__azchat_new-screen"
+        "selector": "#__azchat_reason-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_report-block"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_reason-1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_report-block"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "print",
-        "text": "SHOT The new conversation form on a phone, with Join by link next to Create and Cancel"
+        "text": "SHOT Why is it reported?"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#__azchat_new-join"
+        "selector": "#__azchat_report-send"
       },
       {
         "op": "wait_frame"
@@ -118,19 +150,9 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azchat_join-screen"
-      },
-      {
-        "op": "print",
-        "text": "SHOT The join form on a phone"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": "#__azchat_new-cancel"
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "wait_frame"

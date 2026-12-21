@@ -1,0 +1,198 @@
+[
+  {
+    "name": "azchat_phone_a_long_press_opens_the_sheet_of_a_message",
+    "description": "A long press on a message opens a sheet at the foot: the signs, reply, thread, copy, pin.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_node_layout",
+        "selector": "#__azchat_message-14"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "long_press",
+        "x": 200,
+        "y": 690,
+        "duration_ms": 700
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.over",
+        "equals": "menu"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_menu"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_picker-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_item-tool-quote"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The sheet of a message"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_item-tool-quote"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.quoting",
+        "equals": true
+      },
+      {
+        "op": "text_input",
+        "text": "See you there"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The reply"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_composer-send"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.quoting",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT Sent"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

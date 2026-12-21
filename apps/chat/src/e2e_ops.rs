@@ -118,7 +118,7 @@ static OPS: [Op; 9] = [
         description: "Answers one JSON object: spaces, team, current, kind, listed, built, first, at_end, unread, reading \
                       (conversation, new, join, members, report or storage), thread, thread_answers, over, side, pinned, editing, \
                       quoting, recording, mic, sound, draft, query, channels, notice, settings, backup_waiting, backup, live, peers, \
-                      phone. A scenario reads one with assert_response and a path such as result.reading.",
+                      here, writes, phone. A scenario reads one with assert_response and a path such as result.reading.",
         args: "[]",
     },
 ];
@@ -240,6 +240,8 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
         },
         live: s.net.live_count(),
         peers: s.net.peer_count(),
+        here: space.map_or(0, |sp| sp.people.iter().filter(|p| p.device != s.me && s.is_here(&p.device)).count()),
+        writes: s.who_types().len(),
     }
 }
 

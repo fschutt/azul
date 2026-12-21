@@ -35,6 +35,8 @@ fn full() -> Snapshot {
         backup: "ready",
         live: 3,
         peers: 2,
+        here: 5,
+        writes: 1,
     }
 }
 
@@ -79,6 +81,8 @@ fn every_field_is_named_once_with_its_value() {
         "\"backup\":\"ready\"",
         "\"live\":3",
         "\"peers\":2",
+        "\"here\":5",
+        "\"writes\":1",
     ] {
         assert_eq!(json.matches(part).count(), 1, "{part} in {json}");
     }
