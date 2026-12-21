@@ -116,6 +116,7 @@ fn first_shown() -> Shown {
         ]),
         networks: vec!["main".to_string()],
         others: Vec::new(),
+        lost: None,
     }
 }
 
@@ -138,11 +139,12 @@ fn update_shown() -> Shown {
         texts: Texts::None,
         networks: vec!["main".to_string()],
         others: Vec::new(),
+        lost: None,
     }
 }
 
 fn open(ws: &mut Ws, signed: SignedRequest, who: Who, check: Check) {
-    ws.requests_ui.open = Some(Opened { signed, who, check, later: false, compared: false, asks_reason: false, busy: false });
+    ws.requests_ui.open = Some(Opened { signed, who, check, later: false, compared: false, asks_reason: false, all: false, busy: false });
     ws.sheet = Sheet::Requests(RequestSheet::Review);
 }
 

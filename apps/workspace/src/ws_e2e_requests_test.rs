@@ -56,3 +56,18 @@ fn a_page_that_did_not_hold_shows_nothing_of_itself() {
     let refuse = sheet(&window("sheet-request-refuse"));
     assert!(has_id(&refuse, "workspace-request-reason") && has_id(&refuse, "workspace-request-refuse") && !has_id(&refuse, "workspace-request-approve"));
 }
+
+#[test]
+fn a_list_that_is_cut_has_to_be_opened_before_the_page_is_approved() {
+    let mut ws = window("sheet-request-update");
+    let Some(open) = &mut ws.requests_ui.open else { panic!("a request") };
+    let Check::Ready(shown) = &mut open.check else { panic!("a page") };
+    for n in 0..300 {
+        shown.review.rows.push(Row { ask: ask(Group::Outgoing, &["load", &format!("h{n}.example.org")], None), new: true });
+    }
+    assert_eq!(open.why_not(), Some("azworkspace-requests-err-more"));
+    assert!(has_id(&sheet(&ws), "workspace-request-all-outgoing"));
+    crate::ws_e2e::press(&mut ws, crate::ws_requests_ui::act(crate::ws_requests::RequestsAct::ShowAll));
+    assert_eq!(ws.requests_ui.open.as_ref().and_then(Opened::why_not), None);
+    assert!(!has_id(&sheet(&ws), "workspace-request-all-outgoing"));
+}

@@ -311,6 +311,9 @@ pub fn of_meta(meta: &SiteMeta) -> Vec<Ask> {
         if relay.allow_write {
             list.push(Ask::new(Group::Database, &[&relay.alias, "write"], None));
         }
+        for (word, amount) in [("rows", relay.row_cap), ("statements", relay.stmts_per_10s), ("running", relay.max_running), ("connections", relay.conns_per_token), ("session", relay.session_life_s)] {
+            list.push(Ask::new(Group::Database, &[&relay.alias, word], Some(amount)));
+        }
         list.push(Ask::new(Group::Secret, &[&relay.secret_name], None));
     }
     if let Some(mode) = &meta.sign_in {
@@ -341,6 +344,7 @@ fn of_run(run: &Run, list: &mut Vec<Ask>) {
     }
     list.push(Ask::new(Group::App, &["command", &run.command.join(" ")], None));
     list.push(Ask::new(Group::App, &["memory-mb"], Some(run.limits.memory_mb)));
+    list.push(Ask::new(Group::App, &["concurrency"], Some(run.limits.concurrency)));
     for job in &run.jobs {
         let when = match job.when {
             When::Every(seconds) => format!("every {seconds} s"),

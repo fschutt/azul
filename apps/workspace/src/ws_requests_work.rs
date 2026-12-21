@@ -139,6 +139,8 @@ pub(crate) struct Shown {
     pub(crate) networks: Vec<String>,
     /// The hosts that a page of somebody else has now, and whose: approving moves them to this sender.
     pub(crate) others: Vec<(String, String)>,
+    /// The approved version whose copy cannot be read: there is something to compare with, and it was not compared.
+    pub(crate) lost: Option<u64>,
 }
 
 /// What an approval did.
@@ -185,8 +187,15 @@ impl World {
         self.dir.join(LEDGER)
     }
 
+    /// The private copy of an approved page, by its build.
     fn copy(&self, build: &str) -> PathBuf {
         self.dir.join(COPIES).join(format!("{build}.sdt"))
+    }
+
+    /// The private copy of a page that waits, by the number of its request. The build that a request names is a claim until the page is
+    /// checked: a copy under that name could take the place of the approved page of somebody else.
+    fn waiting_copy(&self, signed: &SignedRequest) -> PathBuf {
+        self.dir.join(COPIES).join(format!("request-{}.sdt", hex(&signed.request.id)))
     }
 
     fn ledger(&self) -> Result<Ledger, Words> {
@@ -259,7 +268,7 @@ impl World {
     /// Copies the page of a request, checks it, and makes the review.
     fn read(&self, ledger: &Ledger, signed: &SignedRequest) -> Result<Shown, Words> {
         let drive = World::drive(ledger)?;
-        let copy = self.copy(&hex(&signed.request.build));
+        let copy = self.waiting_copy(signed);
         place::fetch(&drive, &signed.request, &copy, SdtLimits::default().container_bytes).map_err(|refused| words(&refused))?;
         let checked = review::open_package(&copy, signed, AZPROXY_VERSION).and_then(|package| Ok((package, place::fetch_statements(&drive, &signed.request)?)));
         let (package, texts) = match checked {
@@ -286,7 +295,8 @@ impl World {
         };
         let hosts = &package.file.meta.site.hosts;
         let others = hosts.iter().filter_map(|host| self.owner(ledger, host).filter(|(key, _)| *key != hex(&signed.publisher)).map(|(_, name)| (host.clone(), name))).collect();
-        Ok(Shown { networks: self.networks(hosts), review, texts, others })
+        let lost = ledger.base(&signed.request.host, self.live(&signed.request.host)).filter(|_| review.base.is_none()).map(|have| have.version);
+        Ok(Shown { networks: self.networks(hosts), review, texts, others, lost })
     }
 
     /// Whose page a site has now, as far as this computer knows: the key in digits, and the name or the code of the key.
@@ -304,7 +314,7 @@ impl World {
 
     /// Takes away the private copies that nothing needs any more: the page of a request that does not wait, of a version that is not kept.
     fn sweep(&self, ledger: &Ledger, inbox: &Inbox) {
-        let kept: Vec<String> = ledger.approvals().iter().map(|have| have.build.clone()).chain(inbox.open().map(|signed| hex(&signed.request.build))).collect();
+        let kept: Vec<String> = ledger.approvals().iter().map(|have| have.build.clone()).chain(inbox.open().map(|signed| format!("request-{}", hex(&signed.request.id)))).collect();
         for entry in std::fs::read_dir(self.dir.join(COPIES)).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name.strip_suffix(".sdt").is_some_and(|build| !kept.iter().any(|have| have == build)) {
@@ -348,7 +358,10 @@ impl World {
                 if !matches!(ledger.sender(&signed.publisher, &request.name), Who::Known(_)) && !compared {
                     return Err(Words::new("azworkspace-requests-err-compare"));
                 }
-                let package = review::open_package(&self.copy(&build), signed, AZPROXY_VERSION).map_err(|refused| words(&refused))?;
+                let waiting = self.waiting_copy(signed);
+                let package = review::open_package(&waiting, signed, AZPROXY_VERSION).map_err(|refused| words(&refused))?;
+                // from here on the page is known to be its build, and it is kept under it
+                std::fs::copy(&waiting, self.copy(&build)).map_err(|error| words(&Refused::new("disk", error.to_string())))?;
                 let statements = match (&package.statements, place::fetch_statements(&drive, request).map_err(|refused| words(&refused))?) {
                     (Some(manifest), Some(texts)) => sql::join(manifest, &texts).map_err(|why| Words::new("azworkspace-requests-err-statements").arg("why", why))?.into_iter().map(|one| one.id).collect(),
                     _ => Vec::new(),
@@ -383,9 +396,7 @@ impl World {
         for old in gone {
             let _ = std::fs::remove_file(self.copy(&old));
         }
-        if !did.approved {
-            let _ = std::fs::remove_file(self.copy(&build));
-        }
+        let _ = std::fs::remove_file(self.waiting_copy(signed));
         Ok(did)
     }
 

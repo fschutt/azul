@@ -207,7 +207,7 @@ fn a_later_version_follows_by_the_rule_and_one_that_asks_for_more_waits() {
     assert_eq!(shown.review.rows.iter().filter(|row| row.new).map(|row| row.ask.to_string()).collect::<Vec<_>>(), ["outgoing load api.example.net"]);
     assert_eq!(shown.review.base.as_ref().unwrap().version, 2, "it is compared with the version that went live by the rule");
     // the proxy itself holds the same line: the file alone does not get in
-    let file = bench.world.copy(&hex(&signed.request.build));
+    let file = bench.world.waiting_copy(&signed);
     let args: Vec<String> = ["accept", &file.display().to_string(), "--site", HOST, "--root", &bench.pages.root.display().to_string()].iter().map(ToString::to_string).collect();
     let ran = bench.pages.azproxy.run(bench.pages.azproxy.keychain().unwrap(), &args, None);
     assert!(ran.status == 2 && ran.why.contains("sdt-needs-approval"), "{} {}", ran.status, ran.why);
@@ -237,9 +237,9 @@ fn what_was_read_goes_live_and_not_what_lies_on_the_drive_by_then() {
     std::fs::copy(&other, bench.dir.path().join("team").join(place::key(&second.request.id, place::Part::Page))).unwrap();
     let ledger = bench.world.ledger().unwrap();
     assert_eq!(bench.world.read(&ledger, &second).unwrap_err().key, "azworkspace-requests-err-other-file");
-    assert!(!bench.world.copy(&hex(&second.request.build)).exists());
+    assert!(!bench.world.waiting_copy(&second).exists());
     // the private copy is checked again when the button is pressed
-    std::fs::copy(&other, bench.world.copy(&hex(&second.request.build))).unwrap();
+    std::fs::copy(&other, bench.world.waiting_copy(&second)).unwrap();
     assert_eq!(bench.approve(&second, false).unwrap_err().key, "azworkspace-requests-err-other-file");
 }
 
@@ -340,4 +340,35 @@ fn a_request_with_its_statements_shows_their_text() {
     std::fs::write(bench.dir.path().join("team").join(place::key(&signed.request.id, place::Part::Statements)), "[[stmt]]\n").unwrap();
     assert_eq!(bench.world.read(&bench.world.ledger().unwrap(), &signed).unwrap_err().key, "azworkspace-requests-err-other-file");
     assert!(Request::open("").is_err());
+}
+
+#[test]
+fn a_forged_request_that_names_the_approved_build_does_not_touch_its_copy() {
+    let bench = bench();
+    bench.take();
+    bench.send(1, CLOSED);
+    let first = bench.open();
+    bench.read(&first);
+    bench.approve(&first, false).expect("it works");
+    let kept = bench.world.copy(&hex(&first.request.build));
+    let before = std::fs::read(&kept).unwrap();
+    // Mallory signs a request that claims Sam's build and carries a page of their own
+    let mallory = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap();
+    let page = bench.page(&mallory, 2, WIDER, "<h1>evil</h1>");
+    let (file, size) = place::digest_of(&page).unwrap();
+    let request = Request { id: [9; 16], file, size, issued: bench.world.now + 5, until: bench.world.now + 500, ..first.request.clone() };
+    let text = request.sign(&mallory, &mut OsRng).unwrap();
+    place::put_request(&bench.team, &request.id, &text, &page, None, &Quiet).unwrap();
+    let forged = bench.open();
+    assert_eq!(forged.request.build, first.request.build);
+    let ledger = bench.world.ledger().unwrap();
+    assert!(bench.world.read(&ledger, &forged).is_err());
+    assert_eq!(std::fs::read(&kept).unwrap(), before, "the approved page is as it was");
+    // so the next version is still compared with it, and a copy that is gone is said and never called a first version
+    bench.send(3, WIDER);
+    let next = bench.world.look().unwrap().items.into_iter().find(|item| item.signed.request.version == 3).unwrap().signed;
+    let shown = bench.read(&next);
+    assert!(shown.review.base.is_some() && shown.review.rows.iter().any(|row| row.new) && shown.lost.is_none());
+    std::fs::remove_file(&kept).unwrap();
+    assert_eq!(bench.read(&next).lost, Some(1));
 }

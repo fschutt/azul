@@ -70,13 +70,22 @@ fn an_app_asks_for_its_program_its_secrets_its_storage_and_its_database() {
     let read = |text: String| Asks::from_list(of_meta(&sitemeta::parse(&text, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &Limits::default()).unwrap())).unwrap();
     let small = read(text(256, 100));
     assert_eq!(small.of_group(Group::Secret).map(|ask| ask.word(0).to_string()).collect::<Vec<_>>(), ["DB_URL", "WP_SECRET"]);
-    assert_eq!(small.of_group(Group::Database).map(|ask| ask.words.join(" ")).collect::<Vec<_>>(), ["main handles", "main write"]);
+    assert_eq!(small.of_group(Group::Database).filter(|ask| ask.amount.is_none()).map(|ask| ask.words.join(" ")).collect::<Vec<_>>(), ["main handles", "main write"]);
     assert_eq!(small.of_group(Group::Storage).map(ToString::to_string).collect::<Vec<_>>(), ["storage server db /data/db 100"]);
     assert!(small.of_group(Group::App).any(|ask| ask.word(0) == "program" && ask.word(1) == "php" && ask.word(2) == "8.3.2102"));
     // more memory and more room are new, less is not
     let large = read(text(512, 200));
     assert_eq!(large.new_over(&small).len(), 2);
     assert!(small.new_over(&large).is_empty());
+    // so is a larger share of the database, and more of the app at once
+    let more = |from: &str, to: &str| {
+        let changed = text(256, 100).replace(from, to);
+        assert_ne!(changed, text(256, 100));
+        read(changed).new_over(&small).into_iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(more("mode = \"handles\"\n", "mode = \"handles\"\nrow_cap = 100000\n"), ["database main rows 100000"]);
+    assert_eq!(more("memory_mb = 256", "memory_mb = 256, concurrency = 8"), ["app concurrency 8"]);
+    assert!(more("mode = \"handles\"\n", "mode = \"handles\"\nrow_cap = 10\n").is_empty());
 }
 
 #[test]

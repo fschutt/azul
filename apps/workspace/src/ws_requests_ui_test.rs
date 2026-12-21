@@ -6,6 +6,10 @@ fn every_ask_has_words_and_any_host_is_said() {
     assert_eq!(words(Group::Host, &["shop.example.org"], None), "shop.example.org");
     assert_eq!(words(Group::App, &["program", "php", "8.3", "sha256-x"], None), "php 8.3");
     assert!(words(Group::App, &["memory-mb"], Some(512)).contains("512"));
+    for word in ["rows", "statements", "running", "connections", "session"] {
+        assert!(words(Group::Database, &["main", word], Some(77)).contains("77"), "{word}");
+    }
+    assert!(words(Group::App, &["concurrency"], Some(4)).contains('4'));
     assert!(words(Group::Outgoing, &["load", ANY], None).contains(&t("azworkspace-asks-any-host")));
     assert!(words(Group::Outgoing, &["script", "cdn.example.org"], None).contains("cdn.example.org"));
     assert_eq!(words(Group::Statement, &["main", "read", "", "", "0a1b"], None), "0a1b");

@@ -34,7 +34,7 @@ use crate::{
 const NEW: &str = "rgba(217, 140, 0, 0.30)";
 /// The tint of a warning.
 const WARN: &str = "rgba(208, 58, 58, 0.26)";
-/// The most rows of one group that are drawn; the rest is a count.
+/// The most rows of one list that are drawn at first; the rest is behind a button, and the page is approved only after it was pressed.
 const MAX_ROWS: usize = 200;
 
 /// A button of the requests as an `Act`.
@@ -187,17 +187,23 @@ pub(crate) fn ask_words(ask: &Ask) -> String {
         (Group::App, "module") => b.to_string(),
         (Group::App, "command") => t_args("azworkspace-asks-command", &[("command", Arg::from(b))]),
         (Group::App, "memory-mb") => t_args("azworkspace-asks-memory", &[("mb", mb)]),
+        (Group::App, "concurrency") => t_args("azworkspace-asks-concurrency", &[("count", mb)]),
         (Group::App, "job") => t_args("azworkspace-asks-job", &[("name", Arg::from(b)), ("when", Arg::from(c)), ("command", Arg::from(ask.word(3)))]),
         (Group::App, "browser") => t("azworkspace-asks-browser-app"),
         (Group::Storage, "server") => t_args("azworkspace-asks-storage-server", &[("name", Arg::from(b)), ("path", Arg::from(c)), ("mb", mb)]),
         (Group::Storage, "browser") => t_args("azworkspace-asks-storage-browser", &[("mb", mb)]),
         (Group::Database, _) => t_args(
             match b {
+                "rows" => "azworkspace-asks-database-rows",
+                "statements" => "azworkspace-asks-database-rate",
+                "running" => "azworkspace-asks-database-running",
+                "connections" => "azworkspace-asks-database-connections",
+                "session" => "azworkspace-asks-database-session",
                 "write" => "azworkspace-asks-database-write",
                 "text" => "azworkspace-asks-database-text",
                 _ => "azworkspace-asks-database-handles",
             },
-            &[("name", Arg::from(a))],
+            &[("name", Arg::from(a)), ("count", mb)],
         ),
         (Group::Outgoing, "script") => t_args("azworkspace-asks-out-script", &[("host", Arg::from(host(b)))]),
         (Group::Outgoing, "form") => t_args("azworkspace-asks-out-form", &[("host", Arg::from(host(b)))]),
@@ -259,29 +265,40 @@ fn sql_row(one: &Sql, new: bool) -> Dom {
     pieces::column("gap: 2px; padding: 4px 0px; min-width: 0px;", rows)
 }
 
-fn group_part(shown: &Shown, group: Group) -> Option<Dom> {
+/// Whether a list of what the page asks for is longer than what is drawn at first.
+pub(crate) fn is_cut(shown: &Shown) -> bool {
+    let texts = if let Texts::Read(texts) = &shown.texts { texts.len() } else { 0 };
+    texts > MAX_ROWS || Group::ALL.into_iter().any(|group| shown.review.rows.iter().filter(|row| row.ask.group == group).count() > MAX_ROWS)
+}
+
+fn group_part(shown: &Shown, group: Group, all: bool, app: &RefAny) -> Option<Dom> {
+    let most = if all { usize::MAX } else { MAX_ROWS };
     let rows: Vec<&Row> = shown.review.rows.iter().filter(|row| row.ask.group == group).collect();
     if rows.is_empty() {
         return None;
     }
     let mut parts = vec![heading(&t(group_words(group)))];
     if let (Group::Statement, Texts::Read(texts)) = (group, &shown.texts) {
-        parts.extend(texts.iter().take(MAX_ROWS).map(|one| sql_row(one, rows.iter().any(|row| row.new && row.ask.word(4) == one.handle))));
+        parts.extend(texts.iter().take(most).map(|one| sql_row(one, rows.iter().any(|row| row.new && row.ask.word(4) == one.handle))));
     } else {
-        parts.extend(rows.iter().take(MAX_ROWS).map(|row| ask_row(row)));
+        parts.extend(rows.iter().take(most).map(|row| ask_row(row)));
         if group == Group::Statement {
             parts.push(plain(&t("azworkspace-asks-no-texts")).with_id("workspace-request-no-texts"));
         }
     }
-    if rows.len() > MAX_ROWS {
-        parts.push(muted(&t_args("azworkspace-asks-more", &[("count", Arg::from(rows.len() - MAX_ROWS))])));
+    if rows.len() > most {
+        parts.push(plain(&t_args("azworkspace-asks-more", &[("count", Arg::from(rows.len() - most))])));
+        parts.push(controls(vec![button(app, "azworkspace-asks-show-all", &format!("workspace-request-all-{}", group.word()), act(RequestsAct::ShowAll))]));
     }
     Some(pieces::column("gap: 2px; min-width: 0px;", parts).with_id(format!("workspace-request-group-{}", group.word()).as_str()))
 }
 
 /// The page itself: files, size, what it is compared with, its end.
-fn package_part(review: &Review) -> Vec<Dom> {
+fn package_part(review: &Review, lost: Option<u64>) -> Vec<Dom> {
     let mut rows = vec![muted(&t_args("azworkspace-requests-files", &[("count", Arg::from(review.files)), ("size", Arg::from(size(review.unpacked)))])).with_id("workspace-request-files")];
+    if let Some(version) = lost {
+        rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&t_args("azworkspace-requests-lost", &[("version", Arg::from(version))]))]).with_id("workspace-request-lost"));
+    }
     match (&review.base, &review.differ) {
         (Some(base), Some(files)) => {
             let words = t_args(
@@ -296,6 +313,7 @@ fn package_part(review: &Review) -> Vec<Dom> {
                 rows.push(tag(&t("azworkspace-requests-nothing-new"), GREEN).with_id("workspace-request-nothing-new"));
             }
         }
+        _ if lost.is_some() => {}
         _ => rows.push(plain(&t("azworkspace-requests-first")).with_id("workspace-request-base")),
     }
     if let Some(end) = review.ends {
@@ -304,13 +322,13 @@ fn package_part(review: &Review) -> Vec<Dom> {
     rows
 }
 
-fn shown_parts(shown: &Shown) -> Vec<Dom> {
+fn shown_parts(shown: &Shown, all: bool, app: &RefAny) -> Vec<Dom> {
     let review = &shown.review;
-    let mut parts = package_part(review);
+    let mut parts = package_part(review, shown.lost);
     for (host, owner) in &shown.others {
         parts.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&t_args("azworkspace-requests-other-owner", &[("host", Arg::from(host.as_str())), ("name", Arg::from(owner.as_str()))]))]).with_id("workspace-request-other-owner"));
     }
-    parts.extend(Group::ALL.into_iter().filter_map(|group| group_part(shown, group)));
+    parts.extend(Group::ALL.into_iter().filter_map(|group| group_part(shown, group, all, app)));
     let absent: Vec<String> = Group::ALL.into_iter().filter(|group| review.rows.iter().all(|row| row.ask.group != *group)).map(|group| t(group_words(group))).collect();
     if !absent.is_empty() {
         parts.push(muted(&t_args("azworkspace-requests-absent", &[("list", Arg::from(absent.join(", ")))])).with_id("workspace-request-absent"));
@@ -365,7 +383,7 @@ pub(crate) fn sheet(st: &RequestsUi, f: &Facts<'_>, app: &RefAny) -> (&'static s
     match &open.check {
         Check::Running => rows.push(muted(&t("azworkspace-requests-checking")).with_id("workspace-request-checking")),
         Check::Failed(words) => rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&ws_look::say(words))]).with_id("workspace-request-failed")),
-        Check::Ready(shown) => rows.extend(shown_parts(shown)),
+        Check::Ready(shown) => rows.extend(shown_parts(shown, open.all, app)),
     }
     if open.asks_reason {
         rows.push(field(app, key(RequestField::Reason), &st.drafts.reason, "azworkspace-requests-reason", "azworkspace-requests-reason-placeholder", "workspace-request-reason", "gap: 3px; min-width: 0px;"));

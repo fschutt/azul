@@ -47,6 +47,8 @@ pub(crate) enum RequestsAct {
     Later(bool),
     /// The code of the sender was compared.
     Compared(bool),
+    /// Every row of a long list is shown.
+    ShowAll,
     Approve,
     /// Refuse was pressed: the reason is asked. `false`: back.
     AskReason(bool),
@@ -109,6 +111,8 @@ pub(crate) struct Opened {
     pub(crate) later: bool,
     pub(crate) compared: bool,
     pub(crate) asks_reason: bool,
+    /// Every row is shown. A list that is cut has to be opened before the page can be approved.
+    pub(crate) all: bool,
     /// The answer is on its way.
     pub(crate) busy: bool,
 }
@@ -121,6 +125,7 @@ impl Opened {
             Check::Running => Some("azworkspace-requests-checking"),
             Check::Failed(_) => Some("azworkspace-requests-not-checked"),
             Check::Ready(_) if !matches!(self.who, Who::Known(_)) && !self.compared => Some("azworkspace-requests-err-compare"),
+            Check::Ready(shown) if !self.all && crate::ws_requests_ui::is_cut(shown) => Some("azworkspace-requests-err-more"),
             Check::Ready(_) => None,
         }
     }
@@ -221,7 +226,7 @@ pub(crate) fn update(st: &mut RequestsUi, model: &Workspace, f: &Facts<'_>, act:
         RequestsAct::Open(at) => {
             let Some(item) = st.items.get(at).filter(|item| item.standing == Standing::Open) else { return cmds };
             st.drafts.reason.clear();
-            st.open = Some(Opened { signed: item.signed.clone(), who: item.who.clone(), check: Check::Running, later: false, compared: false, asks_reason: false, busy: false });
+            st.open = Some(Opened { signed: item.signed.clone(), who: item.who.clone(), check: Check::Running, later: false, compared: false, asks_reason: false, all: false, busy: false });
             cmds.push(Cmd::Notice(None));
             cmds.push(Cmd::Open(RequestSheet::Review));
             cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-requests-read", work: Work::Read { signed: Box::new(item.signed.clone()) }, by_timer: false }));
@@ -235,6 +240,11 @@ pub(crate) fn update(st: &mut RequestsUi, model: &Workspace, f: &Facts<'_>, act:
         RequestsAct::Compared(on) => {
             if let Some(open) = &mut st.open {
                 open.compared = on;
+            }
+        }
+        RequestsAct::ShowAll => {
+            if let Some(open) = &mut st.open {
+                open.all = true;
             }
         }
         RequestsAct::AskReason(on) => {
