@@ -149,6 +149,7 @@ impl Fleet {
             site
         };
         let shared = Arc::new(Shared::new(site));
+        shared.traffic.restore(&store);
         let budget: Arc<dyn crate::appcache::Budget> = self.sites.memory().clone();
         shared.app_cache.set_budget(host, budget);
         self.sites.memory().register(host, is_pinned, &shared);
@@ -448,7 +449,13 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             // What `azproxy status` shows of the connections and memory pool, every five seconds.
             if ticks.is_multiple_of(50) {
                 let now = clock();
-                let written = started.connections(now).save(store).and_then(|()| started.fleet.sites.memory().snapshot(now).save(store));
+                let memory = started.fleet.sites.memory().snapshot(now);
+                // Every site has its turn, whatever happened to the one before it.
+                let mut counted = Ok(());
+                for run in started.fleet.runs.values() {
+                    counted = counted.and(crate::autoback::tick(run, &memory, now, log));
+                }
+                let written = started.connections(now).save(store).and_then(|()| memory.save(store)).and(counted);
                 if let Some(line) = telemetry.note(written.map_err(|failure| failure.message)) {
                     log(&line);
                 }

@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 
 use crate::drain::DrainContext;
 use crate::error::ForgeError;
+use crate::filelinks::{copy_link, rewrite};
+use crate::files::FileIndex;
 use crate::fold::{fold, CommentView, Entity, ReviewView, ThreadView};
 use crate::http::RateState;
 use crate::identities::IdentityBook;
@@ -54,6 +56,10 @@ pub struct OfflineProvider {
     people: IdentityBook,
     drained_ms: Option<i64>,
     notes: Notes,
+    /// The repository on the forge and the copied files: a link to one of them is given as the
+    /// file of the copy ([`crate::filelinks::copy_link`]).
+    repo: RepoPath,
+    files: FileIndex,
 }
 
 fn rank(kind: ItemKind) -> u8 {
@@ -107,7 +113,36 @@ impl OfflineProvider {
             people,
             drained_ms,
             notes,
+            repo: RepoPath::new("", ""),
+            files: FileIndex::default(),
         }
+    }
+
+    /// The same provider with the files of the copy of `repo`.
+    #[must_use]
+    pub fn with_files(mut self, repo: RepoPath, files: FileIndex) -> OfflineProvider {
+        self.repo = repo;
+        self.files = files;
+        self
+    }
+
+    /// The files and the releases of the copy.
+    #[must_use]
+    pub fn files(&self) -> &FileIndex {
+        &self.files
+    }
+
+    /// A text with its uploads named as files of the copy. The packs keep what the forge said.
+    fn text(&self, raw: &str) -> String {
+        if self.files.files.is_empty() {
+            return raw.to_string();
+        }
+        rewrite(self.forge, &self.host, &self.repo, raw, &|url| self.files.copied(url))
+    }
+
+    fn shown(&self, mut item: Item) -> Item {
+        item.body = self.text(&item.body);
+        item
     }
 
     /// Reads the copy out of the store: every shard, the numbers, the people and the state of the
@@ -144,7 +179,7 @@ impl OfflineProvider {
             drained,
         );
         provider.notes.0.extend(loaded.notes.0);
-        Ok(provider)
+        Ok(provider.with_files(ctx.repo.clone(), store.file_index(hasher)?))
     }
 
     /// When the forge was last read into this copy (UTC milliseconds); `None` when never.
@@ -195,7 +230,7 @@ impl OfflineProvider {
         Comment {
             id: op_text(&view.id),
             author: Some(self.user(&view.author)),
-            body: view.body.clone(),
+            body: self.text(&view.body),
             created_at: at,
             updated_at: at,
             reactions: Self::reactions(entity, &Target::Op(view.id.clone())),
@@ -210,7 +245,7 @@ impl OfflineProvider {
             id: op_text(&view.id),
             author: Some(self.user(&view.author)),
             state: view.state,
-            body: view.body.clone(),
+            body: self.text(&view.body),
             submitted_at: i64::try_from(view.lamport).ok(),
             commit: view.commit.clone(),
             extra: crate::model::Extra::new(),
@@ -370,8 +405,27 @@ impl Provider for OfflineProvider {
         Err(ForgeError::NotFound)
     }
 
-    fn releases(&mut self, _repo: &RepoPath, _page: u32) -> Result<Page<Release>, ForgeError> {
-        Err(ForgeError::NotFound)
+    fn releases(&mut self, _repo: &RepoPath, page: u32) -> Result<Page<Release>, ForgeError> {
+        if self.files.releases.is_empty() {
+            return Err(ForgeError::NotFound);
+        }
+        let mut all: Vec<&Release> = self.files.releases.values().collect();
+        all.sort_by_key(|r| std::cmp::Reverse((r.published_at.or(r.created_at), &r.tag)));
+        let from = skipped(page, PER_PAGE);
+        let items = all.iter().skip(from).take(PER_PAGE).map(|r| {
+            let mut release = (*r).clone();
+            release.body = self.text(&release.body);
+            for asset in &mut release.assets {
+                if let Some((id, name)) = self.files.copied(&asset.url) {
+                    asset.url = copy_link(&id, &name);
+                }
+            }
+            release
+        });
+        Ok(Page {
+            items: items.collect(),
+            has_next: all.len() > from.saturating_add(PER_PAGE),
+        })
     }
 
     fn commits(
@@ -443,13 +497,18 @@ impl Provider for OfflineProvider {
         }
         let from = skipped(page, PER_PAGE);
         let has_next = all.len() > from.saturating_add(PER_PAGE);
-        let items = all.into_iter().skip(from).take(PER_PAGE).collect();
+        let items = all
+            .into_iter()
+            .skip(from)
+            .take(PER_PAGE)
+            .map(|i| self.shown(i))
+            .collect();
         Ok(Page { items, has_next })
     }
 
     fn item(&mut self, _repo: &RepoPath, kind: ItemKind, number: u64) -> Result<Item, ForgeError> {
         let entity = self.find(kind, number)?;
-        Ok(self.item_of(number, entity))
+        Ok(self.shown(self.item_of(number, entity)))
     }
 
     fn comments(

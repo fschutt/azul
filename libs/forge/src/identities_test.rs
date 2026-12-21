@@ -60,12 +60,14 @@ fn a_person_the_drain_saw_becomes_an_imported_identity_and_a_bot_stays_one() {
         login: String::from("alice"),
         name: Some(String::from("Alice A.")),
         bot: false,
+        avatar: None,
     };
     let bot = Person {
         id: String::from("import:github.com:9"),
         login: String::from("dependabot"),
         name: None,
         bot: true,
+        avatar: None,
     };
     let a = Identity::from_person(&alice, "github.com", 10);
     let b = Identity::from_person(&bot, "github.com", 10);

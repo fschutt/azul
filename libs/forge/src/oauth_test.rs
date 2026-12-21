@@ -107,7 +107,7 @@ fn a_host_that_is_no_name_and_a_forge_with_no_sign_in_are_refused() {
     for bad in ["", "bad host", "-x.example", "a/b", "x.example/path"] {
         assert!(matches!(endpoints(ForgeKind::Github, bad), Err(SignInError::Limit(_))), "{bad:?}");
     }
-    assert!(matches!(endpoints(ForgeKind::Forgejo, "codeberg.org"), Err(SignInError::Limit(_))));
+    assert!(matches!(endpoints(ForgeKind::Bitbucket, "bitbucket.org"), Err(SignInError::Limit(_))));
 }
 
 #[test]
@@ -366,6 +366,14 @@ fn the_authorize_url_names_s256_the_state_and_an_encoded_redirect() {
     assert!(matches!(error, SignInError::Protocol(_)));
 }
 
+fn pair_of(verifier: &str) -> Pkce {
+    Pkce {
+        verifier: Secret::new(verifier),
+        challenge: pkce_s256_challenge(verifier),
+        state: String::from("s"),
+    }
+}
+
 #[test]
 fn the_code_is_traded_with_the_verifier_and_no_secret() {
     let http = ScriptedHttp::new();
@@ -375,8 +383,8 @@ fn the_code_is_traded_with_the_verifier_and_no_secret() {
         &[],
         r#"{"access_token":"at","token_type":"Bearer","expires_in":7200,"refresh_token":"rt","scope":"read_api read_user"}"#,
     )));
-    let verifier = Secret::new("verifier-verifier-verifier-verifier-1234");
-    let tokens = exchange_code(&http, &gl, "app", "http://127.0.0.1:7171/auth/redirect", "the-code", &verifier)
+    let pair = pair_of("verifier-verifier-verifier-verifier-1234");
+    let tokens = exchange_code(&http, &gl, "app", "http://127.0.0.1:7171/auth/redirect", Returned { code: "the-code", state: "s" }, &pair)
         .expect("tokens");
     assert_eq!(tokens.expires_in, Some(7200));
     assert_eq!(tokens.scopes, vec!["read_api", "read_user"]);
@@ -387,13 +395,13 @@ fn the_code_is_traded_with_the_verifier_and_no_secret() {
     assert!(!body.contains("client_secret"), "{body}");
     // GitHub says "bad_verification_code" with a 200; it is a rejected sign-in, not a protocol error.
     http.push(Ok(http_reply(200, &[], r#"{"error":"bad_verification_code","error_description":"expired"}"#)));
-    let error = exchange_code(&http, &github(), "app", "http://127.0.0.1/cb", "x", &verifier).expect_err("bad");
+    let error = exchange_code(&http, &github(), "app", "http://127.0.0.1/cb", Returned { code: "x", state: "s" }, &pair).expect_err("bad");
     assert!(error.needs_new_sign_in(), "{error:?}");
     // A code that is no code is not sent.
     let long = "c".repeat(MAX_FIELD_LEN + 1);
     for code in ["", long.as_str()] {
         assert!(matches!(
-            exchange_code(&http, &github(), "app", "http://127.0.0.1/cb", code, &verifier),
+            exchange_code(&http, &github(), "app", "http://127.0.0.1/cb", Returned { code: code, state: "s" }, &pair),
             Err(SignInError::Limit(_))
         ));
     }
@@ -403,14 +411,14 @@ fn the_code_is_traded_with_the_verifier_and_no_secret() {
 #[test]
 fn a_token_that_is_not_a_bearer_token_or_has_none_is_refused() {
     let http = ScriptedHttp::new();
-    let verifier = Secret::new("v");
+    let pair = pair_of("v");
     for (body, what) in [
         (r#"{"access_token":"a","token_type":"mac"}"#, "mac"),
         (r#"{"token_type":"bearer"}"#, "no token"),
         ("<html>", "html"),
     ] {
         http.push(Ok(http_reply(200, &[], body)));
-        let error = exchange_code(&http, &github(), "c", "https://x.example/cb", "code", &verifier).expect_err(what);
+        let error = exchange_code(&http, &github(), "c", "https://x.example/cb", Returned { code: "code", state: "s" }, &pair).expect_err(what);
         assert!(matches!(error, SignInError::Protocol(_)), "{what}: {error:?}");
     }
 }

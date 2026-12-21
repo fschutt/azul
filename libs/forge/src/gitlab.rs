@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::error::ForgeError;
+use crate::filelinks::{self, FileUse};
 use crate::github::{capped, count, flag, id_text, nonempty, number, parse_err, text, when};
 use crate::http::{json, RateState, Session};
 use crate::limits::{cap_text, Notes, MAX_BODY_LEN, MAX_TITLE_LEN};
@@ -44,7 +45,7 @@ use crate::provider::{
     ChangedFile, CommitDetail, FileContent, FileStatus, ItemFilter, JobLog, Page, Provider,
     RepoPath, SortBy, StateFilter, MAX_COMMIT_FILES,
 };
-use crate::transport::ApiRequest;
+use crate::transport::{ApiReply, ApiRequest, TransportKind};
 use crate::urlenc::encode_component;
 
 /// Items per page of a list the views show.
@@ -791,6 +792,15 @@ pub struct GitlabProvider {
     session: Session,
     host: String,
     notes: Notes,
+    /// Entries of a page of items, comments and releases.
+    page_size: u32,
+    /// The number of the project asked for last ([`Self::project_id`]).
+    project: Option<(RepoPath, String)>,
+    /// The id of each release link of the pages that were read, by address.
+    assets: BTreeMap<String, String>,
+    /// The address a release link was made with, by the one the website gives it. The website answers
+    /// with a page to click on when that is another host.
+    behind: BTreeMap<String, String>,
 }
 
 impl GitlabProvider {
@@ -801,6 +811,10 @@ impl GitlabProvider {
             session,
             host: host.to_string(),
             notes: Notes::default(),
+            page_size: PER_PAGE,
+            project: None,
+            assets: BTreeMap::new(),
+            behind: BTreeMap::new(),
         }
     }
 
@@ -816,6 +830,50 @@ impl GitlabProvider {
     }
 
     /// `projects/<owner%2Fname>`: the project path is one segment, the slashes encoded.
+    /// The API path of an upload or a package file of THIS project; `None` for any other address.
+    /// Anybody can write a link: one that names another project, or another call of the API, must
+    /// not be opened with the person's token and end in a copy that others read.
+    fn file_path(&mut self, repo: &RepoPath, url: &str) -> Option<String> {
+        let host = self.host.clone();
+        let place = filelinks::place_of(ForgeKind::Gitlab, &host, repo, url, FileUse::Attachment);
+        if let Some(place) = place {
+            // `<project>/uploads/<secret>/<name>` and `-/project/<id>/uploads/<secret>/<name>`.
+            let (_, tail) = place.path.split_once("/uploads/")?;
+            let (secret, name) = tail.split_once('/')?;
+            let known = secret.len() >= 32 && secret.bytes().all(|b| b.is_ascii_hexdigit()) && !name.contains('/');
+            return known.then(|| format!("{}/uploads/{secret}/{name}", Self::base(repo)));
+        }
+        let path = self.session.root().relative_of(url.split('#').next()?)?;
+        let (project, tail) = path.strip_prefix("projects/")?.split_once('/')?;
+        // `glab` follows a redirect wherever it leads, and a release link leads where a maintainer says.
+        let sent_on = tail.starts_with("releases/") && self.session.kind() == TransportKind::Cli;
+        let kept = !sent_on && ["packages/generic/", "jobs/", "releases/"].iter().any(|k| tail.starts_with(k));
+        // As a server or a proxy before it reads the path: `.%2e` is `..` too.
+        let climbs = tail.split(['/', '?']).any(|part| {
+            let seen = crate::urlenc::decode(part);
+            seen.contains('\\') || seen.split('/').any(|x| x == "." || x == "..")
+        });
+        if !kept || climbs {
+            return None;
+        }
+        let own = project.eq_ignore_ascii_case(&encode_component(&repo.full()))
+            || self.project_id(repo).is_some_and(|id| id == project);
+        own.then_some(path)
+    }
+
+    /// The number of the project, asked once.
+    fn project_id(&mut self, repo: &RepoPath) -> Option<String> {
+        if let Some((known, id)) = &self.project {
+            if known == repo {
+                return Some(id.clone());
+            }
+        }
+        let reply = self.session.get(&ApiRequest::get(&Self::base(repo))).ok()?;
+        let id = id_text(&json::<Value>(&reply).ok()?, "id")?;
+        self.project = Some((repo.clone(), id.clone()));
+        Some(id)
+    }
+
     pub(crate) fn base(repo: &RepoPath) -> String {
         format!(
             "projects/{}",
@@ -825,7 +883,7 @@ impl GitlabProvider {
 
     /// One page of a list as JSON array items, and whether another follows.
     fn page_of(&mut self, path: &str) -> Result<(Vec<Value>, bool), ForgeError> {
-        let reply = self.session.get(&ApiRequest::get(path))?;
+        let reply = self.session.get(&ApiRequest::get(path).listing())?;
         let has_next = reply
             .header("link")
             .is_some_and(|h| link::parse(h).next.is_some())
@@ -840,12 +898,12 @@ impl GitlabProvider {
     }
 
     fn object_at(&mut self, path: &str) -> Result<Value, ForgeError> {
-        let reply = self.session.get(&ApiRequest::get(path))?;
+        let reply = self.session.get(&ApiRequest::get(path).listing())?;
         json(&reply)
     }
 
     fn all_of(&mut self, path: &str) -> Result<Vec<Value>, ForgeError> {
-        Ok(self.session.get_pages(&ApiRequest::get(path))?.items)
+        Ok(self.session.get_pages(&ApiRequest::get(path).listing())?.items)
     }
 
     fn items_page(
@@ -866,8 +924,9 @@ impl GitlabProvider {
             SortBy::Updated | SortBy::Comments => "updated_at",
         };
         let direction = if filter.ascending { "asc" } else { "desc" };
+        let size = self.page_size;
         let mut request = format!(
-            "{}/{segment}?state={state}&order_by={order}&sort={direction}&per_page={PER_PAGE}&page={}&with_labels_details=true",
+            "{}/{segment}?state={state}&order_by={order}&sort={direction}&per_page={size}&page={}&with_labels_details=true",
             Self::base(repo),
             page.max(1)
         );
@@ -999,11 +1058,24 @@ impl Provider for GitlabProvider {
     }
 
     fn releases(&mut self, repo: &RepoPath, page: u32) -> Result<Page<Release>, ForgeError> {
+        let size = self.page_size;
         let (items, has_next) = self.page_of(&format!(
-            "{}/releases?per_page={PER_PAGE}&page={}",
+            "{}/releases?per_page={size}&page={}",
             Self::base(repo),
             page.max(1)
         ))?;
+        for a in items.iter().filter_map(|v| v.get("assets")).flat_map(|a| array(a, "links")) {
+            let url = nonempty(a, "direct_asset_url").or_else(|| nonempty(a, "url"));
+            if let (Some(url), Some(id)) = (url, id_text(a, "id")) {
+                if self.assets.len() >= crate::files::MAX_FILES {
+                    self.assets.clear();
+                }
+                if let Some(real) = nonempty(a, "url").filter(|real| *real != url) {
+                    self.behind.insert(url.clone(), real);
+                }
+                self.assets.insert(url, format!("id:{id}"));
+            }
+        }
         let items = items
             .iter()
             .filter_map(|v| release_from(v, &mut self.notes))
@@ -1199,8 +1271,9 @@ impl Provider for GitlabProvider {
             ItemKind::Issue => "issues",
             ItemKind::Change => "merge_requests",
         };
+        let size = self.page_size;
         let (items, has_next) = self.page_of(&format!(
-            "{}/{segment}/{number}/notes?sort=asc&order_by=created_at&per_page={PER_PAGE}&page={}",
+            "{}/{segment}/{number}/notes?sort=asc&order_by=created_at&per_page={size}&page={}",
             Self::base(repo),
             page.max(1)
         ))?;
@@ -1305,7 +1378,7 @@ impl Provider for GitlabProvider {
             return Err(ForgeError::Limit(String::from("a job id is a number")));
         }
         let request =
-            ApiRequest::get(&format!("{}/jobs/{job_id}/trace", Self::base(repo))).listing();
+            ApiRequest::get(&format!("{}/jobs/{job_id}/trace", Self::base(repo))).download();
         let reply = self.session.get(&request)?;
         let size = reply.body.len() as u64;
         let truncated = reply.body.len() > MAX_LOG_VIEW;
@@ -1318,6 +1391,29 @@ impl Provider for GitlabProvider {
             text: clean_trace(&String::from_utf8_lossy(&bytes)),
             truncated,
         })
+    }
+
+    fn set_page_size(&mut self, entries: u32) {
+        self.page_size = entries.clamp(1, 100);
+    }
+
+    fn file_home(&self, url: &str) -> Option<String> {
+        self.behind.get(url).cloned()
+    }
+
+    fn file_version(&self, url: &str) -> Option<String> {
+        self.assets.get(url).cloned()
+    }
+
+    fn api_file(
+        &mut self,
+        repo: &RepoPath,
+        url: &str,
+        from: u64,
+        to: u64,
+    ) -> Option<Result<ApiReply, ForgeError>> {
+        let path = self.file_path(repo, url)?;
+        Some(self.session.send(&crate::transport::part_request(&path, from, to)))
     }
 
     fn notes(&self) -> Notes {
