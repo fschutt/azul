@@ -270,7 +270,7 @@
     max-width: 100%;
     margin-top: 4px;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: var(--fl-code-size);
     background: var(--fl-code-bg);
     color: var(--fl-code-fg);
     padding: 2px 6px;

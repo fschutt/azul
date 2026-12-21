@@ -61,7 +61,7 @@ fn every_diagram_has_a_size_and_no_script_and_no_outside_address() {
             for attr in [" width=\"", " height=\"", " viewBox=\"", " role=\"img\""] {
                 assert!(tag.contains(attr), "{}: the root tag has no{attr}", path.display());
             }
-            assert!(text.contains("<title>"), "{}: no title", path.display());
+            assert!(text.contains("<title"), "{}: no title", path.display());
             for bad in ["<script", "@import", "@font-face", "url(http", "href=\"http", "xlink:href=\"http", "onload"] {
                 assert!(!text.contains(bad), "{}: {bad}", path.display());
             }
