@@ -89,9 +89,10 @@ Read selection state inside `Hover(MouseUp)` or `Focus(FocusReceived)` callbacks
 
 ```rust,no_run
 use azul::prelude::*;
+use azul::dom::DomId;
 
 extern "C" fn on_select(_data: RefAny, info: CallbackInfo) -> Update {
-    if let Some(state) = info.get_selection(DomId::ROOT_ID).into_option() {
+    if let Some(state) = info.get_selection(DomId::create_default()).into_option() {
         let _ranges = &state.selections;
         // ... update UI ...
     }
