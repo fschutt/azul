@@ -11,7 +11,7 @@ use azul_core::{
 };
 use azul_css::{
     accessibility::{AccessibilityPreferences, SettingState},
-    system::{defaults, SystemStyle},
+    system::defaults,
     AzString,
 };
 use azul_layout::{
@@ -32,10 +32,9 @@ const THEMES: [UiTheme; 2] = [UiTheme::Flat, UiTheme::Flora];
 
 fn window_with(preferences: AccessibilityPreferences, content: Dom) -> LayoutWindow {
     let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
-    lw.set_system_style(Arc::new(SystemStyle {
-        preferences,
-        ..defaults::macos_modern_light()
-    }));
+    let mut style = defaults::macos_modern_light();
+    style.preferences = preferences;
+    lw.set_system_style(Arc::new(style));
     let mut ws = FullWindowState::default();
     ws.size.dimensions = LogicalSize::new(400.0, 300.0);
     lw.current_window_state = ws.clone();

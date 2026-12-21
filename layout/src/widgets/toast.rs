@@ -2657,7 +2657,8 @@ mod autotest_generated {
         for kind in ALL_KINDS {
             let dom = Toast::with_kind(AzString::from("m"), kind).dom();
             assert!(dom.root.has_class("__azul-native-toast"));
-            assert_eq!(dom.children.as_ref().len(), 2);
+            let sign = usize::from(kind != ToastKind::Info);
+            assert_eq!(dom.children.as_ref().len(), 2 + sign, "[sign of the kind, message, close]");
 
             // NOTE: `ToastKind::class_name()` is *not* applied to the DOM - the
             // container only ever carries the generic container class.
@@ -2881,7 +2882,7 @@ mod autotest_generated {
     #[test]
     fn dismiss_end_to_end_reaches_a_user_callback_wired_through_the_builder() {
         let mut log = RefAny::new(DismissLog { calls: Vec::new() });
-        let dom = Toast::with_kind(AzString::from("bye"), ToastKind::Danger)
+        let dom = Toast::with_kind(AzString::from("bye"), ToastKind::Info)
             .with_on_dismiss(log.clone(), dismiss_cb(record_dismiss))
             .dom();
         let payload = dom.children.as_ref()[1].root.get_callbacks().as_ref()[0]
@@ -3067,7 +3068,7 @@ mod theme_tests {
     fn the_theme_changes_the_look_not_the_accessibility_tree() {
         let flat = toast(ToastKind::Warning, Some(UiTheme::Flat));
         let flora_dom = toast(ToastKind::Warning, Some(UiTheme::Flora));
-        assert_eq!(tc::a11y_outline(&flat).len(), 1, "the close button");
+        assert_eq!(tc::a11y_outline(&flat).len(), 2, "the sign of the kind and the close button");
         assert_eq!(tc::a11y_outline(&flat), tc::a11y_outline(&flora_dom));
     }
 

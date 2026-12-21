@@ -1820,7 +1820,7 @@ mod autotest_generated {
     // ==================================================================
 
     #[test]
-    fn dom_builds_a_focusable_track_with_exactly_one_knob_child() {
+    fn dom_builds_a_focusable_track_with_the_knob_as_its_first_child() {
         for checked in [false, true] {
             let dom = Switch::create(checked).dom();
 
@@ -1835,9 +1835,11 @@ mod autotest_generated {
             let children = dom.children.as_ref();
             assert_eq!(
                 children.len(),
-                1,
-                "checked={checked}: the switch must have exactly one knob"
+                3,
+                "checked={checked}: the switch must have exactly one knob, and the marks of its two states after it"
             );
+            assert_eq!(classes(&children[1]), vec![SWITCH_OFF_MARK_CLASS.to_string()]);
+            assert_eq!(classes(&children[2]), vec![SWITCH_ON_MARK_CLASS.to_string()]);
             assert_eq!(
                 classes(&children[0]),
                 vec!["__azul-native-switch-knob".to_string()],
@@ -1982,15 +1984,15 @@ mod autotest_generated {
     }
 
     #[test]
-    fn the_rendered_dom_flattens_to_exactly_two_nodes() {
+    fn the_rendered_dom_flattens_to_the_track_the_knob_and_the_marks() {
         // `Dom::estimated_total_children` is a *cached* count; if it under-reports, the
-        // flatten under-allocates its arenas. Two nodes: track (0), knob (1).
+        // flatten under-allocates its arenas. Four nodes: track (0), knob (1), off mark (2), on mark (3).
         for checked in [false, true] {
             let styled = StyledDom::create_from_dom(Switch::create(checked).dom());
             assert_eq!(
                 styled.node_data.as_ref().len(),
-                2,
-                "checked={checked}: the switch no longer flattens to a track + a knob",
+                4,
+                "checked={checked}: the switch no longer flattens to a track, a knob and its marks",
             );
         }
     }

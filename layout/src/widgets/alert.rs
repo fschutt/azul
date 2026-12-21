@@ -1735,7 +1735,8 @@ mod autotest_generated {
                 .with_dismissible(true)
                 .dom();
             assert!(dom.root.has_class("__azul-native-alert"));
-            assert_eq!(dom.children.as_ref().len(), 2);
+            let sign = usize::from(kind != AlertKind::Info);
+            assert_eq!(dom.children.as_ref().len(), 2 + sign, "[sign of the kind, message, close]");
 
             // NOTE: `AlertKind::class_name()` is *not* applied to the DOM - the
             // container only ever carries the generic container class.
