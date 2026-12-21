@@ -24,12 +24,16 @@ include!(concat!(env!("OUT_DIR"), "/en_files.rs"));
 /// copy of the apps in `api.json`, the scenes of the screenshots). A key of such an area that no page uses any more is a
 /// note, not an error: a page was renamed in its own file. The English of such an area is the text of that file, so it may
 /// hold a straight double quote, which a translation may not.
-pub static MIRROR_AREAS: &[&str] = &["nav", "appcards", "app-workspace", "apppages", "products"];
+pub static MIRROR_AREAS: &[&str] = &["nav", "appcards", "app-workspace", "products"];
+
+/// The files of the sections of the pages of the apps: `apppages-<slug>`, one for each app, so that a page loads the words of its own
+/// app only.
+pub const APP_PAGES: &str = "apppages-";
 
 /// Whether the keys of an area are written from a source and not by hand: the mirrors, and the texts of the pages that
 /// `azul-doc l10n sync-pages` keys by their English (`pages-<group>`).
 pub fn is_generated_area(area: &str) -> bool {
-    MIRROR_AREAS.contains(&area) || area.starts_with("pages-")
+    MIRROR_AREAS.contains(&area) || area.starts_with("pages-") || area.starts_with(APP_PAGES)
 }
 
 /// One message.

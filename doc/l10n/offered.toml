@@ -13,9 +13,36 @@
 # Not listed, because the pages of the releases are written by the full build only: /ui/release, the blog (English), and the
 # hidden demo apps.
 
-pages = ["/", "/ci", "/pages", "/sdk", "/storage"]
+pages = [
+  "/",
+  "/apps",
+  "/apps/builder",
+  "/apps/calendar",
+  "/apps/chat",
+  "/apps/companion",
+  "/apps/contacts",
+  "/apps/docs",
+  "/apps/drive",
+  "/apps/mail",
+  "/apps/meet",
+  "/apps/notes",
+  "/apps/present",
+  "/apps/review",
+  "/apps/sheets",
+  "/apps/tasks",
+  "/apps/workspace",
+  "/ci",
+  "/notify",
+  "/pages",
+  "/sdk",
+  "/storage",
+  "/ui",
+  "/ui/donate",
+  "/ui/releases",
+  "/ui/widgets",
+]
 
-prepared = ["/ui", "/notify"]
+prepared = []
 
 below = [
   "/apps",

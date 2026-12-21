@@ -103,6 +103,18 @@ fn a_name_in_a_value_is_written_as_a_term() {
 }
 
 #[test]
+fn the_words_of_a_prepared_page_may_be_missing_and_those_of_the_shell_may_not() {
+    let files: Vec<(String, String)> = ["shell", "pages-ci", "apppages-drive"]
+        .iter()
+        .map(|area| (area.to_string(), format!("{area}-a = Some text\n")))
+        .collect();
+    let english = Catalog::from_sources("en", &files);
+    assert!(english.problems.is_empty(), "{:?}", english.problems);
+    assert!(is_prepared_key(&english, "pages-ci-a") && is_prepared_key(&english, "apppages-drive-a"));
+    assert!(!is_prepared_key(&english, "shell-a"));
+}
+
+#[test]
 fn a_language_holds_the_stale_keys_it_has_a_value_for() {
     let stale: BTreeSet<String> = ["shell-c", "shell-d", "shell-zz"].iter().map(|k| k.to_string()).collect();
     let fr = catalog("fr", "shell-c = Telecharger\nshell-b = { $n } choses\n");
