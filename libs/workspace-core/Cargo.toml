@@ -17,6 +17,8 @@ description = """
 publish = false
 
 [dependencies]
+# No console window opens for the programs it starts (`no_console_window`; Windows).
+azlin-start-mode = { path = "../start-mode" }
 # The transport the app sends its HTTPS calls through (the trait only: no libazul).
 azlin-storage = { path = "../storage" }
 # The company directory the other apps read: the workspace's people and groups implement it.

@@ -90,6 +90,23 @@ pub fn print_help(text: &str) {
     write_help(&mut std::io::stdout().lock(), text);
 }
 
+/// The process creation flag `CREATE_NO_WINDOW` of Windows.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Marks `command` as a program that is started for its output (`git`, `ssh`, `tasklist`): on Windows no console window opens for
+/// it. A window program has no console its children could share, so each console program it starts would get a new one on the screen
+/// for as long as it runs, and closing that window would end it. Every such start in an app goes through this function; a terminal
+/// that is opened FOR the person does not. Other systems have no such window.
+pub fn no_console_window(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// The rule. `first_arg` is the first argument after the program name, if there is one; `terminal` is whether a person is at a
 /// shell ([`terminal_here`]); `display` is whether a window can open ([`display_here`]).
 pub fn decide(first_arg: Option<&str>, terminal: bool, display: bool) -> Start {

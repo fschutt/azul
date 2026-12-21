@@ -285,7 +285,7 @@ pub(crate) fn run_program_env(program: &str, args: &[String], env: &[(&str, &Pat
     for (name, value) in env {
         command.env(name, value);
     }
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut child = azlin_start_mode::no_console_window(&mut command).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let stdin = child.stdin.take();
     // the input may hold a secret (a key for `ssh-add`, a password in a script): the copy is zeroed
     let bytes = zeroize::Zeroizing::new(input.to_vec());

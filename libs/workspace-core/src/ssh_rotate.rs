@@ -45,7 +45,7 @@ impl HostShell for SshShell {
         if host.is_empty() || host.starts_with('-') || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err("host".to_string());
         }
-        let mut child = Command::new("ssh")
+        let mut child = azlin_start_mode::no_console_window(&mut Command::new("ssh"))
             .args(["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=10", "-i"])
             .arg(identity)
             .args(["--", host, "sh", "-s"])

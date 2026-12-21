@@ -180,7 +180,7 @@ impl Spawner for ProcessSpawner {
         for (name, value) in &job.env {
             command.env(name, value);
         }
-        let mut child = command.spawn().map_err(|e| {
+        let mut child = azlin_start_mode::no_console_window(&mut command).spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 SpawnError::NotFound
             } else {

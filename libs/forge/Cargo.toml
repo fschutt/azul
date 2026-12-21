@@ -15,6 +15,8 @@ description = """
 publish = false
 
 [dependencies]
+# No console window opens for the programs it starts (`no_console_window`; Windows).
+azlin-start-mode = { path = "../start-mode" }
 # azlin-storage (the `Transport` and `KeyringStore` seams, `durable`), serde and serde_json are in
 # Cargo.lock already.
 azlin-storage = { path = "../storage" }

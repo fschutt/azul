@@ -413,7 +413,7 @@ pub struct SshProgram;
 impl TestLogin for SshProgram {
     fn try_host(&self, host: &str, socket: &Path, public_file: &Path) -> Result<(), String> {
         let host = clean_pattern(host).filter(|h| !h.starts_with('-')).ok_or_else(|| "host".to_string())?;
-        let output = std::process::Command::new("ssh")
+        let output = azlin_start_mode::no_console_window(&mut std::process::Command::new("ssh"))
             .arg("-o")
             .arg(format!("IdentityAgent={}", socket.display()))
             .args(["-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "PasswordAuthentication=no", "-i"])
