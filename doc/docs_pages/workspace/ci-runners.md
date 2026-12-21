@@ -11,7 +11,7 @@ A runner sees only what you allow. A secret goes to a runner for one job, and on
 2. Put the runner program on it. Under Programs, press Install next to azci. Four steps run: connect and check the host key, copy the program to the server, set up the user, the folders and the service, check that it answers. The same command in a terminal is shown under "The same in a terminal:" with a Copy button.
 3. A machine on the local network can ask to join. A notification says "A runner wants to join". Open Runners, press Review, and compare the Code and the Fingerprint with the screen of the other computer. Press Accept only when both are the same. Refuse ends the request. "Ask the founder" passes it on when you are not the founder of the mesh.
 4. Open the runner and choose what it may do with the switches: "Builds the programs", "Runs the tests", "Take heavy runs from team computers".
-5. Open the sub-page Secrets and press "Add a secret name". Type only the name, for example `Pages deploy key`. Text that looks like a secret is refused and the field is emptied.
+5. Open the sub-page Stores, press "New secret" and save the secret, for example `PAGES_DEPLOY_KEY`. Its name is then on the sub-page Secrets too. For a secret that is kept elsewhere, press "Add a secret name" there and type the name it has. Text that looks like a secret is refused and the field is emptied.
 6. Open the runner again and tick the secrets it may see.
 7. Open the sub-page Agents, press "Add an agent", name it `Docs agent`, and press Confirm on its row. Then allow it on the runner.
 
