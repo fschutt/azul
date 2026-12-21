@@ -23,7 +23,7 @@ generated_at: 2026-05-02T00:00:00Z
 
 An E2E test is a JSON specification containing a name, optional setup, and steps (`click`, `text_input`, `resize`, `assert_text`, `assert_layout`, ...). Runs execute against a live `App` via:
 
-- `AZ_E2E=<file> ./my_app`: runs tests headlessly and exits `0` on pass or `1` on failure.
+- `AZ_E2E=<file> ./my_app`: runs tests in the app's window (without one under `AZ_BACKEND=headless`) and exits `0` on pass or `1` on failure.
 - `{"op":"run_e2e_tests"}` posted to the `AZ_DEBUG` server runs the same tests against a running app.
 
 ## A first test
@@ -281,10 +281,10 @@ Each binding drives the prebuilt library (built with `--features build-dll,debug
 | **Java**   | **JDK 17+** and **Maven (`mvn`)** + **JNA 5.14** | The build targets release 11, so a JDK older than 11 fails with `invalid target release: 11` — pin JDK 17 (e.g. `actions/setup-java@v4` with Temurin 17). On macOS the JVM needs `-XstartOnFirstThread`. |
 | **Kotlin** | **JDK 17+**, `kotlinc` (or Gradle) + **JNA 5.14** | Same JDK requirement as Java; `kotlinc` compiles `Azul.kt` + `HelloWorld.kt` against the JNA jar. |
 | **Ruby**   | `ruby` + the **`ffi` gem** | `require 'ffi'` fails with `LoadError` unless the gem is installed: `gem install ffi`. It is **not** preinstalled on CI runners. |
-| **Lua**    | **LuaJIT** (the stock PUC `lua` has no FFI); full E2E runs on **arm64/macOS**, not x86-64 | LuaJIT's `ffi` cannot call a C function that passes an aggregate **by value** on some ABIs: on **x86-64 (SysV)**, `App.create(.., AppConfig)` raises `NYI: cannot call this C function (yet)`. This is a LuaJIT limitation, **not** a version issue (a freshly-built current LuaJIT 2.1 still NYIs) and **not** a binding bug — the same `azul.lua` runs on arm64/macOS, where the struct is passed differently. CI therefore reports lua as `⊘ SKIP` on x86-64 (a toolchain limit, which never gates). |
-| Go     | `go` toolchain + a C compiler (cgo) | — |
+| **Lua**    | **LuaJIT** (the stock PUC `lua` has no FFI) | LuaJIT's `ffi` cannot pass an aggregate **by value** on **x86-64 (SysV)**, so `azul.lua` calls the by-pointer twin (`…Byref`) of every such function. An `NYI: cannot call this C function (yet)` in the log is therefore a real failure on every platform. |
+| Go     | `go` toolchain | The binding is pure Go (`purego`), no C compiler needed. |
 
-`AZ_LOG` is enabled by default (see [Debugging](../debugging.md)), so failing bindings print stderr traces captured by the harness.
+These runs set `AZ_E2E`, so the log is at `debug` (see [Debugging](../debugging.md)) and failing bindings print stderr traces captured by the harness.
 
 ## Recording a test from the inspector
 
