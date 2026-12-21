@@ -128,7 +128,9 @@ fn open_order_of(ws: &Ws) -> bool {
 
 #[test]
 fn the_ready_scene_has_the_server_among_the_servers_with_its_host_key_and_no_question() {
-    let mut ws = window();
+    // the order pins the server's key into known_hosts of the workspace folder: a folder it may write
+    let dir = azul_storage::testing::TempDir::new("vm-order-ready");
+    let mut ws = Ws::with(dir.path().to_path_buf(), Workspace::default(), Limits::default(), Services::sample(), None);
     scene(&mut ws, "order-ready").expect("a scene");
     let state = state(&ws);
     assert_eq!(state["order_made"], 1);
