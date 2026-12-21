@@ -177,10 +177,15 @@ fn acks_name_a_path_a_line_or_a_commit() {
 #[test]
 fn a_word_of_the_program_is_listed_and_every_other_word_is_a_password() {
     let classes = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect::<Vec<_>>();
-    for line in ["'password' => 'hashed',", "'token' => 'X-CSRF-Token',", "'password' => 'new-password',", "{token: \"keyword.operator\", regex: 1}", "'TOKEN' => 'Tokens',"] {
+    assert_eq!(classes("web/ace.js", "{token: \"keyword.operator\", regex: 1}"), [Class::Listed]);
+    for line in ["'password' => 'hashed',", "'token' => 'X-CSRF-Token',", "'password' => 'new-password',", "'secret' => 'recaptcha-secret',", "'token' => 'WC_Payment_Token',", "'TOKEN' => 'Tokens',"] {
         assert_eq!(classes("app/Models/User.php", line), [Class::Listed], "{line}");
-        assert_eq!(classes("config/database.php", line), [Class::Live], "a file of settings: {line}");
+        let settings = if line.contains("'hashed'") { Class::Listed } else { Class::Live };
+        assert_eq!(classes("config/database.php", line), [settings], "a file of settings: {line}");
         assert_eq!(classes("notes.txt", line), [Class::Live], "no program code: {line}");
+    }
+    for word in ["login", "stable", "unknown", "new-secret"] {
+        assert_eq!(classes("config/database.php", &format!("'password' => '{word}',")), [Class::Live], "a weak password of a database: {word}");
     }
     let words = [joined(&["Sommer", "urlaub!"]), joined(&["qwmzkf", "jxtrplvbna"]), joined(&["geheimes", "-passwort"])];
     for word in &words {
@@ -211,4 +216,108 @@ fn a_long_line_full_of_words_is_read_once() {
     let started = std::time::Instant::now();
     assert_eq!(scan_file("ace.js", line.as_bytes(), ScanLimits::default()).len(), 1);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
+fn passwords_in_every_usual_form() {
+    let easy = joined(&["Zq81", "Lm2pXr"]);
+    let hard = joined(&["aB3$k", "d9(xZ7m"]);
+    let live = |path: &str, text: &str| scan_file(path, text.as_bytes(), ScanLimits::default()).iter().any(|finding| finding.class == Class::Live);
+    for value in [&easy, &hard] {
+        for line in [
+            format!("define('DB_PASSWORD', '{value}');"),
+            format!("  'password' => '{value}',"),
+            format!("$db['default']['password'] = '{value}';"),
+            format!("$cfg['Servers'][1]['password'] = '{value}';"),
+            format!("$conf[ \"smtp_pass\" ] = '{value}';"),
+            format!("$db = new PDO('mysql:host=localhost;dbname=x', 'root', '{value}');"),
+            format!("$passwort = '{value}'; "),
+            format!("$db_pw = '{value}';"),
+            format!("GRANT ALL ON x.* TO y IDENTIFIED BY '{value}';"),
+        ] {
+            assert!(live("lib/open.php", &format!("<?php\n{line}\n")), "{line}");
+        }
+        assert!(live(".env", &format!("DB_PASSWORD={value}\n")) && live("x.sh", &format!("export DB_PASSWORD=\"{value}\"\n")));
+        assert!(live("lib/open.php", &format!("<?php\n$db = mysqli_connect(\n  'localhost',\n  'root',\n  '{value}',\n  'shop');\n")), "one argument a line");
+    }
+    assert!(live("settings.php", &format!("<?php\n$db_url = 'mysql://root:{easy}@localhost/shop';\n")) && live("app.yml", &format!("DATABASE_URL: mysql://root:{easy}@db.shop.test/shop\n")));
+    assert!(live(".npmrc", &format!("//registry.npmjs.org/:_authToken=npm_{}\n", body(36))));
+    assert!(live("cron.php", "<?php\ndefine('CRON_TOKEN', 'geheimerlauf');\n"), "a word that a person chose");
+    for harmless in [
+        "'password' => 'required|string|min:6|confirmed',",
+        "'password' => '$password',",
+        "$x['password'] == 'abcdef1';",
+        "$x['password'] = \"a$password\";",
+        "'password' => 'md5(password)',",
+        "DB_PASSWORD=${SECRET1}",
+        "$url = 'mysql://user:password@localhost/db';",
+        "$url = \"mysql://$user:$pass@$host/db\";",
+        "http://localhost:8080/a@b",
+        "$password = md5($a . 'x1');",
+    ] {
+        assert!(!live("lib/open.php", &format!("<?php\n{harmless}\n")), "{harmless}");
+    }
+}
+
+#[test]
+fn places_that_were_not_read() {
+    let token = joined(&["sk_", "live_", &body(24)]);
+    let value = body(9);
+    // The end of a program in one line, over the longest line that is read at once.
+    let long = format!("var a=\"{}\";var k=\"{token}\";", "z".repeat(1_100_000));
+    assert_eq!(scan_file("app.min.js", long.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.kind).collect::<Vec<_>>(), ["stripe-secret-key"]);
+    let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain(format!("DB_PASSWORD={value}\r\n").encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    assert_eq!(scan_file("passwords.txt", &wide, ScanLimits::default()).len(), 1);
+    let binary = [&b"SQLite format 3\0\0"[..], token.as_bytes(), b"\0"].concat();
+    assert_eq!(scan_file("store.db", &binary, ScanLimits::default()).len(), 1);
+    // A file in parts: a line on the border, and the numbers of the lines.
+    let text = format!("{}DB_PASSWORD={value}\n{}\n", "y\n".repeat(700), "x".repeat(3_000));
+    let found = scan_large("big.txt", text.as_bytes(), 1_000, ScanLimits::default()).unwrap();
+    assert_eq!(found, [Finding::new("big.txt", 701, "password", Class::Live)]);
+}
+
+#[test]
+fn a_translation_is_words() {
+    let classes = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect::<Vec<_>>();
+    for path in ["wp-content/languages/de_DE.l10n.php", "language/de/ucp.php", "a/lang/fr.php", "x.po"] {
+        assert_eq!(classes(path, "'Password'=>'Zugangswort',"), [Class::Listed], "{path}");
+        assert_eq!(classes(path, &format!("'Password'=>'{}',", body(9))), [Class::Live], "{path}");
+    }
+    assert_eq!(classes("language/config.php", "'password'=>'Zugangswort',"), [Class::Live], "settings in such a folder");
+}
+
+/// What stands in the code of eight usual plugins of WordPress beside a name that says password.
+#[test]
+fn lines_of_programs_that_hold_no_secret() {
+    let found = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().any(|finding| finding.class == Class::Live);
+    for line in [
+        "// First pass: create the folders",
+        " * @var array{access_token:string}",
+        "token = self.symbols_[token] || token;",
+        "this.parseError(errStr, { text: 1, token: this.terminals_[symbol] || symbol2 })",
+        "$secret = WPCF7_RECAPTCHA_SECRET;",
+        "$temp_password = 'updraftplustemppwd1-' . wp_generate_password();",
+        "$kSecret = 'AWS4' . $this->__secretKey;",
+        "$r = get('https://a.test/revoke?token='.$opts['token1']);",
+        "'PW' => '+680',",
+        "'password'    => 'text',",
+        "const OPTION_SHARED_SYMMETRIC_SECRET_KEY = 'shared-symmetric-secret';",
+        "if (strpos($p12, \"-----BEGIN RSA PRIVATE KEY-----\") !== false) {",
+    ] {
+        assert!(!found("wp-content/plugins/x/class-settings.php", line), "{line}");
+    }
+    assert!(found("a.php", &format!("define('PW', '{}');", body(9))) && found("a.php", &format!("$x = array('PW' => '{}');", body(9))));
+    assert!(!found("a.css", ".fa-user-secret:before{content:\"\\f21b\"}.fa-key{a:b}"), "the name of a symbol");
+    let long = "a(1);".repeat(220);
+    assert!(!found("settings.min.js", &format!("{long}var pw=\"--panel-height\";x={{generate_password:\"password_field\",b_password:\"Accounts\"}}")));
+    assert!(found("settings.min.js", &format!("{long}x={{password:\"{}\"}}", body(12))), "a password in a long line");
+    assert!(found("login.js", &format!("var pw = \"{}\";", body(9))));
+    let font = format!("@font-face{{src:url(data:font/woff;base64,{}Pw=ab12cd34{});}}", "d09GRg".repeat(40), "AAAB".repeat(40));
+    assert!(!found("fa.css", &font));
+    let key = joined(&["$k = \"-----BEGIN ", "RSA PRIVATE", " KEY-----\\n", &"MIIEowIBAAKCAQEA".repeat(4), "\";"]);
+    assert!(found("a.php", &key) && !has_marks_only("a.php", key.as_bytes()), "a key in a text");
+    assert!(has_marks_only("a.php", b"$a = '-----BEGIN RSA PRIVATE KEY-----';") && !has_marks_only("a.pem", b"-----BEGIN RSA PRIVATE KEY-----"));
+    for line in ["# password: ab12cd34ef", &format!("$password = '{}' ;", body(9)), &format!("$a = array('password' => '{}');", body(9)), "'access_key' => 'updraftcentral_auth_server_access',"] {
+        assert!(found("wp-content/plugins/x/a.php", line), "{line}");
+    }
 }

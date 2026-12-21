@@ -94,6 +94,19 @@ fn a_cms_below_the_pages_of_a_site_is_a_part_of_it() {
 }
 
 #[test]
+fn a_start_page_in_html_is_the_top_of_a_site_of_php() {
+    let found = detected(&[("index.html", "<p>"), ("kontakt.php", "<?php"), ("shop/index.php", "<?php"), ("img/a.png", "x")], &[]);
+    assert_eq!((found.framework, found.app_root.as_str(), found.php_files.len()), (Framework::RawPhp, "", 2), "nothing is left out");
+    let found = detected(&[(".htaccess", "DirectoryIndex start.php"), ("start.php", "<?php"), ("sub/index.php", "<?php")], &[]);
+    assert_eq!(found.app_root, "", "the start page has a name of its own");
+    let found = detected(&[("deploy.php", "<?php"), ("htdocs/index.php", "<?php"), ("vendor/a.php", "<?php")], &[]);
+    assert_eq!(found.app_root, "htdocs");
+    assert!(found.facts.iter().any(|fact| fact.code == "php-pages-outside" && fact.text.starts_with("1 pages") && fact.text.ends_with("deploy.php")), "{:?}", found.facts);
+    let found = detected(&[("README.md", "x"), ("site/index.php", "<?php"), ("site/docs/index.html", "x")], &[]);
+    assert_eq!(found.app_root, "site");
+}
+
+#[test]
 fn composer_constraints() {
     let php = RUNNER_PHP;
     assert_eq!(constraint_allows(">=5.6.4", php), Some(true));
