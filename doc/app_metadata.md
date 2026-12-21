@@ -52,7 +52,8 @@ A kind in a file means the app uses it. Every Android app also keeps `INTERNET`,
 | `biometric` | `NSFaceIDUsageDescription` | Touch ID uses no key | `USE_BIOMETRIC` | Windows Hello uses no capability | |
 | `local_network` | `NSLocalNetworkUsageDescription`, `NSBonjourServices = [_irohv1._udp]` | same keys | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE` | `privateNetworkClientServer` | `--share=network` |
 | `motion` | `NSMotionUsageDescription` | | `ACTIVITY_RECOGNITION` | | |
-| `notifications` | the system asks at the first post | | `POST_NOTIFICATIONS` | | |
+| `notifications` | the system asks at the first post | | `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED` | | |
+| `exact_alarm` (calendars and alarm clocks only) | | | `USE_EXACT_ALARM` | | |
 | `screen_capture` | the system picker | the system asks at the first use | the system dialog | | `--socket=wayland` and the portal |
 
 iOS and macOS show `purpose` in the system dialog. On Android and Windows it is the in-app explanation shown before the request, and on every platform it feeds the store privacy sheet.

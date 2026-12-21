@@ -70,6 +70,14 @@ extensions = ["ics", "ical"]
 mime = ["text/calendar"]
 uti = "public.calendar-event"
 
+[[permission]]
+kind = "notifications"
+purpose = { en = "Reminders of your events appear as notifications.", de = "Erinnerungen an Ihre Termine erscheinen als Benachrichtigung." }
+
+[[permission]]
+kind = "exact_alarm"
+purpose = { en = "Reminders come at the minute you set.", de = "Erinnerungen kommen zur eingestellten Minute." }
+
 # The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
 # "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
 [store.pictures]

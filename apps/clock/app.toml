@@ -63,6 +63,10 @@ used_in = "apps/clock/src/ui/mod.rs:572"   # from code: the first use in the sou
 # effect: POST_NOTIFICATIONS
 purpose = { en = "Alarms and timers ring as notifications at the time you set.", de = "Wecker und Timer melden sich zur eingestellten Zeit als Benachrichtigung." }   # new
 
+[[permission]]
+kind = "exact_alarm"
+purpose = { en = "Alarms ring at the minute you set.", de = "Wecker klingeln zur eingestellten Minute." }
+
 # The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
 # "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
 [store.pictures]
