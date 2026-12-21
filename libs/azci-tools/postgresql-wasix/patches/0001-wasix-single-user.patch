@@ -1,9 +1,10 @@
 PostgreSQL 18.7 for WASIX: single-user mode, initdb and the clients. Every change is inside __wasi__.
-- username.c, initdb.c, main.c, miscinit.c: WASIX has no user database and gives uid 0 and modes of its own.
+- username.c, fe-auth.c, initdb.c, main.c, miscinit.c: WASIX has no user database and gives uid 0 and modes of its own.
 - exec.c: the programs find their files at the prefix of the package, because argv[0] may be a path of the host.
 - fd.c, file_utils.c: Wasmer 7.6.0 answers fsync of a directory with EISDIR.
 - dfmgr.c: two files of a package may have one inode number.
 - initdb.c: the trial runs get -D, because system() of the libc hands on the environment that initdb was started with (no PGDATA).
+- pg_backup_archiver.c: a dump to the standard output is not opened for appending (the engine writes the old size of a truncated file as zeros).
 
 diff --git a/src/backend/main/main.c b/src/backend/main/main.c
 index 32e0e97..2c1aa68 100644
@@ -100,6 +101,25 @@ index f1a6db1..dede775 100644
  	/* Add any user-given setting overrides */
  	for (gnames = extra_guc_names, gvalues = extra_guc_values;
  		 gnames != NULL;		/* assume lists have the same length */
+diff --git a/src/bin/pg_dump/pg_backup_archiver.c b/src/bin/pg_dump/pg_backup_archiver.c
+index 4b67502..ed12338 100644
+--- a/src/bin/pg_dump/pg_backup_archiver.c
++++ b/src/bin/pg_dump/pg_backup_archiver.c
+@@ -2437,7 +2437,13 @@ _allocAH(const char *FileSpec, const ArchiveFormat fmt,
+ 	/* Open stdout with no compression for AH output handle */
+ 	out_compress_spec.algorithm = PG_COMPRESSION_NONE;
+ 	CFH = InitCompressFileHandle(out_compress_spec);
+-	if (!CFH->open_func(NULL, fileno(stdout), PG_BINARY_A, CFH))
++#ifdef __wasi__
++	/* Wasmer 7.6.0 appends at the size that a truncated file had before */
++#define PG_BINARY_STDOUT PG_BINARY_W
++#else
++#define PG_BINARY_STDOUT PG_BINARY_A
++#endif
++	if (!CFH->open_func(NULL, fileno(stdout), PG_BINARY_STDOUT, CFH))
+ 		pg_fatal("could not open stdout for appending: %m");
+ 	AH->OF = CFH;
+ 
 diff --git a/src/common/exec.c b/src/common/exec.c
 index 8b690a1..8ed759c 100644
 --- a/src/common/exec.c
@@ -153,3 +173,23 @@ index ae5f02d..3a23369 100644
  	if (!pw)
  	{
  		*errstr = psprintf(_("could not look up effective user ID %ld: %s"),
+diff --git a/src/interfaces/libpq/fe-auth.c b/src/interfaces/libpq/fe-auth.c
+index f738054..8aadc30 100644
+--- a/src/interfaces/libpq/fe-auth.c
++++ b/src/interfaces/libpq/fe-auth.c
+@@ -1310,6 +1310,15 @@ pg_fe_getusername(uid_t user_id, PQExpBuffer errorMessage)
+ 						   GetLastError());
+ #else
+ 	rc = getpwuid_r(user_id, &pwbuf, buf, sizeof buf, &pw);
++#ifdef __wasi__
++	/* WASIX has no user database: USER names the user */
++	if (rc != 0 || pw == NULL)
++	{
++		rc = 0;
++		pw = &pwbuf;
++		pwbuf.pw_name = getenv("USER") ? getenv("USER") : "postgres";
++	}
++#endif
+ 	if (rc != 0)
+ 	{
+ 		errno = rc;
