@@ -72,3 +72,30 @@ fn overlapping_saves_land_in_order_and_the_last_edit_wins() {
     let saved = Project::from_json(std::str::from_utf8(bytes).expect("utf-8")).expect("json");
     assert_eq!(saved.name, "Third");
 }
+
+#[test]
+fn a_start_opens_the_project_saved_last() {
+    let objects = [
+        ("videocut/aaa/project.json", Some(10)),
+        ("videocut/bbb/project.json", Some(30)),
+        ("videocut/bbb/media/x.mp4", Some(90)),
+        ("videocut/ccc/project.json", Some(20)),
+    ];
+    assert_eq!(newest_of(objects.into_iter()).as_deref(), Some("bbb"));
+    assert_eq!(newest_of([("videocut/b/project.json", None), ("videocut/a/project.json", None)].into_iter()).as_deref(), Some("a"));
+    assert_eq!(newest_of(std::iter::empty()), None);
+}
+
+#[test]
+fn a_second_export_does_not_overwrite_the_first() {
+    let root = temp_root("free-export");
+    let drive = LocalDrive::new(&root);
+    let first = free_export_key(&drive, "p", "Film", "mp4");
+    assert_eq!(first, "videocut/p/exports/Film.mp4");
+    drive.put(&first, b"1").expect("the first export");
+    let second = free_export_key(&drive, "p", "Film", "mp4");
+    assert_eq!(second, "videocut/p/exports/Film 2.mp4");
+    drive.put(&second, b"2").expect("the second export");
+    assert_eq!(free_export_key(&drive, "p", "Film", "mp4"), "videocut/p/exports/Film 3.mp4");
+    let _ = std::fs::remove_dir_all(root);
+}

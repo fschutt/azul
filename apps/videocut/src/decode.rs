@@ -24,6 +24,7 @@ use azul::{
     vec::U8Vec,
     video::{Mp4Demuxer, VideoDecoder, VideoFrame},
 };
+use azul_appkit::l10n::t;
 use azul_storage::Drive;
 
 use crate::{
@@ -128,11 +129,11 @@ impl ClipReader {
     pub fn open(bytes: &[u8], width: u32, height: u32) -> Result<Self, String> {
         let demuxer = Mp4Demuxer::create(U8Vec::from_vec(bytes.to_vec()));
         if !demuxer.is_open() {
-            return Err(format!("not a readable MP4: {}", demuxer.open_error().as_str()));
+            return Err(t("azvideocut-not-h264"));
         }
         let decoder = VideoDecoder::open(false);
         if !decoder.is_open() {
-            return Err(String::from("this machine has no H.264 decoder azul can use"));
+            return Err(t("azvideocut-no-decoder"));
         }
         decoder.set_output_format(RawImageFormat::RGBA8);
         decoder.set_output_size(width, height);
@@ -280,7 +281,7 @@ pub struct Probe {
 pub fn probe(bytes: &[u8], thumb_w: u32, thumb_h: u32) -> Result<Probe, String> {
     let demuxer = Mp4Demuxer::create(U8Vec::from_vec(bytes.to_vec()));
     if !demuxer.is_open() {
-        return Err(format!("not a readable MP4: {}", demuxer.open_error().as_str()));
+        return Err(t("azvideocut-not-h264"));
     }
     let (w, h) = fit_within(demuxer.width(), demuxer.height(), thumb_w, thumb_h);
     let thumbnail = ClipReader::open(bytes, w, h)

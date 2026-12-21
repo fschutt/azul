@@ -362,6 +362,8 @@ pub enum Edit {
     SetTrackHidden { track: usize, hidden: bool },
     /// A track's lock.
     SetTrackLocked { track: usize, locked: bool },
+    /// Several edits as one step (a picture with its sound, a selection deleted): all or none.
+    Group { label: &'static str, edits: Vec<Edit> },
 }
 
 impl Edit {
@@ -383,6 +385,7 @@ impl Edit {
             Edit::SetEnabled { .. } => "Enable",
             Edit::SetTrackHidden { .. } => "Track visibility",
             Edit::SetTrackLocked { .. } => "Track lock",
+            Edit::Group { label, .. } => label,
         }
     }
 }
@@ -495,6 +498,48 @@ impl Project {
         self.sequence.tracks.iter().position(|t| t.kind == kind)
     }
 
+    /// The track the sound of media `id` goes on when its picture goes on a video track: the
+    /// first audio track that is not locked; `None` without both.
+    #[must_use]
+    pub fn sound_track(&self, id: u64) -> Option<usize> {
+        let media = self.media(id)?;
+        (media.has_video && media.has_audio)
+            .then(|| {
+                self.sequence
+                    .tracks
+                    .iter()
+                    .position(|t| t.kind == TrackKind::Audio && !t.locked)
+            })
+            .flatten()
+    }
+
+    /// The run `edit` belongs to: a value typed digit by digit, or stepped, is one undo step.
+    fn coalesce_key(&self, edit: &Edit) -> Option<String> {
+        match edit {
+            Edit::SetEffects { clip, effects } => {
+                let fields = |e: &Effects| {
+                    [
+                        e.x, e.y, e.scale, e.opacity, e.crop_left, e.crop_right, e.crop_top, e.crop_bottom,
+                    ]
+                };
+                let (old, new) = (fields(&self.sequence.clip(*clip)?.effects), fields(effects));
+                let mut changed = (0..old.len()).filter(|i| old[*i] != new[*i]);
+                match (changed.next(), changed.next()) {
+                    (Some(field), None) => Some(format!("effect {field} of {clip}")),
+                    _ => None,
+                }
+            }
+            Edit::SetTransition {
+                clip,
+                transition: Some(new),
+            } => {
+                let old = self.sequence.clip(*clip)?.transition?;
+                (old.kind == new.kind).then(|| format!("transition of {clip}"))
+            }
+            _ => None,
+        }
+    }
+
     /// A media item's length in frames (very long when it is unknown).
     fn media_frames(&self, id: u64) -> Frame {
         self.media(id).map_or(Frame::MAX / 4, |m| m.frames)
@@ -532,10 +577,11 @@ impl Project {
     pub fn edit(&mut self, edit: Edit) -> Result<(), EditError> {
         let before = self.sequence.clone();
         let label = edit.label();
+        let run = self.coalesce_key(&edit);
         match self.apply(edit) {
             Ok(()) => {
                 if self.sequence != before {
-                    self.history.checkpoint(label, before);
+                    self.history.checkpoint_with(label, run.as_deref(), || before);
                 }
                 Ok(())
             }
@@ -791,6 +837,11 @@ impl Project {
                     .get_mut(track)
                     .ok_or(EditError::NoSuchTrack)?
                     .locked = locked;
+            }
+            Edit::Group { edits, .. } => {
+                for edit in edits {
+                    self.apply(edit)?;
+                }
             }
         }
         Ok(())

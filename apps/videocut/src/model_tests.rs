@@ -277,3 +277,67 @@ fn a_clip_from_the_source_monitor_goes_on_v1_or_for_sound_alone_on_a1() {
     assert_eq!(p.target_track(tone), Some(a1), "sound alone on A1");
     assert_eq!(p.target_track(999), None, "no such media");
 }
+
+/// A 200 frame film with sound in an empty project.
+fn film() -> (Project, u64) {
+    let mut p = Project::create("p".into(), "t".into(), 64, 36, 25);
+    let mut item = MediaItem::generated("film", Pattern::Bars, 200, 64, 36);
+    item.has_audio = true;
+    let id = p.add_media(item);
+    (p, id)
+}
+
+#[test]
+fn a_film_goes_on_the_timeline_with_its_sound_as_one_step() {
+    let (mut p, id) = film();
+    let sound = p.sound_track(id).expect("an audio track");
+    assert_eq!(p.sequence.tracks[sound].name, "A1");
+    let (picture, tone) = (p.clip_from_media(id, 10, 50), p.clip_from_media(id, 10, 50));
+    p.edit(Edit::Group {
+        label: "Insert",
+        edits: vec![
+            Edit::Insert { track: 0, at: 0, clip: picture },
+            Edit::Insert { track: sound, at: 0, clip: tone },
+        ],
+    })
+    .expect("both fit");
+    assert_eq!((p.sequence.tracks[0].clips.len(), p.sequence.tracks[sound].clips.len()), (1, 1));
+    assert_eq!(p.undo_label(), Some("Insert"));
+    assert!(p.undo());
+    assert_eq!(p.sequence.end(), 0, "one undo takes both back");
+    p.sequence.tracks[sound].locked = true;
+    assert_eq!(p.sound_track(id), Some(sound + 1), "a locked track is passed over");
+}
+
+#[test]
+fn a_group_with_a_refused_edit_changes_nothing() {
+    let (mut p, id) = film();
+    let clip = p.clip_from_media(id, 0, 50);
+    let kept = clip.id;
+    p.edit(Edit::Overwrite { track: 0, at: 0, clip }).expect("clip");
+    let before = p.sequence.clone();
+    let refused = p.edit(Edit::Group {
+        label: "Lift",
+        edits: vec![Edit::Lift { clip: kept }, Edit::Lift { clip: 999 }],
+    });
+    assert_eq!(refused, Err(EditError::NoSuchClip));
+    assert_eq!(p.sequence, before);
+}
+
+#[test]
+fn a_number_typed_digit_by_digit_is_one_undo_step() {
+    let (mut p, id) = film();
+    let clip = p.clip_from_media(id, 0, 50);
+    let clip_id = clip.id;
+    p.edit(Edit::Overwrite { track: 0, at: 0, clip }).expect("clip");
+    for x in [1.0, 15.0, 150.0] {
+        let effects = Effects { x, ..Effects::default() };
+        p.edit(Edit::SetEffects { clip: clip_id, effects }).expect("x");
+    }
+    let effects = Effects { x: 150.0, y: 5.0, ..Effects::default() };
+    p.edit(Edit::SetEffects { clip: clip_id, effects }).expect("y");
+    assert!(p.undo());
+    assert_eq!(p.sequence.clip(clip_id).map(|c| (c.effects.x, c.effects.y)), Some((150.0, 0.0)));
+    assert!(p.undo());
+    assert_eq!(p.sequence.clip(clip_id).map(|c| c.effects.x), Some(0.0), "all of 150 at once");
+}

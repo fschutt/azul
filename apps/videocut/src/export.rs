@@ -24,6 +24,8 @@ use azul::{
     video::{Mp4Muxer, VideoEncoder, VideoFrame},
 };
 
+use azul_appkit::l10n::t;
+
 use crate::{
     model::{Frame, Project},
     render::{compose, FrameSource},
@@ -68,14 +70,16 @@ impl OutputFormat {
 pub fn export_frames(project: &Project, range: ExportRange) -> Range<Frame> {
     match range {
         ExportRange::Sequence => 0..project.sequence.end(),
+        // The playhead goes to one past the last frame, and so do marks set there: no black frame.
         ExportRange::Marked { from, to } => {
+            let to = (to + 1).min(project.sequence.end());
             if to < from {
                 from..from
             } else {
-                from..to + 1
+                from..to
             }
         }
-        ExportRange::First(n) => 0..n.max(0),
+        ExportRange::First(n) => 0..n.clamp(0, project.sequence.end()),
     }
 }
 
@@ -204,7 +208,8 @@ impl ExportShared {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 }
@@ -281,7 +286,7 @@ pub fn run_export(
     let frames = export_frames(project, settings.range);
     let total = frames.end - frames.start;
     if total <= 0 {
-        return Err(String::from("there are no frames to export"));
+        return Err(t("azvideocut-no-frames"));
     }
     let (w, h) = even_size(settings.width, settings.height);
     let fps = project.sequence.fps;
@@ -291,11 +296,11 @@ pub fn run_export(
     });
     let mut encoder = VideoEncoder::open(w, h, false, settings.bitrate_kbps.max(100));
     if !encoder.is_open() {
-        shared.set(|p| p.how = String::from("Y4M, uncompressed (no H.264 encoder on this machine)"));
+        shared.set(|p| p.how = t("azvideocut-how-y4m"));
         let mut out = y4m_header(w, h, fps).into_bytes();
         for (i, f) in frames.enumerate() {
             if shared.cancelled() {
-                return Err(String::from("cancelled"));
+                return Err(t("azvideocut-export-cancelled"));
             }
             let picture = compose(project, f, w, h, source);
             append_y4m_frame(&mut out, &picture.rgba, w, h);
@@ -324,7 +329,7 @@ pub fn run_export(
     let mut raw: Vec<u8> = Vec::new();
     let rendered = frames.map(|f| {
         if shared.cancelled() {
-            return Err(String::from("cancelled"));
+            return Err(t("azvideocut-export-cancelled"));
         }
         let picture = compose(project, f, w, h, source);
         Ok(VideoFrame {

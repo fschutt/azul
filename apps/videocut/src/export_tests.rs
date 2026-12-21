@@ -42,6 +42,9 @@ fn the_export_covers_the_sequence_or_the_marked_range() {
     assert_eq!(export_frames(&p, ExportRange::Marked { from: 12, to: 20 }), 12..21);
     assert_eq!(export_frames(&p, ExportRange::Marked { from: 20, to: 12 }), 20..20, "nothing");
     assert_eq!(export_frames(&p, ExportRange::First(5)), 0..5);
+    assert_eq!(export_frames(&p, ExportRange::First(80)), 0..50, "a short sequence has no more");
+    assert_eq!(export_frames(&p, ExportRange::Marked { from: 40, to: 50 }), 40..50, "no black frame at the end");
+    assert_eq!(export_frames(&p, ExportRange::Marked { from: 50, to: 50 }), 50..50, "nothing");
 }
 
 #[test]

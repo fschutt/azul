@@ -80,6 +80,34 @@ pub fn load_project(drive: &dyn Drive, id: &str) -> Result<Project, String> {
     Project::from_json(&text)
 }
 
+/// The project saved last: what a start without a project opens (of two saved in the same second,
+/// or on a drive that knows no times, the first id).
+pub fn newest_project(drive: &dyn Drive) -> Result<Option<String>, String> {
+    let objects = azul_storage::ops::list_all(drive, &format!("{APP_FOLDER}/"))
+        .map_err(|e| format!("listing the projects failed: {e}"))?;
+    Ok(newest_of(objects.iter().map(|o| (o.key.as_str(), o.modified))))
+}
+
+fn newest_of<'a>(objects: impl Iterator<Item = (&'a str, Option<u64>)>) -> Option<String> {
+    objects
+        .filter_map(|(key, modified)| Some((project_id_of(key)?, modified)))
+        .min_by_key(|(id, modified)| (std::cmp::Reverse(*modified), *id))
+        .map(|(id, _)| id.to_string())
+}
+
+/// The key for a new export `name`.`extension` of project `id`: an export already there keeps its
+/// file, the new one gets a number ("Film 2.mp4").
+#[must_use]
+pub fn free_export_key(drive: &dyn Drive, id: &str, name: &str, extension: &str) -> String {
+    /// After this many the last number is used again.
+    const MOST: u32 = 10_000;
+    let key = |n: u32| {
+        let file = if n == 1 { format!("{name}.{extension}") } else { format!("{name} {n}.{extension}") };
+        export_key(id, &file)
+    };
+    (1..MOST).map(key).find(|k| drive.head(k).is_err()).unwrap_or_else(|| key(MOST))
+}
+
 /// The ids of every project on `drive`.
 pub fn list_projects(drive: &dyn Drive) -> Result<Vec<String>, String> {
     let objects = azul_storage::ops::list_all(drive, &format!("{APP_FOLDER}/"))

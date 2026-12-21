@@ -48,6 +48,7 @@ pub mod model;
 pub mod render;
 pub mod sample;
 pub mod sound;
+pub mod soundtrack;
 pub mod store;
 
 use std::{
@@ -70,7 +71,7 @@ use azul::{
     css::DarkLightMode,
     dialog::{FileDialog, FileOpenMultiResult},
     dom::{AccessibilityRole, NodeId, VirtualKeyCode},
-    file::{FilePath, FileTypeList},
+    file::{DiskSpace, FilePath, FileTypeList},
     image::{ImageRef, RawImage, RawImageFormat},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
@@ -95,7 +96,7 @@ use azul::{
 use azul_appkit::{
     about::AboutInfo,
     args::LanguagePref,
-    l10n::{named, t, t_args, t_label, Arg},
+    l10n::{named, t, t_args, t_label, Arg, Voice},
     pieces::Clickable,
     shortcuts::Shortcut,
     ui as kit,
@@ -119,6 +120,8 @@ use crate::{
 /// The program and source monitors render at most this size.
 const MONITOR_W: u32 = 640;
 const MONITOR_H: u32 = 360;
+/// The largest file the bin takes: its bytes are held in memory.
+const MAX_MEDIA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// The media bin's thumbnails.
 const THUMB_W: u32 = 96;
 const THUMB_H: u32 = 54;
@@ -277,6 +280,10 @@ pub struct VideoCut {
     levels_asked: HashSet<u64>,
     playback: Option<Playback>,
     export: ExportState,
+    /// A close while an export runs was held once: the next one goes through.
+    close_told: bool,
+    /// Why the project could not be opened, for the page without one.
+    load_error: Option<String>,
     /// azlin-appkit's kit: settings (theme and mode remembered), the
     /// settings page, the shortcuts table.
     kit: RefAny,
@@ -326,6 +333,13 @@ impl VideoCut {
             .as_ref()
             .map_or(0, |p| p.sequence.tracks.iter().map(|t| t.clips.len()).sum())
     }
+}
+
+/// Where the file of `key` is on this computer, for a message.
+fn on_disk(app: &VideoCut, key: &str) -> String {
+    azul_appkit::data::local_path(std::path::Path::new(&app.drive_root), key)
+        .display()
+        .to_string()
 }
 
 /// A line for the scripts on stdout.
@@ -380,6 +394,8 @@ enum Job {
 /// A job and what it works with.
 struct JobInit {
     job: Option<Job>,
+    /// The window's language: a worker says its errors in it.
+    voice: Voice,
     drive: Arc<dyn Drive>,
     files: Arc<MediaFiles>,
 }
@@ -414,13 +430,29 @@ enum Outcome {
         result: Result<levels::Envelope, String>,
     },
     Exported {
-        result: Result<(String, usize, OutputFormat), String>,
+        result: Result<ExportedFiles, String>,
     },
+}
+
+/// What an export wrote.
+struct ExportedFiles {
+    key: String,
+    bytes: usize,
+    format: OutputFormat,
+    /// The key of the WAV with the sound, when the range has any.
+    sound: Option<String>,
 }
 
 /// The write-back's payload.
 struct Done {
     outcome: Option<Outcome>,
+}
+
+/// Whether a file's name says it is a film.
+fn is_video_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        ["mp4", "m4v", "mov"].iter().any(|v| extension.eq_ignore_ascii_case(v))
+    })
 }
 
 /// The bin's thumbnails of `project`'s media (frame 0 of each).
@@ -463,12 +495,9 @@ fn run_job(job: Job, drive: &Arc<dyn Drive>, files: &Arc<MediaFiles>) -> Outcome
         Job::Load { sample_id: None, project } => {
             let id = match project {
                 Some(id) => id,
-                None => match store::list_projects(drive.as_ref()) {
-                    Ok(mut ids) if !ids.is_empty() => {
-                        ids.sort();
-                        ids.remove(0)
-                    }
-                    Ok(_) => return Outcome::NoProject,
+                None => match store::newest_project(drive.as_ref()) {
+                    Ok(Some(id)) => id,
+                    Ok(None) => return Outcome::NoProject,
                     Err(e) => {
                         return Outcome::Loaded {
                             result: Err(e),
@@ -528,6 +557,13 @@ fn run_job(job: Job, drive: &Arc<dyn Drive>, files: &Arc<MediaFiles>) -> Outcome
                 let name = PathBuf::from(&path)
                     .file_name()
                     .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                // The whole file is in memory while it is worked with: a longer one is refused here
+                // rather than taking the machine down.
+                let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                if size > MAX_MEDIA_BYTES {
+                    errors.push(t_args("azvideocut-file-too-large", &[("name", Arg::from(&name))]));
+                    continue;
+                }
                 let probed = std::fs::read(&path)
                     .map_err(|e| format!("{name}: {e}"))
                     .and_then(|bytes| decode::probe(&bytes, THUMB_W, THUMB_H).map_err(|e| format!("{name}: {e}")));
@@ -554,7 +590,11 @@ fn run_job(job: Job, drive: &Arc<dyn Drive>, files: &Arc<MediaFiles>) -> Outcome
                             probe.thumbnail,
                         ));
                     }
-                    (Err(_), Some(sound)) => {
+                    (Err(why), Some(sound)) => {
+                        if is_video_name(&name) {
+                            // A film whose pictures are not H.264: not only its sound without a word.
+                            errors.push(format!("{why} {}", t("azvideocut-only-its-sound")));
+                        }
                         #[allow(clippy::cast_possible_truncation)]
                         let frames = (sound.duration_s * f64::from(fps)).floor() as Frame;
                         items.push((
@@ -591,20 +631,11 @@ fn run_job(job: Job, drive: &Arc<dyn Drive>, files: &Arc<MediaFiles>) -> Outcome
             settings,
             shared,
         } => {
-            let mut library = Library::new(files.clone(), drive.clone(), project.sequence.fps);
-            let result = export::run_export(&project, &settings, &mut library, &shared).and_then(
-                |(bytes, format)| {
-                    let key = store::export_key(&project.id, &export::output_name(&settings.name, format));
-                    drive
-                        .put(&key, &bytes)
-                        .map_err(|e| format!("storing the export failed: {e}"))?;
-                    Ok((key, bytes.len(), format))
-                },
-            );
+            let result = export_files(&project, &settings, &shared, drive, files);
             if let Ok(mut p) = shared.progress.lock() {
                 p.finished = true;
                 match &result {
-                    Ok((key, _, _)) => p.output = Some(key.clone()),
+                    Ok(done) => p.output = Some(done.key.clone()),
                     Err(e) => p.error = Some(e.clone()),
                 }
             }
@@ -613,14 +644,78 @@ fn run_job(job: Job, drive: &Arc<dyn Drive>, files: &Arc<MediaFiles>) -> Outcome
     }
 }
 
+/// Renders and stores the video, and the sound beside it. A file of a clip that cannot be read
+/// ends the export: its part would be black, or silent, in a file that looks finished.
+fn export_files(
+    project: &Project,
+    settings: &ExportSettings,
+    shared: &ExportShared,
+    drive: &Arc<dyn Drive>,
+    files: &Arc<MediaFiles>,
+) -> Result<ExportedFiles, String> {
+    let mut library = Library::new(files.clone(), drive.clone(), project.sequence.fps);
+    let (bytes, format) = export::run_export(project, settings, &mut library, shared)?;
+    if let Some(e) = library.error {
+        return Err(e);
+    }
+    let mut silent: Option<String> = None;
+    let sound = soundtrack::wav(
+        sound::spans(project),
+        &export::export_frames(project, settings.range),
+        project.sequence.fps,
+        |id| {
+            let item = project.media(id)?;
+            match sound::open_decoder(item, drive.as_ref(), files) {
+                Ok(decoder) => Some(Box::new(decoder) as Box<dyn sound::Source>),
+                Err(why) => {
+                    if !item.is_generated() {
+                        silent = Some(format!("{}: {why}", item.name));
+                    }
+                    None
+                }
+            }
+        },
+        &|| shared.cancelled(),
+    )
+    .map_err(t)?;
+    if let Some(e) = silent {
+        return Err(e);
+    }
+    let store = |key: &str, bytes: &[u8]| {
+        drive
+            .put(key, bytes)
+            .map_err(|e| t_args("azvideocut-store-failed", &[("why", Arg::from(e.to_string()))]))
+    };
+    let file = export::output_name(&settings.name, format);
+    let name = file.rsplit_once('.').map_or(file.as_str(), |(name, _)| name);
+    let key = store::free_export_key(drive.as_ref(), &project.id, name, format.extension());
+    store(&key, &bytes)?;
+    let sound = match sound {
+        Some(wav) => {
+            let name = key.rsplit_once('.').map_or(key.as_str(), |(name, _)| name);
+            let sound_key = format!("{name}.wav");
+            store(&sound_key, &wav)?;
+            Some(sound_key)
+        }
+        None => None,
+    };
+    Ok(ExportedFiles {
+        key,
+        bytes: bytes.len(),
+        format,
+        sound,
+    })
+}
+
 /// A worker: the blocking job, then its answer to the UI thread.
 extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((job, drive, files)) = init.downcast_mut::<JobInit>().and_then(|mut i| {
+    let Some((job, voice, drive, files)) = init.downcast_mut::<JobInit>().and_then(|mut i| {
         let job = i.job.take()?;
-        Some((job, i.drive.clone(), i.files.clone()))
+        Some((job, i.voice.clone(), i.drive.clone(), i.files.clone()))
     }) else {
         return;
     };
+    let _words = voice.adopt();
     let outcome = run_job(job, &drive, &files);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_job_done,
@@ -652,6 +747,7 @@ fn spawn(info: &mut CallbackInfo, app_ref: &RefAny, app: &VideoCut, job: Job) {
         Thread::create(
             RefAny::new(JobInit {
                 job: Some(job),
+                voice: Voice::here(),
                 drive: app.drive.clone(),
                 files: app.files.clone(),
             }),
@@ -677,6 +773,14 @@ fn pump_writes(info: &mut CallbackInfo, app_ref: &RefAny, app: &mut VideoCut) {
     }
 }
 
+/// Whether an export is being written.
+fn exporting(app: &VideoCut) -> bool {
+    app.export
+        .shared
+        .as_ref()
+        .is_some_and(|s| s.progress.lock().is_ok_and(|p| !p.finished))
+}
+
 /// The window is asked to close: it waits for the saves on their way (`on_job_done` closes it
 /// once they landed), and says once what did not land.
 extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -685,6 +789,13 @@ extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Up
         return Update::DoNothing;
     };
     let app = &mut *guard;
+    if exporting(app) && !app.close_told {
+        // The export would be lost: said once, the next close goes through.
+        app.close_told = true;
+        app.status = t("azvideocut-close-while-exporting");
+        info.prevent_window_close();
+        return Update::RefreshDom;
+    }
     let failures = app.writes.failures().len();
     match app.close_hold.request(!app.writes.is_idle(), failures) {
         MainClose::Close => Update::DoNothing,
@@ -748,7 +859,9 @@ extern "C" fn on_job_done(mut data: RefAny, mut msg: RefAny, mut info: CallbackI
                     request_levels(&mut info, &app_ref, app);
                 }
                 Err(e) => {
-                    app.status = e.clone();
+                    let said = t_args("azvideocut-load-failed", &[("why", Arg::from(&e))]);
+                    app.status.clone_from(&said);
+                    app.load_error = Some(said);
                     announce(&format!("ERROR {e}"));
                 }
             }
@@ -800,6 +913,7 @@ extern "C" fn on_job_done(mut data: RefAny, mut msg: RefAny, mut info: CallbackI
             error,
         } => {
             app.program_job.running = false;
+            let failed = error.is_some();
             if let Some(e) = error {
                 app.status = e;
             }
@@ -813,6 +927,9 @@ extern "C" fn on_job_done(mut data: RefAny, mut msg: RefAny, mut info: CallbackI
                     start_program_render(&mut info, &app_ref, app, wanted);
                 }
             }
+            if failed {
+                return Update::RefreshDom;
+            }
             Update::DoNothing
         }
         Outcome::SourceRendered {
@@ -822,6 +939,7 @@ extern "C" fn on_job_done(mut data: RefAny, mut msg: RefAny, mut info: CallbackI
             error,
         } => {
             app.source_job.running = false;
+            let failed = error.is_some();
             if let Some(e) = error {
                 app.status = e;
             }
@@ -833,6 +951,9 @@ extern "C" fn on_job_done(mut data: RefAny, mut msg: RefAny, mut info: CallbackI
                 if wanted != frame {
                     start_source_render(&mut info, &app_ref, app, wanted);
                 }
+            }
+            if failed {
+                return Update::RefreshDom;
             }
             Update::DoNothing
         }
@@ -885,18 +1006,31 @@ extern "C" fn on_job_done(mut data: RefAny, mut msg: RefAny, mut info: CallbackI
         },
         Outcome::Exported { result } => {
             match result {
-                Ok((key, bytes, format)) => {
+                Ok(done) => {
+                    let key = &done.key;
                     app.status = t_args(
                         "azvideocut-exported",
-                        &[("key", Arg::from(&key)), ("bytes", Arg::from(bytes))],
+                        &[
+                            ("key", Arg::from(on_disk(app, key))),
+                            ("size", Arg::from(DiskSpace::format_bytes(done.bytes as u64).to_string())),
+                        ],
                     );
-                    announce(&format!("EXPORTED {key} {bytes} {}", format.extension()));
+                    announce(&format!("EXPORTED {key} {} {}", done.bytes, done.format.extension()));
+                    if let Some(sound) = &done.sound {
+                        announce(&format!("EXPORTED_SOUND {sound}"));
+                    }
                 }
                 Err(e) => {
-                    app.status = t_args("azvideocut-export-failed", &[("why", Arg::from(&e))]);
+                    let cancelled = app.export.shared.as_ref().is_some_and(|s| s.cancelled());
+                    app.status = if cancelled {
+                        t("azvideocut-export-cancelled")
+                    } else {
+                        t_args("azvideocut-export-failed", &[("why", Arg::from(&e))])
+                    };
                     announce(&format!("ERROR export {e}"));
                 }
             }
+            app.close_told = false;
             Update::RefreshDom
         }
     }
@@ -1444,7 +1578,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             )
     } else if app.project.is_none() {
-        empty_state(&app_ref)
+        empty_state(app, &app_ref)
     } else {
         editor(app, &app_ref)
     };
@@ -1478,20 +1612,26 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 }
 
 /// No project yet: make the sample or start an empty one.
-fn empty_state(app_ref: &RefAny) -> Dom {
+fn empty_state(app: &VideoCut, app_ref: &RefAny) -> Dom {
+    // A project that did not open is said here: it is not the same as none.
+    let detail = app
+        .load_error
+        .clone()
+        .unwrap_or_else(|| t("azvideocut-no-project-detail"));
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; align-items: center; justify-content: center;")
         .with_child(Titlebar::create("AzVideoCut").without_border_bottom().dom())
         .with_child(
-            ShellEmptyState::create(t("azvideocut-no-project-yet"))
-                .with_icon("movie")
-                .with_detail(
-                    "Make the sample project (generated clips, encoded to MP4 where this \
-                     machine can), or start an empty project and import MP4 files.",
-                )
-                .with_action_label(t("azvideocut-make-the-sample-project"))
-                .with_on_action(app_ref.clone(), on_make_sample as ButtonOnClickCallbackType)
-                .dom(),
+            ShellEmptyState::create(t(if app.load_error.is_some() {
+                "azvideocut-project-not-opened"
+            } else {
+                "azvideocut-no-project-yet"
+            }))
+            .with_icon("movie")
+            .with_detail(detail)
+            .with_action_label(t("azvideocut-make-the-sample-project"))
+            .with_on_action(app_ref.clone(), on_make_sample as ButtonOnClickCallbackType)
+            .dom(),
         )
         .with_child(row(vec![button("azvideocut-new-empty-project", app_ref, on_new_project)]))
 }
@@ -1565,7 +1705,12 @@ fn menu_row(app: &VideoCut, app_ref: &RefAny) -> Dom {
 
 /// "00:00:04:00 - 640 x 360 - H.264" for the bin.
 fn media_line(app: &VideoCut, m: &MediaItem) -> String {
-    format!("{} - {} x {} - {}", app.timecode(m.frames), m.width, m.height, m.codec)
+    let codec = if m.is_generated() { t("azvideocut-generated") } else { m.codec.clone() };
+    if m.has_video {
+        format!("{} - {} x {} - {codec}", app.timecode(m.frames), m.width, m.height)
+    } else {
+        format!("{} - {codec}", app.timecode(m.frames))
+    }
 }
 
 /// The media bin.
@@ -1785,6 +1930,12 @@ fn effect_field(app_ref: &RefAny, clip: u64, field: EffectField, value: f32) -> 
         )
 }
 
+/// A number as its field shows it: two decimals, not the rounding of its share of one
+/// ("7", not "7.0000005").
+fn shown_value(value: f32) -> f32 {
+    (value * 100.0).round() / 100.0
+}
+
 /// The effect controls of the selected clip.
 fn inspector_pane(app: &VideoCut, app_ref: &RefAny) -> Dom {
     let clip = app.selected.first().and_then(|id| {
@@ -1804,7 +1955,7 @@ fn inspector_pane(app: &VideoCut, app_ref: &RefAny) -> Dom {
     let e = clip.effects;
     let mut content = vec![text(
         &format!(
-            "{} - {} to {}",
+            "{}: {} \u{2013} {}",
             name.unwrap_or_default(),
             app.timecode(clip.start),
             app.timecode(clip.end())
@@ -1821,7 +1972,7 @@ fn inspector_pane(app: &VideoCut, app_ref: &RefAny) -> Dom {
         (EffectField::CropTop, e.crop_top * 100.0),
         (EffectField::CropBottom, e.crop_bottom * 100.0),
     ] {
-        content.push(effect_field(app_ref, clip.id, field, value));
+        content.push(effect_field(app_ref, clip.id, field, shown_value(value)));
     }
     let kind = match clip.transition.map(|t| t.kind) {
         None => 0,
@@ -2018,6 +2169,15 @@ fn status_bar(app: &VideoCut) -> Dom {
     .dom()
 }
 
+/// Whether the sequence sounds.
+fn has_sound(app: &VideoCut) -> bool {
+    app.project.as_ref().is_some_and(|p| {
+        sound::spans(p)
+            .iter()
+            .any(|s| p.media(s.media).is_some_and(|m| !m.is_generated()))
+    })
+}
+
 /// The export dialog: size, bitrate, range, progress.
 fn export_dialog(app: &VideoCut, app_ref: &RefAny) -> Dom {
     let progress = app
@@ -2030,8 +2190,11 @@ fn export_dialog(app: &VideoCut, app_ref: &RefAny) -> Dom {
     let line = progress.as_ref().map_or_else(
         || t("azvideocut-ready"),
         |p| match (&p.error, &p.output, p.finished) {
+            (Some(_), _, _) if app.export.shared.as_ref().is_some_and(|s| s.cancelled()) => {
+                t("azvideocut-export-cancelled")
+            }
             (Some(e), _, _) => t_args("azvideocut-failed", &[("why", Arg::from(e))]),
-            (None, Some(out), true) => t_args("azvideocut-done", &[("file", Arg::from(out))]),
+            (None, Some(out), true) => t_args("azvideocut-done", &[("file", Arg::from(on_disk(app, out)))]),
             _ => t_args(
                 "azvideocut-frames-of",
                 &[
@@ -2118,6 +2281,11 @@ fn export_dialog(app: &VideoCut, app_ref: &RefAny) -> Dom {
             .dom(),
         )
         .with_child(text(&line, NOTE_CSS))
+        .with_child(if has_sound(app) {
+            text("azvideocut-export-sound", NOTE_CSS)
+        } else {
+            Dom::create_div()
+        })
         .with_child(row(vec![
             primary("azvideocut-export-now", app_ref, on_export_start),
             button("azvideocut-close", app_ref, on_export_close),
@@ -2297,16 +2465,18 @@ fn delete_selected(
         app.status = t("azvideocut-select-clip-to-delete");
         return Update::RefreshDom;
     }
-    let mut update = Update::DoNothing;
-    for id in ids {
-        let edit = if ripple {
-            Edit::RippleDelete { clip: id }
-        } else {
-            Edit::Lift { clip: id }
-        };
-        update = apply_edit(info, app_ref, app, edit);
-    }
-    update
+    let edits = ids
+        .into_iter()
+        .map(|clip| {
+            if ripple {
+                Edit::RippleDelete { clip }
+            } else {
+                Edit::Lift { clip }
+            }
+        })
+        .collect();
+    let label = if ripple { "Ripple delete" } else { "Lift" };
+    apply_edit(info, app_ref, app, Edit::Group { label, edits })
 }
 
 /// Opens `media` in the source monitor with the marks of `range` (a clip's
@@ -2353,14 +2523,29 @@ fn source_to_timeline(
         return Update::RefreshDom;
     };
     let length = clip.length;
-    let edit = if insert {
-        Edit::Insert { track, at, clip }
-    } else {
-        Edit::Overwrite { track, at, clip }
+    let place = |track: usize, clip: model::Clip| {
+        if insert {
+            Edit::Insert { track, at, clip }
+        } else {
+            Edit::Overwrite { track, at, clip }
+        }
     };
-    let update = apply_edit(info, app_ref, app, edit);
-    app.playhead = at + length;
-    request_program_frame(info, app_ref, app);
+    let mut edits = vec![place(track, clip)];
+    // A film's sound goes on an audio track under its picture.
+    let sound = app.project.as_mut().and_then(|p| {
+        let track = p.sound_track(marks.media)?;
+        Some((track, p.clip_from_marks(&marks)?))
+    });
+    if let Some((track, clip)) = sound {
+        edits.push(place(track, clip));
+    }
+    let label = if insert { "Insert" } else { "Overwrite" };
+    let revision = app.revision;
+    let update = apply_edit(info, app_ref, app, Edit::Group { label, edits });
+    if app.revision != revision {
+        app.playhead = at + length;
+        request_program_frame(info, app_ref, app);
+    }
     update
 }
 
@@ -2441,12 +2626,13 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = &mut *guard;
     if matches!(key, VirtualKeyCode::Escape) {
         app.about_open = false;
-        if app.export.shared.as_ref().map_or(true, |s| s.progress.lock().map_or(true, |p| p.finished)) {
+        if !exporting(app) {
             app.export.open = false;
         }
         return Update::RefreshDom;
     }
-    if app.project.is_none() {
+    // A dialog is over the window: its keys do not edit the sequence behind it.
+    if app.project.is_none() || app.export.open || app.about_open {
         return Update::DoNothing;
     }
     let fps = i64::from(app.fps());
@@ -2837,8 +3023,12 @@ extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result:
     let Some(mut app) = data.downcast_mut::<VideoCut>() else {
         return Update::DoNothing;
     };
-    if app.project.is_none() {
+    if app.loading {
         return Update::DoNothing;
+    }
+    if app.project.is_none() {
+        // Picked from the page without a project (Mod+I): the files start one.
+        start_empty_project(&mut info, &app_ref, &mut app);
     }
     app.status = t_args("azvideocut-importing", &[("count", Arg::from(paths.len()))]);
     let fps = app.fps();
@@ -3190,12 +3380,16 @@ extern "C" fn on_export_start(mut data: RefAny, mut info: CallbackInfo) -> Updat
     let Some(project) = app.project.clone() else {
         return Update::DoNothing;
     };
-    if app.export.shared.as_ref().is_some_and(|s| s.progress.lock().map_or(false, |p| !p.finished)) {
+    if exporting(app) {
         return Update::DoNothing;
     }
     let (width, height) = EXPORT_SIZES[app.export.size.min(EXPORT_SIZES.len() - 1)];
     let range = match (app.export.range, app.program_in, app.program_out) {
-        (1, Some(from), Some(to)) => ExportRange::Marked { from, to },
+        // One mark alone: from it to the end, or from the start to it.
+        (1, from, to) => ExportRange::Marked {
+            from: from.unwrap_or(0),
+            to: to.unwrap_or_else(|| project.sequence.end()),
+        },
         (2, _, _) => ExportRange::First(i64::from(project.sequence.fps)),
         _ => ExportRange::Sequence,
     };
@@ -3331,12 +3525,20 @@ extern "C" fn on_new_project(mut data: RefAny, mut info: CallbackInfo) -> Update
     let Some(mut app) = data.downcast_mut::<VideoCut>() else {
         return Update::DoNothing;
     };
+    start_empty_project(&mut info, &app_ref, &mut app);
+    Update::RefreshDom
+}
+
+/// A new project without media, named in the window's language.
+fn start_empty_project(info: &mut CallbackInfo, app_ref: &RefAny, app: &mut VideoCut) {
     let id = new_project_id();
-    app.project = Some(Project::create(id.clone(), String::from("Untitled"), 1280, 720, 25));
+    let mut project = Project::create(id.clone(), t("azvideocut-untitled"), 1280, 720, 25);
+    project.sequence.name = t("azvideocut-first-sequence");
+    app.project = Some(project);
+    app.load_error = None;
     app.revision += 1;
     announce(&format!("PROJECT {id} 0 0"));
-    save(&mut info, &app_ref, &mut app);
-    Update::RefreshDom
+    save(info, app_ref, app);
 }
 
 // ==== start ====
@@ -3362,9 +3564,9 @@ fn encoder_line() -> String {
     let backend = VideoEncoder::backend_name().as_str().to_string();
     match (encoder.is_open(), decoder.is_open()) {
         (true, true) => format!("{backend} H.264"),
-        (true, false) => format!("{backend} H.264 encode only"),
-        (false, true) => format!("{backend} decode only, exports Y4M"),
-        (false, false) => String::from("none (generated media, Y4M export)"),
+        (true, false) => t_args("azvideocut-encode-only", &[("engine", Arg::from(&backend))]),
+        (false, true) => t_args("azvideocut-decode-only", &[("engine", Arg::from(&backend))]),
+        (false, false) => t("azvideocut-no-engine"),
     }
 }
 
@@ -3537,7 +3739,7 @@ pub fn start() {
         playback: None,
         export: ExportState {
             open: args.screen == Screen::Export,
-            size: 2,
+            size: 0,
             bitrate: 1,
             range: 0,
             shared: None,
@@ -3545,6 +3747,8 @@ pub fn start() {
             last_line: String::new(),
         },
         kit: kit_ref.clone(),
+        close_told: false,
+        load_error: None,
         about_open: args.screen == Screen::About,
         window_width: 1280.0,
         dark: false,
@@ -3565,3 +3769,7 @@ pub fn new_project_id() -> String {
 
 #[cfg(test)]
 mod ids_tests;
+
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod lib_test;
