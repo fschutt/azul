@@ -27,6 +27,7 @@ fn world(standing: Standing, kept: bool, needs_newer: bool) -> (Workspace, Fleet
 
 #[test]
 fn an_old_network_has_the_update_and_a_kept_one_the_way_back() {
+    let _words = crate::l10n::in_english();
     let stage = Stage::new("");
     let (model, st) = world(Standing::Outdated, false, false);
     let dom = page(&st, &MeshUi::default(), &model, &stage.facts(), &app());
@@ -38,6 +39,7 @@ fn an_old_network_has_the_update_and_a_kept_one_the_way_back() {
 
 #[test]
 fn a_release_for_a_newer_app_says_so_before_the_servers() {
+    let _words = crate::l10n::in_english();
     let stage = Stage::new("");
     let (model, st) = world(Standing::Outdated, true, true);
     let dom = page(&st, &MeshUi::default(), &model, &stage.facts(), &app());
@@ -47,6 +49,7 @@ fn a_release_for_a_newer_app_says_so_before_the_servers() {
 
 #[test]
 fn a_silent_server_is_red_and_a_step_of_the_run_goes_before_the_last_look() {
+    let _words = crate::l10n::in_english();
     let silent = Err(Words::new("azworkspace-fleet-unreachable"));
     assert_eq!(standing(Some(&silent), None).0, Some(Level::Fail));
     assert_eq!(standing(Some(&silent), Some(&Step::Updating)).0, None);
@@ -55,6 +58,7 @@ fn a_silent_server_is_red_and_a_step_of_the_run_goes_before_the_last_look() {
 
 #[test]
 fn an_empty_workspace_can_import() {
+    let _words = crate::l10n::in_english();
     let stage = Stage::new("");
     let dom = page(&FleetUi::default(), &MeshUi::default(), &Workspace::default(), &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-fleet-empty") && has_id(&dom, "workspace-fleet-import"));
