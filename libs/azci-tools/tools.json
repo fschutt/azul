@@ -3322,6 +3322,67 @@
         ],
         "expect": "stylua 2.6.0"
       }
+    },
+    {
+      "name": "wasix-libxml2",
+      "version": "2.15.4",
+      "license": {
+        "spdx": "MIT",
+        "files": "Copyright of the release",
+        "sha256": {
+          "Copyright": "5d4873884a890122a4b9b20ad56ac6f7da1d796a5bfcf04a427970ac96217626"
+        }
+      },
+      "needed_by": "CI steps that validate or format XML (xmllint --schema, --noout, --format, XPath) and build scripts that call xmlcatalog: libxml2 2.15.4 (download.gnome.org) built by libs/azci-tools/libxml2-wasix/build.sh into a tree (bin/xmllint, bin/xmlcatalog) that the package mounts at /libxml2",
+      "get": "build",
+      "source": {
+        "url": "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz",
+        "sha256": "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/libxml2-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "libxml2"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/libxml2\"",
+        "version = \"2.15.4\"",
+        "description = \"libxml2 2.15.4 as WebAssembly (WASIX), built from the release of download.gnome.org with wasixcc 0.4.7: xmllint and xmlcatalog\"",
+        "",
+        "[fs]",
+        "\"/libxml2\" = \"libxml2\"",
+        "",
+        "[[module]]",
+        "name = \"xmllint\"",
+        "source = \"libxml2/bin/xmllint\"",
+        "",
+        "[[command]]",
+        "name = \"xmllint\"",
+        "module = \"xmllint\"",
+        "runner = \"wasi\"",
+        "",
+        "[[module]]",
+        "name = \"xmlcatalog\"",
+        "source = \"libxml2/bin/xmlcatalog\"",
+        "",
+        "[[command]]",
+        "name = \"xmlcatalog\"",
+        "module = \"xmlcatalog\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "xmllint",
+        "xmlcatalog"
+      ],
+      "smoke": {
+        "entrypoint": "xmllint",
+        "args": [
+          "--version"
+        ],
+        "expect": "using libxml version 21504"
+      }
     }
   ]
 }
