@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# build-servers.sh SHA OUT_DIR
+#
+# Builds the programs that azproxy and AzWorkspace put on servers, on a Linux x86_64 build host without root:
+#   OUT_DIR/azproxy-server-x86_64-linux    azproxy without its ssh part and without a keyring
+#   OUT_DIR/azproxy-server-aarch64-linux
+#   OUT_DIR/azproxy-runner-x86_64-linux    azrun, the app runner of the same commit
+#   OUT_DIR/azproxy-runner-aarch64-linux
+#   OUT_DIR/built.txt                      the commit, the version, the client level, and the SHA-256 and size of each file
+# All four are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
+#
+# The commit is fetched by its full id from https://github.com/fschutt/azul. The compilers: rustc of rust-toolchain.toml with
+# the two musl targets, its own rust-lld, and the clang of the host for the C code of the allocator, with the headers of the
+# two musl-dev packages of Ubuntu below (pinned by SHA-256).
+# WORK (default ~/warm/azproxy-release) keeps the checkout and the build between runs; JOBS (default 4) is cargo's -j.
+set -euo pipefail
+export LC_ALL=C.UTF-8 GIT_TERMINAL_PROMPT=0
+
+die() { printf 'build-servers.sh: %s\n' "$*" >&2; exit 2; }
+[ $# -eq 2 ] || die "usage: build-servers.sh SHA OUT_DIR"
+SHA="$1"
+case "$SHA" in *[!0-9a-f]*) die "the commit must be its full id" ;; esac
+[ "${#SHA}" = 40 ] || die "the commit must be its full id (40 digits)"
+[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || die "the build host must be Linux on x86_64"
+[ ! -e "$2/built.txt" ] || die "$2 holds a build already: give a new folder"
+mkdir -p "$2"
+OUT="$(cd "$2" && pwd)"
+WORK="${WORK:-$HOME/warm/azproxy-release}"
+JOBS="${JOBS:-4}"
+mkdir -p "$WORK/deb"
+for tool in cargo rustup git clang curl dpkg-deb sha256sum; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
+FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
+[ "$FREE" -ge 6000 ] || die "$FREE MiB are free; the build needs 6000"
+exec 9> "$WORK/lock"
+flock -n 9 || die "another build runs in $WORK"
+
+# the C headers of musl, one folder for each processor
+headers() { # ARCH URL SHA256
+  local file="$WORK/deb/musl-dev-$1.deb"
+  if [ ! -f "$file" ] || ! echo "$3  $file" | sha256sum -c --quiet - 2> /dev/null; then
+    curl -fsSL --retry 3 -o "$file.part" "$2"
+    echo "$3  $file.part" | sha256sum -c --quiet - || die "$2 is not the pinned package"
+    mv "$file.part" "$file"
+  fi
+  rm -rf "$WORK/musl-$1"
+  dpkg-deb -x "$file" "$WORK/musl-$1"
+}
+headers x86_64 http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl-dev_1.2.4-2_amd64.deb 4b451ecb6a0f8469883058cf22a807f3bd9cc16d115cc08b7efc35fe8eb44db2
+headers aarch64 http://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-dev_1.2.4-2_arm64.deb 56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92
+
+SRC="$WORK/src"
+[ -d "$SRC/.git" ] || { git init -q "$SRC"; git -C "$SRC" remote add origin https://github.com/fschutt/azul; }
+git -C "$SRC" fetch -q --depth 1 origin "$SHA" < /dev/null || die "the commit $SHA is not on GitHub: push it first"
+git -C "$SRC" checkout -q -f --detach "$SHA"
+git -C "$SRC" clean -q -ffdx
+[ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] || die "the checkout is not $SHA"
+cd "$SRC"
+
+export CARGO_TARGET_DIR="$WORK/target" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
+export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
+for arch in x86_64 aarch64; do
+  include="$WORK/musl-$arch/usr/include/$arch-linux-musl"
+  [ -f "$include/stdio.h" ] || die "no musl headers in $include"
+  wrapper="$WORK/cc-$arch"
+  more=""
+  # the atomics of the C code are made inline: the helper functions for them are in no library of a static program
+  [ "$arch" = x86_64 ] || more="-mno-outline-atomics"
+  printf '#!/bin/sh\nexec clang --target=%s-linux-musl -nostdlibinc -isystem %s %s "$@"\n' "$arch" "$include" "$more" > "$wrapper"
+  chmod 0755 "$wrapper"
+  export "CC_${arch}_unknown_linux_musl=$wrapper" "AR_${arch}_unknown_linux_musl=$(command -v llvm-ar || command -v ar)"
+done
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes"
+
+machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
+for arch in x86_64 aarch64; do
+  nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azproxy --no-default-features --bin azproxy < /dev/null
+  nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azrun --bin azrun < /dev/null
+  cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azproxy" "$OUT/azproxy-server-$arch-linux"
+  cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azrun" "$OUT/azproxy-runner-$arch-linux"
+  want=62; [ "$arch" = x86_64 ] || want=183
+  for file in "$OUT/azproxy-server-$arch-linux" "$OUT/azproxy-runner-$arch-linux"; do
+    [ "$(machine_of "$file")" = "$want" ] || die "$file is not a program for $arch"
+    if readelf -l "$file" | grep -q INTERP; then die "$file is not static"; fi
+  done
+done
+version="$("$OUT/azproxy-server-x86_64-linux" version | awk '{ print $2 }')"
+"$OUT/azproxy-runner-x86_64-linux" version > /dev/null || die "azrun does not run"
+level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azproxy/src/server_program.rs)"
+[ -n "$version" ] && [ -n "$level" ] || die "the build says no version or no client level"
+{
+  echo "commit $SHA"
+  echo "version $version"
+  echo "client-level $level"
+  for file in "$OUT"/azproxy-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done
+} > "$OUT/built.txt.part"
+mv "$OUT/built.txt.part" "$OUT/built.txt"
+cat "$OUT/built.txt"
