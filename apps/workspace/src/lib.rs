@@ -48,6 +48,7 @@ mod ws_buy_sheets;
 mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
+mod ws_close;
 mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_connect_signer_test.rs"]
@@ -338,6 +339,10 @@ pub(crate) struct Manager {
     pub(crate) about_open: bool,
     /// The wizard's "Exit Setup?" question is open.
     pub(crate) confirm_cancel: bool,
+    /// The question before the window closes while work runs.
+    pub(crate) closing: ws_close::Closing,
+    /// An install of the apps ended while another page was on show: its last page was not seen yet.
+    pub(crate) install_unseen: bool,
     /// The app the "Uninstall ...?" question is about (open while `Some`).
     pub(crate) confirm_uninstall: Option<&'static model::AppEntry>,
     /// The running job checks: the rows say "Checking".
@@ -390,6 +395,8 @@ impl Manager {
             about_open: false,
             confirm_cancel: false,
             confirm_uninstall: None,
+            closing: ws_close::Closing::default(),
+            install_unseen: false,
             checking: false,
             last_check_unix: 0,
             ws: ws::Ws::open(azlin_dir, ws::Services::sample()),
@@ -598,6 +605,11 @@ pub(crate) extern "C" fn on_progress(
             m.busy = false;
             if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
                 wizard::finished(&mut m.wizard);
+                if !m.install_open {
+                    m.install_unseen = true;
+                    let (done, failed) = (m.wizard.progress.done, m.wizard.progress.failed);
+                    m.ws.notice = Some(azworkspace_core::words::Words::new("azworkspace-install-ended").arg("count", done.saturating_sub(failed)).arg("failed", failed));
+                }
                 // the Overview's card goes and Updates lists the new apps
                 m.busy = true;
                 m.load_apps(&mut info, &data_ref);
@@ -618,6 +630,10 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         return TimerCallbackReturn::terminate_unchanged();
     };
     let m = &mut *guard;
+    if ws_close::due(m) {
+        info.callback_info.close_window();
+        return TimerCallbackReturn::terminate_unchanged();
+    }
     if !m.polling {
         m.polling = true;
         let fetching = m.fetching();
@@ -905,6 +921,8 @@ pub fn start() {
         storage_problem: String::new(),
         about_open: false,
         confirm_cancel: false,
+        closing: ws_close::Closing::default(),
+        install_unseen: false,
         confirm_uninstall: None,
         checking: false,
         // An app's "Update now" first: the periodic check waits its turn.

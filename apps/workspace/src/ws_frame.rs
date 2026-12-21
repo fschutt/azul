@@ -90,7 +90,11 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     for modal in crate::modals(m, app) {
         column.add_child(modal);
     }
-    ShellThemeScope::create(column).with_accent(ShellThemeAccent::Blue).body()
+    if ws.phone {
+        return ShellThemeScope::create(column).with_accent(ShellThemeAccent::Blue).body();
+    }
+    let guarded = Dom::create_div().with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;").with_child(crate::ws_close::guarded(m, app, column));
+    ShellThemeScope::create(guarded).with_accent(ShellThemeAccent::Blue).body()
 }
 
 /// The window while the login is shown: the login screen and the modals of the window (the About box), nothing of
