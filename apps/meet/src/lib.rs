@@ -520,6 +520,8 @@ struct RoomSession {
     /// The invite secret of the link being looked up (its `#` fragment); `None` for a code, which
     /// knocks.
     join_secret: Option<String>,
+    /// How the person enters, as the link that was opened said (`rooms::LinkEntry`).
+    entry: rooms::LinkEntry,
     /// The room being made ("New meeting", "Schedule", "New chat room"): what `POST /rooms`
     /// registers.
     minting: Option<Minting>,
@@ -558,6 +560,7 @@ impl RoomSession {
             created: false,
             straight_in: false,
             join_secret: None,
+            entry: rooms::LinkEntry::default(),
             minting: None,
             asked: false,
             reannounce_polls: REANNOUNCE_POLLS,
@@ -648,6 +651,7 @@ impl RoomSession {
         self.straight_in = false;
         self.minting = None;
         self.join_secret = None;
+        self.entry = rooms::LinkEntry::default();
         self.room_id.clear();
         self.code.clear();
         self.link.clear();

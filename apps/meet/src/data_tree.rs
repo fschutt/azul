@@ -674,6 +674,7 @@ pub(crate) fn begin_new_room(
         room.created = true;
         room.straight_in = straight_in;
         room.join_secret = None;
+        room.entry = rooms::LinkEntry::default();
         let minting = Minting { invite, kind, times };
         let job = HttpJob::create_room(room, &minting);
         room.minting = Some(minting);
@@ -733,6 +734,7 @@ pub(crate) fn begin_join(data: &mut RefAny, info: &mut CallbackInfo, text: &str,
         room.straight_in = straight_in;
         room.minting = None;
         room.join_secret = link.secret.clone().or(kept);
+        room.entry = link.entry.clone();
         s.open_room = None;
         s.notice = Text::key("azmeet-looking-up");
         HttpJob::look_up(room, &link.key)
@@ -907,15 +909,20 @@ pub(crate) fn enter_room(
 /// tone or a test pattern (a headless run, `--test-tone`, `--test-pattern`): those keep the state
 /// their switches gave them, so a script knows what it gets.
 pub(crate) fn apply_join_defaults(s: &mut MeetState) {
+    // the link another app opened outranks the settings
+    let entry = s.room.as_ref().map(|room| room.entry.clone()).unwrap_or_default();
+    if entry.sound == Some(false) {
+        s.deafened = true;
+    }
     if !devices_allowed() {
         return;
     }
     if !setting_on("AZMEET_TEST_TONE") {
-        s.mic_on = !s.join_muted;
+        s.mic_on = entry.microphone.unwrap_or(!s.join_muted);
         sync_mic(s);
     }
     if !setting_on("AZMEET_TEST_PATTERN") {
-        s.cam_on = !s.join_camera_off;
+        s.cam_on = entry.camera.unwrap_or(!s.join_camera_off);
     }
 }
 
