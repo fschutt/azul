@@ -3170,6 +3170,7 @@ azworkspace-pages-backend-failed = Die Server haben es nicht ausgeführt. Das Pr
 azworkspace-pages-backend-no-site = Die Server haben die Seite { $host } nicht.
 azworkspace-pages-backend-no-version = Die Server haben die Version { $version } nicht.
 azworkspace-pages-backend-previews-full = Eine Seite kann höchstens { $max } Vorschau-Links gleichzeitig haben. Zuerst einen beenden.
+azworkspace-pages-backend-key-failed = Der Schlüsselspeicher antwortet nicht: { $why }
 azworkspace-program-step-connect = Verbinden und den Host-Schlüssel prüfen
 azworkspace-program-step-copy = Das Programm auf den Server kopieren
 azworkspace-program-step-install = Benutzer, Ordner und Dienst einrichten

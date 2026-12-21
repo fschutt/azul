@@ -91,6 +91,7 @@ impl Services {
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
         // The start reaches for no credential: the gate opens with the person's first action that does.
         let gate = KeyringGate::closed();
+        let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action"));
         Services {
             ssh,
             reach: Arc::new(TcpReach::default()),
@@ -101,11 +102,11 @@ impl Services {
             buy: crate::ws_buy_fakes::BuyServices::real(),
             keyring: Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action")),
             timer_keyring: Arc::new(azlin_keyring(&gate, Asking::Never)),
-            owner_keyring: Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action")),
+            owner_keyring: owner_keyring.clone(),
             gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
             secrets: crate::ws_secrets::SecretServices::real(),
-            backends: crate::ws_backends::Backends::real(),
+            backends: crate::ws_backends::Backends::real(owner_keyring),
             connect_dns: Arc::new(MicroDns::default()),
         }
     }

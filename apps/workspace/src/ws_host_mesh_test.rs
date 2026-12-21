@@ -279,7 +279,7 @@ fn the_lines_name_a_request_that_waits_and_a_machine_that_does_not_answer() {
 #[test]
 fn a_mesh_that_is_not_connected_says_so_and_shows_no_invented_machine() {
     let mut ws = window();
-    ws.services.backends = Backends::real();
+    ws.services.backends = Backends::unbuilt();
     press(&mut ws, mesh(MeshAct::Look));
     assert!(ws.mesh_ui.machines.is_empty());
     assert!(ws.mesh_ui.requests.is_empty());

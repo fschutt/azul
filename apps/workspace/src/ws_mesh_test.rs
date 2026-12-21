@@ -215,7 +215,7 @@ fn the_setting_turns_the_notification_off_and_the_request_stays_on_the_screen() 
 #[test]
 fn a_mesh_that_is_not_connected_says_so_and_shows_no_invented_machine() {
     let (mut model, mut stage) = world();
-    stage.backends = Backends::real();
+    stage.backends = Backends::unbuilt();
     let mut st = MeshUi::default();
     let (_busy, job) = job_of(press(&mut st, &mut model, &stage, MeshAct::Look)).expect("a job");
     let cmds = apply(&mut st, &model, &stage.facts(), None, run(job));

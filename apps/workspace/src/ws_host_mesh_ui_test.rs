@@ -135,7 +135,7 @@ fn the_machines_of_the_mesh_are_listed_with_their_state_and_the_update_where_the
 fn a_look_that_failed_says_why_and_still_shows_the_card() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
-    ws.services.backends = Backends::real();
+    ws.services.backends = Backends::unbuilt();
     press(&mut ws, act(MeshAct::Look));
     let dom = machines_card(&ws, &app()).expect("the card says why");
     assert_ids(&dom, &["workspace-mesh-error", "workspace-mesh-look"], &["workspace-mesh-machine-0", "workspace-mesh-machines-none", "workspace-mesh-sample"]);

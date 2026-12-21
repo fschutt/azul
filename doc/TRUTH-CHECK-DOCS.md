@@ -19,7 +19,6 @@ The input of the pre-deploy truth check. One line each: page | section | what co
 - /storage/docs | Git remote | `git remote add NAME azlin::drive://ID` and `git fetch` of an added remote are not tested; only `git clone azlin::` is.
 - /workspace/docs | Servers (Programs) | the real InstallBackend: ws_backends.rs holds `Unbuilt` for users, so Install/Update answer NotBuilt.
 - /workspace/docs | Servers (networks) | signing and handing out the server list from AzWorkspace in a real run.
-- /workspace/docs | Pages (Deploy, Roll out, Roll back, Preview, Check now) | the real PagesBackend (`Unbuilt` in ws_backends.rs).
 - /workspace/docs | Runners (accept a machine) | the real MeshBackend (`Unbuilt` in ws_backends.rs).
 - /workspace/docs | Databases | the whole Advanced section: Connections, Network mapping, Statements, Sign-in, Columns, Migration, Audit and Health screens; topology (single, primary and replicas, multi-primary, sharded) with Promote; managed database connections; SQL defaults. No UI or core code exists.
 - /workspace/docs | The sections | the Advanced entry under Pages.

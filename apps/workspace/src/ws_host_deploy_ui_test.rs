@@ -181,7 +181,7 @@ fn the_part_says_when_the_machines_were_looked_at_and_why_a_look_failed() {
 fn a_run_for_users_does_not_say_sample_and_a_page_without_reports_says_so() {
     let _words = crate::l10n::in_english();
     let (mut ws, _machines) = window();
-    ws.services.backends = crate::ws_backends::Backends::real();
+    ws.services.backends = crate::ws_backends::Backends::unbuilt();
     let id = page_id(&ws, "Documentation");
     if let Some(page) = ws.workspace.pages.list.iter_mut().find(|p| p.id == id) {
         page.reports.clear();

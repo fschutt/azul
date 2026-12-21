@@ -3170,6 +3170,7 @@ azworkspace-pages-backend-failed = The servers did not do it. The log has the re
 azworkspace-pages-backend-no-site = The servers do not have the site { $host }.
 azworkspace-pages-backend-no-version = The servers do not have version { $version }.
 azworkspace-pages-backend-previews-full = A site may have at most { $max } preview links at once. End one first.
+azworkspace-pages-backend-key-failed = The keychain did not answer: { $why }
 azworkspace-program-step-connect = Connect and check the host key
 azworkspace-program-step-copy = Copy the program to the server
 azworkspace-program-step-install = Set up the user, the folders and the service

@@ -144,7 +144,7 @@ fn a_server_that_does_not_answer_fails_at_the_first_step() {
 fn a_run_for_users_without_the_programs_says_what_is_missing() {
     let mut ws = window();
     let server = mail_server(&mut ws);
-    ws.services.backends = crate::ws_backends::Backends::real();
+    ws.services.backends = crate::ws_backends::Backends::unbuilt();
     press(&mut ws, install(&server, Program::Azci));
     let run = ws.programs_ui.run.as_ref().expect("the run");
     assert!(matches!(&run.ended, Some(Err(words)) if words.key == "azworkspace-program-not-built"));
