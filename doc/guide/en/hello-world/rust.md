@@ -56,8 +56,11 @@ brew install fschutt/azul/azul
 echo "deb [trusted=yes] https://azul.rs/ui/apt stable main" | sudo tee /etc/apt/sources.list.d/azul.list
 sudo apt update && sudo apt install azul
 
-# Fedora / RHEL / openSUSE
-sudo dnf config-manager --add-repo https://azul.rs/ui/rpm/azul.repo && sudo dnf install azul
+# Fedora / RHEL
+sudo curl -o /etc/yum.repos.d/azul.repo https://azul.rs/ui/rpm/azul.repo && sudo dnf install azul
+
+# openSUSE
+sudo zypper addrepo https://azul.rs/ui/rpm/azul.repo && sudo zypper install azul
 
 # Arch Linux
 echo '
@@ -146,7 +149,7 @@ the root folder using the `azul-doc` binary.
 ```sh
 git clone --depth 1 --branch $VERSION https://github.com/fschutt/azul
 cargo run --release --manifest-path azul/Cargo.toml -p azul-doc -- codegen all
-cargo build --release -p azul-dll --rename azul --path azul/dll --features build-dll
+cargo build --release --manifest-path azul/Cargo.toml -p azul-dll --features build-dll
 ```
 
 ## Simple "Counter" Example
