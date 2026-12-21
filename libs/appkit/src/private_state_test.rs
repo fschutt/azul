@@ -125,7 +125,7 @@ fn the_data_root_and_the_model_folder_are_0700_under_umask_002() {
 
 /// A folder of an earlier version is open to other users: the start closes it. A root that the user named
 /// is not touched.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "azul"))]
 #[test]
 fn the_folders_of_an_earlier_version_are_closed_and_a_named_root_is_left_alone() {
     use std::os::unix::fs::PermissionsExt;

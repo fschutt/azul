@@ -251,11 +251,11 @@ fn damaged_keys_in_the_keyring_are_named_and_never_replaced() {
 
 #[test]
 fn two_computers_of_one_name_each_make_their_own_keys() {
-    let dir = TempDir::new("azproxy-keychain");
+    let (first, second) = (TempDir::new("azproxy-keychain"), TempDir::new("azproxy-keychain"));
     let (_, one) = ring();
     let (_, two) = ring();
-    let a = one.owner_keys(&home(&dir), true).unwrap();
-    let b = two.owner_keys(&home(&dir), true).unwrap();
+    let a = one.owner_keys(&home(&first), true).unwrap();
+    let b = two.owner_keys(&home(&second), true).unwrap();
     assert_ne!(a.publisher(), b.publisher());
 }
 
