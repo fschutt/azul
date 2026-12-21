@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """Unit tests for check_tools_list_signed.py."""
 
+import contextlib
+import io
+import json
+import pathlib
+import tempfile
 import unittest
+from unittest import mock
 
 import check_tools_list_signed as mod
+import release_check
 
 
 SAMPLE_LIST = """azlin-tools-list 1
@@ -12,8 +19,10 @@ serial 2026121901
 issued 1797686083
 tool awk 20261106 wasm32-wasix sha384:aaa -
 tool wasix-nasm 3.02 wasm32-wasix sha384:bbb -
-artifact sha384:111 7.6.0 sha384:222 llvm-23.1.8 opts x86_64-unknown-linux-gnu v3
+module sha384:111 7.6.0 sha384:222 llvm-23.1.8 opts x86_64-unknown-linux-gnu v3 sha384:999
 """
+MODULE = ["sha384:111", "7.6.0", "sha384:222", "llvm-23.1.8", "opts", "x86_64-unknown-linux-gnu", "v3"]
+ARTIFACT = dict(zip(mod.ARTIFACT_KEY, MODULE), digest="sha384:999")
 
 
 class CheckToolsListSignedTest(unittest.TestCase):
@@ -26,7 +35,7 @@ class CheckToolsListSignedTest(unittest.TestCase):
                 {"name": "azci-install", "version": "1", "target": "manifest", "digest": "sha384:ccc"},
                 {"name": "azlin-tools-list", "version": "2026121901", "target": "list", "digest": "sha384:ddd"},
             ],
-            "tables": {"artifacts": {"rows": [{"digest": "sha384:111"}]}},
+            "tables": {"artifacts": {"rows": [ARTIFACT]}},
         }
         rep = mod.compare_store_and_list(index, SAMPLE_LIST)
         self.assertTrue(rep["ok"], rep)
@@ -40,7 +49,7 @@ class CheckToolsListSignedTest(unittest.TestCase):
                 {"key": ["tools", "awk", "20261106", "wasm32-wasix"], "digest": "sha384:aaa"},
                 {"key": ["tools", "wasix-nasm", "3.02", "wasm32-wasix"], "digest": "sha384:bbb"},
                 {"key": ["tools", "wasix-valkey", "9.2.1", "wasm32-wasix"], "digest": "sha384:eee"},
-                {"key": ["artifacts", "sha384:111"], "digest": "sha384:111"},
+                {"key": ["artifacts", *MODULE], "digest": "sha384:999"},
             ]
         }
         rep = mod.compare_store_and_list(held, SAMPLE_LIST)
@@ -61,7 +70,7 @@ class CheckToolsListSignedTest(unittest.TestCase):
         self.assertFalse(rep["ok"])
         self.assertEqual(len(rep["digest_mismatches"]), 1)
         self.assertEqual(rep["signed_not_in_store"][0]["name"], "wasix-nasm")
-        self.assertTrue(rep["artifact_count_mismatch"])
+        self.assertEqual(len(rep["artifact_differences"]), 1)
 
     def test_allow_missing_release_rows_only_for_store_held(self) -> None:
         lst = SAMPLE_LIST + "tool azci 1 x86_64-unknown-linux-musl sha384:fff -\n"
@@ -69,11 +78,57 @@ class CheckToolsListSignedTest(unittest.TestCase):
             "objects": [
                 {"key": ["tools", "awk", "20261106", "wasm32-wasix"], "digest": "sha384:aaa"},
                 {"key": ["tools", "wasix-nasm", "3.02", "wasm32-wasix"], "digest": "sha384:bbb"},
-                {"key": ["artifacts", "sha384:111"], "digest": "sha384:111"},
+                {"key": ["artifacts", *MODULE], "digest": "sha384:999"},
             ]
         }
         self.assertFalse(mod.compare_store_and_list(held, lst)["ok"])
         self.assertTrue(mod.compare_store_and_list(held, lst, allow_missing_release_rows=True)["ok"])
+
+    def test_an_artifact_with_another_digest_fails_when_the_count_is_equal(self) -> None:
+        held = {
+            "objects": [
+                {"key": ["tools", "awk", "20261106", "wasm32-wasix"], "digest": "sha384:aaa"},
+                {"key": ["tools", "wasix-nasm", "3.02", "wasm32-wasix"], "digest": "sha384:bbb"},
+                {"key": ["artifacts", *MODULE], "digest": "sha384:swapped"},
+            ]
+        }
+        rep = mod.compare_store_and_list(held, SAMPLE_LIST)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["artifact_differences"], [{"key": MODULE, "index_digest": "sha384:swapped", "list_digest": "sha384:999"}])
+
+    def test_a_list_without_a_good_signature_fails(self) -> None:
+        held = {
+            "objects": [
+                {"key": ["tools", "awk", "20261106", "wasm32-wasix"], "digest": "sha384:aaa"},
+                {"key": ["tools", "wasix-nasm", "3.02", "wasm32-wasix"], "digest": "sha384:bbb"},
+                {"key": ["artifacts", *MODULE], "digest": "sha384:999"},
+            ]
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            base = pathlib.Path(folder)
+            (base / "held.json").write_text(json.dumps(held))
+            (base / "list").write_text(SAMPLE_LIST)
+            (base / "list.sig").write_bytes(b"signature")
+            args = ["--index", str(base / "held.json"), "--list", str(base / "list")]
+
+            def verify(key, text, signature):
+                if (key, text, signature) != ("key", SAMPLE_LIST.encode(), b"signature"):
+                    raise release_check.Refused("the signature is not good")
+
+            with mock.patch.object(release_check, "release_key", return_value="key"), mock.patch.object(release_check, "verify", side_effect=verify):
+                with contextlib.redirect_stdout(io.StringIO()) as said:
+                    self.assertEqual(mod.main(args), 0)
+                    (base / "list").write_text(SAMPLE_LIST.replace("issued 1797686083", "issued 1797686084"))
+                    self.assertEqual(mod.main(args), 1)
+                self.assertIn("SIGNATURE: the signature is not good", said.getvalue())
+
+    def test_only_the_release_key_counts(self) -> None:
+        with self.assertRaises(release_check.Refused):
+            release_check.checked_key("ab" * 2624)
+        with self.assertRaises(release_check.Refused):
+            release_check.checked_key("ab")
+        key = "ab" * 2624
+        self.assertEqual(release_check.checked_key(key + "\n", want=release_check.key_id(key)), key)
 
 
 if __name__ == "__main__":

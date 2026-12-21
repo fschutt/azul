@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that every tool (and artifact) in a store index is signed in tools-list.
+"""Check that every tool and artifact in a store index is in the tools-list, with its digest, and that the release key signed the list.
 
 Catches the "uploaded but not signed" drift where objects land in Turso
 (`/v1/index.json` or `store-held.json`) before `sign-tools-list.sh` publishes
@@ -14,9 +14,11 @@ Usage:
       --index https://tools.azlin.io/v1/index.json \
       --list https://tools.azlin.io/v1/tools-list
 
+The signature is read next to the list (<list>.sig). release_check.py says which key counts: the one whose id is in install/release-key-id.
+
 Exit codes:
-  0  every store entry matches the signed list (no missing, unsigned, or mismatched entries)
-  1  drift detected (uploaded-but-not-signed, digest mismatch, or signed-but-missing)
+  0  every store entry matches the list, and the release key signed the list
+  1  drift detected (uploaded-but-not-signed, digest mismatch, or signed-but-missing), or the signature is not good
   2  usage or fetch/parse error
 """
 
@@ -29,6 +31,9 @@ import sys
 import urllib.request
 from typing import Any
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import release_check  # noqa: E402  (next to this file, from any working folder)
+
 # Self-referential metadata rows that live in the `tools` table but are not listed
 # inside `azlin-tools-list` itself.
 SELF_ROWS = frozenset({"azci-install", "azlin-tools-list"})
@@ -36,6 +41,9 @@ SELF_ROWS = frozenset({"azci-install", "azlin-tools-list"})
 # (present in live /v1/index.json, absent from repo store-held.json).
 RELEASE_BINARIES = frozenset({"azci", "azlin-verify"})
 USER_AGENT = "azci-tools-check/1"
+# The key of an artifact, as store-held.json, /v1/index.json and a "module" line of the list order it; the digest follows.
+ARTIFACT_KEY = ("module", "engine", "patch_set", "compiler", "settings", "target", "cpu")
+Artifacts = dict[tuple[str, ...], str]
 
 
 def read_source(target: str, timeout: int = 15) -> bytes:
@@ -55,10 +63,10 @@ def latest_local_list(tools_list_dir: pathlib.Path) -> pathlib.Path:
     return candidates[-1]
 
 
-def parse_index_tools_and_artifacts(data: dict[str, Any]) -> tuple[dict[tuple[str, str, str], str], int]:
-    """Return ({(name, version, target): digest}, artifact_count) from /v1/index.json or store-held.json."""
+def parse_index_tools_and_artifacts(data: dict[str, Any]) -> tuple[dict[tuple[str, str, str], str], Artifacts]:
+    """Return ({(name, version, target): digest}, {the seven key columns: digest}) from /v1/index.json or store-held.json."""
     tools: dict[tuple[str, str, str], str] = {}
-    artifacts = 0
+    artifacts: Artifacts = {}
     if "objects" in data and isinstance(data["objects"], list):
         # store-held.json format
         for obj in data["objects"]:
@@ -71,7 +79,9 @@ def parse_index_tools_and_artifacts(data: dict[str, Any]) -> tuple[dict[tuple[st
                     continue
                 tools[(name, version, target)] = str(obj.get("digest", ""))
             elif key[0] == "artifacts":
-                artifacts += 1
+                if len(key) != 1 + len(ARTIFACT_KEY):
+                    raise ValueError(f"malformed artifact key: {key!r}")
+                artifacts[tuple(str(k) for k in key[1:])] = str(obj.get("digest", ""))
         return tools, artifacts
 
     if "tools" in data and isinstance(data["tools"], list):
@@ -87,17 +97,18 @@ def parse_index_tools_and_artifacts(data: dict[str, Any]) -> tuple[dict[tuple[st
         if isinstance(tables, dict):
             art_table = tables.get("artifacts") or {}
             if isinstance(art_table, dict) and isinstance(art_table.get("rows"), list):
-                artifacts = len(art_table["rows"])
+                for row in art_table["rows"]:
+                    artifacts[tuple(str(row.get(k, "")) for k in ARTIFACT_KEY)] = str(row.get("digest", ""))
         return tools, artifacts
 
     raise ValueError("unrecognized index format: expected 'tools' (/v1/index.json) or 'objects' (store-held.json)")
 
 
-def parse_tools_list(text: str) -> tuple[str, dict[tuple[str, str, str], str], int]:
-    """Parse `azlin-tools-list 1` text -> (serial, {(name, version, target): digest}, module_count)."""
+def parse_tools_list(text: str) -> tuple[str, dict[tuple[str, str, str], str], Artifacts]:
+    """Parse `azlin-tools-list 1` text -> (serial, {(name, version, target): digest}, {the seven key columns: digest})."""
     serial = ""
     tools: dict[tuple[str, str, str], str] = {}
-    modules = 0
+    modules: Artifacts = {}
     header_seen = False
     for line in text.splitlines():
         if line == "azlin-tools-list 1":
@@ -109,8 +120,11 @@ def parse_tools_list(text: str) -> tuple[str, dict[tuple[str, str, str], str], i
             if len(parts) < 5:
                 raise ValueError(f"malformed tool line: {line!r}")
             tools[(parts[1], parts[2], parts[3])] = parts[4]
-        elif line.startswith(("module ", "artifact ")):
-            modules += 1
+        elif line.startswith("module "):
+            parts = line.split()
+            if len(parts) != 2 + len(ARTIFACT_KEY):
+                raise ValueError(f"malformed module line: {line!r}")
+            modules[tuple(parts[1:-1])] = parts[-1]
     if not header_seen:
         raise ValueError("missing 'azlin-tools-list 1' header")
     return serial, tools, modules
@@ -140,19 +154,23 @@ def compare_store_and_list(index_data: dict[str, Any], list_text: str, *, allow_
         for k in sorted(index_tools.keys() & list_tools.keys())
         if index_tools[k] != list_tools[k]
     ]
-    artifact_count_mismatch = index_artifacts != list_artifacts
-    ok = not unsigned and not missing_from_store and not mismatched and not artifact_count_mismatch
+    artifact_differences = [
+        {"key": list(k), "index_digest": index_artifacts.get(k), "list_digest": list_artifacts.get(k)}
+        for k in sorted(index_artifacts.keys() | list_artifacts.keys())
+        if index_artifacts.get(k) != list_artifacts.get(k)
+    ]
+    ok = not unsigned and not missing_from_store and not mismatched and not artifact_differences
     return {
         "ok": ok,
         "serial": serial,
         "index_tools": len(index_tools),
         "list_tools": len(list_tools),
-        "index_artifacts": index_artifacts,
-        "list_artifacts": list_artifacts,
+        "index_artifacts": len(index_artifacts),
+        "list_artifacts": len(list_artifacts),
         "uploaded_not_signed": unsigned,
         "signed_not_in_store": missing_from_store,
         "digest_mismatches": mismatched,
-        "artifact_count_mismatch": artifact_count_mismatch,
+        "artifact_differences": artifact_differences,
     }
 
 
@@ -162,14 +180,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--index", default=str(here / "store-held.json"), help="Path or URL to store-held.json or /v1/index.json")
     parser.add_argument("--list", dest="tools_list", default=None, help="Path or URL to tools-list (defaults to newest libs/azci-tools/tools-list/tools-list-*)")
     parser.add_argument("--allow-missing-release-rows", action="store_true", help="Ignore azci/azlin-verify missing from store-held.json (never set for live /v1/index.json)")
+    parser.add_argument("--key", default=None, help="File with the release public key (default: the key of the live install script; its id is checked either way)")
     parser.add_argument("--json", action="store_true", help="Print result as JSON")
     args = parser.parse_args(argv)
 
     try:
         list_target = args.tools_list or str(latest_local_list(here / "tools-list"))
         index_data = json.loads(read_source(args.index).decode("utf-8"))
-        list_text = read_source(list_target).decode("utf-8")
+        list_bytes = read_source(list_target)
+        list_text = list_bytes.decode("utf-8")
         report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows)
+        report["signature"] = "good"
+        try:
+            release_check.verify(release_check.release_key(args.key), list_bytes, read_source(list_target + ".sig"))
+        except release_check.Refused as why:
+            report.update(ok=False, signature=str(why))
     except Exception as exc:  # noqa: BLE001
         print(f"check_tools_list_signed: error: {exc}", file=sys.stderr)
         return 2
@@ -194,10 +219,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"SIGNED BUT MISSING FROM STORE ({len(report['signed_not_in_store'])}):")
             for row in report["signed_not_in_store"]:
                 print(f"  - {row['name']} {row['version']} {row['target']} {row['digest']}")
-        if report["artifact_count_mismatch"]:
-            print(f"ARTIFACT COUNT MISMATCH: index={report['index_artifacts']} list={report['list_artifacts']}")
+        if report["artifact_differences"]:
+            print(f"ARTIFACTS THAT DIFFER ({len(report['artifact_differences'])}):")
+            for row in report["artifact_differences"]:
+                print(f"  - {' '.join(row['key'])}: index={row['index_digest']} list={row['list_digest']}")
+        if report["signature"] != "good":
+            print(f"SIGNATURE: {report['signature']}")
         if report["ok"]:
-            print("ok: every tool and artifact matches the signed tools-list")
+            print("ok: every tool and artifact matches the tools-list, and the release key signed it")
     return 0 if report["ok"] else 1
 
 
