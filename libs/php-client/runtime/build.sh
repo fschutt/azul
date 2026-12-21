@@ -62,7 +62,7 @@ zlib() {
   local o=$WORK/obj/zlib f
   mkdir -p "$o"
   cd "$WORK/src/zlib-1.4"
-  for f in adler32 compress crc32 deflate infback inffast inflate inftrees trees uncompr zutil; do
+  for f in adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil; do
     echo "$f"
   done | $NICE xargs -P "$JOBS" -I{} "$em/emcc" $CFLAGS_ALL -DHAVE_UNISTD_H=1 -c {}.c -o "$o/{}.o"
   mkdir -p "$WORK/lib/include"
@@ -135,14 +135,42 @@ php_configure() {
 php() {
   php_source
   php_configure
+  local f
   cd "$WORK/obj/php"
   $NICE "$em/emmake" make -j "$JOBS" libphp.la > make.log 2>&1 || { grep -m 20 -E "error|Error" make.log; exit 1; }
+  # PHP builds the opcode cache only as a library of its own; here it is a part of the program.
+  mkdir -p "$WORK/obj/opcache"
+  for f in ZendAccelerator zend_accelerator_blacklist zend_accelerator_debug zend_accelerator_hash zend_accelerator_module zend_persist \
+    zend_persist_calc zend_file_cache zend_shared_alloc zend_accelerator_util_funcs shared_alloc_mmap; do
+    echo "$f"
+  done | $NICE xargs -P "$JOBS" -I{} "$em/emcc" $CFLAGS_ALL $(php_include) -c "$WORK/src/$PHP/ext/opcache/{}.c" -o "$WORK/obj/opcache/{}.o"
+}
+
+php_include() {
+  local p=$WORK/obj/php s=$WORK/src/$PHP
+  echo "-D_GNU_SOURCE -I$p -I$p/main -I$s -I$s/main -I$s/Zend -I$p/Zend -I$s/TSRM -I$s/ext/date/lib -I$p/ext/date/lib -DHAVE_TIMELIB_CONFIG_H=1 -I$WORK/lib/include"
+}
+
+glue() { # the C files of this folder
+  local o=$WORK/obj/glue f
+  mkdir -p "$o"
+  for f in azl_fs azl_sapi azl_stream; do
+    $NICE "$em/emcc" $CFLAGS_ALL -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare $(php_include) -c "$here/c/$f.c" -o "$o/$f.o"
+  done
+}
+
+link() {
+  glue
+  $NICE "$em/emcc" $CFLAGS_ALL "$WORK"/obj/glue/*.o "$WORK"/obj/opcache/*.o "$WORK/obj/php/libs/libphp.a" "$WORK/lib/libxml2.a" "$WORK/lib/libz.a" -o "$WORK/out/${OUT:-php.wasm}" \
+    -sSTANDALONE_WASM --no-entry -sALLOW_MEMORY_GROWTH -sINITIAL_MEMORY=8MB -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=2MB -sERROR_ON_UNDEFINED_SYMBOLS=1 \
+    -Wl,--export=__stack_pointer -Wl,--export-table -Wl,--growable-table ${LINK:-}
+  ls -l "$WORK/out/${OUT:-php.wasm}"
 }
 
 for stage in "${@:-all}"; do
   case $stage in
     all) fetch; tools; zlib; xml; php; link ;;
-    fetch|tools|zlib|xml|php_source|php_configure|php|link) "$stage" ;;
+    fetch|tools|zlib|xml|php_source|php_configure|php|glue|link) "$stage" ;;
     *) echo "no stage $stage" >&2; exit 2 ;;
   esac
 done

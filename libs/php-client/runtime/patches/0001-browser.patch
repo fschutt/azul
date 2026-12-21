@@ -1,4 +1,5 @@
-What a browser needs of PHP 8.3.38: a time limit without signals, chunks without mmap, connections and mail() through the page.
+What a browser needs of PHP 8.3.38: a time limit without signals, chunks without mmap, connections and mail() through the page, its
+random numbers, and the opcode cache without a lock file.
 --- a/Zend/zend_execute.c
 +++ b/Zend/zend_execute.c
 @@ -3896,13 +3896,24 @@
@@ -161,6 +162,42 @@ What a browser needs of PHP 8.3.38: a time limit without signals, chunks without
  	if (!sendmail_path) {
  #ifdef PHP_WIN32
  		/* handle old style win smtp sending */
+--- a/ext/random/csprng.c
++++ b/ext/random/csprng.c
+@@ -70,6 +70,10 @@
+ 		}
+ 		return FAILURE;
+ 	}
++#elif defined(__EMSCRIPTEN__)
++	/* crypto.getRandomValues() of the browser, which does not fail. */
++	extern void azl_random(void *bytes, size_t n);
++	azl_random(bytes, size);
+ #elif HAVE_COMMONCRYPTO_COMMONRANDOM_H
+ 	/*
+ 	 * Purposely prioritized upon arc4random_buf for modern macOs releases
+--- a/ext/opcache/ZendAccelerator.c
++++ b/ext/opcache/ZendAccelerator.c
+@@ -2829,6 +2829,7 @@
+ 		"fuzzer",
+ 		"frankenphp",
+ 		"ngx-php",
++		"azl-browser",
+ 		NULL
+ 	};
+ 	const char **sapi_name;
+--- a/ext/opcache/zend_shared_alloc.c
++++ b/ext/opcache/zend_shared_alloc.c
+@@ -84,6 +84,10 @@
+ {
+ 	int val;
+ 
++#ifdef __EMSCRIPTEN__
++	lock_file = 0; /* one program, one thread: nobody to lock out, and no file for it */
++	return;
++#endif
+ #ifdef ZTS
+ 	zts_lock = tsrm_mutex_alloc();
+ #endif
 --- a/main/streams/streams.c
 +++ b/main/streams/streams.c
 @@ -1941,6 +1941,11 @@

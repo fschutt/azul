@@ -3,6 +3,9 @@
 #include "azl.h"
 
 #include <errno.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <sys/statfs.h>
 #include <time.h>
 #include <unistd.h>
 #include <wasi/api.h>
@@ -13,6 +16,7 @@
 #include "php_main.h"
 #include "php_variables.h"
 #include "rfc1867.h"
+#include "zend_exceptions.h"
 #include "zend_extensions.h"
 #include "zend_ini.h"
 #include "zend_smart_str.h"
@@ -50,10 +54,18 @@ void azl_tick(void) {
 }
 
 // sleep(), usleep() and nanosleep() of musl end here.
-void emscripten_thread_sleep(double ms) {
+int __clock_nanosleep(clockid_t clock, int flags, const struct timespec *want, struct timespec *left) {
+	if (!want || want->tv_sec < 0 || want->tv_nsec < 0 || want->tv_nsec > 999999999) return EINVAL;
+	double ms = want->tv_sec * 1000.0 + want->tv_nsec / 1e6;
+	if (flags & TIMER_ABSTIME) ms -= azl_host_now(clock != CLOCK_REALTIME);
+	if (ms <= 0) return 0;
 	double begin = azl_wait_begin();
 	azl_host_sleep(ms);
 	azl_wait_end(begin);
+	return 0;
+}
+int clock_nanosleep(clockid_t clock, int flags, const struct timespec *want, struct timespec *left) {
+	return __clock_nanosleep(clock, flags, want, left);
 }
 
 // ---- the rest of the system, under the WASI names that musl calls ----------------------------------------------------------------
@@ -78,10 +90,32 @@ __wasi_errno_t __wasi_environ_get(uint8_t **list, uint8_t *text) { return 0; }
 _Noreturn void __wasi_proc_exit(__wasi_exitcode_t code) { __builtin_trap(); }
 void emscripten_notify_memory_growth(size_t memory) {}
 
+// The patched php_random_bytes().
+void azl_random(void *to, size_t n) { azl_host_random(to, n); }
 int getentropy(void *to, size_t n) {
 	azl_host_random(to, n);
 	return 0;
 }
+
+// Sockets and names of the system: none. What PHP opens goes through azl_stream.c.
+int __syscall_socket(int a, int b, int c, int d, int e, int f) { return -EAFNOSUPPORT; }
+int __syscall_connect(int fd, const struct sockaddr *a, socklen_t n, int d, int e, int f) { return -EBADF; }
+int __syscall_bind(int fd, const struct sockaddr *a, socklen_t n, int d, int e, int f) { return -EBADF; }
+int __syscall_listen(int fd, int n, int c, int d, int e, int f) { return -EBADF; }
+int __syscall_accept4(int fd, struct sockaddr *a, socklen_t *n, int d, int e, int f) { return -EBADF; }
+int __syscall_getpeername(int fd, struct sockaddr *a, socklen_t *n, int d, int e, int f) { return -ENOTSOCK; }
+int __syscall_getsockname(int fd, struct sockaddr *a, socklen_t *n, int d, int e, int f) { return -ENOTSOCK; }
+int __syscall_getsockopt(int fd, int level, int name, void *v, socklen_t *n, int f) { return -ENOTSOCK; }
+int __syscall_setsockopt(int fd, int level, int name, const void *v, socklen_t n, int f) { return -ENOTSOCK; }
+int __syscall_shutdown(int fd, int how, int c, int d, int e, int f) { return -ENOTSOCK; }
+int __syscall_recvfrom(int fd, void *to, size_t n, int flags, struct sockaddr *a, socklen_t *an) { return -ENOTSOCK; }
+int __syscall_sendto(int fd, const void *from, size_t n, int flags, const struct sockaddr *a, socklen_t an) { return -ENOTSOCK; }
+int __syscall_statfs64(const char *path, size_t n, struct statfs *to) { return -ENOSYS; }
+int getaddrinfo(const char *host, const char *service, const struct addrinfo *hints, struct addrinfo **found) { return EAI_FAIL; }
+int getnameinfo(const struct sockaddr *a, socklen_t an, char *host, socklen_t hn, char *service, socklen_t sn, int flags) { return EAI_FAIL; }
+struct protoent *getprotobyname(const char *name) { return NULL; }
+struct protoent *getprotobynumber(int number) { return NULL; }
+int initgroups(const char *user, gid_t group) { return -1; }
 
 // Fibers need a second stack of the machine, which a page does not have: `new Fiber` fails with PHP's own error.
 #include <ucontext.h>
@@ -122,11 +156,6 @@ static int sapi_headers(sapi_headers_struct *headers) {
 	zend_llist_position at;
 	for (sapi_header_struct *h = zend_llist_get_first_ex(&headers->headers, &at); h; h = zend_llist_get_next_ex(&headers->headers, &at)) {
 		smart_str_appendl(&text, h->header, h->header_len);
-		smart_str_appendc(&text, '\n');
-	}
-	if (SG(sapi_headers).mimetype) {
-		smart_str_appends(&text, "Content-Type: ");
-		smart_str_appends(&text, SG(sapi_headers).mimetype);
 		smart_str_appendc(&text, '\n');
 	}
 	azl_host_head(SG(sapi_headers).http_response_code, text.s ? ZSTR_VAL(text.s) : "", text.s ? ZSTR_LEN(text.s) : 0);
@@ -189,6 +218,26 @@ static sapi_module_struct module = {
 __attribute__((export_name("azl_alloc"))) void *azl_alloc(size_t n) { return malloc(n ? n : 1); }
 __attribute__((export_name("azl_free"))) void azl_free(void *at) { free(at); }
 
+// An extension of a side module, before the start.
+static zend_module_entry *more[8];
+static int more_n;
+static zend_result (*own_extensions)(void);
+static zend_result all_extensions(void) {
+	if (own_extensions() == FAILURE) return FAILURE;
+	// The opcode cache is linked in, not loaded: this is what zend_load_extension() does with it.
+	extern zend_extension zend_extension_entry;
+	zend_register_extension(&zend_extension_entry, NULL);
+	for (int i = 0; i < more_n; i++) {
+		if (!zend_register_internal_module(more[i])) return FAILURE;
+	}
+	return SUCCESS;
+}
+__attribute__((export_name("azl_extension"))) int azl_extension(zend_module_entry *entry) {
+	if (more_n == 8) return -1;
+	more[more_n++] = entry;
+	return 0;
+}
+
 // Starts PHP with the lines of a php.ini, once for each instance.
 __attribute__((export_name("azl_start"))) int azl_start(const char *ini, size_t n) {
 	if (azl_fs_start()) return -1;
@@ -199,10 +248,8 @@ __attribute__((export_name("azl_start"))) int azl_start(const char *ini, size_t 
 	sapi_startup(&module);
 	module.ini_entries = entries;
 	module.additional_functions = NULL;
-#ifdef AZL_OPCACHE
-	extern zend_extension azl_opcache_extension;
-	zend_register_extension(&azl_opcache_extension, NULL);
-#endif
+	own_extensions = php_register_internal_extensions_func;
+	php_register_internal_extensions_func = all_extensions;
 	return module.startup(&module) == SUCCESS ? 0 : -1;
 }
 
@@ -295,5 +342,3 @@ __attribute__((export_name("azl_compile"))) int azl_compile(const char *paths, s
 	php_request_shutdown(NULL);
 	return done;
 }
-
-int main(void) { return 0; }

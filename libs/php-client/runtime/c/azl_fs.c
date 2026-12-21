@@ -317,6 +317,8 @@ static int close_fd(int fd) {
 	return 0;
 }
 
+int getdtablesize(void) { return MAX_FDS; }
+
 int __syscall_dup(int fd) {
 	open_file *f = of(fd);
 	return f ? new_fd(f, 0) : -EBADF;
