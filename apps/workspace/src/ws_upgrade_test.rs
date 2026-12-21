@@ -102,14 +102,19 @@ fn found(current: &str) -> Preflight {
 }
 
 #[test]
-fn an_upgrade_goes_to_the_checked_version_and_never_back() {
-    // whatever the project published last (the app has no hashes for it), and with the tool of that version
-    let checked = Release::default();
-    assert_eq!(target_of(&found("v1.2.4-v1.0.14")), Some(checked.clone()));
-    assert_eq!(target_of(&found(&dir_of(&checked))), Some(checked), "the list says that it runs already");
+fn an_upgrade_goes_to_the_approved_version_and_never_back() {
+    let (mut ws, _server, _id) = window(Trouble::None);
+    // whatever the project published last, and with the tool of the approved version
+    let approved = ws.services.approved.release.clone();
+    assert_eq!(target_of(&ws, &found("v1.2.4-v1.0.14")), Some(approved.clone()));
+    assert_eq!(target_of(&ws, &found(&dir_of(&approved))), Some(approved), "the list says that it runs already");
     // a server that has a newer one stays there, and one whose version cannot be read is left alone
-    assert_eq!(target_of(&found("v9.9.9-v2.0.1")), None);
-    assert_eq!(target_of(&found("")), None);
+    assert_eq!(target_of(&ws, &found("v9.9.9-v2.0.1")), None);
+    assert_eq!(target_of(&ws, &found("")), None);
+    // a signed list names a newer one
+    let newer = Release { stalwart: "v1.9.0".to_string(), cli: "v2.1.0".to_string() };
+    ws.services.approved = Arc::new(azworkspace_core::stalwart_approved::Approved { release: newer.clone(), ..(*ws.services.approved).clone() });
+    assert_eq!(target_of(&ws, &found("v1.3.2-v2.0.1")), Some(newer));
 }
 
 #[test]
