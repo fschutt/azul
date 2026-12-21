@@ -165,19 +165,45 @@ impl SitePlan {
     /// `azproxy site remove HOST --network NAME --yes`: the machines stop serving the site.
     #[must_use]
     pub fn remove_command(&self) -> String {
-        Line::new("azproxy").word("site").word("remove").arg(&self.host).flag("--network", &self.network).word("--yes").finish()
+        self.remove_line().finish()
+    }
+
+    /// The arguments of [`SitePlan::remove_command`].
+    #[must_use]
+    pub fn remove_args(&self) -> Vec<String> {
+        self.remove_line().args()
+    }
+
+    fn remove_line(&self) -> Line {
+        Line::new("azproxy").word("site").word("remove").arg(&self.host).flag("--network", &self.network).word("--yes")
     }
 
     /// `azproxy preview --site HOST --revoke --network NAME`: the previews of the site end.
     #[must_use]
     pub fn revoke_command(&self) -> String {
-        Line::new("azproxy").word("preview").flag("--site", &self.host).word("--revoke").flag("--network", &self.network).finish()
+        self.revoke_line().finish()
+    }
+
+    /// The arguments of [`SitePlan::revoke_command`].
+    #[must_use]
+    pub fn revoke_args(&self) -> Vec<String> {
+        self.revoke_line().args()
+    }
+
+    fn revoke_line(&self) -> Line {
+        Line::new("azproxy").word("preview").flag("--site", &self.host).word("--revoke").flag("--network", &self.network)
     }
 
     /// `azproxy site list --network NAME`: what the machines hold.
     #[must_use]
     pub fn list_command(&self) -> String {
         Line::new("azproxy").word("site").word("list").flag("--network", &self.network).finish()
+    }
+
+    /// `site list --network NAME --json`: what the machines hold, in the shape a program reads.
+    #[must_use]
+    pub fn list_json_args(network: &str) -> Vec<String> {
+        Line::new("azproxy").word("site").word("list").flag("--network", network).word("--json").args()
     }
 }
 
@@ -215,15 +241,21 @@ impl DeployPlan {
     /// `azproxy deploy FOLDER ...` for a folder, `azproxy deploy FILE ...` for a `.sdt`.
     #[must_use]
     pub fn command(&self, source: &DeploySource) -> String {
+        self.line(source).finish()
+    }
+
+    /// The arguments of [`DeployPlan::command`].
+    #[must_use]
+    pub fn args(&self, source: &DeploySource) -> Vec<String> {
+        self.line(source).args()
+    }
+
+    fn line(&self, source: &DeploySource) -> Line {
         match source {
-            DeploySource::Folder(folder) => Line::new("azproxy")
-                .word("deploy")
-                .arg(folder)
-                .flag("--network", &self.site.network)
-                .flag("--site", &self.site.host)
-                .number("--version", self.version)
-                .finish(),
-            DeploySource::Sdt(file) => Line::new("azproxy").word("deploy").arg(file).flag("--network", &self.site.network).flag("--site", &self.site.host).finish(),
+            DeploySource::Folder(folder) => {
+                Line::new("azproxy").word("deploy").arg(folder).flag("--network", &self.site.network).flag("--site", &self.site.host).number("--version", self.version)
+            }
+            DeploySource::Sdt(file) => Line::new("azproxy").word("deploy").arg(file).flag("--network", &self.site.network).flag("--site", &self.site.host),
         }
     }
 }
@@ -239,7 +271,17 @@ impl ModePlan {
     /// `azproxy site mode HOST staged|auto --network NAME`.
     #[must_use]
     pub fn command(&self) -> String {
-        Line::new("azproxy").word("site").word("mode").arg(&self.site.host).word(if self.staged { "staged" } else { "auto" }).flag("--network", &self.site.network).finish()
+        self.line().finish()
+    }
+
+    /// The arguments of [`ModePlan::command`].
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        self.line().args()
+    }
+
+    fn line(&self) -> Line {
+        Line::new("azproxy").word("site").word("mode").arg(&self.site.host).word(if self.staged { "staged" } else { "auto" }).flag("--network", &self.site.network)
     }
 }
 
@@ -260,11 +302,21 @@ impl RolloutPlan {
     /// `azproxy deploy --percent PERCENT --site HOST --version N [--old N] --network NAME`.
     #[must_use]
     pub fn command(&self) -> String {
+        self.line().finish()
+    }
+
+    /// The arguments of [`RolloutPlan::command`].
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        self.line().args()
+    }
+
+    fn line(&self) -> Line {
         let mut line = Line::new("azproxy").word("deploy").flag("--percent", &self.percent.to_string()).flag("--site", &self.site.host).number("--version", self.new);
         if let Some(old) = self.old {
             line = line.number("--old", old);
         }
-        line.flag("--network", &self.site.network).finish()
+        line.flag("--network", &self.site.network)
     }
 }
 
@@ -281,7 +333,17 @@ impl PreviewPlan {
     /// `azproxy preview --site HOST --version N --minutes M --network NAME`. The program prints the link; the line holds none.
     #[must_use]
     pub fn command(&self) -> String {
-        Line::new("azproxy").word("preview").flag("--site", &self.site.host).number("--version", self.version).number("--minutes", self.minutes).flag("--network", &self.site.network).finish()
+        self.line().finish()
+    }
+
+    /// The arguments of [`PreviewPlan::command`].
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        self.line().args()
+    }
+
+    fn line(&self) -> Line {
+        Line::new("azproxy").word("preview").flag("--site", &self.site.host).number("--version", self.version).number("--minutes", self.minutes).flag("--network", &self.site.network)
     }
 }
 
