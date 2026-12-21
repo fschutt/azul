@@ -386,7 +386,7 @@ fn a_registration_that_fails_once_is_green_after_try_again() {
     assert_eq!(rows(&ws), ["done", "done", "done", "failed", "waiting"]);
     assert_eq!(stop_at(&ws, Step::Registered).fix, ConnectFix::TryAgain);
     let (_, dom) = show(&ws, &open_sheet(&ws));
-    assert!(has_id(&dom, "workspace-connect-fix-registered") && has_id(&dom, "workspace-connect-again-registered"));
+    assert!(!has_id(&dom, "workspace-connect-fix-registered") && has_id(&dom, "workspace-connect-again-registered"));
     go(&mut ws, ConnectAct::Again(Step::Registered));
     assert_eq!(rows(&ws), ["done"; 5]);
 }

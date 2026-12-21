@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_pages",
-    "description": "The Pages tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): the pages of the company, each with how it is served (from its share link, or by its own Pages VMs under its own address), its live version and how it stands; tapping a page opens it as a sheet. Then the same page with no page in the workspace, and with a member of the workspace who acts: every button is there and dim, with the reason.",
+    "description": "The Pages tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): the pages of the company, each with how it is served (from its share link, or by its own web servers under its own address), its live version and how it stands; tapping a page opens it as a sheet. Then the same page with no page in the workspace, and with a member of the workspace who acts: every button is there and dim, with the reason.",
     "only_on": [
       "linux",
       "windows",
@@ -183,7 +183,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Pages: six pages, three served by Pages VMs and three from a share link"
+        "text": "SHOT Pages: six pages, three served by web servers and three from a share link"
       },
       {
         "op": "take_screenshot"

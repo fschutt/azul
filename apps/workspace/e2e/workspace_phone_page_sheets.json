@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_page_sheets",
-    "description": "What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one page, the form that adds a page as a Link page, the same form as a Proxy page with an address and two Pages VMs ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a Pages VM.",
+    "description": "What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one page, the form that adds a page as a Link page, the same form as a Proxy page with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.",
     "only_on": [
       "linux",
       "windows",
@@ -215,7 +215,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Add a Proxy page: the address, the Pages VMs to tick and the sentence that the proxy reads the page in clear text"
+        "text": "SHOT Add a Proxy page: the address, the web servers to tick and the sentence that the proxy reads the page in clear text"
       },
       {
         "op": "take_screenshot"
@@ -595,7 +595,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Add a Pages VM: the form of a server with Pages VM chosen, its name and address in it"
+        "text": "SHOT Add a web server: the form of a server with Web pages chosen, its name and address in it"
       },
       {
         "op": "take_screenshot"

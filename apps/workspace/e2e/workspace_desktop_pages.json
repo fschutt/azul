@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_pages",
-    "description": "The Pages tab of the Pages section on a desktop window (1280 x 800, flora): the pages of the company, each with how it is served (from its share link, or by its own Pages VMs under its own address), its live version and how it stands; the open page is on the right: how it is served, its address, the Pages VMs that serve it with the sentence that says the proxy reads the page in clear text, the DNS lines to copy, its versions with Roll back, and Rename, Pause and Remove. Then the same page with no page in the workspace, and with a member of the workspace who acts: every button is there and dim, with the reason.",
+    "description": "The Pages tab of the Pages section on a desktop window (1280 x 800, flora): the pages of the company, each with how it is served (from its share link, or by its own web servers under its own address), its live version and how it stands; the open page is on the right: how it is served, its address, the web servers that serve it with the sentence that says the proxy reads the page in clear text, the DNS lines to copy, its versions with Roll back, and Rename, Pause and Remove. Then the same page with no page in the workspace, and with a member of the workspace who acts: every button is there and dim, with the reason.",
     "only_on": [
       "linux",
       "windows",
@@ -249,7 +249,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Pages: six pages, three served by Pages VMs and three from a share link; Company site is open"
+        "text": "SHOT Pages: six pages, three served by web servers and three from a share link; Company site is open"
       },
       {
         "op": "take_screenshot"

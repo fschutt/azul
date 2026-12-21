@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     admin_model::{Id, Install, NewServer, Server, ServerRole, Workspace},
+    checks::{Check, Level},
     installs::{Program, ProgramRecord},
     networks::{valid_name, NetworkKind},
     pages::PagesCtx,
@@ -345,6 +346,19 @@ impl Workspace {
     pub fn network_proxies(&self, network: &str) -> Vec<String> {
         let Some(found) = self.network(network) else { return Vec::new() };
         found.members.iter().filter_map(|server| self.program_record(server, found.kind.program())).map(|record| record.name.clone()).collect()
+    }
+
+    /// Notes whether the server of `proxy` answered when its programs were looked at. A server that somebody checked keeps what the check
+    /// found: only one that nobody looked at yet, or that has this note alone, gets it.
+    pub fn note_answer(&mut self, proxy: &str, answered: bool, at: u64) {
+        let Some(id) = self.server_of_program(proxy, Program::Azproxy).map(|server| server.id.clone()) else { return };
+        let Some(server) = self.server_mut(&id) else { return };
+        if server.checks.iter().any(|check| check.id != "report") {
+            return;
+        }
+        let (level, words) = if answered { (Level::Ok, "azworkspace-pages-vm-reporting") } else { (Level::Fail, "azworkspace-pages-vm-no-report") };
+        server.checks = vec![Check::new("report", level, Words::new(words))];
+        server.checked_at = at;
     }
 
     /// Whether a network updates by itself.

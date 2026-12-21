@@ -311,7 +311,10 @@ fn step_row(st: &ConnectUi, app: &RefAny, page: &str, step: Step) -> Dom {
         ]));
     }
     if let Row::Failed(stop) = row {
-        parts.push(plain(&ws_look::say(&stop.fix.words())).with_id(format!("workspace-connect-fix-{slug}").as_str()));
+        // "Try again" and the field for the key say it themselves
+        if !matches!(stop.fix, ConnectFix::TryAgain | ConnectFix::ImportKey) {
+            parts.push(plain(&ws_look::say(&stop.fix.words())).with_id(format!("workspace-connect-fix-{slug}").as_str()));
+        }
         let mut buttons = Vec::new();
         if stop.fix == ConnectFix::ReplaceRecords && !matches!(st.way(), Some(Way::Manual | Way::DomainConnect)) {
             buttons.push(primary(app, "azworkspace-pageconnect-replace", "workspace-connect-replace", act(ConnectAct::Replace)));

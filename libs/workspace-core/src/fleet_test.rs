@@ -66,3 +66,19 @@ fn the_newest_release_of_the_stand_in_is_answered() {
     assert_eq!(FakeFleet::new().needing_newer().newest().map(|newest| (newest.needs_newer, newest.workspace)), Ok((true, Some("9.0.0".to_string()))));
     assert!(matches!(FakeFleet::new().without_release().newest(), Err(FleetError::NoRelease)));
 }
+
+#[test]
+fn a_server_that_answered_the_look_at_its_programs_is_one_that_was_heard_from() {
+    let limits = Limits::default();
+    let mut workspace = Workspace::default();
+    workspace.take_over(&ctx(&limits), None, &FakeFleet::new().import("/old/home").unwrap(), 9).unwrap();
+    assert!(workspace.servers[0].checks.is_empty());
+    workspace.note_answer("vps1", true, 20);
+    workspace.note_answer("vps2", false, 20);
+    workspace.note_answer("nobody", false, 20);
+    assert_eq!(workspace.servers.iter().map(|s| (s.checks[0].level, s.checked_at)).collect::<Vec<_>>(), [(Level::Ok, 20), (Level::Fail, 20)]);
+    // a real check says more, and stays
+    workspace.servers[0].checks = vec![Check::new("disk", Level::Warn, Words::new("azworkspace-x"))];
+    workspace.note_answer("vps1", true, 30);
+    assert_eq!((workspace.servers[0].checks[0].id.as_str(), workspace.servers[0].checked_at), ("disk", 20));
+}

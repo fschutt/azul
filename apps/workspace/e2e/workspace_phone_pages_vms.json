@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_pages_vms",
-    "description": "The Pages VMs tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): what a Pages VM is, then one row per machine that serves Proxy pages, with its name and address, the version of AzPageProxy it runs, how many pages it serves and whether it reports, and Open, which goes to the machine where the servers are looked after.",
+    "description": "The Web servers tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): what a web server is, then one row per machine that serves Proxy pages, with its name and address, the version of AzPageProxy it runs, how many pages it serves and whether it reports, and Open, which goes to the machine where the servers are looked after.",
     "only_on": [
       "linux",
       "windows",
@@ -159,7 +159,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Pages VMs: three machines, the third one has not reported for two minutes"
+        "text": "SHOT Web servers: three machines, the third one has not reported for two minutes"
       },
       {
         "op": "take_screenshot"
