@@ -1,0 +1,164 @@
+use super::*;
+use crate::testkit::{english, german};
+
+fn session() -> Session {
+    Session::new(vec![Arc::new(german()), Arc::new(english())])
+}
+
+fn wrong(s: &mut Session, text: &str) -> Vec<String> {
+    s.check(&Paragraph { key: 1, text, ..Paragraph::default() }).iter().map(|m| m.word.clone()).collect()
+}
+
+fn ids(s: &mut Session, text: &str) -> Vec<(String, u64)> {
+    s.check(&Paragraph { key: 1, text, ..Paragraph::default() }).iter().map(|m| (m.word.clone(), m.id.0)).collect()
+}
+
+#[test]
+fn a_paragraph_gets_marks_at_its_wrong_words() {
+    let mut s = session();
+    let text = "Die Hausstür ist nicht schön, die Haustür schon.";
+    let marks = s.check(&Paragraph { key: 1, text, ..Paragraph::default() }).to_vec();
+    let marked: Vec<&str> = marks.iter().map(|m| &text[m.range.clone()]).collect();
+    assert_eq!(marked, ["Hausstür", "schon"]);
+    assert_eq!(s.language(1), Some("de_DE"));
+    assert_eq!(s.marks(1), marks);
+    assert!(s.marks(2).is_empty());
+    assert!(Session::default().check(&Paragraph { text, ..Paragraph::default() }).is_empty(), "no dictionary, no marks");
+}
+
+#[test]
+fn a_paragraph_is_checked_in_the_language_that_knows_more_of_it() {
+    let mut s = session();
+    assert_eq!(wrong(&mut s, "This is the kitchen, and there is a Haustür."), ["Haustür"]);
+    assert_eq!(s.language(1), Some("en_US"));
+    assert_eq!(wrong(&mut s, "Das ist die Haustür, und hier ist the kitchen."), ["the", "kitchen"]);
+    assert_eq!(s.language(1), Some("de_DE"));
+    // between equals: the language of before, then the preferred one
+    s.forget(1);
+    assert!(wrong(&mut s, "").is_empty());
+    assert_eq!(s.language(1), Some("de_DE"));
+}
+
+#[test]
+fn only_what_changed_is_looked_up() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    let _ = wrong(&mut s, "Die Haustür ist neu und die Arbeit ist gut");
+    let before = s.looks();
+    assert_eq!(before, 8, "nine words, one of them twice");
+    let _ = wrong(&mut s, "Die Haustür ist neu und die Arbeit ist gut");
+    let _ = wrong(&mut s, "Die Haustür ist neu und die Arbeit");
+    assert_eq!(s.looks(), before);
+    let _ = wrong(&mut s, "Die Haustür ist rot und die Arbeit");
+    assert_eq!(s.looks(), before + 1);
+    // another paragraph with the same words
+    let _ = s.check(&Paragraph { key: 2, text: "Arbeit und Haustür", ..Paragraph::default() });
+    assert_eq!(s.looks(), before + 1);
+}
+
+#[test]
+fn a_mark_keeps_its_id_while_its_word_stays() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    let first = ids(&mut s, "Hausstür und Kafeetasse und Hausstür");
+    assert_eq!(first.len(), 3);
+    assert!(first[0].1 != first[1].1 && first[0].1 != first[2].1);
+    // text before, between and behind
+    assert_eq!(ids(&mut s, "Die Hausstür und Kafeetasse und Hausstür"), first);
+    assert_eq!(ids(&mut s, "Die Hausstür und die Kafeetasse und Hausstür sind neu"), first);
+    // the word in the middle is corrected: the others stay
+    let two = ids(&mut s, "Die Hausstür und die Kaffeetasse und Hausstür sind neu");
+    assert_eq!(two, [first[0].clone(), first[2].clone()]);
+    // a new mistake gets a new id, never an old one
+    let three = ids(&mut s, "Die Hausstür und die Kafeetasse und Hausstür sind neu");
+    assert!(first.iter().all(|(_, id)| *id != three[1].1));
+    assert_eq!((&three[0], &three[2]), (&first[0], &first[2]));
+    // both ends changed at once: the words are still found
+    assert_eq!(ids(&mut s, "Nur Hausstür oder Kafeetasse"), [three[0].clone(), three[1].clone()]);
+}
+
+#[test]
+fn ids_are_never_given_twice() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    let mut dice = crate::testkit::Dice(0x1d5);
+    let pool = ["Hausstür", "Haus", "Kafee", "und", "Kafeetasse", "aaa", "aa"];
+    for _ in 0..2_000 {
+        let text: Vec<&str> = (0..dice.roll(8)).map(|_| pool[dice.roll(pool.len())]).collect();
+        let text = text.join(" ");
+        let marks = s.check(&Paragraph { key: 1, text: &text, ..Paragraph::default() });
+        let mut ids: Vec<u64> = marks.iter().map(|m| m.id.0).collect();
+        assert!(marks.iter().all(|m| text.get(m.range.clone()) == Some(m.word.as_str())));
+        let n = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "{text}");
+    }
+}
+
+#[test]
+fn a_word_is_not_marked_while_it_is_typed() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    let text = "Die Hausst";
+    let typing = Paragraph { key: 1, text, typing_at: Some(text.len()), ..Paragraph::default() };
+    assert!(s.check(&typing).is_empty());
+    // the caret goes on
+    let text = "Die Hausst ";
+    assert_eq!(s.check(&Paragraph { text, typing_at: Some(text.len()), ..typing }).len(), 1);
+    assert_eq!(s.check(&Paragraph { typing_at: None, ..typing }).len(), 1);
+    // before the word is not in the word
+    assert_eq!(s.check(&Paragraph { typing_at: Some(4), ..typing }).len(), 1);
+}
+
+#[test]
+fn own_words_and_ignored_words_are_right_at_once() {
+    let mut s = session();
+    let text = "Azlin ist neu und AZLIN ist gut und Kafee";
+    assert_eq!(wrong(&mut s, text), ["Azlin", "Kafee"]);
+    let mut own = PersonalWords::default();
+    own.add("Azlin", 1).expect("a word");
+    s.set_personal(own.clone());
+    assert_eq!(wrong(&mut s, text), ["Kafee"]);
+    s.ignore("Kafee");
+    assert!(wrong(&mut s, text).is_empty());
+    own.remove("Azlin", 2).expect("a word");
+    s.set_personal(own);
+    assert_eq!(wrong(&mut s, text), ["Azlin"]);
+    // as a part of a word with hyphens
+    s.ignore("Azlin");
+    assert!(wrong(&mut s, "Das ist ein Azlin-Computer und die Azlin-Arbeit").is_empty());
+    assert_eq!(wrong(&mut s, "Das ist ein Azlin-Computr und die Arbeit"), ["Azlin-Computr"]);
+}
+
+#[test]
+fn abbreviations_names_of_code_and_skipped_parts() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    assert!(wrong(&mut s, "Haus, Tür usw. und bzw. der Dr. und fileName").is_empty());
+    assert_eq!(wrong(&mut s, "usw und so"), ["usw", "so"]);
+    s.set_options(WordOptions { capitals: true });
+    assert_eq!(wrong(&mut s, "Haus QQQQ"), ["QQQQ"]);
+    s.set_options(WordOptions::default());
+    assert!(wrong(&mut s, "Haus QQQQ").is_empty());
+    let text = "Haus xyzzy Tür";
+    let skip = [5..10];
+    assert!(s.check(&Paragraph { key: 1, text, skip: &skip, typing_at: None }).is_empty());
+    assert_eq!(wrong(&mut s, text), ["xyzzy"]);
+    assert!(wrong(&mut s, "Haus- und Gartentür, Obstbäume und -sträucher, US-Wirtschaft").is_empty());
+}
+
+#[test]
+fn a_mark_has_suggestions_of_its_paragraph_s_language() {
+    let mut s = session();
+    let marks = s.check(&Paragraph { key: 9, text: "Die Hausstür ist neu", ..Paragraph::default() }).to_vec();
+    let limits = SuggestLimits { time: std::time::Duration::from_secs(20), ..SuggestLimits::default() };
+    assert_eq!(s.suggest(9, marks[0].id, &limits).first().map(String::as_str), Some("Haustür"));
+    assert!(s.suggest(9, MarkId(999), &limits).is_empty());
+    assert!(s.suggest(8, marks[0].id, &limits).is_empty());
+}
+
+#[test]
+fn another_dictionary_is_used_at_once() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    assert_eq!(wrong(&mut s, "the kitchen"), ["the", "kitchen"]);
+    s.set_dictionaries(vec![Arc::new(german()), Arc::new(english())]);
+    assert!(wrong(&mut s, "the kitchen").is_empty());
+    s.set_dictionaries(Vec::new());
+    assert!(wrong(&mut s, "the kitchen").is_empty());
+}

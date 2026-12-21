@@ -2146,6 +2146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-spell"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-storage",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "azlin-srcgate"
 version = "0.1.0"
 
