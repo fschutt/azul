@@ -1809,7 +1809,7 @@ fn wait_for_unreadable(
         let note = format!(" (The Outbox entry could not be updated: {e}.)");
         match &mut status {
             SendStatus::Queued { reason } | SendStatus::Failed { reason } => reason.push_str(&note),
-            SendStatus::Sent { .. } => {}
+            SendStatus::Sent { .. } | SendStatus::Undelivered(_) => {}
         }
     }
     status
