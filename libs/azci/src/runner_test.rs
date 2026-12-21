@@ -13,6 +13,24 @@ fn flag_values(args: &[String], flag: &str) -> Vec<String> {
         .collect()
 }
 
+/// The variables of a job, without the search path that every job gets once and first.
+fn variables_of(args: &[String]) -> Vec<String> {
+    let mut all = flag_values(args, "--env");
+    assert_eq!(all.remove(0), format!("PATH={GUEST_PATH}"));
+    assert!(!all.iter().any(|v| v.starts_with("PATH=")));
+    all
+}
+
+#[test]
+fn every_job_exports_a_search_path_without_the_current_folder() {
+    let args = wasmer_args(None, &Spec::default(), None);
+    assert_eq!(flag_values(&args, "--env"), [format!("PATH={GUEST_PATH}")]);
+    assert!(GUEST_PATH.split(':').all(|place| place.starts_with('/') && place != "/"));
+    // a path that the job names stays, and there is one
+    let named = Spec { variables: vec![("PATH".to_string(), "/work/bin:/usr/bin".to_string())], ..Spec::default() };
+    assert_eq!(flag_values(&wasmer_args(None, &named, None), "--env"), ["PATH=/work/bin:/usr/bin"]);
+}
+
 #[test]
 fn cargo_and_rustc_run_with_a_home_a_big_stack_and_the_places_of_the_programs() {
     let wanted: [(Vec<&str>, Vec<&str>); 3] = [
@@ -25,7 +43,7 @@ fn cargo_and_rustc_run_with_a_home_a_big_stack_and_the_places_of_the_programs() 
         let args = wasmer_args(None, &spec, None);
         // once each, and in front of the program: `wasmer run <flags> wasmer/bash`
         assert_eq!(flag_values(&args, "--stack-size"), ["33554432"]);
-        assert_eq!(flag_values(&args, "--env"), variables);
+        assert_eq!(variables_of(&args), variables);
         let stack = args.iter().position(|a| a == "--stack-size").unwrap();
         assert!(stack < args.iter().position(|a| a == "wasmer/bash").unwrap());
     }
@@ -36,7 +54,8 @@ fn other_tools_get_no_setting_and_diff_is_never_asked_for_its_version() {
     for name in ["diff", "cmp", "grep", "gh"] {
         let spec = Spec { tools: vec![tool(name)], ..Spec::default() };
         let args = wasmer_args(None, &spec, None);
-        assert!(!args.iter().any(|a| a == "--stack-size" || a == "--env"), "{name}");
+        assert_eq!(flag_values(&args, "--stack-size"), ["33554432"], "{name}");
+        assert!(variables_of(&args).is_empty(), "{name}");
         assert!(!args.iter().any(|a| a.contains("--version")), "{name}");
     }
 }
@@ -44,16 +63,18 @@ fn other_tools_get_no_setting_and_diff_is_never_asked_for_its_version() {
 #[test]
 fn a_job_with_ruby_runs_ruby_in_the_folder_of_the_shell_and_the_other_jobs_keep_their_command() {
     let spec = Spec { tools: vec![tool("ruby")], command: "ruby -c a.rb".to_string(), ..Spec::default() };
-    let args = wasmer_args(None, &spec, None);
-    assert_eq!(flag_values(&args, "--env"), ["RUBYOPT=-rrubygems -r/usr/local/lib/azci-cwd.rb"]);
+    let args = wasmer_args(None, &spec, Some(&base()));
+    assert_eq!(variables_of(&args), ["RUBYOPT=-rrubygems -r/usr/local/lib/azci-cwd.rb"]);
     assert_eq!(args.last().unwrap(), "ruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
-    assert!(!args.iter().any(|a| a == "--stack-size"));
+    assert_eq!(flag_values(&args, "--stack-size"), ["33554432"]);
     // a traced job keeps the redirect in front, and the function stays in front of the command of the job
     let traced = Spec { trace: true, ..spec.clone() };
-    assert_eq!(wasmer_args(None, &traced, None).last().unwrap(), "exec 2>&1\nruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
+    assert_eq!(wasmer_args(None, &traced, Some(&base())).last().unwrap(), "exec 2>&1\nruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
     // a job with another tool gets its command as it is
     let plain = Spec { tools: vec![tool("grep")], command: "grep -c x y".to_string(), ..Spec::default() };
-    assert_eq!(wasmer_args(None, &plain, None).last().unwrap(), "grep -c x y");
+    assert_eq!(wasmer_args(None, &plain, Some(&base())).last().unwrap(), "grep -c x y");
+    // the shell of the registry is looked at first
+    assert_eq!(*wasmer_args(None, &plain, None).last().unwrap(), format!("{}grep -c x y", tool_use::SHELL_CHECK));
 }
 
 #[test]
@@ -63,26 +84,35 @@ fn what_the_job_names_wins_over_a_default() {
         variables: vec![("HOME".to_string(), "/work/home".to_string())],
         ..Spec::default()
     };
-    assert_eq!(flag_values(&wasmer_args(None, &spec, None), "--env"), ["HOME=/work/home", "CARGO=/usr/bin/cargo", "CARGO_INCREMENTAL=0"]);
+    assert_eq!(variables_of(&wasmer_args(None, &spec, None)), ["HOME=/work/home", "CARGO=/usr/bin/cargo", "CARGO_INCREMENTAL=0"]);
     // a variable of the job is not set twice
     let named = Spec { variables: vec![("CARGO".to_string(), "/mine/cargo".to_string())], ..spec };
-    assert_eq!(flag_values(&wasmer_args(None, &named, None), "--env"), ["CARGO=/mine/cargo", "HOME=/tmp", "CARGO_INCREMENTAL=0"]);
+    assert_eq!(variables_of(&wasmer_args(None, &named, None)), ["CARGO=/mine/cargo", "HOME=/tmp", "CARGO_INCREMENTAL=0"]);
 }
 
 #[test]
 fn a_rubyopt_of_the_job_keeps_the_default_behind_its_own_value() {
     let spec = Spec { tools: vec![tool("ruby")], variables: vec![("RUBYOPT".to_string(), "-W0".to_string())], ..Spec::default() };
-    assert_eq!(flag_values(&wasmer_args(None, &spec, None), "--env"), ["RUBYOPT=-W0 -rrubygems -r/usr/local/lib/azci-cwd.rb"]);
+    assert_eq!(variables_of(&wasmer_args(None, &spec, None)), ["RUBYOPT=-W0 -rrubygems -r/usr/local/lib/azci-cwd.rb"]);
     // a job that names another variable gets the default of RUBYOPT as it is, and its own variable stays as it was named
     let other = Spec { tools: vec![tool("ruby")], variables: vec![("GEM_HOME".to_string(), "/work/gems".to_string())], ..Spec::default() };
     assert_eq!(
-        flag_values(&wasmer_args(None, &other, None), "--env"),
+        variables_of(&wasmer_args(None, &other, None)),
         ["GEM_HOME=/work/gems", "RUBYOPT=-rrubygems -r/usr/local/lib/azci-cwd.rb"]
     );
 }
 
 fn base() -> Base {
     Base { folder: PathBuf::from("/store/tools/registry/base") }
+}
+
+/// The arguments of a job that runs from the registry, with its command as the person wrote it (the line that looks at the shell is left out).
+fn from_registry(work: Option<&Path>, spec: &Spec) -> Vec<String> {
+    let mut args = wasmer_args(work, spec, None);
+    let command = args.pop().unwrap();
+    assert!(command.starts_with(tool_use::SHELL_CHECK), "{command}");
+    args.push(tool_use::received_command(&command));
+    args
 }
 
 /// The arguments of `wasmer`, without what the base adds (`--include-webc <folder>`, and `--offline` unless it is left out).
@@ -101,7 +131,7 @@ fn the_base_is_given_to_wasmer_as_a_folder_and_the_job_runs_offline() {
         variables: vec![("A".to_string(), "b".to_string())],
         ..Spec::default()
     };
-    let plain = wasmer_args(Some(Path::new("/w")), &spec, None);
+    let plain = from_registry(Some(Path::new("/w")), &spec);
     let args = wasmer_args(Some(Path::new("/w")), &spec, Some(&base()));
     assert_eq!(flag_values(&args, "--include-webc"), ["/store/tools/registry/base"]);
     assert_eq!(args.iter().filter(|a| *a == "--offline").count(), 1);
@@ -121,7 +151,7 @@ fn a_package_of_the_registry_is_not_offline_and_a_file_is() {
     let args = wasmer_args(None, &named("python/python"), Some(&base()));
     assert_eq!(flag_values(&args, "--include-webc").len(), 1);
     assert!(!args.iter().any(|a| a == "--offline"));
-    assert_eq!(without_base(&args, 2), wasmer_args(None, &named("python/python"), None));
+    assert_eq!(without_base(&args, 2), from_registry(None, &named("python/python")));
     for local in ["/store/ready/grep-1.webc", "./grep.webc", "grep.webc", "/some/folder"] {
         let args = wasmer_args(None, &named(local), Some(&base()));
         assert!(args.iter().any(|a| a == "--offline"), "{local}");

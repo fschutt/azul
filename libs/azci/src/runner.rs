@@ -103,6 +103,11 @@ pub fn base_folder(store: &Store, tools: &[Used]) -> Result<Option<Base>, String
     Ok(Some(Base { folder: tool_use::registry(store, &found)? }))
 }
 
+/// Where the shell and the programs of a job look for a program. The shell of the guest has a list of its own, but it exports none, so
+/// a program that looks one up itself (CMake for Ninja) found nothing; and that list ends with the current folder, where a file of
+/// the repository could stand in for a program that is missing.
+pub static GUEST_PATH: &str = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin";
+
 /// `wasmer run wasmer/bash ...`: the work folder at /work, the network closed.
 ///
 /// With the base, Wasmer is given a folder with the files of bash and coreutils (`--include-webc`), so `wasmer/bash` and its
@@ -137,6 +142,9 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
             Some(_) => {}
             None => variables.push((name, value)),
         }
+    }
+    if !variables.iter().any(|(name, _)| name == "PATH") {
+        variables.insert(0, ("PATH".to_string(), GUEST_PATH.to_string()));
     }
     for (name, value) in variables {
         args.extend(["--env".to_string(), format!("{name}={value}")]);
