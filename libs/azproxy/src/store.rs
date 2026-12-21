@@ -156,6 +156,18 @@ impl Store {
         self.root.join("relay")
     }
 
+    /// How the app of the site stands ([`crate::service_state`]).
+    #[must_use]
+    pub fn app_state_file(&self) -> PathBuf {
+        self.state_dir().join("app.txt")
+    }
+
+    /// How the SQL relay of the site stands ([`crate::service_state`]).
+    #[must_use]
+    pub fn relay_state_file(&self) -> PathBuf {
+        self.state_dir().join("relay.txt")
+    }
+
     /// The path of the site's relay Unix domain socket under `<proxy_root>/relay/<host>.sock`.
     #[must_use]
     pub fn relay_socket(&self, host: &str) -> PathBuf {

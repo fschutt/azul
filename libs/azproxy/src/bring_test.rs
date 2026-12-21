@@ -23,7 +23,7 @@ fn site(host: &str, live: Option<(u64, char)>, follows: Option<&str>, mode: &str
         pinned: false,
         memory_index_bytes: 0,
         memory_body_bytes: 0,
-        app_cache_bytes: 0,
+        app_cache_bytes: 0, services: crate::service_state::Services::default(),
     }
 }
 

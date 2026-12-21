@@ -190,6 +190,14 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
         }
         None => say(out, "state         no look yet")?,
     }
+    let services = crate::service_state::Services::load(store);
+    for (name, state) in [("app  ", &services.app), ("relay", &services.relay)] {
+        if let Some(state) = state {
+            let version = if state.version > 0 { format!(", version {}", state.version) } else { String::new() };
+            let note = if state.note.is_empty() { String::new() } else { format!(": {}", state.note) };
+            say(out, &format!("{name}         {}{version}, since {}{note}", state.word.text(), ago(now, state.since)))?;
+        }
+    }
     say(out, &format!("versions      {} on disk", store.versions().len()))
 }
 

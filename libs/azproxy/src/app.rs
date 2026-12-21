@@ -40,6 +40,7 @@ use crate::{
     http,
     rollout::{self, Chosen, Visit},
     server::{Mode, Shared, Wire},
+    service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site},
     sites::{Route, Sites},
     store::Store,
@@ -152,18 +153,37 @@ fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, 
     Ok(out)
 }
 
-/// The versions the runner has for a site, with their state words, and the live one.
-fn known(link: &Link, host: &str) -> Result<(Vec<(u64, String)>, Option<u64>), String> {
+/// How long a version that the runner gave up (its state is `failed`) is left alone before it is announced again. The runner itself has
+/// tried five starts by then; what was in the way (a full disk, a database that was down) may be gone.
+const FAILED_AGAIN_SECONDS: u64 = 300;
+
+/// A version that the runner has for a site.
+struct Known {
+    version: u64,
+    state: String,
+    /// The seconds it is in this state.
+    seconds: u64,
+    /// Why it failed, for a version that did.
+    reason: String,
+}
+
+/// The versions the runner has for a site, and the live one.
+fn known(link: &Link, host: &str) -> Result<(Vec<Known>, Option<u64>), String> {
     let value = match link.state(Some(host)) {
         Ok(value) => value,
         Err(note) if note.contains("answered 404") => return Ok((Vec::new(), None)),
         Err(note) => return Err(format!("app runner: {note}")),
     };
     let site = &value["sites"][host];
-    let versions: Vec<(u64, String)> = site["versions"]
-        .as_array()
-        .map(|list| list.iter().filter_map(|entry| Some((entry["version"].as_u64()?, entry["state"].as_str()?.to_string()))).collect())
-        .unwrap_or_default();
+    let read = |entry: &serde_json::Value| {
+        Some(Known {
+            version: entry["version"].as_u64()?,
+            state: entry["state"].as_str()?.to_string(),
+            seconds: entry["seconds_in_state"].as_u64().unwrap_or(0),
+            reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
+        })
+    };
+    let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
     Ok((versions, site["live"].as_u64()))
 }
 
@@ -202,10 +222,18 @@ struct Done {
     starting: bool,
     /// The version that is ready and live in the runner after this look, when the picture asks for one.
     live_ready: Option<u64>,
+    /// The live version that the runner gave up, and why.
+    failed: Option<(u64, String)>,
+}
+
+impl Done {
+    fn new() -> Done {
+        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None }
+    }
 }
 
 fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
-    let mut done = Done { lines: Vec::new(), starting: false, live_ready: None };
+    let mut done = Done::new();
     let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(done) };
     let (running, live) = known(link, &host)?;
     let group = names_of(store.proxy_root()).and_then(|names| bridge::group_id(&names.user()));
@@ -214,12 +242,19 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
     }
     for (site, mode) in wanted {
         let version = site.version;
-        match running.iter().find(|(number, _)| *number == version).map(|(_, state)| state.as_str()) {
+        let have = running.iter().find(|known| known.version == version);
+        match have.map(|known| known.state.as_str()) {
             Some("starting") => {
                 done.starting = true;
                 continue;
             }
-            Some("draining" | "failed") => continue,
+            Some("draining") => continue,
+            Some("failed") if have.is_some_and(|known| known.seconds < FAILED_AGAIN_SECONDS) => {
+                if *mode == AppMode::Live {
+                    done.failed = have.map(|known| (version, known.reason.clone()));
+                }
+                continue;
+            }
             Some("ready") => {
                 if *mode == AppMode::Live {
                     if live != Some(version) {
@@ -250,8 +285,8 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
 }
 
 /// Stops the versions of `host` that the runner starts or runs and that no visitor is shown (`shown` holds the versions that are).
-fn stop_unshown(link: &Link, host: &str, running: &[(u64, String)], shown: &BTreeSet<u64>, lines: &mut Vec<String>) -> Result<(), String> {
-    for (number, state) in running {
+fn stop_unshown(link: &Link, host: &str, running: &[Known], shown: &BTreeSet<u64>, lines: &mut Vec<String>) -> Result<(), String> {
+    for Known { version: number, state, .. } in running {
         if !shown.contains(number) && matches!(state.as_str(), "starting" | "ready") {
             link.stop(host, *number).map_err(|note| format!("app runner: {note}"))?;
             lines.push(format!("app: version {number} of {host} is shown to no visitor and is stopped"));
@@ -263,7 +298,7 @@ fn stop_unshown(link: &Link, host: &str, running: &[(u64, String)], shown: &BTre
 /// A site whose live version has no app (it was one with an app before): the versions that the runner still has for it are stopped. A
 /// proxy that has no runner socket, or a site that was never there, has no work here.
 fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
-    let mut done = Done { lines: Vec::new(), starting: false, live_ready: None };
+    let mut done = Done::new();
     let Some(host) = shared.get().and_then(|live| host_of(&live)) else { return Ok(done) };
     let socket = socket_for(store.proxy_root());
     if fs::metadata(&socket).is_err() {
@@ -275,11 +310,29 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
 }
 
 /// One look of the loop of a site at its apps: lays out, announces, switches and stops what the picture of the site asks for. A failure
-/// is said once (`last` holds the sentence that was said) and tried again at the next look. Returns whether a version is still starting,
-/// so that the loop looks again soon.
+/// is said once in the log (`last` holds the sentence that was said), stands in `state/app.txt` for `azproxy status`, and is tried again.
+/// Returns whether the loop is to look again soon: a version is still starting, or the look failed (the runner may come up after the
+/// proxy when the machine starts).
 pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &mut dyn FnMut(&str)) -> bool {
     let list = wanted(shared, now);
+    let live = shared.get().map_or(0, |site| site.version);
     let result = if list.is_empty() { release(store, shared) } else { pass(store, &Link::new(socket_for(store.proxy_root())), &list) };
+    let state = match &result {
+        Ok(_) if list.is_empty() => None,
+        Ok(Done { failed: Some((version, why)), .. }) => Some(ServiceState::new(now, Word::Failed, *version, why)),
+        Ok(Done { live_ready: Some(version), .. }) => Some(ServiceState::new(now, Word::Ready, *version, "")),
+        Ok(_) => Some(ServiceState::new(now, Word::Starting, live, "")),
+        Err(why) => Some(ServiceState::new(now, Word::Failed, live, why)),
+    };
+    let written = match &state {
+        Some(state) => state.note_in(&store.app_state_file()).map_err(|failure| failure.message),
+        // A site that is still loading has no live version: what was written before stands until it has one.
+        None if live == 0 => Ok(()),
+        None => match fs::remove_file(store.app_state_file()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        },
+    };
     let starting = match result {
         Ok(done) => {
             last.clear();
@@ -296,9 +349,14 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
                 log(&note);
                 last.clone_from(&note);
             }
-            false
+            true
         }
     };
+    if let (Err(why), true) = (&written, last.is_empty()) {
+        // A disk that is full is no reason to stop the app; the state is written again at the next look.
+        log(&format!("app: the state could not be written: {why}"));
+        last.clone_from(why);
+    }
     for note in shared.app_cache.take_notes() {
         log(&note);
     }
