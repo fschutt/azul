@@ -297,7 +297,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
             if program && kind == "private-key" && !has_key_after_mark(bytes, line_start) {
                 continue;
             }
-            // In a file of settings only a type is no password: `secret` and `password` are the ones of many a database.
+            // In a file of settings only a type is no password.
             let a_type = program && BY_NAME.contains(&kind) && TYPE_WORDS.contains(&String::from_utf8_lossy(text).as_ref());
             let is_word = class == Class::Live && span.is_some() && (((a_type || (code && is_word_of_code(kind, text, browser))) && !*account.get_or_insert_with(|| names_account(line))) || (translates && BY_NAME.contains(&kind) && !text.iter().any(u8::is_ascii_digit)));
             let class = if is_word { Class::Listed } else { class };
@@ -465,8 +465,8 @@ pub fn names_settings(path: &str) -> bool {
 }
 
 /// The words that programs write beside a name like `password` or `token`: the name of a field, a type, a cast, a form.
-static PROGRAM_WORDS: [&str; 66] = [
-    "x", "number",
+static PROGRAM_WORDS: [&str; 68] = [
+    "x", "number", "unknown", "stable",
     "password", "passwords", "passwd", "pass", "pwd", "pw", "secret", "secrets", "token", "tokens", "key", "keys", "salt", "hash", "hashed", "hashes", "hasher", "encrypted", "encrypt", "plain", "text", "string", "bool", "boolean", "int",
     "integer", "array", "object", "mixed", "null", "field", "fields", "input", "type", "types", "name", "names", "label", "title", "value", "values", "id", "form", "reset", "forgot", "forgotten", "lost", "change", "changed", "new",
     "old", "current", "confirm", "confirmation", "repeat", "retype", "csrf", "xsrf", "nonce", "header", "cookie", "auth", "login", "required",
@@ -731,8 +731,8 @@ fn literal_value(value: &[u8], quote: Quote) -> bool {
     if lower.starts_with("password") && lower["password".len()..].bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
-    static WORDS: [&str; 41] = [
-        "unknown", "stable", "notasecret",
+    static WORDS: [&str; 39] = [
+        "notasecret",
         "pass", "passwd", "passwort", "geheim",
         "null", "none", "nil", "false", "true", "secret", "secrets", "changeme", "change_me", "change-me", "changethis", "example", "test", "testing",
         "root", "homestead", "admin", "todo", "tbd", "default", "dummy", "foobar", "redacted", "required", "optional", "empty", "string", "undefined",
