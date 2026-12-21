@@ -116,3 +116,12 @@ fn the_pinned_base_of_a_handed_job_stands_on_its_pins() {
     let base: Vec<Used> = BASE.iter().map(|b| Used { name: b.tool.to_string(), digest: b.digest.to_string(), package: true }).collect();
     assert!(judge_handed(&store, &base).is_ok(), "no list and no network is asked for the base");
 }
+
+#[test]
+fn a_single_program_has_a_command_for_each_program_that_the_tool_installs() {
+    let commands = |tool: &str| manifest(tool).split("[[command]]").skip(1).map(|part| part.split('"').nth(1).unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(commands("gpg-sign"), ["gpg-sign", "gpg", "gpg2"]);
+    assert_eq!(commands("wasix-ruff"), ["wasix-ruff", "ruff"]);
+    assert_eq!(commands("jq"), ["jq"]);
+    assert_eq!(commands("a-tool-of-the-user"), ["a-tool-of-the-user"]);
+}

@@ -235,6 +235,11 @@ impl Catalogue {
             .map(|(tool, _)| *tool)
     }
 
+    /// The programs that a tool installs, by the name of the tool; none for a tool that is one program of its own name.
+    pub fn programs_of(tool: &str) -> &'static [&'static str] {
+        PROVIDES.iter().find(|(name, _)| *name == tool).map_or(&[], |(_, programs)| *programs)
+    }
+
     /// From the manifest of the tool builders.
     pub fn from_manifest(text: &str, source: &str) -> Result<Catalogue, String> {
         if text.len() > LARGEST_MANIFEST {

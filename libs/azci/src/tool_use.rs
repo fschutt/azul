@@ -13,6 +13,7 @@ use std::{
 
 use crate::{
     bundled::Bundled,
+    catalogue::Catalogue,
     engine::Runtime,
     job::Store,
     mesh::settings,
@@ -259,13 +260,18 @@ pub fn fetch(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec
     Ok(tools)
 }
 
-fn manifest(command: &str) -> String {
-    format!(
-        "[package]\nname = \"azci/tool\"\nversion = \"0.1.0\"\n\
+/// The `wasmer.toml` of a tool that is a single program: a command of its name, and one for each program that the tool installs
+/// (`gpg` for gpg-sign, `ruff` for wasix-ruff).
+fn manifest(tool: &str) -> String {
+    let mut text = "[package]\nname = \"azci/tool\"\nversion = \"0.1.0\"\n\
          description = \"a tool of the azci tool store\"\n\n\
-         [[module]]\nname = \"program\"\nsource = \"program.wasm\"\n\n\
-         [[command]]\nname = \"{command}\"\nmodule = \"program\"\nrunner = \"wasi\"\n"
-    )
+         [[module]]\nname = \"program\"\nsource = \"program.wasm\"\n"
+        .to_string();
+    let programs = Catalogue::programs_of(tool).iter().copied().filter(|program| *program != tool);
+    for command in std::iter::once(tool).chain(programs) {
+        text.push_str(&format!("\n[[command]]\nname = \"{command}\"\nmodule = \"program\"\nrunner = \"wasi\"\n"));
+    }
+    text
 }
 
 /// What `wasmer run --use` takes for a tool: its package. For a single program one is
@@ -276,8 +282,9 @@ pub fn package(store: &Store, engine: &dyn Runtime, used: &Used) -> Result<PathB
         return Err(format!("the file of the tool {} is not on this machine", used.name));
     }
     let ready = folder(store).join("ready");
-    // the package of a single program carries the name of its command
-    let key = format!("{}-{}", used.name, used.file_name());
+    // the package of a single program carries the names of its commands: `2` is the form that can have more than one
+    let form = if used.package { "" } else { "2-" };
+    let key = format!("{}-{form}{}", used.name, used.file_name());
     let package = ready.join(format!("{key}.webc"));
     if package.is_file() {
         return Ok(package);
