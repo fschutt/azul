@@ -4748,6 +4748,9 @@ pub fn start() {
         }
     }
 
+    if let Some(drive) = &settings_drive {
+        ui_command_bar::remove_old_history(drive);
+    }
     // The settings, read once before the window opens (no callback waits).
     let settings_base = settings_drive
         .as_ref()
