@@ -3,12 +3,14 @@
 // The object `list/current.json` of the bucket is {"list": "<the signed text>", "sig": "<base64>"}: the text and its
 // signature change together. The text is
 //
-//   {"schema": 1, "serial": 2026122101, "files": {
+//   {"kind": "azlin-downloads", "schema": 1, "serial": 2026122101, "files": {
 //     "writer/AzWriter-linux-arm64.tar.gz": {"size": 123, "sha256": "<64 hex digits>",
 //        "r2": true, "github": {"repo": "fschutt/azul", "tag": "0.2.0", "name": "AzWriter-linux-arm64.tar.gz"}}}}
 //
 // `r2`: the bucket has the bytes, as `sha256/<sha256>`. `github`: the release has them. A file has one of the two or both.
 
+// The release key signs other lists too. The kind is in the signed text, so none of them passes for this one.
+export const KIND = "azlin-downloads";
 export const SCHEMA = 1;
 export const LIST_KEY = "list/current.json";
 export const MAX_LIST_BYTES = 4 * 1024 * 1024;
@@ -29,7 +31,7 @@ const plainName = (name) => typeof name === "string" && new RegExp(`^${FILE}$`).
 
 /** What is wrong with a list, as lines. Empty: nothing. `repos`: the repositories a file may name. */
 export function problems(list, repos) {
-  if (!isObject(list) || list.schema !== SCHEMA) return [`the list is not of schema ${SCHEMA}`];
+  if (!isObject(list) || list.kind !== KIND || list.schema !== SCHEMA) return [`the list is not of the kind ${KIND}, schema ${SCHEMA}`];
   const out = [];
   if (!Number.isSafeInteger(list.serial) || list.serial < 1) out.push("the list has no serial number");
   if (!isObject(list.files)) return [...out, "the list has no files"];

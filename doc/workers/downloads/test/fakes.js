@@ -72,5 +72,5 @@ export async function fakeRelease(files) {
 
 /** The object `list/current.json` for these files. */
 export function bundle(files, serial = 1, sig = "signature") {
-  return Buffer.from(JSON.stringify({ list: JSON.stringify({ schema: 1, serial, files }), sig: Buffer.from(sig).toString("base64") }));
+  return Buffer.from(JSON.stringify({ list: JSON.stringify({ kind: "azlin-downloads", schema: 1, serial, files }), sig: Buffer.from(sig).toString("base64") }));
 }

@@ -212,7 +212,7 @@ test("a client over the limit gets 429, and a broken limiter lets it pass", asyn
 
 test("the checks of a list", () => {
   const repos = new Set(["fschutt/azul"]);
-  const ok = { schema: 1, serial: 1, files: FILES };
+  const ok = { kind: "azlin-downloads", schema: 1, serial: 1, files: FILES };
   assert.deepEqual(problems(ok, repos), []);
   const entry = FILES["ui/azul.lib"];
   const with1 = (path, change) => problems({ ...ok, files: { [path]: { ...entry, ...change } } }, repos).length;
@@ -223,5 +223,5 @@ test("the checks of a list", () => {
   assert.equal(with1("ui/azul.lib", { github: { repo: "other/repo", tag: "1", name: "x" } }), 1);
   assert.equal(with1("ui/azul.lib", { github: { repo: "fschutt/azul", tag: "../x", name: "x" } }), 1);
   assert.equal(with1("ui/a b", {}), 1);
-  for (const list of [null, [], {}, { schema: 2 }, { schema: 1, serial: 0, files: {} }, { schema: 1, serial: 1 }]) assert.ok(problems(list, repos).length > 0);
+  for (const list of [null, [], {}, { ...ok, kind: "tools" }, { ...ok, schema: 2 }, { ...ok, serial: 0 }, { ...ok, files: undefined }]) assert.ok(problems(list, repos).length > 0);
 });
