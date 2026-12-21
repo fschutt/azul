@@ -18,6 +18,11 @@ fn connected_devices_leave_the_service_alone() {
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         assert!(w.connected(a, b), "{a} and {b}");
     }
+    // The first message of a conversation makes its key, and keys come through the service.
+    w.say(0, 0, "key of the first");
+    w.say(0, 1, "key of the second");
+    w.run(MINUTE, TICK);
+    assert!(w.everybody_has(&["key of the first", "key of the second"]));
     let before: Vec<usize> = w.devices.iter().map(world::Device::count).collect();
     let posted = w.service.posted;
     for (i, text) in ["one", "two", "three"].into_iter().enumerate() {
@@ -29,6 +34,17 @@ fn connected_devices_leave_the_service_alone() {
     let after: Vec<usize> = w.devices.iter().map(world::Device::count).collect();
     assert_eq!(after, before, "nobody asked anything: {:?}", w.devices[0].requests);
     assert_eq!(w.service.posted, posted, "no message went to the service");
+}
+
+/// The record comes over the connection at once and cannot be opened: its key is new, and the service has the copy sealed to this device.
+#[test]
+fn the_first_message_of_a_conversation_is_read_at_once() {
+    let mut w = World::new(3, 1, true);
+    w.run(20 * MINUTE, TICK);
+    assert!(w.connected(0, 1) && w.connected(0, 2) && w.connected(1, 2));
+    w.say(1, 0, "first");
+    w.run(4_000, TICK);
+    assert!(w.everybody_has(&["first"]), "{:?} {:?}", w.devices[0].texts, w.devices[2].texts);
 }
 
 #[test]
