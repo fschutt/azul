@@ -221,6 +221,15 @@ impl Net {
         read(self.send(by, "GET", path, b""))
     }
 
+    /// Sends the member list of the start once more.
+    ///
+    /// # Errors
+    /// The server's refusal: status and code.
+    pub fn register_again(&mut self) -> Result<u16, (u16, String)> {
+        let list = self.list(1, &[("founder", 'o'), ("member", 'm')]);
+        self.register(&list)
+    }
+
     fn register(&mut self, list: &DevicesRequest) -> Result<u16, (u16, String)> {
         match self.post::<serde_json::Value>('o', "/v1/credits/devices", list) {
             Ok(_) => Ok(200),
