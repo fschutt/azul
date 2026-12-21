@@ -6,6 +6,7 @@ use azul_storage::testing::TempDir;
 use crate::{
     actions::{
         drive_in_view, drive_of_root, file_paths, forget_places, link_refusal, refused_read_only, refused_while_picking,
+        system_files_to_paste,
         Action,
     },
     browse::Place,
@@ -139,4 +140,23 @@ fn copied_items_are_offered_to_other_apps_by_their_paths() {
     let want = [root.join("docs").join("a.txt"), root.join("Music")];
     let want: Vec<String> = want.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     assert_eq!(paths, want);
+}
+
+/// Files copied in Finder could not be pasted: "Clipboard is empty". They are, unless something was
+/// cut here or the system's clipboard names what was copied here.
+#[test]
+fn files_copied_in_another_app_are_pasted_and_a_cut_here_is_meant() {
+    let files = |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_string()).collect() };
+    let theirs = files(&["/tmp/a.txt"]);
+    assert_eq!(system_files_to_paste(None, theirs.clone()), Some(theirs.clone()));
+    assert_eq!(system_files_to_paste(None, Vec::new()), None);
+    assert_eq!(system_files_to_paste(Some((false, theirs.clone())), theirs.clone()), None);
+    let mine = files(&["/home/ada/b.txt"]);
+    assert_eq!(
+        system_files_to_paste(Some((false, mine.clone())), theirs.clone()),
+        Some(theirs.clone()),
+        "copied there after the copy here"
+    );
+    assert_eq!(system_files_to_paste(Some((true, mine)), theirs.clone()), None, "a cut here");
+    assert_eq!(system_files_to_paste(Some((false, Vec::new())), theirs), None, "a cloud drive's items");
 }
