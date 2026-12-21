@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# postgresql-wasix/build.sh <tools|configure|server|clients|install>: PostgreSQL as WASIX programs, run in the unpacked and patched PostgreSQL release
+# (row kind "tree"; one build line per step; the releases of zlib, bison and flex are unpacked next to it). The row mounts the tree at /postgresql.
+#   clients  psql, pg_dump, pg_dumpall, pg_restore, pg_isready, createdb, dropdb, createuser, dropuser, vacuumdb, reindexdb, clusterdb, pgbench
+#   server   postgres in single-user mode (postgres --single) and initdb. A postmaster needs memory that is shared over fork, which the engine does
+#            not have (ledger L-PG-SHM-FORK), so nothing connects to this server over a socket. plpgsql and dict_snowball are linked in (shim.c).
+# Exceptions are on: setjmp and longjmp, which PostgreSQL uses for every error, are then those of wasm. zlib is in; no OpenSSL, ICU or readline.
+# Needs: wasixcc on PATH with its pinned toolchain, a host gcc, make, m4, perl and zic (tzdata).
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC=$PWD; TOP="$(cd .. && pwd)"; NATIVE="$TOP/native"; J="${AZCI_JOBS:-2}"; PRE=/postgresql
+ZLIB="$(ls -d "$TOP"/zlib-[0-9]*)"; CLIENTS="psql pg_dump scripts pgbench"
+export PATH="$NATIVE/bin:$TOP/wbin:$PATH"
+# run <log> <command...>: the output into the log; its errors when the command fails
+run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "postgresql: $* failed" >&2; exit 4; }; }
+# mk: make without shared libraries (an empty $(shlib)): everything is linked into the programs
+mk() { make -j"$J" shlib= "$@"; }
+wasm() { [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; }
+export WASIXCC_WASM_EXCEPTIONS=yes
+case "${1:-}" in
+tools)
+  for d in "$TOP"/bison-[0-9]* "$TOP"/flex-[0-9]*; do
+    (cd "$d" && unset CC AR NM RANLIB && run "host-$(basename "$d")" ./configure --prefix="$NATIVE" --disable-nls && run "host-$(basename "$d")-make" make -j"$J" && run "host-$(basename "$d")-install" make install)
+  done
+  mkdir -p "$TOP/wbin"
+  cat > "$TOP/wbin/wcc" <<'W'
+#!/bin/bash
+# wasixcc without -fPIC: there are no shared libraries, and PIC objects take another sysroot
+a=(); for x in "$@"; do case "$x" in -fPIC | -fpic) ;; *) a+=("$x") ;; esac; done
+exec wasixcc "${a[@]}"
+W
+  chmod +x "$TOP/wbin/wcc"
+  cd "$ZLIB" && CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=." run zlib ./configure --static
+  run zlib-make make -j"$J" libz.a
+  ;;
+configure)
+  FLAGS="-I$HERE/compat -include $HERE/compat/wasix_compat.h -I$ZLIB"
+  WASIXCC_AUTOCONF_WORKAROUNDS=yes CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=. -ffile-prefix-map=$HERE=." CPPFLAGS="$FLAGS" \
+    LDFLAGS="-pthread -L$ZLIB" BISON="$NATIVE/bin/bison" FLEX="$NATIVE/bin/flex" ZIC="$(command -v zic || echo /usr/sbin/zic)" \
+    run configure ./configure --host=wasm32-wasmer-wasi --build="$(config/config.guess)" --prefix="$PRE" --with-template=linux --disable-rpath \
+    --without-readline --without-icu --without-openssl --without-zstd --without-lz4 --with-zlib
+  ;;
+server)
+  printf 'azci-objs: $(OBJS)\n' > "$TOP/objs.mk"
+  run generated mk -C src/backend generated-headers
+  run port mk -C src/port
+  run common mk -C src/common
+  run plpgsql mk -C src/pl/plpgsql/src -f Makefile -f "$TOP/objs.mk" azci-objs COPT="-DPg_magic_func=plpgsql_Pg_magic_func -D_PG_init=plpgsql_PG_init"
+  run snowball mk -C src/backend/snowball -f Makefile -f "$TOP/objs.mk" azci-objs snowball_create.sql COPT="-DPg_magic_func=snowball_Pg_magic_func"
+  # shellcheck disable=SC2086
+  run shim wcc -O2 -pthread -I"$HERE/compat" -include "$HERE/compat/wasix_compat.h" -Isrc/include -c "$HERE/shim.c" -o "$TOP/shim.o"
+  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/shim.o $(ls "$SRC"/src/pl/plpgsql/src/*.o "$SRC"/src/backend/snowball/*.o | tr '\n' ' ') -Wl,-z,stack-size=8388608"
+  wasm src/backend/postgres || { echo "postgresql: postgres is no wasm file" >&2; exit 4; }
+  ;;
+clients)
+  touch src/interfaces/libpq/libpq-refs-stamp # a check of the shared libpq
+  for d in $CLIENTS initdb; do run "bin-$d" mk -C "src/bin/$d"; done
+  ;;
+install)
+  : "${AZCI_STAGE:?}"
+  D="$TOP/dest"
+  run install-backend make -C src/backend install shlib= DESTDIR="$D"
+  run install-tz make -C src/timezone install DESTDIR="$D"
+  touch src/interfaces/libpq/libpq-refs-stamp
+  for d in $CLIENTS initdb; do run "install-$d" make -C "src/bin/$d" install shlib= DESTDIR="$D"; done
+  S="$D$PRE/share"
+  mkdir -p "$S/extension" "$S/tsearch_data" "$D$PRE/lib"
+  cp src/pl/plpgsql/src/plpgsql.control src/pl/plpgsql/src/plpgsql--1.0.sql "$S/extension/"
+  cp src/backend/snowball/snowball_create.sql "$S/"
+  cp src/backend/snowball/stopwords/*.stop "$S/tsearch_data/"
+  for f in "$D$PRE"/bin/*; do wasm "$f" || { echo "postgresql: $f is no wasm file" >&2; exit 5; }; done
+  for f in postgres.bki system_constraints.sql system_functions.sql system_views.sql information_schema.sql sql_features.txt snowball_create.sql \
+    postgresql.conf.sample pg_hba.conf.sample errcodes.txt timezone/UTC timezonesets/Default tsearch_data/english.stop psqlrc.sample extension/plpgsql.control; do
+    [ -s "$S/$f" ] || { echo "postgresql: share/$f is missing" >&2; exit 5; }
+  done
+  mkdir -p "$AZCI_STAGE/lib"
+  cp -R "$D$PRE/bin" "$AZCI_STAGE/bin"; cp -R "$S" "$AZCI_STAGE/share"
+  rm -rf "$AZCI_STAGE/share/man" "$AZCI_STAGE/share/doc"
+  for l in plpgsql dict_snowball; do echo "linked into bin/postgres" > "$AZCI_STAGE/lib/$l.so"; done
+  chmod 0755 "$AZCI_STAGE"/bin/*
+  cp COPYRIGHT "$AZCI_STAGE/COPYRIGHT"; cp "$ZLIB/LICENSE" "$AZCI_STAGE/LICENSE.zlib"
+  echo "postgresql-wasix/build.sh: $(ls "$AZCI_STAGE/bin" | tr '\n' ' ')in $AZCI_STAGE/bin"
+  ;;
+*) echo "usage: build.sh tools|configure|server|clients|install" >&2; exit 2 ;;
+esac
