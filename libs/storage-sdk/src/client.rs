@@ -104,12 +104,7 @@ impl SyncClient {
         let inner = self.parts()?;
         check_space_name(name.as_str())?;
         backend::refuse_plain_space(&inner.root, name.as_str())?;
-        let made = match inner.service.space(name.as_str(), create) {
-            // Another device made the space in this moment.
-            Err(azul_storage::DriveError::Conflict { .. }) if create => inner.service.space(name.as_str(), false),
-            other => other,
-        };
-        let space = made.map_err(|e| of_service(&inner.service, e))?;
+        let space = inner.service.space(name.as_str(), create).map_err(|e| of_service(&inner.service, e))?;
         Ok(StorageSpace::of_kit(Arc::new(space), inner.service.clone(), inner.seams.clone()))
     }
 

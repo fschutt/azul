@@ -1116,6 +1116,8 @@ pub struct SharedLink {
     title: Option<String>,
     message: Option<String>,
     who: Option<String>,
+    /// Who visits, to say so again: a proof is good for some minutes and a visit takes longer.
+    service: Option<Service>,
 }
 
 /// How a visitor opens a link.
@@ -1188,7 +1190,14 @@ impl SharedLink {
         };
         let (title, message) = (text("title", &answer.title)?, text("message", &answer.message)?);
         let who = visitor.service.map(|s| s.info().map(|i| i.member)).transpose()?;
-        Ok(SharedLink { desk, id, visit, answer, key, manifest, title, message, who })
+        let service = visitor.service.cloned();
+        Ok(SharedLink { desk, id, visit, answer, key, manifest, title, message, who, service })
+    }
+
+    /// The visit with a fresh proof of who asks.
+    fn visit_now(&self) -> Result<Visit> {
+        let caller = self.service.as_ref().map(|s| caller_proof(&s.inner, &self.id)).transpose()?;
+        Ok(Visit { caller, ..self.visit.clone() })
     }
 
     /// The title.
@@ -1251,7 +1260,7 @@ impl SharedLink {
     /// `NotFound` for a name that is not in the link, `Denied` when the link ended meanwhile.
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
         let entry = self.entry(name)?;
-        let sealed = self.desk.object(&self.id, &self.visit, &entry.object.to_hex())?;
+        let sealed = self.desk.object(&self.id, &self.visit_now()?, &entry.object.to_hex())?;
         open_shared_entry(&sealed, entry, &self.key)
     }
 
@@ -1274,7 +1283,7 @@ impl SharedLink {
     ///
     /// `Denied` for a link that takes no files or has ended.
     pub fn upload(&self, name: &str, data: &[u8]) -> Result<()> {
-        let (epoch, kem) = self.desk.uploads_now(&self.id, &self.visit)?;
+        let (epoch, kem) = self.desk.uploads_now(&self.id, &self.visit_now()?)?;
         // The device that takes the file in knows where the link is in the space; the visitor does not.
         let name = if self.answer.folder { name } else { "file" };
         if name.is_empty() || name.split('/').any(|part| matches!(part, "" | "." | "..")) {
@@ -1318,3 +1327,7 @@ fn day_of(secs: u64) -> String {
     let text = azcloud_kit::rfc3339(i64::try_from(secs).unwrap_or(i64::MAX));
     text.get(..10).unwrap_or(&text).to_string()
 }
+
+#[cfg(test)]
+#[path = "links_test.rs"]
+mod links_test;

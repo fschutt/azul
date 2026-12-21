@@ -17,7 +17,7 @@ mod people;
 mod spaces;
 
 /// A computer: its keyring outlives its connections.
-struct Computer {
+pub(crate) struct Computer {
     root: std::path::PathBuf,
     keyring: Arc<MemoryKeyring>,
     /// The state folder is the computer's own: not in the folder all of them share.
@@ -26,7 +26,7 @@ struct Computer {
 }
 
 impl Computer {
-    fn new(root: &Path, name: &'static str) -> Computer {
+    pub(crate) fn new(root: &Path, name: &'static str) -> Computer {
         Computer { root: root.to_path_buf(), keyring: Arc::new(MemoryKeyring::new()), state: Arc::new(TempDir::new("space-kit-state")), name }
     }
 
@@ -47,7 +47,7 @@ impl Computer {
         }
     }
 
-    fn connect(&self) -> Result<Service> {
+    pub(crate) fn connect(&self) -> Result<Service> {
         Service::connect(self.host(), self.name)
     }
 
@@ -55,12 +55,12 @@ impl Computer {
         Service::join(self.host(), code)
     }
 
-    fn desk(&self) -> LinkDesk {
+    pub(crate) fn desk(&self) -> LinkDesk {
         LinkDesk::new(self.host().drive)
     }
 }
 
-fn folder() -> TempDir {
+pub(crate) fn folder() -> TempDir {
     TempDir::new("space-kit")
 }
 

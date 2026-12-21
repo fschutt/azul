@@ -328,12 +328,7 @@ fn two_devices_that_make_the_same_space_at_once_have_one() {
     std::thread::scope(|s| {
         for (service, name) in [(&owner, "a.txt"), (&phone, "b.txt")] {
             s.spawn(move || {
-                // The one that comes second is told, and opens it.
-                let space = match service.space("team", true) {
-                    Ok(space) => space,
-                    Err(DriveError::Conflict { .. }) => service.space("team", false).unwrap(),
-                    Err(e) => panic!("{e}"),
-                };
+                let space = service.space("team", true).unwrap();
                 space.drive().unwrap().put(name, b"x").unwrap();
             });
         }
@@ -365,4 +360,25 @@ fn two_managers_that_look_after_a_removal_at_once_agree_on_one_key() {
         assert_eq!(who.drive().unwrap().get("a.txt").unwrap(), b"one");
     }
     assert!(ben.space("books", false).is_err());
+}
+
+#[test]
+fn a_damaged_space_does_not_keep_a_member_in_the_others() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let anna = Computer::new(dir.path(), "anna-pc").join(&owner.invite_member("anna").unwrap()).unwrap();
+    let spaces: Vec<_> = ["a", "b", "c"].iter().map(|name| owner.space(name, true).unwrap()).collect();
+    for space in &spaces {
+        space.grant("anna", Role::Editor).unwrap();
+    }
+    // The spaces are looked at in the order of their ids: the first one is the damaged one.
+    let first = spaces.iter().min_by_key(|s| *s.id.as_bytes()).unwrap().name().to_string();
+    let damaged = spaces.iter().find(|s| s.name() == first).unwrap();
+    damaged.bucket.put("name", b"rubbish").unwrap();
+    assert!(matches!(owner.remove_member("anna"), Err(DriveError::Corrupt { .. })), "the damage is said");
+    for space in spaces.iter().filter(|s| s.name() != first) {
+        assert_eq!(space.members().unwrap().len(), 1);
+        assert_eq!(space.stamp().unwrap().0, 2, "{} has a new key", space.name());
+    }
+    denied(anna.space_names());
 }

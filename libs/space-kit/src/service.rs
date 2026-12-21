@@ -27,6 +27,8 @@ pub const JOIN_PREFIX: &str = "azlin-space-join:";
 const JOIN_CODE_MAX: usize = 4096;
 /// The longest name of a member.
 pub const MEMBER_NAME_MAX: usize = 255;
+/// How often making a space starts over while other devices change the account.
+const CREATE_ATTEMPTS: usize = 8;
 /// The most spaces of an account that one device reads.
 pub const SPACES_MAX: usize = 100_000;
 /// The largest package of an invitation: some 250 bytes for each space.
@@ -496,12 +498,9 @@ impl Service {
     pub fn remove_member(&self, name: &str) -> Result<()> {
         let id = self.inner.member_named(name)?;
         self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?;
-        for id_of_space in self.space_ids()? {
-            if let Some(space) = Space::open_id(self, id_of_space)? {
-                space.end_role_of(&id)?;
-            }
-        }
-        self.settle()
+        // The role first, then the key: also where ending the role failed.
+        let ended = self.on_every_space(|space| space.end_role_of(&id));
+        self.settle().and(ended)
     }
 
     /// Takes one device out of the account, by its id, and gives every space it could read a new
@@ -519,12 +518,7 @@ impl Service {
     /// Brings every space this device can open up to date: a key that a device knows which may not
     /// act any more is replaced.
     fn settle(&self) -> Result<()> {
-        for id in self.space_ids()? {
-            if let Some(space) = Space::open_id(self, id)? {
-                space.settle()?;
-            }
-        }
-        Ok(())
+        self.on_every_space(Space::settle)
     }
 
     /// Makes the recovery code of the account. It is shown once and kept nowhere. An account has one
@@ -622,14 +616,34 @@ impl Service {
     /// `NotFound` when there is no such space for this member, `Denied` when it may make none.
     pub fn space(&self, name: &str, create: bool) -> Result<Space> {
         let id = self.inner.me.space_id(name);
-        if let Some(space) = Space::open_id(self, id)? {
-            return Ok(space);
+        let mut last = missing(format!("the space {name}"));
+        for _ in 0..CREATE_ATTEMPTS {
+            if let Some(space) = Space::open_id(self, id)? {
+                return Ok(space);
+            }
+            if !create {
+                return Err(last);
+            }
+            match Space::create(self, id, name) {
+                // Another device made it, or the account changed under it: look again.
+                Err(e @ DriveError::Conflict { .. }) => last = e,
+                other => return other,
+            }
         }
-        if create {
-            Space::create(self, id, name)
-        } else {
-            Err(missing(format!("the space {name}")))
+        Err(last)
+    }
+
+    /// Runs `f` on every space this member has a role in. A space that fails does not keep `f` from the
+    /// others: a removal or a lockdown reaches all it can. The first error is the answer.
+    fn on_every_space(&self, f: impl Fn(&Space) -> Result<()>) -> Result<()> {
+        let mut first = Ok(());
+        for id in self.space_ids()? {
+            let done = Space::open_id(self, id).and_then(|space| space.as_ref().map_or(Ok(()), &f));
+            if first.is_ok() {
+                first = done;
+            }
         }
+        first
     }
 
     /// The names of the spaces this member has a role in, sorted.

@@ -327,7 +327,8 @@ impl Chain {
         Err(conflict("the space (it kept changing)"))
     }
 
-    /// Makes the chain of a new space. `Conflict` when the space is there already.
+    /// Makes the chain of a new space. `Conflict` when the space is there already, and when the people
+    /// changed since the key was sealed to them.
     pub(crate) fn create(
         drive: &dyn Drive,
         people: &mut People,
@@ -335,12 +336,13 @@ impl Chain {
         keys: &SecretKeys,
         what: ChainOp,
     ) -> Result<Chain> {
+        let sealed_for = people.next;
         let mut chain = Chain::empty(space, people.account);
-        chain.append(drive, people, keys, |chain, _| {
-            if chain.next == 0 {
+        chain.append(drive, people, keys, |chain, people| {
+            if chain.next == 0 && people.next == sealed_for {
                 Ok(what.clone())
             } else {
-                Err(conflict("the space (it is there already)"))
+                Err(conflict("the space (it, or the account, changed just now)"))
             }
         })?;
         Ok(chain)
