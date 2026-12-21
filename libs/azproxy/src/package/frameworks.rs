@@ -69,7 +69,8 @@ pub struct Platform {
     pub install_files: &'static [&'static str],
     /// Pages that change the database after an update: only for the holder of a preview link.
     pub upkeep: &'static [&'static str],
-    /// The pages where people sign in or administer: no search engine lists them.
+    /// The pages where people sign in or administer: `[[header]]` rows ask search engines not to list them (the proxy adds a header to its
+    /// own answers; one of the app has it only when the app sets it).
     pub admin: &'static [&'static str],
     /// The paths that take a password, by POST: `[[limit]]` rows are written for them (the proxy does not count them yet).
     pub login: &'static [&'static str],
@@ -346,7 +347,7 @@ pub static SYMFONY: Platform = Platform {
     start: "$_SERVER['APP_RUNTIME_OPTIONS'] = ['disable_dotenv' => true];\n",
     secrets: &["APP_SECRET", "DB_PASSWORD"],
     exclude: &["var/*", "tests/*"],
-    htaccess_known: &["^index\\.php(?:/(.*)|$)"],
+    htaccess_known: &["^index\\.php(?:/(.*)|$)", "="],
     own: &["tests/"],
     memory_mb: 1024,
     ..NOTHING
@@ -543,7 +544,10 @@ static COPY_ENDINGS: [&str; 12] = ["~", ".bak", ".orig", ".save", ".swp", ".swo"
 pub fn stays_here(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(&lower);
-    let copied_script = name.find(".php").is_some_and(|at| matches!(name.as_bytes().get(at + 4), Some(b'.' | b'_' | b'-' | b'~')));
+    // `wp-config.php.old`, `db.php_backup`, `index.php-2019`; a template like `page.php.twig` is none.
+    let copied_script = name.rfind(".php").map(|at| &name[at + 4..]).filter(|rest| rest.starts_with(['.', '_', '-'])).is_some_and(|rest| {
+        rest.bytes().all(|byte| byte.is_ascii_digit() || b"._-".contains(&byte)) || ["old", "bak", "back", "copy", "kopie", "orig", "sav", "tmp", "temp", "alt", "off", "disabled"].iter().any(|word| rest.contains(word))
+    });
     is_env_file(&lower) || copied_script || name == ".htpasswd" || name == ".ds_store" || COPY_ENDINGS.iter().any(|end| name.ends_with(end)) || lower.split('/').any(|part| [".git", ".svn", ".hg", ".bzr", "cvs"].contains(&part))
 }
 

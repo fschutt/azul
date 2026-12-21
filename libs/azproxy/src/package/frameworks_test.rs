@@ -273,6 +273,59 @@ fn only_exact_files_of_a_release_are_its_own() {
 }
 
 #[test]
+fn a_release_in_git_is_packaged_and_a_leaked_env_file_is_not_forgotten() {
+    let value = ["Zq81", "Lm2pXr"].concat();
+    let own = format!("<?php\n$password = '{value}';\n");
+    let codes = |files: &[(&str, &str)]| refusals_of("pkg-in-git", files, true).into_iter().map(|refusal| refusal.code).collect::<Vec<_>>();
+    let wordpress = [("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), ("wp-includes/pass.php", own.as_str()), ("wp-content/plugins/x/vendor/a/key.php", own.as_str())];
+    assert_eq!(codes(&wordpress), Vec::<&str>::new(), "the code of the release is in the history as well");
+    let symfony = |env: &'static str| [("bin/console", "x"), ("composer.json", r#"{"require": {"symfony/framework-bundle": "7.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("public/index.php", "<?php\n"), (".env", env)];
+    assert_eq!(codes(&symfony("APP_ENV=dev\nDATABASE_URL=\"sqlite:///%kernel.project_dir%/data.db\"\n")), Vec::<&str>::new());
+    let mut leaked = symfony("").to_vec();
+    let env = format!("DB_PASSWORD={value}\n");
+    leaked[4].1 = &env;
+    assert_eq!(codes(&leaked), ["pkg-secret"]);
+    // Git ignores it now, and the commit from before has it: it is out in the world.
+    leaked.push((".gitignore", "/.env\n"));
+    assert_eq!(refusals_of("pkg-ignored-now", &leaked, false).len(), 0, "only here");
+    assert_eq!(codes(&leaked), Vec::<&str>::new(), "git never had it");
+    leaked.pop();
+    let repo = fixture("pkg-leaked", &leaked);
+    let git = crate::package::history::tests::git;
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "one"], &["rm", "-q", "--cached", ".env"]] {
+        git(repo.path(), args);
+    }
+    fs::write(repo.path().join(".gitignore"), "/.env\n").unwrap();
+    git(repo.path(), &["add", ".gitignore"]);
+    git(repo.path(), &["commit", "-q", "-m", "two"]);
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, fix_history: false };
+    let outcome = prepare(&request).unwrap();
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret"], "the commit from before has it");
+}
+
+#[test]
+fn the_owners_password_on_the_admin_pages_is_not_dropped() {
+    let htaccess = "AuthType Basic\nAuthName \"x\"\nAuthUserFile /srv/x\nRequire valid-user\n";
+    for (admin, base) in [("wp-admin", [("wp-load.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), ("index.php", "<?php\n")]), ("administrator", [("libraries/src/Version.php", "<?php\n"), ("configuration.php", "<?php\nclass JConfig {}\n"), ("index.php", "<?php\n")])] {
+        let (path, page) = (format!("{admin}/.htaccess"), format!("{admin}/index.php"));
+        let mut files = base.to_vec();
+        files.extend([(path.as_str(), htaccess), (page.as_str(), "<?php\n")]);
+        let refused = refusals_of("pkg-admin-password", &files, false);
+        assert!(!refused.is_empty() && refused.iter().all(|refusal| refusal.code == "pkg-htaccess" && refusal.text.contains(admin)), "{refused:?}");
+    }
+}
+
+#[test]
+fn copies_and_dumps_stay_here_and_templates_go() {
+    for path in ["a/.env.local", "prod.env", "a/b.bak", "x/index.php~", "wp-config.php.old", "db.php_backup", "index.php-2019-01-02", "class.phpmailer.php.1", "sql/dump.SQL", "a/.svn/entries", "a/.htpasswd", "x.php.save", "Kopie/conf.php.kopie"] {
+        assert!(stays_here(path), "{path}");
+    }
+    for path in ["index.php", "class.phpmailer.php", "page.php.twig", "mode.php.js", "environment.php", "img/old.png", "bakery.html", "a.sqlite", ".htaccess", ".well-known/x", "git/readme.txt", "x.phtml", "golden.txt"] {
+        assert!(!stays_here(path), "{path}");
+    }
+}
+
+#[test]
 fn names_of_an_env_file_without_values() {
     assert_eq!(env_names(b"# c\nA=1\nexport B_2=x=y\nbad name=1\nA=2\n=3\nnoequals\n"), ["A", "B_2"]);
 }

@@ -328,7 +328,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             }
             let Some(text) = tree.read(&file.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { continue };
             // The files of a package manager are denied as a whole.
-            if file.path.strip_prefix(&served).is_some_and(|inside| inside.starts_with("vendor/")) {
+            if detection.docroot.is_empty() && file.path.strip_prefix(&served).is_some_and(|inside| inside.starts_with("vendor/")) {
                 continue;
             }
             let Some(inside) = file.path.strip_prefix(&served) else {
