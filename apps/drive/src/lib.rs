@@ -498,7 +498,7 @@ pub(crate) fn write_settings(drive: &LocalDrive, text: &str) -> Result<(), azul_
 
 /// How the entries of the settings' lists are told apart when two windows' versions are merged:
 /// a pinned folder by its drive and folder, a pairing by its drive and folder, a recovery by its
-/// drive, a held share by its key, a saved search by its name, a plain string by itself.
+/// drive, a held share by its key and its split, a saved search by its name, a plain string by itself.
 pub(crate) fn settings_key(path: &str, item: &serde_json::Value) -> Option<String> {
     let text = |field: &str| item.get(field).and_then(serde_json::Value::as_str);
     match path {
@@ -510,7 +510,11 @@ pub(crate) fn settings_key(path: &str, item: &serde_json::Value) -> Option<Strin
         )),
         ".saved_searches" => text("name").map(str::to_string),
         ".recovery.drives" | ".recovery.pending" => text("drive_id").map(str::to_string),
-        ".recovery.held" => text("key_id").map(str::to_string),
+        ".recovery.held" => Some(format!(
+            "{}\u{0}{}",
+            text("key_id")?,
+            text("split").unwrap_or("")
+        )),
         ".indexed_drives" | ".recent_searches" => item.as_str().map(str::to_string),
         _ => None,
     }
