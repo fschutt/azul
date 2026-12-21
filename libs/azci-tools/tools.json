@@ -4344,7 +4344,7 @@
       "patches": [
         {
           "file": "libs/azci-tools/postgresql-wasix/patches/0001-wasix-single-user.patch",
-          "sha384": "f6606256f16f055c0e73133a2dc25fe5c0dc17b351bf77616ebba3ec9069485bad61914ff9a6a46a246d461dd4a5f15d",
+          "sha384": "146b3a773a1fc3fb9c6b66c4eb28e5764909e101a8836934a64b4b990c2267a0bb0e03ad6d21a609decb36421062800e",
           "upstream": "",
           "why": "WASIX has no user database, gives uid 0 and modes of its own, and refuses fsync of a directory; the programs find their files at the prefix of the package"
         }
