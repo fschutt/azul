@@ -3103,6 +3103,7 @@ azworkspace-kept-name-rule = Letters, digits and underscores, not starting with 
 azworkspace-kept-scope = Applies to
 azworkspace-kept-target = Name
 azworkspace-kept-target-ph = Name
+azworkspace-kept-runner-here = This computer
 azworkspace-kept-target-hint-org = The whole organization needs no name.
 azworkspace-kept-target-hint-repo = The repository: a name or owner/name, at most { $max } characters.
 azworkspace-kept-target-hint-env = The environment: one word, for example production, at most { $max } characters.

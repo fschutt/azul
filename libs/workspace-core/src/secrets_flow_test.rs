@@ -604,3 +604,27 @@ fn the_new_caps_of_the_screens_are_realistic_and_not_zero() {
     assert_eq!((limits.store_address_chars, limits.store_token_chars), (2048, 8192));
     assert!(limits.store_token_chars >= 1024, "a Turso token is about 500 characters");
 }
+
+// ---- a secret in a job ----
+
+#[test]
+fn a_secret_says_the_line_that_hands_it_to_a_job() {
+    let line = |scope: Scope, active: bool| job_line("team", active, &SecretInfo { name: "GH_TOKEN".to_string(), scope, version: 1, created_at: 0 });
+    assert_eq!(line(Scope::org(), true), "azci run --secret GH_TOKEN -- 'COMMAND'");
+    assert_eq!(line(Scope::of(ScopeKind::Repo, "me/ci"), true), "azci run --secret GH_TOKEN --repo me/ci -- 'COMMAND'");
+    assert_eq!(line(Scope::of(ScopeKind::Env, "production"), true), "azci run --secret GH_TOKEN --env production -- 'COMMAND'");
+    assert_eq!(line(Scope::of(ScopeKind::Runner, "build-runner-1"), true), "azci run --secret GH_TOKEN --node build-runner-1 -- 'COMMAND'");
+    assert_eq!(line(Scope::of(ScopeKind::Runner, LOCAL_RUNNER), true), "azci run --secret GH_TOKEN -- 'COMMAND'");
+    assert_eq!(line(Scope::org(), false), "azci run --secret GH_TOKEN --store team -- 'COMMAND'");
+}
+
+#[test]
+fn a_secret_is_kept_for_a_runner_under_the_name_its_azci_goes_by() {
+    let ws = sample_with_runners();
+    let targets = ws.runner_targets();
+    assert_eq!(targets.len(), ws.runner_servers().len());
+    let caps = Caps::default();
+    for (name, target) in &targets {
+        assert!(valid_target(ScopeKind::Runner, target, &caps), "{name}: {target}");
+    }
+}
