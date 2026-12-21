@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_databases",
-    "description": "The Databases section of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs, signed in. A database is plugged in from a provider: a name and an address, never a password. With no database the page is the guide's step; the form adds one, the list shows them, a question comes before one leaves the list.",
+    "description": "The Databases section of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs, signed in. A database is plugged in from a provider: a name and an address, never a password. With no database the page is the guide's step; the form adds one, the list shows them, a question comes before one leaves the list. A desktop shows the form and the question as dialogs, windows of their own that a script cannot press: the scenario goes on from them to what pressing their button leaves.",
     "only_on": [
       "linux",
       "windows",
@@ -200,8 +200,8 @@
         "op": "take_screenshot"
       },
       {
-        "op": "click",
-        "selector": "#workspace-database-add-go"
+        "op": "azworkspace_scene",
+        "name": "databases-one"
       },
       {
         "op": "wait_frame"
@@ -340,8 +340,8 @@
         "op": "take_screenshot"
       },
       {
-        "op": "click",
-        "selector": "#workspace-database-remove-go"
+        "op": "azworkspace_scene",
+        "name": "databases-two"
       },
       {
         "op": "wait_frame"

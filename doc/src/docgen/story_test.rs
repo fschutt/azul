@@ -9,11 +9,14 @@ fn map() -> SiteMap {
 #[test]
 fn every_public_product_has_a_line_and_a_card_on_the_pages_of_the_others() {
     let map = map();
-    let public: Vec<&str> = map.products.iter().filter(|p| p.is_public()).map(|p| p.id.as_str()).collect();
-    assert!(public.len() >= 6, "{public:?}");
+    // the product of the front page has no line: the cards stand on its own page
+    let public: Vec<&str> = map.products.iter().filter(|p| p.is_public() && has_line(&p.id)).map(|p| p.id.as_str()).collect();
+    assert!(public.len() >= 4, "{public:?}");
+    assert!(!has_line("workspace"), "the front page's product has a line nobody shows");
     for current in &public {
         let html = section_html(&map, current);
-        assert_eq!(html.matches("<article class=\"feature-card story-card\"").count(), public.len() - 1, "{current}: {html}");
+        let others = public.iter().filter(|o| o != &current).count();
+        assert_eq!(html.matches("<article class=\"feature-card story-card\"").count(), others, "{current}: {html}");
         assert!(!html.contains(&format!("data-story=\"{current}\"")), "{current} has a card on its own page");
         for other in public.iter().filter(|o| o != &current) {
             let line = l10n::plain(&line_key(other));
@@ -49,7 +52,7 @@ fn the_section_does_not_end_with_a_paragraph_that_is_a_link() {
 
 #[test]
 fn a_line_is_one_short_sentence() {
-    for product in &map().products {
+    for product in map().products.iter().filter(|p| has_line(&p.id)) {
         let line = l10n::plain(&line_key(&product.id));
         let words = line.split_whitespace().count();
         assert!((4..=22).contains(&words), "{}: {words} words: {line}", product.id);

@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 286] = [
+pub(crate) static SCENES: [&str; 288] = [
     "overview",
     "servers",
     "server-detail",
@@ -328,7 +328,9 @@ pub(crate) static SCENES: [&str; 286] = [
     "dashboard-drawer",
     "databases-empty",
     "databases-add",
+    "databases-one",
     "databases",
+    "databases-two",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -497,7 +499,9 @@ fn dashboard_scene(ws: &mut Ws, name: &str) {
 
 /// The Databases page of the company of the dashboard, signed in. `databases-empty`: no database yet, so the page is
 /// the guide's row. `databases-add`: the form, with a name and an address typed. `databases`: three databases at a
-/// provider, one per site of the docs' story (the blog, the handbook, the company site). Documentation hosts only.
+/// provider, one per site of the docs' story (the blog, the handbook, the company site). `databases-one`: the form was sent with the
+/// first one. `databases-two`: the third of the three was taken out through its question. A script cannot press a button of a desktop's
+/// dialog (a window of its own), so the desktop scenario steps from the dialog to the state that pressing it leaves. Documentation hosts only.
 fn databases_scene(ws: &mut Ws, name: &str) {
     use crate::ws_databases::{DatabaseSheet, DatabasesAct};
     dashboard_scene(ws, "dashboard");
@@ -509,7 +513,11 @@ fn databases_scene(ws: &mut Ws, name: &str) {
     };
     match name {
         "databases-add" => form(ws, "Blog", "mysql://mysql.db.example.net:3306/blog"),
-        "databases" => {
+        "databases-one" => {
+            form(ws, "Blog", "mysql://mysql.db.example.net:3306/blog");
+            press(ws, Act::Databases(DatabasesAct::Add));
+        }
+        "databases" | "databases-two" => {
             for (name, address) in [
                 ("Blog", "mysql://mysql.db.example.net:3306/blog"),
                 ("Handbook", "libsql://handbook.db.example.net"),
@@ -517,6 +525,12 @@ fn databases_scene(ws: &mut Ws, name: &str) {
             ] {
                 form(ws, name, address);
                 press(ws, Act::Databases(DatabasesAct::Add));
+            }
+            if name == "databases-two" {
+                if let Some(id) = ws.workspace.databases.list.last().map(|d| d.id.clone()) {
+                    press(ws, Act::Databases(DatabasesAct::Sheet(DatabaseSheet::Remove { id: id.clone() })));
+                    press(ws, Act::Databases(DatabasesAct::Remove(id)));
+                }
             }
         }
         _ => {}
@@ -1238,7 +1252,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "login" | "login-returning" | "login-refused" => login_scene(ws, name),
         "login-signed-in" => login_signed_in_scene(ws),
         "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),
-        "databases-empty" | "databases-add" | "databases" => databases_scene(ws, name),
+        "databases-empty" | "databases-add" | "databases-one" | "databases" | "databases-two" => databases_scene(ws, name),
         "empty" => {
             reset(ws, Workspace::default());
             ws.workspace.onboarding.finished = true;
