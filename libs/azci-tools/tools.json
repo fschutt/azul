@@ -3927,6 +3927,85 @@
         ],
         "expect": "v0.11.0 (go1.25.5)"
       }
+    },
+    {
+      "name": "wasix-go",
+      "version": "1.25.5",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "LICENSE and PATENTS of the release, in the package as /goroot/LICENSE and /goroot/PATENTS"
+      },
+      "needed_by": "every Go project: go build, vet and test in the engine; the linters of Go start it. It replaces the row go (icedcoffee/go), which gives exit 0 for a failing test",
+      "why": "Built from the source release with a standard library that starts processes on WASIX. The programs it builds by default are for wasip1 and run in the engine; GOOS=linux GOARCH=amd64 builds native ones (cgo is off). Two go commands at the same time need a GOPATH and a GOCACHE each, since the engine has no file locks. A child status above 78 arrives as 79 (Wasmer 7.6.0).",
+      "get": "build",
+      "go_toolchain": {
+        "tools": [
+          "asm",
+          "buildid",
+          "cgo",
+          "compile",
+          "covdata",
+          "cover",
+          "link",
+          "pack",
+          "preprofile",
+          "test2json",
+          "vet"
+        ]
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/go-wasip1/0002-cmd-go-no-file-locks.patch",
+          "sha384": "48df67e827df617d7c73dd49a5e850fb2b003e1431762c8b2c479bbe2360ddd3080ba8cd3d0d7ee6e5e6ef0c3ffe50f2",
+          "upstream": null,
+          "why": "cmd/go refuses to read go.mod where the system has no file locks (RLock: unsupported operation). On wasip1 a lock is taken as given."
+        }
+      ],
+      "added": [
+        {
+          "file": "libs/azci-tools/go-wasip1/go.env",
+          "sha384": "5899b592a8e376bdf05524bfc4e6e31fd805d7c06b654c760190a69f98bd721bf304d9a08354ba2989e4ec50611c2410",
+          "to": "go.env",
+          "why": "the caches go to /tmp, the folder that a guest can write, and no other toolchain is fetched"
+        }
+      ],
+      "manifest": [
+        "[package]",
+        "name = \"azlin/go\"",
+        "version = \"1.25.5\"",
+        "description = \"Go\"",
+        "license = \"BSD-3-Clause\"",
+        "entrypoint = \"go\"",
+        "",
+        "[fs]",
+        "\"/goroot\" = \"goroot\"",
+        "",
+        "[[module]]",
+        "name = \"go\"",
+        "source = \"goroot/bin/go\"",
+        "",
+        "[[command]]",
+        "name = \"go\"",
+        "module = \"go\"",
+        "runner = \"wasi\"",
+        "",
+        "[[module]]",
+        "name = \"gofmt\"",
+        "source = \"goroot/bin/gofmt\"",
+        "",
+        "[[command]]",
+        "name = \"gofmt\"",
+        "module = \"gofmt\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "go",
+        "gofmt"
+      ],
+      "smoke": {
+        "cases": "go-wasip1/exit-cases.json",
+        "expect": " cases, 0 failed"
+      }
     }
   ]
 }
