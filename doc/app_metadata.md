@@ -7,7 +7,7 @@ Every app keeps two files next to its crate, in the `dir` that `scripts/demo_app
 
 `apps/app_common.toml` holds what all apps share. `scripts/demo_apps.toml` keeps what is about building (`cargo_package`, `platforms`, `e2e`, `mobile_lib`, `needs`, the smoke tests).
 
-There are 29 shipping apps. `libs/forge-ui/app.toml` belongs to the preview window of the Actions page in AzCode; it has `ships = false` and carries only `[app]` and the two pictures of `/ci`.
+There are 27 shipping apps. `apps/code` and `apps/password-manager` have `ships = false`: they are cut from the release (`cut = true` in `scripts/demo_apps.toml`). `libs/forge-ui/app.toml` belongs to the preview window of the Actions page in AzCode; it has `ships = false` and carries only `[app]` and the two pictures of `/ci`.
 
 Each value has a comment. `from code:` names the path where the tree held the value before these files; `new:` marks a value these files introduced. The loader ignores comments.
 
@@ -17,7 +17,7 @@ Each value has a comment. `from code:` names the path where the tree held the va
 |---|---|---|---|
 | `[app]` | `slug` | string | `[a-z0-9]+`, unique; the folder name of the screenshot run and the site page |
 | | `package`, `dir` | string | the package and folder of `scripts/demo_apps.toml` |
-| | `ships` | bool | false only for `forge` |
+| | `ships` | bool | false for `forge` and for an app that is cut from the release |
 | | `platforms` | list | subset of linux, macos, windows, android, ios; at least one desktop and one phone platform |
 | | `bundle_id` | string | `io.azlin.<slug>`; the one string for `CFBundleIdentifier`, `applicationId`, the AppStream id, the Flatpak id, the desktop file name and `AppConfig::with_app_id` |
 | | `homepage` | url | `api.json` `apps.<Package>.web` |

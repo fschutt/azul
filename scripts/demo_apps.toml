@@ -37,6 +37,10 @@
 # link of the release page, no release asset, no cell of the status table (its builds are lines of the QA table) and no entry of the
 # shipped plan: scripts/demo_apps.py load() keeps it in m["qa_app"], apart from m["app"], and the page generator drops it when it reads
 # this file. Phones only (platforms = ["android", "ios"]); `demo_apps.py check` refuses everything else.
+#
+# CUT APPS (`cut = true`): an app that was taken out of the release (AzCode and AzPasswordManager, the owner's decision of 2026-12-21). Its
+# code stays in the workspace, compiles and is tested in rust.yml. No run builds it for a release, no asset or line of the status table names
+# it, and its pages on the site carry `noindex` and no download. `demo_apps.py plan --only` may still name it. Delete the line to ship it.
 
 schema = 1
 
@@ -485,6 +489,7 @@ e2e = true   # the QA variant too: the layout audit and the scripted checks of t
 package = "AzCode"
 cargo_package = "azlin-code"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
+cut = true
 dir = "apps/code"
 description = "a code editor: file tree, tabs, syntax colours, find, git, run tasks, a terminal; on a phone too"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
@@ -666,6 +671,7 @@ uti = "public.plain-text"
 package = "AzPasswordManager"
 cargo_package = "azlin-password-manager"   # the cargo package; `package` stays the identity of the app (binary, asset stem, bundle id)
 status = "demo"
+cut = true
 dir = "apps/password-manager"
 description = "a password manager: encrypted vault files, TOTP and a generator"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
