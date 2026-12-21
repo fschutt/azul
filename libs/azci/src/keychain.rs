@@ -163,6 +163,8 @@ mod absent {
 /// AzWorkspace takes machines out of the network with the owner key. A build without the window has no keyring.
 #[cfg(all(feature = "gui", feature = "mesh"))]
 pub fn machine_keys(dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
+    #[cfg(feature = "test-hooks")]
+    read_test_switches();
     let app = azul_storage_azul::azul_keyring::AppKeyrings::opened_for("an AzCI command");
     match dialogs {
         Dialogs::Allowed => app.user(),
