@@ -1,0 +1,117 @@
+use super::*;
+use crate::{
+    job::{Spec, State},
+    scratch::{Held, Scratch},
+};
+
+fn store(name: &str) -> Held<Store> {
+    let root = Scratch::new(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("runs-view-{name}-{}-{}", std::process::id(), crate::clock::now_ns())),
+    );
+    fs::create_dir_all(root.join("ci")).expect("the folder of the runs");
+    Held::new(Store { root: root.to_path_buf() }, root)
+}
+
+fn job(store: &Store, command: &str, status: Status, log: &str) -> Job {
+    let job = store.create(&Spec { command: command.to_string(), ..Spec::default() }).expect("a job");
+    job.write_state(&State { exit: (status == Status::Failed).then_some(2), started_ms: 1_000, ended_ms: 4_000, ..State::new(status) }).expect("its state");
+    fs::write(job.log_path(), log).expect("its log");
+    job
+}
+
+fn new_run(store: &Store) -> (Code, std::path::PathBuf) {
+    let (code, dir) = ci_run::new_run(store).expect("a run");
+    fs::write(dir.join("run.pid"), "1").expect("its process");
+    (code, dir)
+}
+
+#[test]
+fn a_run_that_goes_shows_the_jobs_that_run_ended_and_wait() {
+    let store = store("going");
+    let (code, dir) = new_run(&store);
+    note_run(&dir, "ci:push", Path::new("/src/shop"), Some("main"), &["build", "test (linux)", "deploy"]);
+    let built = job(&store, "build", Status::Passed, "ok\n");
+    let testing = job(&store, "test", Status::Running, "running 3 tests\n");
+    testing.beat();
+    fs::write(dir.join("build.code"), built.code.to_string()).unwrap();
+    fs::write(dir.join(format!("{}.code", ci_run::slug("test (linux)"))), testing.code.to_string()).unwrap();
+
+    let rows = runs(&store, 20);
+    assert_eq!(rows.len(), 1, "the jobs of the run stand in it, not beside it: {rows:?}");
+    let run = &rows[0];
+    assert_eq!((run.code.as_str(), run.title.as_str(), run.repository.as_str(), run.branch.as_str()), (code.to_string().as_str(), "ci:push", "shop", "main"));
+    assert_eq!(run.standing, Standing::Running);
+    let jobs: Vec<(&str, Standing)> = run.jobs.iter().map(|j| (j.name.as_str(), j.standing)).collect();
+    assert_eq!(jobs, [("build", Standing::Passed), ("test (linux)", Standing::Running), ("deploy", Standing::Waiting)]);
+    assert_eq!(run.jobs[2].code, None);
+}
+
+#[test]
+fn a_run_that_ended_is_read_from_its_summary() {
+    let store = store("ended");
+    let (_, dir) = new_run(&store);
+    let failed = job(&store, "test", Status::Failed, "boom\n");
+    let summary = json!({"v": 1, "event": "ci:push", "seconds": 42, "jobs": [
+        {"id": "build", "state": "unchanged", "seconds": 0, "job": null, "node": "here", "reason": ""},
+        {"id": "test", "state": "failed", "seconds": 40, "job": failed.code.to_string(), "node": "build-1", "reason": "step 3 cargo\u{1b}[31m test\nfailed"},
+        {"id": "publish", "state": "skipped", "seconds": 0, "job": "../../etc", "node": "", "reason": "it publishes"},
+    ]});
+    fs::write(dir.join("run.json"), summary.to_string()).unwrap();
+    let run = runs(&store, 20).remove(0);
+    assert_eq!((run.standing, run.seconds, run.title.as_str()), (Standing::Failed, 42, "ci:push"));
+    assert_eq!(run.jobs[0], JobRow { name: "build".into(), standing: Standing::Unchanged, code: None, node: String::new(), seconds: 0, reason: String::new() });
+    assert_eq!((run.jobs[1].node.as_str(), run.jobs[1].reason.as_str()), ("build-1", "step 3 cargo test failed"), "plain text on one line");
+    assert_eq!((run.jobs[2].standing, run.jobs[2].code.as_deref()), (Standing::Skipped, None), "a code that is none is no path");
+}
+
+#[test]
+fn a_cancelled_run_and_a_run_whose_process_is_gone_say_so() {
+    let store = store("gone");
+    let (_, dir) = new_run(&store);
+    fs::write(dir.join("cancelled"), "").unwrap();
+    assert_eq!(runs(&store, 20)[0].standing, Standing::Cancelled);
+    fs::remove_file(dir.join("cancelled")).unwrap();
+    let now = SystemTime::now();
+    let look = |later: u64| ci_run_row(&store, Code::from_value(1).unwrap(), &dir, now, now + Duration::from_secs(later)).standing;
+    assert_eq!(look(1), Standing::Running);
+    assert_eq!(look(3600), Standing::Lost, "nothing changed for an hour");
+}
+
+#[test]
+fn one_command_is_a_run_of_one_job_and_the_guests_of_steps_are_no_runs() {
+    let store = store("command");
+    let guest = job(&store, "sh step-1.sh", Status::Failed, "the step\n");
+    let whole = job(&store, "job test", Status::Failed, "");
+    let line = |number, state: &str, code| follow::StepLine { number, state: state.to_string(), ms: 1200, exit: None, job: code, label: format!("step {number}") };
+    follow::append_step(&whole, &line(1, "failed", Some(guest.code))).unwrap();
+    follow::append_step(&whole, &line(2, "not run", None)).unwrap();
+    let rows = runs(&store, 20);
+    assert_eq!(rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["job test"]);
+    assert_eq!((rows[0].jobs.len(), rows[0].jobs[0].reason.as_str(), rows[0].seconds), (1, "exit 2", 3));
+    let steps = steps(&store, &whole.code.to_string());
+    assert_eq!(steps.iter().map(|s| (s.number, s.standing)).collect::<Vec<_>>(), [(1, Standing::Failed), (2, Standing::Blocked)]);
+    assert_eq!(log(&store, steps[0].code.as_deref().unwrap(), 100).unwrap(), "the step\n");
+}
+
+#[test]
+fn a_look_and_a_log_are_capped_and_a_name_that_is_no_code_is_refused() {
+    let store = store("caps");
+    for i in 0..6 {
+        job(&store, &format!("command {i}"), Status::Passed, "0123456789");
+    }
+    assert_eq!(runs(&store, 4).len(), 4);
+    let code = runs(&store, 1)[0].code.clone();
+    assert_eq!(log(&store, &code, 4).unwrap(), "6789");
+    for odd in ["", "../ci", "no-such-code"] {
+        assert!(log(&store, odd, 10).is_err() && stop(&store, odd).is_err() && steps(&store, odd).is_empty(), "{odd}");
+    }
+}
+
+#[test]
+fn a_log_that_was_removed_says_why() {
+    let store = store("removed");
+    let job = job(&store, "x", Status::Passed, "text");
+    job.remove_log("older than 30 days").unwrap();
+    let why = log(&store, &job.code.to_string(), 10).unwrap_err();
+    assert!(why.contains("older than 30 days"), "{why}");
+}

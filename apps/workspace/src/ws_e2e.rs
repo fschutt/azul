@@ -159,6 +159,7 @@ pub(crate) static SCENES: [&str; 288] = [
     "runners-empty",
     "runners-limited",
     "runner-detail",
+    "runs",
     "secrets",
     "agents",
     "compute",
@@ -416,6 +417,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.mover = crate::ws_move_dns::MoveUi::default();
     ws.buy = crate::ws_buy::BuyUi::default();
     ws.secrets_ui = crate::ws_secrets::SecretsUi::default();
+    ws.runs_ui = crate::ws_runs::RunsUi::default();
     ws.programs_ui = crate::ws_programs::ProgramsUi::default();
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
     ws.databases_ui = crate::ws_databases::DatabasesUi::default();
@@ -1396,6 +1398,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_move_dns::add_state(&mut state, ws);
     crate::ws_e2e_buy::add_state(&mut state, ws);
     crate::ws_secrets::add_state(&mut state, ws);
+    crate::ws_runs::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }

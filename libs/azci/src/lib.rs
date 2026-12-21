@@ -120,6 +120,7 @@ mod replicate_schema;
 mod runner;
 mod runtime;
 mod safe_tar;
+pub mod runs_view;
 pub mod rustc_cache;
 mod rustc_flags;
 mod rustc_measure;
