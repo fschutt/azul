@@ -243,11 +243,11 @@ fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
 /// Finding 16 of the usability review: a path is picked in the dialog of the system, and typed only by who wants to.
 #[test]
 fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
-    use crate::ws_actions::Pick;
+    use crate::ws_actions::PathKind;
     let (_dir, mut ws) = empty();
     let field = Field::Databases(DatabaseField::CaFile);
-    let effects = reduce(&mut ws, Act::Browse(field.clone(), Pick::File));
-    assert_eq!((effects, ws.browsing.clone()), (vec![Effect::Browse(Pick::File)], Some(field)));
+    let effects = reduce(&mut ws, Act::Browse(field.clone(), PathKind::File));
+    assert_eq!((effects, ws.browsing.clone()), (vec![Effect::Browse(PathKind::File)], Some(field)));
 }
 
 /// Finding 20 of the usability review, in the window: a wrong address is corrected in the form of the server, and the new one is asked

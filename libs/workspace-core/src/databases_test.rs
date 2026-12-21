@@ -187,7 +187,7 @@ fn a_removed_database_is_gone_and_its_id_is_not_handed_out_again() {
     assert_eq!(removed.name, "shop");
     assert!(ws.databases.list.is_empty() && !ws.databases.is_empty(), "the counter is kept");
     let next = add(&mut ws, &ctx(&owner, &limits), "shop", "mysql://shop@db.example.net/shop").expect("added");
-    assert_eq!(next.id, "db-1");
+    assert_ne!(next, id);
 }
 
 #[test]

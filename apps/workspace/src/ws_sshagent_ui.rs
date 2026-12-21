@@ -226,7 +226,7 @@ fn move_sheet(ws: &Ws, app: &RefAny) -> Dom {
             rows.push(heading(&t("azworkspace-keymove-backup-title")));
             let pick = moving.pick;
             let mut chips = vec![
-                chip(app, &t("azworkspace-keymove-backup-file"), "workspace-move-pick-file", act(AgentAct::MovePick(BackupPick::File)), pick == Some(BackupPick::File)),
+                chip(app, &t("azworkspace-keymove-backup-file"), "workspace-move-pick-file", act(AgentAct::MovePick(BackupPathKind::File)), pick == Some(BackupPathKind::File)),
             ];
             if moving.paper.is_some() {
                 chips.push(chip(app, &t("azworkspace-keymove-backup-paper"), "workspace-move-pick-paper", act(AgentAct::MovePick(BackupPick::Paper)), pick == Some(BackupPick::Paper)));
@@ -234,7 +234,7 @@ fn move_sheet(ws: &Ws, app: &RefAny) -> Dom {
             chips.push(chip(app, &t("azworkspace-keymove-backup-own"), "workspace-move-pick-own", act(AgentAct::MovePick(BackupPick::Own)), pick == Some(BackupPick::Own)));
             rows.push(controls(chips));
             match pick {
-                Some(BackupPick::File) => {
+                Some(BackupPathKind::File) => {
                     rows.push(field(app, Field::Ssh(SshField::BackupPath), &drafts.backup_path, "azworkspace-keymove-backup-path", "azworkspace-keymove-backup-path-placeholder", "workspace-move-backup-path", "gap: 3px;"));
                     rows.push(secret_field(app, Field::Ssh(SshField::BackupPass), &drafts.backup_pass, "azworkspace-keymove-backup-pass", "azworkspace-keymove-backup-pass-placeholder", "workspace-move-backup-pass", "gap: 3px;"));
                     rows.push(secret_field(app, Field::Ssh(SshField::BackupAgain), &drafts.backup_again, "azworkspace-keymove-backup-again", "azworkspace-keymove-backup-pass-placeholder", "workspace-move-backup-again", "gap: 3px;"));

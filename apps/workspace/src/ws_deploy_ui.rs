@@ -24,7 +24,7 @@ use azworkspace_core::{
 use crate::{
     screen::Facts,
     ws::Field,
-    ws_actions::{Act, Pick},
+    ws_actions::{Act, PathKind},
     ws_cli,
     ws_deploy::{commands, default_version, why_not, why_not_roll_back, DeployAct, DeployField, DeploySheet, DeployUi, SourceKind, MINUTE_CHOICES},
     ws_domains::ago,
@@ -221,7 +221,7 @@ fn deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: 
     let mut rows = vec![muted(&t_args("azworkspace-pages-deploy-to", &[("page", Arg::from(found.name.as_str())), ("networks", Arg::from(served_by(model, found)))]))];
     rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", sources));
     rows.extend(said_words(f.notice));
-    let pick = if st.source == SourceKind::Folder { Pick::Folder } else { Pick::File };
+    let pick = if st.source == SourceKind::Folder { PathKind::Folder } else { PathKind::File };
     rows.push(path_field(app, key(DeployField::Path), &st.drafts.path, label, ph, "workspace-deploy-path", pick));
     if found.versions.is_empty() {
         rows.push(muted(&t("azworkspace-pages-deploy-first")).with_id("workspace-deploy-first"));

@@ -13,7 +13,7 @@ use azworkspace_core::checks::Level;
 
 use crate::{
     ws::{Field, Ws},
-    ws_actions::Pick,
+    ws_actions::PathKind,
     ws_drive::{act, all_done, steps_of, DriveAct, DriveField, DriveSheet},
     ws_group_sheets::said,
     ws_groups_ui::gbutton,
@@ -45,7 +45,7 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     if let Some(short) = ws.workspace.drive.key_short() {
         rows.push(muted(&t_args("azworkspace-drive-key-kept", &[("key", Arg::from(short.as_str()))])).with_id("workspace-drive-key-kept"));
     }
-    rows.push(path_field(app, Field::Drive(DriveField::Folder), &drafts.folder, "azworkspace-drive-folder", "azworkspace-drive-folder-placeholder", "workspace-drive-folder", Pick::Folder));
+    rows.push(path_field(app, Field::Drive(DriveField::Folder), &drafts.folder, "azworkspace-drive-folder", "azworkspace-drive-folder-placeholder", "workspace-drive-folder", PathKind::Folder));
     rows.push(muted(&t("azworkspace-drive-folder-note")));
     rows.push(foot(app, primary(app, "azworkspace-drive-save", "workspace-drive-save", act(DriveAct::Save))));
     rows

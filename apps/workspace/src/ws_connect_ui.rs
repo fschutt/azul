@@ -19,7 +19,7 @@ use azworkspace_core::{
 use crate::{
     screen::Facts,
     ws::Field,
-    ws_actions::{Act, Pick},
+    ws_actions::{Act, PathKind},
     ws_connect::{dc_offered, index, manual, serve_of, served, targets, ConnectAct, ConnectField, ConnectSheet, ConnectUi, Row, Target},
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton},
@@ -237,7 +237,7 @@ fn target(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, page: 
             rows.push(muted(&warning).with_id("workspace-connect-dc-warning"));
         }
     }
-    rows.push(ws_look::path_field(app, key(ConnectField::Source), &st.drafts.source, "azworkspace-pageconnect-source", "azworkspace-pageconnect-source-placeholder", "workspace-connect-source", Pick::File));
+    rows.push(ws_look::path_field(app, key(ConnectField::Source), &st.drafts.source, "azworkspace-pageconnect-source", "azworkspace-pageconnect-source-placeholder", "workspace-connect-source", PathKind::File));
     let back = button(app, "azworkspace-pageconnect-back", "workspace-connect-back", act(ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() })));
     let ready = st.target.is_some() && !st.drafts.source.trim().is_empty();
     let start = if ready {

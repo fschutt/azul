@@ -21,7 +21,7 @@ use azworkspace_core::{
 use crate::{
     screen::Facts,
     ws::Field,
-    ws_actions::{Act, Pick},
+    ws_actions::{Act, PathKind},
     ws_databases::{DatabaseField, DatabaseSheet, DatabasesAct, DatabasesUi, TlsPick},
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
@@ -219,7 +219,7 @@ fn form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, saved:
         TlsPick::Ca => {
             let kept = saved.is_some_and(|db| matches!(db.tls, DbTls::Ca(_)));
             let hint = if kept { "azworkspace-databases-ca-keep-ph" } else { "azworkspace-databases-ca-ph" };
-            rows.push(path_field(app, key(DatabaseField::CaFile), &st.drafts.ca_file, "azworkspace-databases-ca", hint, "workspace-database-ca", Pick::File));
+            rows.push(path_field(app, key(DatabaseField::CaFile), &st.drafts.ca_file, "azworkspace-databases-ca", hint, "workspace-database-ca", PathKind::File));
         }
         TlsPick::Plain => rows.push(plain(&t("azworkspace-databases-tls-plain-warning")).with_id("workspace-database-tls-warning")),
     }

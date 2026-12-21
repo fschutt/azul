@@ -40,7 +40,7 @@ pub(crate) enum Act {
     CheckNow,
     CloseSheet,
     /// "Browse" of a path field: the dialog of the system fills it.
-    Browse(Field, Pick),
+    Browse(Field, PathKind),
     /// Something that cannot be taken back: the question about it is opened first ([`crate::ws_question`]).
     Ask(Box<Act>),
     /// The person said yes to the question.
@@ -226,7 +226,7 @@ pub(crate) enum Act {
 
 /// What the dialog of a path field looks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pick {
+pub(crate) enum PathKind {
     File,
     Folder,
 }
@@ -258,7 +258,7 @@ pub(crate) enum Effect {
     /// The file dialog of the system, for a `.sdt` file.
     PickSdt,
     /// The file or the folder dialog of the system, for the field in [`Ws::browsing`].
-    Browse(Pick),
+    Browse(PathKind),
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -1266,8 +1266,8 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 let title = azul_appkit::l10n::label("azworkspace-browse");
                 let none = azul::option::OptionString::None;
                 let _request = match pick {
-                    Pick::File => azul::dialog::FileDialog::open_file(title, none, azul::option::OptionFileTypeList::None, handle.clone(), on_browsed),
-                    Pick::Folder => azul::dialog::FileDialog::open_directory(title, none, handle.clone(), on_browsed),
+                    PathKind::File => azul::dialog::FileDialog::open_file(title, none, azul::option::OptionFileTypeList::None, handle.clone(), on_browsed),
+                    PathKind::Folder => azul::dialog::FileDialog::open_directory(title, none, handle.clone(), on_browsed),
                 };
             }
             Effect::PickFolder => {
