@@ -410,7 +410,7 @@ struct FieldRef {
 }
 
 fn input(app: &RefAny, field: Field, text: &str, placeholder: &str, id: Option<AzString>) -> Dom {
-    let dom = TextInput::create()
+    let box_of = TextInput::create()
         .with_text(AzString::from(text))
         .with_placeholder(azul_appkit::l10n::label(placeholder))
         .with_on_text_input(
@@ -419,8 +419,18 @@ fn input(app: &RefAny, field: Field, text: &str, placeholder: &str, id: Option<A
                 field,
             }),
             on_field as TextInputOnTextInputCallbackType,
-        )
-        .dom();
+        );
+    // Enter goes on where a page has one thing to type; the page of the three contacts waits for
+    // its button.
+    let press = match field {
+        Field::Paste => Some(on_paste as ButtonOnClickCallbackType),
+        Field::Share(_) => Some(on_recover as ButtonOnClickCallbackType),
+        Field::Code | Field::Name(_) | Field::Key(_) => None,
+    };
+    let dom = match press {
+        Some(press) => crate::ui_dialogs::enter_presses(box_of, app.clone(), press).dom(),
+        None => box_of.dom(),
+    };
     match id {
         Some(id) => dom.with_id(id),
         None => dom,

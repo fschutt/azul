@@ -851,10 +851,15 @@ pub(crate) fn strip(s: &DriveState, app: &RefAny) -> Option<Dom> {
                 .with_css("margin-right: 8px; color: system:text;"),
         )
         .with_child(
-            TextInput::create()
-                .with_text(AzString::from(shown))
-                .with_on_text_input(app.clone(), on_name_typed as TextInputOnTextInputCallbackType)
-                .with_accessibility_name(label("azdrive-pick-file-name"))
+            // Enter in the name saves (or opens) it, as in every file dialog.
+            crate::ui_dialogs::enter_presses(
+                TextInput::create()
+                    .with_text(AzString::from(shown))
+                    .with_on_text_input(app.clone(), on_name_typed as TextInputOnTextInputCallbackType)
+                    .with_accessibility_name(label("azdrive-pick-file-name")),
+                app.clone(),
+                on_ok,
+            )
                 .dom()
                 .with_id(ids::PICK_NAME)
                 .with_css("flex-grow: 1; min-width: 120px;"),
