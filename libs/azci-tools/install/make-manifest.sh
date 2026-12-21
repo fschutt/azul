@@ -10,7 +10,8 @@
 #                publish a NEW manifest with a higher serial that points at the older program.
 #   NEXT         the text of the last line the install script prints: the next command for the user
 #   SECRET_FILE  the secret key of azlin_sign keygen (the release key is the owner's: a test uses a key
-#                of its own and throws it away)
+#                of its own and throws it away). - writes the manifest without a signature: the holder of the release key signs
+#                the file OUT_DIR/PROGRAM/manifest into OUT_DIR/PROGRAM/manifest.sig as the last step (release.sh). AZLIN_SIGN is not needed then.
 #   PLATFORM[@LEVEL]=FILE  the program for that platform (x86_64-linux, aarch64-linux, x86_64-macos,
 #                aarch64-macos, x86_64-windows, aarch64-windows; server-x86_64-linux and server-aarch64-linux for the
 #                program of azproxy that `azproxy install` copies to a server, no LEVEL); it is copied to
@@ -68,8 +69,10 @@ case "$FORMAT" in
   *) die "AZLIN_MANIFEST_FORMAT is 1 or 2, not '$FORMAT'" ;;
 esac
 
-[ -n "$SIGN" ] && [ -x "$SIGN" ] || die "AZLIN_SIGN must name the azlin_sign program"
-[ -f "$SECRET_FILE" ] || die "no secret key file: $SECRET_FILE"
+if [ "$SECRET_FILE" != - ]; then
+  [ -n "$SIGN" ] && [ -x "$SIGN" ] || die "AZLIN_SIGN must name the azlin_sign program"
+  [ -f "$SECRET_FILE" ] || die "no secret key file: $SECRET_FILE"
+fi
 case "$PROGRAM" in
   '' | *[!a-z0-9-]*) die "the program name '$PROGRAM' is not a name of a program" ;;
 esac
@@ -148,5 +151,9 @@ for entry in "$@"; do
   printf 'file %s %s %s %s%s\n' "$platform" "$name" "$(sha256_of "$DIR/$name")" "$size" "${level:+ $level}" >> "$MANIFEST"
 done
 
+if [ "$SECRET_FILE" = - ]; then
+  printf 'make-manifest.sh: wrote %s, NOT SIGNED\n' "$MANIFEST"
+  exit 0
+fi
 "$SIGN" sign "$SECRET_FILE" "$MANIFEST" "$DIR/manifest.sig"
 printf 'make-manifest.sh: wrote %s and %s\n' "$MANIFEST" "$DIR/manifest.sig"
