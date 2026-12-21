@@ -840,6 +840,30 @@ impl DataTableView {
         self.set_sort(DataTableSortKeyVec::from_const_slice(&[]));
     }
 
+    /// The number filters as a user whose decimal mark is `mark` typed them: a filter edit does not
+    /// know the window's language, its delivery does.
+    pub(crate) fn read_number_filters_with(&mut self, columns: &[DataTableColumn], mark: char) {
+        let filters: Vec<DataTableFilter> = self
+            .filters
+            .as_slice()
+            .iter()
+            .map(|f| {
+                let kind = columns.get(f.column as usize).map(|c| c.sort_kind);
+                if kind == Some(DataTableSortKind::Number) {
+                    DataTableFilter::parse_with_mark(
+                        f.column,
+                        DataTableSortKind::Number,
+                        f.text.clone(),
+                        mark,
+                    )
+                } else {
+                    f.clone()
+                }
+            })
+            .collect();
+        self.filters = DataTableFilterVec::from_vec(filters);
+    }
+
     /// The filter of `column` (a column of kind `kind`) is `text`; an empty
     /// text removes it. The order follows (see the module).
     pub fn set_filter(&mut self, column: u32, kind: DataTableSortKind, text: AzString) {
@@ -960,6 +984,16 @@ impl DataTableFilter {
     /// A new `DataTableFilter` instance initialized via `parse` (for example `DataTableFilter::parse(...)`).
     #[must_use]
     pub fn parse(column: u32, kind: DataTableSortKind, text: AzString) -> Self {
+        Self::parse_with_mark(column, kind, text, '.')
+    }
+
+    /// [`Self::parse`] for a user whose decimal mark is `mark` (`.` or `,`).
+    pub(crate) fn parse_with_mark(
+        column: u32,
+        kind: DataTableSortKind,
+        text: AzString,
+        mark: char,
+    ) -> Self {
         let typed = String::from(text.as_str().trim());
         let mut filter = Self {
             text,
@@ -977,7 +1011,7 @@ impl DataTableFilter {
                 }
                 None
             }
-            DataTableSortKind::Number => number_bounds(&typed),
+            DataTableSortKind::Number => number_bounds(&typed, mark),
             DataTableSortKind::Date => date_bounds(&typed),
         };
         if let Some(b) = bounds {
@@ -1061,15 +1095,31 @@ pub(crate) fn fold(text: &str) -> String {
     text.to_lowercase()
 }
 
-/// A typed number: `1,234.5`, `-3`, `12 %`. Returns the number and how
-/// many decimals were typed.
-fn typed_number(text: &str) -> Option<(f64, i32)> {
-    let cleaned: String = text
+/// A typed number (`1,234.5`, `-3`, `12 %`) of a user whose decimal mark is `mark`, `.` or `,`; the
+/// other of the two groups thousands. Returns the number and how many decimals were typed.
+///
+/// A mark that cannot group where it stands (`2.50` typed by a German) is the decimal mark after
+/// all: the reading as two hundred and fifty has no reader.
+fn typed_number(text: &str, mark: char) -> Option<(f64, i32)> {
+    let typed: String = text
         .trim()
         .trim_end_matches('%')
         .chars()
-        .filter(|c| *c != ',' && !c.is_whitespace())
+        // Swiss and French thousands
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '\u{2019}'))
         .collect();
+    let group = if mark == ',' { '.' } else { ',' };
+    let groups = !typed.contains(group) || {
+        let whole = typed.split_once(mark).map_or(typed.as_str(), |(whole, _)| whole);
+        whole.split(group).skip(1).all(|part| part.len() == 3)
+            && whole.matches(group).count() == typed.matches(group).count()
+    };
+    let (mark, group) = if groups || typed.contains(mark) || typed.matches(group).count() > 1 {
+        (mark, group)
+    } else {
+        (group, mark)
+    };
+    let cleaned = typed.replace(group, "").replace(mark, ".");
     if cleaned.is_empty() {
         return None;
     }
@@ -1086,32 +1136,32 @@ fn typed_number(text: &str) -> Option<(f64, i32)> {
 /// A Number column's filter: `a..b` (either end may be left out), `>a`,
 /// `>=a`, `<a`, `<=a`, `=a` or `a` (what shows as `a`: within half a unit
 /// of its last typed decimal).
-fn number_bounds(typed: &str) -> Option<Bounds> {
+fn number_bounds(typed: &str, mark: char) -> Option<Bounds> {
     let t = typed.trim();
     if let Some((lo, hi)) = t.split_once("..") {
         let mut b = Bounds::open(DataTableFilterOp::Range);
         if !lo.trim().is_empty() {
-            b.min = typed_number(lo)?.0;
+            b.min = typed_number(lo, mark)?.0;
         }
         if !hi.trim().is_empty() {
-            b.max = typed_number(hi)?.0;
+            b.max = typed_number(hi, mark)?.0;
         }
         return Some(b);
     }
     let mut b = Bounds::open(DataTableFilterOp::Range);
     if let Some(rest) = t.strip_prefix(">=") {
-        b.min = typed_number(rest)?.0;
+        b.min = typed_number(rest, mark)?.0;
     } else if let Some(rest) = t.strip_prefix("<=") {
-        b.max = typed_number(rest)?.0;
+        b.max = typed_number(rest, mark)?.0;
     } else if let Some(rest) = t.strip_prefix('>') {
-        b.min = typed_number(rest)?.0;
+        b.min = typed_number(rest, mark)?.0;
         b.min_inclusive = false;
     } else if let Some(rest) = t.strip_prefix('<') {
-        b.max = typed_number(rest)?.0;
+        b.max = typed_number(rest, mark)?.0;
         b.max_inclusive = false;
     } else {
         let rest = t.strip_prefix('=').unwrap_or(t);
-        let (value, decimals) = typed_number(rest)?;
+        let (value, decimals) = typed_number(rest, mark)?;
         let half = 0.5 * 10f64.powi(-decimals);
         b = Bounds {
             min: value - half,
@@ -5161,6 +5211,12 @@ fn deliver(data: &mut RefAny, t: &DataTable, mut info: CallbackInfo, mut event: 
     // The note of a cut copy lasts until the next action of the table.
     if event.kind != DataTableEventKind::Copy {
         event.view.forget_cut_copy();
+    }
+    if event.kind == DataTableEventKind::Filter {
+        let language = info.get_layout_window().active_language();
+        let locale = crate::widgets::money_input::MoneyLocale::from_tag(language.id);
+        let mark = if locale.decimal_separator == ',' as u32 { ',' } else { '.' };
+        event.view.read_number_filters_with(t.columns.as_slice(), mark);
     }
     if event.view.is_sorting()
         && matches!(event.kind, DataTableEventKind::Sort | DataTableEventKind::Filter)

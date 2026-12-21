@@ -214,6 +214,38 @@ fn a_typed_filter_reads_as_contains_equals_or_a_range() {
     assert!(f.reads_text(DataTableSortKind::Number));
 }
 
+/// A German types `>2,50` and means two and a half; the comma was dropped and the filter read 250.
+#[test]
+fn a_number_filter_reads_the_decimal_mark_of_the_language() {
+    let number = |s: &str, mark: char| {
+        DataTableFilter::parse_with_mark(1, DataTableSortKind::Number, AzString::from(s), mark)
+    };
+    let f = number(">2,50", ',');
+    assert!(f.admits(2.51) && !f.admits(2.5) && f.admits(3.0));
+    let f = number("1.250,5", ',');
+    assert!(f.admits(1250.5) && !f.admits(1250.6));
+    let f = number(">=1.250", ',');
+    assert!(f.admits(1250.0) && !f.admits(1249.0), "a point before three digits groups");
+    let f = number(">=1.250.000", ',');
+    assert!(f.admits(1.25e6) && !f.admits(1.2e6));
+    // the habit of the other language, where it can only mean one thing
+    let f = number("<2.50", ',');
+    assert!(f.admits(2.4) && !f.admits(2.6));
+    let f = number("<2,5", '.');
+    assert!(f.admits(2.4) && !f.admits(2.6));
+    let f = number(">1\u{2019}250.5", '.');
+    assert!(f.admits(1251.0) && !f.admits(1250.0), "Swiss thousands");
+
+    let mut view = DataTableView::create();
+    view.set_filter(1, DataTableSortKind::Number, AzString::from(">2,50"));
+    view.set_filter(3, DataTableSortKind::Text, AzString::from("2,50"));
+    view.read_number_filters_with(small().columns.as_slice(), ',');
+    let f = &view.filters.as_slice()[0];
+    assert!(f.admits(3.0) && !f.admits(2.0));
+    assert_eq!(view.filter_text(1).as_str(), ">2,50", "the text stays as typed");
+    assert_eq!(view.filters.len(), 2);
+}
+
 #[test]
 fn a_date_filter_names_a_year_a_month_or_a_day() {
     assert_eq!(days_from_civil(1970, 1, 1), 0);
