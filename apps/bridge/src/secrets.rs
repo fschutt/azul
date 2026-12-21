@@ -12,7 +12,8 @@
 //!   build without libazul (the CI, a server without a desktop session).
 //!
 //! The drive's own session (its credentials and rotating drive token) stays in the state
-//! folder's secrets file: azlin-cloud-kit's device account keeps it there.
+//! folder's secrets file: azlin-cloud-kit's device account keeps it there. With the OS keyring it is sealed
+//! with a key that is in the keyring (`azcloud_kit::sealing`).
 
 use std::sync::Arc;
 
