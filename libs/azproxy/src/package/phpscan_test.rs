@@ -147,3 +147,18 @@ fn hostile_text_never_panics() {
         let _ = called(&lexed);
     }
 }
+
+#[test]
+fn the_full_lexer_gives_every_operator_and_the_code_inside_strings() {
+    let text = "<?php $a = &$b & !$c <> \"x {$r[\"k\"]} y {$s{0}}\" . <<<T\n{$t['a']} \\{$u}\nT;\n";
+    let lexed = lex_full(text.as_bytes(), true);
+    let ops: Vec<&str> = lexed.tokens.iter().filter_map(|token| if let Tok::Op(op) = token.tok { Some(op) } else { None }).collect();
+    assert_eq!(ops, ["=", "&", "&", "!", "<>", ".", ";"]);
+    let inner: Vec<&str> = lexed.inner.iter().map(|&(from, to)| &text[from..to]).collect();
+    assert_eq!(inner, ["$r[\"k\"]", "$s{0}", "$t['a']"]);
+    assert_eq!(lex_code(b"$s{0}").tokens.len(), 4);
+    assert_eq!(lex_full(b"<?php $a <=> $b ?->c ... $d ?? $e;", false).tokens.iter().filter(|token| matches!(token.tok, Tok::Op(_))).count(), 5);
+    // A string that ends inside its code is no panic, and the plain lexer reads the quotes inside the braces too.
+    assert_eq!(lex_full(b"<?php $a = \"{$b[\"", false).inner.len(), 0);
+    assert_eq!(lex(b"<?php f(\"{$b[\"k\"]}\", 1);", false).tokens.len(), 8);
+}

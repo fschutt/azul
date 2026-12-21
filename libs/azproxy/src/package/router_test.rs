@@ -79,6 +79,7 @@ fn build(what: &str, files: &[(&str, &str)]) -> (Outcome, impl Sized) {
         history: false,
         private_dir: None,
         filter_repo: false,
+        lenient: false,
         fix_history: false,
     };
     let outcome = prepare(&request).unwrap();
