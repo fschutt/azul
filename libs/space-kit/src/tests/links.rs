@@ -100,6 +100,8 @@ fn a_revoked_link_is_over_at_once_and_a_key_change_leaves_the_others() {
 
     let anna = lab.member("anna");
     lab.space.grant("anna", Role::Editor).unwrap();
+    // A record that somebody damaged keeps nobody from being removed.
+    std::fs::write(lab.dir.path().join("links/abcdefghijkl.json"), b"{ rubbish").unwrap();
     let hers = anna.space("books", false).unwrap().create_link("private.txt", &LinkSettings::default()).unwrap();
     lab.space.revoke("anna").unwrap();
     refused(lab.open(&hers, &anyone()));

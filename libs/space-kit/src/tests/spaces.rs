@@ -69,6 +69,21 @@ fn an_uploader_adds_files_and_reads_none() {
     assert_eq!(mine.get("in/scan.pdf").unwrap(), b"mine");
     assert_eq!(mine.get("in/scan (2).pdf").unwrap(), b"hers");
 
+    // Paths that cannot be a file here, and a box of rubbish, stop nobody.
+    for path in [".azlin/keys/x.key", ".azlin/policy.toml", "in/scan.pdf/below"] {
+        drive.put(path, b"hostile").unwrap();
+    }
+    space.bucket.put(&format!("d/00000001-{}.box", "0".repeat(32)), b"rubbish").unwrap();
+    space.bucket.put("d/odd", b"rubbish").unwrap();
+    drive.put("in/good.pdf", b"good").unwrap();
+    let mine = space.drive().unwrap();
+    assert_eq!(mine.get("in/good.pdf").unwrap(), b"good");
+    assert_eq!(mine.get("in/scan.pdf").unwrap(), b"mine");
+    assert_eq!(space.members().unwrap().len(), 2);
+    let waiting = azul_storage::ops::list_all(space.bucket.as_ref(), "d/").unwrap().len();
+    space.drive().unwrap();
+    assert_eq!(azul_storage::ops::list_all(space.bucket.as_ref(), "d/").unwrap().len(), waiting);
+
     // Out: an upload that waits is not taken in any more.
     drive.put("in/late.pdf", b"late").unwrap();
     space.revoke("anna").unwrap();
@@ -326,4 +341,28 @@ fn two_devices_that_make_the_same_space_at_once_have_one() {
     for service in [&owner, &phone] {
         assert_eq!(names(service.space("team", false).unwrap().drive().unwrap().as_ref()), ["a.txt", "b.txt"]);
     }
+}
+
+#[test]
+fn two_managers_that_look_after_a_removal_at_once_agree_on_one_key() {
+    let dir = folder();
+    let (owner, space, anna) = team(&dir);
+    let ben = Computer::new(dir.path(), "ben-pc").join(&owner.invite_member("ben").unwrap()).unwrap();
+    space.grant("anna", Role::Manager).unwrap();
+    space.grant("ben", Role::Viewer).unwrap();
+    space.drive().unwrap().put("a.txt", b"one").unwrap();
+    let hers = anna.space("books", false).unwrap();
+    hers.ready().unwrap();
+    space.end_role_of(&owner.inner.member_named("ben").unwrap()).unwrap();
+    std::thread::scope(|s| {
+        for (who, name) in [(&space, "from me"), (&hers, "from anna")] {
+            s.spawn(move || who.drive().unwrap().put(name, b"x").unwrap());
+        }
+    });
+    assert_eq!((space.stamp().unwrap().0, hers.stamp().unwrap().0), (2, 2));
+    for who in [&space, &hers] {
+        assert_eq!(names(who.drive().unwrap().as_ref()), ["a.txt", "from anna", "from me"]);
+        assert_eq!(who.drive().unwrap().get("a.txt").unwrap(), b"one");
+    }
+    assert!(ben.space("books", false).is_err());
 }

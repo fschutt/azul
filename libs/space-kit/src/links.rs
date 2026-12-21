@@ -1041,9 +1041,12 @@ fn links_of(space: &Space) -> Result<Vec<(PublicLinkId, Doc)>> {
         let id = object.key.strip_prefix("links/").and_then(|k| k.strip_suffix(".json")).and_then(|k| k.parse().ok());
         let Some(id) = id else { continue };
         let Some(bytes) = read(drive, &object.key, LINK_LIMIT)? else { continue };
-        let doc = parse_doc(&object.key, &bytes)?;
-        if doc.space == own {
-            out.push((id, doc));
+        // A record that cannot be read opens for nobody: the desk refuses it too. It must not keep a
+        // member from being removed.
+        match parse_doc(&object.key, &bytes) {
+            Ok(doc) if doc.space == own => out.push((id, doc)),
+            Ok(_) | Err(DriveError::Corrupt { .. }) => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(out)

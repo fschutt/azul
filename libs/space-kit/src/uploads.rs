@@ -222,26 +222,47 @@ fn put(files: &Files, opened: &Opened, path: &str, replace: bool) -> Result<()> 
     Err(conflict(path))
 }
 
-/// Takes the uploads that wait into the space. A box that cannot be opened or that its sender may
-/// not leave stays, and does not stop the others.
+/// Whether an error is about this one box (its bytes, its sender, its path) and not about the drive.
+fn of_the_box(e: &DriveError) -> bool {
+    !matches!(e, DriveError::Transport(_) | DriveError::Io(_) | DriveError::Service(_) | DriveError::Cancelled)
+}
+
+/// Takes the uploads that wait into the space. A box that cannot be opened, that its sender may not
+/// leave or whose path cannot be a file here stays, and stops neither the others nor the caller. It is
+/// not read again until the members or the links change: whoever leaves such boxes costs one read each.
 pub(crate) fn adopt(space: &Space, ready: &Ready) -> Result<()> {
-    for object in list_all(space.bucket.as_ref(), "d/")?.into_iter().take(ADOPT_MAX) {
-        let Some(name) = object.key.strip_prefix("d/").and_then(|rest| rest.strip_suffix(".box")) else { continue };
-        let sealed = match space.bucket.get_limited(&object.key, BOX_LIMIT) {
-            Ok(sealed) => sealed,
-            // Another device took it in.
-            Err(DriveError::NotFound { .. }) => continue,
-            Err(e) => return Err(e),
-        };
-        let Ok(opened) = open(space, ready, name, &sealed) else { continue };
-        let Ok((path, replace)) = target(space, ready, &opened) else { continue };
-        put(&ready.files, &opened, &path, replace)?;
-        match space.bucket.delete(&object.key) {
-            Ok(()) | Err(DriveError::NotFound { .. }) => {}
+    let boxes = list_all(space.bucket.as_ref(), "d/")?;
+    if boxes.is_empty() {
+        return Ok(());
+    }
+    for object in boxes.into_iter().filter(|o| !space.is_left(&o.key)).take(ADOPT_MAX) {
+        match adopt_one(space, ready, &object.key) {
+            Ok(()) => {}
+            Err(e) if of_the_box(&e) => space.leave(object.key),
             Err(e) => return Err(e),
         }
     }
     Ok(())
+}
+
+fn adopt_one(space: &Space, ready: &Ready, key: &str) -> Result<()> {
+    let name = key
+        .strip_prefix("d/")
+        .and_then(|rest| rest.strip_suffix(".box"))
+        .ok_or_else(|| corrupt(key, "it is no upload"))?;
+    let sealed = match space.bucket.get_limited(key, BOX_LIMIT) {
+        Ok(sealed) => sealed,
+        // Another device took it in.
+        Err(DriveError::NotFound { .. }) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let opened = open(space, ready, name, &sealed)?;
+    let (path, replace) = target(space, ready, &opened)?;
+    put(&ready.files, &opened, &path, replace)?;
+    match space.bucket.delete(key) {
+        Ok(()) | Err(DriveError::NotFound { .. }) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// The proof of a visitor's upload.

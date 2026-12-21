@@ -54,6 +54,8 @@ pub(crate) type Bucket = Arc<dyn Drive>;
 /// The files of a space, encrypted.
 pub(crate) type Files = EncryptedDrive<Bucket>;
 
+/// How often a call starts over when the members or the key change under it.
+const READY_ATTEMPTS: usize = 8;
 const KEY_LIMIT: Limit = Limit::new("a sealed key", 16 * 1024);
 const CHAIN_LIMIT: Limit = Limit::new("the key chain of a space", 256 * 1024);
 const COMMITMENT: &str = "azlin-space-kit space key commitment v1";
@@ -182,6 +184,14 @@ pub struct Space {
     name: String,
     provider: MetaIndexProvider,
     live: Mutex<Live>,
+    /// The uploads that were looked at and stay, and the numbers of the two logs then.
+    left: Mutex<Left>,
+}
+
+#[derive(Default)]
+struct Left {
+    numbers: (u64, u64),
+    boxes: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Space {
@@ -217,6 +227,7 @@ impl Space {
             name,
             provider,
             live: Mutex::new(Live { chain, open: None, looked: (0, 0), checked: None, look: true }),
+            left: Mutex::default(),
         })
     }
 
@@ -310,9 +321,39 @@ impl Space {
         self.current(&mut self.lock())
     }
 
+    /// Whether an upload was looked at and stays.
+    pub(crate) fn is_left(&self, key: &str) -> bool {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).boxes.contains(key)
+    }
+
+    /// Notes that an upload stays.
+    pub(crate) fn leave(&self, key: String) {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).boxes.insert(key);
+    }
+
+    /// Looks at the uploads that stay once more when the members changed.
+    fn look_again(&self, numbers: (u64, u64)) {
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        if left.numbers != numbers {
+            *left = Left { numbers, boxes: BTreeSet::new() };
+        }
+    }
+
+    /// The key and the files as of now, for a member that reads. Two managers that change the key at
+    /// the same time: one is first, and the other goes on with the key of the first.
+    pub(crate) fn ready(&self) -> Result<Ready> {
+        for _ in 0..READY_ATTEMPTS {
+            match self.ready_once() {
+                Err(DriveError::Conflict { .. }) => {}
+                other => return other,
+            }
+        }
+        self.ready_once()
+    }
+
     /// The key and the files as of now, for a member that reads. Finishes what a stopped key change
     /// left, and changes the key when a device that must not read any more knows it.
-    pub(crate) fn ready(&self) -> Result<Ready> {
+    fn ready_once(&self) -> Result<Ready> {
         let mut live = self.lock();
         let role = self.current(&mut live)?;
         if role == Role::Uploader {
@@ -325,6 +366,8 @@ impl Space {
             }
             self.look_over_keys(&mut live, &open)?;
         }
+        let numbers = (self.svc.people()?.next, live.chain.next);
+        self.look_again(numbers);
         Ok(Ready { role, epoch: open.epoch, key: open.key, older: open.older, files: open.files })
     }
 
