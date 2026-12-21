@@ -2413,3 +2413,7 @@ fn is_disk_full(error: &str) -> bool {
         || error.contains("there is not enough space on the disk")
         || error.contains("os error 112)")
 }
+
+#[cfg(test)]
+#[path = "session_test.rs"]
+mod session_test;
