@@ -5209,7 +5209,13 @@
    "script": "echo a > f; exec 3< f; while read -r -u 3 l; do echo got $l; done; echo end",
    "want": 0,
    "programs": [],
-   "says": "got a\nend"
+   "says": "got a\nend",
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
+   "today": "keeps file descriptor",
+   "today_code": [
+    2,
+    127
+   ]
   },
   {
    "id": "bash-return-after-a-substitution",
@@ -5380,7 +5386,13 @@
    "script": "echo a > l; ( while read -r x <&3; do echo got $x; done 3< l ); echo ok; exit 0",
    "want": 0,
    "programs": [],
-   "stdout": "got a\nok\n"
+   "stdout": "got a\nok\n",
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
+   "today": "keeps file descriptor",
+   "today_code": [
+    2,
+    127
+   ]
   },
   {
    "id": "bash-procsub-leaves-a-server",
@@ -5495,7 +5507,13 @@
    "files": {
     "in.sh": "echo a > l\nx=$( ( cat <&3 ) 3< l )\n[ \"$x\" = a ]\n"
    },
-   "stdout": ""
+   "stdout": "",
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
+   "today": "keeps file descriptor",
+   "today_code": [
+    2,
+    127
+   ]
   },
   {
    "id": "bash-refused-descriptor-in-a-pipeline",
@@ -5511,7 +5529,13 @@
    "files": {
     "in.sh": "echo a > l\necho b | while read -r y; do while read -r x <&3; do echo $x; done 3< l; done\necho reached\n"
    },
-   "stdout": "a\nreached\n"
+   "stdout": "a\nreached\n",
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
+   "today": "keeps file descriptor",
+   "today_code": [
+    2,
+    127
+   ]
   },
   {
    "id": "bash-script-wait-n-finds-every-ended-job",
@@ -5583,6 +5607,117 @@
    "want": 0,
    "programs": [],
    "stdout": "1 1\n"
+  },
+  {
+   "id": "bash-descriptor-3-and-a-program",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash",
+    "grep"
+   ],
+   "script": "exec 3>&1; echo FAILED > log; if grep -q FAILED log; then exit 1; fi; echo clean; exit 0",
+   "want": 1,
+   "programs": [
+    "grep"
+   ],
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
+   "today": "keeps file descriptor",
+   "today_code": [
+    2,
+    127
+   ]
+  },
+  {
+   "id": "bash-descriptor-3-in-a-loop",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash",
+    "grep"
+   ],
+   "script": "r=0; while read -r f <&3; do grep -q bad \"$f\" && r=1; done 3< list; exit $r",
+   "want": 1,
+   "programs": [
+    "grep"
+   ],
+   "files": {
+    "list": "a\nb\n",
+    "a": "good\n",
+    "b": "bad\n"
+   },
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
+   "today": "keeps file descriptor",
+   "today_code": [
+    2,
+    127
+   ]
+  },
+  {
+   "id": "bash-descriptor-5-and-a-program",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "exec 5>&1; cat f >&5; ls f",
+   "want": 0,
+   "programs": [
+    "cat",
+    "ls"
+   ],
+   "files": {
+    "f": "x\n"
+   },
+   "stdout": "x\nf\n",
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
+   "today": "keeps file descriptor",
+   "today_code": [
+    2,
+    127
+   ]
+  },
+  {
+   "id": "bash-descriptor-swap",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "err=$( { sh -c 'echo bad >&2' 2>&1 1>&3; } 3>&1 ); [ -z \"$err\" ] || exit 1",
+   "want": 1,
+   "programs": [],
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
+   "today": "keeps file descriptor",
+   "today_code": [
+    2,
+    127
+   ]
+  },
+  {
+   "id": "bash-descriptors-6-to-9-and-a-program",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash",
+    "grep"
+   ],
+   "script": "exec 6>&1 7>&2; echo FAILED > log; if grep -q FAILED log; then echo seen >&6; fi; exec 6>&- 7>&-; while read -r f <&8; do cat $f; done 8< list",
+   "want": 0,
+   "programs": [
+    "grep",
+    "cat"
+   ],
+   "files": {
+    "list": "a\n",
+    "a": "good\n"
+   },
+   "stdout": "seen\ngood\n"
   },
   {
    "id": "bash-two-heredocs",

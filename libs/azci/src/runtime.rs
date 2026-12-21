@@ -240,16 +240,30 @@ struct Build {
 /// The manifest of the tools. Its `engines` pin the Wasmer of each target by digest.
 pub(crate) static MANIFEST: &str = include_str!("../../azci-tools/tools.json");
 
-/// The digest (`sha384:<hex>`) that `manifest` pins for the Wasmer engine of `target`.
-fn pinned_in(manifest: &str, target: &str) -> Option<String> {
+/// What `manifest` says of the Wasmer engine of `target`.
+fn engine_in(manifest: &str, target: &str) -> Option<serde_json::Value> {
     let manifest: serde_json::Value = serde_json::from_str(manifest).ok()?;
     let wasmer = manifest.get("tools")?.as_array()?.iter().find(|tool| {
         tool.get("name").and_then(|v| v.as_str()) == Some("wasmer")
             && tool.get("version").and_then(|v| v.as_str()) == Some(WASMER_VERSION)
     })?;
-    let hex = wasmer.get("engines")?.get(target)?.get("sha384")?.as_str()?;
+    wasmer.get("engines")?.get(target).cloned()
+}
+
+/// The digest (`sha384:<hex>`) that `manifest` pins for the Wasmer engine of `target`.
+fn pinned_in(manifest: &str, target: &str) -> Option<String> {
+    let engine = engine_in(manifest, target)?;
+    let hex = engine.get("sha384")?.as_str()?;
     let whole = hex.len() == 96 && hex.chars().all(|c| c.is_ascii_hexdigit());
     whole.then(|| format!("sha384:{hex}"))
+}
+
+/// The version under which the store has that engine. A build with other patches has one of its own (`7.6.0-p24`): an azci from before asks
+/// for the version it knows and still finds the file that it pins.
+fn store_version_in(manifest: &str, target: &str) -> String {
+    engine_in(manifest, target)
+        .and_then(|engine| engine.get("store_version")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| WASMER_VERSION.to_string())
 }
 
 /// An engine of the store is used only when it is the one that is pinned for its target: the store says what it has, the
@@ -277,11 +291,12 @@ fn of_pinned(store: &Store, setup: &Setup, target: &str, manifest: &str) -> Resu
         return Err(format!("no pinned engine for {target}: build one with azci ({how})"));
     };
     let tools = store.root.join("tools");
-    let wanted = ("wasmer", WASMER_VERSION, target);
+    let version = store_version_in(manifest, target);
+    let wanted = ("wasmer", version.as_str(), target);
     let brought = replicate::bring_build(setup, &Bundled, wanted, &tools, &mut |line| {
         eprintln!("tools: {line}")
     })?
-    .ok_or_else(|| format!("the tool store has no Wasmer {WASMER_VERSION} for {target}"))?;
+    .ok_or_else(|| format!("the tool store has no Wasmer {version} for {target}"))?;
     is_the_pin(&pin, &brought.digest, target)?;
     let mut patches = brought.tool.warnings();
     if let Some(set) = brought.tool.provenance.patch_set() {
