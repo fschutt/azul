@@ -788,7 +788,7 @@ impl Ws {
         self.field = Field::None;
         self.pending_key = None;
         self.connect_ui.forget();
-        self.databases_ui.clear_secret();
+        self.databases_ui.closed();
         self.deploy_ui.forget_links();
         self.vm.session = None;
         self.buy.session = None;

@@ -13,7 +13,8 @@ use std::sync::Arc;
 use azworkspace_core::{
     connect::ConnectBackend,
     connect_fake::FakeConnect,
-    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow},
+    databases::SiteOn,
+    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbHealth, PerServer, StatementRow},
     databases_backend_fake::FakeDatabases,
     fleet::FleetBackend,
     fleet_fake::FakeFleet,
@@ -41,7 +42,7 @@ pub(crate) struct Backends {
     pub(crate) install: Arc<dyn InstallBackend>,
     /// "Connect" of a page: the site and its certificate through the library of azproxy.
     pub(crate) connect: Arc<dyn ConnectBackend>,
-    /// SQL relay of databases: bind, secret rotation, health check, statements, audit log.
+    /// The databases of the websites: the SQL relays of the servers.
     pub(crate) databases: Arc<dyn DatabasesBackend>,
     /// The updates of the servers, and taking over what is there.
     pub(crate) fleet: Arc<dyn FleetBackend>,
@@ -58,7 +59,7 @@ impl Backends {
             pages: Arc::new(AzproxyPages::new(azproxy())),
             mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()))),
             connect: Arc::new(azproxy()),
-            databases: Arc::new(AzproxyDatabases::new(azproxy())),
+            databases: Arc::new(AzproxyDatabases::of_this_computer(ssh.clone())),
             fleet: Arc::new(AzproxyFleet::of_this_computer(owner_keyring.clone(), keyring.clone(), ssh.clone())),
             install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring.clone()))),
         }
@@ -187,39 +188,39 @@ impl DatabasesBackend for Unbuilt {
         false
     }
 
-    fn bind(&self, _plan: &BindPlan) -> Result<DbDelivery, DatabasesError> {
+    fn set_secret(&self, _site: &SiteOn, _name: &str, _value: &Secret) -> Result<PerServer<()>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
-    fn set_secret(&self, _host: &str, _name: &str, _value: &Secret) -> Result<(), DatabasesError> {
+    fn bind(&self, _plan: &BindPlan) -> Result<PerServer<()>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
-    fn check(&self, _host: &str, _alias: &str) -> Result<DbHealth, DatabasesError> {
+    fn unbind(&self, _site: &SiteOn) -> Result<PerServer<()>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
-    fn statements(&self, _host: &str) -> Result<Vec<StatementRow>, DatabasesError> {
+    fn check(&self, _site: &SiteOn) -> Result<PerServer<DbHealth>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
-    fn approve_statement(&self, _host: &str, _id: &str) -> Result<(), DatabasesError> {
+    fn statements(&self, _site: &SiteOn) -> Result<PerServer<Vec<StatementRow>>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
-    fn disable_statement(&self, _host: &str, _id: &str) -> Result<(), DatabasesError> {
+    fn set_statement(&self, _site: &SiteOn, _id: &str, _on: bool) -> Result<PerServer<()>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
-    fn audit_read(&self, _host: &str, _limit: usize) -> Result<AuditSummary, DatabasesError> {
+    fn audit_read(&self, _site: &SiteOn, _limit: usize) -> Result<PerServer<AuditSummary>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
-    fn audit_verify(&self, _host: &str) -> Result<AuditVerify, DatabasesError> {
+    fn audit_verify(&self, _site: &SiteOn) -> Result<PerServer<AuditVerify>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 
-    fn audit_export(&self, _host: &str, _format: AuditFormat) -> Result<String, DatabasesError> {
+    fn audit_export(&self, _server: &str, _host: &str, _format: AuditFormat) -> Result<String, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 }

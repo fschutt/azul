@@ -43,6 +43,9 @@ pub struct PageSource {
     /// The public key that signed it.
     #[serde(default)]
     pub publisher: String,
+    /// The site asks for a database.
+    #[serde(default)]
+    pub needs_database: bool,
 }
 
 /// How the file on the disk stands against the one that was sent.
@@ -169,7 +172,7 @@ impl Workspace {
             self.set_page_network(c, &id, network, true)?;
         }
         if let Some(page) = self.pages.list.iter_mut().find(|p| p.id == id) {
-            page.source = Some(PageSource { path: file.path.chars().take(PATH_MAX_CHARS).collect(), bytes: file.bytes, modified: file.modified, version: file.version, publisher: file.publisher.clone() });
+            page.source = Some(PageSource { path: file.path.chars().take(PATH_MAX_CHARS).collect(), bytes: file.bytes, modified: file.modified, version: file.version, publisher: file.publisher.clone(), needs_database: file.needs_database });
         }
         Ok(id)
     }

@@ -1,21 +1,24 @@
-//! The databases of a workspace: what each is called, where it is, which secret name holds its
-//! credential, and which page sites bind to it through the SQL relay. A database provider hosts
-//! them and Azlin hosts none, so an entry is a connection: a name, an address, an optional secret
-//! name, and site bindings. No password is kept: an address that holds one is refused, and the
-//! password belongs in a secret.
+//! The databases of a workspace: what each is called, where it is, and which websites use it through the SQL relay of their
+//! servers. A database provider hosts them and Azlin hosts none, so an entry is a connection: a name, an address, how its
+//! certificate is checked, and the websites. No password is kept: it goes from the form to the servers of the website and nowhere
+//! else ([`read_form`] takes it out of an address that holds one).
 //!
-//! Every input has a cap (`limits`): the name, the address, the length of the list, the secret
-//! name, the alias, and the bindings. What is over a cap is refused with words, and a saved file
-//! that holds more is cut on load ([`Workspace::heal_databases`]).
+//! A website has one database, under the name [`MAIN`].
+//!
+//! Every input has a cap (`limits`): the name, the address, the length of the list, the names, the certificate, and the websites.
+//! What is over a cap is refused with words, and a saved file that holds more is cut on load ([`Workspace::heal_databases`]).
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admin_model::{Action, Added, Id, Workspace},
+    admin_model::{Action, Id, Workspace},
+    connect::Serve,
+    installs::Program,
     limits::Limits,
-    pages::PagesCtx,
+    pages::{PageMode, PagesCtx},
+    secret_stores::Zeroizing,
     words::{Outcome, Words},
 };
 
@@ -33,6 +36,18 @@ pub const SITE_HOST_MAX: usize = 253;
 
 /// The most site bindings one database may keep.
 pub const DATABASE_BINDINGS_MAX: usize = 32;
+
+/// The name a website knows its database by. A site has one database.
+pub const MAIN: &str = "main";
+
+/// The name of the secret that holds the password on the servers.
+pub const PASSWORD_SECRET: &str = "DB_PASSWORD";
+
+/// The longest certificate of an authority, in bytes of PEM text.
+pub const CA_MAX: usize = 64 * 1024;
+
+/// The longest name of a user or of a database at the provider, in characters.
+const PART_MAX: usize = 64;
 
 /// What speaks at the address of a database: read from the scheme of the address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -64,14 +79,29 @@ impl Engine {
         }
     }
 
-    /// Its canonical name for `azproxy relay bind --engine`.
+    /// Whether the relay of the servers speaks with it. A saved entry of another engine is kept and shown.
     #[must_use]
-    pub const fn cli_name(self) -> &'static str {
-        match self {
-            Engine::Postgres => "postgres",
-            Engine::MySql => "mysql",
-            Engine::LibSql => "libsql",
-        }
+    pub const fn served(self) -> bool {
+        matches!(self, Engine::MySql | Engine::LibSql)
+    }
+}
+
+/// How a server of a website checks that it speaks with the right database server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DbTls {
+    /// By the authorities that the server trusts.
+    #[default]
+    System,
+    /// By this authority of the provider (PEM; a certificate is no secret).
+    Ca(String),
+    /// Not at all: the password and every row cross the network unprotected.
+    Plain,
+}
+
+impl DbTls {
+    #[must_use]
+    pub const fn is_system(&self) -> bool {
+        matches!(self, DbTls::System)
     }
 }
 
@@ -87,25 +117,6 @@ pub enum DbAccess {
 }
 
 impl DbAccess {
-    /// Its value for `azproxy relay bind --access`.
-    #[must_use]
-    pub const fn cli_name(self) -> &'static str {
-        match self {
-            DbAccess::ReadOnly => "ro",
-            DbAccess::ReadWrite => "rw",
-        }
-    }
-
-    /// Parses `ro` or `rw` (in any case).
-    #[must_use]
-    pub fn parse_cli(text: &str) -> Option<DbAccess> {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "ro" => Some(DbAccess::ReadOnly),
-            "rw" => Some(DbAccess::ReadWrite),
-            _ => None,
-        }
-    }
-
     /// The localization key of its label.
     #[must_use]
     pub const fn label_key(self) -> &'static str {
@@ -116,12 +127,25 @@ impl DbAccess {
     }
 }
 
-/// A binding from a page site (e.g. `wp.azlin.io`) to a database alias.
+/// A website (e.g. `wp.azlin.io`) that uses a database.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteBinding {
     pub host: String,
     pub alias: String,
     pub access: DbAccess,
+    /// The servers that got it: they are asked to forget it, also when the page is served elsewhere by then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<Serve>,
+    /// The servers that did not take the last change, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed: Vec<String>,
+}
+
+/// A website and the servers that serve it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteOn {
+    pub host: String,
+    pub to: Vec<Serve>,
 }
 
 /// One database: a connection to it.
@@ -135,7 +159,9 @@ pub struct Database {
     /// Name of the secret that holds the credential. Never the password or token itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_name: Option<String>,
-    /// Page sites bound to this database through the SQL relay.
+    #[serde(default, skip_serializing_if = "DbTls::is_system")]
+    pub tls: DbTls,
+    /// The websites that use it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<SiteBinding>,
 }
@@ -145,6 +171,12 @@ impl Database {
     #[must_use]
     pub fn host(&self) -> &str {
         host_of(&self.address)
+    }
+
+    /// The name of the secret that holds its password on the servers.
+    #[must_use]
+    pub fn secret(&self) -> &str {
+        self.secret_name.as_deref().unwrap_or(PASSWORD_SECRET)
     }
 }
 
@@ -215,6 +247,134 @@ pub fn read_address(text: &str, max: usize) -> Outcome<(Engine, String)> {
     Ok((engine, text.to_string()))
 }
 
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The text behind the `%XX` of a part of an address; `None` for a wrong one.
+fn percent_decode(text: &str) -> Option<Zeroizing<String>> {
+    let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(text.len()));
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let digit = |byte: Option<u8>| byte.and_then(|byte| char::from(byte).to_digit(16));
+            let (high, low) = (digit(bytes.next())?, digit(bytes.next())?);
+            out.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            out.push(byte);
+        }
+    }
+    std::str::from_utf8(&out).ok().map(|text| Zeroizing::new(text.to_string()))
+}
+
+/// What a person typed into the form of a database.
+#[derive(Clone, Copy, Debug)]
+pub struct DbTyped<'a> {
+    /// The kind that is picked; a scheme in the address wins.
+    pub engine: Engine,
+    /// `db.example.com`, `db.example.com:3306`, or the whole URL that the provider shows.
+    pub address: &'a str,
+    pub database: &'a str,
+    pub user: &'a str,
+}
+
+/// The form of a database, read.
+pub struct DbRead {
+    pub engine: Engine,
+    /// `mysql://USER@HOST[:PORT]/DATABASE` or `libsql://HOST[:PORT]`: never a password.
+    pub address: String,
+    /// The password or the token that was in the typed URL.
+    pub password: Option<Zeroizing<String>>,
+}
+
+/// Reads the form: the host alone, or a URL as providers show it (with the user, the password and the database in it). What the URL
+/// says wins over the other fields, and its password is given back apart from the address.
+///
+/// # Errors
+///
+/// Nothing was typed (`-address-empty`); no address of an engine that the relay speaks (`-address-invalid`); the user (`-user-empty`)
+/// or the database (`-database-empty`) of a MySQL address is missing.
+pub fn read_form(typed: &DbTyped<'_>, max: usize) -> Outcome<DbRead> {
+    let invalid = || Words::new("azworkspace-databases-address-invalid");
+    let text = typed.address.trim();
+    if text.is_empty() {
+        return Err(Words::new("azworkspace-databases-address-empty"));
+    }
+    if text.len() > max || !text.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(invalid());
+    }
+    let (engine, rest) = match text.split_once("://") {
+        // Turso shows both forms
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") && typed.engine == Engine::LibSql => (Engine::LibSql, rest),
+        Some((scheme, rest)) => (Engine::of_scheme(scheme).filter(|engine| engine.served()).ok_or_else(invalid)?, rest),
+        None => (typed.engine, text),
+    };
+    let (rest, query) = rest.split_once(['?', '#']).unwrap_or((rest, ""));
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (login, place) = authority.rsplit_once('@').map_or((None, authority), |(login, place)| (Some(login), place));
+    let (user, password) = login.map_or((None, None), |login| login.split_once(':').map_or((Some(login), None), |(user, password)| (Some(user), Some(password))));
+    let token = query.split('&').find_map(|entry| entry.split_once('=').filter(|(name, _)| names_a_secret(name)).map(|(_, value)| value));
+    let password = password.or(token).filter(|text| !text.is_empty()).map(|text| percent_decode(text).ok_or_else(invalid)).transpose()?;
+    if place.is_empty() {
+        return Err(invalid());
+    }
+    let address = if engine == Engine::LibSql {
+        format!("libsql://{place}")
+    } else {
+        let part = |of_url: Option<&str>, typed: &str, missing: &str| -> Outcome<String> {
+            let text = match of_url.filter(|text| !text.is_empty()) {
+                Some(text) => percent_decode(text).ok_or_else(invalid)?,
+                None => Zeroizing::new(typed.trim().to_string()),
+            };
+            if text.is_empty() {
+                return Err(Words::new(missing));
+            }
+            if text.chars().count() > PART_MAX || text.chars().any(char::is_control) {
+                return Err(invalid());
+            }
+            Ok(percent_encode(&text))
+        };
+        let database = part(Some(path), typed.database, "azworkspace-databases-database-empty")?;
+        let user = part(user, typed.user, "azworkspace-databases-user-empty")?;
+        format!("mysql://{user}@{place}/{database}")
+    };
+    let (engine, address) = read_address(&address, max)?;
+    Ok(DbRead { engine, address, password })
+}
+
+/// The fields of the form for a saved address: the host with its port, the database, the user.
+#[must_use]
+pub fn form_of(address: &str) -> (String, String, String) {
+    let decoded = |text: &str| percent_decode(text).map(|text| text.to_string()).unwrap_or_default();
+    let authority = authority_of(address);
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let path = rest.get(authority.len()..).unwrap_or("").trim_start_matches('/').split(['?', '#']).next().unwrap_or("");
+    let user = authority.rsplit_once('@').map_or("", |(user, _)| user);
+    (host_of(address).to_string(), decoded(path), decoded(user))
+}
+
+/// Reads the certificate of an authority from the bytes of a file.
+///
+/// # Errors
+///
+/// It is over [`CA_MAX`], no text, or holds no certificate (`-ca-invalid`).
+pub fn read_ca(bytes: &[u8]) -> Outcome<String> {
+    let invalid = || Words::new("azworkspace-databases-ca-invalid");
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    if text.len() > CA_MAX || !text.contains("-----BEGIN CERTIFICATE-----") || !text.contains("-----END CERTIFICATE-----") || text.contains("PRIVATE KEY") {
+        return Err(invalid());
+    }
+    Ok(text.trim().to_string())
+}
+
 /// Whether `name` is a safe secret name: 1..=64 ASCII bytes, starting with a letter, digit or `_`,
 /// followed by letters, digits, `_`, `-` or `.`. Never starts with `-`, so it cannot look like a flag.
 #[must_use]
@@ -228,22 +388,6 @@ pub fn valid_secret_name(name: &str) -> bool {
         return false;
     }
     bytes[1..].iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-}
-
-/// Reads an optional secret name: trimmed empty becomes `None`.
-///
-/// # Errors
-///
-/// The text is not a valid secret name ([`valid_secret_name`], `-secret-name-invalid`).
-pub fn read_secret_name(text: &str) -> Outcome<Option<String>> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if !valid_secret_name(trimmed) {
-        return Err(Words::new("azworkspace-databases-secret-name-invalid"));
-    }
-    Ok(Some(trimmed.to_string()))
 }
 
 /// Whether `alias` is a safe relay alias: 1..=40 ASCII bytes, starting with a letter, digit or `_`,
@@ -315,101 +459,122 @@ impl Workspace {
         }
     }
 
-    /// Adds a database: a name and the address it is at.
+    /// Whether `name` and `address` may be saved, as a new database or as the one with `id`: the name as it is kept, and the engine.
     ///
     /// # Errors
     ///
-    /// The actor may not; the name or the address is refused ([`read_address`]); a database has the name already
-    /// (`-exists`); the list is full (`-limit`).
-    pub fn add_database(&mut self, c: &PagesCtx<'_>, name: &str, address: &str) -> Outcome<Added> {
-        self.add_database_with_secret(c, name, address, None)
-    }
-
-    /// Adds a database with an optional secret name (never the secret value itself).
-    ///
-    /// # Errors
-    ///
-    /// The actor may not; the name, address ([`read_address`]) or secret name ([`read_secret_name`]) is
-    /// refused; a database has the name already (`-exists`); the list is full (`-limit`).
-    pub fn add_database_with_secret(&mut self, c: &PagesCtx<'_>, name: &str, address: &str, secret_name: Option<&str>) -> Outcome<Added> {
+    /// The actor may not; the name or the address is refused ([`read_address`]), or its engine is none the relay speaks; another
+    /// database has the name (`-exists`); the list is full (`-limit`).
+    pub fn check_database(&self, c: &PagesCtx<'_>, id: Option<&str>, name: &str, address: &str) -> Outcome<(String, Engine)> {
         self.may_change_databases(c)?;
         let name = read_name(name)?;
-        let (engine, address) = read_address(address, c.limits.database_address_chars)?;
-        let secret_name = secret_name.map(read_secret_name).transpose()?.flatten();
-        if self.databases.list.iter().any(|d| d.name.eq_ignore_ascii_case(&name)) {
+        let (engine, _) = read_address(address, c.limits.database_address_chars)?;
+        if !engine.served() {
+            return Err(Words::new("azworkspace-databases-address-invalid"));
+        }
+        if self.databases.list.iter().any(|d| Some(d.id.as_str()) != id && d.name.eq_ignore_ascii_case(&name)) {
             return Err(Words::new("azworkspace-databases-exists").arg("name", name));
         }
-        if self.databases.list.len() >= c.limits.databases {
+        if id.is_none() && self.databases.list.len() >= c.limits.databases {
             return Err(Words::new("azworkspace-databases-limit").arg("max", c.limits.databases));
+        }
+        Ok((name, engine))
+    }
+
+    /// Saves a database: a new one, or the one with `id`. Answers its id.
+    ///
+    /// # Errors
+    ///
+    /// The ones of [`Workspace::check_database`], or no database has `id`.
+    pub fn put_database(&mut self, c: &PagesCtx<'_>, id: Option<&str>, name: &str, address: &str, tls: DbTls) -> Outcome<Id> {
+        let (name, engine) = self.check_database(c, id, name, address)?;
+        let address = address.trim().to_string();
+        if let Some(id) = id {
+            let found = self.databases.list.iter_mut().find(|d| d.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
+            (found.name, found.engine, found.address, found.tls) = (name, engine, address, tls);
+            return Ok(id.to_string());
         }
         let id = format!("db-{}", self.databases.counter);
         self.databases.counter += 1;
-        self.databases.list.push(Database { id: id.clone(), name, engine, address, secret_name, bindings: Vec::new() });
-        Ok(Added { id, notes: Vec::new() })
+        self.databases.list.push(Database { id: id.clone(), name, engine, address, secret_name: Some(PASSWORD_SECRET.to_string()), tls, bindings: Vec::new() });
+        Ok(id)
     }
 
-    /// Updates the secret name associated with a database (never the secret value).
+    /// The servers of the website at `host`: the networks of its page, else its own servers. `None` when no page is served there.
+    #[must_use]
+    pub fn site_on(&self, host: &str) -> Option<SiteOn> {
+        let page = self.pages.list.iter().find(|page| page.mode == PageMode::Proxy && page.address.eq_ignore_ascii_case(host))?;
+        let mut to: Vec<Serve> = page.networks.iter().filter_map(|id| self.network(id)).map(|network| Serve::Network(network.name.clone())).collect();
+        if to.is_empty() {
+            to = page.vms.iter().map(|id| Serve::Proxy(self.program_name(id, Program::Azproxy))).collect();
+        }
+        (!to.is_empty()).then(|| SiteOn { host: page.address.to_ascii_lowercase(), to })
+    }
+
+    /// The websites that can use a database: the pages that servers serve at an address.
+    #[must_use]
+    pub fn sites_for_databases(&self) -> Vec<String> {
+        self.pages.list.iter().filter(|page| valid_site_host(&page.address)).filter_map(|page| self.site_on(&page.address)).map(|site| site.host).collect()
+    }
+
+    /// Whether the website at `host` may use the database `id` (`None`: one that is not saved yet).
     ///
     /// # Errors
     ///
-    /// The actor may not, no database has `id`, or `secret_name` is invalid.
-    pub fn set_database_secret_name(&mut self, c: &PagesCtx<'_>, id: &str, secret_name: Option<&str>) -> Outcome<()> {
+    /// The actor may not; `host` is no host name; the website uses another database (`-bind-exists`); the database has
+    /// [`DATABASE_BINDINGS_MAX`] websites (`-bind-limit`).
+    pub fn check_binding(&self, c: &PagesCtx<'_>, id: Option<&str>, host: &str) -> Outcome<()> {
         self.may_change_databases(c)?;
-        let parsed = secret_name.map(read_secret_name).transpose()?.flatten();
-        let db = self.databases.list.iter_mut().find(|d| d.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
-        db.secret_name = parsed;
+        if !valid_site_host(host) {
+            return Err(Words::new("azworkspace-databases-bind-host-invalid"));
+        }
+        let other = self.databases.list.iter().find(|d| Some(d.id.as_str()) != id && d.bindings.iter().any(|b| b.host.eq_ignore_ascii_case(host)));
+        if let Some(other) = other {
+            return Err(Words::new("azworkspace-databases-bind-exists").arg("host", host).arg("name", &other.name));
+        }
+        let own = id.and_then(|id| self.database(id));
+        if own.is_some_and(|d| d.bindings.len() >= DATABASE_BINDINGS_MAX && !d.bindings.iter().any(|b| b.host.eq_ignore_ascii_case(host))) {
+            return Err(Words::new("azworkspace-databases-bind-limit").arg("max", DATABASE_BINDINGS_MAX));
+        }
         Ok(())
     }
 
-    /// Binds a page site (`host`) to database `id` under `alias` with `access`.
+    /// Notes that the servers of `site` have the database `id`, all but `missed`. A website that is there already is changed.
     ///
     /// # Errors
     ///
-    /// The actor may not; `host` or `alias` is invalid; no database has `id`; `(host, alias)` is already
-    /// bound (`-bind-exists`); or the database already has [`DATABASE_BINDINGS_MAX`] bindings (`-bind-limit`).
-    pub fn bind_site(&mut self, c: &PagesCtx<'_>, id: &str, host: &str, alias: &str, access: DbAccess) -> Outcome<SiteBinding> {
-        self.may_change_databases(c)?;
-        let host = host.trim().to_ascii_lowercase();
-        if !valid_site_host(&host) {
-            return Err(Words::new("azworkspace-databases-bind-host-invalid"));
-        }
-        let alias = alias.trim();
-        if !valid_alias(alias) {
-            return Err(Words::new("azworkspace-databases-alias-invalid"));
-        }
-        if !self.databases.list.iter().any(|d| d.id == id) {
-            return Err(Words::new("azworkspace-model-unknown").arg("what", id));
-        }
-        let taken = self.databases.list.iter().flat_map(|d| d.bindings.iter()).any(|b| b.host.eq_ignore_ascii_case(&host) && b.alias.eq_ignore_ascii_case(alias));
-        if taken {
-            return Err(Words::new("azworkspace-databases-bind-exists").arg("host", &host).arg("alias", alias));
-        }
+    /// The ones of [`Workspace::check_binding`], or no database has `id`.
+    pub fn bind_site(&mut self, c: &PagesCtx<'_>, id: &str, site: &SiteOn, access: DbAccess, missed: Vec<String>) -> Outcome<()> {
+        let host = site.host.trim().to_ascii_lowercase();
+        self.check_binding(c, Some(id), &host)?;
         let db = self.databases.list.iter_mut().find(|d| d.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
-        if db.bindings.len() >= DATABASE_BINDINGS_MAX {
-            return Err(Words::new("azworkspace-databases-bind-limit").arg("max", DATABASE_BINDINGS_MAX));
+        let binding = SiteBinding { host, alias: MAIN.to_string(), access, on: site.to.clone(), missed };
+        match db.bindings.iter_mut().find(|b| b.host == binding.host) {
+            Some(there) => *there = binding,
+            None => db.bindings.push(binding),
         }
-        let binding = SiteBinding { host, alias: alias.to_string(), access };
-        db.bindings.push(binding.clone());
-        Ok(binding)
+        Ok(())
     }
 
-    /// Removes the `(host, alias)` binding from database `id`.
+    /// The servers did (or did not) forget the database of the website at `host`: it leaves the list when `missed` is empty, else it
+    /// stays with the names of the servers that still have it.
     ///
     /// # Errors
     ///
-    /// The actor may not, no database has `id`, or no binding matches `(host, alias)`.
-    pub fn unbind_site(&mut self, c: &PagesCtx<'_>, id: &str, host: &str, alias: &str) -> Outcome<SiteBinding> {
+    /// The actor may not, no database has `id`, or the website does not use it.
+    pub fn unbind_site(&mut self, c: &PagesCtx<'_>, id: &str, host: &str, missed: Vec<String>) -> Outcome<()> {
         self.may_change_databases(c)?;
         let db = self.databases.list.iter_mut().find(|d| d.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
-        let at = db
-            .bindings
-            .iter()
-            .position(|b| b.host.eq_ignore_ascii_case(host.trim()) && b.alias.eq_ignore_ascii_case(alias.trim()))
-            .ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", alias))?;
-        Ok(db.bindings.remove(at))
+        let at = db.bindings.iter().position(|b| b.host.eq_ignore_ascii_case(host.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", host))?;
+        if missed.is_empty() {
+            db.bindings.remove(at);
+        } else {
+            db.bindings[at].missed = missed;
+        }
+        Ok(())
     }
 
-    /// Takes a database out of the list, together with all of its site bindings. Nothing is deleted at its provider.
+    /// Takes a database out of the list. Nothing is deleted at its provider; the servers of its websites are asked before this.
     ///
     /// # Errors
     ///
@@ -441,6 +606,9 @@ impl Workspace {
             if db.secret_name.as_deref().is_some_and(|s| !valid_secret_name(s)) {
                 db.secret_name = None;
             }
+            if matches!(&db.tls, DbTls::Ca(pem) if read_ca(pem.as_bytes()).is_err()) {
+                db.tls = DbTls::System;
+            }
             db.bindings.retain(|b| {
                 let valid = valid_site_host(&b.host) && valid_alias(&b.alias);
                 if !valid {
@@ -448,6 +616,10 @@ impl Workspace {
                 }
                 seen_bindings.insert((b.host.to_ascii_lowercase(), b.alias.to_ascii_lowercase()))
             });
+            for binding in &mut db.bindings {
+                binding.on.truncate(DATABASE_BINDINGS_MAX);
+                binding.missed.truncate(DATABASE_BINDINGS_MAX);
+            }
             db.bindings.truncate(DATABASE_BINDINGS_MAX);
         }
         before - self.databases.list.len()

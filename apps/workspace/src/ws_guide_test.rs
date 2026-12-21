@@ -46,7 +46,7 @@ fn a_database_is_the_last_step_and_a_plugged_in_one_ends_it() {
     let limits = azworkspace_core::limits::Limits::default();
     let owner = workspace.people.first().map(|p| p.address()).unwrap_or_default();
     let c = azworkspace_core::pages::PagesCtx { actor: &owner, today: 20_833, limits: &limits };
-    assert!(workspace.add_database(&c, "shop", "postgres://db.example.net/shop").is_ok());
+    assert!(workspace.put_database(&c, None, "shop", "mysql://shop@db.example.net/shop", azworkspace_core::databases::DbTls::System).is_ok());
     assert!(!left(&Has::of(&workspace, false)).contains(&Step::Database));
 }
 

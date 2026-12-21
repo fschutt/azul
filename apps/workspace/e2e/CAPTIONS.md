@@ -1146,25 +1146,31 @@ The Overview of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) wi
 
 ## workspace_desktop_databases
 
-The Databases section of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs, signed in. A database is plugged in from a provider: a name and an address, never a password. With no database the page is the guide's step; the form adds one, the list shows them, a question comes before one leaves the list.
+The databases of AzWorkspace on a desktop window (1280 x 800, flora), with the invented company of the docs: the form takes the address, the user, the password and the encryption of a database at a provider and the website that uses it. Save and test puts it on every server of the website and signs in from each. A server that missed it is named, a question comes before a website loses its database, and the statements and the log of a website are one press away.
 
-1. Databases before the first one: the page is the step of the guide, Set up your first database
-2. The form: a name and the address of a database at a provider, with no password in it
-3. The first database is in the list, and the guide has one step less
-4. Three databases, one per site: each with its name, what speaks at its address and its host
-5. The question before a database leaves the list: it stays at its provider
-6. The same list in dark mode
+1. No database yet: the page is the step of the guide
+2. The form, filled in for the company site
+3. Both servers of the website signed in to the database
+4. Three databases: the second is not encrypted, and one server missed it
+5. Change: the saved address, an empty password and the warning about the encryption
+6. The question before a website loses its database
+7. The statements that visitors may send, one of them turned off
+8. The log of each server
+9. The same list in dark mode
 
 ## workspace_phone_databases
 
-The Databases section of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented company of the docs, signed in. A database is plugged in from a provider: a name and an address, never a password. With no database the page is the guide's step; the form adds one, the list shows them, a question comes before one leaves the list.
+The databases of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora), with the invented company of the docs: the form takes the address, the user, the password and the encryption of a database at a provider and the website that uses it. Save and test puts it on every server of the website and signs in from each. A server that missed it is named, a question comes before a website loses its database, and the statements and the log of a website are one press away.
 
-1. Databases before the first one: the page is the step of the guide, Set up your first database
-2. The form: a name and the address of a database at a provider, with no password in it
-3. The first database is in the list, and the guide has one step less
-4. Three databases, one per site: each with its name, what speaks at its address and its host
-5. The question before a database leaves the list: it stays at its provider
-6. The same list in dark mode
+1. No database yet: the page is the step of the guide
+2. The form, filled in for the company site
+3. Both servers of the website signed in to the database
+4. Three databases: the second is not encrypted, and one server missed it
+5. Change: the saved address, an empty password and the warning about the encryption
+6. The question before a website loses its database
+7. The statements that visitors may send, one of them turned off
+8. The log of each server
+9. The same list in dark mode
 
 ## workspace_desktop_install_card
 

@@ -6,7 +6,7 @@ use azul::prelude::*;
 use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, Effect},
-    ws_databases::{self, Answer, DatabaseSheet, DatabasesAct, Out},
+    ws_databases::{self, Answer, DatabaseField, DatabaseSheet, DatabasesAct, Out},
     ws_databases_ui,
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
@@ -14,15 +14,15 @@ use crate::{
     Manager,
 };
 
-/// Wipes any staged secret value when a databases sheet is closed by any path.
-#[allow(dead_code)]
+/// A sheet of the databases was closed, by whatever way: the password is wiped.
 pub(crate) fn closed(ws: &mut Ws) {
-    ws.databases_ui.clear_secret();
+    ws.databases_ui.closed();
 }
 
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { busy, job } => work(ws, busy, WsJob::Databases(Box::new(job)), out),
+        Out::PickCa => out.push(Effect::PickCa),
     }
 }
 
@@ -59,6 +59,14 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, ws.view() == View::Databases);
     ws_databases_ui::page(&ws.databases_ui, &ws.workspace, &f, app)
+}
+
+/// The answer of the file dialog: the certificate of the authority of a database.
+pub(crate) extern "C" fn on_ca(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
+    let (Some(path), Some(mut m)) = (picked, data.downcast_mut::<Manager>()) else { return Update::DoNothing };
+    m.ws.databases_ui.drafts.set(DatabaseField::CaFile, path.as_str());
+    Update::RefreshDom
 }
 
 /// The title (a key) and the content of a sheet of the databases.

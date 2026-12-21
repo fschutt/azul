@@ -10,6 +10,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_connect::ConnectAct,
+    ws_databases::DatabasesAct,
     ws_look::{self, button, controls, danger, plain},
     ws_pages::PagesAct,
 };
@@ -28,6 +29,10 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
         Act::PageConnect(ConnectAct::StopRenewal { page: id }) => {
             let host = ws.workspace.page(id).map(|page| page.address.clone()).unwrap_or_default();
             ("azworkspace-ask-renewal-title", Words::new("azworkspace-ask-renewal").arg("host", host), "azworkspace-ask-renewal-go")
+        }
+        Act::Databases(DatabasesAct::Disconnect { id, host }) => {
+            let name = ws.workspace.database(id).map_or_else(String::new, |db| db.name.clone());
+            ("azworkspace-ask-database-title", Words::new("azworkspace-ask-database").arg("host", host).arg("name", name), "azworkspace-ask-database-go")
         }
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),

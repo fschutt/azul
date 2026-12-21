@@ -331,7 +331,10 @@ pub(crate) static SCENES: [&str; 310] = [
     "databases-add",
     "databases-one",
     "databases",
-    "databases-two",
+    "databases-ask",
+    "databases-off",
+    "databases-statements",
+    "databases-log",
     "first-start",
     "fleet-empty",
     "fleet",
@@ -524,45 +527,59 @@ fn dashboard_scene(ws: &mut Ws, name: &str) {
     };
 }
 
-/// The Databases page of the company of the dashboard, signed in. `databases-empty`: no database yet, so the page is
-/// the guide's row. `databases-add`: the form, with a name and an address typed. `databases`: three databases at a
-/// provider, one per site of the docs' story (the blog, the handbook, the company site). `databases-one`: the form was sent with the
-/// first one. `databases-two`: the third of the three was taken out through its question. A script cannot press a button of a desktop's
-/// dialog (a window of its own), so the desktop scenario steps from the dialog to the state that pressing it leaves. Documentation hosts only.
+/// The Databases page of the company of the dashboard, signed in, whose servers serve two websites. `databases-empty`: no database yet,
+/// so the page is the guide's row. `databases-add`: the form, filled in for the company site. `databases-one`: it was sent, and both
+/// servers signed in. `databases`: three databases; the second is not encrypted, and one server missed it. `databases-ask` and
+/// `databases-off`: the question before a website loses its database, and what is left after it. `databases-statements` and
+/// `databases-log`: the two sheets of a website. Every one of them is reached with the presses of a person; a script cannot press a
+/// button of a desktop's dialog (a window of its own), so the desktop scenario steps over it with these. Documentation hosts only.
 fn databases_scene(ws: &mut Ws, name: &str) {
-    use crate::ws_databases::{DatabaseSheet, DatabasesAct};
+    use crate::ws_databases::{DatabaseField, DatabaseSheet, DatabasesAct};
+    use azworkspace_core::{databases_backend_fake::FakeDatabases, networks_sample::sample_with_networks};
+    const SITE: &str = "www.example.org";
+    const DOCS: &str = "docs.example.org";
     dashboard_scene(ws, "dashboard");
+    ws.workspace = sample_with_networks();
+    let servers = std::sync::Arc::new(FakeDatabases::sample(azul_appkit::update::unix_now()));
+    ws.services.backends.databases = servers.clone();
     ws.open_section(Section::Databases);
-    let form = |ws: &mut Ws, name: &str, address: &str| {
-        press(ws, Act::Databases(DatabasesAct::Sheet(DatabaseSheet::Add)));
-        ws.databases_ui.drafts.name = name.to_string();
-        ws.databases_ui.drafts.address = address.to_string();
+    let act = |ws: &mut Ws, act: DatabasesAct| press(ws, Act::Databases(act));
+    let form = |ws: &mut Ws, name: &str, address: &str, site: Option<&str>| {
+        act(ws, DatabasesAct::Sheet(DatabaseSheet::Add));
+        let password = if site.is_some() { "sample-password" } else { "" };
+        for (field, text) in [(DatabaseField::Name, name), (DatabaseField::Address, address), (DatabaseField::Database, "site"), (DatabaseField::User, "site"), (DatabaseField::Password, password)] {
+            ws.databases_ui.drafts.set(field, text);
+        }
+        if let Some(site) = site {
+            act(ws, DatabasesAct::Site(site.to_string()));
+        }
     };
+    if name != "databases-empty" {
+        form(ws, "Company site", "mysql.db.example.net:3306", Some(SITE));
+    }
+    if !matches!(name, "databases-empty" | "databases-add") {
+        act(ws, DatabasesAct::Submit);
+    }
+    if !matches!(name, "databases-empty" | "databases-add" | "databases-one") {
+        servers.set_silent("pages-vm-2", true);
+        form(ws, "Handbook", "10.0.0.5:3306", Some(DOCS));
+        act(ws, DatabasesAct::Tls(crate::ws_databases::TlsPick::Plain));
+        act(ws, DatabasesAct::Submit);
+        press(ws, Act::CloseSheet);
+        servers.set_silent("pages-vm-2", false);
+        form(ws, "Shop", "libsql://shop-example.turso.io", None);
+        act(ws, DatabasesAct::Submit);
+        ws.notice = None;
+    }
+    let id = ws.workspace.databases.list.first().map(|db| db.id.clone()).unwrap_or_default();
+    let disconnect = Act::Databases(DatabasesAct::Disconnect { id, host: SITE.to_string() });
     match name {
-        "databases-add" => form(ws, "Blog", "mysql://mysql.db.example.net:3306/blog"),
-        "databases-one" => {
-            form(ws, "Blog", "mysql://mysql.db.example.net:3306/blog");
-            press(ws, Act::Databases(DatabasesAct::Add));
-        }
-        "databases" | "databases-two" => {
-            for (name, address) in [
-                ("Blog", "mysql://mysql.db.example.net:3306/blog"),
-                ("Handbook", "libsql://handbook.db.example.net"),
-                ("Company site", "postgres://pg.db.example.net:5432/site"),
-            ] {
-                form(ws, name, address);
-                press(ws, Act::Databases(DatabasesAct::Add));
-            }
-            if name == "databases-two" {
-                if let Some(id) = ws.workspace.databases.list.last().map(|d| d.id.clone()) {
-                    press(ws, Act::Databases(DatabasesAct::Sheet(DatabaseSheet::Remove { id: id.clone() })));
-                    press(ws, Act::Databases(DatabasesAct::Remove(id)));
-                }
-            }
-        }
+        "databases-ask" => press(ws, Act::Ask(Box::new(disconnect))),
+        "databases-off" => press(ws, Act::Sure(Box::new(disconnect))),
+        "databases-statements" => act(ws, DatabasesAct::Sheet(DatabaseSheet::Statements { host: SITE.to_string() })),
+        "databases-log" => act(ws, DatabasesAct::Sheet(DatabaseSheet::Audit { host: SITE.to_string() })),
         _ => {}
     }
-    ws.notice = None;
 }
 
 /// Asks who looks after the names of `domain`, as a worker does, and keeps the answer.
@@ -1278,7 +1295,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "login" | "login-returning" | "login-refused" => login_scene(ws, name),
         "login-signed-in" => login_signed_in_scene(ws),
         "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),
-        "databases-empty" | "databases-add" | "databases-one" | "databases" | "databases-two" => databases_scene(ws, name),
+        "databases-empty" | "databases-add" | "databases-one" | "databases" | "databases-ask" | "databases-off" | "databases-statements" | "databases-log" => databases_scene(ws, name),
         name if crate::ws_e2e_fleet::is_scene(name) => crate::ws_e2e_fleet::scene(ws, name),
         "empty" => {
             reset(ws, Workspace::default());
