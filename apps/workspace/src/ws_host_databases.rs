@@ -58,7 +58,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, ws.view() == View::Databases);
-    ws_databases_ui::page(&ws.databases_ui, &ws.workspace, &f, app)
+    ws_databases_ui::page(&ws.databases_ui, &ws.workspace, &f, app, crate::ws_host_site::advanced(ws, app))
 }
 
 /// The title (a key) and the content of a sheet of the databases.

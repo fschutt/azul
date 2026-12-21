@@ -11,7 +11,7 @@ A page is a `.sdt` file that you copied into the folder `~/.azlin/pages`. A page
 - Link: the page is served from its share link. It has no machine and no address of its own.
 - Proxy: your own servers serve the page under your address. They keep the files in memory, ready to send.
 
-The section has three sub-pages, each a row in the sidebar: Pages, Pages VMs and Share links. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
+The section has six sub-pages, each a row in the sidebar: Pages, Pages VMs, Share links, Monitor, Versions and Health. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
 
 The page says what the servers hold from the last look. Check now asks the servers again. Every call to the servers is followed by a look, so the page shows what the servers hold and not what the window hoped for.
 
@@ -48,45 +48,47 @@ Group servers into a network. A page is served by one or more networks. Each net
 
 Order a server. The Get a server page lists providers with the two lights for each one, the offers of one provider, and the orders that were made. The confirmation sheet shows provider, place, size, system, price, currency and period before the order starts a bill.
 
-Watch a site. The monitor shows requests, errors, speed and memory of each site as charts. Only summaries are kept, and single visits are not.
+Watch a site. Monitor shows the last 24 hours of a site as charts: requests, errors, speed, the time in the app and in the database, the share from the cache, and memory. Every server counts its own visitors in steps of five minutes, and the screen adds them up. Only these sums are kept, and single visits are not.
 
 ```text
-Monitor                        shop     last 24 hours
+Monitor                        shop.example.org     12 seconds ago
 
-  requests    peak 420 a minute at 14:05
-  errors      0.3%
-  speed       38 ms (p50), 140 ms (p95)
-  memory      212 MB
-  surge       1 event, 13:58 to 14:20
+  Requests, 24 hours   126,450   peak 420 a minute at 14:05
+  Errors               0.3 %
+  Speed                38 ms     95 of 100 in 140 ms
+  Memory               212 MB
+  Surge from 13:58 to 14:20
 ```
 
-Read the health of a Pages VM on its card:
+Health has a card for each server of the site:
 
 ```text
-Health                         Pages VM 1
+Health                         pages-1
 
-  relay worker      up, last report 12 s ago
-  backend           reachable, 38 ms (p50), 140 ms (p95)
-  errors            0.3%
-  limit hits        0
-  cache use         212 MB of 512 MB
-  certificate       valid for 61 more days
+  Server        Reported 12 seconds ago
+  App           Ready
+  Database      Ready
+  Errors        0.3 %
+  Speed         38 ms / 140 ms
+  Memory        106 MB of 2048 MB
+  Kept free     512 MB
+  Certificate   61 days
 ```
 
-Keep pages in memory. A list names the pages that must always be in memory. Page Proxy keeps room free for a page that suddenly becomes popular.
+Keep pages in memory. The list Kept in memory in Health names every page: Keep in memory holds a page there always, Release takes it out. Page Proxy keeps room free for a page that suddenly becomes popular.
 
-Two versions online. The Versions screen keeps two versions of a site online and shows the share of each:
+Two versions online. Versions shows the share of each version of a site and how often it failed in the last ten minutes:
 
 ```text
-Versions                       shop
+Versions                       shop.example.org
 
-  v15   10% of visitors   errors 0.4%   rollout step 2 of 4
-  v14   90% of visitors   errors 0.1%   live
+  v15   10 % of visitors   Errors 0.4 %   New
+  v14   90 % of visitors   Errors 0.1 %   Live
 
-  [ Start rollout ]   [ Promote ]   [ Pause ]   [ Rollback ]
+  [ Change the share ]   [ Roll back ]
 ```
 
-If the new version fails more often, Page Proxy goes back by itself.
+If the new version fails more often, Page Proxy goes back by itself, and Versions says why, with the numbers of both versions. The settings are in [Update and roll back](/pages/proxy/docs/update-and-rollback).
 
 Open the database, approval and audit screens of a page: [A database for a page](/pages/proxy/docs/database), [Send a page for approval](/pages/proxy/docs/approval), [A log that can be checked](/pages/proxy/docs/audit-log).
 

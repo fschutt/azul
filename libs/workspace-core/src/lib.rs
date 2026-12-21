@@ -173,6 +173,7 @@ pub mod secret_stores_library;
 pub mod secrets_flow;
 pub mod server_files;
 pub mod signer_client;
+pub mod site_day;
 pub mod ssh;
 pub mod ssh_agent;
 pub mod ssh_keys;

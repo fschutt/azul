@@ -154,6 +154,8 @@ pub(crate) enum WsJob {
     PageConnect(Box<crate::ws_connect::Job>),
     /// Calls to the SQL relay for databases: bind, set secret, check, statements, audit.
     Databases(Box<crate::ws_databases::Job>),
+    /// The numbers of a site, and the servers of its database.
+    Site(Box<crate::ws_site::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -206,6 +208,7 @@ impl WsJob {
             WsJob::Ssh(_) => "ssh-keys",
             WsJob::PageConnect(_) => "page-connect",
             WsJob::Databases(_) => "databases",
+            WsJob::Site(_) => "site",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -301,6 +304,7 @@ pub(crate) enum WsResult {
     PageConnect(Box<crate::ws_connect::Answer>),
     /// What the SQL relay backend answered.
     Databases(Box<crate::ws_databases::Answer>),
+    Site(Box<crate::ws_site::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -728,6 +732,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Login(job) => WsResult::Login(Box::new(crate::ws_login::run(*job, limits))),
         WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
         WsJob::PageConnect(job) => WsResult::PageConnect(Box::new(crate::ws_connect::run(*job))),
+        WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
@@ -1001,6 +1006,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Login(answer) => crate::ws_host_login::apply(ws, *answer),
         WsResult::Ssh(answer) => crate::ws_sshkeys::apply(ws, *answer),
         WsResult::PageConnect(answer) => crate::ws_host_connect::apply(ws, *answer),
+        WsResult::Site(answer) => crate::ws_host_site::apply(ws, *answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
