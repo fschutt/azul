@@ -178,6 +178,39 @@ fn a_copy_that_cannot_be_checked_is_a_backup_with_a_warning() {
     assert_eq!(stored(&w, "sqlite-app"), 1, "the keep rules went on");
 }
 
+/// A server's sqlite3 is often older than the SQLite inside a program. It calls a schema with newer words
+/// malformed, and the healthy database was damaged every night: a restore passed its backups over.
+#[test]
+fn a_schema_this_sqlite3_does_not_know_is_no_damage() {
+    let answers = |stderr: &str| Program {
+        code_when: Some(Arc::new(|spec| {
+            i32::from(spec.args.iter().any(|a| a.contains("quick_check"))) * 11
+        })),
+        stderr: stderr.to_string(),
+        ..sqlite3(b"", Some(b"SQLite format 3\0 pages"))
+    };
+    let newer = [
+        "Error: in prepare, malformed database schema (newer) - near \"STRICT\": syntax error (11)",
+        "Error: in prepare, malformed database schema (t) - unknown table option: STRICT (11)",
+    ];
+    let damaged = [
+        "Error: in prepare, malformed database schema (t) - invalid rootpage (11)",
+        "Error: in prepare, malformed database schema (i) - orphan index (11)",
+        "Error: in prepare, file is not a database (26)",
+    ];
+    let said = newer.iter().map(|text| (text, 0)).chain(damaged.iter().map(|text| (text, 1)));
+    for (n, (text, code)) in said.enumerate() {
+        let mut w = world("backup-newer-schema");
+        w.program("sqlite3", answers(text));
+        w.clock.set(NOW + n as u64);
+        let out = backup(&mut w, "/srv/app.db", &["--set", "app"]);
+        assert_eq!(out.code, code, "{text}: {}", out.stderr);
+        assert_eq!(out.stderr.contains("could not check the copy"), code == 0, "{text}: {}", out.stderr);
+        let list = w.run(&["backup", "list", "app"], b"").out();
+        assert_eq!(list.contains("copy of a damaged database"), code == 1, "{text}: {list}");
+    }
+}
+
 /// Two databases with one file name had one set: the keep rules of the one removed the backups of
 /// the other.
 #[test]
