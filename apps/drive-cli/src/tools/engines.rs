@@ -134,6 +134,16 @@ pub(super) fn plain_name(what: &str, value: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Whether all that sqlite3's check of a file `said` is about rows that break a rule of their table (a
+/// NULL where the table says NOT NULL by now): the file itself is whole.
+#[must_use]
+pub fn only_rows_break_rules(said: &str) -> bool {
+    !said.is_empty()
+        && said
+            .lines()
+            .all(|line| line.contains(" value in ") || line.starts_with("CHECK constraint failed in "))
+}
+
 /// Whether `arg` is the short flag that carries a password for the tool of `engine`: `-pSECRET` of
 /// mysqldump, `-p SECRET` of mongodump, `-a SECRET` of redis-cli (`-P` and pg_dump's `-p` are ports).
 fn short_password(engine: &str, arg: &str) -> bool {
@@ -169,7 +179,34 @@ pub fn engine_of_tool(program: &str) -> &'static str {
     }
 }
 
-/// Arguments after `--` must not carry a password.
+fn password_refused() -> Failure {
+    Failure::new(
+        exit::USAGE,
+        "password-on-command-line",
+        "a password is never put on a command line. Give it to azdrive backup db with --password-file".to_string(),
+    )
+}
+
+/// What a run refuses in the arguments after `--`, since the first version: a password in its plain
+/// forms. A job that ran every night with another form goes on ([`check_extra`] tells them all, and the
+/// run warns); a new job with one is refused.
+fn check_run(extra: &[String]) -> Result<(), Failure> {
+    for arg in extra {
+        let lower = arg.to_ascii_lowercase();
+        let uri = lower
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or("").split_once('@').is_some_and(|(auth, _)| auth.contains(':')));
+        if lower.starts_with("--password") || lower.starts_with("--pass=") || arg == "-W" || uri {
+            return Err(password_refused());
+        }
+        if arg.chars().any(char::is_control) {
+            return Err(refuse("flags of the dump tool", "no control characters"));
+        }
+    }
+    Ok(())
+}
+
+/// Arguments after `--` must not carry a password, in any form the tool of `engine` reads.
 ///
 /// # Errors
 ///
@@ -186,11 +223,7 @@ pub fn check_extra(engine: &str, extra: &[String]) -> Result<(), Failure> {
         // pg_dump's -W asks for one, and nobody answers a job.
         let asks = engine == "postgres" && arg == "-W";
         if long_password(&lower) || asks || uri_with_password || in_words || short_password(engine, arg) {
-            return Err(Failure::new(
-                exit::USAGE,
-                "password-on-command-line",
-                "a password is never put on a command line. Give it to azdrive backup db with --password-file".to_string(),
-            ));
+            return Err(password_refused());
         }
         if arg.chars().any(char::is_control) {
             return Err(refuse("flags of the dump tool", "no control characters"));
@@ -371,7 +404,9 @@ fn sqlite(o: &DbOptions) -> Result<DumpPlan, Failure> {
             args.extend(o.extra.iter().cloned());
             let mut plan = base_plan("sqlite", "sqlite", "sqlite3", args);
             // `.backup` copies the pages as they are, the damaged ones too, and ends with 0.
-            plan.check = Some(ProcSpec::new("sqlite3", &["-readonly", "-list", "-noheader", &text, "PRAGMA quick_check"]));
+            // Not `-readonly`: the sqlite3 of a Mac opens no copy of a database in WAL mode so, and the
+            // copy is this run's own file.
+            plan.check = Some(ProcSpec::new("sqlite3", &["-list", "-noheader", &text, "PRAGMA quick_check"]));
             plan.output_file = Some(out);
             Ok(plan)
         }
@@ -448,7 +483,7 @@ fn redis(o: &DbOptions) -> Result<DumpPlan, Failure> {
 /// A usage failure (64) for an engine this version does not know, a missing database, a name that
 /// is not safe on a command line, or a password in the arguments after `--`.
 pub fn plan(options: &DbOptions, runner: &dyn Runner) -> Result<DumpPlan, Failure> {
-    check_extra(&options.engine, &options.extra)?;
+    check_run(&options.extra)?;
     match options.engine.as_str() {
         "postgres" => postgres(options),
         "mysql" | "mariadb" => mysql_like(options, runner),

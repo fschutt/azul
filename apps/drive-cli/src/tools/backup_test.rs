@@ -62,7 +62,11 @@ fn a_dump_that_was_broken_off_is_no_backup_and_removes_none() {
     w.clock.set(NOW + 86_400);
     let cut = backup(&mut w, "/srv/app.db", &how);
     assert_eq!(cut.code, 10, "{}", cut.stderr);
-    assert!(cut.stderr.contains("does not end with COMMIT;"), "{}", cut.stderr);
+    assert!(
+        cut.stderr.contains("does not end with COMMIT;"),
+        "{}",
+        cut.stderr
+    );
     assert_eq!(
         stored(&w, "sqlite-app"),
         1,
@@ -135,6 +139,22 @@ fn a_copy_that_cannot_be_checked_is_a_backup_with_a_warning() {
     assert!(
         asked.args.contains(&"-noheader".to_string()) && asked.args.contains(&"-list".to_string())
     );
+    let read_only = asked.args.contains(&"-readonly".to_string());
+    assert!(
+        !read_only,
+        "the sqlite3 of a Mac opens no WAL copy read-only"
+    );
+
+    // A NULL where the table says NOT NULL by now: the file is whole.
+    w.program(
+        "sqlite3",
+        sqlite3(b"NULL value in t.a\n", Some(b"SQLite format 3\0 pages")),
+    );
+    w.clock.set(NOW + 60);
+    let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("NULL value in t.a"), "{}", out.stderr);
+    assert_eq!(stored(&w, "sqlite-app"), 1, "the keep rules went on");
 }
 
 /// Two databases with one file name had one set: the keep rules of the one removed the backups of
@@ -197,4 +217,97 @@ fn a_second_database_of_the_same_name_needs_a_set_of_its_own() {
     }
     let elsewhere = w.run(&["backup", "db", "postgres", "shop", "--host", "db2"], b"");
     assert_eq!(elsewhere.code, 64, "{}", elsewhere.stderr);
+}
+
+/// Two databases of one name in two folders of the drive never shared a backup: the second one was
+/// refused every night, because they share a status file.
+#[test]
+fn two_databases_of_one_name_in_two_folders_are_both_backed_up() {
+    let mut w = world("backup-two-folders");
+    w.program(
+        "sqlite3",
+        sqlite3(b"ok\n", Some(b"SQLite format 3\0 pages")),
+    );
+    for (night, (db, folder)) in [
+        ("/srv/blog/db.sqlite3", "backups/blog"),
+        ("/srv/shop/db.sqlite3", "backups/shop"),
+        ("/srv/blog/db.sqlite3", "backups/blog"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.clock.set(NOW + night as u64 * 60);
+        let out = backup(&mut w, db, &["--folder", folder, "--keep-last", "5"]);
+        assert_eq!(out.code, 0, "{db}: {}", out.stderr);
+    }
+    let count = |folder: &str| {
+        fs::read_dir(w.bucket.join(folder).join("sqlite-db"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!((count("backups/blog"), count("backups/shop")), (2, 1));
+}
+
+/// Two servers with a database of one name share a set on one drive: the keep rules of the later one
+/// removed the backup the earlier one had made that day, every day.
+#[test]
+fn the_keep_rules_wait_when_another_computer_writes_into_the_set() {
+    let mut w = world("backup-two-servers");
+    let dump = Program {
+        stdout: b"a dump".to_vec(),
+        ..Program::default()
+    };
+    w.program("pg_dump", dump);
+    let theirs = |w: &World, at: u64| {
+        let key = azul_storage::verbs::retention::object_key("backups/postgres-shop", at, "pgdump");
+        fs::write(w.bucket.join(key), b"the other server's backup").unwrap();
+    };
+    let night = ["backup", "db", "postgres", "shop", "--keep-last", "1"];
+    assert_eq!(w.run(&night, b"").code, 0);
+    theirs(&w, NOW + 300);
+    w.clock.set(NOW + 86_400);
+    let out = w.run(&night, b"");
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(out.stderr.contains("another computer"), "{}", out.stderr);
+    assert_eq!(
+        stored(&w, "postgres-shop"),
+        3,
+        "nothing was removed, and today's is stored"
+    );
+
+    // Several computers may share a set that was named for it.
+    let named = [
+        "backup",
+        "db",
+        "postgres",
+        "shop",
+        "--set",
+        "postgres-shop",
+        "--keep-last",
+        "1",
+    ];
+    theirs(&w, NOW + 86_700);
+    w.clock.set(NOW + 2 * 86_400);
+    let out = w.run(&named, b"");
+    assert!(!out.stderr.contains("another computer"), "{}", out.stderr);
+}
+
+/// A job that ran every night with a password in a form that is refused for new jobs goes on, and says so.
+#[test]
+fn an_old_job_with_a_password_in_it_still_runs_and_warns() {
+    let mut w = world("backup-old-password");
+    w.program(
+        "mysqldump",
+        Program {
+            stdout: b"a dump".to_vec(),
+            ..Program::default()
+        },
+    );
+    let out = w.run(&["backup", "db", "mysql", "shop", "--", "-pSECRET"], b"");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("--password-file") && !out.stderr.contains("SECRET"),
+        "{}",
+        out.stderr
+    );
 }
