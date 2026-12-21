@@ -1632,6 +1632,13 @@ pub fn run(
         );
     }
 
+    // The icon of `App::set_app_icon`, now that the window is in the registry and before it shows.
+    if let (Some(spec), Some(fm)) = (app_icon.as_ref(), font_manager.as_ref()) {
+        let provider = azul_core::icon::SharedIconProvider::from_handle(config.icon_provider.clone());
+        let outcome = crate::desktop::app_icon::set_app_icon(spec.as_str(), &provider, &fm.clone_shared());
+        log_trace!(LogCategory::Resources, "[app-icon] {:?} -> {:?}", spec.as_str(), outcome);
+    }
+
     log_trace!(
         LogCategory::Window,
         "[shell2::run] entering main event loop"
