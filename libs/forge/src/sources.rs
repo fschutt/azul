@@ -11,8 +11,8 @@
 //! the same packs (the packs are deterministic, see [`crate::drain`]). So a lost or stale record
 //! costs time, never correctness.
 //!
-//! A run writes one record when it ends, not one per page. A caller that wants to survive a crash
-//! mid-run can save after each page; every save is one small file.
+//! [`crate::migrate::copy`] writes one record when it ends; [`crate::migrate_run`] one after every few
+//! items, so a killed run goes on where it was. Every record is one small file.
 
 use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits, Value};
 

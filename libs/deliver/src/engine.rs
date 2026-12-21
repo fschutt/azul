@@ -615,6 +615,7 @@ impl Engine {
         let password = read_password(&rule.password_file)
             .map_err(|code| Stop::Mailbox(format!("{code}:{id}")))?;
         let mut jmap = self.connect.connect(&cx.base, &rule.login, &password)?;
+        self.note_account(id, &jmap.account())?;
         let folders = jmap.folders()?;
         if folders.inbox.is_none() && folders.junk.is_none() {
             return Err(Stop::Mailbox(format!("jmap-protocol:no-folders:{id}")));
@@ -630,6 +631,16 @@ impl Engine {
         }
         self.seal_pending(jmap.as_mut(), cx, rule, id, &folders, gate, report)?;
         self.delete_verified(jmap.as_mut(), rule, id, report)
+    }
+
+    /// Writes the account the ids of this mailbox belong to. When it is another one than before, the
+    /// journal forgets the old one's messages: the mailbox was deleted and made again.
+    fn note_account(&mut self, id: &str, account: &str) -> Result<(), Stop> {
+        if self.journal.mailbox(id).account.as_deref() == Some(account) {
+            return Ok(());
+        }
+        let now = self.clock.now();
+        self.log(&Event::new(now, id, Step::Account).value(account))
     }
 
     /// Mail that arrived after the first look: `Email/changes` from the cursor.
@@ -779,9 +790,11 @@ impl Engine {
         if state.bdone {
             return Ok(());
         }
+        // The second of the first look belongs to both: a message that arrived in it before the state was read
+        // is in no later change. One that is in both is known by then and is not noticed twice.
         let window = When {
             after: None,
-            before: Some(state.baseline_at.unwrap_or(0)),
+            before: Some(state.baseline_at.unwrap_or(0).saturating_add(1)),
         };
         let (totals, complete) =
             self.notice_window(jmap, id, folders, window, true, self.notice_budget, report)?;

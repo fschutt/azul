@@ -758,10 +758,11 @@ fn a_rate_limit_stops_the_run_and_the_next_run_goes_on_where_it_stopped() {
         &options,
     );
     assert!(rest.stopped.is_none());
-    // The last item the first run did is read again (an equal time could hide another item).
+    // Also the last one: the set holds it as of that time. Another item of the same time would be
+    // read, because the set does not hold it.
     assert_eq!(
         rest.skipped,
-        out.items - 1,
+        out.items,
         "what the first run did is not read again"
     );
     assert_eq!(rest.items + rest.skipped, 7);
@@ -821,7 +822,7 @@ fn the_most_items_of_a_run_is_a_cap_with_a_note() {
     assert!(next.state.resume.is_none());
     assert!(next.state.watermark.is_some());
     let total = count(&mut p, ItemKind::Issue);
-    assert_eq!(next.skipped, out.items - 1);
+    assert_eq!(next.skipped, out.items);
     assert_eq!(next.items + next.skipped, total);
 }
 

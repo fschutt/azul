@@ -89,8 +89,8 @@ fn a_token_that_cannot_be_right_never_leaves_the_machine() {
     assert!(w.http.calls().is_empty(), "nothing was sent");
     let error = w.paste(ForgeKind::Github, "bad host", TOKEN).expect_err("refused");
     assert!(matches!(error, ForgeError::Limit(_)));
-    let error = w.paste(ForgeKind::Forgejo, "codeberg.org", TOKEN).expect_err("not yet");
-    assert!(matches!(error, ForgeError::Limit(_)));
+    let error = w.paste(ForgeKind::Bitbucket, "bitbucket.org", TOKEN).expect_err("comes in as git");
+    assert_eq!(error, ForgeError::Limit(String::from("Export from Bitbucket as git and import it")));
     assert!(w.http.calls().is_empty());
 }
 

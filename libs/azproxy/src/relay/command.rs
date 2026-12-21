@@ -37,7 +37,7 @@ pub(super) fn refused(why: impl Into<String>) -> Failure {
     Failure::new(exit::REFUSED, "relay-refused", why)
 }
 
-fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Failure> {
+pub(super) fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Failure> {
     let host = parsed.value("site").ok_or_else(|| Failure::usage(format!("{what}: say which site: --site HOST")))?;
     if valid_site_name(host) {
         Ok(host)
@@ -60,7 +60,7 @@ fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
 }
 
 /// Gives what root made in the folder of the proxy to the user the proxy runs as (the owner of `root`).
-fn own_like(root: &Path, paths: &[PathBuf]) -> Result<(), Failure> {
+pub(super) fn own_like(root: &Path, paths: &[PathBuf]) -> Result<(), Failure> {
     use std::os::unix::fs::{chown, MetadataExt};
     let owner = std::fs::metadata(root).map_err(|error| Failure::io(&root.display().to_string(), &error))?.uid();
     for path in paths {
@@ -220,16 +220,20 @@ pub struct Health {
 #[must_use]
 pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
     let started = Instant::now();
-    let result = store::backend_of(cfg, &root.join("secrets"), host).and_then(|backend| super::build_pool(&backend, 1).and_then(|pool| pool.check()).map_err(|error| error.to_string()));
+    let one = || store::backend_of(cfg, &root.join("secrets"), host).and_then(|backend| super::build_pool(&backend, 1).and_then(|pool| pool.check()).map_err(|error| error.to_string()));
+    let result = Store::new(root).site(host).map_err(|failure| failure.message).and_then(|site| super::topology::check(&site.relay_dir(), &root.join("secrets"), host)).and_then(|several| several.map_or_else(one, Ok));
     Health { ok: result.is_ok(), engine: cfg.engine.word().to_string(), latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), message: result.err() }
 }
 
 /// `unbind`: the configuration, the secret it names, the authority and the password of the app go; the statements and the audit log stay.
 fn unbind(root: &Path, relay_dir: &Path, host: &str) -> Result<(), Failure> {
     let secrets = root.join("secrets").join(host);
+    // The topology goes first: with it left behind, the next database of the site would be ignored. A damaged one names no secrets; they stay then.
+    let nodes = super::topology::secret_names(relay_dir);
+    let several = [super::topology::config::FILE, super::topology::router::NODES_FILE].map(|name| relay_dir.join(name));
     // The name of the secret is read before the configuration goes; a damaged one names none, and the usual name is taken.
     let named = store::load_config(relay_dir).map_or_else(|_| vec!["DB_URL".to_string()], |cfg| std::iter::once(cfg.secret_name).chain(cfg.token_secret_name).collect());
-    let files = [relay_dir.join("config.toml"), relay_dir.join(CA_FILE), secrets.join(APP_SECRET)].into_iter().chain(named.iter().map(|name| secrets.join(name)));
+    let files = several.into_iter().chain(nodes.iter().map(|name| secrets.join(name))).chain([relay_dir.join("config.toml"), relay_dir.join(CA_FILE), secrets.join(APP_SECRET)]).chain(named.iter().map(|name| secrets.join(name)));
     for file in files {
         match std::fs::remove_file(&file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&file.display().to_string(), &error)),
@@ -328,15 +332,30 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         Ok(exit::OK)
     };
     match sub {
+        "topology" | "nodes" | "promote" => super::topology::command::run(sub, parsed, env, &root, host, out),
+        "settings" => {
+            let text = super::settings::run(&parsed.positionals[1..], &relay_dir, parsed.has("json")).map_err(refused)?;
+            own()?;
+            say(out, &text)?;
+            Ok(exit::OK)
+        }
         "bind" => {
             let cfg = bind(parsed, env, &relay_dir, host)?;
+            // The topology wins over the configuration, so a new address has to go there too.
+            let single = super::topology::rebound(&relay_dir, &cfg).map_err(refused)?;
             store::save_config(&relay_dir, &cfg).map_err(refused)?;
+            let written = single.map_or(Ok(()), |single| single.save(&relay_dir)).map_err(refused);
+            let topology = relay_dir.join(super::topology::config::FILE);
+            own_like(&root, &[topology.with_extension("lock"), topology])?;
             own()?;
+            written?;
             done(out, format!("{host} uses {} ({}, TLS {})", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
         }
         "unbind" => {
+            let is_damaged = super::topology::config::Topology::load(&relay_dir).is_err();
             unbind(&root, &relay_dir, host)?;
-            done(out, format!("{host} has no database any more"))
+            let left = if is_damaged { format!(". Its topology could not be read, so the passwords of its servers may still be in {}", root.join("secrets").join(host).display()) } else { String::new() };
+            done(out, format!("{host} has no database any more{left}"))
         }
         "check" => {
             let cfg = store::load_config(&relay_dir).map_err(|_| refused(format!("{host} has no database: azproxy relay bind --site {host}")))?;
@@ -382,7 +401,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             done(out, format!("statement {id} of {host} is refused from now on"))
         }
         "audit" => audit_command(parsed, &relay_dir, out),
-        other => Err(Failure::usage(format!("relay: {other:?} is none of bind, unbind, check, push-statements, statements, approve, disable, enable and audit"))),
+        other => Err(Failure::usage(format!("relay: {other:?} is none of bind, unbind, check, push-statements, statements, approve, disable, enable, audit, settings, topology, nodes and promote"))),
     }
 }
 

@@ -1212,3 +1212,57 @@ fn a_project_in_a_group_inside_a_group_keeps_its_state_under_one_ref() {
         "refs/azlin/sources/gitlab.example/group+sub/proj"
     );
 }
+
+/// A GitLab project with the number 42 that writes down what it is asked.
+struct Asked(Arc<std::sync::Mutex<Vec<String>>>, crate::transport::TransportKind);
+
+impl crate::transport::ApiTransport for Asked {
+    fn kind(&self) -> crate::transport::TransportKind {
+        self.1
+    }
+    fn send(&self, request: &ApiRequest) -> Result<ApiReply, ForgeError> {
+        self.0.lock().expect("lock").push(request.path.clone());
+        Ok(crate::testkit::api_reply(200, &[], "{\"id\": 42}"))
+    }
+}
+
+#[test]
+fn the_token_opens_files_of_this_project_only() {
+    let secret = "0123456789abcdef0123456789abcdef";
+    let api = format!("https://{GITLAB_HOST}/api/v4/projects");
+    let ask = |url: &str, kind| -> Option<String> {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let root = ApiRoot::gitlab(GITLAB_HOST).expect("host");
+        let mut p = GitlabProvider::new(Session::new(Box::new(Asked(Arc::clone(&asked), kind)), root), GITLAB_HOST);
+        p.api_file(&repo(), url, 0, 9)?.expect("an answer");
+        let last = asked.lock().expect("lock").last().cloned();
+        last
+    };
+    use crate::transport::TransportKind::{Cli, Http};
+    for (url, path) in [
+        (format!("/uploads/{secret}/a.png"), format!("projects/acme%2Fpayments-api/uploads/{secret}/a.png")),
+        (format!("https://{GITLAB_HOST}/-/project/7/uploads/{secret}/a.png"), format!("projects/acme%2Fpayments-api/uploads/{secret}/a.png")),
+        (format!("{api}/42/packages/generic/x/1.0/a.zip"), String::from("projects/42/packages/generic/x/1.0/a.zip")),
+        (format!("{api}/acme%2Fpayments-api/releases/v1/downloads/a.zip"), String::from("projects/acme%2Fpayments-api/releases/v1/downloads/a.zip")),
+    ] {
+        assert_eq!(ask(&url, Http), Some(path), "{url}");
+    }
+    for url in [
+        format!("{api}/43/packages/generic/x/1.0/a.zip"),
+        format!("{api}/acme%2Fother/releases/v1/downloads/a.zip"),
+        format!("{api}/42/repository/files/x/raw?ref=main"),
+        format!("{api}/42/variables"),
+        format!("{api}/42/releases/../../43/repository/files/x/raw"),
+        format!("{api}/42/releases/.%2e/.%2e/43/repository/files/x/raw"),
+        format!("{api}/42/releases/%2e./%2E%2E/43/repository/files/x/raw"),
+        format!("{api}/42/releases/..%2f..%2f43/x"),
+        format!("{api}/42/releases/a%5c..%5cx"),
+        format!("https://{GITLAB_HOST}/api/v4/user"),
+        String::from("https://evil.example/api/v4/projects/42/packages/generic/x/1.0/a.zip"),
+        format!("/uploads/{secret}/../../user"),
+    ] {
+        assert_eq!(ask(&url, Http), None, "{url}");
+    }
+    // `glab` follows a redirect wherever it leads.
+    assert_eq!(ask(&format!("{api}/42/releases/v1/downloads/a.zip"), Cli), None);
+}

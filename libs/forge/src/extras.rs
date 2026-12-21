@@ -102,6 +102,8 @@ pub struct Artifact {
     pub expires_at: Option<i64>,
     /// The API path of the download, relative to the API root. Reading it takes the account's
     /// token; this layer does not download.
+    /// Relative to the API root. The host may send it on to its storage: ask for it with
+    /// [`ApiRequest::download`], a plain call stays on the server.
     pub download_path: String,
 }
 
@@ -266,7 +268,7 @@ pub fn number_in_url(url: &str) -> Option<u64> {
 
 /// One page of a list and whether another follows (a `Link` header, or GitLab's `x-next-page`).
 pub(crate) fn list_page(session: &mut Session, path: &str) -> Result<(Vec<Value>, bool), ForgeError> {
-    let reply = session.get(&ApiRequest::get(path))?;
+    let reply = session.get(&ApiRequest::get(path).listing())?;
     let has_next = reply.header("link").is_some_and(|h| crate::link::parse(h).next.is_some())
         || reply.header("x-next-page").is_some_and(|n| !n.trim().is_empty());
     match json::<Value>(&reply)? {
@@ -277,7 +279,7 @@ pub(crate) fn list_page(session: &mut Session, path: &str) -> Result<(Vec<Value>
 
 /// One JSON document.
 pub(crate) fn document(session: &mut Session, path: &str) -> Result<Value, ForgeError> {
-    json(&session.get(&ApiRequest::get(path))?)
+    json(&session.get(&ApiRequest::get(path).listing())?)
 }
 
 #[cfg(test)]

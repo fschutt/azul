@@ -52,19 +52,25 @@ pub struct OrgList {
     pub capped: bool,
 }
 
+/// What the app offers for Bitbucket: its repositories come in as git.
+pub const BITBUCKET_CHOICE: &str = "Export from Bitbucket as git and import it";
+
+pub(crate) fn bitbucket() -> ForgeError {
+    ForgeError::Limit(String::from(BITBUCKET_CHOICE))
+}
+
 /// The API root of `host` for `forge`.
 ///
 /// # Errors
 ///
-/// [`ForgeError::Limit`] for a host that is no name, or a forge kind with no API here yet.
+/// [`ForgeError::Limit`] for a host that is no name, or a forge kind with no API here.
 pub fn root_for(forge: ForgeKind, host: &str) -> Result<ApiRoot, ForgeError> {
     match forge {
         ForgeKind::Github if host.eq_ignore_ascii_case("github.com") => Ok(ApiRoot::github_com()),
         ForgeKind::Github => ApiRoot::github_enterprise(host),
         ForgeKind::Gitlab => ApiRoot::gitlab(host),
-        ForgeKind::Forgejo | ForgeKind::Bitbucket => Err(ForgeError::Limit(String::from(
-            "this kind of forge is not supported yet",
-        ))),
+        ForgeKind::Forgejo => ApiRoot::forgejo(host),
+        ForgeKind::Bitbucket => Err(bitbucket()),
     }
 }
 
@@ -83,16 +89,10 @@ fn text_of(value: &serde_json::Value, key: &str) -> Option<String> {
 /// The door's or the host's error (a 401 means the sign-in is rejected); [`ForgeError::Parse`]
 /// for an answer with no login.
 pub fn whoami(session: &mut Session, forge: ForgeKind) -> Result<Whoami, ForgeError> {
-    let path = match forge {
-        ForgeKind::Github => "user",
-        ForgeKind::Gitlab => "user",
-        ForgeKind::Forgejo | ForgeKind::Bitbucket => {
-            return Err(ForgeError::Limit(String::from(
-                "this kind of forge is not supported yet",
-            )))
-        }
-    };
-    let reply = session.get(&ApiRequest::get(path))?;
+    if forge == ForgeKind::Bitbucket {
+        return Err(bitbucket());
+    }
+    let reply = session.get(&ApiRequest::get("user"))?;
     let value: serde_json::Value = json(&reply)?;
     let login_key = if forge == ForgeKind::Gitlab { "username" } else { "login" };
     let login = text_of(&value, login_key)
@@ -117,7 +117,7 @@ pub fn whoami(session: &mut Session, forge: ForgeKind) -> Result<Whoami, ForgeEr
     Ok(Whoami {
         login,
         user_id,
-        name: text_of(&value, "name"),
+        name: text_of(&value, if forge == ForgeKind::Forgejo { "full_name" } else { "name" }),
         avatar_url: text_of(&value, "avatar_url"),
         scopes,
     })
@@ -130,7 +130,8 @@ pub fn orgs(session: &mut Session, forge: ForgeKind) -> OrgList {
     let (path, key) = match forge {
         ForgeKind::Github => ("user/orgs?per_page=100", "login"),
         ForgeKind::Gitlab => ("groups?min_access_level=10&per_page=100", "full_path"),
-        ForgeKind::Forgejo | ForgeKind::Bitbucket => return OrgList::default(),
+        ForgeKind::Forgejo => ("user/orgs?limit=50", "username"),
+        ForgeKind::Bitbucket => return OrgList::default(),
     };
     match session.get_pages(&ApiRequest::get(path)) {
         Ok(pages) => {
@@ -371,12 +372,17 @@ fn add_with_grant(
     account.expires_at = grant.expires_at;
     let id = account.id.clone();
     // The token first: an account in the index with no token would be a red row for nothing.
+    let before = grants.load(&id).unwrap_or(None);
     grants.save(&id, &grant)?;
     match index.edit(|i| i.upsert(account.clone())) {
         Ok(_) => Ok(account),
         Err(error) => {
-            // The index refused (full, unwritable): do not leave a token nobody can see.
-            let _ = grants.delete(&id);
+            // The index refused (full, unwritable): do not leave a token nobody can see. An account that
+            // was there before keeps its own.
+            let _ = match before {
+                Some(old) => grants.save(&id, &old),
+                None => grants.delete(&id),
+            };
             Err(error)
         }
     }

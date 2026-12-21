@@ -666,6 +666,8 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // then decides what the change costs (a restyle, or a rebuild of `layout()` where it read them).
     ("set_system_accessibility",  None),
     ("set_system_language",       None),
+    // The caret's, the selection's and the focus ring's glides, off in a headless window until a scenario turns them on.
+    ("set_system_animations",     None),
 
     // -- ALLOW: HARNESS CONTROL --------------------------------------------
     ("mount",                     None),

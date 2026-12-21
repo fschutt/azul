@@ -229,22 +229,9 @@ fn method_of(method: Method) -> HttpMethod {
     }
 }
 
-impl Transport for AzulTransport {
-    /// The pool trusts the app's set (`AppConfig::trust_roots`); the Azlin pool the pinned
-    /// authorities, once they are named.
-    fn trusts_public_roots(&self) -> bool {
-        match (self.class, pinned_roots(trust::AZLIN_TLS_ROOTS_PEM)) {
-            (TrustClass::Azlin, Some(_)) => false,
-            _ => TrustRoots::app_default().is_public_roots(),
-        }
-    }
-
-    /// Whose traffic it carries.
-    fn trust_class(&self) -> TrustClass {
-        self.class
-    }
-
-    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+impl AzulTransport {
+    /// One request. `follow`: a redirect of a foreign host is followed.
+    fn request(&self, call: &HttpCall, follow: bool) -> Result<HttpReply, String> {
         azul_storage::ui_thread::assert_may_wait("AzulTransport::send");
         if azul_storage::ui_thread::is_ui_thread() {
             return Err(String::from(
@@ -273,13 +260,37 @@ impl Transport for AzulTransport {
         // and a drive token go where they were sent and nowhere else, as the bridge's transport
         // has it. Everybody else's servers move files and folders, and their redirects are
         // followed.
-        config.follow_redirects = self.class != TrustClass::Azlin;
+        config.follow_redirects = follow && self.class != TrustClass::Azlin;
         answer_of(config.http_request_blocking(
             method,
             call.url.as_str(),
             U8Vec::from(call.body.clone()),
             call.content_type.as_str(),
         ))
+    }
+}
+
+impl Transport for AzulTransport {
+    /// The pool trusts the app's set (`AppConfig::trust_roots`); the Azlin pool the pinned
+    /// authorities, once they are named.
+    fn trusts_public_roots(&self) -> bool {
+        match (self.class, pinned_roots(trust::AZLIN_TLS_ROOTS_PEM)) {
+            (TrustClass::Azlin, Some(_)) => false,
+            _ => TrustRoots::app_default().is_public_roots(),
+        }
+    }
+
+    /// Whose traffic it carries.
+    fn trust_class(&self) -> TrustClass {
+        self.class
+    }
+
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        self.request(call, true)
+    }
+
+    fn send_once(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        self.request(call, false)
     }
 
     /// The process's pool connects to `host` at `addresses` when its name does not resolve
@@ -541,6 +552,21 @@ mod tests {
                 .recv_timeout(Duration::from_millis(500))
                 .is_err(),
             "the redirect of an Azlin host was followed to {elsewhere}"
+        );
+
+        // `send_once` gives a foreign host's redirect to the caller, who decides where to go.
+        let (moved, _) = serve_once(moved_to(&elsewhere));
+        let reply = AzulTransport::foreign("ua")
+            .with_test_build(true)
+            .send_once(&get(&format!("{moved}/x")))
+            .unwrap();
+        assert_eq!(reply.status, 302, "send_once stops at the redirect");
+        assert_eq!(reply.header("location"), Some(format!("{elsewhere}/moved").as_str()));
+        assert!(
+            elsewhere_heard
+                .recv_timeout(Duration::from_millis(500))
+                .is_err(),
+            "send_once followed the redirect to {elsewhere}"
         );
 
         let (moved, _) = serve_once(moved_to(&elsewhere));

@@ -149,6 +149,16 @@ pub fn format_iso8601_ms(ms: i64) -> String {
     )
 }
 
+/// The time of day `HH:MM` of `ms`, `offset_minutes` east of UTC: "continues at 14:20".
+#[must_use]
+pub fn clock_text(ms: i64, offset_minutes: i32) -> String {
+    let minutes = ms
+        .div_euclid(60_000)
+        .saturating_add(i64::from(offset_minutes))
+        .rem_euclid(24 * 60);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
 #[cfg(test)]
 #[path = "time_test.rs"]
 mod time_test;

@@ -443,6 +443,7 @@ impl Run {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Asset {
+    /// As the host sent it. [`crate::filelinks::plain_name`] makes it one to save under.
     pub name: String,
     pub size: u64,
     pub url: String,

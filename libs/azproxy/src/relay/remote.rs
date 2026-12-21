@@ -139,7 +139,7 @@ fn script(instance: &Instance, words: &[&str], input: Option<&[u8]>) -> Result<Z
 
 /// Runs the command on one server and gives its JSON. A command that ended with another status than `also` or 0 is a failure with what
 /// it said.
-fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: Option<&[u8]>, also: Option<i32>) -> Result<Value, Failure> {
+pub(super) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: Option<&[u8]>, also: Option<i32>) -> Result<Value, Failure> {
     let record = home.record(name)?;
     let (user, host) = split_login(&record.login)?;
     let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -153,7 +153,7 @@ fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: O
     if code != 0 && Some(code) != also {
         let said = values(&output.stdout, "AZ-ERR", 2000).first().map_or("", |text| text.trim()).to_string();
         // The programs before the relay do not know the command or a flag of it.
-        if code == exit::USAGE && ["there is no command", "unknown flag", "relay: unknown subcommand"].iter().any(|sign| said.contains(sign)) {
+        if code == exit::USAGE && ["there is no command", "unknown flag", "relay: unknown subcommand", "is none of bind"].iter().any(|sign| said.contains(sign)) {
             return Err(Failure::new(exit::REFUSED, "server-too-old", format!("the azproxy on {name} is older than this command: update it first (azproxy update {name})")));
         }
         return Err(Failure::new(code, "relay-on-server", if said.is_empty() { format!("azproxy on {name} ended with status {code}") } else { said }));
@@ -164,14 +164,14 @@ fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: O
     serde_json::from_str(json).map_err(|_| Failure::new(exit::FAILED, "relay-on-server", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")))
 }
 
-fn names_of(home: &Home, servers: &Servers) -> Result<Vec<String>, Failure> {
+pub(super) fn names_of(home: &Home, servers: &Servers) -> Result<Vec<String>, Failure> {
     match servers {
         Servers::Proxy(name) => home.record(name).map(|_| vec![name.clone()]),
         Servers::Network(name) => Ok(networks::members_of(home, name)?.members),
     }
 }
 
-fn each<T>(home: &Home, servers: &Servers, site: &str, mut call: impl FnMut(&str) -> Result<T, Failure>) -> Result<Vec<OnServer<T>>, Failure> {
+pub(super) fn each<T>(home: &Home, servers: &Servers, site: &str, mut call: impl FnMut(&str) -> Result<T, Failure>) -> Result<Vec<OnServer<T>>, Failure> {
     if !crate::store::valid_site_name(site) {
         return Err(Failure::usage(format!("{site:?} is not a host name")));
     }
@@ -436,6 +436,9 @@ pub(super) fn report<T>(done: &[OnServer<T>], out: &mut dyn Write, line: &mut dy
 pub(super) fn command(parsed: &Parsed, env: &Env, servers: &Servers, sub: &str, site: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let home = crate::cli::home_of(env)?;
     let ssh = crate::cli::CliSsh::of(env);
+    if matches!(sub, "topology" | "nodes" | "promote" | "settings") {
+        return super::topology::remote::command(parsed, env, &ssh, &home, servers, sub, site, out);
+    }
     if sub == "audit" {
         if let Some(format) = parsed.value("export") {
             let format = match format {
@@ -497,4 +500,4 @@ static FLAG_WORDS: [(&str, &str); 9] = [("alias", "--alias"), ("engine", "--engi
 
 #[cfg(test)]
 #[path = "remote_test.rs"]
-mod tests;
+pub(super) mod tests;

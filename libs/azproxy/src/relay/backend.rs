@@ -792,6 +792,24 @@ pub trait SqlBackend: Send + Sync {
     fn execute_in(&self, _ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         self.execute(sql, args, row_cap)
     }
+
+    /// Which part of the data the statement reads, for the cache of the answers. A backend that is one database has one part.
+    ///
+    /// # Errors
+    ///
+    /// `AZ_DENIED_SHARD` when the statement cannot be placed: then no kept answer may be given either.
+    fn part_of(&self, _ctx: &ExecCtx<'_>, _args: &[BindValue]) -> Result<Part, RelayError> {
+        Ok(Part { name: Vec::new(), look: true })
+    }
+}
+
+/// A part of the data of a site, for the cache of the answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The shard. The same statement with the same values has another answer on another shard.
+    pub name: Vec<u8>,
+    /// Whether a kept answer may be given: not to a visitor who has just written.
+    pub look: bool,
 }
 
 /// What the relay knows about the statement it runs.
@@ -804,6 +822,8 @@ pub struct ExecCtx<'a> {
     pub scope: &'a [u8],
     /// The verified claims of the visitor.
     pub claims: &'a std::collections::BTreeMap<String, SqlValue>,
+    /// Set by the backend when the answer may lack a write that is known already: it is not kept in the cache then.
+    pub behind: &'a std::sync::atomic::AtomicBool,
 }
 
 /// Factory creating a fresh connection/client for [`DbPool`].

@@ -416,6 +416,19 @@ pub fn is_dns_failure(why: &str) -> bool {
 pub trait Transport: Send + Sync {
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String>;
 
+    /// [`Transport::send`], where a redirect is the answer and is not followed. The caller then
+    /// decides where the next request may go: a server that is not trusted can name any address,
+    /// also one inside the person's network. A transport that cannot stop at a redirect refuses
+    /// (the default), so nobody relies on a check that does not happen.
+    ///
+    /// # Errors
+    ///
+    /// As [`Transport::send`].
+    fn send_once(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        let _ = call;
+        Err(String::from("this transport cannot stop at a redirect"))
+    }
+
     /// Connects to `host` at `addresses` (IP addresses, `ip` or `ip:port`) whenever its name
     /// does not resolve - the request still goes to `host`, and its TLS certificate is
     /// verified for that name: the last layer of a drive's failover, when DNS is down but the

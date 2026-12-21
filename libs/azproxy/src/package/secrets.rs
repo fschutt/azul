@@ -238,47 +238,88 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         return out;
     }
     let browser = is_browser_file(path);
-    let code = is_program_code(path);
+    let code = !names_settings(path) && (super::detect::is_php_path(path) || browser || path.to_ascii_lowercase().ends_with(".test"));
+    let (mut live, mut others) = (0usize, 0usize);
     // The whole file once more for the keys: keyfind reads the lines after a marker and says whether the key is encrypted.
     let keys = keyfind::scan(bytes, &keyfind::Limits { max_bytes: bytes.len().max(1), max_hits: limits.max_findings });
     let encrypted = |line: usize| keys.hits.iter().any(|hit| hit.line as usize == line && hit.encrypted == Some(true));
     for (at, line) in bytes.split(|&byte| byte == b'\n').enumerate() {
-        if out.len() >= limits.max_findings {
+        // Only what is refused counts: a file full of harmless words must not hide a secret behind them.
+        if live >= limits.max_findings {
             break;
         }
+        // Whether the line names an account; read once for a line, however many values it has.
+        let mut account: Option<bool> = None;
+        let mut on_line: Vec<(&'static str, usize)> = Vec::new();
         let line = &line[..line.len().min(limits.max_line_bytes)];
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         for (kind, class, span) in scan_line_spans(line, browser) {
-            let class = if class == Class::Live && code && BY_NAME.contains(&kind) && span.is_some_and(|(start, end)| is_word_of_code(line, &line[start..end])) { Class::Listed } else { class };
+            let is_word = class == Class::Live && code && span.is_some_and(|(start, end)| is_word_of_code(kind, &line[start..end])) && !*account.get_or_insert_with(|| names_account(line));
+            let class = if is_word { Class::Listed } else { class };
             if let (Some(values), Some((start, end)), Class::Live) = (values.as_deref_mut(), span, class) {
                 values.keep(&line[start..end], format!("{path}:{}", at + 1), limits.max_findings);
             }
-            if out.iter().any(|known| known.line == at + 1 && known.kind == kind) {
+            let kind = if kind == "private-key" && encrypted(at + 1) { "private-key-encrypted" } else { kind };
+            if let Some((_, known)) = on_line.iter().find(|(known, _)| *known == kind) {
+                // One finding for a kind and a line, and the worst of them counts.
+                if class == Class::Live && out[*known].class != Class::Live {
+                    out[*known].class = Class::Live;
+                    live += 1;
+                }
                 continue;
             }
-            let kind = if kind == "private-key" && encrypted(at + 1) { "private-key-encrypted" } else { kind };
+            if class == Class::Live {
+                live += 1;
+            } else {
+                others += 1;
+                if others > limits.max_findings {
+                    continue;
+                }
+            }
+            on_line.push((kind, out.len()));
             out.push(Finding::new(path, at + 1, kind, class));
         }
     }
-    out.truncate(limits.max_findings);
     out
 }
 
 /// The kinds that a name announces and no form of the value proves.
 pub static BY_NAME: [&str; 5] = ["password", "secret", "token", "api-key", "sql-password"];
 
-/// A file of program code whose name does not say that it holds settings.
-fn is_program_code(path: &str) -> bool {
+/// Whether the name of a file, or a folder `config` above it, says that it holds settings: a value in it is never a word of the program.
+#[must_use]
+pub fn names_settings(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(&lower);
-    let settings = ["config", "conf.", "setting", "database", "connect", "credential", "secret", "init", "db", "param"].iter().any(|word| name.contains(word)) || lower.split('/').any(|part| part == "config");
-    !settings && (super::detect::is_php_path(&lower) || is_browser_file(&lower) || lower.ends_with(".test"))
+    ["config", "conf.", "setting", "database", "connect", "credential", "secret", "init", "db", "param", ".local", "local.", ".env", "env."].iter().any(|word| name.contains(word)) || lower.split('/').any(|part| part == "config")
 }
 
-/// A value without a digit in a line that names no account: a word of the program (`'token' => 'Token'`).
-fn is_word_of_code(line: &[u8], value: &[u8]) -> bool {
+/// The words that programs write beside a name like `password` or `token`: the name of a field, a type, a cast, a form.
+static PROGRAM_WORDS: [&str; 64] = [
+    "password", "passwords", "passwd", "pass", "pwd", "pw", "secret", "secrets", "token", "tokens", "key", "keys", "salt", "hash", "hashed", "hashes", "hasher", "encrypted", "encrypt", "plain", "text", "string", "bool", "boolean", "int",
+    "integer", "array", "object", "mixed", "null", "field", "fields", "input", "type", "types", "name", "names", "label", "title", "value", "values", "id", "form", "reset", "forgot", "forgotten", "lost", "change", "changed", "new",
+    "old", "current", "confirm", "confirmation", "repeat", "retype", "csrf", "xsrf", "nonce", "header", "cookie", "auth", "login", "required",
+];
+
+/// Whether the value beside a name of [`BY_NAME`] is a word of the program and no secret: `'password' => 'hashed'`,
+/// `'reset' => 'new-password'`, `{token: "keyword.operator"}`. A word of a language is a password as good as another, so for a password only
+/// the words of [`PROGRAM_WORDS`] count. A token is made by a machine: a short one without a digit, or words with dots between them, is none.
+fn is_word_of_code(kind: &str, value: &[u8]) -> bool {
+    if value.iter().any(u8::is_ascii_digit) {
+        return false;
+    }
+    let words: Vec<String> = value.split(|byte| !byte.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).map(|word| String::from_utf8_lossy(word).to_ascii_lowercase()).collect();
+    if words.is_empty() || words.iter().all(|word| PROGRAM_WORDS.contains(&word.as_str())) {
+        return !words.is_empty();
+    }
+    let by_machine = kind == "token" || kind == "api-key";
+    by_machine && (value.len() < 16 || (words.len() > 1 && words.iter().all(|word| word.len() < 16) && value.iter().all(|byte| byte.is_ascii_lowercase() || b"._:-@ ".contains(byte))))
+}
+
+/// Whether a line is about an account at a database, a mail or a file server: then every value in it counts.
+fn names_account(line: &[u8]) -> bool {
     let lower = line.to_ascii_lowercase();
-    !value.iter().any(u8::is_ascii_digit) && !["db_", "dbp", "db-", "mysql", "smtp", "ftp", "connect"].iter().any(|word| find(&lower, word.as_bytes(), 0).is_some())
+    ["db_", "dbp", "db-", "mysql", "smtp", "ftp", "connect", "mail->"].iter().any(|word| find(&lower, word.as_bytes(), 0).is_some())
 }
 
 /// A file that a browser gets as it is: a key in it is public already.

@@ -22,6 +22,7 @@ use azul_storage::Transport;
 use crate::accounts::{AccountId, AccountState, GrantStore, Index, IndexFile, Refresher};
 use crate::cli::{probe, CliTool, CliTransport, Spawner};
 use crate::error::ForgeError;
+use crate::forgejo::ForgejoProvider;
 use crate::github::GithubProvider;
 use crate::gitlab::GitlabProvider;
 use crate::http::Session;
@@ -30,7 +31,7 @@ use crate::model::ForgeKind;
 use crate::provider::Provider;
 use crate::remote_url::RemoteRef;
 use crate::secret::Secret;
-use crate::signin::root_for;
+use crate::signin::{bitbucket, root_for};
 use crate::transport::{ApiRoot, ApiTransport, HttpTransport, TransportKind};
 
 /// Makes the doors. The app's own makes the real ones; the tests make stand-ins.
@@ -173,6 +174,10 @@ pub fn forge_of_known_host(host: &str) -> Option<ForgeKind> {
         Some(ForgeKind::Github)
     } else if host.eq_ignore_ascii_case("gitlab.com") {
         Some(ForgeKind::Gitlab)
+    } else if host.eq_ignore_ascii_case("codeberg.org") {
+        Some(ForgeKind::Forgejo)
+    } else if host.eq_ignore_ascii_case("bitbucket.org") {
+        Some(ForgeKind::Bitbucket)
     } else {
         None
     }
@@ -188,9 +193,8 @@ fn provider_for(
     match forge {
         ForgeKind::Github => Ok(Box::new(GithubProvider::new(session, host))),
         ForgeKind::Gitlab => Ok(Box::new(GitlabProvider::new(session, host))),
-        ForgeKind::Forgejo | ForgeKind::Bitbucket => Err(ForgeError::Limit(String::from(
-            "this kind of forge is not supported yet",
-        ))),
+        ForgeKind::Forgejo => Ok(Box::new(ForgejoProvider::new(session, host))),
+        ForgeKind::Bitbucket => Err(bitbucket()),
     }
 }
 
@@ -299,6 +303,48 @@ impl Connector<'_> {
             why: None,
             door: TransportKind::Http,
         })
+    }
+}
+
+/// The account behind a long copy ([`crate::migrate_run`]): it opens the provider again when a token
+/// ran out, with a renewed one, and gives the doors to the files.
+pub struct AccountSource<'a> {
+    pub connector: Connector<'a>,
+    /// `None`: a public repository read without an account.
+    pub account: Option<AccountId>,
+    pub forge: ForgeKind,
+    pub host: String,
+    pub now_ms: &'a dyn Fn() -> i64,
+}
+
+impl crate::migrate_run::Source for AccountSource<'_> {
+    fn open(&mut self) -> Result<Box<dyn Provider + Send>, ForgeError> {
+        let reach = match &self.account {
+            Some(id) => self.connector.reach_account(id, (self.now_ms)())?,
+            None => self.connector.reach_public(self.forge, &self.host)?,
+        };
+        Ok(reach.provider)
+    }
+
+    fn file_door(&mut self, host: &str, signed: bool) -> Result<Box<dyn ApiTransport>, ForgeError> {
+        let root = ApiRoot::web(host)?;
+        let token = match &self.account {
+            // The token goes to the account's own host and nowhere else, whatever was asked for.
+            Some(id) if signed => {
+                let account = self
+                    .connector
+                    .index
+                    .get(id)
+                    .ok_or_else(|| ForgeError::Limit(String::from("there is no such account")))?;
+                if account.host.eq_ignore_ascii_case(host) && account.has_grant() {
+                    Some(self.connector.grants.access_token(id, (self.now_ms)(), self.connector.refresher)?)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        Ok(self.connector.doors.http(&root, token))
     }
 }
 

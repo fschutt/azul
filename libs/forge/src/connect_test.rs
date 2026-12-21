@@ -378,3 +378,35 @@ fn a_repository_that_worked_is_remembered_with_its_account() {
         .expect("nothing to do");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_door_to_the_files_gets_the_token_for_the_accounts_own_host_and_no_other() {
+    use crate::migrate_run::Source;
+    let doors = Doors::new(false);
+    let mine = account(ForgeKind::Forgejo, "git.example", "mia", SignIn::Pasted);
+    let (id, index, grants) = (mine.id.clone(), index_of(vec![mine]), grants());
+    grants.save(&id, &Grant::pasted(TOKEN)).expect("save");
+    let mut source = AccountSource {
+        connector: connector(&index, &grants, &doors),
+        account: Some(id),
+        forge: ForgeKind::Forgejo,
+        host: String::from("git.example"),
+        now_ms: &|| NOW,
+    };
+    for (host, signed) in [
+        ("git.example", true),
+        ("GIT.example", true),
+        ("git.example", false),
+        ("git.example.evil", true),
+        ("evil.example", true),
+        ("git.example:8443", true),
+    ] {
+        assert!(source.file_door(host, signed).is_ok(), "{host}");
+    }
+    let signed_in: Vec<bool> = doors.opened().iter().map(|d| d.ends_with("signed-in")).collect();
+    assert_eq!(signed_in, [true, true, false, false, false, false]);
+    assert!(source.file_door("evil.example/x", true).is_err());
+    source.account = None;
+    assert!(source.file_door("git.example", true).is_ok());
+    assert!(doors.opened().last().is_some_and(|d| d.ends_with("anonymous")));
+}

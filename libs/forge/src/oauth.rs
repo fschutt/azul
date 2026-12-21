@@ -1,7 +1,8 @@
 //! The two sign-ins that need a registered app: GitHub's device flow and the browser sign-in with
 //! PKCE (GitLab; GitHub's web flow needs a client secret to refresh, so GitHub gets the device
-//! flow only). Both stay DORMANT while no client id is configured: [`client_setup`] says "not set
-//! up yet" in a typed answer, and nothing here is built in. A client id is configuration.
+//! flow only; Forgejo has the browser sign-in only). Both stay DORMANT while a host has no client id:
+//! [`client_for`] says "not set up yet" in a typed answer. The ids are one constant per host
+//! ([`AZLIN_CLIENTS`]), and the workspace settings may name another.
 //!
 //! - [`endpoints`]: where a host keeps its authorize, token and device endpoints. GitHub: the web
 //!   host (`github.com`, a server, `SUBDOMAIN.ghe.com`), not the API host. GitLab: the instance.
@@ -163,6 +164,52 @@ pub enum Setup {
     Ready(String),
 }
 
+/// The client ids of Azlin's own registrations, one line per host. They are public values: a device
+/// or browser sign-in proves itself without a secret, and there is none here. An empty one is "not
+/// registered yet", and the sign-in for that host says so. The owner fills in the first two
+/// (design/forge/oauth_registration.md).
+pub static AZLIN_CLIENTS: [(&str, ForgeKind, &str); 3] = [
+    ("github.com", ForgeKind::Github, ""),
+    ("gitlab.com", ForgeKind::Gitlab, ""),
+    ("codeberg.org", ForgeKind::Forgejo, ""),
+];
+
+/// The client for `host`: the id the workspace settings name for it, else Azlin's own. A setting that
+/// cannot be an id is "not set up", never silently another client's sign-in.
+#[must_use]
+pub fn client_for(host: &str, configured: Option<&str>) -> Setup {
+    if configured.is_some_and(|id| !id.trim().is_empty()) {
+        return client_setup(configured);
+    }
+    let own = AZLIN_CLIENTS
+        .iter()
+        .find(|(h, _, _)| h.eq_ignore_ascii_case(host))
+        .map(|(_, _, id)| *id);
+    client_setup(own)
+}
+
+/// The clients of every host that has one, for [`OAuthRefresher::new`]: Azlin's own and those of the
+/// workspace settings (`host`, kind, id), which win.
+#[must_use]
+pub fn clients_of(configured: &[(String, ForgeKind, String)]) -> BTreeMap<String, HostClient> {
+    let mut out = BTreeMap::new();
+    let own = AZLIN_CLIENTS.iter().map(|(h, f, id)| ((*h).to_string(), *f, (*id).to_string()));
+    for (host, forge, id) in own.chain(configured.iter().cloned()) {
+        let host = host.to_ascii_lowercase();
+        match client_setup(Some(&id)) {
+            Setup::Ready(client_id) => {
+                out.insert(host, HostClient { forge, client_id });
+            }
+            // As in `client_for`: a setting that cannot be an id is no reason to use another client.
+            Setup::NotSetUp if !id.trim().is_empty() => {
+                out.remove(&host);
+            }
+            Setup::NotSetUp => {}
+        }
+    }
+    out
+}
+
 /// What the config says. An empty or blank id is "not set up".
 #[must_use]
 pub fn client_setup(configured: Option<&str>) -> Setup {
@@ -181,8 +228,9 @@ pub struct Endpoints {
     pub forge: ForgeKind,
     pub authorize: String,
     pub token: String,
+    /// Empty where the host has no device flow (Forgejo).
     pub device: String,
-    /// GitLab's revoke endpoint; GitHub has none a public client can use.
+    /// GitLab's revoke endpoint; GitHub and Forgejo have none a public client can use.
     pub revoke: Option<String>,
 }
 
@@ -216,9 +264,17 @@ pub fn endpoints(forge: ForgeKind, host: &str) -> Result<Endpoints, SignInError>
             device: format!("{base}/oauth/authorize_device"),
             revoke: Some(format!("{base}/oauth/revoke")),
         }),
-        ForgeKind::Forgejo | ForgeKind::Bitbucket => Err(SignInError::Limit(String::from(
-            "this kind of forge has no browser sign-in here yet",
-        ))),
+        // Forgejo has the browser sign-in with PKCE and no device flow. A person ends a grant on
+        // the page of their applications.
+        ForgeKind::Forgejo => Ok(Endpoints {
+            host: host.to_string(),
+            forge,
+            authorize: format!("{base}/login/oauth/authorize"),
+            token: format!("{base}/login/oauth/access_token"),
+            device: String::new(),
+            revoke: None,
+        }),
+        ForgeKind::Bitbucket => Err(SignInError::Limit(String::from(crate::signin::BITBUCKET_CHOICE))),
     }
 }
 
@@ -230,7 +286,11 @@ pub fn scopes_for(forge: ForgeKind, write: bool) -> &'static str {
         (ForgeKind::Github, _) => "repo read:org",
         (ForgeKind::Gitlab, false) => "read_api read_user read_repository",
         (ForgeKind::Gitlab, true) => "api read_user write_repository",
-        (ForgeKind::Forgejo | ForgeKind::Bitbucket, _) => "",
+        (ForgeKind::Forgejo, false) => "read:repository read:issue read:user read:organization read:notification",
+        (ForgeKind::Forgejo, true) => {
+            "write:repository write:issue read:user read:organization write:notification"
+        }
+        (ForgeKind::Bitbucket, _) => "",
     }
 }
 
@@ -373,7 +433,13 @@ fn post_form(
         content_type: String::from("application/x-www-form-urlencoded"),
         limits: CallLimits::json(),
     };
-    let reply = http.send(&call).map_err(SignInError::Transport)?;
+    // The form holds a code or a refresh token: it goes to this address and to no other.
+    let reply = http.send_once(&call).map_err(SignInError::Transport)?;
+    if (300..400).contains(&reply.status) {
+        let to = reply.header("location").unwrap_or_default();
+        let to: String = to.split(['?', '#']).next().unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect();
+        return Err(SignInError::Protocol(format!("the host sends the sign-in on to another address: {to}")));
+    }
     let json = serde_json::from_slice(&reply.body).unwrap_or(serde_json::Value::Null);
     Ok((reply.status, json))
 }
@@ -415,6 +481,9 @@ pub fn device_start(
     scope: &str,
     now_ms: i64,
 ) -> Result<DeviceCode, SignInError> {
+    if ep.device.is_empty() {
+        return Err(SignInError::DeviceFlowOff);
+    }
     let mut form = vec![("client_id", client_id)];
     if !scope.is_empty() {
         form.push(("scope", scope));
@@ -659,22 +728,36 @@ pub fn authorize_url(
     ))
 }
 
-/// Trades the code of the browser sign-in for tokens. Only the verifier proves who asks: no
+/// What the browser brought back to the redirect address.
+#[derive(Clone, Copy)]
+pub struct Returned<'a> {
+    pub code: &'a str,
+    pub state: &'a str,
+}
+
+/// Trades the code of the browser sign-in for tokens. The `state` that came back must be the one of this
+/// sign-in: another one means that somebody else started it, and nothing is sent. Only the verifier proves who asks: no
 /// client secret is sent.
 ///
 /// # Errors
 ///
 /// [`SignInError::Rejected`] (`invalid_grant`: the code is used or out of date),
-/// [`SignInError::Transport`], [`SignInError::Protocol`], [`SignInError::Limit`] for a code that
-/// is too long to be one.
+/// [`SignInError::Transport`], [`SignInError::Protocol`] (also for a wrong `state`),
+/// [`SignInError::Limit`] for a code that is too long to be one.
 pub fn exchange_code(
     http: &dyn Transport,
     ep: &Endpoints,
     client_id: &str,
     redirect_uri: &str,
-    code: &str,
-    verifier: &Secret,
+    returned: Returned<'_>,
+    pkce: &Pkce,
 ) -> Result<Tokens, SignInError> {
+    let Returned { code, state } = returned;
+    if state != pkce.state {
+        return Err(SignInError::Protocol(String::from(
+            "the browser brought back the answer to another sign-in",
+        )));
+    }
     if code.is_empty() || code.len() > MAX_FIELD_LEN {
         return Err(SignInError::Limit(String::from(
             "the code the browser brought back cannot be right",
@@ -688,7 +771,7 @@ pub fn exchange_code(
             ("client_id", client_id),
             ("code", code),
             ("redirect_uri", redirect_uri),
-            ("code_verifier", verifier.expose()),
+            ("code_verifier", pkce.verifier.expose()),
         ],
     )?;
     tokens_from(status, &json)
@@ -737,11 +820,14 @@ pub enum Revoked {
 /// NOT VERIFIED; the answer is reported either way.
 pub fn revoke(http: &dyn Transport, ep: &Endpoints, client_id: &str, token: &Secret) -> Revoked {
     let Some(url) = ep.revoke.as_deref() else {
-        return Revoked::InAccount(format!(
-            "https://{}/settings/connections/applications/{}",
-            ep.host,
-            encode_component(client_id)
-        ));
+        return Revoked::InAccount(match ep.forge {
+            ForgeKind::Forgejo => format!("https://{}/user/settings/applications", ep.host),
+            _ => format!(
+                "https://{}/settings/connections/applications/{}",
+                ep.host,
+                encode_component(client_id)
+            ),
+        });
     };
     match post_form(http, url, &[("client_id", client_id), ("token", token.expose())]) {
         Ok((status, _)) if (200..300).contains(&status) => Revoked::Done,
@@ -831,3 +917,7 @@ impl Refresher for OAuthRefresher {
 #[cfg(test)]
 #[path = "oauth_test.rs"]
 mod oauth_test;
+
+#[cfg(test)]
+#[path = "oauth_host_test.rs"]
+mod oauth_host_test;

@@ -54,6 +54,11 @@ fn the_session_is_found_through_a_redirect_and_the_urls_point_at_this_computer()
     assert_eq!(folders.inbox.as_deref(), Some("mb-inbox"));
     assert_eq!(folders.junk.as_deref(), Some("mb-junk"));
     assert_eq!(jmap.email_state().unwrap(), "s3");
+    // a mailbox that is made again is another account
+    assert_eq!(jmap.account(), "a1");
+    stand.remove_account("anna@example.org");
+    stand.add_account("anna@example.org", "pw");
+    assert_eq!(open(&stand, &base).account(), "a2");
 }
 
 #[test]

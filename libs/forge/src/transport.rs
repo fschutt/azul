@@ -15,11 +15,13 @@
 
 use std::{fmt, sync::Arc};
 
-use azul_storage::{CallLimits, HttpCall, Method, Transport};
+use azul_storage::scrub::scrub_url;
+use azul_storage::{ByteRange, CallLimits, HttpCall, HttpReply, Method, Transport};
 
 use crate::{
     error::ForgeError,
     limits::{MAX_HEADERS, MAX_HOST_LEN, MAX_URL_LEN},
+    redirect::{host_of, next_address, same_server, system_lookup, Lookup, MAX_HOPS},
     secret::Secret,
 };
 
@@ -67,10 +69,16 @@ pub enum ReplySize {
     Document,
     /// A page of a list, a GraphQL answer, a diff: its `listing` limits (16 MiB).
     Listing,
+    /// A text that is a file behind the API (the log of a job): the limits of a listing, and it may come
+    /// from another server, as a file does.
+    Download,
+    /// The bytes `from..=to` of a file: the answer is that long and the time follows the length, so a
+    /// slow line gets a block too.
+    Part { from: u64, to: u64 },
 }
 
 /// A call, ready for either door.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApiRequest {
     pub method: ApiMethod,
     /// Relative to the API root: `repos/acme/api/issues?state=open`, or [`GRAPHQL_PATH`].
@@ -80,6 +88,19 @@ pub struct ApiRequest {
     /// A JSON body.
     pub body: Option<Vec<u8>>,
     pub size: ReplySize,
+}
+
+impl fmt::Debug for ApiRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The query of a signed address is a key.
+        let (path, query) = self.path.split_once('?').map_or((self.path.as_str(), ""), |(p, _)| (p, "?.."));
+        f.debug_struct("ApiRequest")
+            .field("method", &self.method)
+            .field("path", &format_args!("{path}{query}"))
+            .field("body_len", &self.body.as_ref().map(Vec::len))
+            .field("size", &self.size)
+            .finish()
+    }
 }
 
 impl ApiRequest {
@@ -118,6 +139,13 @@ impl ApiRequest {
     #[must_use]
     pub fn listing(mut self) -> Self {
         self.size = ReplySize::Listing;
+        self
+    }
+
+    /// `self` as the download of a whole file ([`ReplySize::Download`]).
+    #[must_use]
+    pub fn download(mut self) -> Self {
+        self.size = ReplySize::Download;
         self
     }
 
@@ -169,6 +197,19 @@ impl ApiRequest {
         }
         Ok(())
     }
+}
+
+/// A GET of the bytes `from..=to` of a file. The bytes come as they are: a packed answer has no usable
+/// parts. There is no `If-Range`: a host answers it with the whole file when the file is another one,
+/// and that may be gigabytes; the caller compares the tags of the parts instead.
+#[must_use]
+pub fn part_request(path: &str, from: u64, to: u64) -> ApiRequest {
+    let mut request = ApiRequest::get(path);
+    request.size = ReplySize::Part { from, to };
+    request
+        .with_header("Accept", "application/octet-stream")
+        .with_header("Accept-Encoding", "identity")
+        .with_header("Range", &format!("bytes={from}-{to}"))
 }
 
 /// An answer: any status (4xx and 5xx with their bodies; the layer above classifies them).
@@ -296,10 +337,37 @@ impl ApiRoot {
         })
     }
 
+    /// A Forgejo or Gitea host (`codeberg.org` or self-hosted). It has no GraphQL: that address
+    /// answers 404.
+    ///
+    /// # Errors
+    ///
+    /// [`ForgeError::Limit`] for a host that is no plausible name.
+    pub fn forgejo(host: &str) -> Result<Self, ForgeError> {
+        check_host(host)?;
+        Ok(ApiRoot {
+            rest: format!("https://{host}/api/v1"),
+            graphql: format!("https://{host}/api/v1/graphql"),
+        })
+    }
+
+    /// The website of `host` itself, for the files a forge keeps beside its API.
+    ///
+    /// # Errors
+    ///
+    /// [`ForgeError::Limit`] for a host that is no plausible name.
+    pub fn web(host: &str) -> Result<Self, ForgeError> {
+        check_host(host)?;
+        Ok(ApiRoot {
+            rest: format!("https://{host}"),
+            graphql: String::new(),
+        })
+    }
+
     /// The URL of a relative `path`.
     #[must_use]
     pub fn url_for(&self, path: &str) -> String {
-        if path == GRAPHQL_PATH {
+        if path == GRAPHQL_PATH && !self.graphql.is_empty() {
             self.graphql.clone()
         } else {
             format!("{}/{}", self.rest, path.trim_start_matches('/'))
@@ -310,7 +378,7 @@ impl ApiRoot {
     /// for any other host or path: the token never goes there.
     #[must_use]
     pub fn relative_of(&self, url: &str) -> Option<String> {
-        if url == self.graphql {
+        if !self.graphql.is_empty() && url == self.graphql {
             return Some(GRAPHQL_PATH.to_string());
         }
         let prefix = format!("{}/", self.rest);
@@ -328,12 +396,36 @@ fn check_host(host: &str) -> Result<(), ForgeError> {
     }
 }
 
+/// Where an answer sends its request, when it does. A 304 is no redirect.
+///
+/// # Errors
+///
+/// For a 3xx that is none of the known redirects or names no address: read as an answer, it would make a
+/// change that was not made look done.
+fn sent_on(reply: &HttpReply) -> Result<Option<&str>, ForgeError> {
+    match reply.status {
+        304 => Ok(None),
+        301 | 302 | 303 | 307 | 308 if reply.header("location").is_some() => Ok(reply.header("location")),
+        300..=399 => Err(ForgeError::Limit(format!(
+            "the host answered {} and named no address to go to",
+            reply.status
+        ))),
+        _ => Ok(None),
+    }
+}
+
+/// No answer at all. A transport may name the address, and the query of one can be a key.
+fn transport_error(call: &HttpCall, why: &str) -> ForgeError {
+    ForgeError::Transport(why.replace(&call.url, &scrub_url(&call.url)))
+}
+
 /// The stored token over HTTPS. Without a token it is the read-only door.
 pub struct HttpTransport {
     transport: Arc<dyn Transport>,
     root: ApiRoot,
     token: Option<Secret>,
     user_agent: String,
+    lookup: Lookup,
 }
 
 impl HttpTransport {
@@ -345,7 +437,53 @@ impl HttpTransport {
             root,
             token,
             user_agent: format!("azlin-forge/{}", env!("CARGO_PKG_VERSION")),
+            lookup: system_lookup(),
         }
+    }
+
+    /// Resolves the names of redirects with `lookup` instead of the system: for tests.
+    #[must_use]
+    pub fn with_lookup(mut self, lookup: Lookup) -> Self {
+        self.lookup = lookup;
+        self
+    }
+
+    /// Sends a call of the API. It stays on its server: see [`crate::redirect`].
+    fn send_here(&self, mut call: HttpCall) -> Result<HttpReply, ForgeError> {
+        for _ in 0..=MAX_HOPS {
+            let reply = self.transport.send_once(&call).map_err(|why| transport_error(&call, &why))?;
+            let Some(location) = sent_on(&reply)? else {
+                return Ok(reply);
+            };
+            // 307 and 308 say "the same call again"; the others would turn a write into a read.
+            if call.method != Method::Get && !matches!(reply.status, 307 | 308) {
+                return Err(ForgeError::Limit(String::from("the host redirects a change; nothing was changed")));
+            }
+            call.url = same_server(&call.url, location).map_err(|to| {
+                ForgeError::Limit(format!("the host redirects its API to another address: {to}"))
+            })?;
+        }
+        Err(ForgeError::Limit(format!(
+            "the host redirects its API more than {MAX_HOPS} times, last to {}",
+            call.url.split('?').next().unwrap_or_default()
+        )))
+    }
+
+    /// Sends a download, and sends it on as [`crate::redirect`] allows.
+    fn send_on(&self, mut call: HttpCall) -> Result<HttpReply, ForgeError> {
+        let own = host_of(&self.root.rest).unwrap_or_default();
+        for _ in 0..=MAX_HOPS {
+            let reply = self.transport.send_once(&call).map_err(|why| transport_error(&call, &why))?;
+            let Some(location) = sent_on(&reply)? else {
+                return Ok(reply);
+            };
+            call.url = next_address(&call.url, location, own, &self.lookup)
+                .map_err(|why| ForgeError::Limit(String::from(why)))?;
+            // The token opens what was asked for and nothing a redirect names, on the account's own host
+            // neither: a maintainer can point a release link at another project the person may see.
+            call.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+        }
+        Err(ForgeError::Limit(String::from("the host sent the download on too often")))
     }
 
     /// The API root this door sends to.
@@ -392,10 +530,14 @@ impl ApiTransport for HttpTransport {
             body,
             limits: match request.size {
                 ReplySize::Document => CallLimits::json(),
-                ReplySize::Listing => CallLimits::listing(),
+                ReplySize::Listing | ReplySize::Download => CallLimits::listing(),
+                ReplySize::Part { from, to } => CallLimits::range(ByteRange::new(from, Some(to))),
             },
         };
-        let reply = self.transport.send(&call).map_err(ForgeError::Transport)?;
+        let reply = match request.size {
+            ReplySize::Part { .. } | ReplySize::Download => self.send_on(call)?,
+            ReplySize::Document | ReplySize::Listing => self.send_here(call)?,
+        };
         let mut headers = reply.headers;
         headers.truncate(MAX_HEADERS);
         Ok(ApiReply {

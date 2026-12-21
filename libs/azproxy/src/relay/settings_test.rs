@@ -1,0 +1,32 @@
+use azul_storage::testing::TempDir;
+
+use super::*;
+
+#[test]
+fn every_setting_survives_the_file_at_both_ends_of_its_range() {
+    for setting in &SETTINGS {
+        for value in [setting.least, setting.most] {
+            let mut config = RelayConfig::default();
+            change(&mut config, &format!("{}={value}", setting.name)).unwrap();
+            let read = RelayConfig::from_toml(&config.to_toml()).unwrap();
+            assert_eq!((setting.get)(&read), value, "{}", setting.name);
+        }
+        let over = change(&mut RelayConfig::default(), &format!("{}={}", setting.name, setting.most + 1)).unwrap_err();
+        assert!(over.contains(&setting.most.to_string()), "{over}");
+    }
+}
+
+#[test]
+fn one_wrong_value_changes_nothing() {
+    let dir = TempDir::new("relay-settings");
+    let relay = dir.path().join("relay");
+    assert!(run(&[], &relay, false).unwrap_err().contains("bind"));
+    store::save_config(&relay, &RelayConfig::default()).unwrap();
+    let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
+    for wrong in ["max_running=4 max_running=0", "max_running=4 nothing=1", "max_running=4 row_cap", "max_running=4 secret_columns=a;b"] {
+        assert!(run(&words(wrong), &relay, false).is_err(), "{wrong}");
+    }
+    assert_eq!(store::load_config(&relay).unwrap().max_running, 8);
+    let shown: Json = serde_json::from_str(&run(&words("max_running=4 secret_columns=hash,pin"), &relay, true).unwrap()).unwrap();
+    assert_eq!((shown["settings"][0]["value"].as_u64(), shown["settings"][0]["usual"].as_u64(), shown["secret_columns"][1].as_str()), (Some(4), Some(8), Some("pin")));
+}

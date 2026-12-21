@@ -331,7 +331,11 @@ impl CliTransport {
             args,
             env: self.tool.env(),
             stdin: body,
-            timeout: self.timeout,
+            // A block of a file on a slow line takes longer than a document.
+            timeout: match request.size {
+                crate::transport::ReplySize::Part { .. } => self.timeout * 5,
+                _ => self.timeout,
+            },
             max_stdout: MAX_CLI_STDOUT,
             max_stderr: MAX_CLI_STDERR,
         }

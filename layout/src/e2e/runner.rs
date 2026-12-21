@@ -3352,9 +3352,7 @@ impl Runner {
             CallbackChange::SetCursorVisibility { visible } => {
                 let lw = &mut self.layout_window;
                 lw.text_edit_manager.blink.set_visibility(*visible);
-                if let Some(dom_id) = lw.text_edit_manager.get_editing_dom_id() {
-                    lw.regenerate_display_list_for_dom(dom_id);
-                }
+                let _ = lw.refresh_carets();
                 ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
             }
             CallbackChange::ToggleCursorVisibility => {
@@ -3365,9 +3363,7 @@ impl Runner {
                 } else {
                     lw.text_edit_manager.blink.set_visibility(true);
                 }
-                if let Some(dom_id) = lw.text_edit_manager.get_editing_dom_id() {
-                    lw.regenerate_display_list_for_dom(dom_id);
-                }
+                let _ = lw.refresh_carets();
                 ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
             }
             CallbackChange::ResetCursorBlink => {
@@ -4226,6 +4222,10 @@ impl Runner {
                     // after this op's frame, as a shell's next turn does.)
                     ProcessEventResult::ShouldIncrementalRelayout
                 }
+            }
+            CallbackChange::SetSystemAnimations { on } => {
+                self.layout_window.set_system_animations(*on);
+                ProcessEventResult::DoNothing
             }
             CallbackChange::SetSystemLanguageOverride { locale } => {
                 // One window and no platform to ask: the language the style reports is the
@@ -8846,6 +8846,12 @@ mod accessible_name_target_tests;
 #[cfg(test)]
 #[path = "screenshot_name_tests.rs"]
 mod screenshot_name_tests;
+
+// ==== The caret of a text field ====
+// `assert_caret`: what it holds and what it refuses.
+#[cfg(test)]
+#[path = "assert_caret_tests.rs"]
+mod assert_caret_tests;
 
 // ==== The on-screen keyboard over the debug server ====
 // `set_keyboard_inset` and `assert_above_keyboard`: the focused field is scrolled above a keyboard the scenario puts up. A child of

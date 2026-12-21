@@ -950,3 +950,46 @@ impl PassReport {
         crate::cli::exit_of(self)
     }
 }
+
+/// The ids of a mailbox that was made again start anew. The journal of the old one said `verified` for
+/// the first id, and after the delay the new message with that id was deleted and never copied.
+#[test]
+fn a_mailbox_that_was_made_again_starts_anew_and_loses_nothing() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    h.pass();
+    h.clock.advance(60);
+    let first = h.deliver(b"Subject: one\r\n\r\nthe old mailbox\r\n");
+    h.pass();
+    h.azdrive();
+    h.pass();
+    assert_eq!(h.step_of(&first), Some(Step::Verified));
+
+    h.stand.remove_account(ADDRESS);
+    h.stand.add_account(ADDRESS, "pw");
+    h.clock.advance(2 * DAY);
+    let again = h.deliver(b"Subject: two\r\n\r\nthe new mailbox\r\n");
+    assert_eq!(again, first, "the stand-in gives the same id, as a server may");
+    let report = h.pass();
+    assert_eq!(report.deleted, 0, "{report:?}");
+    assert!(h.stand.has(ADDRESS, &again), "not deleted before it is copied");
+    h.pass();
+    let names = h.sealed_names();
+    assert_eq!(names.len(), 1, "the new message is copied");
+    assert_eq!(h.open(&names[0]).1, b"Subject: two\r\n\r\nthe new mailbox\r\n");
+    // the same after a restart, which reads both accounts from the journal
+    h.restart();
+    h.pass();
+    assert!(h.stand.has(ADDRESS, &again));
+}
+
+/// A message that arrives in the very second of the first look, before the state is read.
+#[test]
+fn mail_of_the_second_of_the_first_look_is_copied() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    let email = h.deliver(b"Subject: just in time\r\n\r\nx\r\n");
+    let report = h.pass();
+    assert_eq!((report.noticed, report.sealed), (1, 1), "{report:?}");
+    h.pass();
+    assert_eq!(h.sealed_names().len(), 1);
+    assert_eq!(h.step_of(&email), Some(Step::Sealed));
+}

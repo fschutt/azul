@@ -10,7 +10,11 @@
 //! its bytes. Each line is flushed to disk before the program goes on, so a crash between two steps
 //! leaves a journal that says where the message was. Steps of a message (`seen`, `sealing`,
 //! `sealed`, `verified`) and the end of it (`deleted`, `kept`, `skipped`, `failed`) never go back.
-//! Lines of a mailbox (`baseline`, `cursor`, `bpos`, `bdone`) hold what Stalwart said last.
+//! Lines of a mailbox (`account`, `baseline`, `cursor`, `bpos`, `bdone`) hold what Stalwart said last.
+//!
+//! The ids of messages belong to one account of Stalwart. A mailbox that was deleted and made again is a
+//! new account whose ids start anew, so an `account` line with another account forgets everything the
+//! journal knew of the mailbox: an old `verified` must never stand for a new message with the same id.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -56,6 +60,8 @@ pub enum Step {
     Bpos,
     /// A mailbox: the old mail was scanned to its end with nothing new.
     Bdone,
+    /// A mailbox: the account of Stalwart its messages belong to (`v`).
+    Account,
 }
 
 impl Step {
@@ -73,7 +79,7 @@ impl Step {
     pub fn is_message(self) -> bool {
         !matches!(
             self,
-            Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone
+            Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone | Step::Account
         )
     }
 }
@@ -181,6 +187,8 @@ pub struct Item {
 /// What the journal knows of one mailbox.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MailboxState {
+    /// The account of Stalwart the ids below belong to.
+    pub account: Option<String>,
     pub baseline_state: Option<String>,
     pub baseline_at: Option<u64>,
     pub cursor: Option<String>,
@@ -210,10 +218,33 @@ pub struct Index {
 }
 
 impl Index {
+    /// Forgets every message of the mailbox and what was said about it. A sealed file that is on its way
+    /// goes on: its ack is one that no message knows.
+    fn forget(&mut self, mailbox: &str) {
+        let gone: Vec<(String, String)> = self
+            .items
+            .range((mailbox.to_string(), String::new())..)
+            .take_while(|((m, _), _)| m == mailbox)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in gone {
+            self.items.remove(&key);
+        }
+        self.objects.retain(|_, (m, _)| m != mailbox);
+        self.mailboxes.remove(mailbox);
+    }
+
     fn apply(&mut self, ev: &Event) {
+        if ev.s == Step::Account {
+            let known = self.mailboxes.get(&ev.m).and_then(|s| s.account.as_ref());
+            if known.is_some() && known != ev.v.as_ref() {
+                self.forget(&ev.m);
+            }
+        }
         if !ev.s.is_message() {
             let state = self.mailboxes.entry(ev.m.clone()).or_default();
             match ev.s {
+                Step::Account => state.account = ev.v.clone(),
                 Step::Baseline => {
                     state.baseline_state = ev.v.clone();
                     state.baseline_at = Some(ev.t);
@@ -555,6 +586,9 @@ impl Journal {
         mailbox_ids.sort();
         for id in mailbox_ids {
             let state = self.index.mailboxes.get(id).cloned().unwrap_or_default();
+            if let Some(v) = &state.account {
+                lines.push(Event::new(now, id, Step::Account).value(v));
+            }
             if let Some(v) = &state.baseline_state {
                 let mut ev =
                     Event::new(state.baseline_at.unwrap_or(now), id, Step::Baseline).value(v);

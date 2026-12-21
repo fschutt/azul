@@ -189,6 +189,23 @@ pub struct Deploy {
     pub percent: Option<u8>,
     pub preview: bool,
     pub first: First,
+    pub go_back: GoBack,
+}
+
+/// When the proxy takes a new version back by itself, while a share of the visitors gets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoBack {
+    pub on: bool,
+    /// The requests that the new version must have answered before it is judged.
+    pub requests: u64,
+    /// For how many of 100 visitors more than the old version it may fail.
+    pub percent: u8,
+}
+
+impl Default for GoBack {
+    fn default() -> GoBack {
+        GoBack { on: true, requests: 50, percent: 2 }
+    }
 }
 
 /// The tables the packager writes.
@@ -298,7 +315,9 @@ static CACHE_KEYS: [(&str, &str); 6] = [
     ("stale_if_error", "stale_if_error = \"1d\""),
 ];
 static OPTIMIZE_KEYS: [(&str, &str); 2] = [("variants", "variants = [\"br\", \"gzip\"]"), ("hashed_names", "hashed_names = \"detect\"")];
-static DEPLOY_KEYS: [(&str, &str); 3] = [("percent", "percent = 100"), ("preview", "preview = false"), ("first", "first = \"staged\"")];
+/// The first azproxy that reads the keys `go_back...`.
+const GO_BACK_SINCE: (u32, u32, u32) = (0, 3, 0);
+static DEPLOY_KEYS: [(&str, &str); 6] = [("percent", "percent = 100"), ("preview", "preview = false"), ("first", "first = \"staged\""), ("go_back", "go_back = true"), ("go_back_requests", "go_back_requests = 50"), ("go_back_percent", "go_back_percent = 2")];
 static CLIENT_KEYS: [(&str, &str); 3] = [("app", "[client.app]"), ("runtimes", "[[client.runtimes]]"), ("requires", "requires = [\"opfs\"]")];
 static CLIENT_APP_KEYS: [(&str, &str); 4] = [("shell", "shell = \"/index.html\""), ("state", "state = { persist = \"opfs\", quota_mb = 100 }"), ("network", "network = \"none\""), ("kind", "kind = \"client-run\"")];
 static CLIENT_STATE_KEYS: [(&str, &str); 2] = [("persist", "persist = \"opfs\""), ("quota_mb", "quota_mb = 100")];
@@ -645,13 +664,19 @@ fn parse_types(root: &Rd<'_>) -> Result<Vec<(String, String)>> {
 }
 
 fn parse_deploy(root: &Rd<'_>) -> Result<Deploy> {
-    let Some(rd) = root.table_opt("deploy", &DEPLOY_KEYS)? else { return Ok(Deploy { percent: None, preview: false, first: First::Live }) };
+    let Some(rd) = root.table_opt("deploy", &DEPLOY_KEYS)? else { return Ok(Deploy { percent: None, preview: false, first: First::Live, go_back: GoBack::default() }) };
     let first = match rd.str_opt("first")? {
         None | Some("live") => First::Live,
         Some("staged") => First::Staged,
         Some(other) => return Err(rd.fail("sdt-toml-value", "first", format!("first = {other:?} is live or staged"))),
     };
-    Ok(Deploy { percent: rd.int_opt("percent", 0, 100)?.map(|percent| u8::try_from(percent).unwrap_or(100)), preview: rd.bool_opt("preview")?.unwrap_or(false), first })
+    let usual = GoBack::default();
+    let go_back = GoBack {
+        on: rd.bool_opt("go_back")?.unwrap_or(usual.on),
+        requests: rd.int_opt("go_back_requests", 10, 1_000_000)?.unwrap_or(usual.requests),
+        percent: rd.int_opt("go_back_percent", 0, 100)?.and_then(|percent| u8::try_from(percent).ok()).unwrap_or(usual.percent),
+    };
+    Ok(Deploy { percent: rd.int_opt("percent", 0, 100)?.map(|percent| u8::try_from(percent).unwrap_or(100)), preview: rd.bool_opt("preview")?.unwrap_or(false), first, go_back })
 }
 
 fn parse_client(root: &Rd<'_>) -> Result<Option<Declared>> {
@@ -846,6 +871,13 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
     let app_cache = root.table_opt("app_cache", &APP_CACHE_KEYS)?.map(|rd| run::parse_app_cache(&rd)).transpose()?;
     let relay = root.table_opt("relay", &RELAY_KEYS)?.map(|rd| run::parse_relay(&rd)).transpose()?;
     let deploy = parse_deploy(&root)?;
+    // A proxy of before refuses a key it does not know, so the file has to say which one it is for.
+    if options.mode == Mode::Author && min_azproxy.as_deref().and_then(version_of).unwrap_or((0, 0, 0)) < GO_BACK_SINCE {
+        let used = table.get("deploy").and_then(|value| if let Value::Table(deploy) = value { deploy.entries.iter().find(|entry| entry.key.starts_with("go_back")) } else { None });
+        if let Some(entry) = used {
+            return Err(problem("sdt-toml-version", "[deploy]", entry.line, format!("{} needs min_azproxy = \"0.3.0\" at the top of the file, and that version on the servers: azproxy update", entry.key)));
+        }
+    }
     let client = parse_client(&root)?;
     let generated = match (options.mode, table.get("files")) {
         (Mode::Built, Some(Value::Table(files))) => Some(parse_generated(&root, files, marker_line)?),

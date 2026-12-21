@@ -87,6 +87,10 @@ impl Transport for ScriptedHttp {
             .pop_front()
             .unwrap_or_else(|| Err(String::from("the script has no more answers")))
     }
+
+    fn send_once(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        self.send(call)
+    }
 }
 
 /// An [`ApiTransport`] answering from a queue (a stand-in forge).

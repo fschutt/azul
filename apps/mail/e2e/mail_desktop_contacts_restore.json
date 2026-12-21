@@ -101,6 +101,10 @@
         "contains": "\"found\":true"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#__azmail_contact_1"
+      },
+      {
         "op": "print",
         "text": "SHOT the people the search finds"
       },

@@ -166,6 +166,15 @@ pub struct SiteInfo {
     pub app_cache_bytes: u64,
     /// How the app and the SQL relay of the site stand.
     pub services: crate::service_state::Services,
+    pub monitor: Monitor,
+}
+
+/// What the visitors of a site met on this proxy, as [`crate::traffic::Report::to_json`] and [`crate::autoback::Back::to_json`] write it. A list that names one site
+/// has the 288 steps of the day too. Nothing from a proxy of an earlier version.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Monitor {
+    pub traffic: Option<Value>,
+    pub rolled_back: Option<Value>,
 }
 
 /// Live proxy-wide memory accounting reported alongside a proxy's site listing.
@@ -247,7 +256,10 @@ pub fn collect(proxy: &Store, now: u64, only: Option<&str>) -> Result<Vec<SiteIn
     let mut infos = Vec::new();
     for host in names.iter().filter(|name| only.is_none_or(|only| only == name.as_str())) {
         let mem = live_mem.as_ref().and_then(|status| status.sites.iter().find(|site| site.host == *host));
-        infos.push(collect_site(&proxy.site(host)?, host, now, pinned.contains(host), mem));
+        let store = proxy.site(host)?;
+        let mut info = collect_site(&store, host, now, pinned.contains(host), mem);
+        info.monitor.traffic = crate::traffic::Report::load(&store).map(|report| report.to_json(only.is_some()));
+        infos.push(info);
     }
     Ok(infos)
 }
@@ -283,6 +295,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
     let number = |root: &[u8; 32]| store.version_number(root);
     let rollout = plan.rollout.as_ref().map(|rollout| RolloutInfo { percent: rollout.percent, new_version: number(&rollout.new), new_root: hex(&rollout.new), old_version: rollout.old.as_ref().and_then(number), old_root: rollout.old.as_ref().map(|root| hex(root)) });
     let ends: Vec<(u64, u64)> = plan.grants.iter().filter(|grant| grant.until > now).filter_map(|grant| Some((number(&grant.root)?, grant.until))).collect();
+    let rolled_back = crate::autoback::Back::load(store, &plan).map(|back| back.to_json());
     let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0), ends };
     let follows = store.place().ok().map(|place| place.object);
     let certificate = match CertStatus::load(store) {
@@ -333,6 +346,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         memory_body_bytes,
         app_cache_bytes,
         services,
+        monitor: Monitor { traffic: None, rolled_back },
     }
 }
 
@@ -376,6 +390,8 @@ impl SiteInfo {
             "memory_body_bytes": self.memory_body_bytes,
             "app_cache_bytes": self.app_cache_bytes,
             "services": self.services.to_json(),
+            "traffic": self.monitor.traffic,
+            "rolled_back": self.monitor.rolled_back,
         })
     }
 
@@ -408,6 +424,7 @@ impl SiteInfo {
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
             services: crate::service_state::Services::from_json(value.get("services")),
+            monitor: Monitor { traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned() },
         })
     }
 

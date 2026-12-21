@@ -10,6 +10,7 @@
 use crate::error::ForgeError;
 use crate::http::RateState;
 use crate::limits::Notes;
+use crate::transport::ApiReply;
 use crate::model::{
     Check, Comment, Commit, Item, ItemKind, Job, RefEntry, Release, Repo, Review, Run, Thread,
     TreeEntry,
@@ -136,6 +137,34 @@ pub const MAX_COMMIT_FILES: usize = 300;
 pub struct JobLog {
     pub text: String,
     pub truncated: bool,
+}
+
+/// Where a list of attached files looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachedTo {
+    /// The issues and pull requests themselves.
+    Items,
+    /// Their comments.
+    Comments,
+}
+
+/// Which text links an upload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadOn {
+    /// An issue or pull request, or a comment on it.
+    Item(u64),
+    /// The notes of the release with this tag.
+    Release(String),
+}
+
+/// A file that hangs on an item without being named in a text (Forgejo keeps such a list).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    /// The issue or pull request (they share one count where a host has such files).
+    pub number: u64,
+    pub name: String,
+    pub size: Option<u64>,
+    pub url: String,
 }
 
 /// A branch or tag name with the commit it points at.
@@ -315,6 +344,66 @@ pub trait Provider {
     ///
     /// As above; a log that has expired is [`ForgeError::NotFound`].
     fn job_log(&mut self, repo: &RepoPath, job_id: &str) -> Result<JobLog, ForgeError>;
+
+    /// The files that hang on items or comments beside their texts. A host whose files are only
+    /// links in the texts has none.
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn attached(&mut self, _repo: &RepoPath, _place: AttachedTo, _page: u32) -> Result<Page<Attached>, ForgeError> {
+        Ok(Page::default())
+    }
+
+    /// How many entries a page of the lists has from now on. The views read small pages, a copy the
+    /// largest the host gives.
+    fn set_page_size(&mut self, _entries: u32) {}
+
+    /// The numbers of the items with a comment that was written or edited at `since_ms` or later, on a
+    /// host where an edit does not move the item's own `updated_at`, each with the time of the comment.
+    /// The numbers are of issues and of pull requests, and one may come twice.
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn commented_since(&mut self, _repo: &RepoPath, _since_ms: i64, _page: u32) -> Result<Page<(u64, i64)>, ForgeError> {
+        Ok(Page::default())
+    }
+
+    /// Bytes `from..=to` of the file at `url`, for a file the API itself hands out (a release file of
+    /// GitHub, an upload of GitLab). `None`: the API does not know this address, and the file is
+    /// read at the address itself.
+    fn api_file(
+        &mut self,
+        _repo: &RepoPath,
+        _url: &str,
+        _from: u64,
+        _to: u64,
+    ) -> Option<Result<ApiReply, ForgeError>> {
+        None
+    }
+
+    /// The address the upload `url` in a text of `on` is read at for a short time, where the host hides
+    /// the uploads of a private repository from the token (GitHub). `None`: there is none.
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn signed_upload(&mut self, _repo: &RepoPath, _on: &UploadOn, _url: &str) -> Result<Option<String>, ForgeError> {
+        Ok(None)
+    }
+
+    /// The address behind a release file's address, for a host that gives both (GitLab): the file is read
+    /// there.
+    fn file_home(&self, _url: &str) -> Option<String> {
+        None
+    }
+
+    /// What the host names the version of the file at `url` by, for a release file of a page that
+    /// was read: `sha256:<hex>` where the host knows the hash, else an id.
+    fn file_version(&self, _url: &str) -> Option<String> {
+        None
+    }
 
     /// What was capped so far (long texts cut, pages cut).
     fn notes(&self) -> Notes;

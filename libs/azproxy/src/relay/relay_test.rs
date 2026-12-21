@@ -1047,3 +1047,47 @@ fn relay_store_and_secret_write_permissions_and_traversal_refused() {
     assert!(push_statements(&relay_dir, b"format = \"azl-statement-manifest\"\n", b"").is_ok());
 }
 
+/// The relay on servers with a replica: a kept answer must not hide what a visitor has just written.
+#[test]
+fn no_kept_answer_hides_the_own_write_of_a_visitor() {
+    use super::topology::fake::{followers, still};
+    let (servers, topology) = followers(2);
+    let router = still(&servers, &topology);
+    router.execute("INSERT INTO shop VALUES (0)", &[], 1).unwrap();
+    router.look_at_all();
+    servers[1].stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+    let statements = [("SELECT title FROM shop WHERE id = ?", None), ("INSERT INTO shop VALUES (?)", None)];
+    let (relay, entries) = relay_of(&statements, Arc::new(router), |cfg| (cfg.cache_ttl_s, cfg.browser, cfg.who_may_write) = (60, BrowserAccess::Write, WritePolicy::Authenticated), None);
+    let run = |at: usize, who: &VisitorClaims| {
+        let (rows, cached) = relay.execute(&RelayRequest { handle: entries[at].handle.clone(), args: vec![BindValue::Int(1)], alias: None }, who).unwrap();
+        (rows.rows.first().map(|row| row[0].clone()), cached)
+    };
+    let number = |n: u64| Some(BindValue::Text(n.to_string()));
+    let (ada, bob) = (VisitorClaims { signed_in: true, ..visitor("ada") }, visitor("bob"));
+    assert_eq!((run(0, &bob), run(0, &bob)), ((number(1), false), (number(1), true)), "the replica has everything, so its answer is kept");
+    run(1, &ada);
+    assert_eq!((run(0, &bob), run(0, &bob)), ((number(1), false), (number(1), false)), "an older answer is allowed for bob, and is not kept");
+    assert_eq!(run(0, &ada), (number(2), false));
+}
+
+/// The relay on shards: the same statement with the same values has one answer for each shard.
+#[test]
+fn an_answer_of_one_shard_is_not_given_to_a_visitor_of_another() {
+    use super::topology::{
+        config::{bucket_of, even_map, Kind as Topologies, Node, Topology},
+        fake::{still, FakeDb},
+    };
+    let servers: Vec<Arc<FakeDb>> = (1..3).map(|id| Arc::new(FakeDb { id, ..FakeDb::default() })).collect();
+    let node = |at: usize, shard: &str| Node { shard: shard.to_string(), ..Node::new(&format!("db{at}"), &format!("mock://{at}"), "DB") };
+    let topology = Topology { kind: Topologies::Sharded, nodes: vec![node(0, "a"), node(1, "b")], shard_claim: Some("tenant".to_string()), shard_map: even_map(&["a".to_string(), "b".to_string()]), ..Topology::default() };
+    let tenant_of = |shard: &str| (0..100i64).find(|tenant| topology.shard_of(bucket_of(tenant.to_string().as_bytes())) == Some(shard)).unwrap();
+    let (relay, entries) = relay_of(&[("SELECT value FROM settings WHERE name = ?", None)], Arc::new(still(&servers, &topology)), |cfg| cfg.cache_ttl_s = 60, None);
+    let cached = |shard: &str, token: &str| {
+        let mut who = visitor(token);
+        who.claims.insert("tenant".into(), SqlValue::Int(tenant_of(shard)));
+        relay.execute(&RelayRequest { handle: entries[0].handle.clone(), args: vec![BindValue::Int(1)], alias: None }, &who).unwrap().1
+    };
+    assert!(!cached("a", "ada") && cached("a", "alan"), "one answer for the shard");
+    assert!(!cached("b", "bob"), "and not for the other one");
+    assert_eq!(relay.execute(&RelayRequest { handle: entries[0].handle.clone(), args: vec![BindValue::Int(1)], alias: None }, &visitor("nobody")).unwrap_err().code(), "AZ_DENIED_SHARD", "a kept answer is no way around the shard");
+}

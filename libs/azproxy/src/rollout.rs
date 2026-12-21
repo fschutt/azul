@@ -330,6 +330,14 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
     }
     let previews: Vec<Preview> = plan.grants.iter().filter_map(|grant| find(&grant.root).map(|site| Preview { token: grant.token, until: grant.until, site })).collect();
     let complete = missing.is_empty();
+    // Before the first visitor gets the new version: from here on the two are compared.
+    match (&split, &plan.rollout) {
+        (Some(split), Some(rollout)) => {
+            let start = split.new.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.limits.start_seconds);
+            shared.traffic.judge([split.new.version, split.old.version], rollout.issued, start);
+        }
+        _ => shared.traffic.judge_nobody(),
+    }
     shared.set_picture(Picture { plan: plan.clone(), complete, staged: plan.mode == Mode::Staged, host, split, previews });
     if complete {
         None

@@ -28,17 +28,25 @@
 //!
 //! Desktop only: a phone has no `git` to start; the gix backend does the same on those devices.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::cli::{CliJob, CliOutput, SpawnError, Spawner};
 use crate::limits::{cap_text, MAX_MESSAGE_LEN};
-use crate::store::{CommitId, FileEntry, ShardRepo, StoreError};
+use crate::store::{CommitId, FileEntry, ShardRepo, StoreError, FILES_PREFIX};
 
 /// What a local command may take.
 const LOCAL_TIMEOUT_SECS: u64 = 60;
 /// What a command that talks to a remote may take.
 const NETWORK_TIMEOUT_SECS: u64 = 180;
+/// What moving a group of file refs may take. git itself gives up on a line that stands still
+/// ([`STALLED`]).
+const FILES_TIMEOUT_SECS: u64 = 3600;
+/// Less than 1,000 bytes a second for a minute is no transfer.
+static STALLED: [&str; 4] = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
+/// The file refs one `fetch` or `push` is given: each may hold megabytes.
+const FILES_CHUNK: usize = 8;
 /// The most a small answer (a ref, a verdict) may print.
 const MAX_SMALL_STDOUT: usize = 1024 * 1024;
 /// The most a listing (refs, a tree) may print.
@@ -55,6 +63,9 @@ const MAX_REF_LEN: usize = 255;
 const MAX_STDERR: usize = 16 * 1024;
 /// Where the commit of a write is built before the real ref moves.
 const TMP_PREFIX: &str = "refs/azlin/tmp/";
+/// Refs of this computer alone (the notes of half-read files). NOT under `refs/azlin/` for the same reason
+/// as [`REMOTE_PREFIX`].
+const LOCAL_ONLY_PREFIX: &str = "refs/azlin-local/";
 /// Where the refs of a remote are kept after a fetch. NOT under `refs/azlin/`: a person who pushes
 /// `refs/azlin/*` must not carry the tracking copies of somebody else's refs along.
 const REMOTE_PREFIX: &str = "refs/azlin-remote/";
@@ -80,6 +91,8 @@ pub struct GitRepo {
     name: String,
     email: String,
     fixed_time: Option<u64>,
+    /// Why the files of the last fetch did not all come.
+    shortfall: Option<StoreError>,
     /// Makes the private ref of each write unique within this value; the process id does the rest.
     writes: u64,
 }
@@ -103,6 +116,7 @@ impl GitRepo {
             name: String::from("azlin"),
             email: String::from("noreply@azlin.invalid"),
             fixed_time: None,
+            shortfall: None,
             writes: 0,
         }
     }
@@ -185,14 +199,8 @@ impl GitRepo {
         &self,
         args: &[&str],
         stdin: Vec<u8>,
-        network: bool,
     ) -> Result<CliOutput, StoreError> {
-        let timeout = if network {
-            NETWORK_TIMEOUT_SECS
-        } else {
-            LOCAL_TIMEOUT_SECS
-        };
-        let out = self.run(&self.job(args, stdin, timeout, MAX_SMALL_STDOUT))?;
+        let out = self.run(&self.job(args, stdin, LOCAL_TIMEOUT_SECS, MAX_SMALL_STDOUT))?;
         if out.code == Some(0) {
             Ok(out)
         } else {
@@ -264,7 +272,12 @@ pub fn valid_ref(name: &str) -> bool {
 /// Whether `name` is a ref this module may read: [`valid_ref`], or a tracking copy of a remote's.
 #[must_use]
 pub fn valid_read_ref(name: &str) -> bool {
-    plain_ref(name, OWN_PREFIX) || plain_ref(name, REMOTE_PREFIX)
+    valid_write_ref(name) || plain_ref(name, REMOTE_PREFIX)
+}
+
+/// Whether `name` is a ref this module may write: [`valid_ref`], or one of this computer alone.
+fn valid_write_ref(name: &str) -> bool {
+    plain_ref(name, OWN_PREFIX) || plain_ref(name, LOCAL_ONLY_PREFIX)
 }
 
 fn plain_ref(name: &str, prefix: &str) -> bool {
@@ -277,7 +290,8 @@ fn plain_ref(name: &str, prefix: &str) -> bool {
     }
     if !name
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-'))
+        // `+` stands between the groups of a GitLab project in the ref of a source.
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-' | '+'))
     {
         return false;
     }
@@ -649,7 +663,7 @@ impl ShardRepo for GitRepo {
         add: &[(String, Vec<u8>)],
         message: &str,
     ) -> Result<CommitId, StoreError> {
-        if !valid_ref(name) {
+        if !valid_write_ref(name) {
             return Err(bad_ref(name));
         }
         for oid in expect.into_iter().chain(extra_parents.iter()) {
@@ -736,7 +750,7 @@ impl ShardRepo for GitRepo {
         expect: Option<&CommitId>,
         to: &CommitId,
     ) -> Result<(), StoreError> {
-        if !valid_ref(name) {
+        if !valid_write_ref(name) {
             return Err(bad_ref(name));
         }
         if !valid_oid(to) {
@@ -752,20 +766,50 @@ impl ShardRepo for GitRepo {
                 cap_text(remote, 80).0
             )));
         }
-        let spec = format!("+refs/azlin/*:{REMOTE_PREFIX}{remote}/*");
-        self.run_ok(
-            &[
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--no-recurse-submodules",
-                remote,
-                &spec,
-            ],
-            Vec::new(),
-            true,
-        )?;
+        let ask = |what: &[&str], timeout: u64| -> Result<CliOutput, StoreError> {
+            let mut args: Vec<&str> = STALLED.to_vec();
+            args.extend(what);
+            let out = self.run(&self.job(&args, Vec::new(), timeout, MAX_SMALL_STDOUT))?;
+            if out.code == Some(0) {
+                Ok(out)
+            } else {
+                Err(StoreError::Backend(failure_text(&out)))
+            }
+        };
+        // One question says which refs moved, and those are fetched by name in groups: the issues and
+        // the people first, then the blocks of the files, last the list that names them. Each group
+        // that came is kept, and a file that does not come does not hold up the issues.
+        let theirs = ask(&["ls-remote", remote, "refs/azlin/*"], NETWORK_TIMEOUT_SECS)?;
+        let have: BTreeMap<String, CommitId> =
+            self.list_refs(&format!("{REMOTE_PREFIX}{remote}"))?.into_iter().collect();
+        let (mut packs, mut blocks, mut index) = (Vec::new(), Vec::new(), Vec::new());
+        for line in String::from_utf8_lossy(&theirs.stdout).lines() {
+            let Some((tip, name)) = line.split_once('\t').filter(|(t, n)| valid_oid(t) && valid_ref(n)) else {
+                continue;
+            };
+            let rest = name.strip_prefix(LOCAL_PREFIX).unwrap_or_default();
+            let kept = format!("{REMOTE_PREFIX}{remote}/{rest}");
+            if have.get(&kept).map(String::as_str) == Some(tip) {
+                continue;
+            }
+            let spec = format!("+{name}:{kept}");
+            match name.strip_prefix(FILES_PREFIX) {
+                None => packs.push(spec),
+                Some("index") => index.push(spec),
+                Some(_) => blocks.push(spec),
+            }
+        }
+        let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remote];
+        let get = |group: &[String], timeout: u64| -> Result<(), StoreError> {
+            let group: Vec<&str> = group.iter().map(String::as_str).collect();
+            ask(&[&fetch[..], &group].concat(), timeout).map(|_| ())
+        };
+        for group in packs.chunks(PUSH_CHUNK) {
+            get(group, NETWORK_TIMEOUT_SECS)?;
+        }
+        let files = blocks.chunks(FILES_CHUNK).chain(index.chunks(1));
+        let short = files.map(|g| get(g, FILES_TIMEOUT_SECS)).find_map(Result::err);
+        self.shortfall = short;
         let kept = format!("{REMOTE_PREFIX}{remote}/");
         let tips = self.list_refs(&kept)?;
         Ok(tips
@@ -775,6 +819,10 @@ impl ShardRepo for GitRepo {
                     .map(|rest| (format!("{LOCAL_PREFIX}{rest}"), tip))
             })
             .collect())
+    }
+
+    fn shortfall(&mut self) -> Option<StoreError> {
+        self.shortfall.take()
     }
 
     fn push(&mut self, remote: &str, refs: &[String]) -> Result<Vec<String>, StoreError> {
@@ -788,18 +836,26 @@ impl ShardRepo for GitRepo {
             return Err(bad_ref(bad));
         }
         let mut refused = Vec::new();
-        for chunk in refs.chunks(PUSH_CHUNK) {
+        // The files last and in small groups, and after them the list that names them, as in `fetch`.
+        let (files, packs): (Vec<&String>, Vec<&String>) = refs.iter().partition(|r| r.starts_with(FILES_PREFIX));
+        let (index, blocks): (Vec<&String>, Vec<&String>) = files.into_iter().partition(|r| r.ends_with("/index"));
+        let groups = packs
+            .chunks(PUSH_CHUNK)
+            .map(|c| (c, NETWORK_TIMEOUT_SECS))
+            .chain(blocks.chunks(FILES_CHUNK).map(|c| (c, FILES_TIMEOUT_SECS)))
+            .chain(index.chunks(1).map(|c| (c, FILES_TIMEOUT_SECS)));
+        for (chunk, timeout) in groups {
             let specs: Vec<String> = chunk.iter().map(|r| format!("{r}:{r}")).collect();
-            let mut args: Vec<&str> = vec![
+            let mut args: Vec<&str> = STALLED.to_vec();
+            args.extend([
                 "push",
                 "--porcelain",
                 "--no-verify",
                 "--no-recurse-submodules",
                 remote,
-            ];
+            ]);
             args.extend(specs.iter().map(String::as_str));
-            let out =
-                self.run(&self.job(&args, Vec::new(), NETWORK_TIMEOUT_SECS, MAX_SMALL_STDOUT))?;
+            let out = self.run(&self.job(&args, Vec::new(), timeout, MAX_SMALL_STDOUT))?;
             let said = parse_push(&out.stdout)?;
             if out.code != Some(0) && said.is_empty() {
                 return Err(StoreError::Backend(failure_text(&out)));
@@ -816,7 +872,7 @@ impl GitRepo {
     /// A ref of the private namespace, read without the check that guards the public ones.
     fn ref_tip_raw(&self, name: &str) -> Result<CommitId, StoreError> {
         let spec = format!("{name}^{{commit}}");
-        let out = self.run_ok(&["rev-parse", "--verify", &spec], Vec::new(), false)?;
+        let out = self.run_ok(&["rev-parse", "--verify", &spec], Vec::new())?;
         let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if valid_oid(&oid) {
             Ok(oid)
