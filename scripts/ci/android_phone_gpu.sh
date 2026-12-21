@@ -8,7 +8,7 @@
 # engine reads, `debug.az.env`), and keeps per renderer: the engine's `[render]` lines (which renderer ran, on which GL_RENDERER, and
 # why not the GPU when it fell back), a screenshot, the first-frame time (`am start -W`), the frame times of a 3 s scroll
 # (SurfaceFlinger) and the memory (`dumpsys meminfo`). Needs only `adb`; <package> defaults to the one the APK names (aapt2 on the
-# PATH) or com.azul.AzWidgets. Nothing is deleted: the out-dir (default ./android-phone-gpu) gets the files, a second run overwrites.
+# PATH) or io.azlin.widgets. Nothing is deleted: the out-dir (default ./android-phone-gpu) gets the files, a second run overwrites.
 set -uo pipefail
 
 apk="${1:?the APK to install}"
@@ -20,7 +20,7 @@ adb get-state >/dev/null 2>&1 || { echo "no device: attach a phone with USB debu
 if [ -z "$pkg" ] && command -v aapt2 >/dev/null 2>&1; then
   pkg="$(aapt2 dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)"
 fi
-pkg="${pkg:-com.azul.AzWidgets}"
+pkg="${pkg:-io.azlin.widgets}"
 echo "device: $(adb shell getprop ro.product.model | tr -d '\r'), Android $(adb shell getprop ro.build.version.release | tr -d '\r'), GLES $(adb shell getprop ro.opengles.version | tr -d '\r')"
 echo "package: $pkg"
 adb install -r -t "$apk" | tail -n 1

@@ -103,8 +103,8 @@ class Bundle(unittest.TestCase):
             self.assertEqual(st.bundle_of(d, None), "com.azul.azul_selftest")
 
     def test_without_an_app_or_a_plist_it_is_the_default(self):
-        self.assertEqual(st.bundle_of(None, None), "com.azul.AzSelfTest")
-        self.assertEqual(st.bundle_of("/nonexistent.app", None), "com.azul.AzSelfTest")
+        self.assertEqual(st.bundle_of(None, None), "io.azlin.selftest")
+        self.assertEqual(st.bundle_of("/nonexistent.app", None), "io.azlin.selftest")
 
 
 if __name__ == "__main__":

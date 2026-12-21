@@ -1,6 +1,6 @@
 # Settings of the "Get notified" form. doc/src/docgen/notify.rs reads this file.
 
-# The address of the Worker, an https origin without a path. scripts/notify_setup.sh writes it.
+# The address of the Worker, an https origin without a path. `scripts/workers/deploy.sh notify` writes it.
 # While it is empty the pages build, and the form answers that signups are not available.
 worker_url = ""
 

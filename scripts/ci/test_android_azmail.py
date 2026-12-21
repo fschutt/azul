@@ -47,17 +47,17 @@ class LabelTests(unittest.TestCase):
 
 class FolderTests(unittest.TestCase):
     def test_the_folder_is_the_one_the_app_logged(self):
-        log = "I RustStdoutStderr: [azmail] 0 account(s) in /data/user/0/com.azul.AzMail/files/AzMail\n"
-        self.assertEqual(a.mail_folder_of(log, "com.azul.AzMail"), "/data/user/0/com.azul.AzMail/files/AzMail")
+        log = "I RustStdoutStderr: [azmail] 0 account(s) in /data/user/0/io.azlin.mail/files/AzMail\n"
+        self.assertEqual(a.mail_folder_of(log, "io.azlin.mail"), "/data/user/0/io.azlin.mail/files/AzMail")
 
     def test_the_last_line_wins_and_no_line_falls_back_to_the_files_directory(self):
         log = "[azmail] 0 account(s) in /a\n[azmail] 1 account(s) in /b\n"
         self.assertEqual(a.mail_folder_of(log, "p"), "/b")
-        self.assertEqual(a.mail_folder_of("", "com.azul.AzMail"), "/data/user/0/com.azul.AzMail/files/AzMail")
+        self.assertEqual(a.mail_folder_of("", "io.azlin.mail"), "/data/user/0/io.azlin.mail/files/AzMail")
 
 
 class FakeDev:
-    package = "com.azul.AzMail"
+    package = "io.azlin.mail"
 
     def __init__(self):
         self.calls = []
@@ -79,17 +79,17 @@ class SeedTests(unittest.TestCase):
             real_sleep = a.time.sleep
             a.time.sleep = lambda s: None
             try:
-                folder, note = a.seed(dev, Path(tmp) / "azmail-data", "/data/user/0/com.azul.AzMail/files/AzMail")
+                folder, note = a.seed(dev, Path(tmp) / "azmail-data", "/data/user/0/io.azlin.mail/files/AzMail")
             finally:
                 a.time.sleep = real_sleep
-        self.assertEqual(folder, "/data/user/0/com.azul.AzMail/files/AzMail")
+        self.assertEqual(folder, "/data/user/0/io.azlin.mail/files/AzMail")
         pushes = [c for c in dev.calls if c[0] == "adb" and c[1] == "push"]
         self.assertEqual(len(pushes), 1)
         self.assertTrue(pushes[0][2].endswith("ada@example.org"))
-        self.assertEqual(pushes[0][3], "/data/user/0/com.azul.AzMail/files/AzMail/")
+        self.assertEqual(pushes[0][3], "/data/user/0/io.azlin.mail/files/AzMail/")
         shells = [c[1] for c in dev.calls if c[0] == "sh"]
-        self.assertIn("chown -R 10123:10123 /data/user/0/com.azul.AzMail/files/AzMail", shells)
-        self.assertLess(shells.index("mkdir -p /data/user/0/com.azul.AzMail/files/AzMail"), shells.index("chown -R 10123:10123 /data/user/0/com.azul.AzMail/files/AzMail"))
+        self.assertIn("chown -R 10123:10123 /data/user/0/io.azlin.mail/files/AzMail", shells)
+        self.assertLess(shells.index("mkdir -p /data/user/0/io.azlin.mail/files/AzMail"), shells.index("chown -R 10123:10123 /data/user/0/io.azlin.mail/files/AzMail"))
 
 
 class SampleDataTests(unittest.TestCase):

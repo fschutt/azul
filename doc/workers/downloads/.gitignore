@@ -1,0 +1,4 @@
+# Local state of `wrangler dev`. It does not belong in the repository.
+.wrangler/
+.dev.vars
+node_modules/

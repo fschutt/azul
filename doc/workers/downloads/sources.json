@@ -1,0 +1,19 @@
+{
+  "_": "What azlin.io/dl offers: for each app the release and the names of its files (* stands for any text). The app is the slug of doc/site_map.toml. scripts/workers/downloads.sh make reads this file.",
+  "sources": [
+    {"app": "workspace", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzWorkspace-*"},
+    {"app": "drive", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzDrive-*"},
+    {"app": "mail", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzMail-*"},
+    {"app": "meet", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzMeet-*"},
+    {"app": "docs", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzWriter-*"},
+    {"app": "sheets", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzSheets-*"},
+    {"app": "present", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzShow-*"},
+    {"app": "calendar", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzCalendar-*"},
+    {"app": "notes", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzNotes-*"},
+    {"app": "tasks", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzTasks-*"},
+    {"app": "contacts", "repo": "fschutt/azul", "tag": "0.2.0", "files": "AzContacts-*"},
+    {"app": "ci", "repo": "fschutt/azul", "tag": "azlin-ci-latest", "files": "*"},
+    {"app": "page-proxy", "repo": "fschutt/azul", "tag": "page-proxy-latest", "files": "*"},
+    {"app": "storage", "repo": "fschutt/azlin-storage-downloads", "tag": "storage-latest", "files": "*"}
+  ]
+}

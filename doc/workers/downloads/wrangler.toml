@@ -1,0 +1,34 @@
+# The Worker behind https://azlin.io/dl/<app>/<file>. scripts/workers/deploy.sh deploys it, and
+# scripts/workers/downloads.sh makes, uploads and checks the signed list of the files.
+
+name = "azlin-downloads"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+workers_dev = false
+preview_urls = false
+# azlin.io has no other site. When it gets one, this line becomes { pattern = "azlin.io/dl/*", zone_name = "azlin.io" }
+# and the Worker stays as it is.
+routes = [{ pattern = "azlin.io", custom_domain = true }]
+logpush = false
+
+# No request logs: they would say who downloads what.
+[observability]
+enabled = false
+
+# The files, by their SHA-256, and the signed list. The deploy script makes the bucket.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "azlin-downloads"
+
+# For each client address (an IPv6 client by its /64) and Cloudflare location. A download manager that takes a file in
+# pieces sends one request for each piece.
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "7601"
+simple = { limit = 600, period = 60 }
+
+[vars]
+# The GitHub repositories the second copy of a file may come from, separated by commas.
+RELEASE_REPOS = "fschutt/azul,fschutt/azlin-storage-downloads"
+# Which deploy this is. The deploy script sets it.
+RELEASE = ""

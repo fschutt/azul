@@ -2,7 +2,7 @@
 """ios_phone_gpu.py: the GPU renderer on a real iPhone, the one thing the Simulator and the runners cannot show: the
 Simulator's OpenGL ES is Apple's SOFTWARE renderer, a phone's is its GPU (standard library only).
 
-    python3 scripts/ci/ios_phone_gpu.py <device> [--bundle com.azul.AzWidgets] [--modes cpu,gpu,auto] [--seconds 25] [--out ios-phone-gpu]
+    python3 scripts/ci/ios_phone_gpu.py <device> [--bundle io.azlin.widgets] [--modes cpu,gpu,auto] [--seconds 25] [--out ios-phone-gpu]
 
 <device> is what `xcrun devicectl list devices` shows for the phone (its name or its identifier); it must be connected, trusted
 and have the app INSTALLED (a build signed with your own development profile: `xcrun devicectl device install app --device
@@ -116,7 +116,7 @@ def run_mode(device, bundle, mode, seconds):
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("device", help="the phone: its name or identifier from `xcrun devicectl list devices`")
-    ap.add_argument("--bundle", default="com.azul.AzWidgets", help="the installed app's bundle identifier")
+    ap.add_argument("--bundle", default="io.azlin.widgets", help="the installed app's bundle identifier")
     ap.add_argument("--modes", default="cpu,gpu,auto", help="comma list of AZ_BACKEND values to run, in order")
     ap.add_argument("--seconds", type=int, default=25, help="how long to keep each run's console (scroll the page meanwhile)")
     ap.add_argument("--out", default="ios-phone-gpu", help="where the consoles and the summary are written")

@@ -3,8 +3,8 @@
 debug-server + e2e-scripting) from outside, on an emulator or a simulator that is already running the app
 (standard library only).
 
-    mobile_e2e.py android --out DIR --port 8795 --package com.azul.AzWidgets [--scenario file.json ...]
-    mobile_e2e.py ios     --out DIR --port 8795 --udid UDID --bundle com.azul.AzWidgets [--scenario file.json ...]
+    mobile_e2e.py android --out DIR --port 8795 --package io.azlin.widgets [--scenario file.json ...]
+    mobile_e2e.py ios     --out DIR --port 8795 --udid UDID --bundle io.azlin.widgets [--scenario file.json ...]
 
 The app is started with the server's port in its environment (Android: `setprop debug.az.env AZ_DEBUG=<port>`
 before the launch and `adb forward tcp:<port> tcp:<port>`; iOS Simulator: SIMCTL_CHILD_AZ_DEBUG=<port>, the
@@ -276,7 +276,7 @@ def e2e_session(args):
     if args.platform == "android":
         dev = q.Android(run, args.package, args.activity, args.serial)
     else:
-        dev = q.IOS(run, args.udid, args.bundle, args.exe or args.bundle.rsplit(".", 1)[-1], None)
+        dev = q.IOS(run, args.udid, args.bundle, q.program_of(args), None)
     srv = Server(args.port)
     state = {"ready": False, "first": None}
 
@@ -2253,11 +2253,11 @@ def main(argv):
     ap.add_argument("platform", choices=["android", "ios"])
     ap.add_argument("--out", required=True)
     ap.add_argument("--port", type=int, default=8795)
-    ap.add_argument("--package", default="com.azul.AzWidgets")
+    ap.add_argument("--package", default="io.azlin.widgets")
     ap.add_argument("--activity", default="")
     ap.add_argument("--serial", default="")
     ap.add_argument("--udid", default="")
-    ap.add_argument("--bundle", default="com.azul.AzWidgets")
+    ap.add_argument("--bundle", default="io.azlin.widgets")
     ap.add_argument("--exe", default="")
     ap.add_argument("--label", default="AzWidgets e2e")
     ap.add_argument("--apk", default="", help="the APK (Android) or .app directory (iOS) to install first")
