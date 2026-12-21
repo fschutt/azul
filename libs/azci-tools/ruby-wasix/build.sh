@@ -37,12 +37,14 @@ W
   ;;
 configure)
   # the triple names linux-musl because configure takes every wasi* target for one without threads; the C code sees __wasi__, never __linux__
+  # fork and vfork are named, because vfork is a macro (wasix_compat.h) and fork only an error: Process.spawn, system and backticks need vfork
+  # rb_cv_binary_elf: linux must have ELF files ("no" stops configure, "yes" brings a backtrace that reads them), so it is neither
   run configure ./configure --host=wasm32-unknown-linux-musl --build="$(env -u CC CC_FOR_BUILD=gcc tool/config.guess)" --prefix=/ruby --with-baseruby="$(command -v ruby)" \
     --disable-shared --with-static-linked-ext --disable-dln --with-coroutine=pthread --with-setjmp-type=setjmp --disable-install-doc --disable-jit-support --disable-yjit --disable-rjit --disable-fortify-source \
     --with-out-ext=-test-,fiddle,pty,win32,win32ole --with-opt-dir="$L" CC=wcc AR=wasixar RANLIB=wasixranlib NM=wasixnm LD=wcc \
     optflags="-O2" debugflags="-g0" cflags="$OPT -fwrapv -fno-strict-aliasing" CPPFLAGS="-I$L/include" LDFLAGS="-pthread -L$L/lib -Wl,-z,stack-size=16777216" \
-    ac_cv_func_fork_works=yes ac_cv_func_vfork_works=yes rb_cv_fork_with_pthread=yes ac_cv_func_pthread_getattr_np=no ac_cv_func_dlopen=no ac_cv_func_getcontext=no ac_cv_func_setcontext=no \
-    ac_cv_func_mprotect=no rb_cv_stack_grow_dir_wasm32=-1 stack_protector=no
+    ac_cv_func_fork=yes ac_cv_func_vfork=yes ac_cv_func_fork_works=yes ac_cv_func_vfork_works=yes ac_cv_func_sigaltstack=no rb_cv_fork_with_pthread=yes ac_cv_func_pthread_getattr_np=no ac_cv_func_dlopen=no ac_cv_func_getcontext=no ac_cv_func_setcontext=no \
+    ac_cv_func_mprotect=no rb_cv_stack_grow_dir_wasm32=-1 stack_protector=no rb_cv_binary_elf=unknown --disable-rpath
   ;;
 make)
   WASIXCC_WASM_OPT_FLAGS=--spill-pointers run make make -j"$J" V=1
