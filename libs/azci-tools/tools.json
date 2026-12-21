@@ -4200,6 +4200,63 @@
         "expect": "no leaks found",
         "mount_source": true
       }
+    },
+    {
+      "name": "wasix-golangci-lint",
+      "version": "2.12.2",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "8b1ba204bb69a0ade2bfcf65ef294a920f6bb361b317dba43c7ef29d96332b9b"
+        }
+      },
+      "needed_by": "Go projects that run golangci-lint as a CI step (2.13 needs Go 1.26; the store go is 1.25.5)",
+      "why": "It starts `go list` to load the packages. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders. Two runs at the same time need a GOLANGCI_LINT_CACHE each: the engine has no file locks.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/golangci/golangci-lint",
+        "ref": "v2.12.2",
+        "commit": "c0d3ddc9cf3faa61a4e378e879ece580256d76e5"
+      },
+      "module_patches": [
+        {
+          "module": "github.com/spf13/viper",
+          "version": "v1.12.0",
+          "file": "libs/azci-tools/golangci-lint/patches/viper-1.12.0-no-file-watcher-on-wasip1.patch",
+          "sha384": "5c2b562b143edfb61a5bae267755770b996385c1754bb635ef825293403d3ff0ad5dd837b4ff74340945174e10e764a9",
+          "upstream": null,
+          "why": "its file watcher needs file events, which WASI does not have; it uses the stub that it has for js."
+        },
+        {
+          "module": "github.com/rogpeppe/go-internal",
+          "version": "v1.14.1",
+          "file": "libs/azci-tools/golangci-lint/patches/go-internal-1.14.1-no-file-locks-on-wasip1.patch",
+          "sha384": "92b7057a727d0db7aec8abcbfd54477192e6e8e866046540e3a4f14ba54f41ff37f64353b3d95f8695ae337602c92065",
+          "upstream": null,
+          "why": "it returns an error where the system has no file locks, and golangci-lint then ended a run without findings with exit 7 (cache close: Lock trim.txt). A lock is taken as given, as in the go command."
+        }
+      ],
+      "patches": [
+        {
+          "file": "libs/azci-tools/golangci-lint/patches/0001-no-file-lock-on-wasip1.patch",
+          "sha384": "d79668f7947664107287db794e7f12f7563e0767d921a6474b125b0ca540785ff63066a8a8bae69de165acc9bc6faf0c",
+          "upstream": null,
+          "why": "golangci-lint takes a file lock so that one run waits for another. WASI has no file locks, and every run ended with \"parallel golangci-lint is running\" and exit 3. On wasip1 it takes no lock."
+        }
+      ],
+      "go": {
+        "package": "./cmd/golangci-lint",
+        "flags": [
+          "-ldflags=-s -w -X main.version=2.12.2 -X main.commit=c0d3ddc9 -X main.date=2026-05-06"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "golangci-lint has version 2.12.2"
+      }
     }
   ]
 }
