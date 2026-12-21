@@ -6,8 +6,8 @@
 //! server answers `go` or refuses) and its body follows. The app there starts when the record after `go` came, so a `go` that was lost is
 //! a request that did not run.
 //!
-//! What happens to one request never counts against a server: only a link that cannot be opened, or a health question without an answer,
-//! does ([`super::hub::Hub::note`]). A visitor chooses what is in a request.
+//! What a request brings about never counts against a server: only an address where nobody listens, or a health question without an answer,
+//! does ([`super::hub::Hub::note`]). A visitor chooses what is in a request, and how many come at once.
 
 use std::{
     io::{self, BufRead, Read, Write},
@@ -24,7 +24,7 @@ use azrun::{
 use super::{
     channel::{Kind, MOST_QUESTION, PIECE},
     hub::{Hub, Step},
-    peer::{patient, Lease, Peer},
+    peer::{patient, Lease, NoLink, Peer},
 };
 
 /// The time another server has to say whether it takes a request with a body.
@@ -181,7 +181,7 @@ pub fn run_here<R: BufRead>(hub: &Arc<Hub>, app: &str, request: &Request, reader
 enum Stopped {
     Refused(Refused),
     /// There was no link to be had.
-    NoLink(String),
+    NoLink(NoLink),
     /// The link broke; `ran` says that the app there may have seen the request.
     Broken { ran: bool },
 }
@@ -257,7 +257,7 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: O
         peer.ended(app, None);
         return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true }), false));
     }
-    let mut lease = peer.lease(hub.key(), fresh).map_err(|error| (Stopped::NoLink(error.to_string()), false))?;
+    let mut lease = peer.lease(hub.key(), fresh).map_err(|why| (Stopped::NoLink(why), false))?;
     let reused = lease.reused;
     let wait = visit.wait + WAY_TIME;
     let sent = lease.channel().and_then(|channel| {
@@ -376,7 +376,10 @@ fn run_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: O
             Stopped::NoLink(why) => {
                 peer.ended(app, None);
                 peer.failed.fetch_add(1, Ordering::Relaxed);
-                hub.note(peer, Err(why.clone()));
+                match why {
+                    NoLink::Unreachable(words) => hub.note(peer, Err(words.clone())),
+                    NoLink::NotNow(_) => peer.look_soon(),
+                }
             }
             Stopped::Broken { .. } => {
                 peer.ended(app, None);
@@ -407,7 +410,12 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
         None => Refused { status: 503, text: "no server can run the app now: try again in a moment".to_string(), retry_after: Some(5), again: false },
     };
     let mut reader = Once { inner: reader, used: false };
+    // The servers that broke off are not asked for the same request again: whatever broke them would do it once more.
+    let mut broke: Vec<Arc<Peer>> = Vec::new();
     for step in hub.steps(app, work.version, &work.root, visit.version.is_some()).into_iter().take(MOST_STEPS) {
+        if matches!(&step, Step::There { peer, .. } if broke.iter().any(|have| Arc::ptr_eq(have, peer))) {
+            continue;
+        }
         let again = match step {
             Step::Here => match run_here(hub, app, request, &mut reader, writer, visit) {
                 Ok(relayed) => return relayed,
@@ -424,8 +432,12 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
                     last = refused;
                     again
                 }
-                Err(Stopped::NoLink(_)) => !reader.used,
+                Err(Stopped::NoLink(_)) => {
+                    broke.push(peer);
+                    !reader.used
+                }
                 Err(Stopped::Broken { ran }) => {
+                    broke.push(peer);
                     last = Refused { status: 502, text: "the server that ran the app broke off: try again in a moment".to_string(), retry_after: Some(5), again: false };
                     !reader.used && (!ran || is_safe(&request.method))
                 }

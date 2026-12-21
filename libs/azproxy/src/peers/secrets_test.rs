@@ -4,59 +4,80 @@ use super::*;
 
 const APP: &str = "blog.example.org";
 
-fn names() -> Vec<String> {
-    vec!["WP_SECRET".to_string(), "OTHER".to_string()]
-}
-
-fn put(root: &Path, name: &str, value: &str, made: bool) {
+fn put(root: &Path, name: &str, value: &str, made: bool) -> Secret {
     fs::create_dir_all(folder(root, APP)).unwrap();
     fs::write(folder(root, APP).join(name), value).unwrap();
     if made {
         mark_made(root, APP, name, value);
     }
+    Secret::read(root, APP, name).unwrap()
 }
 
 #[test]
-fn secrets_that_a_server_made_travel_with_their_date() {
+fn a_secret_that_a_server_made_travels_with_its_date() {
     let dir = TempDir::new("secrets");
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
-    assert_eq!(Held::read(&a, APP, &names()), None);
-    put(&a, "WP_SECRET", "one", true);
-    assert_eq!(Held::read(&a, APP, &names()), None, "one is missing");
-    put(&a, "OTHER", "two", true);
-    let mut held = Held::read(&a, APP, &names()).unwrap();
-    assert!(held.made > 1_700_000_000);
-    held.made = 1_700_000_000;
-    let got = Held::parse(&held.to_text(), &names(), 1_700_000_100).unwrap();
-    assert_eq!(got, held);
+    assert_eq!(Secret::read(&a, APP, "WP_SECRET"), None);
+    let mut secret = put(&a, "WP_SECRET", "one", true);
+    assert!(secret.made > 1_700_000_000);
+    secret.made = 1_700_000_000;
+    let got = Secret::parse(&secret.to_text(), "WP_SECRET", 1_700_000_100).unwrap();
+    assert_eq!(got, secret);
     got.keep(&b, APP).unwrap();
-    assert_eq!(Held::read(&b, APP, &names()).unwrap(), held);
-    assert!(!format!("{held:?}").contains("one"), "a value is never printed");
+    assert_eq!(Secret::read(&b, APP, "WP_SECRET").unwrap(), secret);
+    assert!(!format!("{secret:?}").contains("one"), "a value is never printed");
 }
 
 #[test]
-fn the_ones_made_first_win_and_a_secret_that_was_set_never_gives_way() {
+fn each_secret_of_an_app_goes_by_itself() {
     let dir = TempDir::new("secrets");
-    put(dir.path(), "WP_SECRET", "mine", true);
-    put(dir.path(), "OTHER", "x", true);
-    let held = Held::read(dir.path(), APP, &names()).unwrap();
-    assert!(held.gives_way_to((held.made - 1, [9; 16])));
-    assert!(!held.gives_way_to((0, [9; 16])), "one that a person set there says nothing about this one");
-    assert!(!held.gives_way_to((held.made + 1, [0; 16])));
-    assert!(!held.gives_way_to((0, held.digest())), "the same");
-    // Set by hand after it was made: the mark is of the old value.
-    put(dir.path(), "WP_SECRET", "set by hand", false);
-    let held = Held::read(dir.path(), APP, &names()).unwrap();
-    assert_eq!(held.made, 0);
-    assert!(!held.gives_way_to((0, [0; 16])) && !held.gives_way_to((5, [0; 16])));
+    put(dir.path(), "WP_SECRET", "made", true);
+    put(dir.path(), "SMTP_PASSWORD", "hunter2", false);
+    let names = ["WP_SECRET", "SMTP_PASSWORD", "NOT_THERE"].map(str::to_string);
+    let told: Vec<Told> = Secret::all(dir.path(), APP, &names).iter().map(Secret::told).collect();
+    assert_eq!(told.len(), 2);
+    assert!(told[0].made.is_some() && told[1].made.is_none());
+    assert_eq!(told[1].to_word(), "SMTP_PASSWORD", "nothing to guess the password from");
+    for told in told {
+        assert_eq!(Told::parse(&told.to_word()), Some(told));
+    }
+    for bad in ["", "A:1", "A:0:00000000000000000000000000000000", "A:1:zz", "A B", "../x", "A:1:00:2"] {
+        assert_eq!(Told::parse(bad), None, "{bad:?}");
+    }
 }
 
 #[test]
-fn an_answer_that_is_not_for_these_secrets_is_none() {
-    let good = "made 5\nWP_SECRET 6f\nOTHER 70\n";
-    assert!(Held::parse(good, &names(), 10).is_some());
-    let far = format!("made {}\nWP_SECRET 6f\nOTHER 70\n", u64::MAX);
-    for bad in ["", "made x\n", &far, "made 0\nWP_SECRET 6f\nOTHER 70\n", "made 86411\nWP_SECRET 6f\nOTHER 70\n", "made 5\nOTHER 70\nWP_SECRET 6f\n", "made 5\nWP_SECRET 6f\n", "made 5\nWP_SECRET zz\nOTHER 70\n", "made 5\nWP_SECRET 0a\nOTHER 70\n", "made 5\nWP_SECRET 6f\nOTHER 70\nMORE 71\n"] {
-        assert_eq!(Held::parse(bad, &names(), 10), None, "{bad:?}");
+fn the_one_made_first_wins_and_a_secret_that_was_set_never_gives_way() {
+    let dir = TempDir::new("secrets");
+    let mine = put(dir.path(), "WP_SECRET", "mine", true);
+    assert!(mine.gives_way_to((mine.made - 1, [9; 16])));
+    assert!(!mine.gives_way_to((mine.made + 1, [0; 16])));
+    assert!(!mine.gives_way_to((mine.made - 1, mine.digest())), "the same");
+    // Set by hand after it was made: the mark is of the old value.
+    let set = put(dir.path(), "WP_SECRET", "set by hand", false);
+    assert_eq!((set.made, set.told().made), (0, None));
+    assert!(!set.gives_way_to((5, [0; 16])));
+    set.drop_made(dir.path(), APP);
+    assert!(Secret::read(dir.path(), APP, "WP_SECRET").is_some(), "what a person set is never taken away");
+}
+
+#[test]
+fn the_note_that_another_server_has_a_secret_stays_until_it_is_taken_away() {
+    let dir = TempDir::new("secrets");
+    assert_eq!(elsewhere(dir.path(), APP, "SMTP_PASSWORD"), None);
+    note_elsewhere(dir.path(), APP, "SMTP_PASSWORD", Some("abc"));
+    note_elsewhere(dir.path(), APP, "SMTP_PASSWORD", Some("abc"));
+    assert_eq!(elsewhere(dir.path(), APP, "SMTP_PASSWORD").as_deref(), Some("abc"));
+    note_elsewhere(dir.path(), APP, "SMTP_PASSWORD", None);
+    note_elsewhere(dir.path(), APP, "SMTP_PASSWORD", None);
+    assert_eq!(elsewhere(dir.path(), APP, "SMTP_PASSWORD"), None);
+}
+
+#[test]
+fn an_answer_that_is_not_for_this_secret_is_none() {
+    assert!(Secret::parse("5 WP_SECRET 6f\n", "WP_SECRET", 10).is_some());
+    let far = format!("{} WP_SECRET 6f\n", u64::MAX);
+    for bad in ["", "x WP_SECRET 6f\n", &far, "0 WP_SECRET 6f\n", "86411 WP_SECRET 6f\n", "5 OTHER 6f\n", "5 WP_SECRET zz\n", "5 WP_SECRET 0a\n", "5 WP_SECRET \n", "5 WP_SECRET 6f 1\n", "5 WP_SECRET 6f"] {
+        assert_eq!(Secret::parse(bad, "WP_SECRET", 10), None, "{bad:?}");
     }
 }

@@ -6,7 +6,7 @@ use std::{
     net::{IpAddr, Shutdown, SocketAddr, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError, RwLock,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -31,11 +31,57 @@ pub(crate) const fn patient(milliseconds: u64) -> Duration {
 /// The time a server has to take a connection, and to end the handshake.
 pub const CONNECT_TIME: Duration = patient(1500);
 pub const HANDSHAKE_TIME: Duration = patient(3000);
+/// The links that are opened to one server at the same moment. More requests wait for one of them, or for a link that comes back: a visitor
+/// chooses how many requests come at once, and must not choose how many handshakes a server has to do.
+pub const MOST_OPENING: usize = 8;
 /// The most bytes of an answer that is held in memory ([`Peer::ask`]).
 pub const MOST_HELD: usize = 64 * 1024 * 1024;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Why there is no link.
+#[derive(Debug)]
+pub enum NoLink {
+    /// Nobody listens at its addresses, or no way leads there: that counts against the server.
+    Unreachable(String),
+    /// Anything else (its places are taken, the time was too short, this server has no socket left): it does not. The health question, which
+    /// no visitor can bring about, decides.
+    NotNow(String),
+}
+
+impl NoLink {
+    #[must_use]
+    pub fn words(&self) -> &str {
+        match self {
+            NoLink::Unreachable(words) | NoLink::NotNow(words) => words,
+        }
+    }
+}
+
+impl From<NoLink> for io::Error {
+    fn from(why: NoLink) -> io::Error {
+        let kind = if matches!(why, NoLink::Unreachable(_)) { io::ErrorKind::ConnectionRefused } else { io::ErrorKind::WouldBlock };
+        io::Error::new(kind, why.words().to_string())
+    }
+}
+
+/// Whether the error of a connection says that nobody is there.
+fn nobody_there(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable | io::ErrorKind::TimedOut | io::ErrorKind::AddrNotAvailable)
+}
+
+const GONE: &str = "it is no server of the network any more";
+
+/// A place among the links that are being opened; free again when this is dropped.
+struct Opening<'a>(&'a Peer);
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.opening) -= 1;
+        self.0.bell.notify_one();
+    }
 }
 
 /// Another server of a network.
@@ -53,6 +99,11 @@ pub struct Peer {
     running: Mutex<BTreeMap<String, u32>>,
     all_running: AtomicU32,
     idle: Mutex<Vec<(u64, Channel, Instant)>>,
+    /// The link of the health question.
+    health: Mutex<Option<Lease>>,
+    /// The links that are being opened, and the bell for the requests that wait for one of them or for one that comes back.
+    opening: Mutex<usize>,
+    bell: Condvar,
     /// The signed list names it no more: no link is opened to it again.
     gone: AtomicBool,
     /// Something on a link to it went wrong: it is asked how it stands at once, not at the next turn.
@@ -96,6 +147,8 @@ impl Lease {
             let mut idle = lock(&self.peer.idle);
             if idle.len() < MOST_IDLE && lock(&self.peer.open).contains_key(&self.number) {
                 idle.push((self.number, channel, Instant::now()));
+                drop(idle);
+                self.peer.ring();
             } else {
                 drop(idle);
                 lock(&self.peer.open).remove(&self.number);
@@ -126,6 +179,9 @@ impl Peer {
             running: Mutex::default(),
             all_running: AtomicU32::new(0),
             idle: Mutex::default(),
+            health: Mutex::default(),
+            opening: Mutex::new(0),
+            bell: Condvar::new(),
             gone: AtomicBool::new(false),
             soon: AtomicBool::new(false),
             open: Mutex::default(),
@@ -205,6 +261,17 @@ impl Peer {
     pub fn dismiss(&self) {
         self.gone.store(true, Ordering::SeqCst);
         self.cut();
+        // The kept link holds this server itself: it is let go, or neither would ever end.
+        self.forget_health();
+    }
+
+    /// Lets the link of the health question go. A question that runs lets it go itself when it sees that the server is gone.
+    pub fn forget_health(&self) {
+        if let Ok(mut kept) = self.health.try_lock() {
+            let link = kept.take();
+            drop(kept);
+            drop(link);
+        }
     }
 
     #[must_use]
@@ -265,40 +332,62 @@ impl Peer {
         (lock(&self.open).len(), idle)
     }
 
-    /// A link that waits (unless `fresh`), or a new one.
+    /// Wakes one request that waits for a link. The lock is taken so that none is woken between its look and its wait.
+    fn ring(&self) {
+        drop(lock(&self.opening));
+        self.bell.notify_one();
+    }
+
+    /// A link that waits (unless `fresh`), or a new one; when [`MOST_OPENING`] are being opened, the first that is to be had.
     ///
     /// # Errors
     ///
-    /// The error of the connection or of the handshake.
-    pub fn lease(self: &Arc<Peer>, own: &BridgeKey, fresh: bool) -> io::Result<Lease> {
-        let dismissed = || io::Error::new(io::ErrorKind::PermissionDenied, "it is no server of the network any more");
-        if self.is_gone() {
-            return Err(dismissed());
-        }
-        while !fresh {
-            // The one that waited the shortest is taken, so that the others run out of their time when there is little to do.
-            let Some((number, mut channel, since)) = lock(&self.idle).pop() else { break };
-            if since.elapsed() < Duration::from_secs(IDLE_SECONDS) && !channel.is_stale() {
-                return Ok(Lease { peer: Arc::clone(self), number, channel: Some(channel), reused: true });
+    /// Why there is none ([`NoLink`]).
+    pub fn lease(self: &Arc<Peer>, own: &BridgeKey, fresh: bool) -> Result<Lease, NoLink> {
+        let deadline = Instant::now() + CONNECT_TIME + HANDSHAKE_TIME;
+        loop {
+            if self.is_gone() {
+                return Err(NoLink::NotNow(GONE.to_string()));
             }
-            lock(&self.open).remove(&number);
+            // The one that waited the shortest is taken, so that the others run out of their time when there is little to do.
+            while let Some((number, mut channel, since)) = if fresh { None } else { let next = lock(&self.idle).pop(); next } {
+                if since.elapsed() < Duration::from_secs(IDLE_SECONDS) && !channel.is_stale() {
+                    return Ok(Lease { peer: Arc::clone(self), number, channel: Some(channel), reused: true });
+                }
+                lock(&self.open).remove(&number);
+            }
+            let mut opening = lock(&self.opening);
+            if *opening < MOST_OPENING {
+                *opening += 1;
+                break;
+            }
+            // A link that came back since the look above rang before this lock was taken: it is looked for again without a wait.
+            if !fresh && !lock(&self.idle).is_empty() {
+                continue;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
+                return Err(NoLink::NotNow("too many requests wait for a link to it".to_string()));
+            };
+            drop(self.bell.wait_timeout(opening, left).unwrap_or_else(PoisonError::into_inner));
         }
-        let mut last: io::Error = io::Error::new(io::ErrorKind::AddrNotAvailable, "the signed list names no address of this server");
+        let _place = Opening(self);
+        let mut last = NoLink::Unreachable("the signed list names no address of this server".to_string());
         for address in &self.addresses {
             match self.connect(*address, own) {
                 Ok(lease) => return Ok(lease),
-                Err(error) => last = error,
+                Err(why) => last = why,
             }
         }
         Err(last)
     }
 
-    fn connect(self: &Arc<Peer>, address: IpAddr, own: &BridgeKey) -> io::Result<Lease> {
-        let stream = TcpStream::connect_timeout(&SocketAddr::new(address, self.port), CONNECT_TIME)?;
-        stream.set_nodelay(true)?;
+    fn connect(self: &Arc<Peer>, address: IpAddr, own: &BridgeKey) -> Result<Lease, NoLink> {
+        let stream = TcpStream::connect_timeout(&SocketAddr::new(address, self.port), CONNECT_TIME).map_err(|error| if nobody_there(&error) { NoLink::Unreachable(error.to_string()) } else { NoLink::NotNow(error.to_string()) })?;
+        let not_now = |error: io::Error| NoLink::NotNow(error.to_string());
+        stream.set_nodelay(true).map_err(not_now)?;
         let number = self.numbers.fetch_add(1, Ordering::Relaxed);
         let request = format!("GET {}{} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: {}\r\n\r\n", channel::PATH_PREFIX, self.network, self.network, channel::PROTOCOL);
-        lock(&self.open).insert(number, stream.try_clone()?);
+        lock(&self.open).insert(number, stream.try_clone().map_err(not_now)?);
         let opened = channel::call(stream, request.as_bytes(), &self.network, own, &self.id, &mut OsRng, Instant::now() + HANDSHAKE_TIME);
         match opened {
             Ok(channel) => {
@@ -306,15 +395,47 @@ impl Peer {
                 // Taken off the list while the link was opened: `cut` may have run before this socket was there.
                 if self.is_gone() {
                     lock(&self.open).remove(&number);
-                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "it is no server of the network any more"));
+                    return Err(NoLink::NotNow(GONE.to_string()));
                 }
                 Ok(Lease { peer: Arc::clone(self), number, channel: Some(channel), reused: false })
             }
             Err(error) => {
                 lock(&self.open).remove(&number);
-                Err(error)
+                Err(not_now(error))
             }
         }
+    }
+
+    /// Asks how the server stands, on a link that is kept for this question alone, so that no number of requests can make it late.
+    ///
+    /// # Errors
+    ///
+    /// As [`Peer::ask`].
+    pub fn ask_health(self: &Arc<Peer>, own: &BridgeKey, most: usize, wait: Duration) -> io::Result<Vec<u8>> {
+        let mut kept = lock(&self.health);
+        if self.is_gone() {
+            *kept = None;
+            return Err(NoLink::NotNow(GONE.to_string()).into());
+        }
+        if let Some(mut lease) = kept.take() {
+            if let Ok((_, body)) = exchange(&mut lease, "health", most, wait) {
+                *kept = Some(lease);
+                return Ok(body);
+            }
+        }
+        // There was no link, or the server on the other side is a new one.
+        let mut last = NoLink::Unreachable("the signed list names no address of this server".to_string());
+        for address in &self.addresses {
+            match self.connect(*address, own) {
+                Ok(mut lease) => {
+                    let (_, body) = exchange(&mut lease, "health", most, wait)?;
+                    *kept = Some(lease);
+                    return Ok(body);
+                }
+                Err(why) => last = why,
+            }
+        }
+        Err(last.into())
     }
 
     /// Asks a short question and reads the whole answer: its first record and its body.

@@ -8,7 +8,7 @@ fn report() -> Report {
         cores: 8,
         running: 5,
         sites: vec![
-            SiteLine { host: "blog.example.org".to_string(), version: 12, root: [1; 8], app: App::Ready, places: 4, running: 3, behind: true, database: Some(99), writes: 6, files: Some([2; 16]), secrets: Some((50, [3; 16])) },
+            SiteLine { host: "blog.example.org".to_string(), version: 12, root: [1; 8], app: App::Ready, places: 4, running: 3, behind: true, database: Some(99), writes: 6, files: Some([2; 16]), secrets: vec![Told { name: "A".to_string(), made: Some((50, [3; 16])) }, Told { name: "B".to_string(), made: None }] },
             SiteLine { host: "www.example.org".to_string(), version: 1, ..SiteLine::default() },
         ],
     }

@@ -24,11 +24,12 @@ use azul_crypto::{rng::OsRng, Rng};
 use serde_json::{json, Value};
 
 use super::{
+    answer::Places,
     choose::{self, Fit, Offer},
     files::Folders,
     health::{self, App, Report, SiteLine},
     peer::{lock, patient, Peer},
-    secrets::{self, Held, Missing},
+    secrets::{self, Missing, Secret, Told},
 };
 use crate::{
     limits::spread,
@@ -209,7 +210,7 @@ pub struct Hub {
     waits: Mutex<BTreeMap<String, Instant>>,
     started: Instant,
     /// Handshakes of callers that run now.
-    pub(super) handshakes: AtomicUsize,
+    pub(super) handshakes: Places,
 }
 
 impl std::fmt::Debug for Hub {
@@ -253,7 +254,7 @@ impl Hub {
             latest: Mutex::default(),
             waits: Mutex::default(),
             started: Instant::now(),
-            handshakes: AtomicUsize::new(0),
+            handshakes: Places::default(),
         };
         hub.match_peers();
         Ok(hub)
@@ -294,6 +295,14 @@ impl Hub {
     #[must_use]
     pub fn peers(&self) -> Vec<Arc<Peer>> {
         self.peers.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The servers this one runs apps with: the others of its network, or nobody when it is in more than one ([`Roster::shares_apps`]).
+    /// Everything about an app asks this and not [`Hub::peers`]: requests, files, secrets, the database, the jobs, what is given and what is
+    /// taken. Only how a server stands goes over any link.
+    #[must_use]
+    pub fn partners(&self) -> Vec<Arc<Peer>> {
+        if self.shares_apps() { self.peers() } else { Vec::new() }
     }
 
     pub(super) fn say(&self, line: String) {
@@ -345,7 +354,9 @@ impl Hub {
     /// The requests of an app and of all apps that run here, as the end of an answer says them.
     #[must_use]
     pub fn load_words(&self, name: &str) -> String {
-        format!("{} {}", self.app(name).running.load(Ordering::Relaxed), self.running.load(Ordering::Relaxed))
+        // A name that another server made up gets no entry here.
+        let running = lock(&self.apps).get(name).map_or(0, |app| app.running.load(Ordering::Relaxed));
+        format!("{running} {}", self.running.load(Ordering::Relaxed))
     }
 
     /// Puts the peers in line with the roster: a new server is added, one that is no member any more is cut off, one whose address
@@ -418,7 +429,7 @@ impl Hub {
                 line.writes = app.writes.load(Ordering::Relaxed);
                 line.files = app.files.digest();
                 line.behind = self.is_behind(&host, &app);
-                line.secrets = self.held_secrets(&host).map(|held| (held.made, held.digest()));
+                line.secrets = self.held_secrets(&host).iter().map(Secret::told).collect();
             }
             report.sites.push(line);
         }
@@ -428,7 +439,7 @@ impl Hub {
     /// The server that has the database file of an app: the oldest folder. `None` for an app that keeps none, `Some(None)` for this server.
     fn database_home(&self, name: &str) -> Option<Option<Arc<Peer>>> {
         let own = self.app(name).state().database.map(|made| (made, self.own.clone(), None));
-        let others = self.peers().into_iter().filter_map(|peer| {
+        let others = self.partners().into_iter().filter_map(|peer| {
             let made = peer.report()?.site(name)?.database?;
             Some((made, peer.id.clone(), Some(peer)))
         });
@@ -458,7 +469,7 @@ impl Hub {
             offers.push(Offer { local: true, fit: if self.is_behind(name, &app) { Fit::Behind } else { Fit::Same }, doubtful: false, running: app.running.load(Ordering::Relaxed), places: state.places, all_running: self.running.load(Ordering::Relaxed), cores: self.cores });
             steps.push(Step::Here);
         }
-        let others = if self.shares_apps() { self.peers() } else { Vec::new() };
+        let others = self.partners();
         for peer in others.into_iter().filter(|peer| peer.is_up() && may(Some(peer))) {
             let Some(report) = peer.report() else { continue };
             let Some(site) = report.site(name).filter(|site| site.app == App::Ready) else { continue };
@@ -521,11 +532,8 @@ impl Hub {
             }
         }
         let word = format!("changed {name} {} {} {}", self.boot, app.writes.load(Ordering::Relaxed), files.map_or_else(|| "-".to_string(), |digest| hex(&digest)));
-        if !self.shares_apps() {
-            return;
-        }
         // One that missed its last answer is not waited for: it hears of the change when it answers again.
-        let told: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
+        let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
             if peer.ask(&self.key, &word, 1024, WORD_TIME).is_err() {
                 peer.look_soon();
@@ -547,18 +555,17 @@ impl Hub {
     /// The persistent folders of an app that are the same on every server: none with a database, none that a preview starts without (a
     /// cache, backups), none that belongs to one version.
     fn shared_folders(&self, name: &str) -> Vec<String> {
-        let shared = self.app(name).state().shared_folders;
         let Some(live) = self.sites.upgrade().and_then(|sites| sites.get(name)).and_then(|shared| shared.get()) else { return Vec::new() };
         let mounts = live.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.mounts.clone()).unwrap_or_default();
         let wanted = |folder: &String| mounts.iter().any(|mount| matches!(&mount.source, MountSource::Persist { name, exclusive: false, preview, version_scope: false, .. } if name == folder && *preview != PreviewMode::Empty));
-        shared.into_iter().filter(wanted).collect()
+        self.app(name).state().shared_folders.into_iter().filter(wanted).collect()
     }
 
     /// Looks whether the app changed its files; without `now` a look that was a moment ago is enough. Returns whether it did.
     fn look_at_files(&self, name: &str, now: bool) -> bool {
         let app = self.app(name);
         let folders = self.shared_folders(name);
-        if folders.is_empty() || self.peers().is_empty() || (!now && app.files.looked_just_now()) {
+        if folders.is_empty() || self.partners().is_empty() || (!now && app.files.looked_just_now()) {
             return false;
         }
         match app.files.look(self, name, &folders) {
@@ -582,7 +589,7 @@ impl Hub {
     /// Whether another server that is up has later files of the app than this one.
     fn is_behind(&self, name: &str, app: &LocalApp) -> bool {
         // A server that has just started and did not look at its files yet is behind any other that has: it may miss some.
-        !app.state().shared_folders.is_empty() && self.peers().iter().any(|peer| peer.is_up() && app.files.is_behind(&peer.id, peer.files(name)))
+        !app.state().shared_folders.is_empty() && self.partners().iter().any(|peer| peer.is_up() && app.files.is_behind(&peer.id, peer.files(name)))
     }
 
     /// Fetches the later files of the app from the servers that have them, in a thread of its own; one runs for an app at a time.
@@ -611,7 +618,7 @@ impl Hub {
     pub(super) fn fetch_files_now(self: &Arc<Hub>, name: &str) {
         let app = self.app(name);
         let folders = self.shared_folders(name);
-        for peer in self.peers().into_iter().filter(|peer| peer.is_up()) {
+        for peer in self.partners().into_iter().filter(|peer| peer.is_up()) {
             let Some(theirs) = peer.files(name).filter(|theirs| app.files.is_behind(&peer.id, Some(*theirs))) else { continue };
             match app.files.pull(self, &peer, name, &folders, theirs) {
                 Ok(0) => {}
@@ -631,7 +638,7 @@ impl Hub {
 
     /// Another server says what the digest of its files is.
     pub fn heard_files(self: &Arc<Hub>, id: &str, name: &str, digest: [u8; 16]) {
-        let Some(peer) = self.peers().into_iter().find(|peer| peer.id == id).filter(|_| self.knows(name)) else { return };
+        let Some(peer) = self.partners().into_iter().find(|peer| peer.id == id).filter(|_| self.knows(name)) else { return };
         if peer.files(name) != Some(digest) {
             peer.set_files(name, digest);
             lock(&self.latest).insert(name.to_string(), (digest, Instant::now()));
@@ -659,42 +666,66 @@ impl Hub {
     }
 
     #[must_use]
-    pub fn held_secrets(&self, name: &str) -> Option<Held> {
-        Held::read(self.store.root(), name, &self.secret_names(name))
+    pub fn held_secrets(&self, name: &str) -> Vec<Secret> {
+        Secret::all(self.store.root(), name, &self.secret_names(name))
     }
 
-    /// The secrets of an app for another server: only ones that azproxy made ([`secrets`]).
+    /// The secret `secret` of the app `name` for another server: only one that azproxy made ([`secrets`]).
     #[must_use]
-    pub fn secrets_for_others(&self, name: &str) -> Option<Held> {
-        self.held_secrets(name).filter(|held| held.made > 0 && self.shares_apps())
+    pub fn secret_for_others(&self, name: &str, secret: &str) -> Option<Secret> {
+        let known = self.shares_apps() && self.secret_names(name).iter().any(|have| have == secret);
+        known.then(|| Secret::read(self.store.root(), name, secret)).flatten().filter(|secret| secret.made > 0)
     }
 
-    fn fetch_secrets(&self, peer: &Arc<Peer>, name: &str) -> Result<Held, String> {
-        let (word, body) = peer.ask(&self.key, &format!("secrets {name}"), secrets::MOST * 3 * secrets::MOST_VALUE, HEALTH_TIME).map_err(|error| error.to_string())?;
-        let held = (word == "ok").then(|| Held::parse(&String::from_utf8_lossy(&body), &self.secret_names(name), self.now())).flatten();
-        held.ok_or_else(|| format!("{} did not give the secrets of {name}", peer.name))
+    fn fetch_secret(&self, peer: &Arc<Peer>, name: &str, secret: &str) -> Result<Secret, String> {
+        let (word, body) = peer.ask(&self.key, &format!("secret {name} {secret}"), 4 * secrets::MOST_VALUE, HEALTH_TIME).map_err(|error| error.to_string())?;
+        let got = (word == "ok").then(|| Secret::parse(&String::from_utf8_lossy(&body), secret, self.now())).flatten();
+        got.ok_or_else(|| format!("{} did not give the secret {secret} of {name}", peer.name))
     }
 
-    /// What to do about a secret of `name` that is not here. While another server may have it, the app waits, for a minute at most.
+    /// What `peer` said last about the secret `secret` of `name`: `None` when it has none, `Some(None)` for one that a person set.
+    fn told_of(peer: &Peer, name: &str, secret: &str) -> Option<Option<(u64, [u8; 16])>> {
+        peer.report()?.site(name)?.secrets.iter().find(|told| told.name == secret).map(|told| told.made)
+    }
+
+    /// Writes down which secrets that are missing here, or were made up here, a person has set on another server. The note outlives that
+    /// server being down and this one starting again; it goes when the secret is here, when the server says that it has it no more, and when
+    /// it is no server of the network any more.
+    fn note_secrets(&self, name: &str) {
+        let partners = self.partners();
+        for secret in self.secret_names(name) {
+            let set_there = partners.iter().find(|peer| Hub::told_of(peer, name, &secret) == Some(None));
+            let before = secrets::elsewhere(self.store.root(), name, &secret);
+            let stands = before.as_ref().is_some_and(|id| partners.iter().any(|peer| peer.id == *id && peer.report().is_none()));
+            let set_here = Secret::read(self.store.root(), name, &secret).is_some_and(|own| own.made == 0);
+            match set_there {
+                Some(peer) if !set_here => secrets::note_elsewhere(self.store.root(), name, &secret, Some(&peer.id)),
+                // Nothing was heard of that server since this one started: what is written stands.
+                None if stands && !set_here => {}
+                _ => secrets::note_elsewhere(self.store.root(), name, &secret, None),
+            }
+        }
+    }
+
+    /// What to do about the secret `secret` of the app `name` that is not here. While another server may have it, the app waits, for a
+    /// minute at most; one that a person set on another server is never made up here.
     #[must_use]
-    pub fn missing_secret(&self, name: &str) -> Missing {
-        if !self.shares_apps() {
+    pub fn missing_secret(&self, name: &str, secret: &str) -> Missing {
+        let partners = self.partners();
+        if partners.is_empty() {
             return Missing::Make;
         }
-        let peers = self.peers();
-        let made = |peer: &Arc<Peer>| peer.report().filter(|_| peer.is_up())?.site(name)?.secrets.map(|(made, _)| made);
-        // One that no azproxy marked stays where it is. Making another one here would log out every visitor who comes from that server.
-        if let Some(peer) = peers.iter().find(|peer| made(peer) == Some(0)) {
-            return Missing::Set(peer.name.clone());
+        self.note_secrets(name);
+        if let Some(id) = secrets::elsewhere(self.store.root(), name, secret) {
+            return Missing::Set(partners.iter().find(|peer| peer.id == id).map_or(id, |peer| peer.name.clone()));
         }
-        let has = |peer: &&Arc<Peer>| made(peer).is_some();
         let since = *lock(&self.waits).entry(name.to_string()).or_insert_with(Instant::now);
         let late = since.elapsed() >= Duration::from_secs(SECRET_SECONDS);
-        if let Some(peer) = peers.iter().find(has) {
-            let fetched = self.fetch_secrets(peer, name).and_then(|held| held.keep(self.store.root(), name));
+        if let Some(peer) = partners.iter().find(|peer| peer.is_up() && matches!(Hub::told_of(peer, name, secret), Some(Some(_)))) {
+            let fetched = self.fetch_secret(peer, name, secret).and_then(|got| got.keep(self.store.root(), name));
             return match fetched {
                 Ok(()) => {
-                    self.say(format!("{name}: the secrets of the app come from {}", peer.name));
+                    self.say(format!("{name}: the secret {secret} of the app comes from {}", peer.name));
                     Missing::Fetched
                 }
                 Err(_) if late => Missing::Make,
@@ -702,9 +733,9 @@ impl Hub {
             };
         }
         // Of the servers that could start the app now, one makes the secret.
-        let mut able: Vec<String> = peers.iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(name).is_some())).map(|peer| peer.id.clone()).collect();
+        let mut able: Vec<String> = partners.iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(name).is_some())).map(|peer| peer.id.clone()).collect();
         able.push(self.own.clone());
-        let unknown = peers.iter().any(|peer| !peer.is_known());
+        let unknown = partners.iter().any(|peer| !peer.is_known());
         if late || (!unknown && orderer::orderer(&able, name) == Some(self.own.as_str())) {
             Missing::Make
         } else {
@@ -712,24 +743,36 @@ impl Hub {
         }
     }
 
-    /// Gives up secrets that this server made when another one made them first: the app is stopped, and starts again with the others.
+    /// Gives up secrets that this server made when another one made them first, or when a person set them there: the app is stopped, and
+    /// starts again with the others, or runs on that server until the secret is set here too.
     pub fn settle_secrets(&self) {
-        let Some(sites) = self.sites.upgrade().filter(|_| self.shares_apps()) else { return };
+        let Some(sites) = self.sites.upgrade() else { return };
+        let up: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up()).collect();
         for name in sites.hosts() {
-            let Some(held) = self.held_secrets(&name).filter(|held| held.made > 0) else { continue };
-            let theirs = |peer: &Arc<Peer>| peer.report()?.site(&name)?.secrets;
-            let Some(peer) = self.peers().into_iter().filter(|peer| peer.is_up()).find(|peer| theirs(peer).is_some_and(|theirs| held.gives_way_to(theirs))) else { continue };
-            let Ok(taken) = self.fetch_secrets(&peer, &name).and_then(|taken| taken.keep(self.store.root(), &name).map(|()| taken)) else { continue };
-            if taken.digest() == held.digest() {
-                continue;
+            self.note_secrets(&name);
+            let mut changed = false;
+            for own in self.held_secrets(&name).into_iter().filter(|own| own.made > 0) {
+                if let Some(peer) = up.iter().find(|peer| Hub::told_of(peer, &name, &own.name) == Some(None)) {
+                    self.say(format!("{name}: the secret {} was set on {}: the one that was made here goes", own.name, peer.name));
+                    own.drop_made(self.store.root(), &name);
+                    changed = true;
+                } else if let Some(peer) = up.iter().find(|peer| Hub::told_of(peer, &name, &own.name).flatten().is_some_and(|theirs| own.gives_way_to(theirs))) {
+                    let Ok(taken) = self.fetch_secret(peer, &name, &own.name) else { continue };
+                    if taken.value != own.value && taken.keep(self.store.root(), &name).is_ok() {
+                        self.say(format!("{name}: {} made the secret {} of the app first: it is taken, and the app starts again", peer.name, own.name));
+                        changed = true;
+                    }
+                }
             }
-            self.say(format!("{name}: {} made the secrets of the app first: they are taken, and the app starts again", peer.name));
-            let link = Link::new(self.runner.clone());
-            for (version, _) in self.app(&name).state().versions {
-                let _ = link.stop(&name, version);
-            }
-            if let Some(shared) = sites.get(&name) {
-                shared.nudge();
+            if changed {
+                self.note_secrets(&name);
+                let link = Link::new(self.runner.clone());
+                for (version, _) in self.app(&name).state().versions {
+                    let _ = link.stop(&name, version);
+                }
+                if let Some(shared) = sites.get(&name) {
+                    shared.nudge();
+                }
             }
         }
     }
@@ -758,8 +801,8 @@ impl Hub {
     /// Asks one server how it stands.
     pub fn look_at(&self, peer: &Arc<Peer>) {
         let started = Instant::now();
-        let answer = peer.ask(&self.key, "health", health::MOST_BYTES, HEALTH_TIME).map_err(|error| error.to_string());
-        let report = answer.and_then(|(_, body)| Report::parse(&String::from_utf8_lossy(&body)).ok_or_else(|| "its answer is no report".to_string()));
+        let answer = peer.ask_health(&self.key, health::MOST_BYTES, HEALTH_TIME).map_err(|error| error.to_string());
+        let report = answer.and_then(|body| Report::parse(&String::from_utf8_lossy(&body)).ok_or_else(|| "its answer is no report".to_string()));
         match report {
             Ok(report) => {
                 peer.answer_micros.store(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -779,7 +822,7 @@ impl Hub {
         if let Some(home) = self.database_home(name) {
             return home.is_none();
         }
-        let mut able: Vec<String> = self.peers().iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.site(name).is_some_and(|site| site.app == App::Ready))).map(|peer| peer.id.clone()).collect();
+        let mut able: Vec<String> = self.partners().iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.site(name).is_some_and(|site| site.app == App::Ready))).map(|peer| peer.id.clone()).collect();
         able.push(self.own.clone());
         orderer::orderer(&able, name) == Some(self.own.as_str())
     }
@@ -804,22 +847,14 @@ impl Hub {
         }
     }
 
-    /// The apps whose secrets differ between servers, or are missing on one, where azproxy does not put it right because a person set them.
-    fn other_secrets(&self) -> Vec<String> {
+    /// The secrets that a person set on one server and that are missing here, each with what puts it right.
+    fn secrets_to_set(&self) -> Vec<String> {
         let mut found = Vec::new();
         for site in self.report().sites {
-            let names = self.secret_names(&site.host);
-            if names.is_empty() {
-                continue;
-            }
-            for peer in self.peers().iter().filter(|peer| peer.is_up()) {
-                let Some((made, digest)) = peer.report().and_then(|report| report.site(&site.host)?.secrets) else { continue };
-                let by_hand = match site.secrets {
-                    None => made == 0,
-                    Some((own, ours)) => digest != ours && (made == 0 || own == 0),
-                };
-                if by_hand {
-                    found.push(format!("{}: the secrets of the app are not the same here and on {}: azproxy set --site {} --secret {} --network {}", site.host, peer.name, site.host, names.join(" (then) "), peer.network));
+            for secret in self.secret_names(&site.host) {
+                let Some(id) = secrets::elsewhere(self.store.root(), &site.host, &secret) else { continue };
+                if let Some(peer) = self.partners().into_iter().find(|peer| peer.id == id) {
+                    found.push(format!("{}: the secret {secret} was set on {} and is not here, so the app runs there: azproxy set --site {} --secret {secret} --network {}", site.host, peer.name, site.host, peer.network));
                 }
             }
         }
@@ -831,9 +866,14 @@ impl Hub {
     pub fn status(&self) -> Value {
         let own = self.report();
         let site = |site: &SiteLine| {
-            // Whether they are the same, and not their digest: a weak secret could be guessed from that.
-            let ours = own.site(&site.host).and_then(|line| line.secrets).map(|(_, digest)| digest);
-            let secrets = site.secrets.map(|(_, digest)| if Some(digest) == ours { "same" } else { "other" });
+            // Whether they are the same, and not their digest. Of one that a person set nobody can say.
+            let ours = own.site(&site.host).map(|line| line.secrets.clone()).unwrap_or_default();
+            let word = |told: &Told| match (told.made, ours.iter().find(|have| have.name == told.name)) {
+                (_, None) => "missing here",
+                (Some((_, theirs)), Some(Told { made: Some((_, digest)), .. })) => if theirs == *digest { "same" } else { "other" },
+                _ => "set by a person",
+            };
+            let secrets: serde_json::Map<String, Value> = site.secrets.iter().map(|told| (told.name.clone(), json!(word(told)))).collect();
             json!({ "host": site.host, "version": site.version, "app": site.app.word(), "places": site.places, "running": site.running, "behind": site.behind, "files": site.files.map(|digest| hex(&digest)), "secrets": secrets })
         };
         let peers: Vec<Value> = self
@@ -864,7 +904,7 @@ impl Hub {
             .collect();
         // One after the other: the second one reads the table of the apps too.
         let mut problems: Vec<String> = lock(&self.apps).iter().map(|(name, app)| (name, app.files.problem())).filter(|(_, why)| !why.is_empty()).map(|(name, why)| format!("{name}: {why}")).collect();
-        problems.extend(self.other_secrets());
+        problems.extend(self.secrets_to_set());
         if !self.shares_apps() {
             problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().lists.len()));
         }
@@ -936,6 +976,7 @@ impl Hub {
         for (peer, ended) in watched {
             ended.store(true, Ordering::SeqCst);
             peer.cut();
+            peer.forget_health();
         }
     }
 }

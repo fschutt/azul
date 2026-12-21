@@ -339,6 +339,8 @@ pub struct Server {
     active: Arc<AtomicUsize>,
     /// The connections that are open, for each address.
     per_address: Arc<AddressCounts>,
+    /// The connections of the other servers of the network, for each address.
+    server_links: Arc<AddressCounts>,
     /// The addresses of the balancers in front: a connection from one of them starts with a PROXY protocol header.
     trusted: Trusted,
     /// The refused connections whose rest of a request is still being read and thrown away.
@@ -350,6 +352,8 @@ pub struct Server {
     host_check: Arc<crate::unknown::HostCheck>,
 }
 
+/// The connections that another server of the network may hold besides the ones that count as visitors.
+const MOST_SERVER_LINKS: usize = 256;
 /// How many refused connections are read to their end at once.
 const MOST_DRAINING: usize = 16;
 /// How much of what a refused client sent is read and thrown away.
@@ -808,7 +812,7 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         // Another server of a network asks for a link: from here on the connection is one.
         if let (Ok(head), Mode::Redirect { .. }, Some(hub)) = (&head, mode, sites.hub()) {
             if let Some(network) = http::parse(head).ok().and_then(|request| crate::peers::answer::wanted(&request, head)) {
-                crate::peers::answer::serve(hub, &network, wire, rest, limits);
+                crate::peers::answer::serve(hub, &network, wire, address, rest, limits);
                 return;
             }
         }
@@ -907,7 +911,7 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), pool: crate::pool::Pool::new("azproxy-connection", Duration::from_secs(crate::pool::IDLE_SECONDS)), host_check: Arc::default() })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), server_links: Arc::default(), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), pool: crate::pool::Pool::new("azproxy-connection", Duration::from_secs(crate::pool::IDLE_SECONDS)), host_check: Arc::default() })
     }
 
     /// Names the addresses of the balancers in front of this listener (`proxy-from`). A connection from one of them starts with a
@@ -1003,11 +1007,15 @@ impl Server {
                 continue;
             };
             let peer = stream.peer_addr().ok().map(|peer| peer.ip());
-            // The links of the other servers of the network are not visitors: they have caps of their own, and a flood of visitors on this
-            // port does not keep them out.
-            if matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip))) {
+            // The links of the other servers of the network are not visitors: they have a cap of their own, and a flood of visitors on this
+            // port does not keep them out. What is over that cap counts as a visitor.
+            let of_server = matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip)));
+            if let Some(held) = peer.filter(|_| of_server).and_then(|ip| AddressCounts::enter(&self.server_links, ip, MOST_SERVER_LINKS)) {
                 let (mode, sites, limits, clock, check) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock), Arc::clone(&self.host_check));
-                let _ = self.pool.run(Box::new(move || answer(stream, &mode, &sites, &limits, &clock, None, &check)));
+                let _ = self.pool.run(Box::new(move || {
+                    let _held = held;
+                    answer(stream, &mode, &sites, &limits, &clock, None, &check);
+                }));
                 continue;
             }
             let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;

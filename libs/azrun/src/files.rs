@@ -117,7 +117,7 @@ fn open(folder: &Path, path: &str) -> Option<File> {
     if !real.starts_with(fs::canonicalize(folder).ok()?) {
         return None;
     }
-    let looked_at = fs::metadata(&real).ok()?;
+    let looked_at = fs::symlink_metadata(&real).ok().filter(fs::Metadata::is_file)?;
     let file = File::open(&real).ok()?;
     let opened = file.metadata().ok()?;
     // The file that was looked at is the one that is open: a link that is put in place between the two steps changes nothing.

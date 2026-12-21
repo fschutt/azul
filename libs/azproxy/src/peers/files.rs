@@ -346,7 +346,7 @@ fn remove(hub: &Hub, app: &str, folder: &str, path: &str) -> Result<(), String> 
 /// Fetches one file from `peer` and hands it to the runner of this server as it comes.
 fn fetch(hub: &Hub, peer: &Arc<Peer>, app: &str, folder: &str, path: &str, (size, modified): (u64, u64)) -> Result<(), String> {
     let text = |error: io::Error| error.to_string();
-    let mut lease = peer.lease(hub.key(), false).map_err(text)?;
+    let mut lease = peer.lease(hub.key(), false).map_err(|why| why.words().to_string())?;
     let channel = lease.channel().map_err(text)?;
     channel.set_write_time(CALL_TIME).map_err(text)?;
     channel.send(Kind::Ask, format!("file {app} {folder} {path}").as_bytes()).map_err(text)?;

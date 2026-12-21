@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 use azlin_sdt::text::{hex, unhex};
 
+use super::secrets::{self, Told};
 use crate::store::valid_site_name;
 
 /// The first line of a report.
@@ -71,8 +72,8 @@ pub struct SiteLine {
     pub writes: u64,
     /// The digest of the files that the app keeps, for the servers to compare.
     pub files: Option<[u8; 16]>,
-    /// The secrets the server made for the app: when (seconds since 1970) and a digest.
-    pub secrets: Option<(u64, [u8; 16])>,
+    /// The secrets of the app that the server has, all but the ones of a database.
+    pub secrets: Vec<Told>,
 }
 
 /// What a server says about itself.
@@ -120,7 +121,7 @@ impl Report {
                 optional(site.database.map(|at| at.to_string())),
                 site.writes,
                 optional(site.files.map(|digest| hex(&digest))),
-                optional(site.secrets.map(|(at, digest)| format!("{at}:{}", hex(&digest)))),
+                optional((!site.secrets.is_empty()).then(|| site.secrets.iter().map(Told::to_word).collect::<Vec<_>>().join(","))),
             );
             if text.len() + line.len() > MOST_BYTES {
                 break;
@@ -146,7 +147,7 @@ impl Report {
                 ["boot", boot] => report.boot = boot.parse().ok()?,
                 ["cores", cores] => report.cores = cores.parse().ok()?,
                 ["running", running] => report.running = running.parse().ok()?,
-                ["site", host, version, root, app, places, running, behind, database, writes, files, secrets, ..] => report.sites.push(SiteLine {
+                ["site", host, version, root, app, places, running, behind, database, writes, files, told, ..] => report.sites.push(SiteLine {
                     host: valid_site_name(host).then(|| (*host).to_string())?,
                     version: version.parse().ok()?,
                     root: unhex::<8>(root)?,
@@ -157,10 +158,7 @@ impl Report {
                     database: if *database == "-" { None } else { Some(database.parse().ok()?) },
                     writes: writes.parse().ok()?,
                     files: if *files == "-" { None } else { Some(unhex::<16>(files)?) },
-                    secrets: match secrets.split_once(':') {
-                        Some((at, digest)) => Some((at.parse().ok()?, unhex::<16>(digest)?)),
-                        None => None,
-                    },
+                    secrets: if *told == "-" { Vec::new() } else { told.split(',').take(secrets::MOST).map(Told::parse).collect::<Option<Vec<_>>>()? },
                 }),
                 _ => {}
             }

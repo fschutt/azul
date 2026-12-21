@@ -5,7 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     io::{self, BufReader, Cursor, Read, Write},
     net::{IpAddr, Ipv4Addr, TcpStream},
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::Ordering, Arc, Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -21,14 +21,39 @@ use super::{
     files,
     hub::Hub,
     pass::{run_here, status_of, Refused},
-    peer::HANDSHAKE_TIME,
+    peer::{lock, HANDSHAKE_TIME},
 };
 use crate::{app::Reach, http, limits::Limits, server::Wire};
 
 /// The seconds a link waits for the next question.
 pub const IDLE_SECONDS: u64 = 60;
-/// The handshakes that run at the same moment at most.
+/// The handshakes that run at the same moment at most. The next one waits for its place as long as a handshake may take.
 const MOST_HANDSHAKES: usize = 32;
+/// Places that callers take and give back; one that finds none waits.
+#[derive(Debug, Default)]
+pub struct Places {
+    taken: Mutex<usize>,
+    bell: Condvar,
+}
+
+impl Places {
+    /// Takes one of `most` places, waiting at most `wait`. Returns whether it has one.
+    fn take(&self, most: usize, wait: Duration) -> bool {
+        let taken = lock(&self.taken);
+        let (mut taken, _) = self.bell.wait_timeout_while(taken, wait, |taken| *taken >= most).unwrap_or_else(PoisonError::into_inner);
+        let free = *taken < most;
+        *taken += usize::from(free);
+        free
+    }
+
+    fn give_back(&self) {
+        let mut taken = lock(&self.taken);
+        *taken = taken.saturating_sub(1);
+        drop(taken);
+        self.bell.notify_one();
+    }
+}
+
 /// The most seconds an app may be given.
 const MOST_WAIT: u64 = 3600;
 /// The bytes of a body that are read and dropped after a refusal, so that the link can be used again.
@@ -42,22 +67,22 @@ pub fn wanted(request: &http::Request, head: &[u8]) -> Option<String> {
     (asks && crate::home::valid_name(network)).then(|| network.to_string())
 }
 
-/// Takes a link on `wire` and answers its questions until it ends. `rest` is what came after the request.
-pub(crate) fn serve(hub: &Arc<Hub>, network: &str, wire: Wire, rest: Vec<u8>, limits: &Limits) {
+/// Takes a link on `wire` from the server at `from` (behind a balancer the address in its PROXY header) and answers its questions until it
+/// ends. `rest` is what came after the request.
+pub(crate) fn serve(hub: &Arc<Hub>, network: &str, wire: Wire, from: Option<IpAddr>, rest: Vec<u8>, limits: &Limits) {
     let Wire::Plain(mut stream) = wire else { return };
-    let from = stream.peer_addr().ok().map(|peer| peer.ip().to_canonical());
     // Only an address of the signed list gets as far as the handshake, as with the other questions of servers. The same words for a network
     // that is not here: a stranger learns nothing from them.
     let expected = from.map(|from| hub.roster().at(Some(network), from, hub.own())).unwrap_or_default();
     if expected.is_empty() {
-        let words = format!("no link: {} is no other server of that network", from.map_or_else(|| "this address".to_string(), |from| from.to_string()));
+        let words = format!("no link: {} is no other server of that network", from.map_or_else(|| "this address".to_string(), |from| from.to_canonical().to_string()));
         let _ = http::write_response(&mut stream, &http::plain(403, &words, hub.now()), None);
         return;
     }
     let place = Cell::new(false);
     let opened = open(hub, &expected, stream, network, rest, &place);
     if place.get() {
-        hub.handshakes.fetch_sub(1, Ordering::SeqCst);
+        hub.handshakes.give_back();
     }
     let Some(mut channel) = opened else { return };
     let _ = channel.set_write_time(Duration::from_secs(limits.write_seconds));
@@ -82,8 +107,8 @@ fn open(hub: &Arc<Hub>, expected: &[String], mut stream: TcpStream, network: &st
         if !expected.iter().any(|have| have == id) {
             return false;
         }
-        place.set(true);
-        hub.handshakes.fetch_add(1, Ordering::SeqCst) < MOST_HANDSHAKES
+        place.set(hub.handshakes.take(MOST_HANDSHAKES, HANDSHAKE_TIME));
+        place.get()
     };
     channel::answer(stream, rest, network, hub.key(), &mut admit, &mut OsRng, Instant::now() + HANDSHAKE_TIME).ok()
 }
@@ -117,8 +142,8 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
             None => say(channel, "none", b"", ""),
         },
         ["file", app, folder, path] if hub.shares(app, folder) => files::send(hub, channel, app, folder, path),
-        ["secrets", app] => match hub.secrets_for_others(app) {
-            Some(held) => say(channel, "ok", held.to_text().as_bytes(), ""),
+        ["secret", app, name] => match hub.secret_for_others(app, name) {
+            Some(secret) => say(channel, "ok", secret.to_text().as_bytes(), ""),
             None => say(channel, "none", b"", ""),
         },
         ["pass", app] => pass(hub, channel, app, rest, limits),

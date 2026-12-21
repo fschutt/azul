@@ -169,8 +169,8 @@ fn secrets_of(root: &Path, host: &str, names: &[String], hub: Option<&Hub>) -> R
         }
         // The other servers of the network run this app with the secret they have: a second one would log every visitor out at each change of
         // the server.
-        if let Some(hub) = hub.filter(|hub| !hub.peers().is_empty()) {
-            match hub.missing_secret(host) {
+        if let Some(hub) = hub.filter(|hub| !hub.partners().is_empty()) {
+            match hub.missing_secret(host, name) {
                 Missing::Fetched => {
                     let value = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
                     out.push((name.clone(), value.trim().to_string()));
@@ -516,7 +516,7 @@ pub struct Claim {
 
 /// Has the app answer a request: on this server, or on another one of its network ([`crate::peers::pass`]).
 fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, request: &raw::Request, reader: &mut R, writer: &mut dyn Write, passed: &Passed<'_>) -> bridge::Relayed {
-    match hub.filter(|hub| !hub.peers().is_empty()) {
+    match hub.filter(|hub| !hub.partners().is_empty()) {
         Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, root: site.root, request, visit: passed }, reader, writer),
         None => bridge::relay(&Link::new(socket.to_path_buf()), request, reader, writer, passed),
     }

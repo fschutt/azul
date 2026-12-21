@@ -498,7 +498,7 @@ impl ListPuller<'_> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{build, publish, saved, Published};
+pub use owner::{build, publish, publish_change, saved, Published};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -608,6 +608,32 @@ mod owner {
             }
         }
         Ok(Published { list, given, failed })
+    }
+
+    /// [`publish`] after servers joined or left. The ones in `left` are given the new list too, which names them no more: a server that is
+    /// told lets its links to the others go at once, and when the last servers leave together, their list is the empty one, so that they do
+    /// not go on as a network of their own. `None` for a network that has no server and lost none.
+    ///
+    /// # Errors
+    ///
+    /// As [`publish`]. A server in `left` that cannot be told is a line, no failure: the others refuse it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_change(ssh: &dyn SshTransport, home: &Home, network: &Network, left: &[&str], resolve: Resolve, now: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Option<Published>, Failure> {
+        if network.members.is_empty() && left.is_empty() {
+            return Ok(None);
+        }
+        let published = publish(ssh, home, network, resolve, now, rng, err)?;
+        let mut say = |line: String| out.write_all(line.as_bytes()).map_err(|error| Failure::io("the output", &error));
+        say(published.line())?;
+        let text = String::from_utf8(perm::read_capped(&file(home, &network.name), MAX_LIST_BYTES as u64)?).map_err(|_| Failure::config("list-damaged", "the list that was signed is not text"))?;
+        for name in left {
+            let mut lines = Vec::new();
+            match crate::issue::deliver(ssh, home, name, &text, false, rng, &mut lines, err) {
+                Ok(_) => say(format!("{name} knows that it is out\n"))?,
+                Err(failure) => say(format!("{name} was not told that it is out ({}); the others refuse it\n", failure.message))?,
+            }
+        }
+        Ok(Some(published))
     }
 }
 

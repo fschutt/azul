@@ -1144,7 +1144,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         }
         let count = members.members.len();
         say(&mut lines, &format!("network {network}: {name} left, {count} server{} now\n", if count == 1 { "" } else { "s" }))?;
-        let done = network_changed(&home, &ssh, env, network, &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err)?;
+        let done = network_changed(&home, &ssh, env, network, &[name], &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err)?;
         status = if status == exit::OK { done } else { status };
         say(&mut lines, &secrets_left(&home, network, name))?;
     }
@@ -1383,7 +1383,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     crate::mesh::after_install(&home, &mesh_request, &installed.name, out)?;
     let Some(network) = &mesh_request.network else { return Ok(exit::OK) };
     let brought = bring_sites(&home, &ssh, env, network, &installed.name, out, err)?;
-    let changed = network_changed(&home, &ssh, env, network, &mesh_request.dns, token.as_ref(), out, err)?;
+    let changed = network_changed(&home, &ssh, env, network, &[], &mesh_request.dns, token.as_ref(), out, err)?;
     Ok(if brought == exit::OK { changed } else { brought })
 }
 
@@ -1502,7 +1502,7 @@ fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     if servers.is_empty() || crate::proxylist::saved(&home, network)?.is_none() {
         return Ok(done);
     }
-    let given = network_changed(&home, &CliSsh::of(env), env, network, &crate::steer::DnsAsk::default(), None, out, err)?;
+    let given = network_changed(&home, &CliSsh::of(env), env, network, if words[0] == "remove" { servers } else { &[] }, &crate::steer::DnsAsk::default(), None, out, err)?;
     if words[0] == "remove" {
         say(out, &secrets_left(&home, network, &servers.join(", ")))?;
     }
@@ -1527,21 +1527,15 @@ fn secrets_left(home: &Home, network: &str, server: &str) -> String {
     text
 }
 
-/// After a server joined or left `network`: the signed proxy list goes to every server of it, and the DNS line says which addresses the
+/// After a server joined or left `network`: the signed proxy list goes to every server of it and to the ones in `left`, and the DNS line says which addresses the
 /// name of the network has to have.
 #[cfg(feature = "install")]
 #[allow(clippy::too_many_arguments)]
-fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, left: &[&str], dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let members = home.network(network)?;
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
-    let published = if members.members.is_empty() {
-        None
-    } else {
-        let published = crate::proxylist::publish(ssh, home, &members, resolve, env.now, &mut azul_crypto::rng::OsRng, err)?;
-        say(out, &published.line())?;
-        Some(published)
-    };
-    let list = published.as_ref().map(|done| &done.list);
+    let published = crate::proxylist::publish_change(ssh, home, &members, left, resolve, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
+    let list = published.as_ref().map(|done| &done.list).filter(|list| !list.members.is_empty());
     let transport = UreqTransport::new();
     let mut write = |name: &str, wanted: &[(std::net::IpAddr, String)]| -> Result<String, Failure> {
         let token = token.cloned().ok_or_else(|| Failure::usage("--token -: no token"))?;

@@ -235,3 +235,46 @@ fn a_list_travels_to_a_server_at_a_private_address() {
     stop.stop();
     running.join().unwrap();
 }
+
+#[cfg(feature = "install")]
+#[test]
+fn a_server_that_leaves_is_told_and_the_last_ones_get_the_empty_list() {
+    use azlin_sdt::network::Network;
+    use azworkspace_core::ssh::pin;
+
+    use crate::{
+        home::{Home, ProxyRecord},
+        scripted::{output, Scripted},
+    };
+    let dir = TempDir::new("azproxy-leave");
+    let home = Home::new(dir.path().join("home"));
+    for (name, key) in [("one", 1u8), ("two", 2)] {
+        home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![key; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+    }
+    let taken = || output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", "");
+    let resolve = |_: &str| vec!["203.0.113.5".parse().unwrap()];
+    let mut network = Network::new("main").unwrap();
+    network.add("one").unwrap();
+    network.add("two").unwrap();
+    let change = |network: &Network, left: &[&str], answers: Vec<_>| {
+        let ssh = Scripted::new(1).answering(answers);
+        std::fs::create_dir_all(home.dir()).unwrap();
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let done = publish_change(&ssh, &home, network, left, resolve, NOW, &mut OsRng, &mut out, &mut err).unwrap();
+        (done, ssh.scripts(), String::from_utf8(out).unwrap())
+    };
+    assert_eq!(change(&network, &[], vec![taken(), taken()]).0.unwrap().list.serial, 1);
+    network.remove("two").unwrap();
+    let (done, scripts, out) = change(&network, &["two"], vec![taken(), taken()]);
+    let done = done.unwrap();
+    assert_eq!((done.list.serial, done.list.members.len(), done.given.as_slice(), scripts.len()), (2, 1, &["one".to_string()][..], 2));
+    assert!(scripts.iter().all(|script| script.contains("serial 2\n") && script.contains("proxy one id ") && !script.contains("proxy two id ")), "both get the list without two");
+    assert!(out.contains("two knows that it is out"), "{out}");
+    // The last one goes: its list names nobody, so it does not go on as a network by itself. This one cannot be reached.
+    network.remove("one").unwrap();
+    let (done, scripts, out) = change(&network, &["one"], Vec::new());
+    assert!(done.unwrap().list.members.is_empty() && scripts.len() == 1 && scripts[0].contains("serial 3\n") && !scripts[0].contains("proxy one"));
+    assert!(out.contains("one was not told that it is out"), "{out}");
+    assert!(change(&network, &[], Vec::new()).0.is_none());
+}

@@ -20,7 +20,7 @@ use azul_storage::testing::TempDir;
 
 use super::{
     hub::Hub,
-    secrets::{Held, Missing},
+    secrets::{Missing, Secret},
 };
 use crate::{
     fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE},
@@ -53,6 +53,11 @@ fn answer_file(stream: &mut std::os::unix::net::UnixStream, request: &raw::Reque
     let (path, ok) = (asked("path"), |stream: &mut std::os::unix::net::UnixStream| drop(raw::write_answer(stream, 200, &[], b"{}")));
     match (request.path(), request.method.as_str()) {
         ("/v1/files", _) => drop(raw::write_answer(stream, 200, &[], azrun::files::list(files).unwrap().as_bytes())),
+        (_, "GET") if path.starts_with("slow") => {
+            thread::sleep(Duration::from_millis(60));
+            let modified = azrun::files::modified(&std::fs::metadata(files.join(&path)).unwrap());
+            let _ = raw::write_answer(stream, 200, &[("X-Modified", modified.to_string())], &std::fs::read(files.join(&path)).unwrap());
+        }
         (_, "GET") => match std::fs::read(files.join(&path)) {
             Ok(bytes) => {
                 let modified = azrun::files::modified(&std::fs::metadata(files.join(&path)).unwrap());
@@ -61,7 +66,8 @@ fn answer_file(stream: &mut std::os::unix::net::UnixStream, request: &raw::Reque
             Err(_) => drop(raw::write_answer(stream, 404, &[], b"none")),
         },
         (_, "PUT") => {
-            azrun::files::put(&folder, &path, asked("modified").parse().unwrap(), body.len() as u64, &mut std::io::Cursor::new(body.to_vec()), 1).unwrap();
+            let number = path.bytes().fold(7u64, |sum, byte| sum.wrapping_mul(31).wrapping_add(u64::from(byte)));
+            azrun::files::put(&folder, &path, asked("modified").parse().unwrap(), body.len() as u64, &mut std::io::Cursor::new(body.to_vec()), number).unwrap();
             ok(stream);
         }
         _ => {
@@ -182,7 +188,7 @@ impl Drop for Node {
 
 fn site_text() -> String {
     format!(
-        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\nsecrets = [\"APP_SECRET\"]\n\n[run.env]\nAPP_SECRET = \"${{secret:APP_SECRET}}\"\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n{CACHE}",
+        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\nsecrets = [\"APP_SECRET\", \"MAIL_PASSWORD\"]\n\n[run.env]\nAPP_SECRET = \"${{secret:APP_SECRET}}\"\nMAIL_PASSWORD = \"${{secret:MAIL_PASSWORD}}\"\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n{CACHE}",
         "f2".repeat(32)
     )
 }
@@ -467,30 +473,104 @@ fn the_status_of_a_server_names_the_others_and_ends_when_the_proxy_does() {
 
 const UPLOADS: &str = "{\"name\":\"uploads\",\"exclusive\":false,\"made\":1}";
 
+/// A secret of the app that a person set on `node`.
+fn set_by_a_person(node: &Node, name: &str, value: &str) {
+    let folder = node.store.root().join("secrets").join(HOST);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(name), value).unwrap();
+}
+
 #[test]
-fn a_secret_that_one_server_made_is_fetched_by_the_other_and_one_that_a_person_set_is_not() {
+fn each_secret_goes_its_own_way_and_one_that_a_person_set_goes_nowhere() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
-    let made = Held { made: 1_700_000_000, values: vec![("APP_SECRET".to_string(), "of-b".to_string())] };
+    let made = Secret { name: "APP_SECRET".to_string(), value: "of-b".to_string(), made: 1_700_000_000 };
     made.keep(b.store.root(), HOST).unwrap();
+    set_by_a_person(&b, "MAIL_PASSWORD", "hunter2");
     start(&mut [&mut a, &mut b]);
-    assert_eq!(a.hub().missing_secret(HOST), Missing::Fetched);
-    assert_eq!(a.hub().held_secrets(HOST), Some(made));
-    a.look();
-    b.look();
-    assert_eq!(a.hub().status()["peers"][0]["sites"][0]["secrets"], "same");
-    assert!(!a.hub().status().to_string().contains("of-b"));
-    // Set by a person on b: a neither gets it nor makes another one.
-    std::fs::write(b.store.root().join("secrets").join(HOST).join("APP_SECRET"), "a mail password").unwrap();
-    std::fs::remove_dir_all(a.store.root().join("secrets")).unwrap();
-    a.look();
-    b.look();
-    a.look();
-    assert_eq!(a.hub().missing_secret(HOST), Missing::Set("b".to_string()));
-    let (word, body) = a.hub().peers()[0].ask(a.hub().key(), &format!("secrets {HOST}"), 4096, Duration::from_secs(10)).unwrap();
+    // Of one app: the one that azproxy made comes, the other one is asked of the owner.
+    assert_eq!(a.hub().missing_secret(HOST, "APP_SECRET"), Missing::Fetched);
+    assert_eq!(a.hub().held_secrets(HOST), [made]);
+    assert_eq!(a.hub().missing_secret(HOST, "MAIL_PASSWORD"), Missing::Set("b".to_string()));
+    let (word, body) = a.hub().peers()[0].ask(a.hub().key(), &format!("secret {HOST} MAIL_PASSWORD"), 4096, Duration::from_secs(10)).unwrap();
     assert_eq!((word.as_str(), body.len()), ("none", 0));
-    let said = a.hub().status()["problems"].to_string();
-    assert!(said.contains("azproxy set --site") && said.contains("APP_SECRET") && !said.contains("mail password"), "{said}");
+    let status = a.hub().status();
+    assert_eq!(status["peers"][0]["sites"][0]["secrets"], serde_json::json!({ "APP_SECRET": "same", "MAIL_PASSWORD": "missing here" }));
+    assert!(status["problems"].to_string().contains("--secret MAIL_PASSWORD --network main"), "{status}");
+    assert!(!status.to_string().contains("of-b") && !status.to_string().contains("hunter2") && !b.hub().report().to_text().contains("hunter2"));
+    // The owner does that, and nothing is missing.
+    set_by_a_person(&a, "MAIL_PASSWORD", "hunter2");
+    a.look();
+    a.hub().settle_secrets();
+    assert_eq!(a.hub().held_secrets(HOST).len(), 2);
+    assert_eq!(a.hub().status()["problems"], serde_json::json!([]));
+}
+
+#[test]
+fn a_secret_that_a_person_set_is_made_up_nowhere_also_while_its_server_is_away() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    set_by_a_person(&b, "MAIL_PASSWORD", "hunter2");
+    start(&mut [&mut a, &mut b]);
+    a.hub().settle_secrets();
+    b.stops.iter().for_each(Stop::stop);
+    // a starts again and has never heard of b since.
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let again = Arc::new(Hub::new(&a.store, &a.sites, &clock).unwrap());
+    assert!(again.peers()[0].report().is_none());
+    assert!(matches!(again.missing_secret(HOST, "MAIL_PASSWORD"), Missing::Set(_)));
+    // One that this server made before a person set it on the other one goes.
+    let own = Secret { name: "APP_SECRET".to_string(), value: "made here".to_string(), made: 1_700_000_000 };
+    own.keep(a.store.root(), HOST).unwrap();
+    set_by_a_person(&b, "APP_SECRET", "set there");
+    let mut c = node(&dir, "c", true, "");
+    set_by_a_person(&c, "APP_SECRET", "set there");
+    start(&mut [&mut a, &mut c]);
+    let hub = Arc::new(Hub::new(&a.store, &a.sites, &clock).unwrap());
+    hub.look_at(&hub.peers()[0]);
+    hub.settle_secrets();
+    assert!(hub.held_secrets(HOST).is_empty());
+    assert_eq!(hub.missing_secret(HOST, "APP_SECRET"), Missing::Set("c".to_string()));
+}
+
+#[test]
+fn a_server_that_leaves_in_the_middle_of_a_copy_gives_no_further_file() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, UPLOADS), node(&dir, "b", true, UPLOADS));
+    for number in 0..80 {
+        std::fs::write(b.store.root().join("files").join(format!("slow-{number}")), "x").unwrap();
+    }
+    start(&mut [&mut a, &mut b]);
+    let here = || std::fs::read_dir(a.store.root().join("files")).unwrap().count();
+    b.hub().wrote(HOST);
+    a.look();
+    a.hub().fetch_files(HOST);
+    while here() < 8 {
+        thread::sleep(Duration::from_millis(10));
+    }
+    list(&[&a], &[&a], 2);
+    a.hub().look_at_lists();
+    thread::sleep(Duration::from_millis(300));
+    let then = here();
+    assert!(then < 80, "{then}");
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(here(), then);
+}
+
+#[test]
+fn many_visitors_at_once_take_no_server_out() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let addr = a.addr;
+    let ask = move |path: &str| talk(addr, format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nCookie: a=b\r\nConnection: close\r\n\r\n").as_bytes());
+    let slow = thread::spawn(move || ask("/slow"));
+    let all: Vec<_> = (0..200).map(|n| thread::spawn(move || ask(&format!("/n/{n}")))).collect();
+    let good = all.into_iter().map(|one| one.join().unwrap()).filter(|answer| answer.starts_with("HTTP/1.1 200")).count();
+    assert_eq!(good, 200);
+    assert!(slow.join().unwrap().starts_with("HTTP/1.1 200"), "the request of another visitor ends well");
+    let status = a.hub().status();
+    assert_eq!((status["peers"][0]["state"].as_str(), status["peers"][0]["failed"].as_u64()), (Some("up"), Some(0)), "{status}");
 }
 
 #[test]
@@ -594,7 +674,7 @@ fn a_request_that_runs_on_a_server_that_leaves_ends_and_is_not_sent_there_again(
     let answer = running.join().unwrap();
     assert!(answer.starts_with("HTTP/1.1 50"), "{answer}");
     assert_eq!(b.seen().len(), 1);
-    assert_eq!(gone.lease(a.hub().key(), true).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(gone.lease(a.hub().key(), true).unwrap_err().words().contains("no server of the network"));
 }
 
 #[test]
@@ -619,21 +699,51 @@ fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may()
     assert_eq!(b.seen().len(), 1);
 }
 
+/// Puts `node` into a second network with the same servers.
+fn into_a_second_network(node: &Node) {
+    let second = std::fs::read_to_string(dir_of(node).join("main.txt")).unwrap().replace("network main", "network test");
+    std::fs::write(dir_of(node).join("test.txt"), second).unwrap();
+    node.hub().look_at_lists();
+}
+
 #[test]
-fn a_server_in_two_networks_runs_its_apps_by_itself() {
+fn a_server_in_two_networks_gives_nothing_of_its_apps() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
     assert!(get(&a, "/x").starts_with("HTTP/1.1 200"));
-    let second = std::fs::read_to_string(dir_of(&b).join("main.txt")).unwrap().replace("network main", "network test");
-    std::fs::write(dir_of(&b).join("test.txt"), second).unwrap();
-    b.hub().look_at_lists();
+    into_a_second_network(&b);
     assert!(get(&a, "/x").starts_with("HTTP/1.1 503"), "b refuses, whatever a knew of it");
     a.look();
     assert!(get(&a, "/x").starts_with("HTTP/1.1 503"));
     assert!(b.hub().status()["problems"].to_string().contains("2 networks"));
-    let (word, _) = a.hub().peers()[0].ask(a.hub().key(), &format!("secrets {HOST}"), 4096, Duration::from_secs(10)).unwrap();
+    let (word, _) = a.hub().peers()[0].ask(a.hub().key(), &format!("secret {HOST} APP_SECRET"), 4096, Duration::from_secs(10)).unwrap();
     assert_eq!(word, "none");
+}
+
+#[test]
+fn a_server_in_two_networks_takes_nothing_for_its_apps() {
+    let dir = TempDir::new("peers");
+    let folder = |made: u64| format!("{UPLOADS},{{\"name\":\"db\",\"exclusive\":true,\"made\":{made}}}");
+    // x has a copy of the database that is younger than the one on q, so in one network q would run the app for it.
+    let (mut x, mut q) = (node(&dir, "x", true, &folder(20)), node(&dir, "q", true, &folder(10)));
+    set_by_a_person(&q, "APP_SECRET", "of the test network");
+    start(&mut [&mut x, &mut q]);
+    assert!(get(&x, "/x").ends_with("q 0"));
+    into_a_second_network(&x);
+    assert!(get(&x, "/x").ends_with("x 0"), "it runs its app by itself");
+    assert!(x.hub().runs_jobs(HOST) && x.hub().waits_for_database(HOST).is_none());
+    let write = |node: &Node, body: &str| talk(node.addr, format!("POST /write HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    assert!(write(&x, "mine").starts_with("HTTP/1.1 200"));
+    thread::sleep(Duration::from_millis(20));
+    assert!(write(&q, "of the test network").starts_with("HTTP/1.1 200"));
+    x.look();
+    x.hub().fetch_files(HOST);
+    x.hub().fetch_files_now(HOST);
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(std::fs::read_to_string(x.store.root().join("files/new.txt")).unwrap(), "mine");
+    assert_eq!(x.hub().missing_secret(HOST, "APP_SECRET"), Missing::Make);
+    assert!(x.hub().partners().is_empty() && x.hub().peers().len() == 1);
 }
 
 fn dir_of(node: &Node) -> std::path::PathBuf {
@@ -645,7 +755,7 @@ fn a_secret_is_made_by_one_server_while_the_other_waits() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
-    let said = [a.hub().missing_secret(HOST), b.hub().missing_secret(HOST)];
+    let said = [a.hub().missing_secret(HOST, "APP_SECRET"), b.hub().missing_secret(HOST, "APP_SECRET")];
     assert!(said == [Missing::Make, Missing::Wait] || said == [Missing::Wait, Missing::Make], "{said:?}");
 }
 
