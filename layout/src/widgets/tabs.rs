@@ -3670,18 +3670,29 @@ impl TabHeaderLook {
 // grain shows through); a button has no gold edge of its own, the one gold on
 // the strip is the line under it.
 
-/// The leather's tint (pale grey nappa, mixed toward black at night) and
-/// its pillow: the strip rises from its edges, the golden line its seam.
-pub(crate) const PILL_STRIP_CSS: &str = "--azul-material-tint: #e4e2dd; --azul-pillow: 76px .07; \
-     @theme(dark) { --azul-material-tint: #373635; }";
+/// The leather's tint as declarations, by day and by night: the ONE place the two colours are written as text. Every
+/// surface of leather takes them from here (the tab strip, the ribbon's band, the title bar, a sidebar on leather), so
+/// the leather of a window is one leather.
+///
+/// By day it is a soft white, cool and nearly neutral; at night a deep charcoal. The light that falls on a material
+/// is a warm white (`MaterialLight`), so both tints lean a little to blue: lit, the surface reads neutral and never brown.
+/// The day tint leaves room for the light over the strip (`LEATHER_SHINE`): under it the leather is brighter, not blown out.
+macro_rules! leather_tint_css {
+    () => {
+        "--azul-material-tint: #e8edf4; @theme(dark) { --azul-material-tint: #1c1d20; }"
+    };
+}
+pub(crate) use leather_tint_css;
+
+/// The leather's tint and its pillow: the strip rises from its edges, the golden line its seam.
+pub(crate) const PILL_STRIP_CSS: &str = concat!("--azul-pillow: 76px .07; ", leather_tint_css!());
 /// The same leather, flat: the tint without the pillow, for the stretches of a strip that border
 /// another surface of the same leather (the stretches of a touch strip, the band under it), so that
 /// no shading marks a seam.
-pub(crate) const FLAT_STRIP_CSS: &str = "--azul-material-tint: #e4e2dd; --azul-pillow: 0px 0; \
-     @theme(dark) { --azul-material-tint: #373635; }";
-/// The leather's tint, by day and by night: the colour the surface shows (the fades at the ends of a
-/// lane dissolve into it).
-pub(crate) const LEATHER_TINT: (ColorU, ColorU) = (ColorU::rgb(0xE4, 0xE2, 0xDD), ColorU::rgb(0x37, 0x36, 0x35));
+pub(crate) const FLAT_STRIP_CSS: &str = concat!("--azul-pillow: 0px 0; ", leather_tint_css!());
+/// The leather's tint, by day and by night, as colours: the pair [`leather_tint_css`] writes as text (the fades at the
+/// ends of a lane dissolve into it, a band of the ribbon fades into it).
+pub(crate) const LEATHER_TINT: (ColorU, ColorU) = (ColorU::rgb(0xE8, 0xED, 0xF4), ColorU::rgb(0x1C, 0x1D, 0x20));
 /// The shade over the leather of a strip: a little lighter at its top edge, a little darker at its foot, so that the strip reads as a
 /// rounded band. It is the top layer of the leather's background.
 pub(crate) fn leather_shade() -> StyleBackgroundContent {
@@ -3693,7 +3704,7 @@ pub(crate) fn leather_shade() -> StyleBackgroundContent {
         extend_mode: ExtendMode::Clamp,
         stops: NormalizedLinearColorStopVec::from_vec(vec![
             NormalizedLinearColorStop::new(PercentageValue::const_new(0), ColorU::new(255, 255, 255, 15)),
-            NormalizedLinearColorStop::new(PercentageValue::const_new(100), ColorU::new(0, 0, 0, 46)),
+            NormalizedLinearColorStop::new(PercentageValue::const_new(100), ColorU::new(0, 0, 0, 20)),
         ]),
     })
 }
@@ -3703,8 +3714,9 @@ pub(crate) fn leather_highlight() -> CssPropertyWithConditions {
     CssPropertyWithConditions::simple(crate::widgets::themes::decl::shadow(1, 0, 0, ColorU::new(255, 255, 255, 26), true))
 }
 
-/// The colour under the leather, seen while the material renders (or without the materials feature).
-pub(crate) const LEATHER_BASE: (ColorU, ColorU) = (ColorU::rgb(0xF4, 0xF0, 0xE8), ColorU::rgb(0x3A, 0x32, 0x2C));
+/// The colour under the leather, seen while the material renders (or without the materials feature): what the lit
+/// leather shows, a soft cool white by day and a deep charcoal at night.
+pub(crate) const LEATHER_BASE: (ColorU, ColorU) = (ColorU::rgb(0xEC, 0xEE, 0xF1), ColorU::rgb(0x1C, 0x1D, 0x1F));
 /// The golden line: aluminium tinted gold, lit along its own shape by a
 /// cushion bevel.
 pub(crate) const PILL_RULE_CSS: &str = "--azul-material-tint: #e9c672; --azul-bevel: 1px; \
@@ -4000,8 +4012,8 @@ pub(crate) fn pill_look(
     // renders, or without the materials feature).
     header.push(leather_highlight());
     header.extend(decl::themed_layers(
-        vec![StyleBackgroundContent::Color(ColorU::rgb(0xF4, 0xF0, 0xE8)), leather(), leather_shade()],
-        vec![StyleBackgroundContent::Color(ColorU::rgb(0x3A, 0x32, 0x2C)), leather(), leather_shade()],
+        vec![StyleBackgroundContent::Color(LEATHER_BASE.0), leather(), leather_shade()],
+        vec![StyleBackgroundContent::Color(LEATHER_BASE.1), leather(), leather_shade()],
     ));
 
     #[allow(clippy::cast_precision_loss)] // 2px

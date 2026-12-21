@@ -99,8 +99,8 @@ fn the_levels_of_the_sections_follow_where_the_lines_belong() {
     ws.domains[0].records[0].state = State::Missing;
     let found = lines(&ws, 1);
     let levels = section_levels(&found);
-    // Overview, Servers, Domains, Mail, People, Runners, Pages, Updates, Settings
-    assert_eq!(levels, [Level::Ok, Level::Ok, Level::Fail, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Warn, Level::Ok]);
+    // Overview, Servers, Domains, Mail, People, Runners, Pages, Databases, Updates, Settings
+    assert_eq!(levels, [Level::Ok, Level::Ok, Level::Fail, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Warn, Level::Ok]);
 }
 
 #[test]
@@ -108,7 +108,9 @@ fn the_tiles_name_the_sections_and_count_what_they_hold() {
     let ws = sample();
     let found = lines(&ws, 0);
     let tiles = tiles(&ws, &found, 0);
-    assert_eq!(tiles.len(), 4);
+    assert_eq!(tiles.len(), 6);
+    assert_eq!((tiles[4].section, tiles[4].words), (Section::People, "azworkspace-tile-people"));
+    assert_eq!((tiles[5].section, tiles[5].words), (Section::Pages, "azworkspace-tile-pages"));
     assert_eq!(tiles[0].section, Section::Servers);
     assert_eq!(tiles[0].count, 1);
     assert_eq!(tiles[2].words, "azworkspace-tile-mail-works");

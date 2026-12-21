@@ -5124,7 +5124,7 @@ fn lead_host(location: Dom) -> Dom {
 /// still scrolls).
 fn band_surface(leather: bool, style: &[Cond]) -> Option<(ColorU, ColorU)> {
     if leather {
-        return Some((ColorU::rgb(0xE4, 0xE2, 0xDD), ColorU::rgb(0x37, 0x36, 0x35)));
+        return Some(crate::widgets::tabs::LEATHER_TINT);
     }
     let face = |dark: bool| -> Option<ColorU> {
         style

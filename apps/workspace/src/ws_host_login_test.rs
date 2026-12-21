@@ -179,16 +179,23 @@ fn a_sample_window_shows_its_screen_with_no_login() {
 }
 
 #[test]
-fn the_settings_name_the_account_and_offer_sign_out_after_a_sign_in() {
+fn the_sidebar_names_the_account_and_offers_sign_out_after_a_sign_in() {
     let _english = crate::l10n::in_english();
     let dir = TempDir::new("login-settings");
     let mut m = manager(&dir, crate::Screen::Workspace);
+    assert!(crate::ws_frame::user(&m.ws).is_empty(), "nobody signed in: the sidebar has no user area");
+    press(&mut m.ws, Act::Login(LoginAct::Create));
+    let user = crate::ws_frame::user(&m.ws);
+    let id = m.ws.login.signed_in_id().map(azworkspace_core::account::short_id);
+    assert!(!user.label.is_empty());
+    assert_eq!(Some(user.label.clone()), id, "the label is the short id of the key, not a sentence");
+    assert_eq!((user.settings.as_str(), user.sign_out.as_str()), ("Settings", "Sign out"));
+    assert_eq!(crate::ws_frame::sidebar_plan(&m.ws, &m.ws.lines()).user, user);
+    // Settings > Services no longer holds the account: it is in the sidebar on every page
     m.ws.open_section(crate::ws_nav::Section::Settings);
     m.ws.tab = 1;
     assert_eq!(m.ws.view(), crate::ws_nav::View::Services);
     let app = azul::prelude::RefAny::new(());
-    assert!(!crate::has_id(&crate::ws_settings::page(&m, &app), "workspace-account-sign-out"), "nobody signed in");
-    press(&mut m.ws, Act::Login(LoginAct::Create));
     let page = crate::ws_settings::page(&m, &app);
-    assert!(crate::has_id(&page, "workspace-account") && crate::has_id(&page, "workspace-account-sign-out"));
+    assert!(!crate::has_id(&page, "workspace-account") && !crate::has_id(&page, "workspace-account-sign-out"));
 }

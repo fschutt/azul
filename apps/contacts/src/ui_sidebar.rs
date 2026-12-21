@@ -11,13 +11,12 @@
 use azul::{
     callbacks::SidebarOnEventCallbackType,
     prelude::*,
-    widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarQuickState, SidebarRow,
-        SidebarSection, SidebarStatus, SidebarSurface,
-    },
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarSurface},
 };
 use azul_appkit::{
-    l10n::{label, t, t_args, Arg},
+    l10n::{t, t_args, Arg},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Status, Tone, Tool, ToolState, User},
     ui as kit,
 };
 
@@ -28,8 +27,14 @@ use crate::{
     ui::{self, ContactsApp, Facts, Reading},
 };
 
-/// The sidebar of the window now.
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
 pub(crate) fn sidebar(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Sidebar {
+    let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan(s, facts), &place, app, on_sidebar as SidebarOnEventCallbackType)
+}
+
+/// What the sidebar holds.
+fn plan(s: &ContactsApp, facts: &Facts) -> Plan {
     let words = nav::Words {
         address_books: t("azcontacts-address-books"),
         groups: t("azcontacts-groups"),
@@ -38,49 +43,31 @@ pub(crate) fn sidebar(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Sidebar {
         duplicates: t("azcontacts-possible-duplicates"),
         recent: t("azcontacts-recently-added"),
     };
-    let plan = nav::plan(&nav::NavInput {
+    let sections = nav::plan(&nav::NavInput {
         words: &words,
         counts: facts.counts,
         groups: &facts.groups,
         shown: &s.shown,
         merge_open: matches!(s.reading, Reading::Merge(_)),
         sections_open: s.nav_open,
-    });
-    let sections: Vec<SidebarSection> = plan
-        .iter()
-        .map(|section| {
-            SidebarSection::create(section.title.as_str())
-                .with_rows(section.rows.iter().map(sidebar_row).collect::<Vec<_>>())
-                .with_collapsible(section.open)
-        })
-        .collect();
-    let mut sidebar = Sidebar::create()
-        .with_sections(sections)
-        .with_quick_access(quick_actions(s))
-        .with_help(label("azcontacts-help"))
-        .with_label(label("azcontacts-contacts-and-groups"))
-        .with_state(s.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(s.form)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    for status in statuses(facts) {
-        sidebar = sidebar.with_status(status);
+    })
+    .iter()
+    .map(|section| Section::folding(section.title.as_str(), section.rows.iter().map(row).collect(), section.open))
+    .collect();
+    Plan {
+        label: "azcontacts-contacts-and-groups".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections,
+        tools: tools(s),
+        statuses: statuses(facts),
+        help: "azcontacts-help".to_string(),
+        user: User::default(),
     }
-    sidebar
 }
 
-/// A row of the plan as a row of the sidebar.
-fn sidebar_row(row: &NavRow) -> SidebarRow {
-    let mut built = SidebarRow::create(row.label.as_str())
-        .with_icon(row.icon)
-        .with_tag(row.tag)
-        .with_selected(row.selected)
-        .with_in_rail(row.in_rail);
-    if !row.badge.is_empty() {
-        built = built.with_badge(row.badge.as_str());
-    }
-    built
+/// A row of the app's plan as a row of the sidebar's.
+fn row(row: &NavRow) -> Row {
+    Row { tag: row.tag, label: row.label.clone(), icon: row.icon, badge: row.badge.clone(), selected: row.selected, in_rail: row.in_rail, ..Row::default() }
 }
 
 // ---- the status slot ----
@@ -88,13 +75,13 @@ fn sidebar_row(row: &NavRow) -> SidebarRow {
 /// What the status slot holds: a badge for the possible duplicates (a tap says how many wait for a
 /// look). The slot is the app's data: nothing here is the widget's; the card's sync pie is an
 /// example of what it can hold, and AzContacts has no sync.
-fn statuses(facts: &Facts) -> Vec<SidebarStatus> {
+fn statuses(facts: &Facts) -> Vec<Status> {
     let dupes = facts.counts.duplicates;
     if dupes == 0 {
         return Vec::new();
     }
     vec![
-        SidebarStatus::badge(t("azcontacts-status-duplicates-label"), dupes.to_string(), PieTone::Warning)
+        Status::badge(t("azcontacts-status-duplicates-label"), dupes.to_string(), Tone::Warning)
             .with_detail(t_args("azcontacts-status-duplicates", &[("count", Arg::from(dupes))])),
     ]
 }
@@ -102,7 +89,7 @@ fn statuses(facts: &Facts) -> Vec<SidebarStatus> {
 // ---- the quick-access buttons ----
 
 /// The rail's quick-access buttons: Favorite, Call, Edit, then New contact nearest the thumb.
-fn quick_actions(s: &ContactsApp) -> Vec<SidebarQuickAction> {
+fn tools(s: &ContactsApp) -> Vec<Tool> {
     let contact = s.selected_index().map(|i| &s.book[i]);
     let (has_phone, _) = s.reachable();
     let input = nav::QuickInput {
@@ -113,14 +100,12 @@ fn quick_actions(s: &ContactsApp) -> Vec<SidebarQuickAction> {
     nav::quick_plan(input)
         .into_iter()
         .map(|plan| {
-            SidebarQuickAction::create(label(plan.label), plan.icon)
-                .with_tag(nav::quick_tag(plan.quick))
-                .with_state(match plan.state {
-                    QuickState::Plain => SidebarQuickState::Plain,
-                    QuickState::Off => SidebarQuickState::Off,
-                    QuickState::On => SidebarQuickState::On,
-                    QuickState::Disabled => SidebarQuickState::Disabled,
-                })
+            Tool::plain(nav::quick_tag(plan.quick), plan.label, plan.icon).in_state(match plan.state {
+                QuickState::Plain => ToolState::Plain,
+                QuickState::Off => ToolState::Off,
+                QuickState::On => ToolState::On,
+                QuickState::Disabled => ToolState::Disabled,
+            })
         })
         .collect()
 }

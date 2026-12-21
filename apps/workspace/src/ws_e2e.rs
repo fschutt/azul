@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 277] = [
+pub(crate) static SCENES: [&str; 283] = [
     "overview",
     "servers",
     "server-detail",
@@ -320,6 +320,12 @@ pub(crate) static SCENES: [&str; 277] = [
     "login-returning",
     "login-refused",
     "login-signed-in",
+    "dashboard-start",
+    "dashboard",
+    "dashboard-drawer",
+    "databases-empty",
+    "databases-add",
+    "databases",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -347,6 +353,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Ssh(sheet) => crate::ws_sshkeys::name(sheet),
         Sheet::Programs(_) => "install",
         Sheet::Networks(sheet) => crate::ws_networks::name(sheet),
+        Sheet::Databases(sheet) => crate::ws_databases::name(sheet),
         Sheet::Deploy(sheet) => crate::ws_deploy::name(sheet),
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
@@ -406,6 +413,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.secrets_ui = crate::ws_secrets::SecretsUi::default();
     ws.programs_ui = crate::ws_programs::ProgramsUi::default();
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
+    ws.databases_ui = crate::ws_databases::DatabasesUi::default();
     ws.deploy_ui = crate::ws_deploy::DeployUi::default();
     ws.mesh_ui = crate::ws_mesh::MeshUi::default();
     ws.connect_ui = crate::ws_connect::ConnectUi::default();
@@ -446,6 +454,71 @@ fn login_signed_in_scene(ws: &mut Ws) {
     ws.login.required = true;
     ws.login.day = LOGIN_DAY_FIRST;
     press(ws, Act::Login(LoginAct::Create));
+}
+
+/// The Overview of a company in the middle of its setup, signed in, the sidebar open with every page and the account at
+/// its foot. `dashboard-start`: Anna added the first server with its key and nothing else (a server is a runner), so
+/// the guide lists the domain, the mailbox, the team, the page and the database. `dashboard`: the domain, the
+/// mailboxes and the team (Engineering, Docs team, Sales) are there and three things need a look; no page is
+/// published and no database is plugged in yet, which are the guide's last two steps.
+/// `dashboard-drawer`: the same with a phone's drawer open.
+fn dashboard_scene(ws: &mut Ws, name: &str) {
+    use crate::ws_login::LoginAct;
+    if name == "dashboard-start" {
+        let mut workspace = admin_model::sample();
+        workspace.domains.clear();
+        workspace.people.clear();
+        reset(ws, workspace);
+        if let Some(server) = ws.workspace.servers.first_mut() {
+            server.key = Some(made_key());
+        }
+    } else {
+        reset(ws, azworkspace_core::groups_ops::sample_with_groups());
+        trouble(ws);
+    }
+    // the server of the docs' story (scratch SCENES.md: mail1)
+    if let Some(server) = ws.workspace.servers.first_mut() {
+        server.name = "mail1".to_string();
+    }
+    ws.login.required = true;
+    press(ws, Act::Login(LoginAct::Create));
+    ws.notice = None;
+    ws.open_section(Section::Overview);
+    // a desktop shows its sidebar open; a phone's drawer is open only in the scene that says so
+    ws.sidebar = if ws.phone && name != "dashboard-drawer" {
+        azul::widgets::SidebarState::Rail
+    } else {
+        azul::widgets::SidebarState::Expanded
+    };
+}
+
+/// The Databases page of the company of the dashboard, signed in. `databases-empty`: no database yet, so the page is
+/// the guide's row. `databases-add`: the form, with a name and an address typed. `databases`: three databases at a
+/// provider, one per site of the docs' story (the blog, the handbook, the company site). Documentation hosts only.
+fn databases_scene(ws: &mut Ws, name: &str) {
+    use crate::ws_databases::{DatabaseSheet, DatabasesAct};
+    dashboard_scene(ws, "dashboard");
+    ws.open_section(Section::Databases);
+    let form = |ws: &mut Ws, name: &str, address: &str| {
+        press(ws, Act::Databases(DatabasesAct::Sheet(DatabaseSheet::Add)));
+        ws.databases_ui.drafts.name = name.to_string();
+        ws.databases_ui.drafts.address = address.to_string();
+    };
+    match name {
+        "databases-add" => form(ws, "Blog", "mysql://mysql.db.example.net:3306/blog"),
+        "databases" => {
+            for (name, address) in [
+                ("Blog", "mysql://mysql.db.example.net:3306/blog"),
+                ("Handbook", "libsql://handbook.db.example.net"),
+                ("Company site", "postgres://pg.db.example.net:5432/site"),
+            ] {
+                form(ws, name, address);
+                press(ws, Act::Databases(DatabasesAct::Add));
+            }
+        }
+        _ => {}
+    }
+    ws.notice = None;
 }
 
 /// Asks who looks after the names of `domain`, as a worker does, and keeps the answer.
@@ -744,6 +817,11 @@ fn host_key() -> HostKey {
 /// service that is stopped, a domain whose lines are partly seen, a mailbox not made.
 fn with_trouble(ws: &mut Ws) {
     reset(ws, admin_model::sample());
+    trouble(ws);
+}
+
+/// A few things that need a look, on the workspace the window has.
+fn trouble(ws: &mut Ws) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.checks = vec![
             Check::new("certificate", Level::Warn, Words::new("azworkspace-check-certificate-expiring")),
@@ -1147,6 +1225,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "login" | "login-returning" | "login-refused" => login_scene(ws, name),
         "login-signed-in" => login_signed_in_scene(ws),
+        "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),
+        "databases-empty" | "databases-add" | "databases" => databases_scene(ws, name),
         "empty" => {
             reset(ws, Workspace::default());
             ws.workspace.onboarding.finished = true;
@@ -1252,6 +1332,9 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
+    let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();
+    state["guide"] = serde_json::json!(guide.join(" "));
+    state["sidebar_open"] = serde_json::json!(ws.sidebar == azul::widgets::SidebarState::Expanded);
     crate::ws_e2e_upgrade::add_state(&mut state, ws);
     crate::ws_e2e_move_dns::add_state(&mut state, ws);
     crate::ws_e2e_buy::add_state(&mut state, ws);

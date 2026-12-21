@@ -2,9 +2,9 @@
 //! as the design draws them:
 //!
 //! - hovered, a plain tab button's face lifts to the leather's hover face
-//!   (#FDFCF9 at 90% on top); only the selected one, the stone, is edged in
+//!   (#FBFCFD at 90% on top); only the selected one, the stone, is edged in
 //!   gold, resting and hovered (a plain one never is);
-//! - pressed, the plain face sinks to the leather's pressed face (#E2DFD7
+//! - pressed, the plain face sinks to the leather's pressed face (#DEDFE0
 //!   at 90% on top);
 //! - focused from the keyboard, a tab button rings (a `:focus-visible`
 //!   shadow);
@@ -150,7 +150,7 @@ fn a_hovered_tab_button_lifts_its_face_and_only_the_stone_has_a_gold_edge() {
     assert_ne!(top_edge(&sd, plain), Some(GOLD_HOVER_TOP), "no gold edge under the pointer");
     assert_eq!(
         face_top(&sd, plain),
-        Some(ColorU::new(253, 252, 249, 230)),
+        Some(ColorU::new(251, 252, 253, 230)),
         "the leather's hover face"
     );
     let mut sd = row();
@@ -165,7 +165,7 @@ fn a_pressed_tab_button_sinks_to_the_leather_s_pressed_face() {
     let mut sd = row();
     let plain = classed(&sd, NOT_ACTIVE)[0];
     press(&mut sd, plain);
-    assert_eq!(face_top(&sd, plain), Some(ColorU::new(226, 223, 215, 230)));
+    assert_eq!(face_top(&sd, plain), Some(ColorU::new(222, 223, 224, 230)));
 }
 
 #[test]

@@ -1,0 +1,402 @@
+[
+  {
+    "name": "azworkspace_desktop_dashboard",
+    "description": "The Overview of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs (the server mail1, the domain, the mailboxes, the team), signed in. The sidebar is the navigation: every section with its sub pages under it, all shown, and the account at its foot with the settings and Sign out. The window has no tabs. The Overview guides: Set up your first ... (a runner, a domain, a mailbox, a team, a page, a database), one entry per thing that is not there yet, each starts its flow, and a card per section with one fact and Open.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sidebar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-header"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-tabs"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide-domain-start"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-guide-runner"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide-database-start"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-databases"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-tiles"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-user"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-user-sign-out"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "domain mailbox team page database"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.signed_in",
+        "equals": true
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar_open",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT The start of a workspace: the first server is added (a server is a runner), and the guide lists what is left, first the domain"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide-page-start"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-guide-team"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-tile-people"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-tile-pages-open"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-things"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-servers-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-settings-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-user"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-user-sign-out"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "page database"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "overview"
+      },
+      {
+        "op": "print",
+        "text": "SHOT In the middle of the setup: the server, the domain, the mailboxes and the team are there, the first page and the first database are the steps left; every page is in the sidebar, the account at its foot"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-nav-servers-2"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-keys"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "servers"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar_open",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT A sub page chosen in the sidebar: Keys under Servers, with no tabs over the page"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-nav-people"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "people"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 0
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-guide-page-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "pages"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "pages"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The guide's step started: Set up your first page opens Pages"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-user"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same Overview in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

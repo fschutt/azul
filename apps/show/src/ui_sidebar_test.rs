@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
-use azul::widgets::SidebarCollab;
+use azul::widgets::{SidebarCollab, SidebarQuickState, SidebarRow, SidebarToolPlace};
 use azul_appkit::docs;
 
 use super::*;
@@ -189,18 +189,18 @@ fn the_notes_tool_is_lit_while_the_pane_holds_the_notes() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
-    assert_eq!(quick_state(Quick::Notes, &st), SidebarQuickState::Off);
+    assert_eq!(quick_state(Quick::Notes, &st), ToolState::Off);
     st.notes_open = true;
-    assert_eq!(quick_state(Quick::Notes, &st), SidebarQuickState::On);
+    assert_eq!(quick_state(Quick::Notes, &st), ToolState::On);
 }
 
 #[test]
 fn the_theme_colour_is_ready_while_a_deck_is_open() {
     let _words = crate::l10n::in_english();
     let mut st = state();
-    assert_eq!(quick_state(Quick::ThemeColour, &st), SidebarQuickState::Disabled, "no deck");
+    assert_eq!(quick_state(Quick::ThemeColour, &st), ToolState::Disabled, "no deck");
     st.open.push(deck("a", "d", &["Title"]));
-    assert_eq!(quick_state(Quick::ThemeColour, &st), SidebarQuickState::Plain);
+    assert_eq!(quick_state(Quick::ThemeColour, &st), ToolState::Plain);
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn with_no_deck_the_quick_access_is_disabled() {
     let sidebar = build(&st, &RefAny::new(()));
     assert!(sidebar.quick_access.as_slice().iter().all(|q| q.state == SidebarQuickState::Disabled));
     for quick in SHOW_QUICK {
-        assert_eq!(quick_state(quick, &st), SidebarQuickState::Disabled);
+        assert_eq!(quick_state(quick, &st), ToolState::Disabled);
     }
 }
 

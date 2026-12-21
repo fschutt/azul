@@ -1,7 +1,5 @@
 //! The sidebar's rules: the save state's pie, which row the shown scope is, what the rail holds.
 
-use azul::widgets::PieTone;
-
 use super::*;
 
 fn nb(path: &str) -> nav::NotebookRow {
@@ -16,11 +14,11 @@ fn nb(path: &str) -> nav::NotebookRow {
 
 #[test]
 fn a_saved_note_is_a_full_good_pie_one_on_the_way_is_half_busy_and_a_failure_is_full_and_red() {
-    assert_eq!(save_pie(&Status::Saved), (1.0, PieTone::Good));
-    assert_eq!(save_pie(&Status::Idle), (1.0, PieTone::Good));
-    assert_eq!(save_pie(&Status::Editing), (0.5, PieTone::Busy));
-    assert_eq!(save_pie(&Status::Saving), (0.5, PieTone::Busy));
-    assert_eq!(save_pie(&Status::Error("disk full".into())), (1.0, PieTone::Danger));
+    assert_eq!(save_pie(&Status::Saved), (1.0, Tone::Good));
+    assert_eq!(save_pie(&Status::Idle), (1.0, Tone::Good));
+    assert_eq!(save_pie(&Status::Editing), (0.5, Tone::Busy));
+    assert_eq!(save_pie(&Status::Saving), (0.5, Tone::Busy));
+    assert_eq!(save_pie(&Status::Error("disk full".into())), (1.0, Tone::Danger));
 }
 
 #[test]

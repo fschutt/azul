@@ -1,5 +1,7 @@
 //! The rows of the open documents and their save dots, as a screen reader and the expanded sidebar say them.
 
+use azul::widgets::SidebarCollab;
+
 use super::*;
 
 const STATES: [DocSync; 4] = [DocSync::Saved, DocSync::Saving, DocSync::Unsaved, DocSync::Failed];

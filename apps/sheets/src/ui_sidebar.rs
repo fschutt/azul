@@ -10,16 +10,14 @@
 
 use azul::{
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, SidebarOnEventCallbackType, Update},
-    str::String as AzString,
-    widgets::{
-        Sidebar, SidebarEvent, SidebarEventKind, SidebarRow, SidebarSection, SidebarState,
-        SidebarSurface,
-    },
+    widgets::{FormFactor, Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface},
 };
 use azul_appkit::{
     docs,
     docs_ui::{self, DocEvent},
-    l10n::{label, t},
+    l10n::t,
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Glyph, Plan, Row, Section},
 };
 
 use crate::{ids, Action, AppState};
@@ -71,26 +69,23 @@ pub(crate) const fn name_of_tag(tag: usize) -> Option<usize> {
 }
 
 /// The sidebar of the window, as the app's state asks for it (what the widgets need to know of the window itself is added by
-/// [`sidebar`]).
+/// [`sidebar`]): the app's plan, built by the one builder of the Azlin apps.
 #[must_use]
 pub(crate) fn build(s: &AppState, app: &RefAny) -> Sidebar {
-    let mut sidebar = Sidebar::create()
-        .with_section(docs_ui::documents_section(&s.doc_rows(), DOC_ICON, UNTITLED))
-        .with_label(label("azsheets-sidebar-label"))
-        .with_state(s.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
-    if let Some(section) = sheets_section(s) {
-        sidebar = sidebar.with_section(section);
+    let place = Place { state: s.sidebar, form: FormFactor::Auto, surface: SidebarSurface::Theme };
+    kit_sidebar::build(&plan(s), &place, app, on_sidebar as SidebarOnEventCallbackType)
+}
+
+/// What the sidebar holds: the open workbooks, then the sheets, the names and the selection's statistics of the shown one.
+fn plan(s: &AppState) -> Plan {
+    let mut sections = vec![docs_ui::documents_plan(&s.doc_rows(), DOC_ICON, UNTITLED)];
+    sections.extend([sheets_section(s), names_section(s), selection_section(s)].into_iter().flatten());
+    Plan {
+        label: "azsheets-sidebar-label".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections,
+        ..Plan::default()
     }
-    if let Some(section) = names_section(s) {
-        sidebar = sidebar.with_section(section);
-    }
-    if let Some(section) = selection_section(s) {
-        sidebar = sidebar.with_section(section);
-    }
-    sidebar
 }
 
 /// The sidebar of the window now, with the window's width and the room of its controls.
@@ -102,8 +97,8 @@ pub(crate) fn sidebar(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> 
 
 /// The SHEETS section: the visible sheets of the shown workbook, the shown one selected, each with its pen; then the row that adds a
 /// sheet. `None` before the first snapshot.
-fn sheets_section(s: &AppState) -> Option<SidebarSection> {
-    let rows: Vec<SidebarRow> = s
+fn sheets_section(s: &AppState) -> Option<Section> {
+    let rows: Vec<Row> = s
         .cache
         .snapshot
         .sheets
@@ -111,47 +106,43 @@ fn sheets_section(s: &AppState) -> Option<SidebarSection> {
         .enumerate()
         .filter(|(_, info)| !info.hidden)
         .take(MAX_ROWS)
-        .map(|(i, info)| {
-            SidebarRow::create(info.name.clone())
-                .with_tag(sheet_tag(i))
-                .with_selected(u32::try_from(i).is_ok_and(|i| i == s.sheet))
-                .with_status(AzString::from(SHEET_PEN), label("azsheets-edit-sheet"))
+        .map(|(i, info)| Row {
+            tag: sheet_tag(i),
+            label: info.name.clone(),
+            selected: u32::try_from(i).is_ok_and(|i| i == s.sheet),
+            glyph: Some(Glyph { icon: SHEET_PEN, tip: t("azsheets-edit-sheet") }),
+            ..Row::default()
         })
         .collect();
     let mut rows = rows;
     if !rows.is_empty() {
-        rows.push(
-            SidebarRow::create(label("azsheets-new-sheet"))
-                .with_icon(AzString::from("add"))
-                .with_in_rail(false)
-                .with_tag(NEW_SHEET_TAG),
-        );
+        rows.push(Row { tag: NEW_SHEET_TAG, label: t("azsheets-new-sheet"), icon: "add", in_rail: false, ..Row::default() });
     }
-    (!rows.is_empty()).then(|| SidebarSection::create(label("azsheets-sheets-title")).with_rows(rows))
+    (!rows.is_empty()).then(|| Section::fixed(t("azsheets-sheets-title"), rows))
 }
 
 /// The NAMES section: the names defined in the shown workbook; a tap goes to what a name points at. `None` without a name.
-fn names_section(s: &AppState) -> Option<SidebarSection> {
-    let rows: Vec<SidebarRow> = s
+fn names_section(s: &AppState) -> Option<Section> {
+    let rows: Vec<Row> = s
         .cache
         .snapshot
         .names
         .iter()
         .take(MAX_ROWS)
         .enumerate()
-        .map(|(i, name)| SidebarRow::create(name.name.clone()).with_tag(name_tag(i)))
+        .map(|(i, name)| Row { tag: name_tag(i), label: name.name.clone(), ..Row::default() })
         .collect();
-    (!rows.is_empty()).then(|| SidebarSection::create(label("azsheets-names-title")).with_rows(rows))
+    (!rows.is_empty()).then(|| Section::fixed(t("azsheets-names-title"), rows))
 }
 
 /// The SELECTION section: the average, the count and the sum of the selected cells, one in a row. `None` while the selection holds
 /// no cell to count.
-fn selection_section(s: &AppState) -> Option<SidebarSection> {
-    let rows: Vec<SidebarRow> = crate::model::stats_segments(&s.cache.snapshot.stats)
+fn selection_section(s: &AppState) -> Option<Section> {
+    let rows: Vec<Row> = crate::model::stats_segments(&s.cache.snapshot.stats)
         .into_iter()
-        .map(|text| SidebarRow::create(AzString::from(text)).with_in_rail(false).with_tag(STATS_TAG))
+        .map(|text| Row { tag: STATS_TAG, label: text, in_rail: false, ..Row::default() })
         .collect();
-    (!rows.is_empty()).then(|| SidebarSection::create(label("azsheets-selection-title")).with_rows(rows))
+    (!rows.is_empty()).then(|| Section::fixed(t("azsheets-selection-title"), rows))
 }
 
 /// The tag of the rows of the SELECTION section: they show a value and run no command.

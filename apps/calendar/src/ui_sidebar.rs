@@ -10,15 +10,17 @@
 
 use azul::{
     callbacks::SidebarOnEventCallbackType,
-    css::ColorU,
     prelude::*,
     widgets::{
-        DatePicker, DatePickerState, DatePickerWeekStart, PieTone, Sidebar, SidebarEvent, SidebarEventKind,
-        SidebarQuickAction, SidebarRow, SidebarRowMark, SidebarSection, SidebarState, SidebarStatus,
+        DatePicker, DatePickerState, DatePickerWeekStart, Sidebar, SidebarEvent, SidebarEventKind, SidebarState,
         SidebarSurface,
     },
 };
-use azul_appkit::l10n::{label, t};
+use azul_appkit::{
+    l10n::{label, t},
+    sidebar::{self as kit_sidebar, Place},
+    sidebar_rules::{Plan, Row, Section, Status, Tone, Tool, User},
+};
 use chrono::Datelike;
 
 use crate::{
@@ -50,37 +52,32 @@ pub(crate) fn sidebar(s: &CalState, app: &RefAny, dark: bool, phone: bool) -> Si
         .into_iter()
         .map(|i| s.tasks[i].title.clone())
         .collect();
-    let plan = nav::plan(&nav::NavInput {
+    let sections: Vec<Section> = nav::plan(&nav::NavInput {
         calendars: &calendars,
         tasks: &titles,
         calendars_title: t("azcalendar-my-calendars"),
         tasks_title: t("azcalendar-tasks-section"),
         add_calendar: t("azcalendar-add-a-calendar"),
-    });
-    let sections: Vec<SidebarSection> = plan
-        .iter()
-        .map(|section| {
-            SidebarSection::create(section.title.as_str())
-                .with_rows(section.rows.iter().map(|row| sidebar_row(row, dark)).collect::<Vec<_>>())
-        })
-        .collect();
-    let mut sidebar = Sidebar::create()
-        .with_sections(sections)
-        .with_quick_access(quick_actions())
-        .with_help(label("azcalendar-file-about"))
-        .with_label(label("azcalendar-navigation-pane-label"))
-        .with_state(s.sidebar)
-        .with_surface(SidebarSurface::Theme)
-        .with_form(s.form)
+    })
+    .iter()
+    .map(|section| Section::fixed(section.title.as_str(), section.rows.iter().map(|nav_row| row(nav_row, dark)).collect()))
+    .collect();
+    // the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`)
+    let plan = Plan {
+        label: "azcalendar-navigation-pane-label".to_string(),
+        dom_id: ids::SIDEBAR.as_str().to_string(),
+        sections,
+        tools: tools(),
+        statuses: statuses(s),
+        help: "azcalendar-file-about".to_string(),
+        user: User::default(),
+    };
+    let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
+    let mut sidebar = kit_sidebar::build(&plan, &place, app, on_sidebar as SidebarOnEventCallbackType)
         // the date navigator needs its seven columns
-        .with_expanded_width(EXPANDED_WIDTH)
-        .with_dom_id(ids::SIDEBAR)
-        .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
+        .with_expanded_width(EXPANDED_WIDTH);
     if !phone {
         sidebar = sidebar.with_header(date_navigator(s, app));
-    }
-    for status in statuses(s) {
-        sidebar = sidebar.with_status(status);
     }
     sidebar
 }
@@ -88,27 +85,18 @@ pub(crate) fn sidebar(s: &CalState, app: &RefAny, dark: bool, phone: bool) -> Si
 /// The expanded sidebar's width on a desktop, px: wide enough for the month of the navigator.
 const EXPANDED_WIDTH: f32 = 268.0;
 
-/// A row of the plan as a row of the sidebar. None is a button of the rail: the calendars are
+/// A row of the app's plan as a row of the sidebar's. None is a button of the rail: the calendars are
 /// ticked in the drawer, the rail is for what is quick.
-fn sidebar_row(row: &NavRow, dark: bool) -> SidebarRow {
-    let mut built = SidebarRow::create(row.label.as_str())
-        .with_tag(row.tag)
-        .with_in_rail(false);
-    if !row.icon.is_empty() {
-        built = built.with_icon(row.icon);
+fn row(row: &NavRow, dark: bool) -> Row {
+    Row {
+        tag: row.tag,
+        label: row.label.clone(),
+        icon: row.icon,
+        mark: row.checked,
+        tint: row.colour.map(|colour| nav::rgb_of(colour, dark)),
+        in_rail: false,
+        ..Row::default()
     }
-    if let Some(checked) = row.checked {
-        built = built.with_mark(if checked {
-            SidebarRowMark::Checked
-        } else {
-            SidebarRowMark::Unchecked
-        });
-    }
-    if let Some(colour) = row.colour {
-        let (r, g, b) = nav::rgb_of(colour, dark);
-        built = built.with_tint(ColorU::rgb(r, g, b));
-    }
-    built
 }
 
 // ---- the date navigator ----
@@ -165,25 +153,25 @@ extern "C" fn on_nav_date(mut data: RefAny, _info: CallbackInfo, state: DatePick
 
 /// The pie's tone for what the links' state means.
 #[must_use]
-pub(crate) const fn pie_tone(tone: LinkTone) -> PieTone {
+pub(crate) const fn pie_tone(tone: LinkTone) -> Tone {
     match tone {
-        LinkTone::Good => PieTone::Good,
-        LinkTone::Busy => PieTone::Busy,
-        LinkTone::Warning => PieTone::Warning,
-        LinkTone::Danger => PieTone::Danger,
+        LinkTone::Good => Tone::Good,
+        LinkTone::Busy => Tone::Busy,
+        LinkTone::Warning => Tone::Warning,
+        LinkTone::Danger => Tone::Danger,
     }
 }
 
 /// What the status slot holds: the pie of the meeting links. The slot is the app's data: with no
 /// event that has a link there is nothing to say and the slot is empty.
-fn statuses(s: &CalState) -> Vec<SidebarStatus> {
+fn statuses(s: &CalState) -> Vec<Status> {
     let total = s.events.iter().filter(|e| e.meeting.is_some()).count();
     let failed = !s.sync_error.is_empty();
     match nav::link_status(total, s.pending_links(), s.syncing.len(), failed) {
         Some(status) => vec![
-            SidebarStatus::create(t("azcalendar-status-links-label"), status.fraction, pie_tone(status.tone))
-                .with_text(format!("{} %", status.percent).as_str())
-                .with_detail(chrome::sync_status(s).as_str()),
+            Status::pie(t("azcalendar-status-links-label"), status.fraction, pie_tone(status.tone))
+                .with_text(format!("{} %", status.percent))
+                .with_detail(chrome::sync_status(s)),
         ],
         None => Vec::new(),
     }
@@ -192,11 +180,11 @@ fn statuses(s: &CalState) -> Vec<SidebarStatus> {
 // ---- the quick-access buttons ----
 
 /// The rail's quick-access buttons: Today, then New Appointment nearest the thumb.
-fn quick_actions() -> Vec<SidebarQuickAction> {
+fn tools() -> Vec<Tool> {
     nav::QUICK
         .iter()
         .enumerate()
-        .map(|(i, (name, icon, _))| SidebarQuickAction::create(label(name), *icon).with_tag(i))
+        .map(|(i, (name, icon, _))| Tool::plain(i, *name, *icon))
         .collect()
 }
 

@@ -3690,3 +3690,46 @@ azworkspace-pageconnect-no-provider-key = Kein gespeicherter Schlüssel von { $p
 azworkspace-pageconnect-connected = { $host } ist verbunden.
 azworkspace-busy-pageconnect-find = Anbieter wird gesucht
 azworkspace-busy-pageconnect-step = Wird verbunden
+## The Overview's guide and its cards
+
+azworkspace-guide-title = Einrichten
+azworkspace-guide-key = Richten Sie Ihren ersten Schlüssel ein
+azworkspace-guide-server = Richten Sie Ihren ersten Server ein
+azworkspace-guide-domain = Richten Sie Ihre erste Domain ein
+azworkspace-guide-mailbox = Richten Sie Ihr erstes Postfach ein
+azworkspace-guide-team = Richten Sie Ihr erstes Team ein
+azworkspace-guide-page = Richten Sie Ihre erste Seite ein
+azworkspace-guide-start = Starten
+azworkspace-tile-open = Öffnen
+azworkspace-tile-people = { $count ->
+    [0] Noch kein Team
+    [one] Ein Team
+   *[other] { $count } Teams
+}
+azworkspace-tile-pages = { $count ->
+    [0] Noch keine Seite
+    [one] Eine Seite
+   *[other] { $count } Seiten
+}
+
+## Die Begriffe des Hostings: Runner, Seiten, Datenbanken
+
+azworkspace-guide-runner = Richten Sie Ihren ersten Runner ein
+azworkspace-guide-database = Richten Sie Ihre erste Datenbank ein
+azworkspace-section-databases = Datenbanken
+azworkspace-view-databases = Datenbanken
+azworkspace-databases-add = Datenbank hinzufügen
+azworkspace-databases-remove = Datenbank entfernen
+azworkspace-databases-remove-ask = { $name } entfernen? Die Datenbank bleibt bei ihrem Anbieter.
+azworkspace-databases-name = Name
+azworkspace-databases-name-ph = Blog
+azworkspace-databases-address = Adresse
+azworkspace-databases-address-ph = postgres://db.example.com/blog
+azworkspace-databases-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Datenbanken ändern.
+azworkspace-databases-name-empty = Einen Namen für die Datenbank eingeben.
+azworkspace-databases-name-long = Ein Name hat höchstens { $max } Zeichen.
+azworkspace-databases-exists = Eine Datenbank namens { $name } gibt es schon.
+azworkspace-databases-address-empty = Die Adresse der Datenbank eingeben.
+azworkspace-databases-address-invalid = Eine Adresse wie postgres://db.example.com/blog eingeben (postgres, mysql oder libsql).
+azworkspace-databases-address-secret = Die Adresse ohne Passwort und ohne Token eingeben.
+azworkspace-databases-limit = Es kann höchstens { $max } Datenbanken geben.
