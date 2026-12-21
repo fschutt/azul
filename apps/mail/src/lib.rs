@@ -923,6 +923,9 @@ impl MailApp {
             self.today.0 as i32,
             self.today.1,
             self.today.2,
+        // The selection is by row, and new mail moves the rows: it stays on its MESSAGES, or Delete
+        // would take the mail that stands where the chosen one stood.
+        let selected = ui_main::selected_uids(self);
         )
         .unwrap_or_default();
         self.rows = listing::grouped_rows(&view, today, &chrono::Local);
@@ -931,6 +934,11 @@ impl MailApp {
             self.first_row = 0;
         }
     }
+        if !self.selection.is_empty() {
+            let rows = listing::rows_of(&self.rows, &selected);
+            self.selection = ListSelection::create();
+            self.selection.select_keys(rows);
+        }
 
     /// `view` with each conversation of more than one message cut to its newest, except the open one; the sizes
     /// of the cut ones are noted in `thread_counts`.
