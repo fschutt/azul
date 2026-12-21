@@ -53,7 +53,7 @@ pub static TABLE: [(i32, &str, &str); 14] = [
     (USAGE, "usage", "wrong arguments"),
     (INTEGRITY, "integrity", "a checksum or an authentication tag differs, or the stream is cut"),
     (NOT_FOUND, "not-found", "the remote object is missing"),
-    (CANNOT_CREATE, "cannot-create", "the target exists and no overwrite was confirmed, or a file in the way is left as it is"),
+    (CANNOT_CREATE, "cannot-create", "the target exists and an overwrite waits for its confirmation, or a file in the way is left as it is"),
     (IO, "io", "a read or write error on this computer"),
     (TRY_LATER, "try-later", "the storage is silent; try again later"),
     (DENIED, "denied", "the credential was refused or has expired, or root is needed"),

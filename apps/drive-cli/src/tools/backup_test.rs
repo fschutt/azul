@@ -62,7 +62,7 @@ fn a_dump_that_was_broken_off_is_no_backup_and_removes_none() {
     w.clock.set(NOW + 86_400);
     let cut = backup(&mut w, "/srv/app.db", &how);
     assert_eq!(cut.code, 10, "{}", cut.stderr);
-    assert!(cut.stderr.contains("not whole"), "{}", cut.stderr);
+    assert!(cut.stderr.contains("does not end with COMMIT;"), "{}", cut.stderr);
     assert_eq!(
         stored(&w, "sqlite-app"),
         1,

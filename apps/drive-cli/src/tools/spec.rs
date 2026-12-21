@@ -215,9 +215,9 @@ drive as it was.\n\n\
 A name that ends in / takes the file name of the path. A name that starts with .azlin/ is refused \
 (the drive keeps its own files there). With --plain the bytes are stored as they are, for a bucket \
 that holds plain data.\n\n\
-A pipe does not say that the program before it failed: an empty input is refused with code 10, and \
-anything else is stored. For a dump use azdrive backup db or azdrive backup command, which start \
-the program themselves.",
+A pipe hides whether the program before it failed: an empty input is refused with code 10, and \
+anything else is stored as it comes. For a dump use azdrive backup db or azdrive backup command, \
+which start the program themselves and see how it ends.",
         flags: &[
             FlagSpec {
                 long: "plain",
@@ -357,10 +357,10 @@ made opens them on another computer.\n\n\
 A password stays off the command line: give a file with --password-file (mode 0600), or use \
 what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path \
 of the file.\n\n\
-Without --set the backups of shop go into the set postgres-shop. A second database that would get \
-the same set on this computer (another host, another folder) is refused with code 64: give it a \
---set of its own. A sqlite file that sqlite3 finds damaged is stored, no older backup is removed \
-for it, and the command ends with code 1.",
+When --set is left out, the backups of the postgres database shop go into the set postgres-shop. A \
+second database that would get the same set on this computer (another host, another folder) is \
+refused with code 64: give it a --set of its own. When sqlite3 finds damage in a sqlite file, the \
+copy is stored, every older backup is kept, and the command ends with code 1.",
         flags: backup_flags![
             FlagSpec {
                 long: "host",
@@ -529,9 +529,8 @@ The backup is read and checked first (every chunk opened, the SHA-256 compared).
 checks out reaches a database.\n\n\
 An existing target stays as it is: a database or file that is there is refused with exit 73. To \
 restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes \
-into a new database or new file only. A log that lies beside a sqlite target (-wal, -shm, -journal) is \
-refused with 73 as well: stop the program and move the log away, or sqlite plays it into the \
-restored file. A database this command made is left as it is when the tool \
+into a new database or new file only. A log beside a sqlite target (-wal, -shm, -journal) is refused with 73 as well: stop the program and \
+move the log away, or sqlite plays it into the restored file. A database this command made is left as it is when the tool \
 fails, and the message says so.\n\n\
 Restoring needs the secret key, which belongs on the owner's computer and stays off the backup \
 host. A mysql dump of every database is restored with --one-database, so only the statements of \
