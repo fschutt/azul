@@ -42,12 +42,18 @@ def store_problems(meta):
     return found
 
 
-def icon_problems(folder):
+def icon_problems(folder, is_app=True):
     path = folder / "icon.svg"
     if not path.is_file():
         return ["icon.svg is missing"]
     if app_icons.VIEW_BOX not in path.read_text(encoding="utf-8"):
         return [f"icon.svg does not have {app_icons.VIEW_BOX}"]
+    if is_app:
+        picture = folder / "icon.png"
+        if not picture.is_file():
+            return ["icon.png is missing (python3 -I scripts/app_icons.py window)"]
+        if app_icons.drawn_from(picture.read_bytes()) != app_icons.svg_sha256(folder):
+            return ["icon.png is of another icon.svg (python3 -I scripts/app_icons.py window)"]
     return []
 
 
@@ -82,7 +88,7 @@ def problems(root=app_meta.ROOT):
             texts += app_meta.build_problems(meta)
         if meta.ships:
             texts += store_problems(meta)
-        texts += icon_problems(path.parent) + old_ids(path)
+        texts += icon_problems(path.parent, bool(meta.id)) + old_ids(path)
         found += [(rel, text) for text in texts]
     for name in LISTS:
         if (root / name).is_file():

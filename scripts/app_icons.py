@@ -8,17 +8,22 @@ the result is committed as `<dir>/icon.svg` next to the app's `app.toml` (doc/ap
     python3 -I scripts/app_icons.py svg [repo root]                 writes <dir>/icon.svg of every app from the drawing code
     python3 -I scripts/app_icons.py png <out dir> [sizes] [root]    reads <dir>/icon.svg, writes <out>/<slug>-<size>.png and
                                                                     <out>/index.html; sizes default to 1024,512,256,64,32,16
+    python3 -I scripts/app_icons.py window [package ...]            writes <dir>/icon.png, the picture a program carries for its windows
+                                                                    and the Dock when it runs without a package (committed)
     python3 -I scripts/app_icons.py build <out dir> [package ...]   every picture the packages of all systems need, drawn once
     python3 -I scripts/app_icons.py files <macos|windows|linux|android|ios> <package> <out dir>
                                                                     the icon files of one app for one system: AppIcon.icns, app.ico,
                                                                     share/icons/hicolor, the mipmaps, the AppIcon pictures
 
 A picture is drawn by the first of resvg, rsvg-convert, Chrome, Brave or Edge (headless) or Inkscape that runs; AZ_APP_ICONS names the
-folder of a `build` for a computer that has none. An icon that is missing or comes out empty ends the build. The renders are not committed.
+folder of a `build` for a computer that has none. An icon that is missing or comes out empty ends the build. The renders are not committed,
+but for icon.png: it says in itself which icon.svg it was drawn from, and app_meta_check.py refuses one of an older drawing.
 """
+import hashlib
 import math
 import os
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -1452,8 +1457,12 @@ def png_write(rows, alpha=True):
     if not alpha:
         rows = [b"".join(r[i:i + 3] for i in range(0, len(r), 4)) for r in rows]
     width = len(rows[0]) // (4 if alpha else 3)
+    lines, prev = [], bytes(len(rows[0]))
+    for r in rows:
+        lines.append(b"\2" + bytes((a - b) & 255 for a, b in zip(r, prev)))        # each row as the difference to the one above
+        prev = r
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, len(rows), 8, 6 if alpha else 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + r for r in rows), 9)) + chunk(b"IEND", b""))
+            + chunk(b"IDAT", zlib.compress(b"".join(lines), 9)) + chunk(b"IEND", b""))
 
 
 def is_blank(rows):
@@ -1692,6 +1701,33 @@ def build(out, packages, root):
         print(f"app_icons: {meta.package}: {len(ALL_JOBS)} pictures with {tool[0]}", flush=True)
 
 
+WINDOW_ICON = ("full", 256)
+DRAWN_FROM = b"icon.svg sha256"
+
+
+def svg_sha256(folder):
+    return hashlib.sha256((pathlib.Path(folder) / "icon.svg").read_bytes()).hexdigest()
+
+
+def drawn_from(png):
+    """The sha256 of the icon.svg an icon.png was drawn from, "" when it does not say."""
+    found = re.search(rb"tEXt" + re.escape(DRAWN_FROM) + rb"\0([0-9a-f]{64})", png)
+    return found.group(1).decode() if found else ""
+
+
+def write_window_icons(packages, root):
+    """<dir>/icon.png of every app: the picture, and a tEXt chunk that names the drawing it was made from."""
+    tool = rasterizer()
+    metas = [app_meta.of(p, root) for p in packages] if packages else [m for m in app_meta.load(root).values() if m.id]
+    for meta in metas:
+        rows = png_read(render(meta, [WINDOW_ICON], tool=tool)[WINDOW_ICON])[2]
+        png = png_write(rows)
+        body = b"tEXt" + DRAWN_FROM + b"\0" + svg_sha256(meta.path.parent).encode()
+        chunk = struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body))
+        (meta.path.parent / "icon.png").write_bytes(png[:33] + chunk + png[33:])      # behind IHDR
+        print(f"app_icons: {meta.dir}/icon.png with {tool[0]}", flush=True)
+
+
 def write_pngs(out, sizes, root):
     os.makedirs(out, exist_ok=True)
     tool, metas = rasterizer(), {m.slug: m for m in app_meta.load(root).values()}
@@ -1754,6 +1790,8 @@ def main(argv):
             write_pngs(os.path.abspath(argv[1]), sizes, os.path.abspath(argv[3]) if len(argv) > 3 else ROOT)
         elif len(argv) >= 2 and argv[0] == "build":
             build(os.path.abspath(argv[1]), argv[2:], ROOT)
+        elif len(argv) >= 1 and argv[0] == "window":
+            write_window_icons(argv[1:], ROOT)
         elif len(argv) == 4 and argv[0] == "files" and argv[1] in JOBS:
             write_files(argv[3], icon_files(app_meta.find(argv[2]), argv[1], os.environ.get("AZ_APP_ICONS") or None))
         else:

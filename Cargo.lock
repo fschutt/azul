@@ -855,6 +855,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-app-identity"
+version = "0.1.0"
+dependencies = [
+ "azul-dll",
+]
+
+[[package]]
 name = "azlin-appkit"
 version = "0.1.0"
 dependencies = [

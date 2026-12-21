@@ -95,7 +95,7 @@ class CheckTest(unittest.TestCase):
         root = pathlib.Path(d)
         for folder in ("apps/notes", "apps/maps"):
             (root / folder).mkdir(parents=True)
-            for name in ("app.toml", "icon.svg"):
+            for name in ("app.toml", "icon.svg", "icon.png"):
                 shutil.copy(ROOT / folder / name, root / folder / name)
         shutil.copy(ROOT / app_meta.COMMON, root / app_meta.COMMON)
         return root
@@ -119,6 +119,8 @@ class CheckTest(unittest.TestCase):
     def test_each_thing_that_is_wrong_is_named(self):
         cases = {
             "icon.svg is missing": lambda r: (r / "apps/notes/icon.svg").unlink(),
+            "icon.png is missing": lambda r: (r / "apps/notes/icon.png").unlink(),
+            "icon.png is of another icon.svg": lambda r: self.replace(r, "<defs>", "<defs><!-- a new drawing -->", "apps/notes/icon.svg"),
             "'com.azul.AzNotes' is not 'io.azlin.notes'": lambda r: self.replace(r, "io.azlin.notes", "com.azul.AzNotes"),
             "line 3: org.azul.AzMaps": lambda r: self.replace(r, "schema = 1", 'schema = "org.azul.AzMaps"', "apps/maps/app.toml"),
             "slug 'notes' is also used by apps/maps/app.toml": lambda r: self.replace(r, 'slug = "maps"', 'slug = "notes"', "apps/maps/app.toml"),
