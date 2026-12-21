@@ -73,6 +73,17 @@ pub const OPTION_NAVIGATION_PANE: AzString =
 pub const OPTION_NEWEST_FIRST: AzString = AzString::from_const_str("__azmail_option_newest_first");
 pub const OPTION_PLAIN_TEXT: AzString = AzString::from_const_str("__azmail_option_plain_text");
 pub const OPTION_RECENT_ONLY: AzString = AzString::from_const_str("__azmail_option_recent_only");
+pub const INFO_RESTORE_MAIL: AzString = AzString::from_const_str("__azmail_info_restore_mail");
+/// The n-th block of the Restore Mail page.
+pub fn held_pull(index: usize) -> AzString {
+    AzString::from(format!("__azmail_held_{index}"))
+}
+/// The Contacts place, its search field, and the n-th row.
+pub const CONTACTS: AzString = AzString::from_const_str("__azmail_contacts");
+pub const CONTACTS_SEARCH: AzString = AzString::from_const_str("__azmail_contacts_search");
+pub fn contact_row(index: usize) -> AzString {
+    AzString::from(format!("__azmail_contact_{index}"))
+}
 pub const OPTION_NOTIFY_CONTENT: AzString = AzString::from_const_str("__azmail_option_notify_content");
 /// The switch of the n-th account's notifications.
 pub fn option_notify(index: usize) -> AzString {

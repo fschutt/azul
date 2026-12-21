@@ -198,8 +198,41 @@ azmail-row-name-flagged = { $name }, flagged
 azmail-row-stamp = { $date }, { $time }
 azmail-bar-scope = Search this folder
 azmail-module-calendar-detail = Appointments live in AzCalendar.
-azmail-module-contacts-detail = The address book is not available in AzMail yet.
 azmail-module-tasks-detail = Tasks of this run are in the To-Do bar.
+azmail-contacts-search = Search contacts
+azmail-contacts-none = No contacts yet
+azmail-contacts-none-found = No contact found
+azmail-contacts-write = Write mail
+azmail-contacts-open = Open in contacts app
+azmail-contacts-not-opened = The contact could not be opened: { $why }
+azmail-contacts-not-read = { $count ->
+    [one] 1 contact file could not be read.
+   *[other] { $count } contact files could not be read.
+}
+azmail-contacts-more = { $count ->
+    [one] 1 more contact
+   *[other] { $count } more contacts
+}
+azmail-held-title = Restore Mail
+azmail-info-restore-mail-what = Bring back mail that was removed on the server.
+azmail-held-none = No removed mail.
+azmail-held-pull = { $folder }, { $date } ({ $count })
+azmail-held-restore = Restore
+azmail-held-restore-all = Restore All
+azmail-held-more = { $count } more
+azmail-held-back = { $count ->
+    [one] 1 message is back in { $folder }.
+   *[other] { $count } messages are back in { $folder }.
+}
+azmail-held-there = { $count ->
+    [one] 1 was there already.
+   *[other] { $count } were there already.
+}
+azmail-held-missing = { $count ->
+    [one] 1 was never downloaded whole.
+   *[other] { $count } were never downloaded whole.
+}
+azmail-held-failed = The removed mail could not be read or restored: { $why }
 azmail-select-item = Select an item to read
 azmail-select-item-detail = Click a message in the list to see it here.
 azmail-field-sent = Sent

@@ -23,6 +23,8 @@ serde_json = "1"
 # The PIM logic the Azlin apps share: address lines, search, initials, the task store the
 # To-Do bar shows (plain Rust, no new crates).
 azlin-pim = { path = "../../libs/pim" }
+# The address book's files and their search (the Contacts place shows what AzContacts keeps).
+azlin-contacts-core = { path = "../../libs/contacts-core" }
 # The Azlin apps' skeleton: switches, the data root, settings.json, the settings page, the
 # shortcut table, file jobs on a Thread.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }

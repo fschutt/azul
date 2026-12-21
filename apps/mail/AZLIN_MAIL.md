@@ -126,10 +126,10 @@ Send/Receive on a device:
    any folder is pulled: no hold, no download, no sentence. A message another program marked
    `\Deleted` and has not expunged is still in the drive too: its line stays (flagged, so the window
    shows no line that has it) until the mark goes or the message does.
-   To put a held message back by hand, open its file under `removed/` in a mail program and move
-   it into the folder; a window action that puts a whole pull back (it re-imports the lines of a
-   `removed/<folder>/<stamp>/index.jsonl`, whose `remote` names the objects they had) is not built
-   yet.
+   File > Info > Restore Mail lists what is held, one block for each Send/Receive and folder, and puts a
+   whole block or one message back (`held.rs`): the message is filed in its folder as mail written here,
+   its line leaves the `index.jsonl` of `removed/<folder>/<stamp>/` and the next Send/Receive puts it into
+   the drive again. A message the folder has already is not filed twice.
    The stamp is the clock of this computer, set against what else is known of the time (the one
    rule, `store::Clocks::hold_time`, that Delete in the Outbox follows too): a pull on a clock that
    is behind the last Send/Receive by more than a day, or ahead of the last Send/Receive and of the
