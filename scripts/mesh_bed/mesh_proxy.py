@@ -266,8 +266,12 @@ def t_push(rows):
         assert code == 0, out[-400:]
         when, odd = when_each(MAIN, f"mesh v{v}", NODES, 2 * poll + 20)
         took = log("n2", since, "taken from|did not come")
-        rows.add(f"a version made live on n1 alone is live on all (mode {how}{', the default' if how == 'staged' else ''}, poll-seconds {poll})", f"all three within {poll * 1.2 + 5:.0f} s",
-                 f"{when}{'; other pages seen: ' + ', '.join(odd) if odd else ''}{'; log of n2: ' + took.splitlines()[-1][:230] if took and when['n2'] is None else ''}", all(w is not None and w <= poll * 1.2 + 5 for w in when.values()) and not odd)
+        if how == "staged":
+            # deploy --proxy n1 on a staged site is a trial on one server: the others fetch the version and show nothing of it
+            rows.add("a version tried on one server (--proxy, mode staged) stays there", "n1 shows it, the others do not", f"{when}{'; n2: ' + took.splitlines()[-1][:200] if took else ''}", when["n1"] is not None and when["n2"] is None and when["n3"] is None)
+            continue
+        rows.add(f"a version given to n1 alone is live on all (mode {how}, poll-seconds {poll})", f"all three within {poll * 1.2 + 5:.0f} s",
+                 f"{when}{'; other pages seen: ' + ', '.join(odd) if odd else ''}", all(w is not None and w <= poll * 1.2 + 5 for w in when.values()) and not odd)
     v = next_version(MAIN)
     t0 = time.monotonic()
     box = {}
