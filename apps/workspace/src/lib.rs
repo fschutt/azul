@@ -52,6 +52,9 @@ mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_connect_signer_test.rs"]
 mod ws_connect_signer_test;
+#[cfg(test)]
+#[path = "jobs_finished_test.rs"]
+mod jobs_finished_test;
 mod ws_databases_real;
 mod ws_install_real;
 mod ws_mesh_real;
@@ -526,7 +529,7 @@ pub(crate) extern "C" fn on_progress(
     let m = &mut *guard;
     match progress {
         Progress::Started { key } => {
-            if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
+            if wizard::installs(&m.wizard) {
                 wizard::started(&mut m.wizard, &key);
             } else {
                 apps::started(m, &key);
@@ -575,28 +578,44 @@ pub(crate) extern "C" fn on_progress(
             m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::RanManager { command, result } => wizard::ran_manager(&mut m.wizard, &command, &result),
-        Progress::Finished { kind } => {
-            match kind {
-                JobKind::Requests => {
-                    m.polling = false;
-                    return Update::DoNothing;
-                }
-                JobKind::Background => return Update::DoNothing,
-                JobKind::Work => {}
-            }
-            m.busy = false;
-            if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
-                wizard::finished(&mut m.wizard);
-                // the Overview's card goes and Updates lists the new apps
-                m.busy = true;
-                m.load_apps(&mut info, &data_ref);
-            }
-            if m.checking {
-                apps::check_finished(m);
-            }
-        }
+        Progress::Finished { kind } => match job_finished(m, kind) {
+            After::Nothing => return Update::DoNothing,
+            After::Redraw => {}
+            After::Load => m.load_apps(&mut info, &data_ref),
+        },
     }
     Update::RefreshDom
+}
+
+/// What the window does after a job ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    Nothing,
+    Redraw,
+    /// The installed apps are read again: the Overview's card goes and Updates lists the new apps. That job runs beside the
+    /// others, so no button waits for it.
+    Load,
+}
+
+/// A job of this kind ended. Work gives the buttons back that waited for it; the others held none.
+fn job_finished(m: &mut Manager, kind: JobKind) -> After {
+    match kind {
+        JobKind::Requests => {
+            m.polling = false;
+            return After::Nothing;
+        }
+        JobKind::Background => return After::Nothing,
+        JobKind::Work => {}
+    }
+    m.busy = false;
+    let installed = wizard::installs(&m.wizard);
+    if installed {
+        wizard::finished(&mut m.wizard);
+    }
+    if m.checking {
+        apps::check_finished(m);
+    }
+    if installed { After::Load } else { After::Redraw }
 }
 
 /// Every few seconds: the apps' "Update now" requests; with auto-update on for any app, every
