@@ -304,8 +304,8 @@ fn a_device_that_is_no_longer_listed_is_not_expected_and_a_connected_one_stays()
     assert_eq!(links.devices_of("a").into_iter().collect::<Vec<_>>(), vec!["d2"], "the service forgot it, the connection is there");
     assert_eq!(links.connected(2, "n3", NOW + 2), Arrived::Chat(String::from("b")), "still listed for b, and only for b");
     assert_eq!(links.devices_of("a").len(), 1);
-    links.listed("b", &[], NOW + SEEN_FOR_MS);
-    assert!(links.seen.is_empty());
+    links.listed("b", &[], NOW + 3);
+    assert_eq!(links.devices_of("b").into_iter().collect::<Vec<_>>(), vec!["d3"], "connected is connected, whatever the service lists");
 }
 
 #[test]
