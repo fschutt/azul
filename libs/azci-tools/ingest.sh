@@ -857,7 +857,7 @@ for t in spec["tools"]:
             make, smoke = build_tree, smoke_file
         elif sysroot_row(t):
             make, smoke = build_sysroot, smoke_sysroot
-        elif "manifest" in t:
+        elif "archive" in t:
             make, smoke = build_webc, smoke_file
         elif "crate" in t:
             make, smoke = build, smoke_build
