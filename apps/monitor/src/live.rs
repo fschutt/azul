@@ -235,17 +235,23 @@ impl Source for LiveMachine {
 
     fn end(&mut self, pid: u32, force: bool) -> Result<Text, Text> {
         let target = Pid::from_u32(pid);
+        let started = |system: &System| system.process(target).map(sysinfo::Process::start_time);
+        let meant = started(&self.system);
         // That one process again: a process that quit meanwhile is gone.
         self.system
             .refresh_processes(ProcessesToUpdate::Some(&[target]), true);
-        let Some(process) = self.system.process(target) else {
+        // The id may be another process' by now (a paused monitor shows old rows): that one was not meant.
+        let same = meant.is_none() || started(&self.system) == meant;
+        let Some(process) = self.system.process(target).filter(|_| same) else {
             return Err(Phrase::new("azmonitor-no-process").arg("pid", pid).into());
         };
         let name = process.name().to_string_lossy().into_owned();
         let signal = if force { Signal::Kill } else { Signal::Term };
-        // A platform without SIGTERM (Windows) can only kill.
-        let sent = process.kill_with(signal).or_else(|| Some(process.kill()));
-        end_outcome(&name, pid, force, sent)
+        match process.kill_with(signal) {
+            Some(sent) => end_outcome(&name, pid, force, Some(sent)),
+            // A platform without SIGTERM (Windows) can only kill, and that is what is said.
+            None => end_outcome(&name, pid, true, Some(process.kill())),
+        }
     }
 }
 

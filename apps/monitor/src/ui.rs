@@ -164,8 +164,15 @@ pub fn process_page(s: &Monitor, app: &RefAny) -> Dom {
         .with_child(actions)
 }
 
-/// The empty state until the first reading.
+/// The empty state until the first reading, or why none will come.
 pub fn waiting(s: &Monitor) -> Dom {
+    if let Some(why) = &s.failure {
+        return ShellEmptyState::create(t("azmonitor-cannot-read"))
+            .with_icon("error_outline")
+            .with_detail(why.as_str())
+            .dom()
+            .with_id(ids::WAITING);
+    }
     let source = t(if s.sample {
         "azmonitor-waiting-sample"
     } else {
@@ -257,11 +264,10 @@ extern "C" fn on_end_clicked(mut app: RefAny, _info: CallbackInfo) -> Update {
     let Some(mut s) = app.downcast_mut::<Monitor>() else {
         return Update::DoNothing;
     };
-    if ask_to_end(&mut s) {
-        Update::RefreshDom
-    } else {
-        Update::DoNothing
-    }
+    // The process may have ended or been filtered out since the page was built: the button is built again,
+    // disabled then.
+    ask_to_end(&mut s);
+    Update::RefreshDom
 }
 
 // ==== The end-process question ====
@@ -932,7 +938,7 @@ extern "C" fn on_export(mut app: RefAny, mut info: CallbackInfo) -> Update {
     let reply_to = app.clone();
     let Some((kit_ref, csv)) = app
         .downcast_ref::<Monitor>()
-        .map(|s| (s.kit.clone(), s.model.history_csv(s.seconds_per_reading())))
+        .map(|s| (s.kit.clone(), s.model.history_csv()))
     else {
         return Update::DoNothing;
     };

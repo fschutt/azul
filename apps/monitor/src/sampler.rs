@@ -122,6 +122,8 @@ pub fn due(since_ms: u64, interval_ms: u64, urgent: bool) -> bool {
 pub struct Reading {
     /// Taken by the window's write-back.
     pub snapshot: Option<Snapshot>,
+    /// Why this computer cannot be read (no reading will come).
+    pub failure: Option<String>,
 }
 
 /// What the sampler thread is handed.
@@ -151,8 +153,14 @@ pub extern "C" fn sampler_thread(
     } else {
         match LiveMachine::new() {
             Ok(machine) => Box::new(machine),
-            // A computer that sysinfo cannot read gives no readings (the window stays empty).
-            Err(_) => return,
+            // A computer that sysinfo cannot read gives no readings: the window says why.
+            Err(why) => {
+                let _delivered = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
+                    on_reading,
+                    RefAny::new(Reading { snapshot: None, failure: Some(why.to_string()) }),
+                )));
+                return;
+            }
         }
     };
     let mut previous: Option<Instant> = None;
@@ -187,6 +195,7 @@ pub extern "C" fn sampler_thread(
                 on_reading,
                 RefAny::new(Reading {
                     snapshot: Some(snapshot),
+                    failure: None,
                 }),
             )));
             if !delivered {

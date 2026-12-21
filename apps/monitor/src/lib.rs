@@ -157,7 +157,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
 
 /// The keyboard shortcuts the settings page lists: the groups and what the keys do are keys of
 /// AzMonitor's words.
-pub const SHORTCUTS: [Shortcut; 8] = [
+pub const SHORTCUTS: [Shortcut; 9] = [
     Shortcut::new(
         "azmonitor-tab-processes",
         "Up  Down",
@@ -182,6 +182,11 @@ pub const SHORTCUTS: [Shortcut; 8] = [
         "azmonitor-tab-processes",
         "Delete",
         "azmonitor-shortcut-end",
+    ),
+    Shortcut::new(
+        "azmonitor-tab-processes",
+        "Mod+F",
+        "azmonitor-filter-processes",
     ),
     Shortcut::new(
         "azmonitor-tab-processes",
@@ -311,6 +316,14 @@ pub struct Confirm {
     pub other_user: bool,
 }
 
+impl Confirm {
+    /// Whether the process it asks about is gone from the latest reading (its id may be another's by now).
+    #[must_use]
+    pub fn outlived(&self, model: &Model) -> bool {
+        model.row_of(self.pid).map_or(true, |row| row.name != self.name)
+    }
+}
+
 /// The app's state.
 pub struct Monitor {
     /// The appkit kit (settings, data root, the settings page's state).
@@ -340,6 +353,8 @@ pub struct Monitor {
     pub window: (f32, f32),
     /// The end-process question, while it is open.
     pub confirm: Option<Confirm>,
+    /// Why this computer cannot be read, when it cannot.
+    pub failure: Option<String>,
     /// How many times `layout()` ran (the scripts check a tick runs none).
     pub layouts: u64,
     /// The app's own last word for the status bar (an export), "" = none.
@@ -393,6 +408,7 @@ impl Monitor {
             interval_ms,
             window: args.size.unwrap_or((1200.0, 780.0)),
             confirm: None,
+            failure: None,
             layouts: 0,
             notice: String::new(),
             clock: std::time::Instant::now(),
@@ -469,17 +485,6 @@ impl Monitor {
             .unwrap_or(0.0)
             .max(self.model.net_out.max().unwrap_or(0.0));
         self.net_top = graph::next_top(self.net_top, peak, RATE_FLOOR);
-    }
-
-    /// The update speed in seconds (a paused monitor counts one second).
-    #[must_use]
-    #[allow(clippy::cast_precision_loss)] // a few thousand ms
-    pub fn seconds_per_reading(&self) -> f64 {
-        if self.interval_ms == 0 {
-            1.0
-        } else {
-            self.interval_ms as f64 / 1000.0
-        }
     }
 
     /// What the status bar says last: the sampler's latest notice, else
@@ -569,10 +574,19 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
 /// the status labels are rewritten, the graphs' scroll takes the reading's
 /// pace; the page is built only for the first reading.
 pub extern "C" fn on_reading(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(snapshot) = msg
+    let Some((snapshot, failure)) = msg
         .downcast_mut::<Reading>()
-        .and_then(|mut r| r.snapshot.take())
+        .map(|mut r| (r.snapshot.take(), r.failure.take()))
     else {
+        return Update::DoNothing;
+    };
+    if failure.is_some() {
+        if let Some(mut s) = app.downcast_mut::<Monitor>() {
+            s.failure = failure;
+        }
+        return Update::RefreshDom;
+    }
+    let Some(snapshot) = snapshot else {
         return Update::DoNothing;
     };
     let handle = app.clone();
@@ -590,6 +604,11 @@ pub extern "C" fn on_reading(mut app: RefAny, mut msg: RefAny, mut info: Callbac
         }
         s.model.apply(snapshot);
         s.note_reading(std::time::Instant::now());
+        // The process of the open question ended meanwhile: the question goes, and says why.
+        let outlived = s.confirm.take_if(|question| question.outlived(&s.model));
+        if let Some(question) = &outlived {
+            s.notice = t_args("azmonitor-no-process", &[("pid", Arg::from(question.pid))]);
+        }
         // The table's view stays as the table shows it: the build this
         // reading asks for (none while the hand is on the table) carries it
         // over to the new rows (`table::sync`).
@@ -607,7 +626,8 @@ pub extern "C" fn on_reading(mut app: RefAny, mut msg: RefAny, mut info: Callbac
             println!("AZMON_TOP {} {}", top.pid, top.name);
         }
         let settings = kit::settings_open(&s.kit);
-        let plan = ticks::plan(first, s.screen, settings, hands_on);
+        let mut plan = ticks::plan(first, s.screen, settings, hands_on);
+        plan.refresh_dom |= outlived.is_some();
         ensure_frames(&handle, s, &mut info);
         (plan, ui::status_labels(s))
     };
@@ -835,9 +855,16 @@ fn focus_in_page(info: &CallbackInfo) -> bool {
         .is_some_and(|n| n.dom == DomId { inner: 0 })
 }
 
+/// Whether `key` asks to end the selected process: Delete, and on a Mac the key that is called
+/// Delete there (a MacBook has no other).
+#[must_use]
+pub fn ends_a_process(key: VirtualKeyCode, mac: bool) -> bool {
+    key == VirtualKeyCode::Delete || (mac && key == VirtualKeyCode::Back)
+}
+
 /// The kit's keys (Mod+, settings, F1 shortcuts, Escape), then the app's:
-/// Delete asks to end the selected process, F5 reads now, Escape closes the
-/// question.
+/// Delete asks to end the selected process, Mod+F goes to the filter, F5
+/// reads now, Escape closes the question.
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(kit_ref) = data.downcast_ref::<Monitor>().map(|s| s.kit.clone()) else {
         return Update::DoNothing;
@@ -859,8 +886,19 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if let Some(update) = kit::handle_key(&kit_ref, &mut info) {
         return update;
     }
+    let modifiers = info.get_key_modifiers();
     match key {
-        Some(VirtualKeyCode::Delete) if !asking && !focus_in_page(&info) => {
+        Some(VirtualKeyCode::F) if !asking && modifiers.primary_down() && !modifiers.shift && !modifiers.alt => {
+            // The filter is on the Processes tab only: elsewhere the key does nothing.
+            let dom = DomId { inner: 0 };
+            let raw = info.get_node_id_by_id_attribute(dom, ids::FILTER).into_raw();
+            if raw != 0 {
+                info.set_focus_to_node(dom, NodeId { inner: raw - 1 });
+                info.prevent_default();
+            }
+            Update::DoNothing
+        }
+        Some(key) if !asking && ends_a_process(key, cfg!(target_os = "macos")) && !focus_in_page(&info) => {
             let Some(mut s) = data.downcast_mut::<Monitor>() else {
                 return Update::DoNothing;
             };
@@ -880,6 +918,10 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         _ => Update::DoNothing,
     }
 }
+
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod key_and_question_tests;
 
 #[cfg(test)]
 mod tests {

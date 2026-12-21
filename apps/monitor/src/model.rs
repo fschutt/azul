@@ -3,7 +3,7 @@
 //! readings so far ([`Model`]): the history of every measure, the process
 //! rows in the sort order, the filter, the selected process.
 //!
-//! Pure Rust, no azul types: the sampler (live or sample) fills snapshots,
+//! Pure Rust, no azul types but its number format: the sampler (live or sample) fills snapshots,
 //! the UI reads the model. Every number a reading carries is what the OS
 //! counted SINCE THE PREVIOUS READING (bytes read, bytes received); the
 //! model turns them into rates with the reading's `elapsed_ms`, so a late
@@ -16,6 +16,7 @@
 
 use std::{cmp::Ordering, collections::HashMap};
 
+use azul::widgets::{MoneyCurrency, MoneyInput, MoneyLocale};
 use azul_appkit::phrase::Text;
 
 use crate::history::History;
@@ -153,18 +154,23 @@ pub fn format_uptime(seconds: u64) -> String {
     }
 }
 
-/// `n` with a comma between every three digits: "1,234,567".
+/// How the language of the window writes a number: "1,234.5" in English, "1.234,5" in German (where
+/// "1,234 K" would be a little more than one).
+#[must_use]
+pub fn number_marks() -> MoneyLocale {
+    MoneyLocale::from_tag(azul_appkit::l10n::locale().as_str())
+}
+
+/// `n` with the language's mark between every three digits: "1,234,567".
 #[must_use]
 pub fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    MoneyInput::format_amount(
+        i64::try_from(n).unwrap_or(i64::MAX),
+        MoneyCurrency::create("", "", 0),
+        number_marks(),
+    )
+    .as_str()
+    .to_string()
 }
 
 /// Memory as the old Task Manager wrote it: kilobytes, grouped ("12,345 K").
@@ -566,6 +572,8 @@ pub struct Model {
     pub net_in: History,
     /// Network out, bytes per second.
     pub net_out: History,
+    /// The milliseconds each reading came after the one before it.
+    gaps: History,
     /// The latest machine-wide figures.
     pub summary: Summary,
     /// Every process of the latest reading, in the sort order.
@@ -605,6 +613,7 @@ impl Model {
             disk_write: History::new(CHART_READINGS),
             net_in: History::new(CHART_READINGS),
             net_out: History::new(CHART_READINGS),
+            gaps: History::new(CHART_READINGS),
             summary: Summary::default(),
             rows: Vec::new(),
             shown: Vec::new(),
@@ -620,6 +629,7 @@ impl Model {
     /// Takes a reading: the histories grow by one, the rows are the
     /// reading's processes in the sort order, the filter applies, and the
     /// selection stays on its process while it lives.
+    #[allow(clippy::cast_precision_loss)] // a gap in ms far below 2^52
     pub fn apply(&mut self, snapshot: Snapshot) {
         let s = snapshot;
         let disk_read_rate = per_second(s.disk_read, s.elapsed_ms);
@@ -640,6 +650,7 @@ impl Model {
         self.disk_write.push(disk_write_rate);
         self.net_in.push(net_in_rate);
         self.net_out.push(net_out_rate);
+        self.gaps.push(s.elapsed_ms as f64);
 
         let cores = s.cores.len();
         self.rows = s
@@ -796,12 +807,13 @@ impl Model {
     }
 
     /// The histories as CSV, oldest reading first: one row per reading,
-    /// `seconds_ago` counted back from the newest (0), then the CPU and
-    /// memory in percent and the four rates in bytes per second. What
-    /// "Export the last minute" writes into the data tree.
+    /// `seconds_ago` counted back from the newest (0) by the time that really
+    /// passed between them (the update speed may have changed, or the
+    /// monitor been paused), then the CPU and memory in percent and the four
+    /// rates in bytes per second. What "Export the last minute" writes into
+    /// the data tree.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // reading counts far below 2^52
-    pub fn history_csv(&self, seconds_per_reading: f64) -> String {
+    pub fn history_csv(&self) -> String {
         let columns = [
             self.cpu.to_vec(),
             self.memory.to_vec(),
@@ -811,11 +823,12 @@ impl Model {
             self.net_out.to_vec(),
         ];
         let rows = columns.iter().map(Vec::len).min().unwrap_or(0);
+        let gaps = self.gaps.to_vec();
         let mut csv = String::with_capacity(HISTORY_CSV_HEADER.len() + 1 + rows * 48);
         csv.push_str(HISTORY_CSV_HEADER);
         csv.push('\n');
         for i in 0..rows {
-            let ago = (rows - 1 - i) as f64 * seconds_per_reading;
+            let ago = gaps.iter().skip(i + 1).sum::<f64>() / 1000.0;
             let ago = if ago.fract() == 0.0 {
                 format!("{ago:.0}")
             } else {
@@ -840,6 +853,10 @@ impl Model {
 pub const HISTORY_CSV_HEADER: &str =
     "seconds_ago,cpu_percent,memory_percent,disk_read_bytes_per_s,\
      disk_write_bytes_per_s,net_in_bytes_per_s,net_out_bytes_per_s";
+
+#[cfg(test)]
+#[path = "model_test.rs"]
+mod number_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1395,7 +1412,7 @@ mod tests {
     #[test]
     fn the_history_exports_as_csv_oldest_first() {
         let mut m = Model::new();
-        assert_eq!(m.history_csv(1.0), format!("{HISTORY_CSV_HEADER}\n"));
+        assert_eq!(m.history_csv(), format!("{HISTORY_CSV_HEADER}\n"));
         let mut a = reading(1000, vec![]);
         a.cpu = 10.0;
         a.disk_read = 1024;
@@ -1404,11 +1421,11 @@ mod tests {
         b.cpu = 20.5;
         b.net_sent = 100;
         m.apply(b);
-        let csv = m.history_csv(1.0);
+        let csv = m.history_csv();
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], HISTORY_CSV_HEADER);
-        assert_eq!(lines[1], "1,10.0,25.0,1024,0,0,0");
+        assert_eq!(lines[1], "0.5,10.0,25.0,1024,0,0,0");
         assert_eq!(lines[2], "0,20.5,25.0,0,0,0,200");
         assert!(csv.ends_with('\n'));
     }
@@ -1419,7 +1436,7 @@ mod tests {
         for _ in 0..3 {
             m.apply(reading(2000, vec![]));
         }
-        let csv = m.history_csv(2.0);
+        let csv = m.history_csv();
         let ages: Vec<&str> = csv
             .lines()
             .skip(1)

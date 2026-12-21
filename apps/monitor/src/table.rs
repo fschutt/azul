@@ -53,7 +53,7 @@ use azul::{
 
 use crate::{
     ids,
-    model::{format_cpu_column, format_k, Column, Model, ProcRow, SortKey, COLUMNS},
+    model::{format_cpu_column, format_k, number_marks, Column, Model, ProcRow, SortKey, COLUMNS},
     ticks::LiveView,
     Monitor,
 };
@@ -86,7 +86,11 @@ pub fn hands_on(view: &DataTableView, since_ms: Option<u64>) -> bool {
 /// `bytes` as a file manager writes it ("212 MB"): azul's one formatter.
 #[must_use]
 pub fn format_bytes(bytes: u64) -> String {
-    DiskSpace::format_bytes(bytes).as_str().to_string()
+    let said = DiskSpace::format_bytes(bytes).as_str().to_string();
+    match char::from_u32(number_marks().decimal_separator) {
+        Some(mark) if mark != '.' => said.replace('.', &mark.to_string()),
+        _ => said,
+    }
 }
 
 /// A rate in bytes per second ("4.1 MB/s").
