@@ -157,6 +157,7 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
         .filter(|account| !view(&crate::announce::setting(&account.id), true))
         .map(|account| account.id.clone())
         .collect();
+    s.app_ids = crate::ui_migrate::app_ids_setting(settings);
     s.migration_method = crate::ui_migrate::method_setting(settings.get(crate::ui_migrate::SET_MIGRATION_METHOD));
     s.window = window_setting(
         view(SET_RECENT_ONLY, true),

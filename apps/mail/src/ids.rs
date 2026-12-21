@@ -115,6 +115,8 @@ pub fn chip(category: crate::categories::Category) -> AzString {
 pub const MIGRATE_FROM: AzString = AzString::from_const_str("__azmail_migrate_from");
 /// The drop-down of the new account.
 pub const MIGRATE_TO: AzString = AzString::from_const_str("__azmail_migrate_to");
+/// The person's own OAuth app ID.
+pub const MIGRATE_APP_ID: AzString = AzString::from_const_str("__azmail_migrate_app_id");
 /// The "Start moving" button.
 pub const MIGRATE_START: AzString = AzString::from_const_str("__azmail_migrate_start");
 /// The "Stop" button.

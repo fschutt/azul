@@ -448,16 +448,49 @@ pub fn read_server_settings(
     endpoint_override: Option<&str>,
     transport: Box<dyn Transport>,
 ) -> Result<Option<crate::server_settings::ServerSettings>, String> {
+    read_settings_file(session, endpoint_override, transport, crate::server_settings::SETTINGS_FILE)?
+        .map(|bytes| crate::server_settings::ServerSettings::parse(&bytes))
+        .transpose()
+}
+
+/// The folder of the drive's settings files for mail, and the most bytes of one that are read.
+const SETTINGS_DIR: &str = ".azlin/mail/settings/";
+const SETTINGS_MAX_BYTES: u64 = 64 * 1024;
+
+/// One of the drive's settings files for mail (`server.json`, an OAuth app's `google.json` or
+/// `microsoft.json`), read from the bucket as it is stored: plain JSON without a secret. `Ok(None)`: the
+/// drive has none.
+///
+/// # Errors
+///
+/// The reason in plain words; a `file` outside the settings folder is refused.
+pub fn read_settings_file(
+    session: &AzlinSession,
+    endpoint_override: Option<&str>,
+    transport: Box<dyn Transport>,
+    file: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let named = file
+        .strip_prefix(SETTINGS_DIR)
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+    if !named {
+        return Err(format!("{file} is no settings file for mail"));
+    }
     #[cfg(feature = "encryption")]
     {
         let bucket = session
             .open_bucket(endpoint_override, transport)
             .map_err(|e| e.to_string())?;
-        crate::server_settings::read(bucket.bytes().as_ref())
+        let limit = azul_storage::Limit::new("a settings file for mail", SETTINGS_MAX_BYTES);
+        match bucket.bytes().get_limited(file, limit) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(DriveError::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
     #[cfg(not(feature = "encryption"))]
     {
-        let _ = (session, endpoint_override, transport);
+        let _ = (session, endpoint_override, transport, SETTINGS_MAX_BYTES);
         Ok(None)
     }
 }
