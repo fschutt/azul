@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 288] = [
+pub(crate) static SCENES: [&str; 300] = [
     "overview",
     "servers",
     "server-detail",
@@ -331,6 +331,18 @@ pub(crate) static SCENES: [&str; 288] = [
     "databases-one",
     "databases",
     "databases-two",
+    "first-start",
+    "fleet-empty",
+    "fleet",
+    "fleet-keys",
+    "fleet-canary",
+    "fleet-done",
+    "fleet-back",
+    "fleet-failed",
+    "fleet-app-first",
+    "file",
+    "file-pushed",
+    "file-changed",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -401,6 +413,8 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.mail_test = None;
     ws.cert_asked.clear();
     ws.versions.clear();
+    ws.fleet_ui = crate::ws_fleet::FleetUi::default();
+    ws.file_ui = crate::ws_openfile::FileUi::default();
     ws.releases = crate::ws::Releases::default();
     ws.versions_at = 0;
     ws.sync = crate::ws_sync::SyncState::default();
@@ -1256,6 +1270,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "login-signed-in" => login_signed_in_scene(ws),
         "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),
         "databases-empty" | "databases-add" | "databases-one" | "databases" | "databases-two" => databases_scene(ws, name),
+        name if crate::ws_e2e_fleet::is_scene(name) => crate::ws_e2e_fleet::scene(ws, name),
         "empty" => {
             reset(ws, Workspace::default());
             ws.workspace.onboarding.finished = true;

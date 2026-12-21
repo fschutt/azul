@@ -1,0 +1,203 @@
+[
+  {
+    "name": "azworkspace_phone_page_file",
+    "description": "Open .sdt file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "file"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "page-file"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-path"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-version"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-publisher"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-size"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-runner"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-database"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-server-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-server-1"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A .sdt file opened from where it lies: what it is, what it needs, where it goes"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-file-push",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-file-push"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 5000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-file-server-0"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Push was pressed: the page is live on both servers"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "file-changed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-file-changed"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-file-again"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The file changed on the disk: the page says there is a new version"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

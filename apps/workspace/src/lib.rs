@@ -66,6 +66,7 @@ mod ws_drive_ui;
 mod ws_e2e;
 mod ws_e2e_drive;
 mod ws_e2e_buy;
+mod ws_e2e_fleet;
 mod ws_e2e_groups;
 mod ws_e2e_pages;
 mod ws_e2e_mail;

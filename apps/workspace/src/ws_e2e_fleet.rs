@@ -1,0 +1,129 @@
+//! The scenes of the updates of the servers, of "Open .sdt file", and of the start with nothing at all: an owner who has just
+//! made the account, with no server, no domain and no person. The machines are the stand-ins of the core crate; every scene is
+//! reached with the acts of the buttons, and what a scene shows is what the window did with them.
+
+use std::sync::Arc;
+
+use azworkspace_core::{admin_model::Workspace, fleet::Step, fleet_fake::FakeFleet, page_file::OnDisk, pages_backend_fake::FakePages, words::Words};
+
+use crate::{
+    ws::{Sheet, Ws},
+    ws_actions::{reduce, Act, Effect},
+    ws_e2e::reset,
+    ws_fleet::FleetAct,
+    ws_openfile::FileAct,
+};
+
+/// The scenes this file makes.
+const SCENES: [&str; 12] = [
+    "first-start",
+    "fleet-empty",
+    "fleet",
+    "fleet-keys",
+    "fleet-canary",
+    "fleet-done",
+    "fleet-back",
+    "fleet-failed",
+    "fleet-app-first",
+    "file",
+    "file-pushed",
+    "file-changed",
+];
+
+/// Whether `name` is one of them.
+pub(crate) fn is_scene(name: &str) -> bool {
+    SCENES.contains(&name)
+}
+
+const FOLDER: &str = "/home/felix/azproxy-vps/home";
+const FILE: &str = "/home/felix/sites/wordpress.sdt";
+
+/// Presses a button and does its work at once, with everything that follows from it.
+fn press(ws: &mut Ws, act: Act) {
+    let mut jobs: Vec<_> = reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).collect();
+    let limits = ws.limits.clone();
+    while let Some(job) = jobs.pop() {
+        let mut said = Vec::new();
+        let last = crate::ws_jobs::run_with(job, &limits, &mut |one| said.push(one));
+        said.push(last);
+        for one in said {
+            jobs.extend(crate::ws_jobs::apply(ws, one).jobs);
+        }
+    }
+    ws.running = 0;
+    ws.busy = None;
+}
+
+/// The window on the imported network `mesh`, whose servers are `fleet`.
+fn imported(ws: &mut Ws, fleet: FakeFleet) {
+    reset(ws, Workspace::default());
+    ws.workspace.onboarding.finished = true;
+    ws.services.backends.fleet = Arc::new(fleet);
+    crate::ws_host_fleet::open(ws);
+    press(ws, Act::Fleet(FleetAct::Import(FOLDER.to_string())));
+}
+
+/// Puts the scene `name` into the window.
+pub(crate) fn scene(ws: &mut Ws, name: &str) {
+    match name {
+        "first-start" => reset(ws, Workspace::default()),
+        "fleet-empty" => {
+            reset(ws, Workspace::default());
+            ws.workspace.onboarding.finished = true;
+            crate::ws_host_fleet::open(ws);
+        }
+        "fleet-keys" => imported(ws, FakeFleet::new()),
+        "fleet" => {
+            imported(ws, FakeFleet::new());
+            press(ws, Act::CloseSheet);
+            ws.notice = None;
+        }
+        "fleet-canary" => {
+            scene(ws, "fleet");
+            let network = ws.workspace.networks.list[0].id.clone();
+            let steps = [("vps1".to_string(), Step::Watching)].into();
+            ws.fleet_ui.run = Some(crate::ws_fleet::Run { network, back: false, running: true, steps });
+            ws.running = 1;
+        }
+        "fleet-done" | "fleet-back" => {
+            scene(ws, "fleet");
+            press(ws, Act::Fleet(FleetAct::Update(None)));
+            if name == "fleet-back" {
+                let network = ws.workspace.networks.list[0].id.clone();
+                press(ws, Act::Fleet(FleetAct::AskBack(network)));
+            }
+        }
+        "fleet-failed" => {
+            imported(ws, FakeFleet::new().breaking("vps2"));
+            press(ws, Act::CloseSheet);
+            press(ws, Act::Fleet(FleetAct::Update(None)));
+        }
+        "fleet-app-first" => {
+            imported(ws, FakeFleet::new().needing_newer());
+            press(ws, Act::CloseSheet);
+            ws.notice = None;
+        }
+        "file" | "file-pushed" | "file-changed" => {
+            scene(ws, "fleet");
+            ws.services.backends.pages = Arc::new(FakePages::new(azul_appkit::update::unix_now()));
+            press(ws, Act::File(FileAct::Open(FILE.to_string())));
+            if name != "file" {
+                press(ws, Act::File(FileAct::Push));
+            }
+            if name == "file-changed" {
+                press(ws, Act::CloseSheet);
+                ws.notice = None;
+                let id = ws.workspace.page_of_file(FILE).map(|page| page.id.clone()).unwrap_or_default();
+                ws.file_ui.disk.insert(id.clone(), OnDisk::Changed);
+                if ws.phone {
+                    ws.sheet = Sheet::Pages(crate::ws_pages::PageSheet::Page { id });
+                }
+            }
+        }
+        _ => ws.notice = Some(Words::new("azworkspace-ask-other")),
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_e2e_fleet_test.rs"]
+mod ws_e2e_fleet_test;
