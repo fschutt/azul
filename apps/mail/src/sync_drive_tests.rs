@@ -130,6 +130,9 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
         store_first: false,
         categorize: false,
         tls_memory: azmail_core::tls::TlsMemory::new(),
+        app_folders: Vec::new(),
+        app_ids: crate::migrate::AppIds::default(),
+        read_apps: false,
     };
     (job, AzlinSession::with_token(DRIVE, "dt_f.6.older"))
 }

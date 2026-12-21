@@ -306,6 +306,8 @@ pub(crate) struct CalState {
     /// The event the last delete took (or the series before an occurrence was skipped): Undo puts
     /// it back.
     pub(crate) undo: Option<Event>,
+    /// The notice the undo belongs to: another notice offers none ([`CalState::undo_offered`]).
+    pub(crate) undo_says: azul_appkit::l10n::Text,
     /// The language of the words (`--language`, else Options', else the system's).
     pub(crate) language: LanguagePref,
     pub(crate) ribbon_tab: usize,
@@ -412,6 +414,8 @@ pub(crate) struct CalState {
     pub(crate) reminded: BTreeSet<(String, NaiveDate)>,
     /// The reminder shown now.
     pub(crate) reminder: Option<(String, NaiveDate)>,
+    /// Reminders that came due while another one was shown: each is shown once that one is dismissed.
+    pub(crate) reminders_waiting: VecDeque<(String, NaiveDate)>,
 }
 
 pub(crate) fn root_dom() -> DomId {
@@ -454,6 +458,11 @@ impl CalState {
             .find(|c| !self.hidden.contains(&c.id))
             .map(|c| c.id.clone())
             .unwrap_or_default()
+    }
+
+    /// Whether the notice shown is the one of the last delete, which Undo takes back.
+    pub(crate) fn undo_offered(&self) -> bool {
+        self.undo.is_some() && !self.notice.is_empty() && self.notice == self.undo_says
     }
 
     pub(crate) fn event_index(&self, id: &str) -> Option<usize> {
@@ -891,6 +900,11 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
                 info.prevent_default();
                 Update::RefreshDom
             }
+            // The last delete comes back while its notice offers it (else the key is a text field's).
+            VirtualKeyCode::Z if !m.shift && data.downcast_ref::<CalState>().is_some_and(|s| s.undo_offered()) => {
+                info.prevent_default();
+                chrome::on_undo(data, info)
+            }
             VirtualKeyCode::P => {
                 let Some(mut s) = data.downcast_mut::<CalState>() else {
                     return Update::DoNothing;
@@ -941,26 +955,50 @@ extern "C" fn on_app_mounted(mut data: RefAny, mut info: CallbackInfo) -> Update
 
 // ==== Reminders ====
 
-/// Looks for due reminders: the first one is shown (an info bar over the view), every due one
-/// is marked shown.
+/// The next reminder to show: one whose event is still there. The others are dropped.
+fn next_reminder(
+    waiting: &mut VecDeque<(String, NaiveDate)>,
+    is_there: impl Fn(&str) -> bool,
+) -> Option<(String, NaiveDate)> {
+    while let Some(next) = waiting.pop_front() {
+        if is_there(&next.0) {
+            return Some(next);
+        }
+    }
+    None
+}
+
+/// Looks for due reminders: one at a time is shown (an info bar over the view), the others due wait
+/// until it is dismissed. Midnight moves the mark of today.
 extern "C" fn on_reminder_tick(mut data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
     let Some(mut guard) = data.downcast_mut::<CalState>() else {
         return TimerCallbackReturn::continue_unchanged();
     };
     let s = &mut *guard;
     let now = chrono::Local::now().naive_local();
+    let new_day = s.today != now.date();
     s.today = now.date();
     let due = views::due_reminders(&s.events, now, &s.reminded, |e| s.shows(e));
-    let Some(&(first, day)) = due.first() else {
-        return TimerCallbackReturn::continue_unchanged();
-    };
-    for (index, day) in &due {
-        s.reminded.insert((s.events[*index].id.clone(), *day));
+    for (index, day) in due {
+        let event = &s.events[index];
+        println!("AZCAL_REMINDER {}", event.title);
+        let reminder = (event.id.clone(), day);
+        s.reminded.insert(reminder.clone());
+        s.reminders_waiting.push_back(reminder);
     }
-    let event = &s.events[first];
-    println!("AZCAL_REMINDER {}", event.title);
-    s.reminder = Some((event.id.clone(), day));
-    TimerCallbackReturn::continue_and_refresh_dom()
+    // An event deleted meanwhile reminds of nothing.
+    let before = s.reminder.clone();
+    if s.reminder.as_ref().is_some_and(|(id, _)| s.event_index(id).is_none()) {
+        s.reminder = None;
+    }
+    if s.reminder.is_none() {
+        s.reminder = next_reminder(&mut s.reminders_waiting, |id| s.events.iter().any(|e| e.id == id));
+    }
+    if new_day || s.reminder != before {
+        TimerCallbackReturn::continue_and_refresh_dom()
+    } else {
+        TimerCallbackReturn::continue_unchanged()
+    }
 }
 
 /// What the reminder bar says: "Team sync starts at 09:00 (Room 4)".
@@ -992,12 +1030,17 @@ pub(crate) fn reminder_text(s: &CalState) -> Option<String> {
 }
 
 pub(crate) extern "C" fn on_dismiss_reminder(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some(mut s) = data.downcast_mut::<CalState>() else {
+    let Some(mut guard) = data.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
-    s.reminder = None;
+    let s = &mut *guard;
+    s.reminder = next_reminder(&mut s.reminders_waiting, |id| s.events.iter().any(|e| e.id == id));
     Update::RefreshDom
 }
+
+#[cfg(test)]
+#[path = "reminder_queue_test.rs"]
+mod reminder_queue_test;
 
 // ==== Registering links: POST /rooms on an azul Thread, the answer on the UI thread ====
 
@@ -1624,6 +1667,7 @@ pub fn start() {
         goto_editing: false,
         goto_text: String::new(),
         undo: None,
+        undo_says: azul_appkit::l10n::Text::default(),
         language,
         // File, the location, is the first tab and the one the window starts on
         ribbon_tab: 0,
@@ -1678,6 +1722,7 @@ pub fn start() {
         print_failed: false,
         reminded: BTreeSet::new(),
         reminder: None,
+        reminders_waiting: VecDeque::new(),
     };
     state.announce_view();
     // Every Az app starts in flora; `--theme` wins.

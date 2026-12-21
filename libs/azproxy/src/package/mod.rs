@@ -138,8 +138,9 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     fs::write(path, bytes).map_err(|error| io(path, &error))
 }
 
-/// The folders of the docroot that hold no PHP file, for `[[routes.static]]`.
-fn static_dirs(tree: &Tree, docroot: &str) -> Vec<String> {
+/// The folders of the docroot that the proxy sends itself, for `[[routes.static]]`: without PHP, hidden files or copies of an editor, and
+/// without a rule of `.htaccess` for one of their files. Every other folder goes through the router.
+fn static_dirs(tree: &Tree, overlay: Option<&Tree>, docroot: &str, rules: &Rules) -> Vec<String> {
     let prefix = if docroot.is_empty() { String::new() } else { format!("{docroot}/") };
     let mut dirs: Vec<String> = Vec::new();
     for file in &tree.files {
@@ -149,47 +150,80 @@ fn static_dirs(tree: &Tree, docroot: &str) -> Vec<String> {
             dirs.push(dir.to_string());
         }
     }
-    // A folder with PHP under any of its names goes through the app: the proxy would send its source.
-    dirs.retain(|dir| !tree.files.iter().any(|file| file.path.starts_with(&format!("{prefix}{dir}/")) && detect::is_php_path(&file.path)));
+    let guarded = |path: &str| {
+        let lower = path.to_ascii_lowercase();
+        detect::is_php_path(path) || path.contains("/.") || ["~", ".bak", ".orig", ".save", ".swp", ".swo"].iter().any(|end| lower.ends_with(end))
+    };
+    dirs.retain(|dir| {
+        let inside = format!("{prefix}{dir}/");
+        let files: Vec<&str> = std::iter::once(tree).chain(overlay).flat_map(|source| &source.files).map(|file| file.path.as_str()).filter(|path| path.starts_with(&inside)).collect();
+        let names: Vec<&str> = files.iter().filter_map(|path| path.rsplit('/').next()).collect();
+        !files.iter().any(|path| guarded(path)) && rules.leaves_alone(&format!("/{dir}/"), &names)
+    });
     dirs
 }
 
-/// The secrets of the working tree, the overlay and the history; the history scan with its findings taken out, and its time.
-fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, warnings: &mut Vec<String>) -> (Vec<Finding>, Option<history::History>, u128) {
-    let mut found = Vec::new();
-    for source in std::iter::once(tree).chain(overlay) {
+/// What the scan for secrets gave.
+struct Scanned {
+    findings: Vec<Finding>,
+    /// The history scan with its findings taken out, and its time.
+    history: Option<history::History>,
+    millis: u128,
+    /// The scan ended at its cap: what comes after was not read, so the site cannot be packaged.
+    stopped: bool,
+}
+
+/// The secrets of the working tree, the overlay and the history. `stock` says of a finding that it is in code that is not the owner's: it
+/// is shown and does not count.
+fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, stock: &dyn Fn(&Finding) -> bool, warnings: &mut Vec<String>) -> Scanned {
+    let cap = request.scan.capped().max_findings;
+    let mut scanned = Scanned { findings: Vec::new(), history: None, millis: 0, stopped: false };
+    let (mut live, mut others) = (0usize, 0usize);
+    'files: for source in std::iter::once(tree).chain(overlay) {
         for file in &source.files {
-            if found.len() >= request.scan.max_findings {
-                warnings.push(format!("more than {} secret findings: the rest were not listed", request.scan.max_findings));
-                return (found, None, 0);
-            }
-            match source.read(&file.path) {
-                Some(bytes) => found.extend(secrets::scan_file(&file.path, &bytes, request.scan)),
+            let found = match source.read(&file.path) {
+                Some(bytes) => secrets::scan_file(&file.path, &bytes, request.scan),
                 None => {
-                    found.extend(secrets::scan_name(&file.path));
                     warnings.push(format!("{} is larger than the cap of a file ({} bytes) and was not scanned for secrets", file.path, source.max_file_bytes));
+                    secrets::scan_name(&file.path).into_iter().collect()
                 }
+            };
+            for mut finding in found {
+                if finding.class == SecretClass::Live && stock(&finding) {
+                    finding.class = SecretClass::Listed;
+                }
+                let count = if finding.class == SecretClass::Live { &mut live } else { &mut others };
+                *count += 1;
+                if *count <= cap {
+                    scanned.findings.push(finding);
+                }
+            }
+            if live > cap {
+                scanned.stopped = true;
+                break 'files;
             }
         }
     }
-    if !request.history {
-        return (found, None, 0);
+    if others > cap {
+        warnings.push(format!("{others} places look like a secret and are none; {cap} of them are listed"));
+    }
+    if !request.history || scanned.stopped {
+        return scanned;
     }
     let started = std::time::Instant::now();
-    match history::scan_history(request.repo, request.scan) {
+    match history::scan_history(request.repo, request.scan, stock) {
         Ok(mut history) => {
-            let millis = started.elapsed().as_millis();
+            scanned.millis = started.elapsed().as_millis();
             if history.capped {
                 warnings.push("the history is larger than a cap of the scan: see the History line of the report".to_string());
             }
-            found.append(&mut history.findings);
-            (found, Some(history), millis)
+            scanned.stopped = history.stopped;
+            scanned.findings.append(&mut history.findings);
+            scanned.history = Some(history);
         }
-        Err(why) => {
-            warnings.push(why);
-            (found, None, 0)
-        }
+        Err(why) => warnings.push(why),
     }
+    scanned
 }
 
 /// Whether `git-filter-repo` is a program in `PATH` (looked up, not run).
@@ -217,35 +251,44 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     for (path, why) in &tree.skipped {
         warnings.push(format!("{path}: left out, {why}"));
     }
-    let (mut secrets_found, history_scan, history_millis) = scan_secrets(request, &tree, overlay.as_ref(), &mut warnings);
     let detection = detect::detect(&tree, &overlay_paths);
     let mut refusals = detection.refusals.clone();
-    // A file of a package manager (vendor/, node_modules/) is not the site's own: its findings (test keys of a library) are warnings.
-    // The same for a name with a word beside it in the framework's own files; a key or a known token is refused there too.
+    // The files of a package manager (vendor/, node_modules/) are not the site's own: what is found there (test keys of a library) is
+    // shown. The same for a name with a value beside it in a file that the release of the framework has; a key or a known token is refused there too.
     let served_dir = frameworks::place(&detection, "", false);
     let app_dir = frameworks::place(&detection, "", true);
-    let own_code = |finding: &Finding| {
+    let stock = |finding: &Finding| {
         let inside = finding.path.strip_prefix(&served_dir).unwrap_or(&finding.path);
-        secrets::BY_NAME.contains(&finding.kind) && frameworks::own_files(&detection.framework).iter().any(|start| inside.starts_with(start))
+        finding.path.starts_with("vendor/") || finding.path.contains("/vendor/") || finding.path.contains("node_modules/") || secrets::BY_NAME.contains(&finding.kind) && (frameworks::is_own_file(&detection.framework, inside) || detection.inner.as_ref().is_some_and(|(dir, framework)| finding.path.strip_prefix(&format!("{dir}/")).is_some_and(|inside| frameworks::is_own_file(framework, inside))))
     };
+    let Scanned { findings: mut secrets_found, history: history_scan, millis: history_millis, stopped } = scan_secrets(request, &tree, overlay.as_ref(), &stock, &mut warnings);
+    if stopped {
+        refusals.push(Refusal {
+            code: "pkg-secret-scan",
+            text: format!("more than {} secrets that look live: the scan ended there, and later files were not read", request.scan.capped().max_findings),
+            fix: "take out or mark the ones in the report (--secret-ok PATH marks a whole file), and package again".to_string(),
+        });
+    }
     let kept_out = frameworks::env_files_kept_out(&tree, &app_dir, &detection.framework, &secrets_found);
-    let third_party = |finding: &Finding| {
-        finding.commit.is_none() && (finding.path.starts_with("vendor/") || finding.path.contains("/vendor/") || finding.path.contains("node_modules/") || own_code(finding) || kept_out.contains(&finding.path))
-    };
-    let stock: Vec<usize> = secrets_found.iter().enumerate().filter(|(_, finding)| finding.class == SecretClass::Live && third_party(finding)).map(|(at, _)| at).collect();
-    let vendored = stock.len();
-    for at in stock {
-        secrets_found[at].class = SecretClass::Listed;
+    let mut vendored = 0usize;
+    for finding in &mut secrets_found {
+        if finding.class == SecretClass::Live && kept_out.iter().any(|(path, any)| *path == finding.path && (*any || finding.line == 0) && (finding.commit.is_none() || !any)) {
+            finding.class = SecretClass::Listed;
+        }
+        vendored += usize::from(finding.class == SecretClass::Listed);
     }
     let live: Vec<&Finding> = secrets_found.iter().filter(|finding| finding.class == SecretClass::Live && !finding.acked(request.secret_ok)).collect();
     if vendored > 0 {
-        warnings.push(format!("{vendored} secret-like findings in files of a package manager (vendor/, node_modules/), in the framework's own code or in a .env file that is not packaged: listed in the report, not refused"));
+        warnings.push(format!("{vendored} secret-like findings in files of a package manager (vendor/, node_modules/), in the framework's own code, in words of the program or in a .env file that is not packaged: listed in the report, not refused"));
     }
     let mut cleanup_plan = cleanup::Plan::default();
     if !live.is_empty() {
         let in_history = live.iter().any(|finding| finding.commit.is_some());
         let shown: Vec<String> = live.iter().take(8).map(|finding| format!("{} ({})", finding.place(), finding.kind)).collect();
         let mut fix = "rotate each one, move its value to the secret file of the site on the proxy and read it with getenv(NAME) (the report has the commands); or, when one is public by design, mark it with --secret-ok PATH:LINE".to_string();
+        if detection.framework.platform().is_some_and(|platform| platform.id == "joomla") && live.iter().any(|finding| finding.path.ends_with("configuration.php")) {
+            fix = format!("rotate each one; {}; or, when one is public by design, mark it with --secret-ok PATH:LINE", without_password(&detection.framework));
+        }
         if in_history {
             fix.push_str("; a value in the history stays readable to everyone with the repository: rotate it, then rewrite the history (the report has the commands), or mark it with --secret-ok COMMIT:PATH");
         }
@@ -264,8 +307,15 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             cleanup_plan = cleanup::plan(&input)?;
         }
     }
-    let platform = detection.framework.platform();
-    let mut rules = Rules { known: platform.map_or(&[], |platform| platform.htaccess_known), ..Rules::default() };
+    let rows = || std::iter::once(&detection.framework).chain(detection.inner.iter().map(|(_, framework)| framework)).filter_map(Framework::platform);
+    let mut rules = Rules { known: rows().flat_map(|platform| platform.htaccess_known).copied().collect(), ..Rules::default() };
+    if let Some(settings) = detection.framework.platform().and_then(|platform| platform.settings.iter().find(|settings| !settings.in_app && settings.written.is_none())).filter(|_| !frameworks::is_set_up(&tree, overlay.as_ref(), &detection)) {
+        refusals.push(Refusal {
+            code: "pkg-no-settings",
+            text: format!("{} is not in the repository (or empty), and the installer of {} cannot write it: the app folder is read only on the proxy", settings.path, detection.framework.name()),
+            fix: format!("install the site where it is now, and give its {} with --overlay DIR; {}", settings.path, without_password(&detection.framework)),
+        });
+    }
     let mut sites: Vec<(String, Site)> = Vec::new();
     let mut planner = Planner::new(request.site_key, "main");
     let app_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
@@ -278,7 +328,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             }
             let Some(text) = tree.read(&file.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { continue };
             // The files of a package manager are denied as a whole.
-            if file.path.strip_prefix(&served).is_some_and(|inside| inside.starts_with("vendor/")) {
+            if detection.docroot.is_empty() && file.path.strip_prefix(&served).is_some_and(|inside| inside.starts_with("vendor/")) {
                 continue;
             }
             let Some(inside) = file.path.strip_prefix(&served) else {
@@ -293,14 +343,9 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 warnings.push(format!("{}: not active on the old server (the name starts with _), so not applied; rename it to .htaccess to apply its {} rules", file.path, inactive.deny.len() + inactive.cache.len() + inactive.fronts.len() + inactive.pages.len() + inactive.redirects.len() + inactive.headers.len()));
                 continue;
             }
-            let refused = rules.refused.len();
             rules.read(&file.path, &dir, &text);
-            if frameworks::own_files(&detection.framework).iter().any(|start| inside.starts_with(start)) {
-                // A folder of the framework's own code: its row says what is denied there.
-                let own = rules.refused.split_off(refused);
-                rules.dropped.extend(own);
-            }
         }
+        rules.finish();
         // A note never repeats a word of a line that holds a secret: only its place is shown.
         let secret_places: Vec<String> = secrets_found.iter().filter(|finding| finding.commit.is_none()).map(Finding::place).collect();
         for note in rules.refused.iter_mut().chain(rules.dropped.iter_mut()) {
@@ -308,7 +353,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 note.text = "this line holds a secret (see Secrets); it is not shown and not translated".to_string();
             }
         }
-        for (dir, script) in frameworks::fronts_in(&tree, &detection) {
+        for (dir, script) in frameworks::fronts_in(&tree, &detection).into_iter().chain(frameworks::fronts_without_rules(&tree, &detection)) {
             if !rules.fronts.iter().any(|front| front.dir == dir) {
                 rules.fronts.push(Front { dir, script, param: None });
             }
@@ -390,7 +435,6 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
     let docroot_rel = if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) };
     let platform = detection.framework.platform();
     let set_up = frameworks::is_set_up(tree, overlay, detection);
-    let router = detection.router.is_none() && sdtwrite::needs_router(&outcome.rules);
     let app_tree_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
     let docroot_tree = format!("{app_tree_prefix}{docroot_rel}");
     let health = if tree.has(&format!("{docroot_tree}index.php")) && platform.is_none() { "/index.php".to_string() } else { "/".to_string() };
@@ -400,9 +444,9 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         host: request.host,
         detection,
         rules: &outcome.rules,
-        statics: if detection.docroot.is_empty() { static_dirs(tree, detection.app_root.as_str()) } else { Vec::new() },
+        statics: if detection.docroot.is_empty() { static_dirs(tree, overlay, detection.app_root.as_str(), &outcome.rules) } else { Vec::new() },
         health,
-        router,
+        allow: frameworks::allowed_names(tree, detection),
         set_up,
     };
     let generated = sdtwrite::sdt_toml(&spec);
@@ -430,7 +474,14 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         }
         write(&build_dir.join("sdt.toml"), &sdt_text)?;
         let rewrite = outcome.sql == SqlMode::Handles;
-        for file in tree.files.iter().filter(|file| file.path.starts_with(&app_tree_prefix)) {
+        // Only the release's own files may be dumps: the tables of an installer.
+        let left_out = |path: &str| frameworks::stays_here(path) && !path.strip_prefix(&docroot_tree).is_some_and(|inside| frameworks::is_own_file(&detection.framework, inside));
+        let mut left: Vec<&str> = tree.files.iter().chain(overlay.into_iter().flat_map(|laid| &laid.files)).map(|file| file.path.as_str()).filter(|path| path.starts_with(&app_tree_prefix) && left_out(path)).collect();
+        left.sort_unstable();
+        if !left.is_empty() {
+            outcome.warnings.push(format!("{} files are not in the build (.env files, copies, dumps, version control): {}{}", left.len(), left.iter().take(8).copied().collect::<Vec<_>>().join(", "), if left.len() > 8 { ", ..." } else { "" }));
+        }
+        for file in tree.files.iter().filter(|file| file.path.starts_with(&app_tree_prefix) && !left_out(&file.path)) {
             let relative = &file.path[app_tree_prefix.len()..];
             let target = app_dir.join(relative);
             let rewritten = if rewrite && file.path.ends_with(".php") { tree.read(&file.path).and_then(|bytes| outcome.planner.rewrite(&file.path, &bytes)) } else { None };
@@ -446,7 +497,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             written += 1;
         }
         if let Some(overlay) = overlay {
-            for file in &overlay.files {
+            for file in overlay.files.iter().filter(|file| !left_out(&file.path)) {
                 match file.path.strip_prefix(&app_tree_prefix) {
                     Some(relative) => {
                         let target = app_dir.join(relative);
@@ -480,14 +531,22 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             outcome.warnings.push(format!("the bars for old browsers and for a busy database are in the HTML of the app: {name} (browser_check = false and busy_banner = false in .azproxy/sdt.toml turn them off)"));
         }
         write(&app_dir.join("azrun.ini"), ini.as_bytes())?;
-        if let Some(text) = router.then(|| sdtwrite::router_php(&outcome.rules, platform.map_or(&[], |platform| platform.scripts))).flatten() {
-            write(&app_dir.join(format!("{docroot_rel}azrun-router.php")), text.as_bytes())?;
-        }
+        let meta = author_part(&sdt_text);
+        let (deny, preview_only) = meta.as_ref().map_or((&outcome.rules.deny[..], &[][..]), |meta| (&meta.routes.deny[..], &meta.routes.preview_only[..]));
+        let router = sdtwrite::router_php(&outcome.rules, deny, preview_only, platform.map_or(&[], |platform| platform.scripts), &outcome.detection.docroot);
+        write(&app_dir.join(format!("{docroot_rel}{}", sdtwrite::ROUTER_NAME)), router.as_bytes())?;
+        write(&app_dir.join(sdtwrite::ROUTE_LIBRARY_NAME), sdtwrite::ROUTE_LIBRARY.as_bytes())?;
         outcome.warnings.push(format!("the build has {written} files of the app in {}", app_dir.display()));
     }
     write(&out_dir.join("relay/migration.md"), report::migration(outcome).as_bytes())?;
     write(&out_dir.join("report.txt"), report::text(outcome).as_bytes())?;
     Ok(())
+}
+
+/// The `sdt.toml` as the packer reads it; `None` when it does not read (the packaging of the build names the error).
+fn author_part(sdt_text: &[u8]) -> Option<azlin_sdt::sitemeta::SiteMeta> {
+    let options = azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: azlin_sdt::pack::AZPROXY_VERSION.to_string() };
+    azlin_sdt::sitemeta::parse(std::str::from_utf8(sdt_text).ok()?, &options, &azlin_sdt::Limits::default()).ok()
 }
 
 /// Takes the line `auto_prepend_file` out of the settings text; its path.
@@ -505,6 +564,15 @@ fn take_prepend(ini: &mut String) -> Option<String> {
     }
     *ini = kept;
     old
+}
+
+/// How a settings file gets its password without holding it. Joomla's is a class, and a property of a class cannot call `getenv`.
+fn without_password(framework: &Framework) -> &'static str {
+    if matches!(framework, Framework::Joomla { .. }) {
+        "leave $password (and $secret, $smtppass) empty in it and write into class JConfig: public function __construct() { $this->password = (string) getenv('DB_PASSWORD'); }"
+    } else {
+        "read the password in it with getenv('DB_PASSWORD')"
+    }
 }
 
 /// The settings of a framework in the build: the file with the database (written when the site has none), the lines that name the
@@ -551,9 +619,7 @@ fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detec
 /// The script of the browser check that `sdt.toml` asks for (DESIGN 5.10), `None` when it is off or the text does not read
 /// (the packaging of the build names the error).
 fn browser_check_script(sdt_text: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(sdt_text).ok()?;
-    let options = azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: azlin_sdt::pack::AZPROXY_VERSION.to_string() };
-    let meta = azlin_sdt::sitemeta::parse(text, &options, &azlin_sdt::Limits::default()).ok()?;
+    let meta = author_part(sdt_text)?;
     let baseline: Vec<&str> = match (&meta.package.browser_baseline, meta.package.browser_check) {
         (_, false) => Vec::new(),
         (Some(names), true) => names.iter().map(String::as_str).collect(),
@@ -658,3 +724,6 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "router_test.rs"]
+mod router_tests;

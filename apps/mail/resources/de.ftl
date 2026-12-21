@@ -124,6 +124,11 @@ azmail-notice-outbox-waiting = Nur Nachrichten mit dem Status „Nicht gesendet�
 azmail-notice-outbox-busy = Senden/Empfangen benutzt den Postausgang gerade. Gleich noch einmal versuchen.
 azmail-notice-outbox-remove-failed = Eine E-Mail konnte nicht aus dem Postausgang entfernt werden: { $why }
 azmail-notice-select-first = Zuerst eine Nachricht auswählen.
+azmail-notice-draft-open = Dieser Entwurf ist bereits in einem Nachrichtenfenster geöffnet.
+azmail-notice-recovered = { $count ->
+    [one] Eine nicht gespeicherte Nachricht liegt in „Entwürfe“.
+   *[other] { $count } nicht gespeicherte Nachrichten liegen in „Entwürfe“.
+ }
 azmail-error-download = Diese Nachricht konnte nicht heruntergeladen werden: { $why }
 azmail-notice-marks-wait = Die Lese- und Kennzeichnungsmarkierungen warten auf das nächste Senden/Empfangen: { $why }
 azmail-notice-keywords-not-set = Der Server hat die Markierung nicht angenommen: { $why }
@@ -193,8 +198,41 @@ azmail-row-name-flagged = { $name }, markiert
 azmail-row-stamp = { $date }, { $time } Uhr
 azmail-bar-scope = Diesen Ordner durchsuchen
 azmail-module-calendar-detail = Termine stehen in AzCalendar.
-azmail-module-contacts-detail = Das Adressbuch ist in AzMail noch nicht enthalten.
 azmail-module-tasks-detail = Die Aufgaben dieses Laufs stehen in der Aufgabenleiste.
+azmail-contacts-search = Kontakte suchen
+azmail-contacts-none = Noch keine Kontakte
+azmail-contacts-none-found = Kein Kontakt gefunden
+azmail-contacts-write = E-Mail schreiben
+azmail-contacts-open = In der Kontakte-App öffnen
+azmail-contacts-not-opened = Der Kontakt konnte nicht geöffnet werden: { $why }
+azmail-contacts-not-read = { $count ->
+    [one] 1 Kontaktdatei konnte nicht gelesen werden.
+   *[other] { $count } Kontaktdateien konnten nicht gelesen werden.
+}
+azmail-contacts-more = { $count ->
+    [one] 1 weiterer Kontakt
+   *[other] { $count } weitere Kontakte
+}
+azmail-held-title = E-Mails wiederherstellen
+azmail-info-restore-mail-what = Holt E-Mails zurück, die auf dem Server entfernt wurden.
+azmail-held-none = Keine entfernten E-Mails
+azmail-held-pull = { $folder }, { $date } ({ $count })
+azmail-held-restore = Wiederherstellen
+azmail-held-restore-all = Alle wiederherstellen
+azmail-held-more = { $count } weitere
+azmail-held-back = { $count ->
+    [one] 1 Nachricht ist wieder in { $folder }.
+   *[other] { $count } Nachrichten sind wieder in { $folder }.
+}
+azmail-held-there = { $count ->
+    [one] 1 war bereits vorhanden.
+   *[other] { $count } waren bereits vorhanden.
+}
+azmail-held-missing = { $count ->
+    [one] 1 wurde nie vollständig heruntergeladen.
+   *[other] { $count } wurden nie vollständig heruntergeladen.
+}
+azmail-held-failed = Die entfernten E-Mails konnten nicht gelesen oder wiederhergestellt werden: { $why }
 azmail-select-item = Ein Element zum Lesen auswählen
 azmail-select-item-detail = Auf eine Nachricht in der Liste klicken, um sie hier zu sehen.
 azmail-field-sent = Gesendet
@@ -346,6 +384,7 @@ azmail-reading-server-password = Lese Postfach-Passwort aus dem Schlüsselbund d
 azmail-keyring-no-server-password = Kein Postfach-Passwort für dieses Konto im Schlüsselbund des Systems ({ $outcome }). E-Mails warten im Postausgang. Passwort unter Kontoeinstellungen, Senden eingeben.
 azmail-acct-saved = Die Kontoeinstellungen sind gespeichert.
 azmail-acct-added = { $address } wurde hinzugefügt
+azmail-acct-exists = { $address } ist in AzMail bereits vorhanden. Ändern Sie das Konto in den Kontoeinstellungen.
 azmail-acct-enter-address = E-Mail-Adresse eingeben.
 azmail-acct-enter-token = Laufwerkstoken eingeben oder ein Laufwerk erstellen.
 azmail-acct-paste-token = OAuth-Zugriffstoken einfügen.
@@ -373,10 +412,6 @@ azmail-acct-address = E-Mail-Adresse:
 azmail-acct-address-example = Beispiel: ada@example.org
 azmail-acct-app-password-note = Gmail und iCloud brauchen ein App-Kennwort.
 azmail-acct-oauth-grant-note = Ein Zugriffstoken läuft nach etwa einer Stunde ab. Damit AzMail es erneuert, stattdessen die Berechtigung einfügen, die das Werkzeug des Anbieters ausgibt, als JSON mit "access_token", "refresh_token", "expires_at", "token_url" und "client_id".
-azmail-provider-gmail = Gmail braucht ein App-Kennwort, nicht das Google-Kennwort. Die Bestätigung in zwei Schritten einschalten und dann eines unter myaccount.google.com/apppasswords erstellen.
-azmail-provider-outlook = Outlook.com und Microsoft 365 nehmen bei den meisten Konten keine Kennwörter über IMAP mehr an. Das Häkchen bei „OAuth-Zugriffstoken“ setzen und ein Zugriffstoken einfügen.
-azmail-provider-icloud = iCloud braucht ein app-spezifisches Kennwort. Eines unter account.apple.com bei „Anmeldung und Sicherheit“, „App-spezifische Passwörter“ erstellen.
-azmail-provider-fastmail = Fastmail braucht ein App-Kennwort: Einstellungen, Datenschutz & Sicherheit, App-Kennwörter verwalten.
 azmail-acct-use-oauth = Mit einem OAuth-Zugriffstoken (XOAUTH2) statt eines Kennworts anmelden
 azmail-acct-token-server-example = https://... (der Tokenserver des Azlin-Anbieters)
 azmail-acct-keep-token = Leer lassen, um das zu behalten, das AzMail hat
@@ -559,6 +594,11 @@ azmail-compose-insert-link = Link einfügen
 azmail-compose-save-question = Möchten Sie die Änderungen an dieser Nachricht speichern?
 azmail-compose-save-question-detail = Eine gespeicherte Nachricht wird in „Entwürfe“ aufbewahrt.
 azmail-compose-dont-save = Nicht speichern
+azmail-compose-ask-no-subject = Ohne Betreff senden?
+azmail-compose-ask-no-subject-detail = Die Betreffzeile ist leer.
+azmail-compose-ask-no-attachment = Ohne Anhang senden?
+azmail-compose-ask-no-attachment-detail = Im Text ist von einem Anhang die Rede, es ist aber keiner angehängt.
+azmail-compose-send-anyway = Trotzdem senden
 azmail-compose-attached = Angefügt:
 azmail-compose-remove = Entfernen
 azmail-compose-body = Nachrichtentext
@@ -584,6 +624,21 @@ azmail-outbox-failed = Nicht gesendet ({ $attempts ->
     })
 azmail-outbox-next-sync = Geht mit dem nächsten Senden/Empfangen
 azmail-compose-account-gone = Das Konto gibt es nicht mehr.
+azmail-compose-refused = Nicht zugestellt an { $who }.
+azmail-compose-refused-waiting = Weitere Versuche an { $who }.
+azmail-compose-refused-others = Alle anderen haben die Nachricht erhalten.
+azmail-compose-send-again = Erneut senden
+azmail-compose-ask-discard = Diesen Entwurf löschen?
+azmail-compose-ask-discard-detail = Das kann nicht rückgängig gemacht werden.
+azmail-compose-delete-draft = Entwurf löschen
+azmail-compose-draft-not-deleted = Der Entwurf konnte nicht gelöscht werden: { $why }
+azmail-compose-not-attached = Nicht angehängt, die Datei ist nicht lesbar: { $files }
+azmail-sent-unfiled-notice = Gesendet, die Kopie fehlt in „Gesendete Elemente“: { $subject } ({ $why })
+azmail-outbox-unfiled = Gesendet, Kopie fehlt
+azmail-outbox-refused = Nicht zugestellt an { $count ->
+        [one] { $who }
+       *[other] { $count } Empfänger
+    }
 azmail-compose-draft-not-saved = Der Entwurf konnte nicht gespeichert werden: { $why }
 azmail-compose-in-outbox = Im Postausgang: { $subject }
 azmail-compose-draft-later = Der Entwurf ist hier gespeichert; das nächste Senden/Empfangen legt ihn ins Azlin-Laufwerk ({ $why }).
@@ -669,6 +724,12 @@ azmail-cmd-save-attachment = Speichern unter...
 azmail-notice-attachment-saved = „{ $name }“ gespeichert
 azmail-notice-attachment-not-saved = Der Anhang wurde nicht gespeichert.
 azmail-option-recent-only = Zuerst nur neuere Post laden (ein Jahr, 5000 Nachrichten je Ordner)
+azmail-option-notify = Benachrichtigungen bei neuer Post
+azmail-option-notify-content = Absender und Betreff anzeigen
+azmail-notify-count = { $count ->
+    [one] 1 neue Nachricht
+   *[other] { $count } neue Nachrichten
+}
 azmail-cmd-load-older = Ältere Post laden
 azmail-notice-nothing-older = Alle Nachrichten dieses Ordners sind bereits heruntergeladen.
 azmail-notice-loaded-older = { $count ->
@@ -689,6 +750,11 @@ azmail-ask-delete-all = { $count ->
  }
 azmail-ask-delete-all-to-trash = Die Nachrichten wandern in den Papierkorb.
 azmail-ask-delete-all-for-good = Die Nachrichten werden endgültig gelöscht.
+azmail-ask-delete-chosen = { $count ->
+    [one] Diese Nachricht endgültig löschen?
+   *[other] Diese { $count } Nachrichten endgültig löschen?
+ }
+azmail-ask-delete-chosen-detail = Dies kann nicht rückgängig gemacht werden.
 azmail-ask-button-delete = Löschen
 azmail-ask-folder-name = Name (Work/2027 schreiben für einen Ordner in Work):
 azmail-ask-new-folder = Neuer Ordner
@@ -760,6 +826,10 @@ azmail-migrate-choice-graph-forwarding = Weiterleitungsregel bei Outlook und Mic
 azmail-migrate-choice-manual-forwarding = Weiterleitung von Hand eingerichtet (Beta)
 azmail-migrate-pull-what = Abholen: Lädt Nachrichten aus dem alten Konto in das neue, ohne Einstellungen beim alten Anbieter zu ändern.
 azmail-migrate-unfinished = Dieses Verfahren gibt es noch nicht: Es braucht eine App von uns, die beim Anbieter angemeldet ist. Abholen unter Datei > Optionen > E-Mail wählen.
+azmail-app-id-is = App-ID für { $provider }: { $id }
+azmail-app-id-missing = Noch keine App-ID für { $provider }.
+azmail-app-id-problem = Die App-ID des Teams ist nicht verwendbar: { $why }
+azmail-app-id-own = Eigene App-ID
 azmail-migrate-start = Umzug starten
 azmail-migrate-stop = Anhalten
 azmail-migrate-waiting-key = Lese die Kennwörter aus dem Schlüsselbund des Systems…

@@ -120,6 +120,7 @@ pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
         let filed: Vec<Filed<'_>> = messages.iter().map(|bytes| (*bytes, &seen[..])).collect();
         file_folder(&store, key, server_name, display, &filed)?;
     }
+    file_held(&store)?;
     account::save(root, &account)?;
     let settings = SendSettings {
         route: SendRoute::Smtp {
@@ -131,6 +132,31 @@ pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
     };
     settings.save(root, &account.id)?;
     Ok(dir)
+}
+
+/// What a Send/Receive of yesterday took out of the Inbox: File > Info > Restore Mail has something to show.
+fn file_held(store: &MailStore) -> std::io::Result<()> {
+    let day = 24 * 60 * 60;
+    let yesterday = chrono::Utc::now().timestamp() - day;
+    let stamp = azul_storage::time::amz_date(u64::try_from(yesterday).unwrap_or(0));
+    let held = store::removed_prefix("inbox", &stamp);
+    let mut lines = Vec::new();
+    for (uid, (from, subject)) in (1..).zip([
+        ("Ben Okafor <ben@example.org>", "Tickets for Saturday"),
+        ("Cleo Winter <cleo@example.org>", "The recipe you asked for"),
+    ]) {
+        let sent = yesterday - i64::from(uid) * day;
+        let date = chrono::DateTime::from_timestamp(sent, 0).unwrap_or_default().to_rfc2822();
+        let bytes = format!(
+            "From: {from}\r\nTo: {SAMPLE_EMAIL}\r\nSubject: {subject}\r\nDate: {date}\r\n\
+             Message-ID: <held-{uid}@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee you soon.\r\n"
+        )
+        .into_bytes();
+        store.put(&format!("{held}/{uid}.eml"), &bytes)?;
+        let path = format!("{}/{uid}.eml", store::folder_prefix("inbox"));
+        lines.push(message::index_entry(uid, &bytes, &[], Some(sent), &path));
+    }
+    store.put(&format!("{held}/{}", store::INDEX_FILE), store::index_to_jsonl(&lines).as_bytes())
 }
 
 /// A message of the sample as it is filed: its bytes and its flags.

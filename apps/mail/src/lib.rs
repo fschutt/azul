@@ -132,8 +132,14 @@ mod marks_tests;
 mod sync_drive_tests;
 #[cfg(test)]
 mod server_mode_test;
+mod announce;
+mod azlin_gone;
+mod held;
+mod ui_contacts;
+mod ui_held;
 mod mailto;
 mod nav;
+mod recovery;
 mod ui_account;
 mod ui_ask;
 mod ui_backstage;
@@ -358,6 +364,10 @@ pub(crate) struct MailApp {
     /// File > Info > Spam check: the suggestions of the account being looked at, and the writes of its list of senders.
     pub(crate) spam_page: Option<ui_spam::Page>,
     pub(crate) spam_writes: writes::Writes,
+    /// File > Info > Restore Mail: what is held of an account.
+    pub(crate) held_page: ui_held::Page,
+    /// The Contacts place: the address book AzContacts keeps.
+    pub(crate) contacts: ui_contacts::Book,
     /// The category chips over the Inbox are shown (File > Options > Mail, beta; the setting `show_categories`).
     pub(crate) show_chips: bool,
     /// The chip that is selected: only the messages of its category are listed.
@@ -379,12 +389,18 @@ pub(crate) struct MailApp {
     pub(crate) azlin_bans: HashMap<String, azcloud_kit::Ban>,
     /// The window's clock: marks made here set on the server soon after, Send / Receive by itself.
     pub(crate) clock: ui_tick::Clock,
+    /// The Inboxes as they were, so that new mail is announced (`announce`).
+    pub(crate) announcer: announce::Announcer,
     /// The IDLE watch of the shown folder (`ui_watch`).
     pub(crate) watching: ui_watch::Watching,
     /// The question over the main window (a confirmation, a folder's name), `ui_ask`.
     pub(crate) ask: Option<ui_ask::Ask>,
     /// How much of a folder its first Send/Receive downloads (the Mail options); `None`: all of it.
     pub(crate) window: Option<sync::Window>,
+    /// The OAuth app IDs the person pasted (File > Info > Move Mail).
+    pub(crate) app_ids: migrate::AppIds,
+    /// When the drive of an Azlin account last answered what app IDs it has.
+    pub(crate) apps_read: HashMap<String, std::time::Instant>,
     /// Ask Mozilla's database of mail providers for a domain nothing else knows (Mail options; off until the
     /// owner decides: the request tells that service the domain).
     pub(crate) isp_database: bool,
@@ -400,6 +416,10 @@ pub(crate) struct MailApp {
     // -- compose windows --
     pub(crate) composes: Vec<ui_compose::Compose>,
     pub(crate) next_compose: u64,
+    /// This run's name in the copies a crash leaves of what was being written ([`recovery`]).
+    pub(crate) run_id: String,
+    /// Held while AzMail runs: a second AzMail leaves those copies alone ([`recovery::claim`]).
+    _running: Option<std::fs::File>,
     /// File > Exit was chosen while message windows were open: each closes through its own
     /// guard ("Save changes?", a send's answer), then the main window
     /// (`ui_compose::quit_after_messages`). A Cancel on one of the questions clears it.
@@ -607,7 +627,9 @@ impl MailApp {
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
             azul_appkit::ai_page::AiPanel::create(&kit, models, keyrings.clone())
         };
+        let run_id = new_id();
         let mut app = MailApp {
+            _running: recovery::claim(&root, &run_id),
             root,
             kit,
             ai,
@@ -671,6 +693,8 @@ impl MailApp {
             ai_rules_writes: writes::Writes::default(),
             spam_page: None,
             spam_writes: writes::Writes::default(),
+            held_page: ui_held::Page::default(),
+            contacts: ui_contacts::Book::default(),
             show_chips: false,
             category: None,
             categories: categorize::Cache::default(),
@@ -680,9 +704,12 @@ impl MailApp {
             bar: azul_appkit::command_bar::BarState::default(),
             azlin_bans: HashMap::new(),
             clock: ui_tick::Clock::new(std::time::Instant::now(), false),
+            announcer: announce::Announcer::default(),
             watching: ui_watch::Watching::default(),
             ask: None,
             window: Some(sync::Window::RECENT),
+            app_ids: migrate::AppIds::default(),
+            apps_read: HashMap::new(),
             isp_database: false,
             not_downloaded: 0,
             threads: true,
@@ -691,6 +718,7 @@ impl MailApp {
             composes: Vec::new(),
             quitting: false,
             next_compose: 1,
+            run_id,
             data_root,
             tasks: todo.tasks,
             task_list: todo.new_task_list,
@@ -738,6 +766,15 @@ impl MailApp {
     /// without one goes), else while they hold mail.
     pub(crate) fn local_visible(&self) -> bool {
         self.accounts.is_empty() || self.local_used
+    }
+
+    /// The folders of the Azlin accounts here, where the OAuth app IDs of their drives are.
+    pub(crate) fn app_folders(&self) -> Vec<PathBuf> {
+        self.accounts
+            .iter()
+            .filter(|account| account.is_azlin())
+            .map(|account| account::account_dir(&self.root, &account.id).path())
+            .collect()
     }
 
     /// The id of mailbox `index`: an account's, or Local Folders' (`account::LOCAL_ID`).
@@ -889,6 +926,13 @@ impl MailApp {
             _ => 0,
         };
         self.rebuild_view();
+        if let Some(open) = self.open.as_mut().filter(|_| outbox) {
+            // The Outbox numbers its rows anew each time: its open mail is found by its file.
+            match self.entries.iter().find(|entry| entry.path == open.entry.path) {
+                Some(entry) => open.entry = entry.clone(),
+                None => self.open = None,
+            }
+        }
         let open_uid = self.open.as_ref().map(|o| (o.folder.clone(), o.entry.uid));
         if let Some((folder, uid)) = open_uid {
             let here = self.folder.as_deref() == Some(folder.as_str())
@@ -919,6 +963,14 @@ impl MailApp {
             view = self.collapse_conversations(view);
         }
         listing::sort_by_date(&mut view, self.newest_first);
+        // The selection is by row, and new mail moves the rows: it stays on its MESSAGES, or Delete
+        // would take the mail that stands where the chosen one stood.
+        let selected = ui_main::selected_uids(self);
+        let selected = if self.folder.as_deref() == Some(listing::OUTBOX_KEY) {
+            listing::same_files(&self.view, &selected, &view)
+        } else {
+            selected
+        };
         let today = chrono::NaiveDate::from_ymd_opt(
             self.today.0 as i32,
             self.today.1,
@@ -927,6 +979,11 @@ impl MailApp {
         .unwrap_or_default();
         self.rows = listing::grouped_rows(&view, today, &chrono::Local);
         self.view = view;
+        if !self.selection.is_empty() {
+            let rows = listing::rows_of(&self.rows, &selected);
+            self.selection = ListSelection::create();
+            self.selection.select_keys(rows);
+        }
         if self.first_row >= self.rows.len() {
             self.first_row = 0;
         }
@@ -968,6 +1025,9 @@ impl MailApp {
 
     /// Shows mailbox `index` (an account's Inbox, Local Folders' Drafts).
     pub(crate) fn show_account(&mut self, index: usize) {
+        // A question names a folder and messages of the mailbox it was asked over: its answer must not
+        // act on another one.
+        self.ask = None;
         self.current = Some(index);
         self.folder = None;
         self.open = None;
@@ -980,6 +1040,7 @@ impl MailApp {
         if self.folder.as_deref() == Some(key) {
             return;
         }
+        self.ask = None;
         self.folder = Some(key.to_string());
         self.first_row = 0;
         self.selection = ListSelection::create();
@@ -1398,6 +1459,20 @@ pub(crate) fn needs_keyring_read(s: &MailApp, account: &Account) -> bool {
     !s.secrets.contains_key(&account.id) && (account.is_azlin() || test_secret().is_none())
 }
 
+/// Whether a mail of `account_id` cannot leave before the keyring is read: a secret its way out needs is
+/// not in memory (the start reads none). Send / Receive reads them.
+pub(crate) fn send_needs_keyring(s: &MailApp, account_id: &str) -> bool {
+    let Some(account) = s.accounts.iter().find(|a| a.id == account_id) else {
+        return false;
+    };
+    let sending = send::SendSettings::load(&s.root, account_id);
+    let signs = sending.dkim.as_ref().is_some_and(|dkim| dkim.key_file.is_none());
+    let relays = matches!(sending.route, send::SendRoute::Relay { .. }) || sending.azlin_submission;
+    needs_keyring_read(s, account)
+        || (signs && !s.dkim_keys.contains_key(account_id))
+        || (relays && !s.relay_keys.contains_key(account_id))
+}
+
 /// Whether the keychain has not been asked yet and an account waits for it: the status bar says so until the
 /// first Send / Receive (the start asks the keychain nothing).
 pub(crate) fn keys_waiting(s: &MailApp) -> bool {
@@ -1607,6 +1682,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     let relay_key = s.relay_keys.get(&account.id).cloned().flatten();
     // A session the user just gave: this thread keeps it before it spends its token.
     let store_first = s.sessions_to_store.remove(&account.id);
+    let read_apps = s.apps_read.get(&account.id).is_none_or(|at| at.elapsed() >= APPS_EVERY);
     let mail_root = account::mail_root(&s.root, &account);
     println!("AZMAIL_SYNC_START {}", mail_root.path().display());
     let thread = ThreadId::unique();
@@ -1639,6 +1715,9 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         window: s.window,
         categorize: s.show_chips,
         tls_memory: s.tls_memory.clone(),
+        app_folders: s.app_folders(),
+        app_ids: s.app_ids.clone(),
+        read_apps,
     };
     info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai, models }), app, sync_thread));
 }
@@ -1660,6 +1739,9 @@ struct SyncJob {
     ai: Option<azul_localai::remote::Remote>,
     models: PathBuf,
 }
+
+/// How often the drive of an Azlin account is asked for the app IDs the admin set.
+const APPS_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// What the sync thread starts with.
 #[derive(Clone)]
@@ -1691,6 +1773,11 @@ struct SyncInit {
     categorize: bool,
     /// The key exchange memory of the app's mail connections.
     tls_memory: azmail_core::tls::TlsMemory,
+    /// Where the OAuth app IDs are: the folders of the Azlin accounts, and what the person pasted.
+    app_folders: Vec<PathBuf>,
+    app_ids: migrate::AppIds,
+    /// The app IDs of the account's drive are read again ([`APPS_EVERY`]).
+    read_apps: bool,
 }
 
 /// What the thread reports.
@@ -1757,7 +1844,7 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
                 let outcome = run_sync(&job, ai.as_ref(), &models, &mut sender, &mut receiver);
                 (outcome, retry_outboxes(&job))
             }
-            Err(why) => (Err(SyncError::Auth(why)), Vec::new()),
+            Err(why) => (Err(why), Vec::new()),
         }
     }))
     .unwrap_or_else(|_| {
@@ -1839,20 +1926,34 @@ fn categorize_inbox(job: &SyncInit) {
 /// its provider, renewed under the account's keyring lock (another AzMail's newer one is taken
 /// instead) and handed to the window - the keyring has it already. Every other account, and a
 /// pasted token, as it is.
-fn renew_oauth(job: &SyncInit, sender: &mut ThreadSender) -> Result<SyncInit, String> {
+fn renew_oauth(job: &SyncInit, sender: &mut ThreadSender) -> Result<SyncInit, SyncError> {
     if job.account.auth != account::AuthKind::Xoauth2 {
         return Ok(job.clone());
     }
-    let Some(grant) = oauth::Grant::parse(job.secret.expose()) else {
+    let Some(mut grant) = oauth::Grant::parse(job.secret.expose()) else {
         return Ok(job.clone());
     };
     let now = now_unix();
+    match migrate::with_app_id(&grant, &job.app_folders, &job.app_ids) {
+        Ok(Some(full)) => grant = full,
+        Ok(None) => {}
+        // The access token still opens the mailbox: said once it does not.
+        Err(missing) => {
+            eprintln!("[azmail] the sign-in of {} cannot be renewed: {missing:?}", job.account.id);
+            if grant.expires_at != 0 && now >= grant.expires_at {
+                return Err(SyncError::Refused(
+                    azul_appkit::l10n::Phrase::new("azmail-app-id-missing").arg("provider", missing.provider.name()),
+                ));
+            }
+        }
+    }
     if !grant.needs_refresh(now) {
         return Ok(job.clone());
     }
     let transport = AzulTransport::foreign(USER_AGENT);
     let key = account::secret_keyring_key(&job.account);
-    let (fresh, adopted) = oauth::refresh_shared(&transport, &job.keyring, &key, &grant, now)?;
+    let (fresh, adopted) =
+        oauth::refresh_shared(&transport, &job.keyring, &key, &grant, now).map_err(SyncError::Auth)?;
     let secret = Secret::new(fresh.to_secret());
     post(
         sender,
@@ -2044,6 +2145,25 @@ fn sync_drive(
             )
         },
     )?;
+    // The team's OAuth app IDs, for every account on this computer. A drive that cannot be asked keeps the copy.
+    let folder = account::account_dir(&job.azmail_root, &job.account.id);
+    let providers = [migrate::Provider::Google, migrate::Provider::Microsoft];
+    report.apps_read = job.read_apps;
+    for provider in providers.into_iter().filter(|_| job.read_apps) {
+        let read = mail_drive::read_settings_file(
+            session,
+            job.endpoints.s3_url.as_deref(),
+            Box::new(transport.clone()),
+            &provider.file(),
+        );
+        let kept = read.and_then(|file| {
+            migrate::mirror_app(&folder.path(), provider, file.as_deref()).map_err(|e| e.to_string())
+        });
+        if let Err(why) = kept {
+            eprintln!("[azmail] the app ID of {} was not read: {why}", provider.word());
+            report.apps_read = false;
+        }
+    }
     // The mail server the drive names, when it names one (mode B): what the account does with it is decided at the end of the pass.
     azlin_sync::note_server_file(
         &mut report,
@@ -2297,13 +2417,14 @@ fn post(sender: &mut ThreadSender, thread: ThreadId, account: &str, event: SyncE
 }
 
 /// A report from the sync thread, on the UI thread.
-extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: CallbackInfo) -> Update {
+extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: CallbackInfo) -> Update {
     let Some((thread, account, event)) = payload
         .downcast_ref::<SyncMessage>()
         .map(|m| (m.thread, m.account.clone(), m.event.clone()))
     else {
         return Update::DoNothing;
     };
+    let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<MailApp>() else {
         return Update::DoNothing;
     };
@@ -2382,6 +2503,9 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
                 report.pushed(),
                 report.removed()
             );
+            if report.apps_read {
+                s.apps_read.insert(account.clone(), std::time::Instant::now());
+            }
             eprintln!(
                 "[azmail] synced {} folder(s): {} new message(s)",
                 report.folders.len(),
@@ -2431,6 +2555,7 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
             s.sync = SyncState::Done(text);
             s.reload_folders();
             s.reload_messages();
+            announce::announce(s, &mut info, &handle, &account);
         }
         SyncEvent::Server(changed) => {
             let host = changed.smtp.host.clone();
@@ -2499,7 +2624,7 @@ fn outbox_counts(results: &[(String, send::SendStatus)]) -> (usize, usize, usize
         match status {
             send::SendStatus::Sent { .. } => counts.0 += 1,
             send::SendStatus::Queued { .. } => counts.1 += 1,
-            send::SendStatus::Failed { .. } => counts.2 += 1,
+            send::SendStatus::Undelivered(_) | send::SendStatus::Failed { .. } => counts.2 += 1,
         }
     }
     counts
@@ -2952,6 +3077,11 @@ pub(crate) enum IoJob {
     /// File > Info > Spam check: a second look at the account's Inbox and Junk folder.
     SpamLook { root: DriveFolder, account: Account },
     /// File > Info > Spam check: the account's `spam.json` (the senders the person decided about).
+    /// File > Info > Restore Mail: the list, after putting `wanted` back.
+    Held {
+        mailbox: ui_held::Mailbox,
+        wanted: Option<ui_held::Wanted>,
+    },
     SaveSpam {
         root: DriveFolder,
         account_id: String,
@@ -2986,6 +3116,7 @@ pub(crate) enum IoDone {
     },
     /// An IMAP account's action, and how it went.
     Imap {
+        account_id: String,
         action: ImapAction,
         result: Result<u64, SyncError>,
     },
@@ -3024,6 +3155,10 @@ pub(crate) enum IoDone {
         found: spam_run::Looked,
     },
     /// The list of senders of an account is written (or why not).
+    Held {
+        account_id: String,
+        answer: ui_held::Answer,
+    },
     SpamSaved {
         account_id: String,
         result: Result<(), String>,
@@ -3098,7 +3233,11 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
         }
         IoJob::Imap { context, action } => {
             let result = run_imap_action(&context, &action);
-            IoDone::Imap { action, result }
+            IoDone::Imap {
+                account_id: context.account.id.clone(),
+                action,
+                result,
+            }
         }
         IoJob::CreateDrive {
             token_url,
@@ -3199,6 +3338,10 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
                 found,
             }
         }
+        IoJob::Held { mailbox, wanted } => IoDone::Held {
+            answer: ui_held::work(&mailbox, wanted.as_ref(), now_unix()),
+            account_id: mailbox.id,
+        },
         IoJob::SaveSpam {
             root,
             account_id,
@@ -3298,15 +3441,31 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
                 Ok(n) => println!("AZMAIL_AZLIN_DONE {} {n}", action.describe()),
                 Err(e) => println!("AZMAIL_AZLIN_FAILED {} {e}", action.describe()),
             }
-            ui_main::azlin_action_done(s, &mut info, app, action, result)
+            let moved = matches!(action, AzlinAction::Move { .. });
+            let update = ui_main::azlin_action_done(s, &mut info, app, action, result);
+            if let Some(id) = s.current_account().filter(|_| moved).map(|account| account.id.clone()) {
+                announce::learn(s, &id);
+            }
+            update
         }
-        IoDone::Imap { action, result } => {
+        IoDone::Imap { account_id, action, result } => {
             s.clock.finished();
             match &result {
                 Ok(n) => println!("AZMAIL_IMAP_DONE {} {n}", action.describe()),
                 Err(e) => println!("AZMAIL_IMAP_FAILED {} {e}", action.describe()),
             }
-            ui_main::imap_action_done(s, action, result)
+            // New mail the watch saw is news; what the user moved into the Inbox himself is none.
+            let done = action.clone();
+            let ok = result.is_ok();
+            let update = ui_main::imap_action_done(s, action, result);
+            match done {
+                ImapAction::Refresh { folder } if ok && folder == announce::INBOX => {
+                    announce::announce(s, &mut info, &app, &account_id);
+                }
+                ImapAction::Refresh { .. } | ImapAction::PushMarks { .. } => {}
+                _ => announce::learn(s, &account_id),
+            }
+            update
         }
         IoDone::DriveCreated(result) => {
             // The page has the code now, but the marker that says it may not have been shown is the
@@ -3357,6 +3516,10 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::SpamLooked { account_id, found } => {
             ui_spam::looked(s, &account_id, found);
+            Update::RefreshDom
+        }
+        IoDone::Held { account_id, answer } => {
+            ui_held::answered(s, &account_id, answer);
             Update::RefreshDom
         }
         IoDone::SpamSaved { account_id, result } => {
@@ -3414,6 +3577,30 @@ fn resolve_endpoints(kit_ref: &RefAny, flags: &azlin::Endpoints) -> azlin::Endpo
     let config = config_path.and_then(|path| std::fs::read_to_string(path).ok());
     let env = |name: &str| std::env::var(name).ok();
     azlin::Endpoints::resolve(config.as_deref(), &env, flags)
+}
+
+/// The app's state over the files of `root`, without a window (tests).
+#[cfg(test)]
+pub(crate) fn test_app(root: DriveFolder, accounts: Vec<Account>) -> MailApp {
+    MailApp::create(root, RefAny::new(0_u8), Screen::Mail, accounts, azlin::Endpoints::default())
+}
+
+/// Files what a crash left of messages being written in Drafts, every account's and Local Folders'
+/// ([`recovery::restore`]); how many.
+fn restore_unsaved(state: &MailApp) -> usize {
+    let now = now_unix();
+    let local = recovery::restore(
+        &state.root,
+        account::LOCAL_ID,
+        &account::account_dir(&state.root, account::LOCAL_ID),
+        now,
+    );
+    state
+        .accounts
+        .iter()
+        .map(|a| recovery::restore(&state.root, &a.id, &account::mail_root(&state.root, a), now))
+        .sum::<usize>()
+        + local
 }
 
 pub fn start() {
@@ -3503,12 +3690,15 @@ pub fn start() {
     // Send / Receive by itself every few minutes, but not in a run that is a test or a picture
     // (the sample account, a test password, another screen than the mail window).
     state.clock.auto = !args.kit.sample && test_secret().is_none() && matches!(screen, Screen::Mail);
+    // What a crash (or a phone that ended the app) left of messages being written: drafts now.
+    let recovered = restore_unsaved(&state);
     if state.accounts.is_empty() {
         // Local Folders' tree (Drafts, Sent Items, Outbox), with nothing shown yet.
         state.reload_folders();
     } else {
         state.show_account(0);
     }
+    announce::start(&mut state);
     // The window is the mail window from the first start on - with no account it is empty and
     // its message list offers Add Account (as File > Info does); no wizard stands in front.
     // The message window (`--screen compose` / `reply`) and File > Options (`options`) open
@@ -3527,6 +3717,9 @@ pub fn start() {
     // AzMail's words and azlin-cloud-kit's error table, in English and German (the engine's
     // locale decides).
     let _words = l10n::register(&mut config);
+    if recovered > 0 {
+        state.notice = t_args("azmail-notice-recovered", &[("count", Arg::from(recovered))]);
+    }
     // The phone's layout asked for on a desktop (`AZMAIL_FORM=phone`: the scenarios and the pictures)
     // is a phone's window: a phone's size, and no desktop minimum in its way.
     let (size, minimum) = if state.form == azul::widgets::FormFactor::Phone {
@@ -3545,7 +3738,10 @@ pub fn start() {
     // On a phone the window draws under the system bars and the tab strip takes the status bar's band,
     // round the camera (a desktop's window is returned as it is).
     let window = azul_appkit::shell::for_the_phone(window);
-    App::create(RefAny::new(state), config).run(window);
+    let app = RefAny::new(state);
+    // A click on a notification of an earlier run starts AzMail and comes here.
+    config.set_notification_handler(app.clone(), announce::on_notification as azul::callbacks::CallbackType);
+    App::create(app, config).run(window);
 }
 
 /// The Android entry: the activity loads this library and the library starts the app, as the other phone apps do.

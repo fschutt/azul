@@ -124,6 +124,11 @@ azmail-notice-outbox-waiting = Only messages marked “Not sent” can be remove
 azmail-notice-outbox-busy = Send/Receive is using the Outbox: try again in a moment.
 azmail-notice-outbox-remove-failed = A mail could not be removed from the Outbox: { $why }
 azmail-notice-select-first = Select a message first.
+azmail-notice-draft-open = This draft is already open in a message window.
+azmail-notice-recovered = { $count ->
+    [one] A message that was not saved is in Drafts.
+   *[other] { $count } messages that were not saved are in Drafts.
+ }
 azmail-error-download = Could not download this message: { $why }
 azmail-notice-marks-wait = The read and flag marks wait for the next Send/Receive: { $why }
 azmail-notice-keywords-not-set = The server did not take the mark: { $why }
@@ -193,8 +198,41 @@ azmail-row-name-flagged = { $name }, flagged
 azmail-row-stamp = { $date }, { $time }
 azmail-bar-scope = Search this folder
 azmail-module-calendar-detail = Appointments live in AzCalendar.
-azmail-module-contacts-detail = The address book is not available in AzMail yet.
 azmail-module-tasks-detail = Tasks of this run are in the To-Do bar.
+azmail-contacts-search = Search contacts
+azmail-contacts-none = No contacts yet
+azmail-contacts-none-found = No contact found
+azmail-contacts-write = Write mail
+azmail-contacts-open = Open in contacts app
+azmail-contacts-not-opened = The contact could not be opened: { $why }
+azmail-contacts-not-read = { $count ->
+    [one] 1 contact file could not be read.
+   *[other] { $count } contact files could not be read.
+}
+azmail-contacts-more = { $count ->
+    [one] 1 more contact
+   *[other] { $count } more contacts
+}
+azmail-held-title = Restore Mail
+azmail-info-restore-mail-what = Bring back mail that was removed on the server.
+azmail-held-none = No removed mail
+azmail-held-pull = { $folder }, { $date } ({ $count })
+azmail-held-restore = Restore
+azmail-held-restore-all = Restore All
+azmail-held-more = { $count } more
+azmail-held-back = { $count ->
+    [one] 1 message is back in { $folder }.
+   *[other] { $count } messages are back in { $folder }.
+}
+azmail-held-there = { $count ->
+    [one] 1 was there already.
+   *[other] { $count } were there already.
+}
+azmail-held-missing = { $count ->
+    [one] 1 was never downloaded whole.
+   *[other] { $count } were never downloaded whole.
+}
+azmail-held-failed = The removed mail could not be read or restored: { $why }
 azmail-select-item = Select an item to read
 azmail-select-item-detail = Click a message in the list to see it here.
 azmail-field-sent = Sent
@@ -346,6 +384,7 @@ azmail-reading-server-password = Reading the mailbox password from the system ke
 azmail-keyring-no-server-password = The system keyring has no mailbox password for this account ({ $outcome }): mail waits in the Outbox until you enter it under Account Settings, Sending.
 azmail-acct-saved = The account settings are saved.
 azmail-acct-added = { $address } was added
+azmail-acct-exists = { $address } is already in AzMail. Change it under Account Settings.
 azmail-acct-enter-address = Enter your email address.
 azmail-acct-enter-token = Enter the drive token, or create a drive.
 azmail-acct-paste-token = Paste your OAuth access token.
@@ -373,10 +412,6 @@ azmail-acct-address = Email Address:
 azmail-acct-address-example = Example: ada@example.org
 azmail-acct-app-password-note = Gmail and iCloud need an app password.
 azmail-acct-oauth-grant-note = An access token runs out after an hour or so. To have AzMail renew it, paste the grant your provider's tool gives instead, as JSON with "access_token", "refresh_token", "expires_at", "token_url" and "client_id".
-azmail-provider-gmail = Gmail needs an app password, not your Google password: turn on 2-Step Verification, then create one at myaccount.google.com/apppasswords.
-azmail-provider-outlook = Outlook.com and Microsoft 365 no longer accept passwords over IMAP for most accounts: tick "OAuth access token" and paste an access token.
-azmail-provider-icloud = iCloud needs an app-specific password: create one at account.apple.com under Sign-In and Security, App-Specific Passwords.
-azmail-provider-fastmail = Fastmail needs an app password: Settings, Privacy & Security, Manage app passwords.
 azmail-acct-use-oauth = Sign in with an OAuth access token (XOAUTH2) instead of a password
 azmail-acct-token-server-example = https://... (your Azlin provider's token server)
 azmail-acct-keep-token = Leave empty to keep the one AzMail has
@@ -559,6 +594,11 @@ azmail-compose-insert-link = Insert Link
 azmail-compose-save-question = Do you want to save changes to this message?
 azmail-compose-save-question-detail = A saved message is kept in Drafts.
 azmail-compose-dont-save = Don't Save
+azmail-compose-ask-no-subject = Send without a subject?
+azmail-compose-ask-no-subject-detail = The subject line is empty.
+azmail-compose-ask-no-attachment = Send without an attachment?
+azmail-compose-ask-no-attachment-detail = The text mentions an attachment, but none is attached.
+azmail-compose-send-anyway = Send Anyway
 azmail-compose-attached = Attached:
 azmail-compose-remove = Remove
 azmail-compose-body = Message body
@@ -584,6 +624,21 @@ azmail-outbox-failed = Not sent ({ $attempts ->
     })
 azmail-outbox-next-sync = Goes with the next Send / Receive
 azmail-compose-account-gone = The account is gone.
+azmail-compose-refused = Not delivered to { $who }.
+azmail-compose-refused-waiting = AzMail is still trying { $who }.
+azmail-compose-refused-others = Everyone else has it.
+azmail-compose-send-again = Send Again
+azmail-compose-ask-discard = Delete this draft?
+azmail-compose-ask-discard-detail = This cannot be undone.
+azmail-compose-delete-draft = Delete Draft
+azmail-compose-draft-not-deleted = The draft could not be deleted: { $why }
+azmail-compose-not-attached = Not attached, the file cannot be read: { $files }
+azmail-sent-unfiled-notice = Sent, but the copy is not in Sent Items: { $subject } ({ $why })
+azmail-outbox-unfiled = Sent, copy missing
+azmail-outbox-refused = Not delivered to { $count ->
+        [one] { $who }
+       *[other] { $count } recipients
+    }
 azmail-compose-draft-not-saved = The draft could not be saved: { $why }
 azmail-compose-in-outbox = In the Outbox: { $subject }
 azmail-compose-draft-later = The draft is saved here; the next Send/Receive puts it into the Azlin drive ({ $why }).
@@ -669,6 +724,12 @@ azmail-cmd-save-attachment = Save as...
 azmail-notice-attachment-saved = Saved { $name }
 azmail-notice-attachment-not-saved = The attachment was not saved.
 azmail-option-recent-only = Download only recent mail at first (a year, 5000 messages a folder)
+azmail-option-notify = Notifications for new mail
+azmail-option-notify-content = Show sender and subject
+azmail-notify-count = { $count ->
+    [one] 1 new message
+   *[other] { $count } new messages
+}
 azmail-cmd-load-older = Load older mail
 azmail-notice-nothing-older = All messages in this folder are already downloaded.
 azmail-notice-loaded-older = { $count ->
@@ -689,6 +750,11 @@ azmail-ask-delete-all = { $count ->
  }
 azmail-ask-delete-all-to-trash = They move to the Trash.
 azmail-ask-delete-all-for-good = They are deleted for good.
+azmail-ask-delete-chosen = { $count ->
+    [one] Delete this message for good?
+   *[other] Delete these { $count } messages for good?
+ }
+azmail-ask-delete-chosen-detail = This cannot be undone.
 azmail-ask-button-delete = Delete
 azmail-ask-folder-name = Name (write Work/2027 for a folder inside Work):
 azmail-ask-new-folder = New folder
@@ -760,6 +826,10 @@ azmail-migrate-choice-graph-forwarding = Outlook and Microsoft 365 forwarding ru
 azmail-migrate-choice-manual-forwarding = Forwarding set by hand (beta)
 azmail-migrate-pull-what = Pull: while you stay signed in, AzMail downloads messages from the old account into the new one without changing settings at the old provider.
 azmail-migrate-unfinished = This method is not available yet: it needs an app of ours registered at the provider. Choose Pull under File > Options > Mail.
+azmail-app-id-is = App ID for { $provider }: { $id }
+azmail-app-id-missing = No app ID for { $provider } yet.
+azmail-app-id-problem = The team's app ID cannot be used: { $why }
+azmail-app-id-own = Own app ID
 azmail-migrate-start = Start moving
 azmail-migrate-stop = Stop
 azmail-migrate-waiting-key = Reading the passwords from the system keyring…

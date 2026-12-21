@@ -28,7 +28,7 @@ use azul_appkit::l10n::{t, t_args, Arg, Phrase};
 
 use crate::{
     message::MessageView,
-    send::{Attachment, OutgoingMail},
+    send::{Attachment, OutgoingMail, RecipientState},
     store::{self, DriveFolder, FolderState, IndexEntry, MailStore},
 };
 
@@ -43,11 +43,13 @@ pub enum ComposeKind {
     Forward,
     /// A saved draft, opened again.
     Draft,
+    /// A mail of the Outbox, for the recipients that did not get it.
+    Again,
 }
 
 impl ComposeKind {
     /// The word the window's title and the stdout line use ("new", "reply", "reply-all",
-    /// "forward", "draft").
+    /// "forward", "draft", "again").
     pub fn name(self) -> &'static str {
         match self {
             ComposeKind::New => "new",
@@ -55,6 +57,7 @@ impl ComposeKind {
             ComposeKind::ReplyAll => "reply-all",
             ComposeKind::Forward => "forward",
             ComposeKind::Draft => "draft",
+            ComposeKind::Again => "again",
         }
     }
 }
@@ -152,6 +155,12 @@ pub fn reply_fields(original: &MessageView, me: &str, all: bool) -> StartFields 
     };
     let to = keep(to);
     let cc = keep(cc);
+    // A note to oneself (or a Reply-To that is me) leaves nobody: the answer goes where it says.
+    let to = if to.is_empty() && cc.is_empty() {
+        split_addresses(&original.from)
+    } else {
+        to
+    };
     let (in_reply_to, references) = thread_of(original);
     StartFields {
         to: to.join(", "),
@@ -187,6 +196,57 @@ pub fn draft_fields(draft: &MessageView) -> StartFields {
         in_reply_to: Some(draft.in_reply_to.clone()).filter(|id| !id.is_empty()),
         references: draft.references.clone(),
     }
+}
+
+/// A mail of the Outbox opened again for the recipients in `refused`: the others are out of its
+/// address lines. One its header does not name was in Bcc.
+pub fn again_fields(mail: &MessageView, refused: &[String]) -> StartFields {
+    let to = only_these(&mail.to, refused);
+    let cc = only_these(&mail.cc, refused);
+    let named: Vec<String> = split_addresses(&to).into_iter().chain(split_addresses(&cc)).collect();
+    let bcc: Vec<&str> = refused
+        .iter()
+        .map(String::as_str)
+        .filter(|address| !named.iter().any(|entry| same_address(entry, address)))
+        .collect();
+    StartFields {
+        bcc: bcc.join(", "),
+        to,
+        cc,
+        ..draft_fields(mail)
+    }
+}
+
+/// The entries of the address line `line` that name one of `addresses`.
+pub fn only_these(line: &str, addresses: &[String]) -> String {
+    let mut entries = split_addresses(line);
+    entries.retain(|entry| addresses.iter().any(|address| same_address(entry, address)));
+    entries.join(", ")
+}
+
+/// What the window says of a mail that did not reach everyone: who will not get it, each with the
+/// server's answer, and what became of the others.
+pub fn refused_text(refused: &[RecipientState], waiting: &[RecipientState], reached: usize) -> String {
+    let with_reasons: Vec<String> = refused
+        .iter()
+        .map(|r| {
+            if r.reason.is_empty() {
+                r.address.clone()
+            } else {
+                format!("{} ({})", r.address, r.reason)
+            }
+        })
+        .collect();
+    let mut text = t_args("azmail-compose-refused", &[("who", Arg::from(with_reasons.join(", ")))]);
+    if !waiting.is_empty() {
+        let who: Vec<&str> = waiting.iter().map(|r| r.address.as_str()).collect();
+        text.push(' ');
+        text.push_str(&t_args("azmail-compose-refused-waiting", &[("who", Arg::from(who.join(", ")))]));
+    } else if reached > 0 {
+        text.push(' ');
+        text.push_str(&t("azmail-compose-refused-others"));
+    }
+    text
 }
 
 /// A paragraph of plain `text` at quote depth `depth`.
@@ -457,6 +517,66 @@ pub fn draft_mail(fields: &ComposeFields, attachments: Vec<Attachment>) -> Outgo
     }
 }
 
+/// What Send asks about before the mail goes: easy to forget, and not to be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendDoubt {
+    /// The subject is empty.
+    NoSubject,
+    /// The text speaks of an attachment and none is attached.
+    NoAttachment,
+}
+
+/// Words that say a file comes with the mail, in English and German (lower case).
+const ATTACHMENT_WORDS: &[&str] = &[
+    "attached", "attachment", "attachments", "enclosed", "anbei", "anhang", "angehängt", "angehängte",
+    "angehängten", "beigefügt", "beigefügte", "beigefügten",
+];
+
+/// The first doubt about sending `fields` with `attachments` files that is not in `accepted` (what the
+/// user sent anyway).
+#[must_use]
+pub fn send_doubt(fields: &ComposeFields, attachments: usize, accepted: &[SendDoubt]) -> Option<SendDoubt> {
+    let asked = |doubt: SendDoubt| !accepted.contains(&doubt);
+    if fields.subject.trim().is_empty() && asked(SendDoubt::NoSubject) {
+        return Some(SendDoubt::NoSubject);
+    }
+    if attachments == 0 && asked(SendDoubt::NoAttachment) && speaks_of_an_attachment(&fields.body) {
+        return Some(SendDoubt::NoAttachment);
+    }
+    None
+}
+
+/// Whether nothing was written: no recipient, no subject and no word of the user's own (the signature
+/// is not one). Quoted text counts as written.
+#[must_use]
+pub fn is_blank(fields: &ComposeFields) -> bool {
+    [&fields.to, &fields.cc, &fields.bcc, &fields.subject]
+        .iter()
+        .all(|line| line.trim().is_empty())
+        && fields
+            .body
+            .blocks
+            .iter()
+            .map(|block| block.get_text().as_str().trim().to_string())
+            .take_while(|line| line != "--")
+            .all(|line| line.is_empty())
+}
+
+/// Whether the user's own words name an attachment: not the quoted ones, nor what stands under the
+/// signature's mark or in a forwarded message.
+fn speaks_of_an_attachment(body: &RichTextDoc) -> bool {
+    let separator = t("azmail-forward-separator");
+    body.blocks
+        .iter()
+        .map(|block| (block.quote_depth, block.get_text().as_str().to_lowercase()))
+        .take_while(|(_, line)| line.trim_end() != "--" && line.trim() != separator.trim().to_lowercase())
+        .filter(|(depth, _)| *depth == 0)
+        .any(|(_, line)| {
+            line.split(|c: char| !c.is_alphanumeric())
+                .any(|word| ATTACHMENT_WORDS.contains(&word))
+        })
+}
+
 /// The media type of a file by its extension (`application/octet-stream` for anything unknown).
 pub fn mime_type_for(file_name: &str) -> &'static str {
     let extension = file_name
@@ -533,6 +653,49 @@ pub fn save_draft(
         }
     }
     Ok(filed)
+}
+
+/// Where the draft of a message window is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftNow {
+    /// The message was never saved.
+    Never,
+    /// The entry with this number is it.
+    Here(u32),
+    /// It is not in the folder: a Send / Receive has filed it on the server and not fetched it yet, or
+    /// another program deleted it.
+    Away,
+}
+
+/// Whether `entry` is the draft that was saved as `uid` with the Message-ID `message_id`. The number alone does
+/// not say so: once a Send / Receive has filed a draft on the server, its local number goes to the next one.
+#[must_use]
+pub fn is_same_draft(entry: &IndexEntry, uid: u32, message_id: &str) -> bool {
+    entry.uid == uid && (message_id.is_empty() || entry.message_id.is_empty() || entry.message_id == message_id)
+}
+
+/// The draft a message window has open, as the Drafts folder names it now. Send / Receive files a draft
+/// written here on the server and takes the server's copy with ITS UID: the draft is then the entry with
+/// the same Message-ID. Without this the old UID named nothing, and a sent mail stayed a draft, ready to
+/// be sent twice - or it named the draft that was saved next, which went with it.
+///
+/// # Errors
+///
+/// The folder cannot be read.
+pub fn current_draft(store: &MailStore, uid: Option<u32>, message_id: &str) -> std::io::Result<DraftNow> {
+    let Some(uid) = uid else {
+        return Ok(DraftNow::Never);
+    };
+    let index = read_drafts_index(store)?;
+    Ok(index
+        .iter()
+        .find(|entry| is_same_draft(entry, uid, message_id))
+        .or_else(|| {
+            index
+                .iter()
+                .find(|entry| !message_id.is_empty() && entry.message_id == message_id)
+        })
+        .map_or(DraftNow::Away, |entry| DraftNow::Here(entry.uid)))
 }
 
 /// Removes a draft (once it is sent): its file and its index line.
@@ -1105,3 +1268,7 @@ mod tests {
 #[cfg(test)]
 #[path = "compose_signature_test.rs"]
 mod compose_signature_test;
+
+#[cfg(test)]
+#[path = "compose_send_test.rs"]
+mod compose_send_test;

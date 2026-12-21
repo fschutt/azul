@@ -108,7 +108,7 @@ pub(crate) fn calendar_pane(s: &CalState, app: &RefAny, phone: bool, window_heig
             .with_id(ids::EMPTY_CALENDAR),
         );
     }
-    if s.undo.is_some() && !s.notice.is_empty() {
+    if s.undo_offered() {
         // a delete: what was deleted, and Undo
         pane.add_child(
             InfoBar::create(azul_appkit::l10n::t_text(&s.notice).as_str())

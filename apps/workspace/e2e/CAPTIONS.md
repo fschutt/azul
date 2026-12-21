@@ -1201,3 +1201,11 @@ Updates on a desktop window (1280 x 800, flora) with invented installed apps (no
 1. Updates: the installed apps, four with a newer version
 2. AzSheets updated: Revert to the version before
 3. Update all: every app is up to date
+
+## workspace_desktop_caret
+
+The fields of the workspace on a desktop window (1280 x 800, flora) while a person types, with the animations a window on a screen has: the caret stands behind the last character in the name and the address of a server (the first setup), in a domain, and in a key that shows bullets.
+
+1. The host of a server, the caret behind it
+2. A domain, the caret behind it
+3. A key as bullets, the caret behind the last

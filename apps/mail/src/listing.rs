@@ -232,6 +232,18 @@ pub fn grouped_rows<Tz: TimeZone>(entries: &[IndexEntry], today: NaiveDate, tz: 
     rows
 }
 
+/// The rows (by number, ascending) that show the messages `uids`: where a selection is after the list was
+/// built anew. A message that is not listed any more has none.
+#[must_use]
+pub fn rows_of(rows: &[ListRow], uids: &[u32]) -> Vec<u64> {
+    let uids: std::collections::HashSet<u32> = uids.iter().copied().collect();
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| matches!(row, ListRow::Message(uid) if uids.contains(uid)))
+        .map(|(index, _)| index as u64)
+        .collect()
+}
+
 /// A synced folder as the navigation pane needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderInfo {
@@ -251,6 +263,20 @@ pub const LOCAL_FOLDERS: &str = "Local Folders";
 /// listed like a folder. Never a synced folder's key: `folders::safe_segment` turns every `*`
 /// into `_`.
 pub const OUTBOX_KEY: &str = "*outbox";
+
+/// The numbers in `new` of the messages that have the numbers `uids` in `old`, found by their files: the
+/// Outbox numbers its rows anew each time it is read.
+pub fn same_files(old: &[IndexEntry], uids: &[u32], new: &[IndexEntry]) -> Vec<u32> {
+    let files: std::collections::HashSet<&str> = old
+        .iter()
+        .filter(|entry| uids.contains(&entry.uid))
+        .map(|entry| entry.path.as_str())
+        .collect();
+    new.iter()
+        .filter(|entry| files.contains(entry.path.as_str()))
+        .map(|entry| entry.uid)
+        .collect()
+}
 
 /// The Outbox as the folder pane shows it: its count is how many mails wait in it (Outlook's
 /// "Outbox [1]").
@@ -449,7 +475,8 @@ pub fn favorites(folders: &[FolderInfo]) -> Vec<FolderNode> {
 
 /// What the Outbox's row says of a mail in it instead of its date: why it waits and when it
 /// goes - "Next try 14:05 (2 tries)" while some recipients are pending (`now` past the next
-/// try: it goes with the next Send / Receive), "Not sent (3 tries)" once nobody got it.
+/// try: it goes with the next Send / Receive), "Not sent (3 tries)" once nobody got it, and who did
+/// not get it when others did.
 pub fn outbox_line<Tz: TimeZone>(
     entry: &crate::send::OutboxEntry,
     now: i64,
@@ -460,7 +487,16 @@ where
     Tz::Offset: std::fmt::Display,
 {
     use azul_appkit::l10n::{t, t_args, Arg};
+    let refused: Vec<&str> = entry.refused().map(|r| r.address.as_str()).collect();
+    if let Some(first) = refused.first().filter(|_| refused.len() < entry.recipients.len()) {
+        return t_args(
+            "azmail-outbox-refused",
+            &[("count", Arg::from(refused.len())), ("who", Arg::from(*first))],
+        );
+    }
     match entry.state {
+        // Everyone has it, the copy in Sent Items is missing.
+        crate::send::OutboxState::Failed if refused.is_empty() => t("azmail-outbox-unfiled"),
         crate::send::OutboxState::Failed => {
             t_args("azmail-outbox-failed", &[("attempts", Arg::from(entry.attempts))])
         }
@@ -481,6 +517,10 @@ where
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "listing_selection_test.rs"]
+mod listing_selection_test;
 
 #[cfg(test)]
 mod tests {
@@ -892,6 +932,14 @@ mod tests {
             azul_appkit::l10n::t("azmail-outbox-next-sync")
         );
         entry.state = crate::send::OutboxState::Failed;
-        assert!(outbox_line(&entry, noon, today, &chrono::Utc).contains('2'));
+        let recipient = |address: &str, state: &str| -> crate::send::RecipientState {
+            serde_json::from_value(serde_json::json!({ "address": address, "state": state })).unwrap()
+        };
+        entry.recipients = vec![recipient("ben@example.org", "failed")];
+        assert!(outbox_line(&entry, noon, today, &chrono::Utc).contains('2'), "nobody got it");
+        entry.recipients.push(recipient("cleo@example.org", "sent"));
+        assert_eq!(outbox_line(&entry, noon, today, &chrono::Utc), "Not delivered to ben@example.org");
+        entry.recipients.remove(0);
+        assert_eq!(outbox_line(&entry, noon, today, &chrono::Utc), "Sent, copy missing");
     }
 }

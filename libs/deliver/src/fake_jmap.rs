@@ -33,6 +33,8 @@ pub struct Mail {
 /// One account.
 #[derive(Debug, Default)]
 pub struct Account {
+    /// The id JMAP gives the account; a mailbox that is made again has another one.
+    pub id: String,
     pub password: String,
     pub inbox: String,
     pub junk: String,
@@ -67,6 +69,7 @@ pub struct Faults {
 pub struct Server {
     pub accounts: BTreeMap<String, Account>,
     pub faults: Faults,
+    made: u32,
 }
 
 /// A handle that tests and the stand-in's threads share.
@@ -98,9 +101,11 @@ impl Stand {
 
     pub fn add_account(&self, login: &str, password: &str) {
         self.with(|s| {
+            s.made += 1;
             s.accounts.insert(
                 login.to_string(),
                 Account {
+                    id: format!("a{}", s.made),
                     password: password.to_string(),
                     inbox: "mb-inbox".to_string(),
                     junk: "mb-junk".to_string(),
@@ -134,6 +139,11 @@ impl Stand {
             account.log.push((account.state, id.clone()));
             id
         })
+    }
+
+    /// The mailbox is deleted.
+    pub fn remove_account(&self, login: &str) {
+        self.with(|s| s.accounts.remove(login));
     }
 
     /// How many messages the account has.
@@ -257,7 +267,7 @@ pub struct FakeJmap {
 }
 
 impl FakeJmap {
-    fn account<R>(
+    fn on<R>(
         &self,
         f: impl FnOnce(&mut Account, &mut Faults) -> Result<R, JmapError>,
     ) -> Result<R, JmapError> {
@@ -272,16 +282,22 @@ impl FakeJmap {
 }
 
 impl Jmap for FakeJmap {
+    fn account(&self) -> String {
+        self.stand
+            .with(|s| s.accounts.get(&self.login).map(|a| a.id.clone()))
+            .unwrap_or_default()
+    }
+
     fn folders(&mut self) -> Result<Folders, JmapError> {
-        self.account(|a, _| Ok(a.folders()))
+        self.on(|a, _| Ok(a.folders()))
     }
 
     fn email_state(&mut self) -> Result<String, JmapError> {
-        self.account(|a, _| Ok(format!("s{}", a.state)))
+        self.on(|a, _| Ok(format!("s{}", a.state)))
     }
 
     fn changes(&mut self, since: &str, max: usize) -> Result<Changes, JmapError> {
-        self.account(|a, _| a.changes(since, max))
+        self.on(|a, _| a.changes(since, max))
     }
 
     fn query(
@@ -291,15 +307,15 @@ impl Jmap for FakeJmap {
         position: usize,
         limit: usize,
     ) -> Result<QueryPage, JmapError> {
-        self.account(|a, _| Ok(a.query(folder, when, position, limit)))
+        self.on(|a, _| Ok(a.query(folder, when, position, limit)))
     }
 
     fn get(&mut self, ids: &[String]) -> Result<Vec<EmailInfo>, JmapError> {
-        self.account(|a, _| Ok(a.get(ids)))
+        self.on(|a, _| Ok(a.get(ids)))
     }
 
     fn download(&mut self, blob_id: &str, max: usize) -> Result<Vec<u8>, JmapError> {
-        self.account(|a, faults| {
+        self.on(|a, faults| {
             faults.downloads += 1;
             if faults.broken_downloads {
                 return Err(JmapError::Protocol("download-status-500".to_string()));
@@ -321,7 +337,7 @@ impl Jmap for FakeJmap {
     }
 
     fn destroy(&mut self, ids: &[String]) -> Result<Destroyed, JmapError> {
-        self.account(|a, faults| {
+        self.on(|a, faults| {
             faults.destroy_calls += 1;
             let (out, gone) = a.destroy(ids, faults.refuse_destroy);
             faults.destroyed.extend(gone);
@@ -552,9 +568,10 @@ fn handle(stand: &Stand, mut stream: TcpStream) {
             b"",
         );
     } else if method == "GET" && path == "/jmap/session" {
+        let account = stand.with(|s| s.accounts.get(&login).map(|a| a.id.clone()).unwrap_or_default());
         let session = json!({
             "capabilities": { "urn:ietf:params:jmap:core": { "maxObjectsInGet": 50 } },
-            "primaryAccounts": { "urn:ietf:params:jmap:mail": "a1" },
+            "primaryAccounts": { "urn:ietf:params:jmap:mail": account },
             "apiUrl": "http://stalwart.example/jmap/api",
             "downloadUrl": "http://stalwart.example/jmap/download/{accountId}/{blobId}/{name}?accept={type}",
         });
@@ -592,11 +609,11 @@ fn handle(stand: &Stand, mut stream: TcpStream) {
                 .to_string()
                 .as_bytes(),
         );
-    } else if method == "GET" && path.starts_with("/jmap/download/a1/") {
+    } else if method == "GET" && path.starts_with("/jmap/download/a") {
         let blob = path
-            .trim_start_matches("/jmap/download/a1/")
+            .trim_start_matches("/jmap/download/")
             .split('/')
-            .next()
+            .nth(1)
             .unwrap_or("")
             .to_string();
         let found = stand.with(|s| {

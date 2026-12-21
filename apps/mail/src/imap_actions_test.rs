@@ -856,6 +856,70 @@ fn a_draft_the_server_has_that_was_replaced_is_deleted_there_once_and_the_note_c
     assert_eq!(server.calls.len(), calls, "the note is cleared: the server is not asked again");
 }
 
+/// RED before: Send pressed after a Send/Receive had filed the draft and before it fetched it left the server's
+/// copy as a draft, for nothing here named it.
+#[test]
+fn a_draft_sent_between_its_filing_and_its_fetch_goes_once_it_is_here() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Drafts", &["\\Drafts"], &[1, 2]);
+    let (_dir, store) = synced("imap-draft-filed", &mut server);
+    let id = sync::read_index(&store, "drafts").unwrap()[&2].message_id.clone();
+    assert!(!id.is_empty());
+    note_filed_draft(&store, &id).unwrap();
+    note_filed_draft(&store, "not-fetched-yet@example.org").unwrap();
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 1);
+    assert_eq!(server.uids("Drafts"), vec![1]);
+    assert_eq!(read_draft_deletes(&store).unwrap().message_ids, ["not-fetched-yet@example.org"], "it waits on");
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 0);
+}
+
+#[test]
+fn a_draft_sent_while_it_is_being_filed_leaves_its_message_id_to_look_for() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[]);
+    let (dir, store) = synced("imap-draft-midway", &mut server);
+    let file = |n: u32| crate::send::file_message(&dir.folder(), "drafts", &message(n), &[], SEP_30).unwrap();
+    let here = file(8);
+    let_go_of_filed(&store, Role::Drafts, "drafts", &here).unwrap();
+    assert!(uids_here(&store, "drafts").is_empty(), "filed on the server: gone here");
+    assert!(read_draft_deletes(&store).unwrap().message_ids.is_empty());
+    // This one was sent between the reading of the folder and the server's answer.
+    let sent = file(9);
+    drop_local(&store, "drafts", &[sent.uid]).unwrap();
+    let_go_of_filed(&store, Role::Drafts, "drafts", &sent).unwrap();
+    assert_eq!(read_draft_deletes(&store).unwrap().message_ids, [sent.message_id]);
+}
+
+/// RED before: the number was free for the next draft, and the answer to the first one's upload deleted that one,
+/// which no server had.
+#[test]
+fn a_new_draft_with_the_number_of_the_filed_one_stays() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[]);
+    let (dir, store) = synced("imap-draft-reused", &mut server);
+    let file = |n: u32| crate::send::file_message(&dir.folder(), "drafts", &message(n), &[], SEP_30).unwrap();
+    let first = file(8);
+    drop_local(&store, "drafts", &[first.uid]).unwrap();
+    let second = file(9);
+    assert_eq!(second.uid, first.uid, "the premise");
+    let_go_of_filed(&store, Role::Drafts, "drafts", &first).unwrap();
+    assert_eq!(sync::read_index(&store, "drafts").unwrap()[&second.uid].message_id, second.message_id);
+    assert_eq!(read_draft_deletes(&store).unwrap().message_ids, [first.message_id]);
+}
+
+#[test]
+fn what_is_noted_while_the_server_deletes_stays_noted() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[1, 2, 3]);
+    let (_dir, store) = synced("imap-draft-noted-late", &mut server);
+    note_server_delete(&store, 2).unwrap();
+    let asked = read_draft_deletes(&store).unwrap();
+    note_server_delete(&store, 3).unwrap();
+    note_filed_draft(&store, "late@example.org").unwrap();
+    clear_deleted(&store, &asked).unwrap();
+    let left = read_draft_deletes(&store).unwrap();
+    assert_eq!((left.uids.as_slice(), left.message_ids.len()), (&[3][..], 1));
+    assert_eq!(left.uidvalidity, asked.uidvalidity, "3 is still a number of that folder");
+}
+
 #[test]
 fn a_renumbered_drafts_folder_or_a_server_without_one_deletes_nothing() {
     let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[1, 2]);

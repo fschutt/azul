@@ -99,6 +99,14 @@ impl Provider {
         }
     }
 
+    /// The provider's name for people, the same in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Google => "Google",
+            Provider::Microsoft => "Microsoft",
+        }
+    }
+
     /// The settings file of the provider's app, in [`SETTINGS_DIR`].
     pub fn file(self) -> String {
         format!("{SETTINGS_DIR}/{}.json", self.word())
@@ -219,11 +227,105 @@ pub fn keep_app(drive: &std::path::Path, provider: Provider, client_id: &str) ->
     std::fs::rename(&temporary, &path).map_err(|e| format!("{file}: {e}"))
 }
 
+/// Keeps a copy of what an Azlin account's drive says of `provider`'s app (`file`: the settings file's bytes, `None`:
+/// the drive has none) in the account's folder here, where [`app_among`] reads it. The bytes are kept as they came: a
+/// file that cannot be used says why when it is read.
+///
+/// # Errors
+///
+/// The copy cannot be written or removed.
+pub fn mirror_app(folder: &std::path::Path, provider: Provider, file: Option<&[u8]>) -> std::io::Result<()> {
+    let path = folder.join(provider.file());
+    let Some(bytes) = file else {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    if std::fs::read(&path).is_ok_and(|kept| kept == bytes) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, &path)
+}
+
+/// [`app_for`] over the folders of several Azlin accounts: the first drive that has the app, else the pasted ID, else
+/// none, with the reason of the last file that could not be used.
+pub fn app_among(provider: Provider, folders: &[std::path::PathBuf], pasted: &AppIds) -> (Option<AppSettings>, Option<String>) {
+    let mut problem = None;
+    for folder in folders {
+        let (app, why) = app_for(provider, Some(folder), &AppIds::default());
+        if app.is_some() {
+            return (app, None);
+        }
+        problem = why.or(problem);
+    }
+    let (app, _) = app_for(provider, None, pasted);
+    (app, problem)
+}
+
+/// The provider whose token endpoint `token_url` is.
+pub fn provider_of(token_url: &str) -> Option<Provider> {
+    let host = token_url.strip_prefix("https://")?.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    match host.as_str() {
+        "oauth2.googleapis.com" | "accounts.google.com" | "www.googleapis.com" => Some(Provider::Google),
+        "login.microsoftonline.com" | "login.live.com" => Some(Provider::Microsoft),
+        _ => None,
+    }
+}
+
+/// There is no app ID for `provider`; `why`: a settings file that could not be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingApp {
+    pub provider: Provider,
+    pub why: Option<String>,
+}
+
+/// `grant` with the app ID it lacks: a sign-in can be renewed only under the ID it was made with, and a pasted one may
+/// come without. `Ok(None)`: nothing is missing.
+///
+/// # Errors
+///
+/// There is no ID for its provider, with the reason when a settings file could not be used.
+pub fn with_app_id(
+    grant: &crate::oauth::Grant,
+    folders: &[std::path::PathBuf],
+    pasted: &AppIds,
+) -> Result<Option<crate::oauth::Grant>, MissingApp> {
+    if !grant.client_id.is_empty() || grant.refresh_token.is_empty() {
+        return Ok(None);
+    }
+    let Some(provider) = provider_of(&grant.token_url) else {
+        return Ok(None);
+    };
+    match app_among(provider, folders, pasted) {
+        (Some(app), _) => Ok(Some(crate::oauth::Grant {
+            client_id: app.client_id,
+            ..grant.clone()
+        })),
+        (None, why) => Err(MissingApp { provider, why }),
+    }
+}
+
 /// The app IDs the person pasted into the settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppIds {
     pub google: Option<String>,
     pub microsoft: Option<String>,
+}
+
+impl AppIds {
+    /// The ID typed for `provider`, to write it.
+    pub fn slot(&mut self, provider: Provider) -> &mut Option<String> {
+        match provider {
+            Provider::Google => &mut self.google,
+            Provider::Microsoft => &mut self.microsoft,
+        }
+    }
 }
 
 /// The OAuth app for `provider`: the drive's settings file first (what AzWorkspace put there), else the ID the person

@@ -330,6 +330,18 @@ pub(crate) fn open_settings_with_error(s: &mut MailApp, account_id: &str, error:
     let Some(account) = s.accounts.iter().find(|a| a.id == account_id).cloned() else {
         return;
     };
+    // A Send / Receive that ran by itself failed while an account is being typed: what is typed stays,
+    // the error stands on its page, or in the status bar when the page is another account's.
+    if !error.is_empty() {
+        if let Some(editor) = s.editor.as_mut() {
+            if editor.editing && editor.form.email == account.email {
+                editor.error = error;
+            } else {
+                s.notice = error;
+            }
+            return;
+        }
+    }
     let settings = SendSettings::load(&s.root, &account.id);
     let mut form = AccountForm::from_account(&account);
     form.token_default = s.endpoints.token_url.clone().unwrap_or_default();
@@ -401,6 +413,13 @@ pub(crate) fn account_saved(
 
 /// What is wrong with the editor's step `step` (the wizard's steps; Save checks them all).
 fn check_step(s: &MailApp, editor: &AccountEditor, step: usize) -> Result<(), String> {
+    // Added a second time it would replace the first with its signature, its DKIM key and its servers.
+    if step == 0 && !editor.editing && already_added(&s.accounts, &editor.form.email) {
+        return Err(t_args(
+            "azmail-acct-exists",
+            &[("address", Arg::from(editor.form.email.trim()))],
+        ));
+    }
     match step {
         0 if editor.form.azlin => {
             if !account::is_email(&editor.form.email) {
@@ -442,6 +461,11 @@ fn check_step(s: &MailApp, editor: &AccountEditor, step: usize) -> Result<(), St
         2 => editor.sending_settings().map(|_| ()),
         _ => Ok(()),
     }
+}
+
+/// Whether an account of the address `email` is there already (`account::account_id` names it).
+fn already_added(accounts: &[Account], email: &str) -> bool {
+    account::account_id(email).is_some_and(|id| accounts.iter().any(|a| a.id == id))
 }
 
 /// What is wrong with the form, in the window's language (azlin-mail-core's `FormError`).

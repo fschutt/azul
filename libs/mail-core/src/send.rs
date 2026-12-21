@@ -246,8 +246,97 @@ pub enum SendStatus {
     Sent { message_id: String },
     /// It waits in the outbox for another attempt (`reason`: why, for people).
     Queued { reason: String },
-    /// At least one recipient will never get it (or nothing could be sent at all).
+    /// Some or all recipients did not get it, or it could not be filed: who stands where.
+    Undelivered(Delivery),
+    /// Nothing could be sent at all, and nothing is in the Outbox.
     Failed { reason: String },
+}
+
+impl SendStatus {
+    /// Why some or all recipients will not get it, in English (a log, a bounce); `None` when it
+    /// went out or waits.
+    #[must_use]
+    pub fn failure(&self) -> Option<String> {
+        match self {
+            Self::Sent { .. } | Self::Queued { .. } => None,
+            Self::Undelivered(delivery) => Some(delivery.text()),
+            Self::Failed { reason } => Some(reason.clone()),
+        }
+    }
+}
+
+/// Where a mail stands that did not reach everyone. Its Outbox entry keeps the same on disk, so
+/// a restart forgets nothing: [`send_again`] sends to the refused ones only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Delivery {
+    /// The mail's entry in the Outbox.
+    pub entry: String,
+    /// Who got it.
+    pub reached: Vec<String>,
+    /// Who is still being tried: the Outbox goes on by itself.
+    pub waiting: Vec<RecipientState>,
+    /// Who will not get it, each with the answer of the server.
+    pub refused: Vec<RecipientState>,
+    /// It went out, but could not be filed in Sent: why.
+    pub unfiled: Option<String>,
+}
+
+impl Delivery {
+    fn of(entry: &OutboxEntry, unfiled: Option<String>) -> Delivery {
+        let with = |state: RecipientProgress| {
+            entry.recipients.iter().filter(move |r| r.state == state)
+        };
+        Delivery {
+            entry: entry.id.clone(),
+            reached: with(RecipientProgress::Sent).map(|r| r.address.clone()).collect(),
+            waiting: with(RecipientProgress::Pending).cloned().collect(),
+            refused: with(RecipientProgress::Failed).cloned().collect(),
+            unfiled,
+        }
+    }
+
+    /// In English, with every refused address and its server's answer.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.refused.is_empty() {
+            parts.push(format!("Not delivered to {}.", with_reasons(&self.refused)));
+        }
+        if !self.waiting.is_empty() {
+            parts.push(format!("Still trying: {}.", with_reasons(&self.waiting)));
+        } else if !self.reached.is_empty() && !self.refused.is_empty() {
+            parts.push(String::from("The other recipients got it."));
+        }
+        if let Some(why) = &self.unfiled {
+            parts.push(format!("Sent, but it could not be put into the Sent folder: {why}"));
+        }
+        parts.join(" ")
+    }
+}
+
+/// What a mail that is sent again takes over from the Outbox entry of the first try.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Again {
+    /// The entry's id.
+    pub entry: String,
+    /// Its refused recipients the user has seen. One that is refused later is not among them and
+    /// stays with the entry.
+    pub refused: Vec<String>,
+}
+
+/// `ben@example.org (550 no such user), ...`
+fn with_reasons(recipients: &[RecipientState]) -> String {
+    recipients
+        .iter()
+        .map(|r| {
+            if r.reason.is_empty() {
+                r.address.clone()
+            } else {
+                format!("{} ({})", r.address, r.reason)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Builds, stores, delivers and files `mail` for the account `account_id` under `root` (the
@@ -258,12 +347,30 @@ pub fn send_mail(
     settings: &SendSettings,
     mail: &OutgoingMail,
 ) -> SendStatus {
+    send_again(root, account_id, settings, mail, None, &mut || {})
+}
+
+/// [`send_mail`] for a message window. `replaces`: the refused recipients of an Outbox entry this
+/// mail is for. They leave that entry once this mail is in the Outbox, so nobody gets it from both;
+/// the ones the entry is still trying stay in it. `kept` is called once this mail is in the Outbox
+/// and before anything is sent: from there on the Outbox has it, and the draft it was must go. A
+/// stop during the sending would leave that draft beside a mail that goes out by itself.
+pub fn send_again(
+    root: &DriveFolder,
+    account_id: &str,
+    settings: &SendSettings,
+    mail: &OutgoingMail,
+    replaces: Option<&Again>,
+    kept: &mut dyn FnMut(),
+) -> SendStatus {
     let mut transport = Network { settings };
-    send_mail_with(
+    send_again_with(
         root,
         account_id,
         settings,
         mail,
+        replaces,
+        kept,
         now_secs(),
         &mut transport,
     )
@@ -948,7 +1055,8 @@ pub struct RecipientState {
 pub enum OutboxState {
     /// Some recipients are pending: tried again at `next_attempt`.
     Queued,
-    /// Nobody got it and nothing is pending: it stays until the user deletes or edits it.
+    /// Nothing is pending and somebody did not get it: it stays until the user sends it again or
+    /// deletes it.
     Failed,
 }
 
@@ -972,9 +1080,25 @@ pub struct OutboxEntry {
     pub next_attempt: i64,
     pub state: OutboxState,
     pub recipients: Vec<RecipientState>,
+    /// Another program's mail ([`send_prepared`]): its sender hears of a refused recipient by a
+    /// report, so the entry goes once the others have the mail. AzMail's own stays, for
+    /// [`send_again`].
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub reported: bool,
+    /// The refused recipients of an earlier entry this mail is for ([`send_again`]), until they
+    /// are out of that entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Again>,
 }
 
 impl OutboxEntry {
+    /// The recipients that will not get it.
+    pub fn refused(&self) -> impl Iterator<Item = &RecipientState> {
+        self.recipients
+            .iter()
+            .filter(|r| r.state == RecipientProgress::Failed)
+    }
+
     fn count(&self, progress: RecipientProgress) -> usize {
         self.recipients
             .iter()
@@ -1051,6 +1175,71 @@ static OUTBOX_LOCK: Mutex<()> = Mutex::new(());
 /// Never held across a drive's request.
 pub fn lock_outbox() -> std::sync::MutexGuard<'static, ()> {
     OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The folder in the AzMail folder with the files that say what a running AzMail holds.
+pub const RUNNING_DIR: &str = "running";
+
+/// The turn at the Outbox of one account: this process's lock, and a locked file that keeps a second AzMail
+/// from delivering the same entry in the same seconds. Without the file (it cannot be made, or the system
+/// has no such locks) the turn is this process's alone, as it was.
+struct Turn {
+    _process: std::sync::MutexGuard<'static, ()>,
+    _file: Option<std::fs::File>,
+}
+
+fn turn_file(root: &DriveFolder, account_id: &str) -> Option<std::fs::File> {
+    let folder = root.path().join(RUNNING_DIR);
+    std::fs::create_dir_all(&folder).ok()?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(format!("outbox-{account_id}")))
+        .ok()
+}
+
+/// The longest wait for another AzMail's turn: one that is stopped or hangs must not keep this one from sending
+/// for ever. A healthy one can take longer over many mails whose servers do not answer, and reads each entry again
+/// before it tries it.
+const TURN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Waits for the turn at the account's Outbox: of this process without a limit, of another one up to `limit`.
+fn take_turn_within(root: &DriveFolder, account_id: &str, limit: std::time::Duration) -> Turn {
+    let process = lock_outbox();
+    let started = std::time::Instant::now();
+    let file = turn_file(root, account_id).filter(|file| loop {
+        match file.try_lock() {
+            Ok(()) => break true,
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(_) => break false,
+        }
+    });
+    Turn { _process: process, _file: file }
+}
+
+fn take_turn(root: &DriveFolder, account_id: &str) -> Turn {
+    take_turn_within(root, account_id, TURN_LIMIT)
+}
+
+/// The turn at the account's Outbox if it is free now.
+fn try_turn(root: &DriveFolder, account_id: &str) -> Option<Turn> {
+    let process = match OUTBOX_LOCK.try_lock() {
+        Ok(lock) => lock,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let file = match turn_file(root, account_id) {
+        Some(file) => match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => return None,
+            Err(std::fs::TryLockError::Error(_)) => None,
+        },
+        None => None,
+    };
+    Some(Turn { _process: process, _file: file })
 }
 
 /// One delivery attempt. `relay`: `None` is the recipients' MX hosts.
@@ -1311,6 +1500,7 @@ fn micromail_config(
     Ok(config.tls_config(tls))
 }
 
+#[cfg(test)]
 pub(crate) fn send_mail_with(
     root: &DriveFolder,
     account_id: &str,
@@ -1319,7 +1509,21 @@ pub(crate) fn send_mail_with(
     now: i64,
     transport: &mut dyn Transport,
 ) -> SendStatus {
-    let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    send_again_with(root, account_id, settings, mail, None, &mut || {}, now, transport)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send_again_with(
+    root: &DriveFolder,
+    account_id: &str,
+    settings: &SendSettings,
+    mail: &OutgoingMail,
+    replaces: Option<&Again>,
+    kept: &mut dyn FnMut(),
+    now: i64,
+    transport: &mut dyn Transport,
+) -> SendStatus {
+    let _turn = take_turn(root, account_id);
     let from = micromail::message::address_spec(&mail.from);
     if !from.contains('@') {
         return SendStatus::Failed {
@@ -1372,6 +1576,8 @@ pub(crate) fn send_mail_with(
         next_attempt: now,
         state: OutboxState::Queued,
         recipients,
+        reported: false,
+        replaces: replaces.cloned(),
     };
     let outbox = MailStore::new(outbox_dir(root, account_id));
     if let Err(e) = outbox
@@ -1381,6 +1587,10 @@ pub(crate) fn send_mail_with(
         return SendStatus::Failed {
             reason: format!("The outbox cannot be written: {e}"),
         };
+    }
+    kept();
+    if let Err(e) = hand_over(root, account_id, &mut entry) {
+        return first_try_busy(&e);
     }
     let attempted = attempt(
         root, account_id, settings, &mut entry, &bytes, now, transport,
@@ -1406,7 +1616,7 @@ pub(crate) fn send_prepared_with(
         pending: 0,
         failures: Vec::new(),
     };
-    let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = take_turn(root, account_id);
     let from = micromail::message::address_spec(&mail.from);
     if !from.contains('@') {
         return refused("There is no sender address.");
@@ -1447,6 +1657,8 @@ pub(crate) fn send_prepared_with(
         next_attempt: now,
         state: OutboxState::Queued,
         recipients,
+        reported: true,
+        replaces: None,
     };
     let outbox = MailStore::new(outbox_dir(root, account_id));
     if let Err(e) = outbox
@@ -1482,10 +1694,30 @@ pub(crate) fn retry_outbox_with(
     now: i64,
     transport: &mut dyn Transport,
 ) -> Vec<(String, SendStatus)> {
-    let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = take_turn(root, account_id);
     let outbox = MailStore::new(outbox_dir(root, account_id));
     let mut results = Vec::new();
+    // A stop came before the refused recipients of an entry that was sent again were taken out of it.
+    let mut blocked = Vec::new();
     for mut entry in outbox_entries(root, account_id) {
+        if let Err(e) = hand_over(root, account_id, &mut entry) {
+            results.push((entry.id.clone(), first_try_busy(&e)));
+            blocked.push(entry.id);
+        }
+    }
+    for mut entry in outbox_entries(root, account_id) {
+        if blocked.contains(&entry.id) {
+            continue;
+        }
+        // As it is now: another AzMail that did not wait for this one any longer may have sent it meanwhile.
+        let now_on_disk = outbox
+            .get(&format!("{}.json", entry.id))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<OutboxEntry>(&bytes).ok());
+        let Some(fresh) = now_on_disk else {
+            continue;
+        };
+        entry = fresh;
         if entry.state != OutboxState::Queued || (!force && entry.next_attempt > now) {
             continue;
         }
@@ -1520,6 +1752,73 @@ pub(crate) fn retry_outbox_with(
         results.push((entry.id.clone(), status));
     }
     results
+}
+
+/// Takes the refused recipients out of the entry that `entry` replaces: `entry` has them now
+/// ([`send_again`]). Until that is done `entry` is not sent: both would offer the mail to them.
+fn hand_over(root: &DriveFolder, account_id: &str, entry: &mut OutboxEntry) -> std::io::Result<()> {
+    let Some(again) = &entry.replaces else {
+        return Ok(());
+    };
+    drop_refused(root, account_id, again)?;
+    entry.replaces = None;
+    // collapse-ok: a second time there is nothing left to take out.
+    let _ = write_entry(&MailStore::new(outbox_dir(root, account_id)), entry);
+    Ok(())
+}
+
+/// A mail that waits because the entry of its first try cannot be changed now.
+fn first_try_busy(why: &std::io::Error) -> SendStatus {
+    SendStatus::Queued {
+        reason: format!("Waiting to try again: the Outbox entry of the first try cannot be changed ({why})."),
+    }
+}
+
+/// The refused recipients in `again` have the mail elsewhere now (it was saved as a draft): they
+/// leave the entry, which goes when it has nobody to try any more. Waits for a running
+/// Send/Receive: call it from a `Thread`.
+///
+/// # Errors
+///
+/// The entry cannot be read, or cannot be written or removed.
+pub fn forget_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io::Result<()> {
+    let _turn = take_turn(root, account_id);
+    drop_refused(root, account_id, again)
+}
+
+/// [`forget_refused`] with the Outbox's lock held.
+fn drop_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io::Result<()> {
+    let id = &again.entry;
+    let outbox = MailStore::new(outbox_dir(root, account_id));
+    let text = match outbox.get(&format!("{id}.json")) {
+        Ok(text) => text,
+        // Deleted by the user, or taken out before.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // A damaged entry is not listed ([`outbox_entries`]): it offers the mail to nobody.
+    let Ok(mut entry) = serde_json::from_slice::<OutboxEntry>(&text) else {
+        return Ok(());
+    };
+    let taken = |r: &RecipientState| {
+        r.state == RecipientProgress::Failed
+            && again.refused.iter().any(|a| a.eq_ignore_ascii_case(&r.address))
+    };
+    if !entry.recipients.iter().any(taken) {
+        return Ok(());
+    }
+    let nobody_left = entry.recipients.iter().all(|r| r.state == RecipientProgress::Sent || taken(r));
+    let reached = entry.count(RecipientProgress::Sent) > 0;
+    // The text is in the mail that took over, and in Sent when somebody got it: nothing is held. A copy
+    // that never came into Sent, or a Sent that cannot be read, keeps the entry: it may be the only one.
+    let filed = || is_filed(root, account_id, &entry.message_id).unwrap_or(false);
+    if nobody_left && (!reached || filed()) {
+        // ARCH30-4: Why::Superseded. The entry first: an orphan message file is garbage, never a lie.
+        outbox.delete(&format!("{id}.json"))?;
+        return outbox.delete(&format!("{id}.eml"));
+    }
+    entry.recipients.retain(|r| !taken(r));
+    write_entry(&outbox, &entry)
 }
 
 /// Whether the message file of the outbox entry `id` is verifiably not there: the outbox lists,
@@ -1600,7 +1899,7 @@ fn wait_for_unreadable(
         let note = format!(" (The Outbox entry could not be updated: {e}.)");
         match &mut status {
             SendStatus::Queued { reason } | SendStatus::Failed { reason } => reason.push_str(&note),
-            SendStatus::Sent { .. } => {}
+            SendStatus::Sent { .. } | SendStatus::Undelivered(_) => {}
         }
     }
     status
@@ -2007,12 +2306,6 @@ fn finish(
     let sent = entry.count(RecipientProgress::Sent);
     let failed = entry.count(RecipientProgress::Failed);
     let pending = entry.count(RecipientProgress::Pending);
-    let failures: Vec<String> = entry
-        .recipients
-        .iter()
-        .filter(|r| r.state == RecipientProgress::Failed)
-        .map(|r| format!("{} ({})", r.address, r.reason))
-        .collect();
 
     if pending == 0 && sent > 0 {
         // The delivery is written down FIRST: every recipient's outcome, in the entry on disk, which
@@ -2029,12 +2322,20 @@ fn finish(
             // Delivered, but not filed: keep it in the outbox (not queued) rather than lose it.
             entry.state = OutboxState::Failed;
             let _ = write_entry(&outbox, entry);
-            return SendStatus::Failed {
-                reason: format!("Sent, but it could not be put into the Sent folder: {e}"),
-            };
+            return SendStatus::Undelivered(Delivery::of(entry, Some(e.to_string())));
         }
         if killed(Step::Filed) {
             return stopped();
+        }
+        // Somebody did not get it: the entry stays and says who, so that Send Again reaches them
+        // and nobody else, today or after a restart.
+        if failed > 0 && !entry.reported {
+            entry.state = OutboxState::Failed;
+            let undelivered = Delivery::of(entry, None);
+            // collapse-ok: the entry on disk has every outcome already (above); only its state is
+            // new, and the next retry sets that again.
+            let _ = write_entry(&outbox, entry);
+            return SendStatus::Undelivered(undelivered);
         }
         // The ENTRY goes first and the message file after: an orphan file is garbage, an orphan
         // entry is a lie - the next retry found a `.json` without its `.eml` and said that a mail
@@ -2042,10 +2343,13 @@ fn finish(
         if let Err(e) = outbox.delete(&format!("{}.json", entry.id)) {
             // It stays, recording that every recipient got it and that Sent has the copy: the
             // retry files nothing twice and removes it.
-            return SendStatus::Failed {
-                reason: format!(
-                    "Sent, and filed in Sent, but its Outbox entry could not be removed: {e}"
-                ),
+            eprintln!("[azmail] the Outbox entry of a sent mail could not be removed: {e}");
+            return if failed == 0 {
+                SendStatus::Sent {
+                    message_id: entry.message_id.clone(),
+                }
+            } else {
+                SendStatus::Undelivered(Delivery::of(entry, None))
             };
         }
         if killed(Step::EntryRemoved) {
@@ -2061,20 +2365,13 @@ fn finish(
                 message_id: entry.message_id.clone(),
             };
         }
-        return SendStatus::Failed {
-            reason: format!(
-                "Not delivered to {}. The other recipients got it.",
-                failures.join(", ")
-            ),
-        };
+        return SendStatus::Undelivered(Delivery::of(entry, None));
     }
 
     if pending == 0 {
         entry.state = OutboxState::Failed;
         let _ = write_entry(&outbox, entry);
-        return SendStatus::Failed {
-            reason: format!("Not delivered to {}.", failures.join(", ")),
-        };
+        return SendStatus::Undelivered(Delivery::of(entry, None));
     }
 
     entry.state = OutboxState::Queued;
@@ -2084,29 +2381,12 @@ fn finish(
         now + backoff_secs(entry.attempts)
     };
     let _ = write_entry(&outbox, entry);
-    let waiting: Vec<String> = entry
-        .recipients
-        .iter()
-        .filter(|r| r.state == RecipientProgress::Pending)
-        .map(|r| {
-            if r.reason.is_empty() {
-                r.address.clone()
-            } else {
-                format!("{} ({})", r.address, r.reason)
-            }
-        })
-        .collect();
+    let delivery = Delivery::of(entry, None);
     if failed > 0 {
-        return SendStatus::Failed {
-            reason: format!(
-                "Not delivered to {}. Still trying: {}.",
-                failures.join(", "),
-                waiting.join(", ")
-            ),
-        };
+        return SendStatus::Undelivered(delivery);
     }
     SendStatus::Queued {
-        reason: format!("Waiting to try again: {}.", waiting.join(", ")),
+        reason: format!("Waiting to try again: {}.", with_reasons(&delivery.waiting)),
     }
 }
 
@@ -2164,6 +2444,19 @@ fn stopped() -> SendStatus {
     }
 }
 
+/// Whether the account's Sent folder has the message `message_id`. A folder never filed into has none; an
+/// index that cannot be read is an error.
+fn is_filed(root: &DriveFolder, account_id: &str, message_id: &str) -> std::io::Result<bool> {
+    let store = MailStore::new(sent_store_root(root, account_id));
+    match store.get(&store::index_key(Role::Sent.key().unwrap_or("sent"))) {
+        Ok(text) => Ok(store::index_from_jsonl(&String::from_utf8_lossy(&text))
+            .iter()
+            .any(|line| !message_id.is_empty() && line.message_id == message_id)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Files the message of the delivered `entry` in the account's Sent folder - unless Sent holds its
 /// Message-ID already, filed by the run a kill cut short: a retry never files a copy twice. A read
 /// of the folder's index that FAILS is the error of the filing, as [`file_message`] makes it.
@@ -2174,21 +2467,11 @@ fn file_sent_once(
     bytes: &[u8],
     now: i64,
 ) -> std::io::Result<()> {
+    if is_filed(root, account_id, &entry.message_id)? {
+        return Ok(());
+    }
     let store_root = sent_store_root(root, account_id);
     let folder = Role::Sent.key().unwrap_or("sent");
-    let store = MailStore::new(store_root.clone());
-    match store.get(&store::index_key(folder)) {
-        Ok(text) => {
-            let filed = store::index_from_jsonl(&String::from_utf8_lossy(&text))
-                .iter()
-                .any(|line| !entry.message_id.is_empty() && line.message_id == entry.message_id);
-            if filed {
-                return Ok(());
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
     file_message(&store_root, folder, bytes, &[String::from("\\Seen")], now).map(|_| ())
 }
 
@@ -2232,15 +2515,11 @@ pub fn remove_failed_entry(
     id: &str,
     now: i64,
 ) -> std::io::Result<()> {
-    let _lock = match OUTBOX_LOCK.try_lock() {
-        Ok(lock) => lock,
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "Send/Receive is using the Outbox",
-            ))
-        }
+    let Some(_turn) = try_turn(root, account_id) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "Send/Receive is using the Outbox",
+        ));
     };
     let outbox = MailStore::new(outbox_dir(root, account_id));
     let text = outbox.get(&format!("{id}.json"))?;
@@ -2252,6 +2531,19 @@ pub fn remove_failed_entry(
             "the mail is still being sent: only a mail that says \"Not sent\" can be removed",
         ));
     }
+    hold_and_remove(root, account_id, id, &text, now)
+}
+
+/// Copies the entry `id` (`text`: its `<id>.json`) and its message file into `removed/outbox/<stamp>/`
+/// and takes both out of the Outbox. The Outbox's lock is held.
+fn hold_and_remove(
+    root: &DriveFolder,
+    account_id: &str,
+    id: &str,
+    text: &[u8],
+    now: i64,
+) -> std::io::Result<()> {
+    let outbox = MailStore::new(outbox_dir(root, account_id));
     // The text first: what cannot be read is not "no file".
     let message = match outbox.get(&format!("{id}.eml")) {
         Ok(bytes) => Some(bytes),
@@ -2271,7 +2563,7 @@ pub fn remove_failed_entry(
     if let Some(bytes) = &message {
         held.put(&format!("{place}/{id}.eml"), bytes)?;
     }
-    held.put(&format!("{place}/{id}.json"), &text)?;
+    held.put(&format!("{place}/{id}.json"), text)?;
     // ARCH30-4: Why::UserChose (the user's Delete on the row; both are held first).
     outbox.delete(&format!("{id}.json"))?;
     outbox.delete(&format!("{id}.eml"))
@@ -2353,8 +2645,8 @@ mod tests {
     use crate::{submit::SubmitSecurity, testutil::{MailFolder, TempDir}};
 
     /// 2026-10-01T08:30:00Z
-    const OCT_1: i64 = 1_790_843_400;
-    const ACCOUNT: &str = "ada@example.org";
+    pub(super) const OCT_1: i64 = 1_790_843_400;
+    pub(super) const ACCOUNT: &str = "ada@example.org";
 
     /// A throwaway 1024-bit RSA key, PKCS#8, made for these tests only (the PEM markers are
     /// split so no scanner takes the source for a leaked key).
@@ -2379,7 +2671,7 @@ mod tests {
         "PRIVATE KEY-----\n",
     );
 
-    fn mail() -> OutgoingMail {
+    pub(super) fn mail() -> OutgoingMail {
         OutgoingMail {
             from: "Ada Lovelace <ada@example.org>".to_string(),
             to: vec!["ben@example.net".to_string()],
@@ -2408,14 +2700,14 @@ mod tests {
     }
 
     /// One call: the relay it went to (host and port; none for direct delivery) and its recipients.
-    type FakeCall = (Option<(String, u16)>, Vec<String>);
+    pub(super) type FakeCall = (Option<(String, u16)>, Vec<String>);
 
     /// A transport that answers every recipient with what `answer` says and records the calls,
     /// the messages and the port-25 probes (answered with `probe`). Submission (`submit`)
     /// answers the same way, or fails with `submit_failure`, and records each target.
-    struct Fake {
+    pub(super) struct Fake {
         answer: Box<dyn FnMut(&str) -> RecipientStatus>,
-        calls: Vec<FakeCall>,
+        pub(super) calls: Vec<FakeCall>,
         messages: Vec<Vec<u8>>,
         probe: Port25Probe,
         probes: usize,
@@ -2430,7 +2722,7 @@ mod tests {
     }
 
     impl Fake {
-        fn new(answer: impl FnMut(&str) -> RecipientStatus + 'static) -> Fake {
+        pub(super) fn new(answer: impl FnMut(&str) -> RecipientStatus + 'static) -> Fake {
             Fake {
                 answer: Box::new(answer),
                 calls: Vec::new(),
@@ -3004,7 +3296,7 @@ mod tests {
             OCT_1,
             &mut fake,
         );
-        let SendStatus::Failed { reason } = status.clone() else {
+        let Some(reason) = status.failure() else {
             panic!("{status:?}");
         };
         assert!(
@@ -3061,7 +3353,7 @@ mod tests {
             OCT_1,
             &mut fake,
         );
-        let SendStatus::Failed { reason } = status.clone() else {
+        let Some(reason) = status.failure() else {
             panic!("{status:?}");
         };
         assert!(
@@ -3069,7 +3361,11 @@ mod tests {
             "{reason}"
         );
         assert_eq!(sent_index(&dir.0).len(), 1);
-        assert!(outbox_files(&dir.0).is_empty());
+        assert_eq!(
+            outbox_entries(&dir.folder(), ACCOUNT)[0].state,
+            OutboxState::Failed,
+            "it stays for Send Again"
+        );
         // "no such user" says nothing about the route.
         assert_eq!(
             PolicyList::load(&account::account_dir(&dir.folder(), ACCOUNT)).route_for("example.net"),
@@ -3141,7 +3437,7 @@ mod tests {
             }
         });
         let status = send_mail_with(&dir.folder(), ACCOUNT, &settings, &mail, OCT_1, &mut fake);
-        assert!(matches!(status, SendStatus::Failed { .. }), "{status:?}");
+        assert!(status.failure().is_some(), "{status:?}");
         assert_eq!(
             fake.calls,
             vec![(
@@ -3183,7 +3479,7 @@ mod tests {
             OCT_1 + GIVE_UP_AFTER_SECS,
             &mut fake,
         );
-        let SendStatus::Failed { reason } = &results[0].1 else {
+        let Some(reason) = results[0].1.failure() else {
             panic!("{results:?}");
         };
         assert!(reason.contains("given up after 5 days"), "{reason}");
@@ -3442,7 +3738,7 @@ mod tests {
             OCT_1,
             &mut fake,
         );
-        let SendStatus::Failed { reason } = status.clone() else {
+        let Some(reason) = status.failure() else {
             panic!("{status:?}");
         };
         assert!(reason.contains("home"), "{reason}");
@@ -3822,7 +4118,7 @@ mod tests {
             OCT_1,
             &mut fake,
         );
-        let SendStatus::Failed { reason } = status.clone() else {
+        let Some(reason) = status.failure() else {
             panic!("{status:?}");
         };
         assert!(reason.contains("cy@example.com"), "{reason}");
@@ -4057,7 +4353,7 @@ mod tests {
             OCT_1,
             &mut fake,
         );
-        assert!(matches!(outcome.status, SendStatus::Failed { .. }), "{outcome:?}");
+        assert!(outcome.status.failure().is_some(), "{outcome:?}");
         assert_eq!((outcome.delivered, outcome.failed, outcome.pending), (1, 1, 0));
         assert_eq!(outcome.failures.len(), 1);
         assert_eq!(outcome.failures[0].address, "ben@example.net");
@@ -4092,7 +4388,7 @@ mod tests {
             OCT_1,
             &mut fake,
         );
-        assert!(matches!(outcome.status, SendStatus::Failed { .. }), "{outcome:?}");
+        assert!(outcome.status.failure().is_some(), "{outcome:?}");
         mail.recipients = vec!["ben@example.net".to_string()];
         mail.from = "nobody".to_string();
         let outcome = send_prepared_with(
@@ -4103,7 +4399,7 @@ mod tests {
             OCT_1,
             &mut fake,
         );
-        assert!(matches!(outcome.status, SendStatus::Failed { .. }), "{outcome:?}");
+        assert!(outcome.status.failure().is_some(), "{outcome:?}");
         assert!(fake.calls.is_empty());
         assert!(outbox_files(&dir.0).is_empty());
     }
@@ -4222,7 +4518,7 @@ mod tests {
         let results = retry_at(&dir, true, OCT_1 + 400, &mut fake);
         assert!(fake.calls.is_empty());
         assert_eq!(results.len(), 1, "the notice");
-        let SendStatus::Failed { reason } = &results[0].1 else {
+        let Some(reason) = results[0].1.failure() else {
             panic!("{results:?}");
         };
         assert!(
@@ -4251,7 +4547,7 @@ mod tests {
         make_unreadable(&dir, &entry);
         let mut fake = take_all();
         let results = retry_at(&dir, true, OCT_1 + GIVE_UP_AFTER_SECS + 1, &mut fake);
-        let SendStatus::Failed { reason } = &results[0].1 else {
+        let Some(reason) = results[0].1.failure() else {
             panic!("{results:?}");
         };
         assert!(
@@ -4404,7 +4700,7 @@ mod tests {
             assert!(
                 results
                     .iter()
-                    .all(|(_, status)| !matches!(status, SendStatus::Failed { .. })),
+                    .all(|(_, status)| status.failure().is_none()),
                 "{step:?}: no 'not sent' for a mail that went out: {results:?}"
             );
             assert_eq!(sent_index(&dir.0).len(), 1, "{step:?}: one copy in Sent");
@@ -5146,7 +5442,7 @@ mod tests {
                 &mut fake,
             );
             assert!(
-                matches!(status, SendStatus::Failed { .. }),
+                status.failure().is_some(),
                 "{what}: {status:?}"
             );
             assert_eq!(
@@ -5331,6 +5627,10 @@ mod trust_roots_tests {
         assert_eq!(relay_saw(&a, pems).as_deref(), Ok("starttls"));
     }
 }
+
+#[cfg(test)]
+#[path = "send_again_test.rs"]
+mod send_again_test;
 
 #[cfg(test)]
 #[path = "send_relay_test.rs"]
