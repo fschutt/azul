@@ -12,11 +12,19 @@ folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; ret
 run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "ruby: $* failed" >&2; exit 4; }; }
 export WASIXCC_WASM_EXCEPTIONS=yes WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export PATH="$TOP/wbin:$PATH"
+case "${1:-}" in make | install) export WCC_INCLUDE="$HERE/wasix_compat.h" ;; esac
 OPT="-O2 -pthread -ffile-prefix-map=$TOP=. -ffile-prefix-map=$HERE=."
 case "${1:-}" in
 libs)
   mkdir -p "$TOP/wbin" "$L"
-  printf '%s\n' '#!/bin/bash' '# wasixcc without -fPIC: everything is linked into one program' 'a=(); for x in "$@"; do case "$x" in -fPIC | -fpic) ;; *) a+=("$x") ;; esac; done' 'exec wasixcc "${a[@]}"' > "$TOP/wbin/wcc"
+  cat > "$TOP/wbin/wcc" <<W
+#!/bin/bash
+# wasixcc without -fPIC (everything is linked into one program), and with wasix_compat.h in front of every file but the test programs of configure:
+# they declare the function they look for, and the declaration of unistd.h next to it makes the function "missing"
+a=() inc=(\${WCC_INCLUDE:+-include "\$WCC_INCLUDE"})
+for x in "\$@"; do case "\$x" in -fPIC | -fpic) continue ;; *conftest*) inc=() ;; esac; a+=("\$x"); done
+exec wasixcc "\${inc[@]}" "\${a[@]}"
+W
   chmod +x "$TOP/wbin/wcc"
   export CC=wcc AR=wasixar RANLIB=wasixranlib
   cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
@@ -28,12 +36,11 @@ libs)
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
   ;;
 configure)
-  F="-include $HERE/wasix_compat.h"
   # the triple names linux-musl because configure takes every wasi* target for one without threads; the C code sees __wasi__, never __linux__
-  run configure ./configure --host=wasm32-unknown-linux-musl --build="$(tool/config.guess)" --prefix=/ruby --with-baseruby="$(command -v ruby)" \
+  run configure ./configure --host=wasm32-unknown-linux-musl --build="$(env -u CC CC_FOR_BUILD=gcc tool/config.guess)" --prefix=/ruby --with-baseruby="$(command -v ruby)" \
     --disable-shared --with-static-linked-ext --disable-dln --with-coroutine=pthread --with-setjmp-type=setjmp --disable-install-doc --disable-jit-support --disable-yjit --disable-rjit \
     --with-out-ext=-test-,fiddle,pty,win32,win32ole --with-opt-dir="$L" CC=wcc AR=wasixar RANLIB=wasixranlib NM=wasixnm LD=wcc \
-    optflags="-O2" debugflags="-g0" cflags="$OPT -fwrapv -fno-strict-aliasing" CPPFLAGS="$F -I$L/include" LDFLAGS="-pthread -L$L/lib -Wl,-z,stack-size=16777216" \
+    optflags="-O2" debugflags="-g0" cflags="$OPT -fwrapv -fno-strict-aliasing" CPPFLAGS="-I$L/include" LDFLAGS="-pthread -L$L/lib -Wl,-z,stack-size=16777216" \
     ac_cv_func_fork_works=yes ac_cv_func_vfork_works=yes rb_cv_fork_with_pthread=yes ac_cv_func_pthread_getattr_np=no ac_cv_func_dlopen=no ac_cv_func_getcontext=no ac_cv_func_setcontext=no \
     ac_cv_func_mprotect=no rb_cv_stack_grow_dir_wasm32=-1
   ;;

@@ -20,6 +20,7 @@ run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'e
 mk() { make -j"$J" shlib= "$@"; }
 wasm() { [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; }
 export WASIXCC_WASM_EXCEPTIONS=yes
+case "${1:-}" in server | clients | install) export WCC_INCLUDE="$HERE/compat/wasix_compat.h" ;; esac
 case "${1:-}" in
 tools)
   for d in "$(folder m4-)" "$(folder bison-)" "$(folder flex-)"; do
@@ -28,9 +29,11 @@ tools)
   mkdir -p "$TOP/wbin"
   cat > "$TOP/wbin/wcc" <<'W'
 #!/bin/bash
-# wasixcc without -fPIC: there are no shared libraries, and PIC objects take another sysroot
-a=(); for x in "$@"; do case "$x" in -fPIC | -fpic) ;; *) a+=("$x") ;; esac; done
-exec wasixcc "${a[@]}"
+# wasixcc without -fPIC: there are no shared libraries, and PIC objects take another sysroot; and with wasix_compat.h in front of every file but the
+# test programs of configure: they declare the function they look for, and the declaration of unistd.h next to it makes the function "missing"
+a=() inc=(${WCC_INCLUDE:+-include "$WCC_INCLUDE"})
+for x in "$@"; do case "$x" in -fPIC | -fpic) continue ;; *conftest*) inc=() ;; esac; a+=("$x"); done
+exec wasixcc "${inc[@]}" "${a[@]}"
 W
   chmod +x "$TOP/wbin/wcc"
   cd "$ZLIB" && CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=." run zlib ./configure --static
@@ -41,10 +44,10 @@ configure)
   # and the clients take them from libpgcommon by their plain names
   sed -i 's/-DUSE_PRIVATE_ENCODING_FUNCS//' src/common/Makefile src/bin/initdb/Makefile
   ! grep -rq --include=Makefile -e -DUSE_PRIVATE_ENCODING_FUNCS src || { echo "postgresql: another Makefile asks for the private names" >&2; exit 2; }
-  FLAGS="-I$HERE/compat -include $HERE/compat/wasix_compat.h -I$ZLIB"
+  FLAGS="-I$HERE/compat -I$ZLIB"
   WASIXCC_AUTOCONF_WORKAROUNDS=yes CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=. -ffile-prefix-map=$HERE=." CPPFLAGS="$FLAGS" \
     LDFLAGS="-pthread -L$ZLIB" BISON="$NATIVE/bin/bison" FLEX="$NATIVE/bin/flex" ZIC="$(command -v zic || echo /usr/sbin/zic)" \
-    run configure ./configure --host=wasm32-wasmer-wasi --build="$(config/config.guess)" --prefix="$PRE" --with-template=linux --disable-rpath \
+    run configure ./configure --host=wasm32-wasmer-wasi --build="$(env -u CC CC_FOR_BUILD=gcc config/config.guess)" --prefix="$PRE" --with-template=linux --disable-rpath \
     --without-readline --without-icu --without-openssl --without-zstd --without-lz4 --with-zlib
   ;;
 server)
@@ -55,7 +58,7 @@ server)
   run plpgsql mk -C src/pl/plpgsql/src -f Makefile -f "$TOP/objs.mk" azci-objs COPT="-DPg_magic_func=plpgsql_Pg_magic_func -D_PG_init=plpgsql_PG_init"
   run snowball mk -C src/backend/snowball -f Makefile -f "$TOP/objs.mk" azci-objs snowball_create.sql COPT="-DPg_magic_func=snowball_Pg_magic_func"
   # shellcheck disable=SC2086
-  run shim wcc -O2 -pthread -I"$HERE/compat" -include "$HERE/compat/wasix_compat.h" -Isrc/include -c "$HERE/shim.c" -o "$TOP/shim.o"
+  run shim wcc -O2 -pthread -I"$HERE/compat" -Isrc/include -c "$HERE/shim.c" -o "$TOP/shim.o"
   run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/shim.o $(ls "$SRC"/src/pl/plpgsql/src/*.o "$SRC"/src/backend/snowball/*.o | tr '\n' ' ') -Wl,-z,stack-size=8388608"
   wasm src/backend/postgres || { echo "postgresql: postgres is no wasm file" >&2; exit 4; }
   ;;
