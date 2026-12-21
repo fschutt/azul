@@ -47,7 +47,13 @@ fn what_was_deleted_from_the_outbox_of_local_folders_is_listed_too() {
     let own = MailStore::new(mailbox.own.clone());
     own.put("outbox/a1.json", entry.as_bytes()).unwrap();
     own.put("outbox/a1.eml", b"Subject: Plan\r\n\r\nHi\r\n").unwrap();
-    crate::send::remove_failed_entry(&root, account::LOCAL_ID, "a1", 1_797_847_200).unwrap();
+    // The Outbox's lock is the process's, and a delete never waits for it: another test may hold it now.
+    let started = std::time::Instant::now();
+    while let Err(e) = crate::send::remove_failed_entry(&root, account::LOCAL_ID, "a1", 1_797_847_200) {
+        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the lock is never free");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(crate::send::outbox_entries(&root, account::LOCAL_ID).is_empty());
 
     let pull = work(&mailbox, None, 1_797_847_200).pulls.unwrap().remove(0);
