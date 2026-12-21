@@ -2796,7 +2796,7 @@ mod tests {
         f.bucket.inner.delete(&key).unwrap();
         let restored = AzlinOptions {
             restore: announced(1).restore,
-            ..small
+            ..small.clone()
         };
         let report =
             sync_account(&f.bucket, &f.store, &restored, &no_restore(), &mut |_| true).unwrap();
