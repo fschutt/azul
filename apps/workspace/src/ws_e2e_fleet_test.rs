@@ -227,7 +227,7 @@ fn one_save_at_a_time_and_none_over_a_newer_file() {
 #[test]
 fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
     use azworkspace_core::checks::Fix;
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     scene(&mut ws, "first-server");
     let id = ws.workspace.servers[0].id.clone();
     let refused = |key: &str| crate::ws_jobs::no_connection(Words::new(key).arg("host", "vps1").arg("user", "root"));
@@ -243,7 +243,7 @@ fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
 #[test]
 fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
     use crate::ws_actions::Pick;
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     let field = Field::Databases(DatabaseField::CaFile);
     let effects = reduce(&mut ws, Act::Browse(field.clone(), Pick::File));
     assert_eq!((effects, ws.browsing.clone()), (vec![Effect::Browse(Pick::File)], Some(field)));
@@ -253,7 +253,7 @@ fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
 /// for its key.
 #[test]
 fn a_wrong_address_of_a_server_is_corrected_in_its_form() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     scene(&mut ws, "first-server");
     let id = ws.workspace.servers[0].id.clone();
     press(&mut ws, Act::ChangeServerSheet(id.clone()));
@@ -268,7 +268,7 @@ fn a_wrong_address_of_a_server_is_corrected_in_its_form() {
 /// Finding 31 of the usability review: with two domains the person says which one, and without one the way there is a button.
 #[test]
 fn a_new_person_gets_the_picked_domain() {
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     assert_eq!(crate::ws_actions::person_domain(&ws), None);
     for name in ["example.org", "example.net"] {
         ws.workspace.add_domain(name, &Limits::default()).expect("a domain");
@@ -286,7 +286,7 @@ fn a_new_person_gets_the_picked_domain() {
 #[test]
 fn the_page_of_an_app_leads_to_its_database() {
     use azworkspace_core::databases::DbAccess;
-    let mut ws = empty();
+    let (_dir, mut ws) = empty();
     scene(&mut ws, "connect-new");
     let page = ws.pages_ui.page.clone().expect("the page of the file");
     let card = |ws: &Ws| crate::ws_host_pages::page_card(ws, &azul::prelude::RefAny::new(()), &page);
