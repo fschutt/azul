@@ -20,6 +20,8 @@ pub struct ScopedDrive<D: Drive> {
     inner: D,
     prefix: String,
     can_write: bool,
+    /// What a refused write says, when the caller knows better than "read-only".
+    reason: Option<String>,
 }
 
 impl<D: Drive> ScopedDrive<D> {
@@ -38,7 +40,15 @@ impl<D: Drive> ScopedDrive<D> {
             inner,
             prefix: prefix.to_string(),
             can_write,
+            reason: None,
         })
+    }
+
+    /// The same drive, whose refused writes say `reason`.
+    #[must_use]
+    pub fn because(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
     }
 
     #[must_use]
@@ -70,6 +80,11 @@ impl<D: Drive> ScopedDrive<D> {
     fn check_writable(&self) -> Result<(), DriveError> {
         if self.can_write {
             return Ok(());
+        }
+        if let Some(reason) = &self.reason {
+            return Err(DriveError::Denied {
+                message: reason.clone(),
+            });
         }
         let scope = if self.prefix.is_empty() {
             "this drive"
