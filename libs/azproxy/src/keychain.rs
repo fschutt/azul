@@ -293,6 +293,22 @@ impl Keychain {
         custody::keep(&ring, &keys).map_err(failure)
     }
 
+    /// Keeps the control key `text` (the text of a key file) in the keyring.
+    ///
+    /// # Errors
+    ///
+    /// (78) a text that is no control key, `control-key-twice` when the keyring holds another one; the keyring (1, 77).
+    pub fn import_control_key(&self, text: &str) -> Result<(), Failure> {
+        let Some(store) = &self.store else { return Err(failure(Custody::Shelf(ShelfError::Unavailable))) };
+        crate::records::secret_from_text(text).map_err(|refusal| Failure::config("control-key", format!("this is no control key: {refusal}")))?;
+        match store.get(CONTROL_ITEM) {
+            Ok(Some(there)) if there.split_whitespace().eq(text.split_whitespace()) => Ok(()),
+            Ok(Some(_)) => Err(Failure::config("control-key-twice", format!("the keyring of this computer holds a different control key (service {OWNER_SERVICE}, item {CONTROL_ITEM}). Nothing was changed"))),
+            Ok(None) => keep_control(store.as_ref(), text),
+            Err(error) => Err(failure(Custody::Shelf(shelf_error(error)))),
+        }
+    }
+
     /// The control key that signs records. With `create` it is made when there is none.
     ///
     /// With a keyring it is the entry `control-key` of the service of the owner key; a `control.key` file found while the

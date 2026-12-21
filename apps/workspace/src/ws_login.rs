@@ -121,6 +121,17 @@ impl LoginUi {
         true
     }
 
+    /// The app was away (the computer slept): whoever was signed in signs in again. Answers whether somebody was.
+    pub(crate) fn suspend(&mut self, dir: &std::path::Path) -> bool {
+        if !self.required || !self.signed_in() {
+            return false;
+        }
+        let _ = account::forget(dir);
+        self.session_expires_at = None;
+        self.step = Step::Idle;
+        true
+    }
+
     /// Whether the screen is on show: it is asked for and nobody signed in yet.
     pub(crate) fn shown(&self) -> bool {
         self.required && !self.signed_in()

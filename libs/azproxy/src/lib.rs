@@ -20,6 +20,11 @@
 
 #![forbid(unsafe_code)]
 
+/// What a call of this library answers when it did not work: the exit status of the command line, a word, a sentence.
+pub use azdrive_cli::tools::exit::Failure;
+/// A network of the home: its name, its epoch, the names of its proxies.
+pub use azlin_sdt::network::Network;
+
 pub mod acme;
 pub mod acme_dns;
 pub mod acme_owner;
@@ -60,6 +65,8 @@ pub mod server_program;
 pub mod fleet;
 #[cfg(feature = "install")]
 pub mod upgrade;
+#[cfg(feature = "install")]
+pub mod home_import;
 pub mod issue;
 #[cfg(target_os = "linux")]
 mod hot;

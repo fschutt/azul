@@ -503,7 +503,7 @@ impl DomainView {
 }
 
 /// What lies over the page.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Sheet {
     #[default]
     None,
@@ -553,6 +553,8 @@ pub(crate) enum Sheet {
     Databases(crate::ws_databases::DatabaseSheet),
     /// A call to the machines that serve a page: deploy, roll out, roll back, preview, the links.
     Deploy(crate::ws_deploy::DeploySheet),
+    /// The question before servers go back, or before imported key files are deleted.
+    Fleet(crate::ws_fleet::FleetSheet),
     /// A request to join the mesh of the runners, or the question before a machine leaves it.
     Mesh(crate::ws_mesh::MeshSheet),
     /// "Connect" of a page: the host name, the way the records are written, the servers, the progress.
@@ -713,6 +715,9 @@ pub(crate) struct Ws {
     pub(crate) unreadable: Option<Words>,
     /// A save runs on a worker, and the workspace changed since it started.
     pub(crate) saving: bool,
+    /// Whether the computer slept since the last step of the timer, and since when the program runs.
+    pub(crate) watch: crate::ws_suspend::Watch,
+    pub(crate) started: std::time::Instant,
     pub(crate) save_again: bool,
     /// The history of the numbers, the alerts, and the work that keeps them.
     pub(crate) monitor: crate::ws_monitor::MonitorState,
@@ -728,6 +733,8 @@ pub(crate) struct Ws {
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
     pub(crate) mesh_ui: crate::ws_mesh::MeshUi,
+    /// The versions of the servers and the update that runs.
+    pub(crate) fleet_ui: crate::ws_fleet::FleetUi,
     /// The SSH keys: the company of the steps, the audit, the keys being moved.
     pub(crate) ssh_ui: crate::ws_sshkeys::SshUi,
     /// "Connect" of a page while its sheets are open (the token in memory only).
@@ -770,6 +777,16 @@ impl Ws {
         self.saving = true;
         self.save_again = false;
         Some(WsJob::Save { dir: self.dir.clone(), workspace: Box::new(self.workspace.clone()) })
+    }
+
+    /// The computer slept, or the app was held, for more than five seconds: the person signs in again. Answers whether somebody
+    /// was signed in.
+    pub(crate) fn suspended(&mut self) -> bool {
+        if !self.login.suspend(&self.dir) {
+            return false;
+        }
+        self.lock();
+        true
     }
 
     /// Nobody is signed in any more: the keyring is closed for everything that still runs, and what was typed or shown of a
@@ -874,6 +891,8 @@ impl Ws {
             secrets_ui: crate::ws_secrets::SecretsUi::default(),
             unreadable,
             saving: false,
+            watch: crate::ws_suspend::Watch::default(),
+            started: std::time::Instant::now(),
             save_again: false,
             monitor,
             programs_ui: crate::ws_programs::ProgramsUi::default(),
@@ -882,6 +901,7 @@ impl Ws {
             site_ui: crate::ws_site::SiteUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
+            fleet_ui: crate::ws_fleet::FleetUi::default(),
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
             connect_ui: crate::ws_connect::ConnectUi::default(),
             outbox: Vec::new(),
@@ -958,6 +978,7 @@ impl Ws {
         lines.extend(crate::ws_buy::lines(self));
         lines.extend(crate::ws_host_deploy::lines(self));
         lines.extend(crate::ws_host_mesh::lines(self));
+        lines.extend(crate::ws_host_fleet::lines(self));
         lines
     }
 

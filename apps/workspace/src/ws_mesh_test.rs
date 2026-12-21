@@ -37,6 +37,8 @@ fn found(requests: Vec<JoinRequest>, at: u64) -> Answer {
 fn look_of(stage: &Stage) -> Answer {
     let backend = stage.backends.mesh.as_ref();
     Answer {
+        why: None,
+        unconfirmed: None,
         what: What::Look,
         result: Ok(()),
         question: None,

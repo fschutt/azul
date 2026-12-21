@@ -28,7 +28,7 @@ fn home_of(dir: &TempDir) -> PathBuf {
 
 fn connect(home: &PathBuf, keyring: &Arc<CountingKeyring>) -> AzproxyConnect {
     let store: Arc<dyn KeyringStore> = keyring.clone();
-    AzproxyConnect { home: Some(home.clone()), ssh_dir: None, exe_dir: None, keyring: Some(store) }
+    AzproxyConnect { home: Some(home.clone()), ssh_dir: None, exe_dir: None, keyring: Some(store), ssh: None }
 }
 
 fn failed(why: String) -> Words {
@@ -130,7 +130,7 @@ fn an_imported_key_goes_into_the_keyring_of_azproxy() {
 
 #[test]
 fn without_a_keyring_nothing_runs() {
-    let real = AzproxyConnect { home: None, ssh_dir: None, exe_dir: None, keyring: None };
+    let real = AzproxyConnect { home: None, ssh_dir: None, exe_dir: None, keyring: None, ssh: None };
     let words = real.register(&Serve::Network("main".to_string()), "shop.example.com", &Points::Folder("site".to_string())).unwrap_err();
     assert_eq!(words.key, "azworkspace-connect-no-keychain");
 }

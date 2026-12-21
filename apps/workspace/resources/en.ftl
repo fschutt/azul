@@ -4033,3 +4033,82 @@ azworkspace-hostkey-set-up-again = Was the server set up again? Remove it and ad
 azworkspace-mesh-host-key-changed = The host key of { $host } is not the one you confirmed. Nothing was sent.
 azworkspace-log-why = Reason: { $why }
 azworkspace-pageconnect-no-address = The address of { $name } is not known. Check the server first.
+
+# ---- Updates > Servers (21 December) ----
+
+azworkspace-view-fleet = Servers
+azworkspace-fleet-update = Update
+azworkspace-fleet-update-all = Update all
+azworkspace-fleet-back = Roll back
+azworkspace-fleet-back-ask = Starts the programs again that ran in { $network } before the last update.
+azworkspace-fleet-auto = Update automatically
+azworkspace-fleet-list = Send server list
+azworkspace-fleet-import = Import azproxy folder
+azworkspace-fleet-adopt = Use what is installed
+azworkspace-fleet-newest = Newest release: { $version }
+azworkspace-fleet-empty = No servers yet.
+azworkspace-fleet-not-looked = Not checked yet
+azworkspace-fleet-current = Up to date
+azworkspace-fleet-all-current = Up to date
+azworkspace-fleet-outdated = Out of date
+azworkspace-fleet-count = { $count } of { $all } out of date
+azworkspace-fleet-unknown = Version not known
+azworkspace-fleet-stopped-service = A service is stopped
+azworkspace-fleet-outdated-tag = { $program }, old
+azworkspace-fleet-stopped-tag = { $program }, stopped
+azworkspace-fleet-list-tag = Server list { $serial }
+azworkspace-fleet-line = { $count ->
+    [one] One server is out of date.
+   *[other] { $count } servers are out of date.
+}
+azworkspace-fleet-others = Also in the network: { $servers }
+azworkspace-fleet-app-newer = AzWorkspace { $version } is out
+azworkspace-fleet-app-first = Update AzWorkspace to { $version } first
+azworkspace-fleet-app-update = Update AzWorkspace
+azworkspace-fleet-needs-newer = Update AzWorkspace first.
+azworkspace-fleet-no-release = The release list does not answer. Check again later.
+azworkspace-fleet-no-key = This build of AzWorkspace has no release key and can't check updates.
+azworkspace-fleet-unreachable = Does not answer
+azworkspace-fleet-failed = That did not work. The reason is in Activity.
+azworkspace-fleet-host-key = Confirm the server first.
+azworkspace-fleet-denied = The server did not accept the key.
+azworkspace-fleet-other-key = This computer already has another owner key. Nothing was imported.
+azworkspace-fleet-no-home = This folder holds no azproxy servers.
+azworkspace-fleet-name-taken = Another server has this name already. Nothing was imported.
+azworkspace-fleet-nothing-there = No azproxy or azci on this server.
+azworkspace-fleet-taken = Added { $servers ->
+    [one] one server
+   *[other] { $servers } servers
+} in { $networks ->
+    [one] one network
+   *[other] { $networks } networks
+}.
+azworkspace-fleet-other-owner = Added. The server takes orders from the key of another computer: import its azproxy folder.
+azworkspace-fleet-keys-title = Keys imported
+azworkspace-fleet-keys = The keys are in the keyring now. The folder still holds them in clear text.
+azworkspace-fleet-keys-delete = Delete the key files
+azworkspace-fleet-keys-keep = Keep them
+azworkspace-fleet-keys-deleted = The key files are deleted.
+azworkspace-fleet-step-updating = Updating…
+azworkspace-fleet-step-watching = Checking the sites…
+azworkspace-fleet-step-updated = Updated
+azworkspace-fleet-step-current = Was up to date
+azworkspace-fleet-step-taken-back = Rolled back
+azworkspace-fleet-step-failed = Not changed
+azworkspace-fleet-step-skipped = Not updated
+azworkspace-fleet-why-service = Rolled back: { $service } did not stay up
+azworkspace-fleet-why-site = Rolled back: { $site } stopped answering
+azworkspace-fleet-why-other = Rolled back
+azworkspace-fleet-done = { $network } is up to date.
+azworkspace-fleet-stopped = The update failed on { $server }. Every server runs the version of before.
+azworkspace-fleet-broken = { $server } does not answer after the rollback. Look at the server.
+azworkspace-fleet-back-done = { $network } runs the version of before.
+azworkspace-fleet-back-failed = The rollback failed on { $server }.
+azworkspace-fleet-list-done = { $network } has server list { $serial }.
+azworkspace-fleet-list-missed = Server list { $serial } did not reach { $servers }.
+azworkspace-busy-fleet-look = Checking the servers…
+azworkspace-busy-fleet-update = Updating the servers…
+azworkspace-busy-fleet-back = Rolling back…
+azworkspace-busy-fleet-import = Importing…
+azworkspace-busy-fleet-adopt = Reading the server…
+azworkspace-busy-fleet-list = Sending the server list…

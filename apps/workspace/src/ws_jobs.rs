@@ -148,6 +148,7 @@ pub(crate) enum WsJob {
     Ssh(Box<crate::ws_sshkeys::SshJob>),
     /// Calls to the mesh of the runners: the look, accept, refuse, ask, update, remove.
     Mesh(Box<crate::ws_mesh::Job>),
+    Fleet(Box<crate::ws_fleet::Job>),
     /// The work of a press of the login screen: the key made or read, and proven. The key store is in it.
     Login(Box<crate::ws_login::Job>),
     /// One step of "Connect" of a page: the provider, the token, the records, DNS, the site, the certificate. A token is in
@@ -205,6 +206,7 @@ impl WsJob {
             WsJob::Programs(_) => "programs",
             WsJob::Pages(_) => "pages",
             WsJob::Mesh(_) => "mesh",
+            WsJob::Fleet(_) => "fleet",
             WsJob::Login(_) => "login",
             WsJob::Ssh(_) => "ssh-keys",
             WsJob::PageConnect(_) => "page-connect",
@@ -298,6 +300,7 @@ pub(crate) enum WsResult {
     Pages(Box<crate::ws_deploy::Answer>),
     /// What the mesh of the runners answered.
     Mesh(Box<crate::ws_mesh::Answer>),
+    Fleet(Box<crate::ws_fleet::Answer>),
     /// What a press of the login screen came to.
     Login(Box<crate::ws_login::Answer>),
     Ssh(Box<crate::ws_sshkeys::SshAnswer>),
@@ -335,7 +338,7 @@ impl Next {
     }
 
     pub(crate) fn save() -> Next {
-        Next { save: true, jobs: Vec::new(), open_urls: Vec::new() }
+        Next { save: true, jobs: Vec::new(), open_urls: Vec::new(), copy: Vec::new() }
     }
 }
 
@@ -741,6 +744,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
         WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
+        WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
         WsJob::Login(job) => WsResult::Login(Box::new(crate::ws_login::run(*job, limits))),
         WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
@@ -809,7 +813,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             // the lines are read back from DNS at once: only that turns a line green
             let jobs = if wrote { crate::ws_actions::look_job(ws, &domain).into_iter().collect() } else { Vec::new() };
-            Next { save: false, jobs, open_urls: Vec::new() }
+            Next { save: false, jobs, open_urls: Vec::new(), copy: Vec::new() }
         }
         WsResult::Waited { result, at } => {
             if let Some(domain) = ws.onboard.picker.waited(result, at) {
@@ -1030,6 +1034,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
         WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
+        WsResult::Fleet(answer) => crate::ws_host_fleet::apply(ws, *answer),
         WsResult::Mesh(answer) => crate::ws_host_mesh::apply(ws, *answer),
         WsResult::Login(answer) => crate::ws_host_login::apply(ws, *answer),
         WsResult::Ssh(answer) => crate::ws_sshkeys::apply(ws, *answer),
@@ -1259,6 +1264,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     let m = &mut *guard;
     // a save is no work the window shows, and neither is the monitor's: only the other answers end a "running"
     let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer))
+        || matches!(&result, WsResult::Fleet(answer) if crate::ws_fleet::is_progress(answer))
         || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer))
         || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer));
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {

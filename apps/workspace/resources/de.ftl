@@ -4033,3 +4033,82 @@ azworkspace-hostkey-set-up-again = Wurde der Server neu aufgesetzt? Entfernen Si
 azworkspace-mesh-host-key-changed = Der Hostschlüssel von { $host } ist nicht der bestätigte. Es wurde nichts gesendet.
 azworkspace-log-why = Grund: { $why }
 azworkspace-pageconnect-no-address = Die Adresse von { $name } ist nicht bekannt. Zuerst den Server prüfen.
+
+# ---- Updates > Servers (21 December) ----
+
+azworkspace-view-fleet = Server
+azworkspace-fleet-update = Aktualisieren
+azworkspace-fleet-update-all = Alle aktualisieren
+azworkspace-fleet-back = Zurücksetzen
+azworkspace-fleet-back-ask = Startet wieder die Programme, die vor der letzten Aktualisierung in { $network } liefen.
+azworkspace-fleet-auto = Automatisch aktualisieren
+azworkspace-fleet-list = Serverliste senden
+azworkspace-fleet-import = azproxy-Ordner importieren
+azworkspace-fleet-adopt = Vorhandenes übernehmen
+azworkspace-fleet-newest = Neueste Version: { $version }
+azworkspace-fleet-empty = Noch keine Server.
+azworkspace-fleet-not-looked = Noch nicht geprüft
+azworkspace-fleet-current = Aktuell
+azworkspace-fleet-all-current = Aktuell
+azworkspace-fleet-outdated = Veraltet
+azworkspace-fleet-count = { $count } von { $all } veraltet
+azworkspace-fleet-unknown = Version nicht bekannt
+azworkspace-fleet-stopped-service = Ein Dienst ist angehalten
+azworkspace-fleet-outdated-tag = { $program }, alt
+azworkspace-fleet-stopped-tag = { $program }, angehalten
+azworkspace-fleet-list-tag = Serverliste { $serial }
+azworkspace-fleet-line = { $count ->
+    [one] Ein Server ist veraltet.
+   *[other] { $count } Server sind veraltet.
+}
+azworkspace-fleet-others = Auch im Netzwerk: { $servers }
+azworkspace-fleet-app-newer = AzWorkspace { $version } ist da
+azworkspace-fleet-app-first = Zuerst AzWorkspace auf { $version } aktualisieren
+azworkspace-fleet-app-update = AzWorkspace aktualisieren
+azworkspace-fleet-needs-newer = Zuerst AzWorkspace aktualisieren.
+azworkspace-fleet-no-release = Die Versionsliste antwortet nicht. Später erneut prüfen.
+azworkspace-fleet-no-key = Diese Fassung von AzWorkspace hat keinen Versionsschlüssel und kann keine Aktualisierungen prüfen.
+azworkspace-fleet-unreachable = Antwortet nicht
+azworkspace-fleet-failed = Das hat nicht funktioniert. Der Grund steht unter Aktivität.
+azworkspace-fleet-host-key = Zuerst den Server bestätigen.
+azworkspace-fleet-denied = Der Server hat den Schlüssel nicht angenommen.
+azworkspace-fleet-other-key = Dieser Computer hat schon einen anderen Besitzerschlüssel. Es wurde nichts importiert.
+azworkspace-fleet-no-home = In diesem Ordner sind keine azproxy-Server.
+azworkspace-fleet-name-taken = Ein anderer Server hat diesen Namen schon. Es wurde nichts importiert.
+azworkspace-fleet-nothing-there = Kein azproxy oder azci auf diesem Server.
+azworkspace-fleet-taken = Hinzugefügt: { $servers ->
+    [one] ein Server
+   *[other] { $servers } Server
+} in { $networks ->
+    [one] einem Netzwerk
+   *[other] { $networks } Netzwerken
+}.
+azworkspace-fleet-other-owner = Hinzugefügt. Der Server folgt dem Schlüssel eines anderen Computers: Importieren Sie dessen azproxy-Ordner.
+azworkspace-fleet-keys-title = Schlüssel importiert
+azworkspace-fleet-keys = Die Schlüssel liegen jetzt im Schlüsselbund. Der Ordner enthält sie noch im Klartext.
+azworkspace-fleet-keys-delete = Schlüsseldateien löschen
+azworkspace-fleet-keys-keep = Behalten
+azworkspace-fleet-keys-deleted = Die Schlüsseldateien sind gelöscht.
+azworkspace-fleet-step-updating = Wird aktualisiert …
+azworkspace-fleet-step-watching = Seiten werden geprüft …
+azworkspace-fleet-step-updated = Aktualisiert
+azworkspace-fleet-step-current = War aktuell
+azworkspace-fleet-step-taken-back = Zurückgesetzt
+azworkspace-fleet-step-failed = Nicht geändert
+azworkspace-fleet-step-skipped = Nicht aktualisiert
+azworkspace-fleet-why-service = Zurückgesetzt: { $service } lief nicht stabil
+azworkspace-fleet-why-site = Zurückgesetzt: { $site } antwortete nicht mehr
+azworkspace-fleet-why-other = Zurückgesetzt
+azworkspace-fleet-done = { $network } ist aktuell.
+azworkspace-fleet-stopped = Die Aktualisierung ist auf { $server } fehlgeschlagen. Auf jedem Server läuft die vorherige Version.
+azworkspace-fleet-broken = { $server } antwortet nach dem Zurücksetzen nicht. Sehen Sie sich den Server an.
+azworkspace-fleet-back-done = In { $network } läuft die vorherige Version.
+azworkspace-fleet-back-failed = Das Zurücksetzen ist auf { $server } fehlgeschlagen.
+azworkspace-fleet-list-done = { $network } hat die Serverliste { $serial }.
+azworkspace-fleet-list-missed = Die Serverliste { $serial } hat { $servers } nicht erreicht.
+azworkspace-busy-fleet-look = Server werden geprüft …
+azworkspace-busy-fleet-update = Server werden aktualisiert …
+azworkspace-busy-fleet-back = Wird zurückgesetzt …
+azworkspace-busy-fleet-import = Wird importiert …
+azworkspace-busy-fleet-adopt = Server wird gelesen …
+azworkspace-busy-fleet-list = Serverliste wird gesendet …

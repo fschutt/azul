@@ -42,6 +42,8 @@ pub(crate) enum View {
     Reputation,
     Apps,
     Channel,
+    /// The servers of every network with the versions they run: the last tab of the Updates section.
+    Fleet,
     Storage,
     Services,
     Language,
@@ -151,7 +153,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-updates",
         icon: "system_update_alt",
         id: "workspace-nav-updates",
-        views: &[View::Apps, View::Channel],
+        views: &[View::Apps, View::Channel, View::Fleet],
     },
     SectionDef {
         section: Section::Settings,
@@ -227,6 +229,7 @@ impl View {
             View::Reputation => "azworkspace-view-reputation",
             View::Apps => "azworkspace-view-apps",
             View::Channel => "azworkspace-view-channel",
+            View::Fleet => "azworkspace-view-fleet",
             View::Storage => "azworkspace-view-storage",
             View::Services => "azworkspace-view-services",
             View::Language => "azworkspace-view-language",

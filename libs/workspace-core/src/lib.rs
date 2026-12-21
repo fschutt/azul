@@ -113,6 +113,8 @@ pub mod domain_facts;
 pub mod drift;
 pub mod drive_setup;
 pub mod group_policy;
+pub mod fleet;
+pub mod fleet_fake;
 pub mod groups;
 pub mod groups_directory;
 pub mod groups_ops;

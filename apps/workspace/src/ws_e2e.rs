@@ -354,6 +354,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Check { .. } => "check",
         Sheet::Password { .. } => "password",
         Sheet::Question(_) => "question",
+        Sheet::Fleet(sheet) => crate::ws_fleet::name(sheet),
         Sheet::Groups(sheet) => crate::ws_group_sheets::name(sheet),
         Sheet::Runners(sheet) => crate::ws_runners::name(sheet),
         Sheet::Pages(sheet) => crate::ws_page_sheets::name(sheet),
@@ -457,7 +458,7 @@ fn login_scene(ws: &mut Ws, name: &str) {
     let file = ws.login.file.clone();
     let step = if name == "login-refused" { Step::Refused(Words::new("azworkspace-login-other-key")) } else { Step::Idle };
     let day = if name == "login" { LOGIN_DAY_FIRST } else { LOGIN_DAY_BACK };
-    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), day, session_expires_at: None };
+    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), day, session_expires_at: None, newer: None };
     ws.login_art_tried = false;
 }
 

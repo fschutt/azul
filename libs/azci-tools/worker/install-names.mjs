@@ -12,11 +12,14 @@ const TARGETS = {
   "x86_64-macos": "x86_64-apple-darwin",
   "aarch64-macos": "aarch64-apple-darwin",
   "x86_64-windows": "x86_64-pc-windows-gnu",
-  // the mail server for a server, its tool, and the source of our build of it (libs/azci-tools/stalwart)
+  // the programs for a server: the mail server with its tool and the source of our build of it (libs/azci-tools/stalwart), azproxy, and
+  // the app runner that belongs to azproxy
   "server-x86_64-linux": "server-x86_64-unknown-linux-musl",
   "server-aarch64-linux": "server-aarch64-unknown-linux-musl",
   "tool-x86_64-linux": "tool-x86_64-unknown-linux-musl",
   "tool-aarch64-linux": "tool-aarch64-unknown-linux-musl",
+  "runner-x86_64-linux": "runner-x86_64-unknown-linux-musl",
+  "runner-aarch64-linux": "runner-aarch64-unknown-linux-musl",
   "source": "source",
 };
 // The platform of a file name and its processor level, if it has one: x86_64-linux-x86-64-v3 is (x86_64-linux, x86-64-v3).

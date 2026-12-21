@@ -108,6 +108,9 @@ pub struct Network {
     /// Configured `surge-headroom-mb` for proxies in this Pages network, when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surge_headroom_mb: Option<u64>,
+    /// Whether the network updates by itself, and the release it does not take.
+    #[serde(default, skip_serializing_if = "crate::fleet::UpdateRule::is_default")]
+    pub updates: crate::fleet::UpdateRule,
 }
 
 /// The saved networks.
@@ -345,7 +348,7 @@ impl Workspace {
         }
         let id = format!("net-{}", self.networks.counter);
         self.networks.counter += 1;
-        self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new(), memory_mb: None, surge_headroom_mb: None });
+        self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new(), memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default() });
         self.networks.rev += 1;
         Ok(Added { id, notes: Vec::new() })
     }
@@ -487,7 +490,7 @@ impl Workspace {
                 None if self.networks.list.len() < limits.networks && valid_name(&network.name) => {
                     let id = format!("net-{}", self.networks.counter);
                     self.networks.counter += 1;
-                    self.networks.list.push(Network { id, name: network.name.clone(), kind, members, memory_mb: None, surge_headroom_mb: None });
+                    self.networks.list.push(Network { id, name: network.name.clone(), kind, members, memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default() });
                 }
                 None => {}
             }

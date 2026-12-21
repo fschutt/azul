@@ -160,6 +160,8 @@ pub(crate) enum Act {
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
     Mesh(crate::ws_mesh::MeshAct),
+    /// The updates of the servers, and what is taken over.
+    Fleet(crate::ws_fleet::FleetAct),
     /// A button of the login screen: "Create Account", "Sign in".
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
@@ -221,6 +223,8 @@ pub(crate) enum Effect {
     Save,
     Copy(String),
     OpenUrl(String),
+    /// The folder dialog of the system, for the folder of an azproxy command line.
+    PickFolder,
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -588,6 +592,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             ws.tab = crate::ws_monitor::tab_of(Section::Overview, crate::ws_nav::View::Alerts).unwrap_or(0);
         }
         crate::ws_lines::Place::Runners => ws.open_section(Section::Runners),
+        crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
     }
 }
 
@@ -687,6 +692,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Site(act) => crate::ws_host_site::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
+        Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
         Act::PageConnect(act) => crate::ws_host_connect::reduce(ws, act, &mut out),
         Act::AddDomain => {
@@ -1146,6 +1152,10 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                     let _opened = url.open();
                 }
             }
+            Effect::PickFolder => {
+                let title = azul_appkit::l10n::label("azworkspace-fleet-import");
+                let _request = azul::dialog::FileDialog::open_directory(title, azul::option::OptionString::None, handle.clone(), crate::ws_host_fleet::on_folder);
+            }
             Effect::Say(line) => println!("{line}"),
         }
     }
@@ -1229,8 +1239,13 @@ pub(crate) fn releases_due(ws: &Ws, now: u64) -> bool {
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     if let Some(mut guard) = app.downcast_mut::<Manager>() {
         let ws = &mut guard.ws;
+        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let away = ws.watch.step(wall, ws.started.elapsed());
+        if away && ws.suspended() {
+            return TimerCallbackReturn::continue_and_refresh_dom();
+        }
         if ws.login.expire_if_due(&ws.dir, now()) {
-            ws.services.gate.close();
+            ws.lock();
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
         if ws.login.shown() {
@@ -1245,7 +1260,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
-    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect) = match app.downcast_ref::<Manager>() {
+    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect, fleet) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
             health_due(&m.ws, now()),
@@ -1261,6 +1276,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             crate::ws_host_deploy::due(&m.ws, now()),
             crate::ws_host_mesh::due(&m.ws, now()),
             crate::ws_host_connect::due(&m.ws, now()),
+            crate::ws_host_fleet::due(&m.ws, now()),
         ),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
@@ -1306,6 +1322,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = secrets {
         let _updated = run_timed(app, &mut info.callback_info, Act::Secrets(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = fleet {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Fleet(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(act) = deploy {

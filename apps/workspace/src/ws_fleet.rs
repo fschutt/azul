@@ -1,0 +1,542 @@
+//! The updates of the servers: every azproxy, azrun and azci of every network, the version it runs, the newest signed release,
+//! and whether the two are the same. An update goes to one server of a network first and takes everything back when one fails;
+//! a rollback starts the programs again that ran before. And two ways to take over what is there: the folder of an azproxy
+//! command line, and a server that somebody installed.
+//!
+//! The model is the core crate's (`fleet`), the seam is `FleetBackend`; the machines of azci are the ones of the mesh screen
+//! (`ws_mesh`), updated by it one after the other. This file decides who acts and what is open, and asks its host to start
+//! the calls on a worker. It reaches nothing but what [`Facts`] and the model give it (`screen`).
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use azworkspace_core::{
+    admin_model::{Id, Workspace},
+    checks::Level,
+    fleet::{newer, FleetBackend, FleetError, Newest, Reach, ServerSeen, Step, TakeOver},
+    mesh::{Machine, UpdateState},
+    networks::NetworkKind,
+    pages::PagesCtx,
+    words::Words,
+};
+
+use crate::{
+    screen::{self, Facts},
+    ws_lines::{Line, Place},
+};
+
+/// How often the servers and the release are looked at while the app runs, in seconds.
+pub(crate) const LOOK_EVERY_SECS: u64 = 3600;
+
+/// What lies over the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FleetSheet {
+    /// The question before the servers of a network go back to the programs of before.
+    Back { network: Id },
+    /// The keys of an imported folder are in the keyring, and still in these files.
+    Keys { files: Vec<String> },
+}
+
+/// What the buttons do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FleetAct {
+    /// Reads the release and asks the servers.
+    Look,
+    /// Brings the servers of a network to the release (`None`: of every network, and the machines of azci).
+    Update(Option<Id>),
+    /// Opens the question before a rollback.
+    AskBack(Id),
+    Back(Id),
+    /// Whether a network updates by itself.
+    Auto { network: Id, on: bool },
+    /// Opens the folder dialog of the system.
+    PickFolder,
+    /// The folder of an azproxy command line that was picked.
+    Import(String),
+    /// Takes over what runs on this server.
+    Adopt(Id),
+    /// Signs the server list of a network anew and gives it out.
+    Publish(Id),
+    /// Deletes the key files of the open sheet.
+    DeleteKeys,
+    /// The updates of the apps: AzWorkspace is there.
+    OpenApps,
+    Close,
+}
+
+/// An update or a rollback, as the page shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Run {
+    pub(crate) network: Id,
+    pub(crate) back: bool,
+    pub(crate) running: bool,
+    /// The proxies with where each is.
+    pub(crate) steps: BTreeMap<String, Step>,
+}
+
+/// What the screen holds.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FleetUi {
+    /// The newest release, or why it could not be read (none: not looked yet).
+    pub(crate) newest: Option<Result<Newest, Words>>,
+    /// What each proxy said last, by its name.
+    pub(crate) seen: BTreeMap<String, Result<ServerSeen, Words>>,
+    /// When the servers were asked last (seconds since 1970; 0: not yet).
+    pub(crate) looked_at: u64,
+    pub(crate) run: Option<Run>,
+    /// The networks that follow the one that runs ("Update all").
+    pub(crate) later: Vec<Id>,
+    /// The machines of azci that follow, by name.
+    pub(crate) machines: Vec<String>,
+    /// The servers that a server list named and this workspace has no login for.
+    pub(crate) others: Vec<(String, String)>,
+}
+
+impl FleetUi {
+    /// Whether an update or a rollback is on its way.
+    pub(crate) fn running(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.running)
+    }
+
+    /// The release, when it was read.
+    pub(crate) fn release(&self) -> Option<&Newest> {
+        self.newest.as_ref().and_then(|newest| newest.as_ref().ok())
+    }
+
+    /// The newer AzWorkspace of the release.
+    pub(crate) fn newer_app(&self) -> Option<&str> {
+        self.release().and_then(|newest| newest.workspace.as_deref()).filter(|version| newer(version, env!("CARGO_PKG_VERSION")))
+    }
+}
+
+/// How the servers of a network stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub(crate) all: usize,
+    pub(crate) outdated: usize,
+    /// The ones that did not answer, or were not asked yet.
+    pub(crate) silent: usize,
+    /// The ones that keep programs a rollback can start.
+    pub(crate) kept: usize,
+}
+
+/// Counts the servers of the network `id`.
+pub(crate) fn tally(st: &FleetUi, model: &Workspace, id: &str) -> Tally {
+    let mut tally = Tally::default();
+    for proxy in model.network_proxies(id) {
+        tally.all += 1;
+        match st.seen.get(&proxy) {
+            Some(Ok(seen)) => {
+                tally.outdated += usize::from(seen.outdated());
+                tally.kept += usize::from(seen.kept.is_some());
+            }
+            _ => tally.silent += 1,
+        }
+    }
+    tally
+}
+
+/// The machines of azci with an older program.
+pub(crate) fn outdated_machines(machines: &[Machine]) -> Vec<String> {
+    machines.iter().filter(|machine| matches!(machine.update, UpdateState::Available(_))).map(|machine| machine.name.clone()).collect()
+}
+
+/// The line for the list of things to look at: servers that run an older program.
+pub(crate) fn lines(st: &FleetUi, model: &Workspace) -> Vec<Line> {
+    model
+        .networks_of_kind(NetworkKind::Pages)
+        .into_iter()
+        .filter_map(|network| {
+            let count = tally(st, model, &network.id).outdated;
+            (count > 0).then(|| Line { id: format!("fleet:{}", network.id), level: Level::Warn, source: network.name.clone(), words: Words::new("azworkspace-fleet-line").arg("count", count), fix: None, place: Place::Fleet })
+        })
+        .collect()
+}
+
+// ---- the work ----
+
+/// One piece of work on a worker.
+#[derive(Clone)]
+pub(crate) struct Job {
+    backend: Arc<dyn FleetBackend>,
+    call: Call,
+}
+
+#[derive(Clone)]
+enum Call {
+    Look { proxies: Vec<String> },
+    Update { network: Id, proxies: Vec<String> },
+    Back { network: Id, proxies: Vec<String> },
+    Adopt { reach: Reach },
+    Import { folder: String },
+    DeleteKeys { files: Vec<String> },
+    Publish { network: Id, name: String, proxies: Vec<String> },
+}
+
+/// What the servers said.
+pub(crate) type Looks = Vec<(String, Result<ServerSeen, FleetError>)>;
+
+/// What the work found.
+#[derive(Clone, Debug)]
+pub(crate) enum Answer {
+    Looked { newest: Result<Newest, FleetError>, seen: Looks, at: u64 },
+    /// A server is at this step (sent while the job still runs).
+    Step { network: Id, proxy: String, step: Step },
+    Ended { network: Id, back: bool, result: Result<Vec<(String, Step)>, FleetError>, seen: Looks, at: u64 },
+    Taken { server: Option<Id>, result: Result<TakeOver, FleetError>, at: u64 },
+    KeysDeleted(Result<(), FleetError>),
+    Listed { network: String, result: Result<(u64, Vec<String>), FleetError>, seen: Looks, at: u64 },
+}
+
+/// Whether the answer is a message while the job runs.
+pub(crate) fn is_progress(answer: &Answer) -> bool {
+    matches!(answer, Answer::Step { .. })
+}
+
+/// Runs `job`. Blocking: a worker calls it.
+pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
+    let backend = job.backend.as_ref();
+    let now = azul_appkit::update::unix_now;
+    match job.call {
+        Call::Look { proxies } => {
+            let newest = backend.newest();
+            Answer::Looked { newest, seen: backend.look(&proxies), at: now() }
+        }
+        Call::Update { network, proxies } => {
+            let result = backend.update(&proxies, &mut |proxy, step| emit(Answer::Step { network: network.clone(), proxy: proxy.to_string(), step: step.clone() }));
+            Answer::Ended { back: false, result, seen: backend.look(&proxies), at: now(), network }
+        }
+        Call::Back { network, proxies } => {
+            let done = backend.roll_back(&proxies, &mut |proxy, step| emit(Answer::Step { network: network.clone(), proxy: proxy.to_string(), step: step.clone() }));
+            Answer::Ended { back: true, result: Ok(done), seen: backend.look(&proxies), at: now(), network }
+        }
+        Call::Adopt { reach } => Answer::Taken { result: backend.adopt(&reach), server: Some(reach.server), at: now() },
+        Call::Import { folder } => Answer::Taken { server: None, result: backend.import(&folder), at: now() },
+        Call::DeleteKeys { files } => Answer::KeysDeleted(backend.delete_key_files(&files)),
+        Call::Publish { network: _, name, proxies } => Answer::Listed { result: backend.publish_list(&name), network: name, seen: backend.look(&proxies), at: now() },
+    }
+}
+
+/// What only this screen asks of its host.
+#[derive(Clone)]
+pub(crate) enum Out {
+    /// A call goes to a worker. `busy` is the key of the words shown while it runs.
+    Job { busy: &'static str, job: Job },
+    /// The folder dialog of the system.
+    PickFolder,
+    /// The next machine of azci is updated by the mesh screen.
+    Machine(String),
+    /// The Apps view of the updates.
+    OpenApps,
+}
+
+/// What the screen asks of its host.
+pub(crate) type Cmd = screen::Cmd<FleetSheet, Out>;
+
+/// The name a sheet has: for the state op.
+pub(crate) fn name(sheet: &FleetSheet) -> &'static str {
+    match sheet {
+        FleetSheet::Back { .. } => "fleet-back",
+        FleetSheet::Keys { .. } => "fleet-keys",
+    }
+}
+
+fn work(f: &Facts<'_>, busy: &'static str, call: Call) -> Cmd {
+    Cmd::Out(Out::Job { busy, job: Job { backend: f.backends.fleet.clone(), call } })
+}
+
+/// Every proxy of every network of pages, each once.
+fn all_proxies(model: &Workspace) -> Vec<String> {
+    let mut all: Vec<String> = model.servers.iter().flat_map(|s| &s.programs).filter(|p| p.program == azworkspace_core::installs::Program::Azproxy).map(|p| p.name.clone()).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+// ---- the timer ----
+
+/// What the timer does by itself: a look once an hour, and the update of a network whose switch is on once a look found it
+/// outdated. Nothing runs while something else does.
+pub(crate) fn due(st: &FleetUi, model: &Workspace, f: &Facts<'_>) -> Option<FleetAct> {
+    if !f.calm || st.running() || all_proxies(model).is_empty() {
+        return None;
+    }
+    if f.now.saturating_sub(st.looked_at) >= LOOK_EVERY_SECS {
+        return Some(FleetAct::Look);
+    }
+    let newest = st.release()?;
+    let ready = |id: &str| {
+        let tally = tally(st, model, id);
+        tally.outdated > 0 && tally.silent == 0
+    };
+    model.networks_of_kind(NetworkKind::Pages).into_iter().find(|network| network.updates.takes(newest) && ready(&network.id)).map(|network| FleetAct::Update(Some(network.id.clone())))
+}
+
+// ---- the buttons ----
+
+fn allowed(model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) -> bool {
+    let may = f.may_manage_servers(model);
+    if !may {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-networks-not-allowed"))));
+    }
+    may
+}
+
+/// Starts the update or the rollback of one network. Answers whether there was something to do.
+fn start(st: &mut FleetUi, model: &Workspace, f: &Facts<'_>, network: &str, back: bool, cmds: &mut Vec<Cmd>) -> bool {
+    let proxies = model.network_proxies(network);
+    if proxies.is_empty() {
+        return false;
+    }
+    st.run = Some(Run { network: network.to_string(), back, running: true, steps: BTreeMap::new() });
+    let network = network.to_string();
+    cmds.push(Cmd::Notice(None));
+    cmds.push(if back { work(f, "azworkspace-busy-fleet-back", Call::Back { network, proxies }) } else { work(f, "azworkspace-busy-fleet-update", Call::Update { network, proxies }) });
+    true
+}
+
+/// The next network of "Update all", then the next machine of azci.
+fn follow(st: &mut FleetUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
+    while !st.later.is_empty() {
+        let network = st.later.remove(0);
+        if start(st, model, f, &network, false, cmds) {
+            return;
+        }
+    }
+    if !st.machines.is_empty() {
+        cmds.push(Cmd::Out(Out::Machine(st.machines.remove(0))));
+    }
+}
+
+/// What the buttons do. `machines` are the machines of azci as the mesh screen holds them.
+pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, machines: &[Machine], sheet: Option<&FleetSheet>, act: FleetAct) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    match act {
+        FleetAct::Look => {
+            st.looked_at = f.now;
+            cmds.push(work(f, "azworkspace-busy-fleet-look", Call::Look { proxies: all_proxies(model) }));
+        }
+        FleetAct::Update(which) => {
+            if !allowed(model, f, &mut cmds) || st.running() {
+                return cmds;
+            }
+            if st.release().is_some_and(|newest| newest.needs_newer) {
+                cmds.push(Cmd::Notice(Some(FleetError::NeedsNewer.words())));
+                return cmds;
+            }
+            match which {
+                Some(network) => {
+                    st.later.clear();
+                    st.machines.clear();
+                    start(st, model, f, &network, false, &mut cmds);
+                }
+                None => {
+                    st.later = model.networks_of_kind(NetworkKind::Pages).into_iter().filter(|network| tally(st, model, &network.id).outdated > 0).map(|network| network.id.clone()).collect();
+                    st.machines = outdated_machines(machines);
+                    follow(st, model, f, &mut cmds);
+                }
+            }
+        }
+        FleetAct::AskBack(network) => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Open(FleetSheet::Back { network }));
+            }
+        }
+        FleetAct::Back(network) => {
+            if allowed(model, f, &mut cmds) && !st.running() {
+                st.later.clear();
+                st.machines.clear();
+                cmds.push(Cmd::Close);
+                start(st, model, f, &network, true, &mut cmds);
+            }
+        }
+        FleetAct::Auto { network, on } => {
+            let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+            screen::done(model.set_auto_update(&c, &network, on), |()| Vec::new(), &mut cmds);
+        }
+        FleetAct::PickFolder => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Out(Out::PickFolder));
+            }
+        }
+        FleetAct::Import(folder) => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(work(f, "azworkspace-busy-fleet-import", Call::Import { folder }));
+            }
+        }
+        FleetAct::Adopt(server) => {
+            if allowed(model, f, &mut cmds) {
+                match model.reach_of(&server) {
+                    Some(reach) => {
+                        cmds.push(Cmd::Notice(None));
+                        cmds.push(work(f, "azworkspace-busy-fleet-adopt", Call::Adopt { reach }));
+                    }
+                    None => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-program-host-key-first")))),
+                }
+            }
+        }
+        FleetAct::Publish(network) => {
+            if allowed(model, f, &mut cmds) {
+                if let Some(name) = model.network(&network).map(|n| n.name.clone()) {
+                    let proxies = model.network_proxies(&network);
+                    cmds.push(Cmd::Notice(None));
+                    cmds.push(work(f, "azworkspace-busy-fleet-list", Call::Publish { network, name, proxies }));
+                }
+            }
+        }
+        FleetAct::DeleteKeys => {
+            if let Some(FleetSheet::Keys { files }) = sheet {
+                cmds.push(Cmd::Close);
+                cmds.push(work(f, "azworkspace-busy-fleet-import", Call::DeleteKeys { files: files.clone() }));
+            }
+        }
+        FleetAct::OpenApps => cmds.push(Cmd::Out(Out::OpenApps)),
+        FleetAct::Close => cmds.push(Cmd::Close),
+    }
+    cmds
+}
+
+// ---- the answers ----
+
+fn keep_looks(st: &mut FleetUi, model: &mut Workspace, looks: Looks, at: u64) {
+    st.looked_at = at;
+    for (proxy, look) in looks {
+        if let Ok(seen) = &look {
+            let server = model.server_of_program(&proxy, azworkspace_core::installs::Program::Azproxy).map(|s| s.id.clone());
+            for node in &seen.nodes {
+                if let (Some(server), azworkspace_core::fleet::Node::Azproxy) = (&server, node.node) {
+                    model.note_program(server, azworkspace_core::installs::Program::Azproxy, &proxy, &format!("azproxy {}", node.version), at);
+                }
+            }
+        }
+        st.seen.insert(proxy, look.map_err(|error| error.words()));
+    }
+}
+
+fn failed(error: &FleetError, at: u64, cmds: &mut Vec<Cmd>) {
+    if let Some(why) = error.log_text() {
+        cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)));
+    }
+    cmds.push(Cmd::Notice(Some(error.words())));
+}
+
+/// The sentence at the end of an update or a rollback.
+fn end_words(name: &str, back: bool, steps: &[(String, Step)]) -> Words {
+    let version_count = steps.len();
+    if back {
+        return match steps.iter().find(|(_, step)| !matches!(step, Step::TakenBack | Step::Current)) {
+            Some((server, _)) => Words::new("azworkspace-fleet-back-failed").arg("server", server),
+            None => Words::new("azworkspace-fleet-back-done").arg("network", name),
+        };
+    }
+    match steps.iter().find(|(_, step)| matches!(step, Step::Broken(_) | Step::RolledBack(_) | Step::Failed)) {
+        Some((server, Step::Broken(_))) => Words::new("azworkspace-fleet-broken").arg("server", server),
+        Some((server, _)) => Words::new("azworkspace-fleet-stopped").arg("server", server),
+        None => Words::new("azworkspace-fleet-done").arg("network", name).arg("count", version_count),
+    }
+}
+
+/// Puts an answer into the screen.
+pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    match answer {
+        Answer::Looked { newest, seen, at } => {
+            if let Err(error) = &newest {
+                if let Some(why) = error.log_text() {
+                    cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)));
+                }
+            }
+            st.newest = Some(newest.map_err(|error| error.words()));
+            keep_looks(st, model, seen, at);
+            cmds.push(Cmd::Save);
+        }
+        Answer::Step { network, proxy, step } => {
+            if let Some(run) = st.run.as_mut().filter(|run| run.network == network && run.running) {
+                run.steps.insert(proxy, step);
+            }
+        }
+        Answer::Ended { network, back, result, seen, at } => {
+            keep_looks(st, model, seen, at);
+            let name = model.network(&network).map(|n| n.name.clone()).unwrap_or_default();
+            if let Some(run) = st.run.as_mut().filter(|run| run.network == network) {
+                run.running = false;
+            }
+            match result {
+                Ok(steps) => {
+                    let good = steps.iter().all(|(_, step)| step.good());
+                    let words = end_words(&name, back, &steps);
+                    if let Some(run) = st.run.as_mut().filter(|run| run.network == network) {
+                        run.steps = steps.into_iter().collect();
+                    }
+                    // a release that failed here, or was taken back, does not come again by itself
+                    let serial = st.release().map(|newest| newest.serial.clone());
+                    model.hold_release(&network, if back || !good { serial.as_deref() } else { None });
+                    cmds.push(Cmd::Log(at, words.clone()));
+                    cmds.push(Cmd::Notice(Some(words)));
+                    if good && !back {
+                        follow(st, model, f, &mut cmds);
+                    } else {
+                        // the other networks do not get a release that failed
+                        st.later.clear();
+                        st.machines.clear();
+                    }
+                }
+                Err(error) => {
+                    st.run = None;
+                    st.later.clear();
+                    st.machines.clear();
+                    failed(&error, at, &mut cmds);
+                }
+            }
+            cmds.push(Cmd::Save);
+        }
+        Answer::Taken { server, result, at } => match result {
+            Ok(taken) if taken.proxies.is_empty() && taken.azci.is_none() => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-nothing-there")))),
+            Ok(taken) => {
+                let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+                match model.take_over(&c, server.as_deref(), &taken, at) {
+                    Ok((servers, networks)) => {
+                        let words = if taken.other_owner { Words::new("azworkspace-fleet-other-owner") } else { Words::new("azworkspace-fleet-taken").arg("servers", servers).arg("networks", networks) };
+                        cmds.push(Cmd::Notice(Some(words)));
+                        cmds.push(Cmd::Save);
+                        let known = |address: &str| model.servers.iter().any(|s| s.host == address || s.ipv4.as_deref() == Some(address));
+                        st.others = taken.others.into_iter().filter(|(_, address)| !known(address)).collect();
+                        if !taken.key_files.is_empty() {
+                            cmds.push(Cmd::Open(FleetSheet::Keys { files: taken.key_files }));
+                        }
+                        // what they run is the next question
+                        cmds.push(work(f, "azworkspace-busy-fleet-look", Call::Look { proxies: all_proxies(model) }));
+                    }
+                    Err(words) => cmds.push(Cmd::Notice(Some(words))),
+                }
+            }
+            Err(error) => failed(&error, at, &mut cmds),
+        },
+        Answer::KeysDeleted(result) => match result {
+            Ok(()) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-keys-deleted")))),
+            Err(error) => failed(&error, f.now, &mut cmds),
+        },
+        Answer::Listed { network, result, seen, at } => {
+            keep_looks(st, model, seen, at);
+            match result {
+                Ok((serial, missed)) if missed.is_empty() => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-list-done").arg("network", network).arg("serial", serial)))),
+                Ok((serial, missed)) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-list-missed").arg("serial", serial).arg("servers", missed.join(", "))))),
+                Err(error) => failed(&error, at, &mut cmds),
+            }
+        }
+    }
+    cmds
+}
+
+/// A machine of azci was updated, or was not: the next one follows only after one that worked.
+pub(crate) fn machine_done(st: &mut FleetUi, worked: bool) -> Option<Cmd> {
+    if !worked {
+        st.machines.clear();
+    }
+    (!st.machines.is_empty()).then(|| Cmd::Out(Out::Machine(st.machines.remove(0))))
+}
+
+#[cfg(test)]
+#[path = "ws_fleet_test.rs"]
+mod ws_fleet_test;

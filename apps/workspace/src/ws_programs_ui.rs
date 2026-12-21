@@ -93,10 +93,16 @@ pub(crate) fn card_of(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &R
     if neither {
         let id = format!("workspace-program-{}-both", server.id);
         let press = act(ProgramsAct::InstallBoth { server: server.id.clone() });
-        rows.push(controls(vec![match why_off(st, model, f, server) {
-            Some(reason) => gbutton(app, "azworkspace-program-both", &id, press, false, reason),
-            None => button(app, "azworkspace-program-both", &id, press),
-        }]));
+        let off = why_off(st, model, f, server);
+        // a server that runs them already is taken over as it is
+        let adopt = gbutton(app, "azworkspace-fleet-adopt", &format!("workspace-program-{}-adopt", server.id), Act::Fleet(crate::ws_fleet::FleetAct::Adopt(server.id.clone())), off.is_none(), off.unwrap_or("azworkspace-networks-not-allowed"));
+        rows.push(controls(vec![
+            match off {
+                Some(reason) => gbutton(app, "azworkspace-program-both", &id, press, false, reason),
+                None => button(app, "azworkspace-program-both", &id, press),
+            },
+            adopt,
+        ]));
     }
     if let Some(run) = st.run.as_ref().filter(|r| r.server == server.id && r.running()) {
         rows.push(muted(&t_args("azworkspace-program-running", &[("program", Arg::from(run.plan.program.bin()))])));

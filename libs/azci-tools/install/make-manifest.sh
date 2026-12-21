@@ -86,6 +86,14 @@ esac
 case "$NEXT" in
   '' | *[![:print:]]*) die "the next text must be printable ASCII and not empty" ;;
 esac
+NEEDS_CLIENT="${AZLIN_MANIFEST_NEEDS_CLIENT:-}"
+case "$NEEDS_CLIENT" in
+  *[!0-9]*) die "AZLIN_MANIFEST_NEEDS_CLIENT is a number, not '$NEEDS_CLIENT'" ;;
+esac
+WORKSPACE="${AZLIN_MANIFEST_WORKSPACE:-}"
+case "$WORKSPACE" in
+  *[!0-9A-Za-z._+-]*) die "AZLIN_MANIFEST_WORKSPACE is a version, not '$WORKSPACE'" ;;
+esac
 ISSUED="${AZLIN_MANIFEST_ISSUED:-$(date +%s)}"
 case "$ISSUED" in
   '' | *[!0-9]*) die "the issued time '$ISSUED' is not seconds since 1970 (digits)" ;;
@@ -114,6 +122,10 @@ MANIFEST="$DIR/manifest"
   printf 'serial %s\n' "$SERIAL"
   printf 'issued %s\n' "$ISSUED"
   printf 'next %s\n' "$NEXT"
+  # what a program that updates servers must be able to do (CLIENT_LEVEL in libs/azproxy/src/server_program.rs), and the
+  # AzWorkspace that goes with the release; the install scripts read neither line
+  if [ -n "$NEEDS_CLIENT" ]; then printf 'needs-client %s\n' "$NEEDS_CLIENT"; fi
+  if [ -n "$WORKSPACE" ]; then printf 'azworkspace %s\n' "$WORKSPACE"; fi
 } > "$MANIFEST"
 
 SEEN=" "
@@ -128,6 +140,8 @@ for entry in "$@"; do
     x86_64-linux | aarch64-linux | x86_64-macos | aarch64-macos) suffix="" ;;
     # the program of azproxy for a server (static musl), which `azproxy install` fetches; the install scripts take no such line
     server-x86_64-linux | server-aarch64-linux) suffix="" ;;
+    # the app runner (azrun) that belongs to it: an update of a server takes both
+    runner-x86_64-linux | runner-aarch64-linux) suffix="" ;;
     x86_64-windows | aarch64-windows) suffix=".exe" ;;
     *) die "unknown platform '$platform'" ;;
   esac

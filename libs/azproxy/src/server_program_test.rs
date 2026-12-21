@@ -152,3 +152,15 @@ fn a_release_has_the_proxy_and_the_runner_and_an_older_serial_is_refused() {
     source(&dir, &keys, &text(3), &program);
     assert_eq!(newest(&from).unwrap_err().code, "manifest-older");
 }
+
+#[test]
+fn a_release_says_which_program_can_bring_a_server_to_it() {
+    let text = |more: &str| manifest(b"x", NOW) + more;
+    let any = parse_release(&text(""), NOW).unwrap();
+    assert_eq!((any.needs_newer(), any.workspace), (false, None));
+    let same = parse_release(&text(&format!("needs-client {CLIENT_LEVEL}\nazworkspace 0.2.0\n")), NOW).unwrap();
+    assert_eq!((same.needs_newer(), same.workspace.as_deref()), (false, Some("0.2.0")));
+    for later in [format!("{}", CLIENT_LEVEL + 1), "two".to_string()] {
+        assert!(parse_release(&text(&format!("needs-client {later}\n")), NOW).unwrap().needs_newer());
+    }
+}

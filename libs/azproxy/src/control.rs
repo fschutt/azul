@@ -159,6 +159,15 @@ impl Seen {
         self.counters.insert(counter.to_string(), seq);
     }
 
+    /// Every counter of `other` that is higher than the one here.
+    pub fn raise(&mut self, other: &Seen) {
+        for (counter, seq) in &other.counters {
+            if *seq > self.get(counter) {
+                self.set(counter, *seq);
+            }
+        }
+    }
+
     /// Reads the file of the proxy. No file is no counter yet.
     ///
     /// # Errors
