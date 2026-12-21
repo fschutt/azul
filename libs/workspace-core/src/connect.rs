@@ -81,6 +81,9 @@ pub struct Shown {
     pub trusted: bool,
 }
 
+/// The word of azproxy for a site whose server answers with the pair it made for itself.
+pub const OWN_PAIR: &str = "self-signed";
+
 impl CertKind {
     /// The kind, from what a visitor is shown (`None`: no certificate came) and from what the server says of the site: the word
     /// of its state, and whether it renews it. What is shown decides; the server only says who put it there.
@@ -90,7 +93,7 @@ impl CertKind {
             None => CertKind::None,
             Some(shown) if shown.trusted && renews => CertKind::Kept { by: shown.issuer.clone() },
             Some(shown) if shown.trusted => CertKind::ByHand { by: shown.issuer.clone() },
-            Some(_) if state == "self-signed" => CertKind::StandIn,
+            Some(_) if state == OWN_PAIR => CertKind::StandIn,
             Some(shown) if shown.own => CertKind::SelfSigned,
             Some(shown) => CertKind::Untrusted { by: shown.issuer.clone() },
         }
@@ -746,6 +749,10 @@ fn unfinished(kinds: &[(String, CertKind)]) -> Option<Stop> {
     Some(Stop::new(Step::Certificate, words, fix))
 }
 
+/// The key of the words of a backend for a certificate that has to wait: the weekly limit of the authority, or a server or an
+/// authority that cannot be reached now. The request stays on the servers. No other proof changes that.
+pub const CERTIFICATE_LATER: &str = "azworkspace-connect-cert-later";
+
 /// What the person said yes to on the Certificate row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Yes {
@@ -776,7 +783,7 @@ pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_
     let http = if proof_for(port_80_reached) == Proof::Http { Some(order(Proof::Http, None)) } else { None };
     let proof = match http {
         Some(Ok(())) => Proof::Http,
-        Some(Err(words)) if words.key == NO_OWNER_KEY => return Err(refused(words)),
+        Some(Err(words)) if words.key == NO_OWNER_KEY || words.key == CERTIFICATE_LATER => return Err(refused(words)),
         failed => {
             let why = failed.and_then(Result::err).unwrap_or_else(|| Words::new("azworkspace-connect-port-80-closed").arg("host", host));
             let Some(token) = token else { return Err(Stop::new(Step::Certificate, why, ConnectFix::UseDnsProof)) };
