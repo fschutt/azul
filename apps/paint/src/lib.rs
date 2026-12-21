@@ -12,7 +12,6 @@ use azul::{
     image::{Brush, ImageRef, RawImage, RawImageData, RawImageFormat},
     option::{OptionFileTypeList, OptionLifecycleEvent},
     prelude::*,
-    str::String as AzString,
     vec::{F32VecRef, StringVec, U8VecRef},
     shells::ShellThemeScope,
     widgets::{
