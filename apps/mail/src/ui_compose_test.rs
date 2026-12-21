@@ -307,21 +307,19 @@ fn a_window_whose_draft_was_filed_leaves_the_next_draft_alone() {
 #[test]
 fn a_draft_that_is_filed_while_send_waits_for_the_outbox_goes_and_the_next_one_stays() {
     use crate::testutil::MailFolder;
+    let _words = crate::l10n::in_english();
     let dir = crate::testutil::TempDir::new("window-filed-waiting");
     let root = dir.folder();
     let store_root = account::account_dir(&root, "ada");
     let store = MailStore::new(store_root.clone());
-    let file = |n: u32| {
-        let bytes = format!("Message-ID: <d{n}@example.org>\r\nSubject: Draft {n}\r\n\r\nHi\r\n");
-        send::file_message(&store_root, compose::DRAFTS_FOLDER, bytes.as_bytes(), &[], 1).unwrap()
-    };
     let settings = send::SendSettings {
         route: send::SendRoute::Smtp { host: String::from("127.0.0.1"), port: 9 },
         tls: send::TlsPolicy::Off,
         ..send::SendSettings::default()
     };
     settings.save(&root, "ada").unwrap();
-    let first = file(1);
+    let bytes = b"Message-ID: <d1@example.org>\r\nSubject: Draft 1\r\n\r\nHi\r\n";
+    let first = send::file_message(&store_root, compose::DRAFTS_FOLDER, bytes, &[], 1).unwrap();
     let c = compose();
     let job = OutgoingJob {
         account_id: String::from("ada"),
@@ -330,24 +328,30 @@ fn a_draft_that_is_filed_while_send_waits_for_the_outbox_goes_and_the_next_one_s
         draft_message_id: first.message_id.clone(),
         ..job(&c, &root, OutgoingStep::Send)
     };
-    let send_receive = send::lock_outbox();
-    let sending = std::thread::spawn(move || {
-        let _words = crate::l10n::in_english();
-        matches!(run_outgoing(&job), OutgoingDone::Sent(_))
+    // The Send/Receive: it has the Outbox, files the draft while the mail waits, and another draft is saved.
+    let (has_the_outbox, wait) = std::sync::mpsc::channel();
+    let send_receive = std::thread::spawn({
+        let (store, store_root, number) = (store.clone(), store_root.clone(), first.uid);
+        let copies = MailStore::new(account::account_dir(&root, account::LOCAL_ID));
+        move || {
+            let _outbox = send::lock_outbox();
+            has_the_outbox.send(()).unwrap();
+            // The copy a crash leaves is written before the wait: from then on the mail is at the Outbox or close to it.
+            let started = Instant::now();
+            while copies.keys(recovery::RECOVERY_DIR).is_empty() {
+                assert!(started.elapsed().as_secs() < 60, "the mail never came to the Outbox");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            crate::imap_actions::drop_local(&store, compose::DRAFTS_FOLDER, &[number]).unwrap();
+            let bytes = b"Message-ID: <d2@example.org>\r\nSubject: Draft 2\r\n\r\nHi\r\n";
+            send::file_message(&store_root, compose::DRAFTS_FOLDER, bytes, &[], 1).unwrap()
+        }
     });
-    // The copy a crash leaves is written before the wait: from then on the thread is at the Outbox or close to it.
-    let copies = MailStore::new(account::account_dir(&root, account::LOCAL_ID));
-    let started = Instant::now();
-    while copies.keys(recovery::RECOVERY_DIR).is_empty() {
-        assert!(started.elapsed().as_secs() < 60, "the thread never came to the Outbox");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    crate::imap_actions::drop_local(&store, compose::DRAFTS_FOLDER, &[first.uid]).unwrap();
-    let second = file(2);
+    wait.recv().unwrap();
+    assert!(matches!(run_outgoing(&job), OutgoingDone::Sent(_)));
+    let second = send_receive.join().unwrap();
     assert_eq!(second.uid, first.uid, "the premise");
-    drop(send_receive);
-    assert!(sending.join().unwrap());
 
     let left = crate::read_index(&store, compose::DRAFTS_FOLDER);
     assert_eq!(left.iter().map(|entry| entry.message_id.as_str()).collect::<Vec<_>>(), [second.message_id.as_str()]);
