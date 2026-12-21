@@ -7,14 +7,14 @@
 "architecture/localization.md#9062d76a5e" = "String is azul::str::String here, the sample has no import"
 "data/dashboard-tutorial.md#8a4a36eac8" = "needs the crate csv, as the tutorial's Cargo.toml has it"
 "dom/merge-callbacks.md#a500230226" = "VideoConfig is the reader's own type; azul has another of this name"
-"dom/virtual-views.md#29830e9875" = "fetch_rows is the reader's; `&format!(..)` for `format!(..)` waits for ci-wip/guide-text-2"
+"dom/virtual-views.md#29830e9875" = "fetch_rows is the reader's; `&format!(..)` for `format!(..)` waits for ci-wip/guide-text-3"
 "dom/virtual-views.md#e8debebe22" = "fetch_rows is the reader's"
 "events/node-tree.md#b10f8278fd" = "a piece of a callback, it returns from it"
 "headless/pdf.md#04c8f80493" = "with_child(/* ... */) stands for the reader's content"
 "headless/pdf.md#6ecf61eee8" = "with_child(/* ... */) stands for the reader's content"
 "layout.md#7c50c90312" = "shows a signature of azul"
 
-# Wrong today, right on the branch ci-wip/guide-text-2 (the owner accepts it); the lines go with it.
+# Wrong today, right on the branch ci-wip/guide-text-3 (the owner accepts it); the lines go with it.
 "animations/timers.md#6d1ed6d2b6" = "data is not mut"
 "animations/timers.md#c8541d381a" = "data is not mut"
 "animations/zombie-animations.md#02c08fc637" = ".into() is ambiguous"
