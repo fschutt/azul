@@ -1,23 +1,226 @@
-//! owned by lane W1-S16e
+//! Azlin linkpass: the password of a link.
 //!
-//! Azlin linkpass: link_login with OPAQUE and the guess ledger
-//! (planning/architecture.md 5.12; build unit S16, lane W1-S16e).
+//! The password is stretched with Argon2id ([`azul_crypto::pwhash`]) and mixed with the 256-bit key
+//! of the link's URL. Two keys come out of that: a proof, which the server checks, and a key that
+//! is one part of what opens the content (`azlin_linkkit::open_key`).
 //!
-//! Placeholder written by the W1-SCAF skeleton commit: the lane replaces this file.
+//! | who | what they have | what they can do |
+//! |---|---|---|
+//! | the server | the salt, the cost, a hash of the proof | check a proof. No guessing: the URL key is in the proof and the server never sees it |
+//! | somebody with the URL | the URL key | guess, one request for each guess: the server counts ([`GuessLedger`]) |
+//! | somebody with the URL and the server's record | both | guess offline, at the cost of Argon2id for each guess |
 //!
-//! What the lane builds on (CRYPTO-26 of the crypto audit of 2026-12-09):
+//! The password is never sent. The proof is sent, inside the encrypted connection; it is good for
+//! this link only.
 //!
-//! * OPAQUE is not post-quantum. No standard post-quantum PAKE exists. A quantum computer plus a
-//!   stolen server record gives an offline guess against the link password. So the password is
-//!   not what keeps the content secret.
-//! * The link key is derived from the 256-bit key in the URL fragment and the OPAQUE export key.
-//!   The server never sees the fragment. A guess against a stolen record gives the password and
-//!   the export key. It never gives the URL key. So the 256-bit URL key carries the
-//!   confidentiality.
-//! * The password hash of the server record is the `pwhash` role of `azlin-crypto`, with its cost
-//!   stored in the record. Every key derivation is the `kdf` role. This crate names no primitive
-//!   crate, and the source gate enforces it.
-//! * `opaque-ke` is the one protocol crate that stays. It is fixed by the OPAQUE standard
-//!   (RFC 9807), so it is class D.
+//! An OPAQUE login (RFC 9807) would hide the salt until the first message and nothing else of the
+//! table, and it needs one more protocol crate that is not post-quantum. Here every step is a hash.
 
 #![forbid(unsafe_code)]
+
+use azul_crypto::{
+    ct::ct_eq,
+    kdf::{kdf, Context},
+    pwhash::{password_hash, KdfCost},
+    CryptoError, Policy, Rng,
+};
+use zeroize::Zeroizing;
+
+pub use azul_crypto::pwhash::{COST_DESKTOP, COST_PHONE};
+
+const PROOF: Context = Context("azlin-linkpass proof v1");
+const OPEN: Context = Context("azlin-linkpass open key v1");
+const STORED: Context = Context("azlin-linkpass stored proof v1");
+
+/// The shortest password of a link, in characters.
+pub const PASSWORD_MIN: usize = 4;
+/// The longest password, in bytes.
+pub const PASSWORD_MAX: usize = 1024;
+/// The bytes of a record.
+pub const RECORD_LEN: usize = 1 + 16 + 12 + 32;
+/// The wrong passwords a link takes in an hour.
+pub const GUESSES_PER_HOUR: u32 = 5;
+const HOUR: u64 = 3600;
+
+/// Why a password step failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PassError {
+    /// The password is too short or too long.
+    #[error("a password has at least {PASSWORD_MIN} characters and at most {PASSWORD_MAX} bytes")]
+    Length,
+    /// The record is damaged or of a newer version.
+    #[error("the password record of this link cannot be read")]
+    Record,
+    /// What azlin-crypto says (a device without the memory for the password, among others).
+    #[error("the password could not be checked: {0}")]
+    Crypto(String),
+}
+
+impl From<CryptoError> for PassError {
+    fn from(e: CryptoError) -> PassError {
+        PassError::Crypto(e.to_string())
+    }
+}
+
+/// What the server tells whoever wants to open the link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Challenge {
+    /// The salt of the password.
+    pub salt: [u8; 16],
+    /// The cost of the password hash.
+    pub cost: KdfCost,
+}
+
+/// What the server keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    challenge: Challenge,
+    stored: [u8; 32],
+}
+
+/// What the password gives on the device.
+pub struct Answer {
+    /// Goes to the server.
+    pub proof: Zeroizing<[u8; 32]>,
+    /// Stays here: one part of the key that opens the link.
+    pub open_key: Zeroizing<[u8; 32]>,
+}
+
+fn stored_of(proof: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
+    let mut out = [0u8; 32];
+    kdf(&STORED, &[proof], &mut out)?;
+    Ok(out)
+}
+
+/// Sets the password of a link whose URL has the key `url_key`.
+///
+/// # Errors
+///
+/// [`PassError::Length`], and what azlin-crypto says.
+pub fn register(
+    policy: &Policy,
+    password: &str,
+    url_key: &[u8; 32],
+    cost: KdfCost,
+    rng: &mut dyn Rng,
+) -> Result<(Record, Answer), PassError> {
+    if password.chars().count() < PASSWORD_MIN {
+        return Err(PassError::Length);
+    }
+    let mut salt = [0u8; 16];
+    rng.fill(&mut salt).map_err(CryptoError::from)?;
+    let challenge = Challenge { salt, cost };
+    let answer = answer(policy, password, url_key, &challenge)?;
+    let stored = stored_of(&answer.proof)?;
+    Ok((Record { challenge, stored }, answer))
+}
+
+/// What `password` gives for a link. A wrong password gives an answer too; the server refuses it.
+///
+/// # Errors
+///
+/// [`PassError::Length`], and a cost over the caps.
+pub fn answer(policy: &Policy, password: &str, url_key: &[u8; 32], challenge: &Challenge) -> Result<Answer, PassError> {
+    if password.len() > PASSWORD_MAX {
+        return Err(PassError::Length);
+    }
+    let stretched = password_hash(policy, password.as_bytes(), &challenge.salt, &challenge.cost)?;
+    let mut proof = Zeroizing::new([0u8; 32]);
+    let mut open_key = Zeroizing::new([0u8; 32]);
+    kdf(&PROOF, &[stretched.expose(), url_key], proof.as_mut_slice())?;
+    kdf(&OPEN, &[stretched.expose(), url_key], open_key.as_mut_slice())?;
+    Ok(Answer { proof, open_key })
+}
+
+impl Record {
+    /// What the server tells whoever wants to open the link.
+    #[must_use]
+    pub fn challenge(&self) -> Challenge {
+        self.challenge
+    }
+
+    /// Whether `proof` is the one of the right password and the right URL.
+    #[must_use]
+    pub fn verify(&self, proof: &[u8; 32]) -> bool {
+        stored_of(proof).is_ok_and(|stored| ct_eq(&stored, &self.stored))
+    }
+
+    /// The bytes a server keeps: a version, the salt, the cost, the hash of the proof.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let cost = self.challenge.cost;
+        let mut out = Vec::with_capacity(RECORD_LEN);
+        out.push(1);
+        out.extend_from_slice(&self.challenge.salt);
+        for number in [cost.memory_kib, cost.passes, cost.lanes] {
+            out.extend_from_slice(&number.to_be_bytes());
+        }
+        out.extend_from_slice(&self.stored);
+        out
+    }
+
+    /// Reads [`Record::to_bytes`] back.
+    ///
+    /// # Errors
+    ///
+    /// [`PassError::Record`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Record, PassError> {
+        fn take<'a, const N: usize>(rest: &mut &'a [u8]) -> Option<[u8; N]> {
+            let (head, tail) = rest.split_at_checked(N)?;
+            *rest = tail;
+            head.try_into().ok()
+        }
+        let mut rest = bytes;
+        let read = |rest: &mut &[u8]| {
+            let version: [u8; 1] = take(rest)?;
+            let salt = take(rest)?;
+            let cost = KdfCost {
+                memory_kib: u32::from_be_bytes(take(rest)?),
+                passes: u32::from_be_bytes(take(rest)?),
+                lanes: u32::from_be_bytes(take(rest)?),
+            };
+            let stored = take(rest)?;
+            (version == [1] && rest.is_empty()).then_some(Record { challenge: Challenge { salt, cost }, stored })
+        };
+        read(&mut rest).ok_or(PassError::Record)
+    }
+}
+
+/// How many wrong passwords a link had, kept by the server beside the record. Five an hour, then
+/// the link takes none until the hour is over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuessLedger {
+    /// When the hour began, in seconds since 1970.
+    pub from: u64,
+    /// The wrong passwords since.
+    pub wrong: u32,
+}
+
+impl GuessLedger {
+    /// Whether a password is looked at now; else how many seconds to wait.
+    ///
+    /// # Errors
+    ///
+    /// The seconds until the next try.
+    pub fn admit(&mut self, now: u64) -> Result<(), u64> {
+        if now >= self.from.saturating_add(HOUR) || now < self.from {
+            *self = GuessLedger { from: now, wrong: 0 };
+        }
+        if self.wrong >= GUESSES_PER_HOUR {
+            return Err((self.from + HOUR).saturating_sub(now).max(1));
+        }
+        Ok(())
+    }
+
+    /// Counts a password that was looked at. A right one does not wipe the wrong ones before it, so
+    /// that a visitor who knows the password does not make guesses free for another one.
+    pub fn count(&mut self, right: bool) {
+        if !right {
+            self.wrong = self.wrong.saturating_add(1);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod lib_test;

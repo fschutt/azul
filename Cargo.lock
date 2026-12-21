@@ -1588,8 +1588,8 @@ dependencies = [
 name = "azlin-linkkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-links",
- "azlin-seams",
  "base64 0.22.1",
  "thiserror 2.0.21",
  "zeroize",
@@ -1600,7 +1600,6 @@ name = "azlin-linkpass"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
- "azlin-seams",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -2170,6 +2169,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-space-kit"
+version = "0.1.0"
+dependencies = [
+ "azlin-cloud-kit",
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-linkkit",
+ "azlin-linkpass",
+ "azlin-links",
+ "azlin-policy",
+ "azlin-seams",
+ "azlin-spaces",
+ "azlin-storage",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-spaces"
 version = "0.1.0"
 dependencies = [
@@ -2249,6 +2268,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
  "azlin-cloud-kit",
+ "azlin-space-kit",
  "azlin-storage",
  "azul-core",
  "azul-css",
