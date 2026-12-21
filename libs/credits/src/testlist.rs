@@ -395,6 +395,7 @@ pub static CASES: &[(&str, fn(Make<'_>))] = &[
     ("a refund beside one the operator made counts each once", refunds_beside),
     ("the automatic top-up is off until the owner sets it, and stops at its month", auto_topup),
     ("one failed automatic charge switches it off and says so", auto_fails),
+    ("money that goes back stops the automatic top-up", auto_and_money_back),
     ("the export adds up to the balance", export),
 ];
 
@@ -801,7 +802,8 @@ fn storage_days(make: Make<'_>) {
     assert_eq!(net.balance().0, after, "a day without a report costs nothing");
 }
 
-/// The names of a project and its namespace are the customer's: no pair of them is another's day.
+/// The names of a project and its namespace are the customer's: no pair of them is another's day,
+/// and no number of them hides one or holds up the others.
 fn storage_names(make: Make<'_>) {
     const GIB: u64 = 1 << 30;
     let mut net = Net::funded(make, 20);
@@ -817,9 +819,20 @@ fn storage_names(make: Make<'_>) {
         net.world.tick(net.now);
         net.now += 300;
     }
-    // a hundredth of a GiB is 0.001, rounded up to a micro-unit
-    let small = 60 * prices().storage_day(GIB / 100, 31).0;
-    assert_eq!(net.balance().0, 20_000_000 - 600_000 - small);
+    let small = prices().storage_day(60 * (GIB / 100), 31).0;
+    let left = 20_000_000 - 600_000 - small;
+    assert_eq!(net.balance().0, left);
+    // a thousand names of a byte, and behind them one that costs more than there is
+    for i in 0..999 {
+        net.report_of('s', "a", &format!("n{i:03}"), 1).expect("taken");
+    }
+    assert_eq!(net.report_of('s', "z", "zz", 1 << 40).expect("taken").storage, "read_only");
+    assert_eq!(code(net.report_of('s', "a", "one-more", 1)), is(409, "too_many_names"));
+    assert_eq!(net.report_of('s', "z", "zz", 2 << 40).expect("a name that is there").storage, "read_only");
+    net.now += DAY_S;
+    net.world.tick(net.now);
+    let day = prices().storage_day(2 << 40, 31).0 + prices().storage_day(999, 31).0;
+    assert_eq!(net.balance(), (0, 0, day - left), "one look charges the day of all of them");
     assert_eq!(code(net.report_of('s', "a b", "c", 1)), is(400, "bad_request"));
 }
 
@@ -868,8 +881,11 @@ fn refunds(make: Make<'_>) {
     let a: RefundAnswer = net.post('o', "/v1/credits/refund", &r).expect("refunded");
     // 2 % and 0.25
     assert_eq!((a.amount_micros, a.paid_micros, a.fee_micros, a.state.as_str()), (10_000_000, 9_550_000, 450_000, "sent"));
+    assert_eq!(net.post::<RefundAnswer>('o', "/v1/credits/refund", &r).expect("the same request"), a);
     net.now += 1;
-    assert_eq!(net.post::<RefundAnswer>('o', "/v1/credits/refund", &r).expect("the same"), a);
+    let (status, again) = net.post::<RefundAnswer>('o', "/v1/credits/refund", &r).expect_err("another wish");
+    assert_eq!((status, again.code.as_str()), (409, "refunded"));
+    assert!(again.message.contains("9.55 EUR"), "it says what went back: {}", again.message);
     assert_eq!(code(net.post::<RefundAnswer>('o', "/v1/credits/refund", &request(&net, 5_000_000))), is(409, "refunded"), "once for a top-up");
     net.now += 600;
     net.world.tick(net.now);
@@ -994,6 +1010,35 @@ fn auto_topup(make: Make<'_>) {
     net.now += 40 * DAY_S;
     net.world.tick(net.now);
     assert_eq!(net.balance().0, 1_000_000, "off");
+}
+
+/// Money that goes back is not fetched again from the card it went to.
+fn auto_and_money_back(make: Make<'_>) {
+    for by_the_bank in [false, true] {
+        let mut net = Net::new(make);
+        net.raise_all(100);
+        keep_method(&mut net);
+        let t = net.top_up(20);
+        set_auto(&mut net, 'o', true, 50).expect("on");
+        if by_the_bank {
+            net.world.payment(&t, Payment::TakenBack, net.now);
+        } else {
+            let r = refund_of(&net, &t, 20_000_000);
+            net.post::<RefundAnswer>('o', "/v1/credits/refund", &r).expect("refunded");
+        }
+        spend(&mut net, "job-1", 1000);
+        for _ in 0..3 {
+            net.now += 600;
+            net.world.tick(net.now);
+        }
+        let s = net.status();
+        assert_eq!((s.balance_micros, s.auto.map(|a| (a.on, a.month_micros))), (4_000_000, Some((false, 0))), "{by_the_bank}");
+        assert_eq!(s.notices.iter().map(|n| n.kind.as_str()).collect::<Vec<_>>(), ["auto_off"]);
+        set_auto(&mut net, 'o', true, 50).expect("on again");
+        net.now += 600;
+        net.world.tick(net.now);
+        assert_eq!(net.balance().0, 14_000_000);
+    }
 }
 
 fn auto_fails(make: Make<'_>) {

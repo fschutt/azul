@@ -123,8 +123,8 @@ pub enum Event {
     Settle { source: Source, hold: HoldId, cost: Micros },
     /// A hold whose lease ended without a receipt: released in full.
     Release { source: Source, hold: HoldId },
-    /// One day of metered storage of a namespace.
-    StorageDay { source: Source, namespace: String, project: String, cost: Micros },
+    /// What a project stored on the day `of`.
+    StorageDay { source: Source, of: Day, project: String, cost: Micros },
     /// Set the limit of the account or of a project.
     SetLimit { source: Source, scope: Scope, limit: Limit, by: Actor },
     /// Pay back available credit (on request, to the original method).
@@ -169,13 +169,23 @@ pub struct AutoCharge {
     pub month: Month,
 }
 
+/// Why the automatic top-up switched itself off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoStop {
+    /// Its last charge failed.
+    Failed,
+    /// Money went back, by a refund or a chargeback: whoever takes money back is not charged for
+    /// the gap it leaves.
+    MoneyBack,
+}
+
 /// The automatic top-up and what it did.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Auto {
     pub rule: AutoRule,
     pub pending: Option<AutoCharge>,
-    /// The last charge failed and switched it off; setting it again clears this.
-    pub failed: bool,
+    /// What switched it off, when that was not its owner; setting it again clears this.
+    pub stopped: Option<AutoStop>,
     pub(crate) charged: ByMonth,
 }
 
@@ -224,8 +234,8 @@ pub enum RowKind {
     Settle { hold: HoldId, job: String, project: String, released: Micros },
     /// `amount` went back.
     Release { hold: HoldId, job: String },
-    /// `amount` is the day's cost; `owed` of it the balance lacked.
-    StorageDay { namespace: String, project: String, owed: Micros },
+    /// `amount` is the cost of the day `of`; `owed` of it the balance lacked.
+    StorageDay { of: Day, project: String, owed: Micros },
     /// `amount` is the new monthly limit.
     Limit { scope: Scope, on: bool },
     /// `amount` went out.
@@ -496,9 +506,7 @@ impl Ledger {
             }
             Event::Settle { hold, cost, .. } => self.settle(hold, Some(cost), today),
             Event::Release { hold, .. } => self.settle(hold, None, today),
-            Event::StorageDay { namespace, project, cost, .. } => {
-                self.storage_day(namespace, project, cost, today)
-            }
+            Event::StorageDay { of, project, cost, .. } => self.storage_day(of, project, cost, today),
             Event::SetLimit { scope, limit, by, .. } => self.set_limit(scope, limit, by),
             Event::Refund { amount, .. } => self.refund(amount),
             Event::Returned { amount, .. } => self.returned(amount),
@@ -518,7 +526,7 @@ impl Ledger {
                         self.seen.pop_front();
                     }
                 }
-                                let mut rows = vec![self.row(source.clone(), kind, amount, today)];
+                let mut rows = vec![self.row(source.clone(), kind, amount, today)];
                 let due = self.owed.min(self.balance.saturating_sub(self.held));
                 if due > Micros::ZERO {
                     self.balance = self.balance.saturating_sub(due);
@@ -651,12 +659,11 @@ impl Ledger {
 
     fn storage_day(
         &mut self,
-        namespace: String,
+        of: Day,
         project: String,
         cost: Micros,
         today: Day,
     ) -> Result<(RowKind, Micros), Refusal> {
-        check_name(&namespace)?;
         // the bytes were stored: a day is charged to the account also when its list of projects is
         // full (`storage` lets such a project write nothing)
         let known = match self.project(&project) {
@@ -677,7 +684,7 @@ impl Ledger {
         self.balance = self.balance.saturating_sub(charged);
         self.owed = total_owed;
         self.stores = true;
-        Ok((RowKind::StorageDay { namespace, project, owed }, cost))
+        Ok((RowKind::StorageDay { of, project, owed }, cost))
     }
 
     fn set_limit(&mut self, scope: Scope, limit: Limit, by: Actor) -> Result<(RowKind, Micros), Refusal> {
@@ -712,6 +719,7 @@ impl Ledger {
             return Err(Refusal::RefundAboveAvailable { available });
         }
         self.balance = self.balance.saturating_sub(amount);
+        self.stop_auto(AutoStop::MoneyBack);
         Ok((RowKind::Refund, amount))
     }
 
@@ -725,7 +733,16 @@ impl Ledger {
         let owed = amount.saturating_sub(taken);
         self.owed = self.owed.checked_add(owed).ok_or(Refusal::Overflow)?;
         self.balance = self.balance.saturating_sub(taken);
+        self.stop_auto(AutoStop::MoneyBack);
         Ok((RowKind::Reversal { owed }, amount))
+    }
+
+    /// Switches the automatic top-up off and keeps why; one that was off stays as it was.
+    fn stop_auto(&mut self, why: AutoStop) {
+        if self.auto.rule.on {
+            self.auto.rule.on = false;
+            self.auto.stopped = Some(why);
+        }
     }
 
     fn set_auto(&mut self, auto: AutoRule, by: Actor) -> Result<(RowKind, Micros), Refusal> {
@@ -737,7 +754,7 @@ impl Ledger {
         }
         // switched off, it keeps the amounts it had: they show what was set
         self.auto.rule = if auto.on { auto } else { AutoRule { on: false, ..self.auto.rule } };
-        self.auto.failed = false;
+        self.auto.stopped = None;
         Ok((RowKind::AutoSet { on: auto.on }, self.auto.rule.amount))
     }
 
@@ -770,8 +787,7 @@ impl Ledger {
             self.auto.charged.take(ended.month, ended.amount);
         }
         if end == ChargeEnd::Failed {
-            self.auto.rule.on = false;
-            self.auto.failed = true;
+            self.stop_auto(AutoStop::Failed);
         }
         Ok((RowKind::AutoEnd { end }, ended.amount))
     }
@@ -816,9 +832,11 @@ impl Ledger {
 
     /// Counts `today` as one day of storage without credit; whether it changed anything. A day
     /// counts once and only after the last one counted, so a clock that jumps ahead adds one
-    /// day, never the days between.
+    /// day, never the days between. A last one more than a day ahead is of a clock that was
+    /// wrong, and holds nothing up.
     pub fn count_unpaid_day(&mut self, today: Day) -> bool {
-        if !self.stores || !self.unpaid() || self.unpaid_day.is_some_and(|d| today <= d) {
+        let counted = |d: Day| today <= d && d <= today.plus(1);
+        if !self.stores || !self.unpaid() || self.unpaid_day.is_some_and(counted) {
             return false;
         }
         self.unpaid_days = self.unpaid_days.saturating_add(1);

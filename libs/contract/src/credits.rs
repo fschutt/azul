@@ -12,7 +12,8 @@
 //! | `POST /v1/credits/redeem` | a member | [`RedeemRequest`] |
 //! | `POST /v1/credits/hold` | a member | [`HoldRequest`], [`HoldAnswer`] |
 //! | `POST /v1/credits/start` | a node of Azlin | [`StartRequest`]: before the job runs |
-//! | `POST /v1/credits/settle`, `/release` | the node that started it | [`SettleRequest`], [`ReleaseRequest`] |
+//! | `POST /v1/credits/settle` | the node that started it | [`SettleRequest`] |
+//! | `POST /v1/credits/release` | the node that started it; any node while none did | [`ReleaseRequest`] |
 //! | `POST /v1/credits/storage` | Azlin's storage service | [`StorageReport`], [`StorageAnswer`] |
 //! | `POST /v1/credits/refund` | the owner | [`RefundRequest`], [`RefundAnswer`] |
 //! | `POST /v1/credits/auto` | the owner; a member to switch it off | [`AutoRequest`] |
@@ -303,14 +304,15 @@ pub struct SettleAnswer {
     pub released_micros: u64,
 }
 
-/// `POST /v1/credits/release`: the job did not start.
+/// `POST /v1/credits/release`: the job did not run. While no node started it, any node may say so.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseRequest {
     pub hold: String,
 }
 
 /// `POST /v1/credits/storage`: what the storage service holds for a namespace now, by its own
-/// count. The largest count of a day is the day's charge.
+/// count. The largest count of a day is the day's charge. A refused report means that nothing is
+/// stored under the name: 409 `too_many_names` past a thousand names of an account, 409 `no_prices`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageReport {
     pub account: String,
@@ -329,8 +331,9 @@ pub struct StorageAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefundRequest {
     pub account: String,
-    /// The top-up's id. A top-up is refunded once; after a refund that was `returned` another one
-    /// may be asked for.
+    /// The top-up's id. A top-up is refunded once: the same signed request gets the same answer, and
+    /// another one is told what went back (409 `refunded`). After a refund that was `returned`
+    /// another one may be asked for.
     pub topup: String,
     /// At most what is available and what the top-up was worth.
     pub amount_micros: u64,

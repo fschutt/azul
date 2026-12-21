@@ -41,12 +41,12 @@ impl RowKind {
         }
     }
 
-    /// What the row is about, for a person: a job, a namespace, the scope of a limit.
+    /// What the row is about, for a person: a job, the day of the storage, the scope of a limit.
     #[must_use]
     pub fn subject(&self) -> String {
         match self {
             RowKind::Hold { job, .. } | RowKind::Settle { job, .. } | RowKind::Release { job, .. } => job.clone(),
-            RowKind::StorageDay { namespace, .. } => namespace.clone(),
+            RowKind::StorageDay { of, .. } => of.to_string(),
             RowKind::Limit { scope, on } => {
                 let of = match scope {
                     Scope::Account => "account".to_string(),

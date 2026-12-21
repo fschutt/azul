@@ -80,7 +80,7 @@ struct Topup {
     moves: u32,
     /// The latest refund the owner asked for, whether the provider said it did not arrive, and how
     /// many there were.
-    refund: Option<(u64, RefundAnswer)>,
+    refund: Option<(Source, RefundAnswer)>,
     refund_failed: bool,
     refunds: u32,
 }
@@ -152,6 +152,16 @@ fn ok(v: &impl Serialize) -> Answer {
 fn body<T: DeserializeOwned>(req: &Request<'_>) -> Result<T, Refused> {
     // the position only: a body may hold a list or a code
     serde_json::from_slice(req.body).map_err(|e| refused(400, "bad_request", format!("The body does not read (column {}).", e.column())))
+}
+
+/// The bytes of each project and day.
+fn per_project(stored: &BTreeMap<(String, String, Day), u64>) -> BTreeMap<(String, Day), u64> {
+    let mut out = BTreeMap::new();
+    for ((project, _, day), bytes) in stored {
+        let sum: &mut u64 = out.entry((project.clone(), *day)).or_default();
+        *sum = sum.saturating_add(*bytes);
+    }
+    out
 }
 
 impl FakeCredits {
@@ -636,10 +646,15 @@ impl FakeCredits {
         let b: StorageReport = body(req)?;
         orders::storage(&b)?;
         let a = self.accounts.get_mut(&b.account).ok_or_else(|| refused(404, "no_account", "This account is unknown."))?;
-        let most = a.stored.entry((b.project.clone(), b.namespace, today)).or_default();
+        let key = (b.project.clone(), b.namespace, today);
+        if !a.stored.contains_key(&key) && a.stored.keys().filter(|(_, _, d)| *d == today).count() >= orders::MAX_NAMES {
+            return Err(orders::too_many_names());
+        }
+        let most = a.stored.entry(key).or_default();
         *most = (*most).max(b.bytes);
-        let days = a.stored.iter().map(|((p, _, d), bytes)| (p.as_str(), *d, *bytes));
-        let due = orders::storage_due(self.config.prices_in(a.ledger.currency()), &b.project, days);
+        let prices = orders::prices(&self.config, a.ledger.currency())?;
+        let days = per_project(&a.stored);
+        let due = orders::storage_due(prices, &b.project, days.iter().map(|((p, d), bytes)| (p.as_str(), *d, *bytes)));
         let mode = a.ledger.storage(&b.project, today, &STORAGE_RULE, due);
         ok(&StorageAnswer { storage: storage_word(mode).to_string() })
     }
@@ -647,14 +662,16 @@ impl FakeCredits {
     /// Charges the days that are over and counts one more day without credit.
     fn storage_days(&mut self, account: &str, today: Day) {
         let Some(a) = self.accounts.get_mut(account) else { return };
-        let over: Vec<_> = a.stored.iter().filter(|((_, _, d), _)| *d < today).map(|(k, b)| (k.clone(), *b)).collect();
-        a.stored.retain(|(_, _, d), _| *d >= today);
-        let prices = self.config.prices_in(a.ledger.currency()).cloned();
-        for ((project, namespace, day), bytes) in over {
-            let cost = prices.as_ref().map_or(Micros::ZERO, |p| p.storage_day(bytes, day.month().days()));
-            if cost > Micros::ZERO {
-                let source = orders::storage_source(&project, &namespace, day.0);
-                let _ = self.apply(account, Event::StorageDay { source, namespace, project, cost }, today);
+        // without prices the days stay, and are charged once there are some
+        if let Ok(prices) = orders::prices(&self.config, a.ledger.currency()).cloned() {
+            let over: Vec<_> = per_project(&a.stored).into_iter().filter(|((_, d), _)| *d < today).collect();
+            a.stored.retain(|(_, _, d), _| *d >= today);
+            for ((project, of), bytes) in over {
+                let cost = prices.storage_day(bytes, of.month().days());
+                if cost > Micros::ZERO {
+                    let source = orders::storage_source(&project, of.0, 0);
+                    let _ = self.apply(account, Event::StorageDay { source, of, project, cost }, today);
+                }
             }
         }
         if let Some(a) = self.accounts.get_mut(account) {
@@ -668,10 +685,17 @@ impl FakeCredits {
         orders::owner(&caller)?;
         let unknown = || refused(404, "no_such_topup", "This top-up is unknown.");
         let t = self.topups.get(&b.topup).filter(|t| t.account == b.account).ok_or_else(unknown)?;
-        if let Some((amount, answer)) = t.refund.as_ref().filter(|(_, a)| a.state != "returned") {
-            return if *amount == b.amount_micros { ok(answer) } else { Err(refused(409, "refunded", "This top-up was refunded.")) };
+        let (worth, before) = (Micros(t.credited), t.refund.clone());
+        let source = self.request_source(req, path, None, &b.account, now);
+        if let Some((by, answer)) = before {
+            if by == source {
+                return ok(&answer);
+            }
+            if answer.state != "returned" {
+                return Err(orders::refunded(Micros(answer.paid_micros), self.currency(&b.account)?.as_str()));
+            }
         }
-        let worth = Micros(t.credited);
+        let t = self.topups.get(&b.topup).ok_or_else(unknown)?;
         let a = self.accounts.get(&b.account).ok_or_else(unknown)?;
         let split = orders::refund(&b, worth, &a.ledger, &self.config)?;
         let n = t.refunds + 1;
@@ -687,7 +711,7 @@ impl FakeCredits {
             state: if self.refunds_fail { "returned" } else { "sent" }.to_string(),
         };
         if let Some(t) = self.topups.get_mut(&b.topup) {
-            (t.refund, t.refund_failed, t.refunds) = (Some((b.amount_micros, answer.clone())), false, n);
+            (t.refund, t.refund_failed, t.refunds) = (Some((source, answer.clone())), false, n);
         }
         ok(&answer)
     }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     amount::Micros,
     day::{Day, Month},
-    ledger::{Auto, AutoCharge, AutoRule, ByMonth, Hold, HoldId, Ledger, Limit, Source, Spend},
+    ledger::{Auto, AutoCharge, AutoRule, AutoStop, ByMonth, Hold, HoldId, Ledger, Limit, Source, Spend},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -43,7 +43,9 @@ struct AutoText {
     below: u64,
     amount: u64,
     month_max: u64,
-    failed: bool,
+    /// `failed` or `money_back`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     charged: Vec<(u32, u32, u64)>,
     /// Source, amount, year, month.
@@ -122,7 +124,10 @@ pub fn save(l: &Ledger) -> String {
             below: r.below.0,
             amount: r.amount.0,
             month_max: r.month_max.0,
-            failed: l.auto.failed,
+            stopped: l.auto.stopped.map(|why| match why {
+                AutoStop::Failed => "failed".to_string(),
+                AutoStop::MoneyBack => "money_back".to_string(),
+            }),
             charged: months(&l.auto.charged),
             pending: l.auto.pending.as_ref().map(|p| (p.source.0.clone(), p.amount.0, p.month.year, p.month.month)),
         },
@@ -166,10 +171,16 @@ pub fn load(text: &str) -> Result<Ledger, String> {
     l.members = t.members.into_iter().map(|(n, s)| (n, spend(s))).collect();
     l.next_hold = t.next_hold;
     l.next_seq = t.next_seq;
+    let stopped = match t.auto.stopped.as_deref() {
+        None => None,
+        Some("failed") => Some(AutoStop::Failed),
+        Some("money_back") => Some(AutoStop::MoneyBack),
+        Some(_) => return Err("a stored ledger's automatic top-up does not read".to_string()),
+    };
     l.auto = Auto {
         rule: AutoRule { on: t.auto.on, below: Micros(t.auto.below), amount: Micros(t.auto.amount), month_max: Micros(t.auto.month_max) },
         pending: t.auto.pending.map(|(source, amount, year, month)| AutoCharge { source: Source(source), amount: Micros(amount), month: Month { year, month } }),
-        failed: t.auto.failed,
+        stopped,
         charged: by_month(t.auto.charged),
     };
     l.stores = t.stores;

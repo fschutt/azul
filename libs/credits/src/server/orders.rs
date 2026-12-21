@@ -150,20 +150,39 @@ pub fn storage(r: &StorageReport) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The source of a namespace's day. The names are the customer's and may hold any character, so
-/// they are hashed with their lengths: no two namespaces share a source.
+/// The most namespaces an account stores under in a day: they are charged in one movement, and no
+/// account makes the work of a thousand.
+pub const MAX_NAMES: usize = 1000;
+
+/// The answer to one namespace more than [`MAX_NAMES`].
 #[must_use]
-pub fn storage_source(project: &str, namespace: &str, day: u32) -> Source {
-    Source(format!("storage:{}", super::id_of(&[project.as_bytes(), namespace.as_bytes(), &day.to_be_bytes()])))
+pub fn too_many_names() -> Refused {
+    refused(409, "too_many_names", format!("This account stores under {MAX_NAMES} names already."))
 }
 
-/// What the days that are not charged yet cost, for the answer to a report of `project`: the
-/// project, the day and the bytes of each.
+/// The prices of an account's currency.
+///
+/// # Errors
+/// `no_prices`: nothing runs and nothing is stored for a price nobody set.
+pub fn prices<'a>(config: &'a Config, currency: &Currency) -> Result<&'a Prices, Refused> {
+    config.prices_in(currency).ok_or_else(|| refused(409, "no_prices", "No prices in this currency."))
+}
+
+/// The source of a project's day. The name is the customer's and may hold any character, so it is
+/// hashed with its length. `part` is the number of the day's namespaces charged before: a report
+/// that came late is a charge of its own.
 #[must_use]
-pub fn storage_due<'a>(prices: Option<&Prices>, project: &str, days: impl Iterator<Item = (&'a str, Day, u64)>) -> StorageDue {
+pub fn storage_source(project: &str, day: u32, part: u64) -> Source {
+    Source(format!("storage:{}", super::id_of(&[project.as_bytes(), &day.to_be_bytes(), &part.to_be_bytes()])))
+}
+
+/// What the days that are not charged yet cost, for the answer to a report of `project`: a
+/// project, a day and all its bytes each.
+#[must_use]
+pub fn storage_due<'a>(prices: &Prices, project: &str, days: impl Iterator<Item = (&'a str, Day, u64)>) -> StorageDue {
     let mut due = StorageDue::default();
     for (of, day, bytes) in days {
-        let cost = prices.map_or(Micros::ZERO, |p| p.storage_day(bytes, day.month().days()));
+        let cost = prices.storage_day(bytes, day.month().days());
         let add = |sum: Micros| sum.checked_add(cost).unwrap_or(Micros(u64::MAX));
         due.account = add(due.account);
         if of == project {
@@ -171,6 +190,12 @@ pub fn storage_due<'a>(prices: Option<&Prices>, project: &str, days: impl Iterat
         }
     }
     due
+}
+
+/// The answer to another wish to refund a top-up that was refunded: `paid` went back.
+#[must_use]
+pub fn refunded(paid: Micros, currency: &str) -> Refused {
+    refused(409, "refunded", format!("This top-up was refunded: {} {currency} went back.", paid.text(2, crate::Round::Down)))
 }
 
 /// Whether a change of a limit that counted before is the one asked for now: a key names one.

@@ -43,7 +43,7 @@ fn event(rng: &mut Rng, i: u32, l: &Ledger) -> Event {
         3..=8 => Event::Hold { source, job: format!("j{i}"), project, member, estimate: amount, factor: 1500, min: Micros(360) },
         9..=12 => Event::Settle { source, hold, cost: amount },
         13 => Event::Release { source, hold },
-        14 => Event::StorageDay { source, namespace: "ns".into(), project, cost: amount },
+        14 => Event::StorageDay { source, of: Day(20_000), project, cost: amount },
         15 => {
             let scope = match rng.below(3) {
                 0 => Scope::Account,

@@ -165,7 +165,7 @@ fn a_ledger_reads_back_as_it_was_stored() {
         Event::Settle { source: s("s1"), hold: HoldId(1), cost: Micros(700_000) },
         Event::SetAuto { source: s("a"), auto: AutoRule { on: true, below: Micros(50_000_000), amount: Micros(5_000_000), month_max: Micros(9_000_000) }, by: Actor::Owner },
         Event::AutoStart { source: s("c") },
-        Event::StorageDay { source: s("st"), namespace: "cache".into(), project: "azul".into(), cost: Micros(30_000_000) },
+        Event::StorageDay { source: s("st"), of: day, project: "azul".into(), cost: Micros(30_000_000) },
     ];
     for e in events {
         assert!(matches!(l.apply(e, day), Outcome::Applied(_)));
@@ -223,7 +223,7 @@ fn notices_say_what_happens_to_the_files_and_when() {
     let day = Day(20_806);
     let mut l = Ledger::new(Currency::parse("EUR").expect("EUR"));
     assert!(answer::notices(&l, &crate::STORAGE_RULE).is_empty());
-    l.apply(Event::StorageDay { source: Source("s".into()), namespace: "cache".into(), project: "azul".into(), cost: Micros(10) }, day);
+    l.apply(Event::StorageDay { source: Source("s".into()), of: day, project: "azul".into(), cost: Micros(10) }, day);
     let kinds = |l: &Ledger| answer::notices(l, &crate::STORAGE_RULE).into_iter().map(|n| (n.kind, n.days_left)).collect::<Vec<_>>();
     for i in 0..104 {
         l.count_unpaid_day(day.plus(i));

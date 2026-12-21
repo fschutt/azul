@@ -7,7 +7,7 @@ use azlin_contract::Currency;
 
 use crate::{
     day::Day,
-    ledger::{Ledger, LimitView, StorageMode},
+    ledger::{AutoStop, Ledger, LimitView, StorageMode},
     refusal::Refusal,
     rule::StorageRule,
 };
@@ -64,10 +64,14 @@ pub fn status_answer(l: &Ledger, today: Day, runs: Vec<RunCostWire>, viewer: Vie
 #[must_use]
 pub fn notices(l: &Ledger, rule: &StorageRule) -> Vec<NoticeWire> {
     let mut out = Vec::new();
-    if l.auto().failed {
+    if let Some(why) = l.auto().stopped {
+        let message = match why {
+            AutoStop::Failed => "The last automatic top-up failed, so it is switched off.",
+            AutoStop::MoneyBack => "Money of this account went back, so the automatic top-up is switched off.",
+        };
         out.push(NoticeWire {
             kind: "auto_off".into(),
-            message: "The last automatic top-up failed, so it is switched off.".into(),
+            message: message.into(),
             days_left: None,
         });
     }

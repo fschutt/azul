@@ -17,7 +17,7 @@
 //!   the account and for every project. Only an owner raises a limit or switches it off; an
 //!   app grant (an agent, a pipeline) may lower it.
 //!   A member of the network has a limit of its own; an owner device has none.
-//! - **Storage**: one charge per namespace and day. While the account has nothing available,
+//! - **Storage**: one charge per project and day. While the account has nothing available,
 //!   or a limit is used up, writes stop and reads go on. Storage without credit goes to one
 //!   offline copy after the days of [`rule::STORAGE_RULE`]; nothing is deleted.
 //! - **Reversals**: money the payment provider took back leaves the balance again; what is not
@@ -46,7 +46,7 @@ pub mod testlist;
 pub use amount::{Micros, Round};
 pub use day::{Day, Month};
 pub use ledger::{
-    Actor, Auto, AutoCharge, AutoRule, ChargeEnd, Event, Hold, HoldId, Ledger, Limit, LimitView, Outcome, Row, RowKind, Scope, Source,
+    Actor, Auto, AutoCharge, AutoRule, AutoStop, ChargeEnd, Event, Hold, HoldId, Ledger, Limit, LimitView, Outcome, Row, RowKind, Scope, Source,
     Status, StorageDue, StorageMode, DEFAULT_LIMIT, HOLD_FACTOR_KNOWN, HOLD_FACTOR_UNKNOWN, MAX_LIMIT, MAX_SEEN,
 };
 pub use price::{ClassPrice, Prices};
