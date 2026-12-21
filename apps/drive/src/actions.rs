@@ -433,14 +433,14 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
             Some(_) => Some(String::from("azdrive-why-edit-folder")),
             None => Some(String::from("azdrive-why-edit-one")),
         }),
-        Action::RemoveDrive => match s.selected_drive.or(s.current_drive()) {
+        Action::RemoveDrive => match drive_in_view(s) {
             Some(i) if s.slots.get(i).is_some_and(Slot::is_built_in) => {
                 Some(String::from("azdrive-why-built-in-drive"))
             }
             Some(_) => None,
             None => Some(String::from("azdrive-why-select-drive")),
         },
-        Action::DriveProperties => (s.selected_drive.or(s.current_drive()).is_none())
+        Action::DriveProperties => (drive_in_view(s).is_none())
             .then(|| String::from("azdrive-why-select-drive")),
         Action::Back => (!s.history.can_go_back()).then(|| String::from("azdrive-why-no-back")),
         Action::Forward => {
@@ -664,14 +664,14 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             );
         }
         Action::RemoveDrive => {
-            if let Some(index) = s.selected_drive.or(s.current_drive()) {
+            if let Some(index) = drive_in_view(s) {
                 let drive_id = s.slots[index].entry.id.clone();
                 s.popups_opened += 1;
                 s.popup.open(Popup::ConfirmForget { drive_id });
             }
         }
         Action::DriveProperties => {
-            if let Some(index) = s.selected_drive.or(s.current_drive()) {
+            if let Some(index) = drive_in_view(s) {
                 open_properties(info, app, s, Vec::new(), Some(index));
             }
         }
@@ -3855,6 +3855,14 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
             item("azdrive-menu-open", Action::Open),
             item("azdrive-menu-open-file-location", Action::OpenFileLocation),
         ]
+    } else if s.place == Place::ThisPc && s.find.is_none() && s.selected_drive.is_some() {
+        // A drive of This PC.
+        vec![
+            item("azdrive-menu-open", Action::Open),
+            item("azdrive-menu-drive-properties", Action::DriveProperties),
+            MenuItem::Separator,
+            item("azdrive-ribbon-remove-drive", Action::RemoveDrive),
+        ]
     } else if s.current_drive().is_some() && !s.selection.is_empty() {
         let one_folder = s.single_selected().is_some_and(|e| e.is_folder);
         let mut items = vec![item("azdrive-menu-open", Action::Open)];
@@ -4227,6 +4235,13 @@ pub(crate) fn choose_location_done(info: &mut CallbackInfo, app: &RefAny, s: &mu
             });
         }
     }
+}
+
+/// The drive "Remove drive" and "Drive properties" are for: the open one, else the one selected on
+/// This PC. The selection of This PC stays while another drive is open, and it won: the
+/// properties shown, and the drive offered for removal, were the other drive's.
+pub(crate) fn drive_in_view(s: &DriveState) -> Option<usize> {
+    s.current_drive().or(s.selected_drive)
 }
 
 /// A drive tile's or pin's selection (This PC, Quick access).

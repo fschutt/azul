@@ -5,7 +5,7 @@ use azul_storage::testing::TempDir;
 
 use crate::{
     actions::{
-        drive_of_root, forget_places, link_refusal, refused_read_only, refused_while_picking,
+        drive_in_view, drive_of_root, forget_places, link_refusal, refused_read_only, refused_while_picking,
         Action,
     },
     browse::Place,
@@ -109,4 +109,24 @@ fn a_removed_drive_takes_its_places_its_clipboard_and_its_undo_with_it() {
     assert!(s.clipboard.is_none());
     let left: Vec<&str> = s.undo.iter().map(UndoOp::drive).collect();
     assert_eq!(left, ["home"]);
+}
+
+/// A drive selected on This PC stayed the one "Drive properties" and "Remove drive" were for while
+/// another drive was open.
+#[test]
+fn the_open_drive_is_the_one_meant_not_the_one_selected_before() {
+    let tmp = TempDir::new("drive-in-view");
+    let mut s = DriveScene {
+        sandbox: Some(tmp.path().join("sandbox").to_string_lossy().into_owned()),
+        ..DriveScene::default()
+    }
+    .into_state()
+    .expect("an empty scene makes a state");
+    let azlin = s.slot_index(crate::DATA_ID);
+    assert!(azlin.is_some());
+    s.selected_drive = azlin;
+    s.place = Place::ThisPc;
+    assert_eq!(drive_in_view(&s), azlin);
+    s.place = Place::folder(crate::HOME_ID, "");
+    assert_eq!(drive_in_view(&s), s.slot_index(crate::HOME_ID));
 }
