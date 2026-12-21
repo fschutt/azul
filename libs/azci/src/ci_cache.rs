@@ -160,9 +160,24 @@ pub fn workflow_name(file: &Path, root: &Path) -> String {
     relative.to_string_lossy().replace('\\', "/").trim_start_matches("./").to_string()
 }
 
-/// The words that say which engine and which azci run a job: a different one is a different print.
+/// The words that say which engine, which shell and which azci run a job: a different one is a different print. The digests are in it, because
+/// two builds of one version can judge a job differently: a pass of a shell that lost failures must not be remembered under the next one.
 pub fn engine_mark() -> String {
-    format!("azci {} wasmer {} {}", env!("CARGO_PKG_VERSION"), crate::runtime::WASMER_VERSION, crate::engine::Choice::in_effect().name())
+    let choice = crate::engine::Choice::in_effect().name();
+    let base: Vec<&str> = crate::tool_use::BASE.iter().map(|base| base.digest).collect();
+    mark_of(crate::runtime::pin_here().as_deref(), &base, choice)
+}
+
+fn mark_of(engine: Option<&str>, base: &[&str], choice: &str) -> String {
+    let short = |digest: &str| crate::textfmt::head(digest.trim_start_matches("sha384:"), 16).to_string();
+    let base: Vec<String> = base.iter().map(|digest| short(digest)).collect();
+    format!(
+        "azci {} wasmer {} {choice} {} base {}",
+        env!("CARGO_PKG_VERSION"),
+        crate::runtime::WASMER_VERSION,
+        engine.map_or_else(|| "none".to_string(), short),
+        base.join(" ")
+    )
 }
 
 /// The words that say what a run is for: the event and the ref with its branches.
