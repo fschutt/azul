@@ -4166,7 +4166,7 @@
       "patches": [
         {
           "file": "libs/azci-tools/make-wasix/patches/0001-wasi-dirent-name-size.patch",
-          "sha384": "ec2ab3fecac6c2a29a2136e4e0e3d7837590859eb5c6a079260d22ebe8612306390f8bb463828cab287af651f0e0e691",
+          "sha384": "038ead84d4575822ac20cc6d188ed0a3ca4d74c6a54fc14c4c82b97a7dbf36994e42568fe2026982065c1a213cefacc2",
           "upstream": "",
           "why": "the d_name of a WASIX dirent has no size, and make takes sizeof of it"
         }
