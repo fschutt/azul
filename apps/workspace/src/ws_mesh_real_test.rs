@@ -182,7 +182,7 @@ fn update_and_remove_handle_ssh_and_mesh_machines() {
     std::fs::write(store_root.join("nodes/vm"), "login=me@10.0.0.2\nport=22\nkey=store:k1\n").unwrap();
 
     // Mesh list with founder "pc" and member "worker".
-    let home = Home { dir: home_dir.clone() };
+    let home = Home::without_keyring(home_dir.clone());
     let founder = keys::Identity::generate().unwrap();
     let worker = keys::Identity::generate().unwrap();
     let owner = keys::create_owner(&home).unwrap();
@@ -221,7 +221,7 @@ fn update_and_remove_handle_ssh_and_mesh_machines() {
 
     // Missing owner key refuses mesh removal.
     let no_owner_dir = dir.path().join("no-owner");
-    devices::commit(&Home { dir: no_owner_dir.clone() }, &owner, &list).unwrap();
+    devices::commit(&Home::without_keyring(no_owner_dir.clone()), &owner, &list).unwrap();
     let mesh_no_owner = AzciMesh::at(no_owner_dir, Duration::from_millis(100), None);
     assert_eq!(mesh_no_owner.remove("worker"), Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-owner-only").arg("name", "worker"))));
 }
