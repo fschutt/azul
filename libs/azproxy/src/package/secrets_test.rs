@@ -180,7 +180,8 @@ fn a_word_of_the_program_is_listed_and_every_other_word_is_a_password() {
     assert_eq!(classes("web/ace.js", "{token: \"keyword.operator\", regex: 1}"), [Class::Listed]);
     for line in ["'password' => 'hashed',", "'token' => 'X-CSRF-Token',", "'password' => 'new-password',", "'secret' => 'recaptcha-secret',", "'token' => 'WC_Payment_Token',", "'TOKEN' => 'Tokens',"] {
         assert_eq!(classes("app/Models/User.php", line), [Class::Listed], "{line}");
-        assert_eq!(classes("config/database.php", line), [Class::Live], "a file of settings: {line}");
+        let settings = if line.contains("recaptcha") || line.contains("WC_") || line.contains("CSRF") { Class::Live } else { Class::Listed };
+        assert_eq!(classes("config/database.php", line), [settings], "a file of settings: {line}");
         assert_eq!(classes("notes.txt", line), [Class::Live], "no program code: {line}");
     }
     let words = [joined(&["Sommer", "urlaub!"]), joined(&["qwmzkf", "jxtrplvbna"]), joined(&["geheimes", "-passwort"])];
@@ -280,4 +281,34 @@ fn a_translation_is_words() {
         assert_eq!(classes(path, &format!("'Password'=>'{}',", body(9))), [Class::Live], "{path}");
     }
     assert_eq!(classes("language/config.php", "'password'=>'Zugangswort',"), [Class::Live], "settings in such a folder");
+}
+
+/// What stands in the code of eight usual plugins of WordPress beside a name that says password.
+#[test]
+fn lines_of_programs_that_hold_no_secret() {
+    let found = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().any(|finding| finding.class == Class::Live);
+    for line in [
+        "// First pass: create the folders",
+        " * @var array{access_token:string}",
+        "token = self.symbols_[token] || token;",
+        "this.parseError(errStr, { text: 1, token: this.terminals_[symbol] || symbol2 })",
+        "$secret = WPCF7_RECAPTCHA_SECRET;",
+        "$temp_password = 'updraftplustemppwd1-' . wp_generate_password();",
+        "$kSecret = 'AWS4' . $this->__secretKey;",
+        "$r = get('https://a.test/revoke?token='.$opts['token1']);",
+        "'PW' => '+680',",
+        "'password'    => 'text',",
+        "const OPTION_SHARED_SYMMETRIC_SECRET_KEY = 'shared-symmetric-secret';",
+        "if (strpos($p12, \"-----BEGIN RSA PRIVATE KEY-----\") !== false) {",
+    ] {
+        assert!(!found("wp-content/plugins/x/class-settings.php", line), "{line}");
+    }
+    let font = format!("@font-face{{src:url(data:font/woff;base64,{}Pw=ab12cd34{});}}", "d09GRg".repeat(40), "AAAB".repeat(40));
+    assert!(!found("fa.css", &font));
+    let key = joined(&["$k = \"-----BEGIN ", "RSA PRIVATE", " KEY-----\\n", &"MIIEowIBAAKCAQEA".repeat(4), "\";"]);
+    assert!(found("a.php", &key) && !has_marks_only("a.php", key.as_bytes()), "a key in a text");
+    assert!(has_marks_only("a.php", b"$a = '-----BEGIN RSA PRIVATE KEY-----';") && !has_marks_only("a.pem", b"-----BEGIN RSA PRIVATE KEY-----"));
+    for line in ["# password: ab12cd34ef", &format!("$password = '{}' ;", body(9)), &format!("$a = array('password' => '{}');", body(9)), "'access_key' => 'updraftcentral_auth_server_access',"] {
+        assert!(found("wp-content/plugins/x/a.php", line), "{line}");
+    }
 }

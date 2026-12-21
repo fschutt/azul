@@ -451,26 +451,20 @@ pub fn place(detection: &Detection, path: &str, in_app: bool) -> String {
     under(&dir, path)
 }
 
-/// Files of composer packages that the packer takes for keys: the public certificates of the authorities, and source code that reads and
-/// writes keys, so it has the first and the last line of one in a text. The folder of the package, and the end of the name.
-static PACKAGE_FILES: [(&str, &str); 7] = [
-    ("vendor/composer/ca-bundle/res/", "cacert.pem"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/Common/Formats/Keys/", ".php"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/RSA/Formats/Keys/", ".php"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/DSA/Formats/Keys/", ".php"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/EC/Formats/Keys/", ".php"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/DH/Formats/Keys/", ".php"),
-    ("vendor/web-token/jwt-library/Core/Util/", "ECKey.php"),
-];
+/// Files of composer packages that the packer takes for keys: the public certificates of the authorities. The folder of the package, and the
+/// end of the name.
+static PACKAGE_FILES: [(&str, &str); 1] = [("vendor/composer/ca-bundle/res/", "cacert.pem")];
 
-/// The paths for `[package] allow`: what the release has under a name that looks like a key, and the public certificates that composer
-/// packages bring, as far as they are there.
+/// The paths for `[package] allow`: what the release has under a name that looks like a key, the public certificates that composer
+/// packages bring, and `marks_only`, the source code that reads and writes keys, so it has the first line of one in a text and no key
+/// ([`super::secrets::has_marks_only`]).
 #[must_use]
-pub fn allowed_names(tree: &Tree, detection: &Detection) -> Vec<String> {
+pub fn allowed_names(tree: &Tree, detection: &Detection, marks_only: &[String]) -> Vec<String> {
     let app = under(&detection.app_root, "");
     let platform = detection.framework.platform().map_or(&[][..], |platform| platform.allow);
     let mut out: Vec<String> = platform.iter().map(|path| place(detection, path, false)).filter(|path| tree.has(path) || tree.has_dir(path)).collect();
     out.extend(tree.files.iter().filter(|file| file.path.starts_with(&app) && PACKAGE_FILES.iter().any(|(folder, end)| file.path.rsplit_once(folder).is_some_and(|(before, name)| (before.is_empty() || before.ends_with('/')) && name.ends_with(end)))).map(|file| file.path.clone()));
+    out.extend(marks_only.iter().filter(|path| path.starts_with(&app)).cloned());
     out.iter().map(|path| format!("/{}", path.strip_prefix(&app).unwrap_or(path))).collect()
 }
 
@@ -536,8 +530,8 @@ pub fn with_tail(text: &[u8], tail: &str) -> Vec<u8> {
 }
 
 /// The files of a WordPress release; the themes by their names, so a child theme (`twentytwentyone-child`) is the owner's.
-static WORDPRESS_OWN: [&str; 26] = [
-    "wp-admin/", "wp-includes/", "wp-login.php", "wp-signup.php", "wp-activate.php", "wp-settings.php", "wp-mail.php", "xmlrpc.php", "wp-content/plugins/akismet/",
+static WORDPRESS_OWN: [&str; 27] = [
+    "wp-admin/", "wp-includes/", "wp-config-sample.php", "wp-login.php", "wp-signup.php", "wp-activate.php", "wp-settings.php", "wp-mail.php", "xmlrpc.php", "wp-content/plugins/akismet/",
     "wp-content/plugins/hello.php", "wp-content/themes/twentyten/", "wp-content/themes/twentyeleven/", "wp-content/themes/twentytwelve/", "wp-content/themes/twentythirteen/",
     "wp-content/themes/twentyfourteen/", "wp-content/themes/twentyfifteen/", "wp-content/themes/twentysixteen/", "wp-content/themes/twentyseventeen/", "wp-content/themes/twentynineteen/",
     "wp-content/themes/twentytwenty/", "wp-content/themes/twentytwentyone/", "wp-content/themes/twentytwentytwo/", "wp-content/themes/twentytwentythree/",

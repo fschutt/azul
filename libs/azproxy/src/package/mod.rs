@@ -120,6 +120,8 @@ pub struct Outcome {
     /// What the history scan read (its findings are in `secrets`), and how long it took.
     pub history: Option<history::History>,
     pub history_millis: u128,
+    /// Programs that write keys, for `[package] allow`.
+    pub marks_only: Vec<String>,
     /// The clean-up commands of the live secrets.
     pub cleanup: cleanup::Plan,
     /// `.azproxy/fix-history.sh`, when `--fix-history` wrote it.
@@ -171,6 +173,8 @@ struct Scanned {
     /// The history scan with its findings taken out, and its time.
     history: Option<history::History>,
     millis: u128,
+    /// Programs with the first line of a private key in a text, and no key.
+    marks_only: Vec<String>,
     /// The scan ended at its cap: what comes after was not read, so the site cannot be packaged.
     stopped: bool,
 }
@@ -179,12 +183,17 @@ struct Scanned {
 /// is shown and does not count.
 fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, stock: &dyn Fn(&Finding) -> bool, warnings: &mut Vec<String>) -> Scanned {
     let cap = request.scan.capped().max_findings;
-    let mut scanned = Scanned { findings: Vec::new(), history: None, millis: 0, stopped: false };
+    let mut scanned = Scanned { findings: Vec::new(), history: None, millis: 0, marks_only: Vec::new(), stopped: false };
     let (mut live, mut others) = (0usize, 0usize);
     'files: for source in std::iter::once(tree).chain(overlay) {
         for file in &source.files {
             let found = match source.read(&file.path) {
-                Some(bytes) => secrets::scan_file(&file.path, &bytes, request.scan),
+                Some(bytes) => {
+                    if secrets::has_marks_only(&file.path, &bytes) {
+                        scanned.marks_only.push(file.path.clone());
+                    }
+                    secrets::scan_file(&file.path, &bytes, request.scan)
+                }
                 // Too large to be held: read in parts.
                 None => source.open(&file.path).and_then(|open| secrets::scan_large(&file.path, open, 4 * 1024 * 1024, request.scan).ok()).unwrap_or_else(|| {
                     warnings.push(format!("{} could not be read for the scan for secrets", file.path));
@@ -270,7 +279,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         let inside = finding.path.strip_prefix(&served_dir).unwrap_or(&finding.path);
         packages.iter().any(|dir| finding.path.starts_with(dir)) || finding.path.contains("node_modules/") || secrets::BY_NAME.contains(&finding.kind) && (frameworks::is_own_file(&detection.framework, inside) || detection.inner.as_ref().is_some_and(|(dir, framework)| finding.path.strip_prefix(&format!("{dir}/")).is_some_and(|inside| frameworks::is_own_file(framework, inside))))
     };
-    let Scanned { findings: mut secrets_found, history: history_scan, millis: history_millis, stopped } = scan_secrets(request, &tree, overlay.as_ref(), &stock, &mut warnings);
+    let Scanned { findings: mut secrets_found, history: history_scan, millis: history_millis, marks_only, stopped } = scan_secrets(request, &tree, overlay.as_ref(), &stock, &mut warnings);
     if stopped {
         refusals.push(Refusal {
             code: "pkg-secret-scan",
@@ -417,6 +426,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         build_dir,
         history: history_scan,
         history_millis,
+        marks_only,
         cleanup: cleanup_plan,
         fix_script: None,
     };
@@ -458,7 +468,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         rules: &outcome.rules,
         statics: if detection.docroot.is_empty() { static_dirs(tree, overlay, detection.app_root.as_str(), &outcome.rules) } else { Vec::new() },
         health,
-        allow: frameworks::allowed_names(tree, detection),
+        allow: frameworks::allowed_names(tree, detection, &outcome.marks_only),
         set_up,
     };
     let generated = sdtwrite::sdt_toml(&spec);
@@ -589,9 +599,11 @@ fn package_folders(tree: &Tree) -> Vec<String> {
     for file in &tree.files {
         for mark in ["vendor/autoload.php", "vendor/composer/installed.json", "vendor/composer/autoload_real.php"] {
             if let Some(before) = file.path.strip_suffix(mark).filter(|before| before.is_empty() || before.ends_with('/')) {
-                let dir = format!("{before}vendor/");
-                if !out.contains(&dir) {
-                    out.push(dir);
+                // A plugin that gives the packages names of its own keeps them beside it.
+                for dir in [format!("{before}vendor/"), format!("{before}vendor_prefixed/")] {
+                    if !out.contains(&dir) {
+                        out.push(dir);
+                    }
                 }
             }
         }

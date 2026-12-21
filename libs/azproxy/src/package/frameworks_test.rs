@@ -316,14 +316,14 @@ fn the_owners_password_on_the_admin_pages_is_not_dropped() {
 }
 
 #[test]
-fn only_the_source_of_known_packages_is_let_through_with_the_marks_of_a_key() {
+fn only_certificates_and_programs_without_a_key_are_let_through_by_name() {
     let marks = ["<?php\n$a = '-----BEGIN ", "RSA PRIVATE KEY-----';\n"].concat();
     let keys = "vendor/phpseclib/phpseclib/phpseclib/Crypt/RSA/Formats/Keys/PKCS1.php";
     let files = [("index.php", "<?php\n"), (keys, marks.as_str()), ("vendor/other/keys/PKCS1.php", marks.as_str()), ("vendor/composer/ca-bundle/res/cacert.pem", "x"), ("myvendor/composer/ca-bundle/res/cacert.pem", "x"), ("vendor/composer/ca-bundle/res/mine.pem", "x")];
     let repo = fixture("pkg-allow", &files);
     let tree = walk::walk(repo.path(), WalkLimits::default()).unwrap();
     let found = crate::package::detect::detect(&tree, &[]);
-    assert_eq!(allowed_names(&tree, &found), ["/vendor/composer/ca-bundle/res/cacert.pem".to_string(), format!("/{keys}")]);
+    assert_eq!(allowed_names(&tree, &found, &[keys.to_string()]), ["/vendor/composer/ca-bundle/res/cacert.pem".to_string(), format!("/{keys}")]);
 }
 
 #[test]
