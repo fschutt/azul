@@ -182,6 +182,21 @@ impl fmt::Display for KeyFileError {
 
 impl std::error::Error for KeyFileError {}
 
+/// A public id for a key that has no public half at hand: eight bytes of a digest of `purpose` and the key. The key
+/// cannot be found from it, because a key is random.
+#[must_use]
+pub fn public_id(purpose: &str, key: &[u8]) -> [u8; 8] {
+    let mut hasher = azul_crypto::hash::Blake3Hasher::new();
+    hasher.update(b"azlin-key-id 1\0");
+    hasher.update(purpose.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(key);
+    let digest = hasher.snapshot();
+    let mut id = [0u8; 8];
+    id.copy_from_slice(&digest[..8]);
+    id
+}
+
 /// What a path holds.
 enum Content {
     Reference(KeyName),

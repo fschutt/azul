@@ -181,7 +181,7 @@ const ALLOWED: &[Allow] = &[
     Allow::rule("libs/azproxy/src/home.rs", NAMES, "owner.key and control.key: the keyring has them, the file is for a computer without one (keychain.rs)"),
     Allow::rule("libs/azproxy/src/store.rs", NAMES, "the server's own bridge and account keys: a server has no keyring; the unit's credentials or a file of the service user"),
     Allow::rule("libs/azproxy/src/acme.rs", NAMES, "the server's account key at the certificate authority"),
-    Allow::rule("libs/azproxy/src/package/mod.rs", NAMES, "a word the packager looks for in a site"),
+    Allow::rule("libs/azproxy/src/package/mod.rs", NAMES, "sqlkeys/HOST.key, the key of the handles of a site's SQL statements on the computer that packages: still in the clear, for lane R (go-live SECRETS.md)"),
     Allow::rule("libs/azproxy/src/package/htaccess.rs", NAMES, "a word the packager looks for in a site"),
     Allow::rule("libs/keyfind/src/lib.rs", NAMES, "names of files that a search for lost keys reads"),
     Allow::rule("libs/storage/src/rotation.rs", NAMES, "`.azlin/keys/` in the drive: keys sealed to the members"),
