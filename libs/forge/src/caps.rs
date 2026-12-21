@@ -119,8 +119,23 @@ impl Capabilities {
                 caps.set(Capability::AssigneesMultiple, Cap::Unknown);
             }
             ForgeKind::Forgejo => {
-                // A GitHub-like REST API, no GraphQL; the rest is learned from the host.
+                for c in ALL {
+                    caps.set(c, Cap::Yes);
+                }
+                // What Forgejo 17's API has no call for. No ETag was seen on its answers.
                 caps.set(Capability::Graphql, Cap::No);
+                caps.set(Capability::ThreadsResolvable, Cap::No);
+                caps.set(Capability::Etag, Cap::No);
+                // An older server, or Gitea, may have no runs and logs in its API.
+                for c in [
+                    Capability::RunsList,
+                    Capability::RunsRerun,
+                    Capability::RunsCancel,
+                    Capability::Logs,
+                    Capability::Artifacts,
+                ] {
+                    caps.set(c, Cap::Unknown);
+                }
             }
             ForgeKind::Bitbucket => {
                 caps.set(Capability::Graphql, Cap::No);

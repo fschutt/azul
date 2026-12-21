@@ -1,7 +1,7 @@
 //! azlin-forge: the forge layer of AzDrive and AzCode, without azul types.
 //!
 //! A forge is a place that keeps repositories, issues, pull requests and CI runs: GitHub, GitLab,
-//! and later Forgejo, Gitea and Bitbucket. This crate holds what the apps share about them:
+//! Forgejo and Gitea. This crate holds what the apps share about them:
 //!
 //! - [`transport`]: ONE seam, [`transport::ApiTransport`], and its two implementations. The
 //!   [`transport::HttpTransport`] sends the stored token over HTTPS through azlin-storage's
@@ -48,9 +48,17 @@
 //!   a forge stopped.
 //! - [`migrate`]: the dry run (what a copy reads and costs) and the copy itself: read the forge,
 //!   write the packs, the people and the state of the source. It can run again until the cut-over.
+//! - [`migrate_run`]: the whole move in one call: items, releases, files; it keeps its work as it goes,
+//!   waits for the host's limits ([`ratelimit`]) and starts again where it was killed.
+//! - [`files`] and [`filelinks`]: release files, uploads and pictures in the repository's own store by
+//!   the hash of their content, and which address in a text is such a file.
+//! - [`redirect`]: where the download of a file may be sent on to.
+//! - [`proof`]: the source read again and compared with the copy, as one report.
 //! - [`gitlab`]: the GitLab REST API (v4) as a provider, with merge requests, discussions on code,
 //!   approvals and pipelines mapped to the same neutral model. `standin::GitlabStandIn` serves the
 //!   same synthetic repository in GitLab's shapes.
+//! - [`forgejo`], [`forgejo_write`] and [`forgejo_extras`]: Forgejo and Gitea (Codeberg, self-hosted)
+//!   through `/api/v1`. [`standin_forgejo`] serves a made-up repository in their shapes.
 //! - [`offline`]: the copy read back through the same [`provider::Provider`] the host's answers go
 //!   through, so the Issues and Pull requests tabs work after the person left the forge.
 //! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
@@ -92,7 +100,12 @@ pub mod diff;
 pub mod drain;
 pub mod error;
 pub mod extras;
+pub mod filelinks;
+pub mod files;
 pub mod fold;
+pub mod forgejo;
+pub mod forgejo_extras;
+pub mod forgejo_write;
 pub mod gitconfig;
 pub mod github;
 pub mod github_extras;
@@ -110,14 +123,18 @@ pub mod local_history;
 pub mod link;
 pub mod mapping;
 pub mod migrate;
+pub mod migrate_run;
 pub mod model;
 pub mod numbers;
 pub mod oauth;
 pub mod offline;
 pub mod origin;
 pub mod ops;
+pub mod proof;
 pub mod provider;
+pub mod ratelimit;
 pub mod records;
+pub mod redirect;
 pub mod remap;
 pub mod remote_url;
 pub mod sealed;
@@ -128,6 +145,8 @@ pub mod sources;
 pub mod ssh_keys;
 #[cfg(any(test, feature = "testing"))]
 pub mod standin;
+#[cfg(any(test, feature = "testing"))]
+pub mod standin_forgejo;
 pub mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testkit;
@@ -139,3 +158,7 @@ pub mod write;
 #[cfg(test)]
 #[path = "live_test.rs"]
 mod live_test;
+
+#[cfg(test)]
+#[path = "forgejo_live_test.rs"]
+mod forgejo_live_test;

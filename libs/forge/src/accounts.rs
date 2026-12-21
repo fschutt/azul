@@ -743,7 +743,12 @@ impl GrantStore {
         refresher: Option<&dyn Refresher>,
     ) -> Result<Secret, ForgeError> {
         let key = id.grant_key();
-        let _held = self.keyring.hold(&key).map_err(|e| keyring_error(&e))?;
+        // Another program holds the entry while it renews the token. That is no missing token: the caller
+        // must not turn to another door, it can ask again.
+        let _held = self
+            .keyring
+            .hold(&key)
+            .map_err(|e| ForgeError::Transport(format!("the sign-in is in use by another program: {e}")))?;
         let text = self
             .keyring
             .get(&key)
@@ -757,9 +762,12 @@ impl GrantStore {
         match (renewable, refresher) {
             (true, Some(refresher)) => {
                 let fresh = refresher.refresh_account(id, &grant)?;
-                self.keyring
-                    .set(&key, &fresh.to_json()?)
-                    .map_err(|e| keyring_error(&e))?;
+                // The old refresh token is used up now. If the keyring does not take the new one, a
+                // second try is the last chance to keep it; the access token works in any case.
+                let text = fresh.to_json()?;
+                if self.keyring.set(&key, &text).is_err() {
+                    let _ = self.keyring.set(&key, &text);
+                }
                 Ok(fresh.access)
             }
             _ if grant.is_expired(now_ms) => Err(ForgeError::Unauthorized),

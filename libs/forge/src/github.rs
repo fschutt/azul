@@ -28,10 +28,10 @@ use crate::model::{
 };
 use crate::provider::{
     ChangedFile, CommitDetail, FileContent, FileStatus, ItemFilter, JobLog, Page, Provider,
-    RepoPath, SortBy, StateFilter, MAX_COMMIT_FILES,
+    RepoPath, SortBy, StateFilter, UploadOn, MAX_COMMIT_FILES,
 };
 use crate::time::parse_iso8601_ms;
-use crate::transport::ApiRequest;
+use crate::transport::{ApiReply, ApiRequest};
 use crate::urlenc::{encode_component, encode_path};
 
 /// Items per page of a list the views show.
@@ -602,11 +602,18 @@ pub fn changed_file_from(v: &Value, notes: &mut Notes) -> Option<ChangedFile> {
 
 // ---------------------------------------------------------------- the provider
 
+/// Where a signed address of an upload is.
+const SIGNED_UPLOADS: &str = "https://private-user-images.githubusercontent.com/";
+
 /// GitHub (github.com or an Enterprise host) through one [`Session`].
 pub struct GithubProvider {
     session: Session,
     host: String,
     notes: Notes,
+    /// Entries of a page of items, comments and releases.
+    page_size: u32,
+    /// The release files of the pages that were read: the id and the version, by address.
+    assets: BTreeMap<String, (String, String)>,
 }
 
 impl GithubProvider {
@@ -617,6 +624,8 @@ impl GithubProvider {
             session,
             host: host.to_string(),
             notes: Notes::default(),
+            page_size: PER_PAGE,
+            assets: BTreeMap::new(),
         }
     }
 
@@ -654,7 +663,7 @@ impl GithubProvider {
 
     /// One page of a list as JSON array items, and whether another follows.
     fn page_of(&mut self, path: &str) -> Result<(Vec<Value>, bool), ForgeError> {
-        let reply = self.session.get(&ApiRequest::get(path))?;
+        let reply = self.session.get(&ApiRequest::get(path).listing())?;
         let has_next = reply.header("link").is_some_and(|h| link::parse(h).next.is_some());
         let value: Value = json(&reply)?;
         match value {
@@ -664,7 +673,7 @@ impl GithubProvider {
     }
 
     fn object_at(&mut self, path: &str) -> Result<Value, ForgeError> {
-        let reply = self.session.get(&ApiRequest::get(path))?;
+        let reply = self.session.get(&ApiRequest::get(path).listing())?;
         json(&reply)
     }
 }
@@ -738,11 +747,21 @@ impl Provider for GithubProvider {
     }
 
     fn releases(&mut self, repo: &RepoPath, page: u32) -> Result<Page<Release>, ForgeError> {
+        let size = self.page_size;
         let (items, has_next) = self.page_of(&format!(
-            "{}/releases?per_page={PER_PAGE}&page={}",
+            "{}/releases?per_page={size}&page={}",
             Self::base(repo),
             page.max(1)
         ))?;
+        for a in items.iter().filter_map(|v| v.get("assets").and_then(Value::as_array)).flatten() {
+            if let (Some(url), Some(id)) = (nonempty(a, "browser_download_url"), id_text(a, "id")) {
+                if self.assets.len() >= crate::files::MAX_FILES {
+                    self.assets.clear();
+                }
+                let version = nonempty(a, "digest").unwrap_or_else(|| format!("id:{id}"));
+                self.assets.insert(url, (id, version));
+            }
+        }
         let items = items.iter().filter_map(|v| release_from(v, &mut self.notes)).collect();
         Ok(Page { items, has_next })
     }
@@ -812,6 +831,7 @@ impl Provider for GithubProvider {
         page: u32,
     ) -> Result<Page<Item>, ForgeError> {
         let direction = if filter.ascending { "asc" } else { "desc" };
+        let size = self.page_size;
         let base = Self::base(repo);
         let page = page.max(1);
         let request = match kind {
@@ -822,7 +842,7 @@ impl Provider for GithubProvider {
                     SortBy::Comments => "comments",
                 };
                 let mut r = format!(
-                    "{base}/issues?state={}&sort={sort}&direction={direction}&per_page={PER_PAGE}&page={page}",
+                    "{base}/issues?state={}&sort={sort}&direction={direction}&per_page={size}&page={page}",
                     state_param(filter.state)
                 );
                 if !filter.labels.is_empty() {
@@ -844,7 +864,7 @@ impl Provider for GithubProvider {
                     SortBy::Comments => "popularity",
                 };
                 format!(
-                    "{base}/pulls?state={}&sort={sort}&direction={direction}&per_page={PER_PAGE}&page={page}",
+                    "{base}/pulls?state={}&sort={sort}&direction={direction}&per_page={size}&page={page}",
                     state_param(filter.state)
                 )
             }
@@ -887,8 +907,9 @@ impl Provider for GithubProvider {
         page: u32,
     ) -> Result<Page<Comment>, ForgeError> {
         // The conversation of a pull request is its issue's comments.
+        let size = self.page_size;
         let (items, has_next) = self.page_of(&format!(
-            "{}/issues/{number}/comments?per_page={PER_PAGE}&page={}",
+            "{}/issues/{number}/comments?per_page={size}&page={}",
             Self::base(repo),
             page.max(1)
         ))?;
@@ -994,7 +1015,7 @@ impl Provider for GithubProvider {
         }
         let request = ApiRequest::get(&format!("{}/actions/jobs/{job_id}/logs", Self::base(repo)))
             .with_header("Accept", "application/vnd.github+json")
-            .listing();
+            .download();
         let reply = self.session.get(&request)?;
         let size = reply.body.len() as u64;
         let truncated = reply.body.len() > MAX_LOG_VIEW;
@@ -1007,6 +1028,101 @@ impl Provider for GithubProvider {
             text: String::from_utf8_lossy(&bytes).into_owned(),
             truncated,
         })
+    }
+
+    fn commented_since(&mut self, repo: &RepoPath, since_ms: i64, page: u32) -> Result<Page<(u64, i64)>, ForgeError> {
+        // The conversations and the comments on code: two lists of one shape, read side by side until
+        // both end.
+        let since = encode_component(&crate::time::format_iso8601_ms(since_ms.max(0)));
+        let base = Self::base(repo);
+        let mut out = Page::default();
+        for (list, key) in [("issues", "issue_url"), ("pulls", "pull_request_url")] {
+            let (items, has_next) =
+                self.page_of(&format!("{base}/{list}/comments?since={since}&per_page=100&page={}", page.max(1)))?;
+            out.has_next |= has_next;
+            out.items.extend(
+                items
+                    .iter()
+                    .filter_map(|v| Some((crate::extras::number_in_url(&nonempty(v, key)?)?, when(v, "updated_at")?))),
+            );
+        }
+        Ok(out)
+    }
+
+    fn set_page_size(&mut self, entries: u32) {
+        self.page_size = entries.clamp(1, 100);
+    }
+
+    fn api_file(
+        &mut self,
+        repo: &RepoPath,
+        url: &str,
+        from: u64,
+        to: u64,
+    ) -> Option<Result<ApiReply, ForgeError>> {
+        // The address of a private repository's file wants a browser; the API takes the token and
+        // answers with a redirect to a signed address, which the door follows without it.
+        let (id, _) = self.assets.get(url)?;
+        let path = format!("{}/releases/assets/{id}", Self::base(repo));
+        Some(self.session.send(&crate::transport::part_request(&path, from, to)))
+    }
+
+    fn signed_upload(&mut self, repo: &RepoPath, on: &UploadOn, url: &str) -> Result<Option<String>, ForgeError> {
+        // The token opens no upload of a private repository. The texts asked for as HTML carry the
+        // same picture under an address that is signed for a few minutes; both hold its uuid.
+        let Some(uuid) = url
+            .split(['?', '#'])
+            .next()
+            .and_then(|u| u.rsplit('/').next())
+            .filter(|u| u.len() == 36 && u.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        else {
+            return Ok(None);
+        };
+        let base = Self::base(repo);
+        let html = "application/vnd.github.html+json";
+        let find = |v: &Value| -> Option<String> {
+            let body = text(v, "body_html")?;
+            body.match_indices(SIGNED_UPLOADS).find_map(|(at, _)| {
+                let link = body.get(at..)?.split(['"', '\'', ' ', '<', '>']).next()?;
+                link.contains(uuid).then(|| link.replace("&amp;", "&"))
+            })
+        };
+        let first = match on {
+            UploadOn::Item(number) => format!("{base}/issues/{number}"),
+            UploadOn::Release(tag) => format!("{base}/releases/tags/{}", encode_component(tag)),
+        };
+        let first = self.session.send(&ApiRequest::get(&first).with_header("Accept", html).listing())?;
+        if let Some(found) = find(&json::<Value>(&first)?) {
+            return Ok(Some(found));
+        }
+        let UploadOn::Item(number) = on else {
+            return Ok(None);
+        };
+        for list in [format!("{base}/issues/{number}/comments"), format!("{base}/pulls/{number}/comments")] {
+            for page in 1..=crate::limits::MAX_PAGES {
+                let request = ApiRequest::get(&format!("{list}?per_page=100&page={page}")).with_header("Accept", html);
+                let reply = match self.session.send(&request.listing()) {
+                    Ok(reply) => reply,
+                    // An issue has no review comments.
+                    Err(ForgeError::NotFound) => break,
+                    Err(e) => return Err(e),
+                };
+                let Value::Array(entries) = json::<Value>(&reply)? else {
+                    break;
+                };
+                if let Some(found) = entries.iter().find_map(find) {
+                    return Ok(Some(found));
+                }
+                if !reply.header("link").is_some_and(|h| link::parse(h).next.is_some()) {
+                    break;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn file_version(&self, url: &str) -> Option<String> {
+        self.assets.get(url).map(|(_, version)| version.clone())
     }
 
     fn notes(&self) -> Notes {
@@ -1043,7 +1159,7 @@ pub fn page_number(url: &str) -> Option<u64> {
 }
 
 /// The filters the pulls list cannot apply itself.
-fn matches_filter(item: &Item, filter: &ItemFilter) -> bool {
+pub(crate) fn matches_filter(item: &Item, filter: &ItemFilter) -> bool {
     let has_labels = filter
         .labels
         .iter()

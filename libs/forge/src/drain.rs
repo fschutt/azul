@@ -107,6 +107,8 @@ pub struct Person {
     pub login: String,
     pub name: Option<String>,
     pub bot: bool,
+    /// Where the forge keeps their picture.
+    pub avatar: Option<String>,
 }
 
 /// What the forge says about one item.
@@ -185,12 +187,14 @@ impl Planner<'_> {
                     login: u.login.clone(),
                     name: u.name.clone(),
                     bot: u.bot,
+                    avatar: u.avatar_url.clone(),
                 },
                 None => Person {
                     id: id.clone(),
                     login: String::from("ghost"),
                     name: None,
                     bot: false,
+                    avatar: None,
                 },
             };
             self.people.insert(id.clone(), person);
@@ -350,23 +354,7 @@ impl Planner<'_> {
         };
         let key = self.ctx.key(item.kind, item.number);
         let author = self.person(item.author.as_ref());
-        let created = ms(item.created_at);
-        let first = Pack {
-            kind,
-            entity: None,
-            author,
-            lamport: created,
-            parents: Vec::new(),
-            ops: vec![Op::Create {
-                title: String::new(),
-                body: String::new(),
-                number: Some(item.number),
-                nonce: key.clone().into_bytes(),
-                pull: None,
-            }],
-            source: Some(self.ctx.source(key.clone(), item.created_at)),
-        };
-        let (c_id, c_lamport) = self.born(first)?;
+        let (c_id, c_lamport) = self.born(birth_of(self.ctx, item, author))?;
         let existing: Option<Entity> = if self.set.get(&c_id).is_some() {
             fold(self.set, &c_id)
         } else {
@@ -703,7 +691,7 @@ pub struct DrainReport {
     pub notes: Notes,
 }
 
-fn stops_the_run(e: &ForgeError) -> bool {
+pub(crate) fn stops_the_run(e: &ForgeError) -> bool {
     matches!(
         e,
         ForgeError::RateLimited { .. }
@@ -732,6 +720,24 @@ fn pages<T>(
     Ok(all)
 }
 
+/// What a run hands over while it goes on: everything since the last hand-over, and where the next
+/// run would start if this one ended here.
+#[derive(Debug, Clone)]
+pub struct Chunk {
+    pub packs: Vec<Sealed>,
+    pub people: Vec<Person>,
+    /// Items this chunk copied or checked.
+    pub items: usize,
+    pub state: DrainState,
+}
+
+/// Where a run keeps its work before it is over: after every `every` items `save` gets a [`Chunk`].
+/// A run that is killed loses at most the items since then. `save` says `false` to stop the run.
+pub struct Saver<'a> {
+    pub every: usize,
+    pub save: &'a mut dyn FnMut(Chunk) -> bool,
+}
+
 /// What a run needs besides the provider: the repository, the hash, the page bound.
 struct Run<'a> {
     ctx: &'a DrainContext,
@@ -751,6 +757,20 @@ pub fn drain(
     hasher: &dyn PackHasher,
     options: &DrainOptions,
 ) -> DrainReport {
+    drain_saving(provider, ctx, kind, set, hasher, options, None)
+}
+
+/// [`drain`] with a [`Saver`]: what was handed over is not in the report's `packs` and `people`
+/// again.
+pub fn drain_saving(
+    provider: &mut dyn Provider,
+    ctx: &DrainContext,
+    kind: ItemKind,
+    set: &mut PackSet,
+    hasher: &dyn PackHasher,
+    options: &DrainOptions,
+    mut saver: Option<Saver<'_>>,
+) -> DrainReport {
     let run = Run {
         ctx,
         hasher,
@@ -763,20 +783,31 @@ pub fn drain(
 
     // What failed last time goes first.
     let mut retry_left: Vec<u64> = Vec::new();
+    // Not there any more, if the list of the items is: without access nothing is there.
+    let mut deleted: Vec<u64> = Vec::new();
+    let mut listed = false;
+    // What this run has read already, as of which update.
+    let mut just_read: BTreeMap<u64, i64> = BTreeMap::new();
     for (i, number) in old.retry.iter().enumerate() {
-        if stopped {
-            retry_left.extend(old.retry.iter().skip(i).copied());
-            break;
-        }
         match provider.item(&ctx.repo, kind, *number) {
             Ok(item) => {
                 stopped = !run.take(provider, kind, &item, set, &mut report, &mut people);
+                if stopped {
+                    // The item that met the limit was not copied: it stays on the list too.
+                    retry_left.extend(old.retry.iter().skip(i).copied());
+                    break;
+                }
+                just_read.insert(*number, item.updated_at);
             }
             Err(e) if stops_the_run(&e) => {
                 report.stopped = Some(e);
                 stopped = true;
                 retry_left.extend(old.retry.iter().skip(i).copied());
                 break;
+            }
+            // It was deleted on the source since: nothing is left to read.
+            Err(ForgeError::NotFound | ForgeError::Status { status: 410, .. }) => {
+                deleted.push(*number);
             }
             Err(e) => report.failed.push(Failure {
                 number: *number,
@@ -793,7 +824,15 @@ pub fn drain(
     };
     let mut high: Option<i64> = old.resume.map(|r| r.high);
     let mut cursor: Option<i64> = old.resume.map(|r| r.cursor);
+    // Items newer than the newest of the run this one goes on from. While they are read, the place to
+    // start again is still the old one: a range that reaches up to them would call them done.
+    let mut newer = old.resume.is_some();
+    let place = |newer: bool, high: Option<i64>, cursor: Option<i64>| match (high, cursor) {
+        (Some(high), Some(cursor)) if !newer => Some(Resume { high, cursor }),
+        _ => old.resume,
+    };
     let mut finished = !stopped;
+    let mut saved_items = 0;
     'pages: for page in 1..=u32::try_from(options.max_pages).unwrap_or(u32::MAX) {
         if stopped {
             break;
@@ -806,6 +845,7 @@ pub fn drain(
                 break;
             }
         };
+        listed = true;
         for summary in &list.items {
             let updated = summary.updated_at;
             if old.watermark.is_some_and(|w| updated <= w) {
@@ -813,10 +853,24 @@ pub fn drain(
             }
             high = Some(high.map_or(updated, |h| h.max(updated)));
             if let Some(r) = old.resume {
-                if updated <= r.high && updated > r.cursor {
+                newer = newer && updated > r.high;
+                // Of the newer items, and of those of the two edges' own moments, the set knows.
+                let done = if newer || updated == r.high || updated == r.cursor {
+                    in_the_set(ctx, summary, set, hasher)
+                } else {
+                    updated > r.cursor
+                };
+                if done {
                     report.skipped += 1;
                     continue;
                 }
+            }
+            if just_read.get(&summary.number) == Some(&updated)
+                && !report.failed.iter().any(|f| f.number == summary.number)
+            {
+                report.skipped += 1;
+                cursor = Some(cursor.map_or(updated, |c| c.min(updated)));
+                continue;
             }
             if report.items >= options.max_items {
                 report
@@ -830,6 +884,34 @@ pub fn drain(
                 break 'pages;
             }
             cursor = Some(cursor.map_or(updated, |c| c.min(updated)));
+            if let Some(s) = &mut saver {
+                if report.items - saved_items >= s.every.max(1) {
+                    let mut retry: BTreeSet<u64> = retry_left.iter().copied().collect();
+                    retry.extend(report.failed.iter().map(|f| f.number));
+                    if retry.len() > crate::sources::MAX_RETRY {
+                        // A state cannot name them all, so no state may say how far this run came.
+                        report.stopped = Some(ForgeError::Limit(String::from("too many items cannot be read")));
+                        finished = false;
+                        break 'pages;
+                    }
+                    let chunk = Chunk {
+                        packs: std::mem::take(&mut report.packs),
+                        people: std::mem::take(&mut people).into_values().collect(),
+                        items: report.items - saved_items,
+                        state: DrainState {
+                            watermark: old.watermark,
+                            resume: place(newer, high, cursor),
+                            retry: retry.into_iter().collect(),
+                        },
+                    };
+                    saved_items = report.items;
+                    if !(s.save)(chunk) {
+                        report.stopped = Some(ForgeError::Cancelled);
+                        finished = false;
+                        break 'pages;
+                    }
+                }
+            }
         }
         if !list.has_next {
             break;
@@ -844,6 +926,13 @@ pub fn drain(
         }
     }
     report.people = people.into_values().collect();
+    if listed {
+        if !deleted.is_empty() {
+            report.notes.add("items deleted on the source", 0, deleted.len() as u64);
+        }
+    } else {
+        retry_left.extend(deleted);
+    }
     let mut retry: BTreeSet<u64> = retry_left.into_iter().collect();
     retry.extend(report.failed.iter().map(|f| f.number));
     let retry: Vec<u64> = retry.into_iter().collect();
@@ -856,14 +945,58 @@ pub fn drain(
     } else {
         DrainState {
             watermark: old.watermark,
-            resume: match (high, cursor) {
-                (Some(high), Some(cursor)) => Some(Resume { high, cursor }),
-                _ => old.resume,
-            },
+            resume: place(newer, high, cursor),
             retry,
         }
     };
     report
+}
+
+/// The birth of an item: who, when and which number, nothing that can change.
+fn birth_of(ctx: &DrainContext, item: &Item, author: String) -> Pack {
+    let key = ctx.key(item.kind, item.number);
+    Pack {
+        kind: if item.kind == ItemKind::Change {
+            EntityKind::Pull
+        } else {
+            EntityKind::Issue
+        },
+        entity: None,
+        author,
+        lamport: ms(item.created_at),
+        parents: Vec::new(),
+        ops: vec![Op::Create {
+            title: String::new(),
+            body: String::new(),
+            number: Some(item.number),
+            nonce: key.clone().into_bytes(),
+            pull: None,
+        }],
+        source: Some(ctx.source(key, item.created_at)),
+    }
+}
+
+/// The entity of `item`, when the set has it.
+fn born_as(ctx: &DrainContext, item: &Item, set: &PackSet, hasher: &dyn PackHasher) -> Option<HashId> {
+    let author = identity(&ctx.host, item.author.as_ref());
+    let birth = seal(birth_of(ctx, item, author).capped().0, hasher, None).ok()?;
+    set.get(&birth.id).map(|_| birth.id)
+}
+
+/// Whether the set has the content of `item` as of its last update. `false` when in doubt: the item
+/// is then read once more, which writes nothing new.
+pub(crate) fn in_the_set(ctx: &DrainContext, item: &Item, set: &PackSet, hasher: &dyn PackHasher) -> bool {
+    let Some(birth) = born_as(ctx, item, set, hasher) else {
+        return false;
+    };
+    fold(set, &birth).is_some_and(|entity| {
+        entity.heads.iter().filter_map(|h| set.get(h)).any(|p| {
+            !is_birth(p)
+                && p.source
+                    .as_ref()
+                    .is_some_and(|s| s.updated_at == ms(item.updated_at))
+        })
+    })
 }
 
 impl Run<'_> {
