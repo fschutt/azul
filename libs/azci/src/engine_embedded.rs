@@ -31,16 +31,16 @@ use crate::{
 /// The name the engine process runs under (`argv[0]`).
 pub const ARG0: &str = "azci-wasmer";
 
-/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together). It is the sixteen-patch commit 8653a67f00 of the fork plus six commits
-/// that apply `seek-pipe-espipe.patch`, `stdio-isatty.patch`, `argv-bytes.patch`, `exit-keeps-trap-code.patch`, `join-exit-code.patch` and
-/// `host-fs-set-times.patch` of the tool store. The older chain was written beside the patch files, so its tree is not byte for byte v7.6.0 with
-/// the patch files applied (ledger row R6 of the ELF toolchain report); the six new patch files, applied in order, give exactly the change of the six commits.
+/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together). It is the sixteen-patch commit 8653a67f00 of the fork plus seven commits
+/// that apply `seek-pipe-espipe.patch`, `stdio-isatty.patch`, `argv-bytes.patch`, `exit-keeps-trap-code.patch`, `join-exit-code.patch`,
+/// `host-fs-set-times.patch` and `child-env-list.patch` of the tool store. The older chain was written beside the patch files, so its tree is not byte for byte v7.6.0 with
+/// the patch files applied (ledger row R6 of the ELF toolchain report); the seven new patch files, applied in order, give exactly the change of the seven commits.
 #[cfg(test)]
-const ENGINE_REV: &str = "6f3711948642fc4c191b9664acca4585f55eb1c4";
+const ENGINE_REV: &str = "4bc4fe53130b5bdefd49f8dc435512fb990e0c71";
 
 /// The patch set of that commit as the artifacts of the store name it: the sha384 of the sha384 of each patch file of
 /// `tools.json`, one per line. `tools.json` with other patches than the commit has is a new commit to pin.
-pub const ENGINE_PATCH_SET: &str = "sha384:42218e89c63bd536d877ca177ab1c43fdf61cf7c3b45624118e8c3e6cc5d3ba60194b7bea63de44f7388f8a6abba9a5f";
+pub const ENGINE_PATCH_SET: &str = "sha384:3457438cbfb7dc00517b28e5d3f4889db08f466074478dd55ff84cb23eddb3d626c96ce577ec83ba21c497778eebfeb3";
 
 /// Whether this build has Wasmer in it. Wasmer ends a guest and takes a trap by unwinding, so a build that aborts on a panic has
 /// it linked and cannot use it (`--profile azci-embedded` unwinds).

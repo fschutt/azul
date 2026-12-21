@@ -6811,6 +6811,224 @@
     0,
     1
    ]
+  },
+  {
+   "id": "dash-script-on-stdin",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash <<'X'\nset -e\nfalse\necho reached\nX",
+   "want": 1,
+   "programs": [
+    "dash"
+   ]
+  },
+  {
+   "id": "ruby-script-on-stdin",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "script": "ruby <<'X'\nexit 3\nX",
+   "want": 3,
+   "programs": [
+    "ruby"
+   ]
+  },
+  {
+   "id": "ruby-raise-on-stdin",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "script": "ruby - <<'X'\nraise 'no'\nputs 'went on'\nX",
+   "want": 1,
+   "programs": [
+    "ruby"
+   ]
+  },
+  {
+   "id": "psql-script-on-stdin",
+   "judged": [
+    "postgresql"
+   ],
+   "tools": [
+    "postgresql"
+   ],
+   "script": "psql -v ON_ERROR_STOP=1 'host=127.0.0.1 port=9 user=x dbname=x' <<'X'\nselect 1;\nX",
+   "want": 2,
+   "programs": [
+    "psql"
+   ],
+   "flags": [
+    "--net"
+   ]
+  },
+  {
+   "id": "postgres-single-on-stdin",
+   "judged": [
+    "postgresql"
+   ],
+   "tools": [
+    "postgresql"
+   ],
+   "script": "initdb -D d -U postgres --no-locale -E UTF8 -A trust > i.log 2>&1 || exit 9; postgres --single -c exit_on_error=true -D d postgres <<'X' > s.log 2>&1\nselect * from none;\nX\n[ $? -ne 0 ]",
+   "want": 0,
+   "programs": [
+    "initdb",
+    "postgres"
+   ]
+  },
+  {
+   "id": "gawk-program-on-stdin",
+   "judged": [
+    "gawk"
+   ],
+   "tools": [
+    "gawk"
+   ],
+   "script": "gawk -f - <<'X'\nBEGIN { exit 3 }\nX",
+   "want": 3,
+   "programs": [
+    "gawk"
+   ]
+  },
+  {
+   "id": "awk-program-on-stdin",
+   "judged": [
+    "awk"
+   ],
+   "tools": [
+    "awk"
+   ],
+   "script": "awk -f - <<'X'\nBEGIN { exit 3 }\nX",
+   "want": 3,
+   "programs": [
+    "awk"
+   ]
+  },
+  {
+   "id": "make-makefile-on-stdin",
+   "judged": [
+    "make"
+   ],
+   "tools": [
+    "make"
+   ],
+   "script": "printf 'all:\\n\\t@exit 3\\n' | make -f -",
+   "want": 2,
+   "programs": [
+    "make"
+   ]
+  },
+  {
+   "id": "m4-program-on-stdin",
+   "judged": [
+    "m4"
+   ],
+   "tools": [
+    "m4"
+   ],
+   "script": "m4 <<'X'\nm4exit(3)\nX",
+   "want": 3,
+   "programs": [
+    "m4"
+   ]
+  },
+  {
+   "id": "wasix-bc-program-on-stdin",
+   "judged": [
+    "wasix-bc"
+   ],
+   "tools": [
+    "wasix-bc"
+   ],
+   "script": "echo '1/0' | bc",
+   "want": 0,
+   "programs": [
+    "bc"
+   ],
+   "says": "ivide by zero"
+  },
+  {
+   "id": "sed-program-on-stdin",
+   "judged": [
+    "sed"
+   ],
+   "tools": [
+    "sed"
+   ],
+   "script": "printf 'a\\n' > f; sed -f - f <<'X'\nq 3\nX",
+   "want": 3,
+   "programs": [
+    "sed"
+   ]
+  },
+  {
+   "id": "git-stdin-is-no-terminal",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "git init -q . 2>/dev/null; git config user.email a@b.c; git config user.name a; echo 'no diff' | git apply",
+   "want": 128,
+   "programs": [
+    "git"
+   ]
+  },
+  {
+   "id": "bash-unset-reaches-the-children",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "export SECRET=1 KEPT=2; unset SECRET; env sh -c 'echo ${SECRET-none} $KEPT'",
+   "want": 0,
+   "programs": [
+    "env"
+   ],
+   "stdout": "none 2\n"
+  },
+  {
+   "id": "bash-env-list-of-its-own",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "export SECRET=1; env -i PATH=$PATH A=b sh -c 'echo ${SECRET-none} $A'; env -u SECRET sh -c 'echo ${SECRET-none}'; ( unset SECRET; sh -c 'echo ${SECRET-none}' )",
+   "want": 0,
+   "programs": [
+    "env"
+   ],
+   "stdout": "none b\nnone\nnone\n"
+  },
+  {
+   "id": "python-env-list-of-its-own",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "export SECRET=1; python3 -c 'import subprocess; print(subprocess.run([\"sh\",\"-c\",\"echo ${SECRET-none} $A\"],env={\"A\":\"b\",\"PATH\":\"/usr/bin:/bin\"},capture_output=True,text=True).stdout,end=\"\")'",
+   "want": 0,
+   "programs": [
+    "python3"
+   ],
+   "stdout": "none b\n"
   }
  ]
 }

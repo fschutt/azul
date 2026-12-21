@@ -199,6 +199,12 @@
           "sha384": "19fa83fd813e65d11dfbde07a769050e9c2706b3f48071fa6e2f8995b9d8ed8ef89a4b81e0d872abb6994b050d9c9cd7",
           "upstream": null,
           "why": "touch -d @86400 on a host folder wrote the year 2446 (nanoseconds taken for seconds), and utimensat with a path changed the directory instead of the file. Both now set the file's times as given."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/child-env-list.patch",
+          "sha384": "77abfd3c6e4f50ad842b5f67eca1e5eb64d0a4a3d8626c426a491e85ccd68e9acb9166a9ac0176425a7a9d7909493de4",
+          "upstream": null,
+          "why": "A child got the environment of its parent with its own list added: a variable that a script had unset, a secret for one, came back in every program it started. The list that is given is the whole environment now; an empty list still keeps the old one."
         }
       ],
       "wasixcc": true,
