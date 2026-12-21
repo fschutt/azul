@@ -31,7 +31,7 @@
 //!   the moment before (or until the next look of an owner or a manager, when the program stopped there)
 //!   a removed device of an owner or a manager could still add an entry to a chain. The audit shows it.
 //! - The links it made end, the join codes it made are over. A device that joined with such a code
-//!   before is a device like any other: look at the list of the devices and remove it, too.
+//!   before is a device like any other: look at the list ([`Service::devices`]) and remove it, too.
 //!
 //! What stays open to it: the names of spaces and members, also of those that come later, because the
 //! key for names is one for the life of the account; how many spaces and members there are; and the URLs
@@ -104,7 +104,7 @@ pub mod versions;
 pub use folder::ServiceFolder;
 pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor};
 pub use log::{Line, Log};
-pub use service::{AccountInfo, Host, Invitation, MemberInfo, Service, JOIN_PREFIX};
+pub use service::{AccountInfo, DeviceInfo, Host, Invitation, MemberInfo, Service, JOIN_PREFIX};
 pub use space::{Role, Space, SpaceMember, Stamp};
 pub use uploads::UPLOAD_MAX;
 pub use util::Result;

@@ -12,7 +12,7 @@ use crate::{
     handles::{StorageSharedLink, StorageSpace, SyncClient},
     limits,
     seams::Seams,
-    types::{StorageAccountInfo, StorageInvitation, StorageInvitationVec, SyncError, SyncErrorKind},
+    types::{StorageAccountDevice, StorageAccountDeviceVec, StorageAccountInfo, StorageInvitation, StorageInvitationVec, SyncError, SyncErrorKind},
 };
 
 pub(crate) struct ClientInner {
@@ -172,6 +172,39 @@ impl SyncClient {
     pub fn remove_member(&self, name: AzString) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
         inner.service.remove_member(name.as_str()).map(strings).map_err(|e| of_service(&inner.service, e))
+    }
+
+    /// The devices of the account, the oldest first.
+    ///
+    /// # Errors
+    ///
+    /// What the service says.
+    pub fn devices(&self) -> Result<StorageAccountDeviceVec, SyncError> {
+        let inner = self.parts()?;
+        let devices = inner.service.devices().map_err(|e| of_service(&inner.service, e))?;
+        Ok(devices
+            .into_iter()
+            .map(|d| StorageAccountDevice {
+                id: AzString::from(d.id),
+                member: AzString::from(d.member),
+                joined: i64::try_from(d.joined).unwrap_or(i64::MAX),
+                this_device: d.own,
+            })
+            .collect::<Vec<_>>()
+            .into())
+    }
+
+    /// Takes one device out of the account, by its id (`StorageAccountDevice.id`): it is refused, the join
+    /// codes it made end, and every space it could read gets a new key. Answers as `remove_member`. An
+    /// owner removes any device, a member its own.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an id that is no device, `Denied` for a device this member may not remove.
+    pub fn remove_device(&self, id: AzString) -> Result<StringVec, SyncError> {
+        let inner = self.parts()?;
+        limits::text("the id of the device", id.as_str(), limits::PATH_BYTES_MAX)?;
+        inner.service.remove_device(id.as_str()).map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
     /// The join codes that nobody has used and that can still be used.

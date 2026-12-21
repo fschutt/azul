@@ -102,6 +102,8 @@ pub(crate) struct Member {
 pub(crate) struct Device {
     pub(crate) member: MemberId,
     pub(crate) keys: PublicKeys,
+    /// When it joined, by its own clock.
+    pub(crate) joined: u64,
     since: u64,
     removed: Option<u64>,
 }
@@ -220,7 +222,7 @@ impl People {
             head,
             last_at: body.at,
             members: BTreeMap::from([(member_id, Member { name: name.clone(), owner: true, since: 0, removed: None })]),
-            devices: BTreeMap::from([(device, Device { member: member_id, keys: keys.clone(), since: 0, removed: None })]),
+            devices: BTreeMap::from([(device, Device { member: member_id, keys: keys.clone(), joined: body.at, since: 0, removed: None })]),
             invites: BTreeMap::new(),
             spaces: BTreeMap::new(),
             tags: BTreeMap::new(),
@@ -387,7 +389,7 @@ impl People {
                 if self.members.get(&member).is_none_or(|m| m.removed.is_some()) || self.locked_by().is_some() {
                     return Err(denied("nobody joins as a removed member or during a lockdown"));
                 }
-                self.devices.insert(device, Device { member, keys: keys.clone(), since: seq, removed: None });
+                self.devices.insert(device, Device { member, keys: keys.clone(), joined: body.at, since: seq, removed: None });
                 let id = DeviceId::from_bytes(id16(key, invite)?);
                 if let Some(invite) = self.invites.get_mut(&id) {
                     invite.state = InviteState::Used;

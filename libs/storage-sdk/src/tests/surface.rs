@@ -10,7 +10,7 @@ use crate::{
     StorageFileVersionVec, StorageGetReport, StorageHeldConflictVec, StorageLink, StorageLinkAccess,
     StorageLinkOptions, StorageLinkVec, StorageListPage, StorageLog, StorageLogLineVec, StorageObjectInfo, StorageObjectInfoVec,
     StoragePutOptions, StorageRemoveReport, StorageRetryPolicy, StorageSharedLink,
-    StorageSpace, StorageSpaceMemberVec, StorageSpaceRole, StorageInvitationVec,
+    StorageSpace, StorageSpaceMemberVec, StorageSpaceRole, StorageAccountDeviceVec, StorageInvitationVec,
     StorageSyncConfig, StorageSyncEventResult, StorageSyncReport, StorageVerifyReport, SyncClient,
     SyncError, SyncFolder, SyncMode, SyncProblemVec, SyncResolution, SyncStatus,
 };
@@ -24,6 +24,8 @@ fn every_method_of_the_c_surface_has_its_type() {
     let _: fn(&SyncClient) -> Result<AzString, SyncError> = SyncClient::invite;
     let _: fn(&SyncClient, AzString) -> Result<AzString, SyncError> = SyncClient::invite_member;
     let _: fn(&SyncClient, AzString) -> Result<StringVec, SyncError> = SyncClient::remove_member;
+    let _: fn(&SyncClient) -> Result<StorageAccountDeviceVec, SyncError> = SyncClient::devices;
+    let _: fn(&SyncClient, AzString) -> Result<StringVec, SyncError> = SyncClient::remove_device;
     let _: fn(&SyncClient) -> Result<StorageInvitationVec, SyncError> = SyncClient::invitations;
     let _: fn(&SyncClient, AzString) -> Result<StringVec, SyncError> = SyncClient::withdraw_invitation;
     let _: fn(&SyncClient) -> Result<AzString, SyncError> = SyncClient::create_recovery_code;

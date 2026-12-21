@@ -98,6 +98,12 @@ class StorageSpaceMember
   field name string
   field role StorageSpaceRole
 
+class StorageAccountDevice
+  field id string
+  field member string
+  field joined i64
+  field this_device bool
+
 class StorageInvitation
   field id string
   field member string
@@ -284,6 +290,8 @@ class SyncClient
   method invite() -> string!
   method invite_member(name: string) -> string!
   method remove_member(name: string) -> strings!
+  method devices() -> list StorageAccountDevice!
+  method remove_device(id: string) -> strings!
   method invitations() -> list StorageInvitation!
   method withdraw_invitation(id: string) -> strings!
   method info() -> StorageAccountInfo!

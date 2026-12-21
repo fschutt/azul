@@ -193,6 +193,24 @@ fn a_lockdown_stops_the_other_devices_until_the_code_cancels_it() {
 }
 
 #[test]
+fn a_lost_device_is_taken_out_and_the_others_go_on() {
+    let root = TempDir::new("sdk-devices");
+    let me = owner(root.path());
+    let space = me.create_space(az("docs")).unwrap();
+    let phone = join(root.path(), "phone", &me.invite().unwrap());
+    let there = phone.open_space(az("docs")).unwrap();
+    put(&there, "a.txt", "one");
+    let devices = me.devices().unwrap();
+    assert_eq!(devices.as_ref().iter().map(|d| (d.member.as_str(), d.this_device)).filter(|d| d.1).count(), 1);
+    let lost = devices.as_ref().iter().find(|d| !d.this_device).unwrap().id.clone();
+    assert_eq!(kind(me.remove_device(az(&"0".repeat(32)))), SyncErrorKind::NotFound);
+    assert_eq!(me.remove_device(lost).unwrap().as_ref().len(), 0);
+    assert_eq!(me.devices().unwrap().as_ref().len(), 1);
+    assert_eq!(kind(get(&there, "a.txt")), SyncErrorKind::SignInAgain);
+    assert_eq!(get(&space, "a.txt").unwrap(), "one");
+}
+
+#[test]
 fn a_join_code_is_listed_and_taken_back() {
     let root = TempDir::new("sdk-invitations");
     let me = owner(root.path());

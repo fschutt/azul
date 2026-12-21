@@ -674,6 +674,26 @@ impl_vec_clone!(StorageSpaceMember, StorageSpaceMemberVec, StorageSpaceMemberVec
 impl_vec_partialeq!(StorageSpaceMember, StorageSpaceMemberVec);
 impl_option!(StorageSpaceMember, OptionStorageSpaceMember, copy = false, [Debug, Clone, PartialEq]);
 
+/// A device of the account.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageAccountDevice {
+    /// The id, for `SyncClient.remove_device`.
+    pub id: AzString,
+    /// The member it belongs to.
+    pub member: AzString,
+    /// When it joined, Unix seconds.
+    pub joined: i64,
+    /// Whether it is the device that asks.
+    pub this_device: bool,
+}
+
+impl_vec!(StorageAccountDevice, StorageAccountDeviceVec, StorageAccountDeviceVecDestructor, StorageAccountDeviceVecDestructorType, StorageAccountDeviceVecSlice, OptionStorageAccountDevice);
+impl_vec_debug!(StorageAccountDevice, StorageAccountDeviceVec);
+impl_vec_clone!(StorageAccountDevice, StorageAccountDeviceVec, StorageAccountDeviceVecDestructor);
+impl_vec_partialeq!(StorageAccountDevice, StorageAccountDeviceVec);
+impl_option!(StorageAccountDevice, OptionStorageAccountDevice, copy = false, [Debug, Clone, PartialEq]);
+
 /// A join code that nobody has used yet. The code itself is in no list.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1086,6 +1106,7 @@ impl_result!(StorageFileVersionVec, SyncError, ResultStorageFileVersionVecSyncEr
 impl_result!(StorageLink, SyncError, ResultStorageLinkSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageLinkVec, SyncError, ResultStorageLinkVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageSpaceMemberVec, SyncError, ResultStorageSpaceMemberVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageAccountDeviceVec, SyncError, ResultStorageAccountDeviceVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageInvitationVec, SyncError, ResultStorageInvitationVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageLogLineVec, SyncError, ResultStorageLogLineVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageAccountInfo, SyncError, ResultStorageAccountInfoSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);

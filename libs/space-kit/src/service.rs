@@ -128,6 +128,19 @@ pub struct MemberInfo {
     pub devices: Vec<String>,
 }
 
+/// A device of the account that was not removed, as an app lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// Its id, for [`Service::remove_device`].
+    pub id: String,
+    /// The name of the member it belongs to.
+    pub member: String,
+    /// When it joined, in seconds since 1970.
+    pub joined: u64,
+    /// Whether it is the device that asks.
+    pub own: bool,
+}
+
 /// A join code that nobody has used yet, as an app lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invitation {
@@ -517,6 +530,30 @@ impl Service {
             return Err(conflict(format!("the name \"{name}\"")));
         }
         self.inner.invite(MemberId::from_bytes(random::<16>()?), Some(name), BTreeMap::new())
+    }
+
+    /// The devices of the account that were not removed, the oldest first.
+    ///
+    /// # Errors
+    ///
+    /// What the drive says.
+    pub fn devices(&self) -> Result<Vec<DeviceInfo>> {
+        let people = self.inner.people()?;
+        let mut out = people
+            .devices
+            .iter()
+            .filter(|(id, _)| !people.is_removed(id))
+            .map(|(id, d)| {
+                Ok(DeviceInfo {
+                    id: hex(id.as_bytes()),
+                    member: self.inner.name_of(&people, &d.member)?,
+                    joined: d.joined,
+                    own: *id == self.inner.device_id(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        out.sort_by(|a, b| (a.joined, &a.id).cmp(&(b.joined, &b.id)));
+        Ok(out)
     }
 
     /// The join codes that can still be used.

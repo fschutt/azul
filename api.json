@@ -246463,6 +246463,219 @@
                             "returns": null
                         },
                         "repr": "C"
+                    },
+                    "StorageAccountDeviceVec": {
+                        "external": "azul_storage_sdk::types::StorageAccountDeviceVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageAccountDevice",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "StorageAccountDeviceVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `StorageAccountDeviceVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "StorageAccountDeviceVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `StorageAccountDeviceVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageAccountDeviceVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_account_device_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_account_device_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "storage_account_device_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `StorageAccountDeviceVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "StorageAccountDevice"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageAccountDeviceVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `StorageAccountDeviceVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const StorageAccountDevice"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageAccountDeviceVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionStorageAccountDevice"
+                                },
+                                "fn_body": "storage_account_device_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `StorageAccountDeviceVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageAccountDeviceVecSlice"
+                                },
+                                "fn_body": "storage_account_device_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageAccountDeviceVecSlice"
+                                },
+                                "fn_body": "storage_account_device_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "StorageAccountDeviceVecDestructor": {
+                        "external": "azul_storage_sdk::types::StorageAccountDeviceVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "StorageAccountDeviceVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "StorageAccountDeviceVecDestructorType": {
+                        "external": "azul_storage_sdk::types::StorageAccountDeviceVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "StorageAccountDeviceVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        },
+                        "repr": "C"
                     }
                 }
             },
@@ -258865,6 +259078,30 @@
                             }
                         ],
                         "repr": "C, u8"
+                    },
+                    "OptionStorageAccountDevice": {
+                        "external": "azul_storage_sdk::types::OptionStorageAccountDevice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "StorageAccountDevice",
+                                    "doc": [
+                                        "Some value of type StorageAccountDevice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
                     }
                 }
             },
@@ -262844,6 +263081,24 @@
                             {
                                 "Ok": {
                                     "type": "StorageInvitationVec"
+                                },
+                                "Err": {
+                                    "type": "SyncError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultStorageAccountDeviceVecSyncError": {
+                        "external": "azul_storage_sdk::types::ResultStorageAccountDeviceVecSyncError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "StorageAccountDeviceVec"
                                 },
                                 "Err": {
                                     "type": "SyncError"
@@ -304609,6 +304864,47 @@
                                     "type": "ResultStringVecSyncError"
                                 },
                                 "fn_body": "object.remove_member(name).into()"
+                            },
+                            "devices": {
+                                "doc": [
+                                    "The devices of the account, the oldest first.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "What the service says."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageAccountDeviceVecSyncError"
+                                },
+                                "fn_body": "object.devices().into()"
+                            },
+                            "remove_device": {
+                                "doc": [
+                                    "Takes one device out of the account, by its id (`StorageAccountDevice.id`): it is refused, the join",
+                                    "codes it made end, and every space it could read gets a new key. Answers as `remove_member`. An",
+                                    "owner removes any device, a member its own.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for an id that is no device, `Denied` for a device this member may not remove."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStringVecSyncError"
+                                },
+                                "fn_body": "object.remove_device(id).into()"
                             }
                         },
                         "repr": "C"
@@ -306984,6 +307280,72 @@
                             {
                                 "ptr": {
                                     "type": "StorageInvitation",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageAccountDevice": {
+                        "doc": [
+                            "A device of the account."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageAccountDevice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The id, for `SyncClient.remove_device`."
+                                    ]
+                                },
+                                "member": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The member it belongs to."
+                                    ]
+                                },
+                                "joined": {
+                                    "type": "i64",
+                                    "doc": [
+                                        "When it joined, Unix seconds."
+                                    ]
+                                },
+                                "this_device": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether it is the device that asks."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageAccountDeviceVecSlice": {
+                        "external": "azul_storage_sdk::types::StorageAccountDeviceVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageAccountDevice",
                                     "ref_kind": "constptr",
                                     "doc": [
                                         "Pointer to the slice data"

@@ -158,7 +158,10 @@ fn a_code_ends_with_the_device_that_made_it_and_its_keys_open_nothing_new() {
     let listed = owner.invitations().unwrap();
     let device = phone.info().unwrap().device;
     assert_eq!((listed.len(), &listed[0].member, &listed[0].by, &listed[0].device), (1, &"owner".into(), &"owner".into(), &device));
+    let all = owner.devices().unwrap();
+    assert_eq!(all.iter().filter(|d| !d.own).map(|d| (&d.id, d.member.as_str())).collect::<Vec<_>>(), [(&device, "owner")]);
     owner.remove_device(&device).unwrap();
+    assert_eq!(owner.devices().unwrap().len(), 1);
     assert!(owner.invitations().unwrap().is_empty());
     assert!(list_all(&ServiceFolder::new(dir.path()), "people/i/").unwrap().is_empty(), "its package is gone");
     denied(Computer::new(dir.path(), "thief").join(&code));

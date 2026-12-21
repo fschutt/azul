@@ -86,6 +86,8 @@ mod stub {
         pub fn invite(&self) -> Result<AzString, SyncError> { no_engine() }
         pub fn invite_member(&self, _name: AzString) -> Result<AzString, SyncError> { no_engine() }
         pub fn remove_member(&self, _name: AzString) -> Result<StringVec, SyncError> { no_engine() }
+        pub fn devices(&self) -> Result<StorageAccountDeviceVec, SyncError> { no_engine() }
+        pub fn remove_device(&self, _id: AzString) -> Result<StringVec, SyncError> { no_engine() }
         pub fn invitations(&self) -> Result<StorageInvitationVec, SyncError> { no_engine() }
         pub fn withdraw_invitation(&self, _id: AzString) -> Result<StringVec, SyncError> { no_engine() }
         pub fn create_recovery_code(&self) -> Result<AzString, SyncError> { no_engine() }
