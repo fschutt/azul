@@ -3876,7 +3876,9 @@ mod autotest_generated {
                 },
                 _ => None,
             });
-            assert_eq!((width, height), (Some(super::CONTROL_CELL_PX), Some(32.0)), "every control is a third of the control area");
+            // a CSS length keeps three decimals: 33.333 for a third of 100
+            assert!(width.is_some_and(|w| (w - super::CONTROL_CELL_PX).abs() < 0.001), "every control is a third of the control area: {width:?}");
+            assert_eq!(height, Some(32.0), "every control is as tall as the bar");
         }
         assert_eq!(
             super::glyph_drawn_by_view(&kids[1].children.as_ref()[0], WindowFrame::Normal).as_deref(),

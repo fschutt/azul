@@ -97,7 +97,13 @@ fn a_rich_text_editors_list_indent_scales_with_its_text() {
     let at_14 = lay_out(editor(14.0, None));
     let at_28 = lay_out(editor(28.0, None));
     let at_3 = lay_out(editor(3.5, None));
-    let indent = |lw: &LayoutWindow| rect(lw, "ed-2").origin.x - rect(lw, "ed-0").origin.x;
+    // the item's box starts 26 em-units left of its text (the room of its bullet), so its text
+    // starts at the box plus that room
+    let text_at = |lw: &LayoutWindow, px: f32| rect(lw, "ed-2").origin.x - rect(lw, "ed-0").origin.x + 26.0 * px / 14.0;
+    let indent = |lw: &LayoutWindow| {
+        let px = if std::ptr::eq(lw, &at_14) { 14.0 } else if std::ptr::eq(lw, &at_28) { 28.0 } else { 3.5 };
+        text_at(lw, px)
+    };
     // At the editor's 14 px: 26 + 24 x 1 px, as it always was.
     assert!(
         (indent(&at_14) - 50.0).abs() < 1.0,

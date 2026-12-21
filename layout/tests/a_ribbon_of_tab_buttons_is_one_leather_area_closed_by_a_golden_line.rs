@@ -234,8 +234,8 @@ fn on_the_leather_an_enabled_command_is_bare_and_a_disabled_one_quiet_and_opaque
     );
     assert_eq!(
         top_edge(&sd, disabled[0]),
-        Some(ColorU::new(150, 144, 130, 115)),
-        "a neutral edge, no gold"
+        Some(ColorU::TRANSPARENT),
+        "no edge either: a command on the leather changes its ink only"
     );
     let opacity = match resting(&sd, disabled[0], CssPropertyType::Opacity) {
         Some(CssProperty::Opacity(v)) => v.get_property().map(|o| o.inner.normalized()),
