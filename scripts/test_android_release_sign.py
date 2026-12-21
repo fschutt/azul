@@ -271,10 +271,15 @@ class Key(unittest.TestCase):
 
     def test_a_lost_certificate_is_not_made_again(self):
         self.run_it("create", self.cert)
+        self.pin()
         self.cert.unlink()
-        with self.assertRaisesRegex(rs.SignError, "put the certificate back"):
-            self.run_it("create", self.cert)
-        self.assertFalse(self.cert.exists())
+        # the way out by deleting the key is named only as long as no pin says that the key is in use
+        for pinned in (True, False):
+            with self.assertRaisesRegex(rs.SignError, "put the certificate back") as said:
+                self.run_it("create", self.cert)
+            self.assertEqual("delete" in str(said.exception), not pinned)
+            self.assertTrue((self.d / "item").exists() and not self.cert.exists())
+            rs.PIN.unlink(missing_ok=True)
 
     def test_another_certificate_of_the_same_key_is_refused_once_the_first_is_named(self):
         self.run_it("create", self.cert)

@@ -112,9 +112,10 @@ def create(cert_path):
             check_pin(cert_path)
             check_stored_key(cert_path)
             return "the key was in the keychain already"
+        # a pinned key is in use or about to be: nobody is told how to delete it
+        way_out = "" if pinned() else f". Only if nothing was ever signed with this key, delete {ITEM} in Keychain Access and run this again"
         raise SignError(f"the keychain has {ITEM} already, but {cert_path} is missing: put the certificate back (from the repo, the backup or "
-                        "a published APK). A new one, or a second key, would lock every installed app out of updates. Only if nothing was ever "
-                        f"signed with this key, delete {ITEM} in Keychain Access and run this again")
+                        f"a published APK). A new one, or a second key, would lock every installed app out of updates{way_out}")
     if pinned():
         raise SignError(f"the release key was made already ({PIN.name} names its certificate), but this keychain does not have it: put the backup "
                         "of the key back. A second key would lock every installed app out of updates")
