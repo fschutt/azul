@@ -160,7 +160,7 @@ examples/cpp/hello-world
 examples/rust/target/
 examples/python/azul.so
 examples/python/_azul.cpython-*
-examples/python/__pycache__/
+__pycache__/
 # PHP
 examples/php/Azul.php
 # Lua
