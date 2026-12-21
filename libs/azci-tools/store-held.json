@@ -1642,6 +1642,27 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "32be9a5c5e88706f0627dad40a6cea9fdc21a11d5ac6d20979e4035955360856",
+    "host": "vps2",
+    "ingest_sha256": "e56fa60dd0e7830dcbba88b146c94c80afb9c9fab72c2619042d7780429e9a82",
+    "job": "TOOLS_FAN5"
+   },
+   "digest": "sha384:4519b26ad69975cb7200d506a36d130d01a5cdfc1a897bb8922065236114beb45fc5b022d68cbf93c442aba46197500e",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "createrepo-c",
+    "0.1.0",
+    "wasm32-wasix"
+   ],
+   "label": "createrepo-c 0.1.0",
+   "size": 1349515,
+   "stored": 343986,
+   "target": "wasm32-wasix"
+  },
+  {
    "digest": "sha384:1763962c7c757a425c51e68338a322c54ff6b5cd53a1a17bc23aa2b8e00d0f92899748f663bb5cbebe3d91d9035638d5",
    "encoding": "zstd",
    "key": [
@@ -1768,6 +1789,27 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "4c749d9ae97f1e8743a957f318932b8d6d3b92199e0b27fda24e053beb8532bc",
+    "host": "vps1",
+    "ingest_sha256": "e4653605e1fb7f60465eae4be4bf09f28b83ec68ecf98bd8b5328e4bc4937b57",
+    "job": "TOOLS_V1"
+   },
+   "digest": "sha384:b6492aa7b21307a8aeb9c9668046449902c0260f631c41da607ae1704ed5d8e213f26c567b670df50299efddaa6d1db1",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "gpg-sign",
+    "0.1.0",
+    "wasm32-wasix"
+   ],
+   "label": "gpg-sign 0.1.0",
+   "size": 3011166,
+   "stored": 577495,
+   "target": "wasm32-wasix"
+  },
+  {
    "digest": "sha384:0eaf2f8f439023219891de8369f3f82e46a40de002a435c43f763091f6ade5e4a548c37935671a07a0a7291f4205ccb7",
    "encoding": "zstd",
    "key": [
@@ -1821,6 +1863,69 @@
    "label": "lua 5.1.9",
    "size": 967178,
    "stored": 296617,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "7f58339db4ec51e12497a9d63a765e27295509ee8d5e9a500f79f989a67da7d8",
+    "host": "vps2",
+    "ingest_sha256": "b2e749b19b146fb15c0eaf357bd49b89968e8a81aaed4632cbd2d336b7a97a71",
+    "job": "TOOLS_FAN4"
+   },
+   "digest": "sha384:424bd57a6489ce5b4f191e99a776423e8c9a33ac1985926e63ea83dd66fdc8392a1157e902c30ec92a1bd25091435530",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "lua5.4",
+    "5.4.9",
+    "wasm32-wasix"
+   ],
+   "label": "lua5.4 5.4.9",
+   "size": 409702,
+   "stored": 138942,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "8770d3404df176b7ff13e9accef737b102499f717558758b68c00139d9f2895c",
+    "host": "vps2",
+    "ingest_sha256": "e56fa60dd0e7830dcbba88b146c94c80afb9c9fab72c2619042d7780429e9a82",
+    "job": "TOOLS_FAN5"
+   },
+   "digest": "sha384:4c9b7a61147fa62ed7bcb699fd836da5c8411edb482ad6a2bea5993d2b7fb48b4d05f2513dc337bd7e30d75345cea23d",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "luac5.4",
+    "5.4.9",
+    "wasm32-wasix"
+   ],
+   "label": "luac5.4 5.4.9",
+   "size": 283331,
+   "stored": 91981,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "a7a4fb90f8cd0f96dff3a03ad856ad1a5375a2d4f1ba2bfcab9bf99917c10a0a",
+    "host": "vps1",
+    "ingest_sha256": "e4653605e1fb7f60465eae4be4bf09f28b83ec68ecf98bd8b5328e4bc4937b57",
+    "job": "TOOLS_V1"
+   },
+   "digest": "sha384:2e91f6940cf85cd030cd27556f5c12faf5ed56c32b998b2c2501d24bf5e183d05e6bfae8d46be9feae40b875ef001615",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "luajit-syntax",
+    "0.1.0",
+    "wasm32-wasix"
+   ],
+   "label": "luajit-syntax 0.1.0",
+   "size": 370004,
+   "stored": 83957,
    "target": "wasm32-wasix"
   },
   {
@@ -2146,6 +2251,34 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "51bdcb66df54fefb5dd5fe19a4601aca2ffa900c17bd2018dfb66492d008d79d",
+    "host": "vps2",
+    "ingest_sha256": "b2e749b19b146fb15c0eaf357bd49b89968e8a81aaed4632cbd2d336b7a97a71",
+    "job": "TOOLS_FAN4"
+   },
+   "digest": "sha384:99f5314da4ec8bdb988aed2cf99ac61de284122e420ed41e6a8b439c6fb68bf5efe99b7e32858a4fea32775f4949a1a0",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-bash",
+    "1.0.25",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-bash 1.0.25",
+   "size": 1918743,
+   "stored": 583140,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "21795b8bd1735e408b38aea21df20b66c03385b1",
+    "file_sha256": "a9f70d5e3862422d9ffc249c128cdf9a8df56b98219437100001c3a99fc84ad9",
+    "host": "vps2",
+    "ingest_sha256": "29e81b46ab0c990b9a802d305b4aa895397845f68a35ebabc42c00560f09f026",
+    "job": "GNU1"
+   },
    "digest": "sha384:b1fbed31dd10b87e3e0c325615fde28e013257043bf6f14d2d4e105aa2f416b859cddfdb74c1eed5c56047258a9b409d",
    "encoding": "zstd",
    "key": [
@@ -2174,6 +2307,34 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "df5c4151f0d6d3f486686ce4aa7617ddbb2bf20b",
+    "file_sha256": "0574c472da8055bb427614d3611103104e1d48528232b9efe02e8ec51f73a4f8",
+    "host": "vps2",
+    "ingest_sha256": "caaf32fac0a8dc6e486ff4b47ec08e1dbab4e930cbc01baabdad92272c7e20a5",
+    "job": "TOOLS_FAN7"
+   },
+   "digest": "sha384:69cb9844afde148943ebf44e30d13914c5a51ae062d66b66bdeda00778cb0766d246b04bfaf74b609e3b14b6afebc7b6",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-coreutils",
+    "9.12",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-coreutils 9.12",
+   "size": 57420828,
+   "stored": 1743214,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "21795b8bd1735e408b38aea21df20b66c03385b1",
+    "file_sha256": "942885fab33cc64d9ed8c9b453e21a489231c31a2188545f5ad56fc91cca94cd",
+    "host": "vps2",
+    "ingest_sha256": "7ca3a6f4f0bdb9951d602d4ba4d33e459a4e23f715b02aa35b8dbbd5b425a92c",
+    "job": "GNU4"
+   },
    "digest": "sha384:e26c6cecb091d9173b2c0f77a042d000ec50a3636ed229604218c65c41d0218864b1f68492c13f53fab1462ca0c18434",
    "encoding": "zstd",
    "key": [
@@ -2188,6 +2349,13 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "21795b8bd1735e408b38aea21df20b66c03385b1",
+    "file_sha256": "06b2574cba3b1c38015053999e5575bff2946ade06e93b277c8cf4168703b260",
+    "host": "vps2",
+    "ingest_sha256": "d444693d8b365ed14ecd77e2581d931023abbc7dd6515dd427676b31ff1db452",
+    "job": "SH4"
+   },
    "digest": "sha384:a7215dbf642c158a8d26c7d12dad0a2984b50fba3d73d6506027872f62720b16449fc367ddca2641c714c22735bf985f",
    "encoding": "zstd",
    "key": [
@@ -2199,6 +2367,27 @@
    "label": "wasix-dash 0.5.13.6",
    "size": 780061,
    "stored": 113148,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "d1051950a602dbd436ad7c74dfe43b948113588d10190fdeb7f1554911455ff7",
+    "host": "vps2",
+    "ingest_sha256": "b2e749b19b146fb15c0eaf357bd49b89968e8a81aaed4632cbd2d336b7a97a71",
+    "job": "TOOLS_FAN4"
+   },
+   "digest": "sha384:a8b5063442f6bcc9292c1692056b0cb2e574cc3ce54bf6c7083afc95e2a97b3b80852e0bb61d0a1db1656d8fb7c56088",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-diffutils",
+    "3.12",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-diffutils 3.12",
+   "size": 2156337,
+   "stored": 207463,
    "target": "wasm32-wasix"
   },
   {
@@ -2216,6 +2405,13 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "21795b8bd1735e408b38aea21df20b66c03385b1",
+    "file_sha256": "3a01c6c76a6d49a21ad3bc9155ee234cb2fc2b17b0656aac50c208822a1f7923",
+    "host": "vps2",
+    "ingest_sha256": "1bf5ec94192aea59fe80a77b1c9953efaa8c3b79b36c2323f3925b7469954e15",
+    "job": "SH3"
+   },
    "digest": "sha384:e5763bd411bf0eec16080b438e0dfc709d6284f252c0dabef3e62b947b36c0f53388225df5a46d29a8a1d314bdfd8c19",
    "encoding": "zstd",
    "key": [
@@ -2244,6 +2440,13 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "21795b8bd1735e408b38aea21df20b66c03385b1",
+    "file_sha256": "ea0f97674e53ddb679846ba64a0c8df5622ce66a46cc485850d29c00e08730fa",
+    "host": "vps2",
+    "ingest_sha256": "b1d9297bf325d2a72981caa89fc521ce6a7939d3e6e67189beaa940e07298b6f",
+    "job": "XML1"
+   },
    "digest": "sha384:2fa6faa22a48bfedce7ca4e28d5a61e5a3ee363cf6be2b468f78e6f049e3683c10e9f342e492c32e97a356fd0ed334f5",
    "encoding": "zstd",
    "key": [
@@ -2258,6 +2461,13 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "21795b8bd1735e408b38aea21df20b66c03385b1",
+    "file_sha256": "5b945a2637a808ad75c9eb171c7742687938a7df74cbf79ffd3566fbf53a4b50",
+    "host": "vps2",
+    "ingest_sha256": "40dfbc5193889abc050c23468f7e5889fe3c0a5a15234e6979365f43713ffdf1",
+    "job": "ASM2"
+   },
    "digest": "sha384:2a61ba807ed4400f1c7109e6079f9b40430febc4e856b6d1d4ea4bd3198baeacdc10240f48004752627ffaa0284ebfc1",
    "encoding": "zstd",
    "key": [
@@ -2286,6 +2496,13 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "21795b8bd1735e408b38aea21df20b66c03385b1",
+    "file_sha256": "dd7172f08924918db5918fd9bb1b323c8e2c444c253d2ef3b81c7acdb870d7d5",
+    "host": "vps2",
+    "ingest_sha256": "40dfbc5193889abc050c23468f7e5889fe3c0a5a15234e6979365f43713ffdf1",
+    "job": "ASM2"
+   },
    "digest": "sha384:a41beb06d9e40190f87ca573004c7e0acf1cad9da9a76261dc4e296b132de43c1305c3cca97631dffbe1f8223a3db8a7",
    "encoding": "zstd",
    "key": [
@@ -2300,6 +2517,27 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "df5c4151f0d6d3f486686ce4aa7617ddbb2bf20b",
+    "file_sha256": "4f3f798a83c73cd4f301c7597a2c91ccf24ecd090a933ef748c71b1872a7fadf",
+    "host": "vps2",
+    "ingest_sha256": "af01432b8e6c560adfed7190a1414ed5aeb92c2ce7c3573d337cc1af56819813",
+    "job": "TOOLS_FAN8"
+   },
+   "digest": "sha384:8397680c19fe24044fd26ce14418dbcb14b777639a4b75a09a9fe9ba21c24d968e818bd6b6d38ed9bf24518270bc9d99",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-ruff",
+    "0.17.5",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-ruff 0.17.5",
+   "size": 23389135,
+   "stored": 4626651,
+   "target": "wasm32-wasix"
+  },
+  {
    "digest": "sha384:54bc3e9de52d18243d40c7015366836f9121b9c73edd60ced47c7a0247efdd31670ee07e9272f4186b73e1289fc3d6fd",
    "encoding": "zstd",
    "key": [
@@ -2311,6 +2549,111 @@
    "label": "wasix-stylua 2.6.0",
    "size": 5576033,
    "stored": 1022003,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "fd066883049f4707a30cf15fc066557c914e904c31656a7d24c9450711526306",
+    "host": "vps2",
+    "ingest_sha256": "706f5f3bf08035d5f446f26a31a3481a0fbe72f3e1af8333a879efece3b47dd1",
+    "job": "TOOLS_FAN6"
+   },
+   "digest": "sha384:cba6c00b468702298742ef76a8c9982d19a85dab7ea31ad72ad38f21664479289cb71b00a728961e4108324604ee3594",
+   "encoding": "identity",
+   "key": [
+    "tools",
+    "wasix-sysroot-azlin1",
+    "2026-10-02.1-azlin1",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-sysroot-azlin1 2026-10-02.1-azlin1",
+   "size": 30156800,
+   "stored": 30156800,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "bc06e4b3d3f05159d1d3eb43b4032206fc5ef2721184f5632f28cd68e4723840",
+    "host": "vps2",
+    "ingest_sha256": "706f5f3bf08035d5f446f26a31a3481a0fbe72f3e1af8333a879efece3b47dd1",
+    "job": "TOOLS_FAN6"
+   },
+   "digest": "sha384:f800c57208fd4d37d8db698f4f1993349d74d8251ae6af7b19e70d9ce3b9b8328942d74822901513786c998e40183d17",
+   "encoding": "identity",
+   "key": [
+    "tools",
+    "wasix-sysroot-azlin2",
+    "2026-10-02.1-azlin2",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-sysroot-azlin2 2026-10-02.1-azlin2",
+   "size": 30177280,
+   "stored": 30177280,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "c6d2e2240f3ac0dc6e08ccafd2ad5e1ec19bad9cd5fd54a7e4fd63a9a0414451",
+    "host": "vps2",
+    "ingest_sha256": "e56fa60dd0e7830dcbba88b146c94c80afb9c9fab72c2619042d7780429e9a82",
+    "job": "TOOLS_FAN5"
+   },
+   "digest": "sha384:57d354c9be65c06437d0ed56faaeac6f02f2a179898c68b208f14e0f9d6ef963ab85d4dcaa97f16adec1b750a577d69f",
+   "encoding": "identity",
+   "key": [
+    "tools",
+    "wasix-sysroot-azlin3",
+    "2026-10-02.1-azlin3",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-sysroot-azlin3 2026-10-02.1-azlin3",
+   "size": 30177280,
+   "stored": 30177280,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "f1ec283d85f427fc28ea310d31ec81a07ea4a4adecc3e60a73df10f97690b03f",
+    "host": "vps2",
+    "ingest_sha256": "706f5f3bf08035d5f446f26a31a3481a0fbe72f3e1af8333a879efece3b47dd1",
+    "job": "TOOLS_FAN6"
+   },
+   "digest": "sha384:367d946ee761b3f1ed7b6184cca5a4699d6ce59afbcd4367a06615844b7ad6b6b5f21d00dbb2c76c0a81a8b86bc205cb",
+   "encoding": "identity",
+   "key": [
+    "tools",
+    "wasix-sysroot-azlin4",
+    "2026-10-02.1-azlin4",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-sysroot-azlin4 2026-10-02.1-azlin4",
+   "size": 30177280,
+   "stored": 30177280,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "4f58829f6c5811b7d3113724e50c8c81a1d8622a754cc7aa0a1582ae402f6824",
+    "host": "vps2",
+    "ingest_sha256": "706f5f3bf08035d5f446f26a31a3481a0fbe72f3e1af8333a879efece3b47dd1",
+    "job": "TOOLS_FAN6"
+   },
+   "digest": "sha384:f3249018a64018f90a9149ac669e8e21eabf31957252b4cee60b50296bef34a65b3adca3f9b8f1e606c1094b792368a8",
+   "encoding": "identity",
+   "key": [
+    "tools",
+    "wasix-sysroot-azlin7",
+    "2026-10-02.1-azlin7",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-sysroot-azlin7 2026-10-02.1-azlin7",
+   "size": 30187520,
+   "stored": 30187520,
    "target": "wasm32-wasix"
   },
   {
@@ -2339,6 +2682,27 @@
    "label": "wasix-typos 1.52.2",
    "size": 17579729,
    "stored": 3917974,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "a661d99259ba51515c0ce7ef957c141c8b49acd8",
+    "file_sha256": "a77ec409d43977bf2e549e9972cb86f5b0682597671a483392ad6fcc9f671d26",
+    "host": "vps2",
+    "ingest_sha256": "b2e749b19b146fb15c0eaf357bd49b89968e8a81aaed4632cbd2d336b7a97a71",
+    "job": "TOOLS_FAN4"
+   },
+   "digest": "sha384:010953710e4aae4881cc3aec42243b5ba0b546644da3d28bb732ca31fd8dde749edf84f2798e2bffd833ef92e6b78d7d",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-valkey",
+    "9.2.1",
+    "wasm32-wasix"
+   ],
+   "label": "wasix-valkey 9.2.1",
+   "size": 4646997,
+   "stored": 1111672,
    "target": "wasm32-wasix"
   },
   {
@@ -2517,7 +2881,7 @@
    "target": "wasm32-wasix"
   }
  ],
- "plain_bytes": 2999128771,
- "stored_bytes": 771136966,
+ "plain_bytes": 3369153747,
+ "stored_bytes": 957248696,
  "upload_run": "local:RSTOOLS3"
 }
