@@ -104,13 +104,19 @@ fn is_https(value: &str) -> bool {
     value.strip_prefix("https://").is_some_and(|rest| rest.contains('.') && !rest.contains(|c: char| c.is_whitespace() || "\"'<>".contains(c)))
 }
 
+/// Whether `part` of an address is a host that nobody can have, with or without a port and a name in front (`www.example.com:443`).
+fn is_example_host(part: &str) -> bool {
+    let host = part.split(':').next().unwrap_or(part);
+    host.ends_with(".invalid") || EXAMPLE_HOSTS.iter().any(|h| host.strip_suffix(h).is_some_and(|front| front.is_empty() || front.ends_with('.')))
+}
+
 /// Whether `value` stands for a value that nobody has written yet: a word of [`PLACEHOLDERS`], a word of `X` only (`XX`), five `X` in a
 /// row, a host that nobody can have (`.invalid`, `example.com`), or a telephone number of zeros after the country code.
 fn is_placeholder(value: &str) -> bool {
     let word = |w: &str| PLACEHOLDERS.contains(&w.to_lowercase().as_str()) || (w.len() > 1 && w.chars().all(|c| c == 'X'));
     value.contains("XXXXX")
         || value.split(|c: char| !c.is_alphanumeric()).any(word)
-        || value.to_ascii_lowercase().split(['@', '/']).any(|part| part.ends_with(".invalid") || EXAMPLE_HOSTS.contains(&part))
+        || value.to_ascii_lowercase().split(['@', '/']).any(is_example_host)
         || (is_phone(value) && value.chars().filter(char::is_ascii_digit).skip(3).all(|c| c == '0'))
 }
 
@@ -257,7 +263,10 @@ fn value_html(kind: Kind, value: &str) -> String {
             format!("tel:+{}", value.chars().filter(char::is_ascii_digit).collect::<String>())
         }
         // an address on this site is a link from its root, as on every page (the lint of `site_urls` refuses the full one)
-        Kind::Reach => site_relative(value).to_string(),
+        Kind::Reach => match site_relative(value) {
+            root if root.starts_with(['?', '#']) => format!("/{root}"),
+            address => address.to_string(),
+        },
     };
     format!("<a href=\"{}\">{}</a>", esc(&href), literal(value))
 }
