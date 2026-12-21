@@ -1,4 +1,5 @@
-//! What the app does to a pairing beside a pass: a file opened while another one is freed.
+//! What the app does to a pairing beside a pass: a file opened while another one is freed, a delete
+//! that keeps its bytes in the trash.
 
 use std::{
     fs,
@@ -12,6 +13,7 @@ use super::{AutoDownload, FileState, SyncSession, SyncSetup};
 use crate::{
     error::CloudResult,
     store::{Conditional, RemoteObject, RemoteStore},
+    sync::{local::path_of, trash},
     tests::fake_s3::S3Bucket,
 };
 
@@ -127,4 +129,42 @@ fn a_file_freed_while_another_one_is_opened_stays_on_the_drive() {
     );
     let back = opening.open("thesis.txt").unwrap();
     assert_eq!(fs::read(back).unwrap(), b"the only thesis");
+}
+
+/// "Delete from the drive" takes the whole selection when one file of it is in the cloud only. The
+/// files on this device were unlinked: one no pass had sent yet, and an edit no pass had sent, were
+/// gone for good. They go into the folder's trash, as every other delete of the sync does.
+#[test]
+fn a_delete_through_the_sync_keeps_this_devices_bytes_in_the_trash() {
+    let store = Arc::new(S3Bucket::new());
+    let folder = TempDir::new("azcloud-delete-trash");
+    let state = TempDir::new("azcloud-delete-trash-state");
+    let a = session(folder.path(), state.path(), "dev-a", store.clone());
+    fs::create_dir_all(folder.path().join("docs")).unwrap();
+    fs::write(folder.path().join("docs/plan.txt"), b"as synced").unwrap();
+    fs::write(folder.path().join("keep.txt"), b"keep").unwrap();
+    pass(&a);
+    fs::write(folder.path().join("docs/plan.txt"), b"edited since").unwrap();
+    fs::write(folder.path().join("draft.txt"), b"never sent").unwrap();
+
+    let keys = [
+        String::from("draft.txt"),
+        String::from("docs/"),
+        String::from("gone.txt"),
+    ];
+    a.delete(&keys).unwrap();
+    assert!(!folder.path().join("draft.txt").exists());
+    assert!(!folder.path().join("docs").exists(), "the folder goes too");
+    let trashed: Vec<String> = trash::trashed(folder.path(), state.path())
+        .into_iter()
+        .map(|t| t.key)
+        .collect();
+    assert_eq!(trashed, vec!["docs/plan.txt", "draft.txt"]);
+
+    pass(&a);
+    assert!(!drive_has(&store, "docs/plan.txt"), "the drive's copy goes");
+    trash::untrash(folder.path(), state.path(), "").unwrap();
+    let read = |key: &str| fs::read(path_of(folder.path(), key)).unwrap();
+    assert_eq!(read("draft.txt"), b"never sent");
+    assert_eq!(read("docs/plan.txt"), b"edited since");
 }
