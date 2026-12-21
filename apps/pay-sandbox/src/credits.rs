@@ -311,6 +311,7 @@ impl FakeCredits {
     }
 
     /// Whether the next refunds go out.
+    #[cfg(test)]
     pub fn refunds_go(&mut self, yes: bool) {
         self.refunds_fail = !yes;
     }
