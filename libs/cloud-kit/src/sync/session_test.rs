@@ -210,6 +210,51 @@ fn a_file_opened_during_a_pass_never_takes_a_newer_versions_place() {
     );
 }
 
+/// A file was away when a pass looked and came back while it ran. A film was opened meanwhile, so the pass
+/// looked into the sync record on disk again, and took the old entry of that file from it: the next pass
+/// found it here, unchanged, and gone on the drive, and put it into the trash.
+#[test]
+fn a_file_that_comes_back_during_a_pass_stays() {
+    let store = Arc::new(S3Bucket::new());
+    let other = TempDir::new("azcloud-comes-back-other");
+    let other_state = TempDir::new("azcloud-comes-back-other-state");
+    fs::write(other.path().join("film.bin"), b"the film").unwrap();
+    pass(&session(other.path(), other_state.path(), "dev-b", store.clone()));
+
+    let folder = TempDir::new("azcloud-comes-back");
+    let state = TempDir::new("azcloud-comes-back-state");
+    for i in 0..5 {
+        fs::write(folder.path().join(format!("n{i}.txt")), format!("note {i}")).unwrap();
+    }
+    let (doc, away) = (folder.path().join("doc.txt"), other_state.path().join("doc.txt"));
+    fs::write(&doc, b"the only text").unwrap();
+    let here = session(folder.path(), state.path(), "dev-a", store.clone());
+    pass(&here);
+    fs::rename(&doc, &away).unwrap();
+
+    let opening = session(folder.path(), state.path(), "dev-a", store.clone());
+    let (from, to) = (away.clone(), doc.clone());
+    let meanwhile: Box<dyn FnOnce() + Send> = Box::new(move || {
+        opening.open("film.bin").unwrap();
+        fs::rename(from, to).unwrap();
+    });
+    let once = Mutex::new(Some(meanwhile));
+    let passing = session(folder.path(), state.path(), "dev-a", store.clone()).with_points(
+        Arc::new(move |point: &str| {
+            if point == "after-scan" {
+                if let Some(meanwhile) = once.lock().unwrap().take() {
+                    meanwhile();
+                }
+            }
+        }),
+    );
+    pass(&passing);
+    pass(&here);
+    pass(&here);
+    assert_eq!(fs::read(&doc).unwrap(), b"the only text", "it is not in the trash");
+    assert_eq!(fs::read(folder.path().join("film.bin")).unwrap(), b"the film");
+}
+
 /// "Delete from the drive" takes the whole selection when one file of it is in the cloud only. The
 /// files on this device were unlinked: one no pass had sent yet, and an edit no pass had sent, were
 /// gone for good. They go into the folder's trash, as every other delete of the sync does.
