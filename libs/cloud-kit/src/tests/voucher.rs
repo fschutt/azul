@@ -243,19 +243,23 @@ fn a_lost_voucher_is_asked_again_whatever_size_the_dialog_shows_and_whatever_was
     let _ = ask("AZ-ONE", "100GB").expect("the drive").stored();
     let _ = ask("AZ-TWO", "1TB").expect("the other drive").stored();
     let sent = sent.lock().unwrap().clone();
-    assert_eq!(sent[2], sent[0], "the same request again");
-    assert_eq!(sent[3], sent[1], "and the second one's note was kept too");
+    assert_eq!(sent[2].2, sent[0].2, "the same request again, by its key");
+    assert_eq!(sent[3].2, sent[1].2, "and the second one's note was kept too");
+    let sizes: Vec<&str> = sent.iter().map(|(_, tier, _)| tier.as_str()).collect();
+    assert_eq!(sizes, ["1TB", "100GB", "100GB", "1TB"], "the size chosen is the size asked for");
     assert_ne!(sent[0].2, sent[1].2);
 }
 
 /// A note that a version before wrote (one for every voucher) still names its voucher's request.
 #[test]
 fn a_voucher_a_version_before_left_open_is_asked_again_with_its_key() {
-    let keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let keys = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
     let seen = keys.clone();
     let fake = Fake::new(move |call, _| {
         let key = header(call, azlin_contract::IDEMPOTENCY_HEADER).unwrap_or_default();
-        seen.lock().unwrap().push(key.to_string());
+        let body: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+        let tier = body["tier"].as_str().unwrap_or_default().to_string();
+        seen.lock().unwrap().push((key.to_string(), tier));
         Ok(json(201, &bundle("AKID1", "2026-10-08T21:15:00Z", "dt_f.1.bbb")))
     });
     let transport = Shared(fake);
@@ -264,11 +268,15 @@ fn a_voucher_a_version_before_left_open_is_asked_again_with_its_key() {
     let shared = super::keyring_holding(&dir, "dt_a.1.x");
     let hash = crate::period::voucher_note("AZ-ONE").replace("new-drive-", "");
     let scope = azlin_contract::IdempotentScope::Voucher;
-    let old = shared.outbox().open(scope, "new-drive", &format!("{hash} 1TB")).unwrap();
-    let key = old.key().header_value().to_string();
-    let _ = crate::period::redeem_voucher_for_new_drive(&server, &shared, "AZ-ONE", "100GB")
-        .expect("the drive")
-        .stored();
-    assert_eq!(*keys.lock().unwrap(), vec![key]);
-    assert!(shared.outbox().pending(scope, "new-drive").is_none());
+    // With the size it was asked for, and without one (the list of sizes was missing).
+    for words in [format!("{hash} 1TB"), hash] {
+        let old = shared.outbox().open(scope, "new-drive", &words).unwrap();
+        let key = old.key().header_value().to_string();
+        let _ = crate::period::redeem_voucher_for_new_drive(&server, &shared, "AZ-ONE", "100GB")
+            .expect("the drive")
+            .stored();
+        let (sent, tier) = keys.lock().unwrap().pop().expect("a request");
+        assert_eq!((sent, tier.as_str()), (key, "100GB"), "{words}");
+        assert!(shared.outbox().pending(scope, "new-drive").is_none());
+    }
 }

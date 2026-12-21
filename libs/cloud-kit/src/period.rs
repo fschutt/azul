@@ -1467,22 +1467,16 @@ pub fn redeem_voucher_for_new_drive(
     let hash = voucher_hash(code);
     let outbox = shared.outbox();
     let scope = azlin_contract::IdempotentScope::Voucher;
-    // One note per voucher, named by its code alone. A voucher whose answer was lost is spent: asked again
-    // it is the SAME request, of the size it was asked for with, whatever the dialog shows by now, and a
-    // second voucher does not take its note away.
-    let mut drive = voucher_note(code);
-    let mut open = outbox.pending(scope, &drive).map(|(_, tier)| tier);
-    if open.is_none() {
+    // One note per voucher, named by its code alone: a second voucher does not take its note away, and one
+    // whose answer was lost is asked again with its key, whatever size the dialog shows by now. The token
+    // server knows the request by the key and the code: a drive it made already is answered whatever size is
+    // asked for, and a request that never reached it makes the one chosen now.
+    let old = outbox.pending(scope, NEW_DRIVE).map(|(_, words)| words);
+    let call = match old.filter(|words| words.split(' ').next() == Some(hash.as_str())) {
         // The one note for every voucher that versions before kept: `<hash> <tier>`.
-        let old = outbox.pending(scope, NEW_DRIVE).map(|(_, words)| words);
-        if let Some(words) = old.filter(|words| words.split(' ').next() == Some(hash.as_str())) {
-            drive = String::from(NEW_DRIVE);
-            open = Some(words);
-        }
-    }
-    let words = open.unwrap_or_else(|| tier.trim().to_string());
-    let tier = words.strip_prefix(&format!("{hash} ")).unwrap_or(&words);
-    let call = outbox.open(scope, &drive, &words)?;
+        Some(words) => outbox.open(scope, NEW_DRIVE, &words)?,
+        None => outbox.open(scope, &voucher_note(code), "")?,
+    };
     if let Err(why) = call.kept() {
         return Err(TokenError::Config(format!(
             "The voucher is not sent: the note that would keep its key for a retry could not be written \
