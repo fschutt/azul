@@ -105,6 +105,59 @@ pub fn restore_drive_as_of<B: Bucket, S: Sealer>(
     }))
 }
 
+/// [`restore_drive_as_of`] for one folder of the drive (`folder` ends in `/`): what is outside it is
+/// not touched. `None` when the drive is younger than `as_of`, and when the folder was not there then.
+///
+/// # Errors
+///
+/// `Unsupported` for a folder under `.azlin`; when the repository cannot be read or the commit cannot
+/// be published.
+pub fn restore_folder_as_of<B: Bucket, S: Sealer>(
+    repo: &mut MetaRepo<B, S>,
+    folder: &str,
+    as_of: i64,
+    resolve: &mut dyn FnMut(&Conflict) -> Resolution,
+) -> Result<Option<DriveRestore>, MetaError> {
+    if folder.starts_with(&format!("{RESERVED}/")) {
+        return Err(MetaError::Unsupported(format!(
+            "{folder} is the drive's policy and keys: never restored"
+        )));
+    }
+    repo.pull()?;
+    repo.fetch_all()?;
+    let history = repo.history()?;
+    let Some(state) = state_at(&history, as_of) else {
+        return Ok(None);
+    };
+    // The folder and what is in it, of a whole tree.
+    let name = folder.trim_end_matches('/');
+    let inside = |all: BTreeMap<String, (Mode, ObjectId)>| -> BTreeMap<String, (Mode, ObjectId)> {
+        all.into_iter()
+            .filter(|(path, _)| path == name || path.starts_with(folder))
+            .collect()
+    };
+    let then = inside(entries(repo.objects(), Some(&repo.objects().commit(&state)?.tree))?);
+    if then.is_empty() {
+        return Ok(None);
+    }
+    let now = inside(entries(repo.objects(), repo.root()?.as_ref())?);
+    let back = changes_between(&now, &then);
+    let (changes, missing) = keep_restorable(repo, back.changes)?;
+    let outcome = if changes.is_empty() {
+        None
+    } else {
+        let message = format!("Restore {folder} as of {}", crate::rfc3339(as_of));
+        Some(repo.commit(&changes, &message, resolve)?)
+    };
+    Ok(Some(DriveRestore {
+        state,
+        restored: back.restored.saturating_sub(missing.len()),
+        removed: back.removed,
+        missing,
+        outcome,
+    }))
+}
+
 /// `changes` without the files whose bytes have left the bucket, and the paths of those.
 #[cfg(feature = "encryption")]
 fn keep_restorable<B: Bucket, S: Sealer>(
@@ -277,8 +330,14 @@ fn changes_back(
     now: Option<&ObjectId>,
     then: &ObjectId,
 ) -> Result<Back, MetaError> {
-    let then = entries(objects, Some(then))?;
-    let now = entries(objects, now)?;
+    Ok(changes_between(&entries(objects, now)?, &entries(objects, Some(then))?))
+}
+
+/// The changes that turn the files and folders `now` into `then`.
+fn changes_between(
+    now: &BTreeMap<String, (Mode, ObjectId)>,
+    then: &BTreeMap<String, (Mode, ObjectId)>,
+) -> Back {
     let mut changes = Vec::new();
     let mut removed = 0;
     // What is there now and was not then (or as something else): the top-most entry goes, with
@@ -303,7 +362,7 @@ fn changes_back(
     }
     // The folders and files of then, where they are not as they were.
     let mut puts = Vec::new();
-    for (path, (mode, id)) in &then {
+    for (path, (mode, id)) in then {
         if now.get(path) == Some(&(*mode, *id)) {
             continue;
         }
@@ -320,11 +379,11 @@ fn changes_back(
     }
     let restored = puts.len();
     changes.extend(puts);
-    Ok(Back {
+    Back {
         changes,
         restored,
         removed,
-    })
+    }
 }
 
 /// Every file and folder of the tree `root` (`None`: none) by path, without `.azlin`.

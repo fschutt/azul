@@ -71,7 +71,8 @@ pub fn remove(
         let items: Vec<BatchDelete<'_>> = batch.iter().map(|o| BatchDelete::new(&o.key)).collect();
         for (info, result) in batch.iter().zip(drive.delete_many(&items)) {
             match result {
-                Ok(()) => removed += 1,
+                // An encrypted drive lists its folders as entries of their own; they are no objects.
+                Ok(()) => removed += u64::from(!info.key.ends_with('/')),
                 Err(error) => failed.push(Failure { path: info.key.clone(), message: error.to_string() }),
             }
         }
