@@ -68,7 +68,8 @@ pub struct PreviewInfo {
 /// What the last look at the certificate of a site found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CertificateInfo {
-    /// `serving`, `none` (there is no certificate yet) or `kept-old` (the file holds one that was not taken).
+    /// `serving`, `none` (there is no certificate yet), `self-signed` (there is none yet and the pair that the server made answers) or
+    /// `kept-old` (the file holds one that was not taken).
     pub state: String,
     /// Whole days until the certificate in use ends.
     pub days_left: u64,
@@ -81,10 +82,16 @@ pub struct CertificateInfo {
 }
 
 impl CertificateInfo {
+    /// Whether the site waits for its certificate: there is none, or the self-signed pair of the server stands in for it.
+    #[must_use]
+    pub fn missing(&self) -> bool {
+        matches!(self.state.as_str(), "none" | "self-signed")
+    }
+
     /// Whether a certificate is in use: one that is there and has not ended.
     #[must_use]
     pub fn in_use(&self) -> bool {
-        self.state != "none" && !self.ended
+        !self.missing() && !self.ended
     }
 
     /// The words of one row: `certificate 61 days`, and what to do when it is near its end.
@@ -92,6 +99,12 @@ impl CertificateInfo {
     pub fn words(&self) -> String {
         if self.state == "none" {
             return "no certificate yet".to_string();
+        }
+        if self.state == "self-signed" {
+            return match self.renewal.as_ref().filter(|_| self.failing) {
+                Some(renewal) => format!("self-signed, no certificate yet, {renewal}"),
+                None => "self-signed, no certificate yet".to_string(),
+            };
         }
         if self.ended {
             return "certificate ended: renew it".to_string();
@@ -1006,7 +1019,7 @@ fn look_reason(info: &SiteInfo) -> Option<String> {
     if let Some(problem) = &info.problem {
         return Some(problem.clone());
     }
-    info.certificate.as_ref().filter(|one| one.state != "none" && (one.ended || one.failing || (one.renewal.is_none() && one.days_left <= CERT_WARN_DAYS))).map(CertificateInfo::words)
+    info.certificate.as_ref().filter(|one| one.state != "none" && (one.ended || one.failing || (one.renewal.is_none() && !one.missing() && one.days_left <= CERT_WARN_DAYS))).map(CertificateInfo::words)
 }
 
 /// The most sites that the sentence of a server that needs a look names; the rest are counted.

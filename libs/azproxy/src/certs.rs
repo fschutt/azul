@@ -5,15 +5,17 @@
 //! the private key in one PEM file, put there by `azproxy cert` (which checks the pair first, so a pair that would not
 //! serve is never written). A certificate belongs to one site and is only served for a host it names: a pair that does
 //! not name the host of its site is refused ([`check`], code `certificate-host`), also when it is a good certificate of
-//! another host. A certificate for several sites (a wildcard) is put in place once for each site. It is the first of two sources the design has; the second, a certificate authority that is asked
-//! over ACME, comes with the next increment and writes the same file. The file is written whole and renamed into
-//! place, so a look never sees half of one.
+//! another host. A certificate for several sites (a wildcard) is put in place once for each site. A certificate authority that is asked over
+//! ACME ([`crate::acme_serve`]) writes the same file. The file is written whole and renamed into place, so a look never sees half of one.
 //!
 //! Rotation: every look of the loop that follows the place also reads the file again ([`refresh`]). A bundle that
 //! loads and differs from the one in use is swapped in; the handshakes that follow use it and the connections that
 //! are open keep theirs. A bundle that does not load (it ran out, the key does not match, the file is damaged) is
 //! left where it is: the old certificate keeps serving, and the line of `state/certificate.txt` says why the new one
 //! was not taken. So a bad rotation costs a line in the status, never the site.
+//!
+//! A site that has no certificate that serves has the self-signed pair of [`crate::selfsigned`], made by the look that finds none:
+//! HTTPS answers from the first minute. The state `self-signed` of the status says so, and the first good bundle takes its place.
 
 use std::{
     sync::{Arc, Mutex},
@@ -28,6 +30,7 @@ use azlin_sdt::text::{hex, unhex};
 
 use crate::{
     limits::Limits,
+    selfsigned,
     store::Store,
     strict::Lines,
     tls::{self, Certificates, Loaded, Policy},
@@ -145,8 +148,10 @@ pub fn import(store: &Store, bundle: &[u8], limits: &Limits, policy: Policy, now
 pub enum State {
     /// A certificate is in use, and the file says the same.
     Serving,
-    /// There is none yet: the HTTPS listener has nothing to say a handshake with.
+    /// There is no certificate and the self-signed pair could not be made: the HTTPS listener has nothing to say a handshake with.
     None,
+    /// There is no certificate of an authority or of the person yet: the self-signed pair of this server is in use.
+    SelfSigned,
     /// A certificate is in use, and the file holds one that was not taken (its reason is in the note).
     Kept,
 }
@@ -157,12 +162,13 @@ impl State {
         match self {
             State::Serving => "serving",
             State::None => "none",
+            State::SelfSigned => "self-signed",
             State::Kept => "kept-old",
         }
     }
 
     fn from_word(word: &str) -> Option<State> {
-        [State::Serving, State::None, State::Kept].into_iter().find(|state| state.word() == word)
+        [State::Serving, State::None, State::SelfSigned, State::Kept].into_iter().find(|state| state.word() == word)
     }
 }
 
@@ -278,12 +284,35 @@ pub struct Keeper {
     pub host: String,
     /// What the last look saw of the bundle file (its date and length) and the status it wrote.
     last: Mutex<Option<(Option<(SystemTime, u64)>, CertStatus)>>,
+    /// The leaf of the self-signed pair that was put into the table; `None` while a certificate serves.
+    own: Mutex<Option<[u8; 32]>>,
 }
 
 impl Keeper {
     #[must_use]
     pub fn new(certificates: Arc<Certificates>, policy: Policy, host: String) -> Keeper {
-        Keeper { certificates, policy, host, last: Mutex::new(None) }
+        Keeper { certificates, policy, host, last: Mutex::new(None), own: Mutex::new(None) }
+    }
+
+    /// Whether the pair in use is the self-signed one of this server.
+    fn serves_own(&self) -> bool {
+        let own = self.own.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        own.is_some() && self.certificates.get(&self.host).map(|loaded| loaded.leaf_sha256) == *own
+    }
+
+    /// Puts the self-signed pair into the table when nothing else serves the host, and a new one when the one in use nears its end.
+    /// Returns the line for the log when a pair was put there, or why there is none.
+    fn stand_in(&self, store: &Store, limits: &Limits, now: u64) -> Result<Option<String>, Failure> {
+        let in_use = self.certificates.get(&self.host);
+        let good = in_use.as_ref().is_some_and(|loaded| !self.serves_own() || loaded.days_left(now) > selfsigned::RENEW_DAYS);
+        if good {
+            return Ok(None);
+        }
+        let loaded = selfsigned::ensure(store, &self.host, limits, self.policy, now, &mut azul_crypto::rng::OsRng)?;
+        let line = format!("no certificate yet: a self-signed pair answers HTTPS for {} ({})", self.host, &hex(&loaded.leaf_sha256)[..16]);
+        *self.own.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.leaf_sha256);
+        self.certificates.set(&self.host, loaded);
+        Ok(Some(line))
     }
 
     /// One look: reads the bundle of the site, takes it if it loads, names the host and differs from the one in use, and
@@ -300,7 +329,7 @@ impl Keeper {
         let held_before = self.certificates.get(&self.host);
         let unchanged = stamp.is_some()
             && held_before.as_ref().is_some_and(|loaded| loaded.facts.not_after > now)
-            && self.last.lock().ok().and_then(|last| last.as_ref().map(|(seen, written)| (*seen, written.state))).is_some_and(|(seen, state)| seen == stamp && state != State::Kept);
+            && self.last.lock().ok().and_then(|last| last.as_ref().map(|(seen, written)| (*seen, written.state))).is_some_and(|(seen, state)| seen == stamp && state == State::Serving);
         match if unchanged { Err(Failure::new(exit::OK, "file-missing", "not read again")) } else { perm::read_capped(&store.bundle_file(), bundle_cap(limits) as u64 + 1) } {
             Ok(bytes) => match check(&bytes, limits, self.policy, now, Some(&self.host)) {
                 Ok(loaded) => {
@@ -322,17 +351,25 @@ impl Keeper {
                 note = failure.message;
             }
         }
+        match self.stand_in(store, limits, now) {
+            // Why a file was not taken is said before what stands in for it.
+            Ok(line) => log = log.or(line),
+            Err(failure) if note.is_empty() => note = failure.message,
+            Err(_) => {}
+        }
         let in_use = self.certificates.get(&self.host);
+        let own = self.serves_own();
         let (hybrid, classical) = self.certificates.handshakes(&self.host);
         let state = match (&in_use, refused) {
             (None, _) => State::None,
+            (Some(_), _) if own => State::SelfSigned,
             (Some(_), true) => State::Kept,
             (Some(_), false) => State::Serving,
         };
-        if state == State::None && note.is_empty() {
-            note = format!("no certificate yet: put one in place with azproxy cert --site {}", self.host);
+        if matches!(state, State::None | State::SelfSigned) && note.is_empty() {
+            note = format!("no certificate yet: ask for one with azproxy cert {} --acme, or put one in place with azproxy cert --site {}", self.host, self.host);
         }
-        let held = in_use.as_ref().map(|loaded| crate::acme_site::Held::of(&loaded.facts));
+        let held = in_use.as_ref().filter(|_| !own).map(|loaded| crate::acme_site::Held::of(&loaded.facts));
         if let Some(text) = crate::acme_site::note_of_site(store, limits, now, held.as_ref()) {
             // A site that is kept by ACME says how its renewal is going; a file that was not taken comes after it.
             note = if refused && !note.is_empty() { format!("{text} The file was not taken: {note}") } else { text };

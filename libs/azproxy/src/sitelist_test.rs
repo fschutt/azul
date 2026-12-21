@@ -273,6 +273,7 @@ fn the_words_for_a_certificate_say_when_to_renew_with_one_number_for_everything(
     assert_eq!(words("serving", 1, false), "certificate 1 day: renew it");
     assert_eq!(words("serving", 0, true), "certificate ended: renew it");
     assert_eq!(words("none", 0, false), "no certificate yet");
+    assert_eq!(words("self-signed", 390, false), "self-signed, no certificate yet");
     assert_eq!(words("kept-old", 40, false), "certificate 40 days (a newer file was not taken)");
 }
 
@@ -287,6 +288,9 @@ fn a_site_that_is_kept_by_acme_says_how_its_renewal_goes_instead_of_asking_for_a
     assert_eq!(kept.words(), "certificate 40 days (a newer file was not taken), renews by itself");
     let none = CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: Some("asking for the first certificate".to_string()), failing: false };
     assert_eq!(none.words(), "no certificate yet");
+    let own = CertificateInfo { state: "self-signed".to_string(), days_left: 390, ended: false, renewal: Some("URGENT: no certificate, 3 times failed".to_string()), failing: true };
+    assert_eq!(own.words(), "self-signed, no certificate yet, URGENT: no certificate, 3 times failed");
+    assert!(own.missing() && !own.in_use(), "a deploy with --acme still asks for the certificate");
 }
 
 #[test]

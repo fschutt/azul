@@ -90,6 +90,7 @@ pub mod relay;
 pub mod remote;
 pub mod rollout;
 pub mod runner;
+pub mod selfsigned;
 pub mod serve;
 pub mod server;
 pub mod site;

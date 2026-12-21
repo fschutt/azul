@@ -106,8 +106,8 @@ pub fn findings(facts: &Facts<'_>) -> Vec<Finding> {
         let what = format!("certificate {name}");
         match &info.certificate {
             None => found.push(blocked(what, format!("{name} serves no HTTPS: azproxy install --server {name} --public"))),
-            Some(certificate) if certificate.ended || certificate.state == "none" || certificate.failing => {
-                let state = if certificate.ended { "has ended".to_string() } else if certificate.state == "none" { "is missing".to_string() } else { format!("is {}, and its renewal fails", certificate.state) };
+            Some(certificate) if certificate.ended || certificate.missing() || certificate.failing => {
+                let state = if certificate.ended { "has ended".to_string() } else if certificate.state == "none" { "is missing".to_string() } else if certificate.missing() { "is self-signed, made by the server until there is one".to_string() } else { format!("is {}, and its renewal fails", certificate.state) };
                 found.push(blocked(what, format!("the certificate of {host} on {name} {state}: azproxy cert --site {host} --network {network} --acme")));
             }
             Some(certificate) => found.push(ok(what, format!("the certificate of {host} on {name} is {}, {} days left", certificate.state, certificate.days_left))),

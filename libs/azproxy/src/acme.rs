@@ -195,7 +195,7 @@ pub fn unbase64(text: &str, url: bool) -> Option<Vec<u8>> {
     (bits < 6 && padding <= 2 && (padding == 0 || (digits + padding) % 4 == 0)).then_some(out)
 }
 
-fn pem(label: &str, der: &[u8]) -> Zeroizing<String> {
+pub(crate) fn pem(label: &str, der: &[u8]) -> Zeroizing<String> {
     let text = Zeroizing::new(base64(der));
     let mut out = Zeroizing::new(format!("-----BEGIN {label}-----\n"));
     for line in text.as_bytes().chunks(64) {
@@ -225,14 +225,14 @@ fn der_length(len: usize) -> Vec<u8> {
     }
 }
 
-fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+pub(crate) fn der(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
     out.extend(der_length(content.len()));
     out.extend_from_slice(content);
     out
 }
 
-fn sequence(parts: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn sequence(parts: &[Vec<u8>]) -> Vec<u8> {
     der(0x30, &parts.concat())
 }
 
@@ -241,13 +241,13 @@ static OID_EC_PUBLIC_KEY: [u8; 7] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
 /// prime256v1 (1.2.840.10045.3.1.7).
 static OID_P256: [u8; 8] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
 /// ecdsa-with-SHA256 (1.2.840.10045.4.3.2).
-static OID_ECDSA_SHA256: [u8; 8] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02];
+pub(crate) static OID_ECDSA_SHA256: [u8; 8] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02];
 /// extensionRequest (1.2.840.113549.1.9.14).
 static OID_EXTENSION_REQUEST: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x0E];
 /// subjectAltName (2.5.29.17).
-static OID_SUBJECT_ALT_NAME: [u8; 3] = [0x55, 0x1D, 0x11];
+pub(crate) static OID_SUBJECT_ALT_NAME: [u8; 3] = [0x55, 0x1D, 0x11];
 /// commonName (2.5.4.3).
-static OID_COMMON_NAME: [u8; 3] = [0x55, 0x04, 0x03];
+pub(crate) static OID_COMMON_NAME: [u8; 3] = [0x55, 0x04, 0x03];
 
 /// The start of a PKCS#8 private key of P-256 with its public key (the form `openssl ecparam -genkey | openssl pkcs8 -topk8` writes):
 /// everything up to the 32 bytes of the secret.
@@ -295,7 +295,7 @@ pub fn key_from_pem(text: &str, what: &str) -> Result<Es256Key, Failure> {
     Ok(key)
 }
 
-fn spki(key: &Es256Key) -> Vec<u8> {
+pub(crate) fn spki(key: &Es256Key) -> Vec<u8> {
     sequence(&[sequence(&[der(0x06, &OID_EC_PUBLIC_KEY), der(0x06, &OID_P256)]), der(0x03, &[&[0u8][..], &key.public_sec1()[..]].concat())])
 }
 
