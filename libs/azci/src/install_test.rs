@@ -442,16 +442,28 @@ fn transport_fleet_covers_current_updated_busy_bad_sha_and_smoke_rollback() {
     assert!(state.lock().unwrap().runs.iter().any(|r| r.contains("mv -f azci.prev azci")));
 }
 
+/// The mesh folder `dir` of a machine without a keyring.
+#[cfg(feature = "mesh")]
+fn mesh_home(dir: &Path) -> MeshHome {
+    MeshHome::without_keyring(dir.to_path_buf())
+}
+
+#[cfg(not(feature = "mesh"))]
+fn mesh_home(dir: &Path) -> std::path::PathBuf {
+    dir.to_path_buf()
+}
+
 #[test]
 fn list_machines_empty_creates_nothing_and_lists_ssh_fixtures() {
     let dir = scratch("list");
     let store_root = dir.join("missing-store");
-    let home = dir.join("missing-home");
+    let home_dir = dir.join("missing-home");
+    let home = mesh_home(&home_dir);
     let empty = list_machines(&store_root, &home);
     assert!(empty.machines.is_empty());
     assert!(empty.mesh_error.is_none());
     assert!(!store_root.exists());
-    assert!(!home.exists());
+    assert!(!home_dir.exists());
 
     fs::create_dir_all(store_root.join("nodes")).unwrap();
     fs::write(store_root.join("nodes/vm"), "login=me@10.0.0.2\nport=5022\nkey=store:k1\n").unwrap();
@@ -469,14 +481,14 @@ fn list_machines_empty_creates_nothing_and_lists_ssh_fixtures() {
     assert_eq!(listed.machines[1].arch, "x86_64");
     assert_eq!(listed.machines[1].version.as_deref(), Some("0.1.0+gabcdef012345"));
     assert_eq!(listed.machines[1].online, None);
-    assert!(!home.exists(), "no mesh key or folder created when empty");
+    assert!(!home_dir.exists(), "no mesh key or folder created when empty");
 }
 
 #[test]
 fn remove_machine_ssh_missing_and_invalid() {
     let dir = scratch("remove-ssh");
     let store_root = dir.join("store");
-    let home = dir.join("home");
+    let home = mesh_home(&dir.join("home"));
     fs::create_dir_all(store_root.join("nodes")).unwrap();
     fs::create_dir_all(store_root.join("node-status")).unwrap();
     fs::write(store_root.join("nodes/vm"), "login=me@10.0.0.2\nport=22\nkey=/k\n").unwrap();
@@ -509,22 +521,22 @@ fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
 
     // Ambiguous when name exists in both SSH and mesh.
     fs::write(store_root.join("nodes/worker"), "login=me@10.0.0.2\nport=22\nkey=/k\n").unwrap();
-    assert!(matches!(remove_machine(&store_root, &home_dir, "worker"), Err(RemoveError::Ambiguous(_))));
+    assert!(matches!(remove_machine(&store_root, &home, "worker"), Err(RemoveError::Ambiguous(_))));
     assert!(store_root.join("nodes/worker").exists());
     fs::remove_file(store_root.join("nodes/worker")).unwrap();
 
     // Founder cannot be removed.
-    assert!(matches!(remove_machine(&store_root, &home_dir, "pc"), Err(RemoveError::Refused(_))));
+    assert!(matches!(remove_machine(&store_root, &home, "pc"), Err(RemoveError::Refused(_))));
 
     // Missing owner key refuses cleanly.
     let no_owner_dir = dir.join("no-owner");
-    let no_owner = Home::at(no_owner_dir.clone());
+    let no_owner = Home::at(no_owner_dir);
     devices::commit(&no_owner, &owner, &list).unwrap();
-    assert!(matches!(remove_machine(&store_root, &no_owner_dir, "worker"), Err(RemoveError::Refused(_))));
+    assert!(matches!(remove_machine(&store_root, &no_owner, "worker"), Err(RemoveError::Refused(_))));
     assert!(!no_owner.key_file().exists(), "refusal must not create node.key");
 
     // Mesh-only removal removes member and commits higher epoch without creating node.key.
-    let outcome = remove_machine(&store_root, &home_dir, "worker").unwrap();
+    let outcome = remove_machine(&store_root, &home, "worker").unwrap();
     assert_eq!(outcome, RemoveOutcome::Mesh { name: "worker".to_string(), epoch: 3, handed_to: Vec::new() });
     let after = devices::load(&home).unwrap().unwrap();
     assert_eq!(after.list.devices.len(), 1);

@@ -93,6 +93,7 @@ impl Services {
         let gate = KeyringGate::closed();
         let keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action"));
         let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action"));
+        let timer_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(&gate, Asking::Never));
         Services {
             ssh,
             reach: Arc::new(TcpReach::default()),
@@ -102,12 +103,12 @@ impl Services {
             vm: crate::ws_vm_fakes::VmServices::real(),
             buy: crate::ws_buy_fakes::BuyServices::real(),
             keyring: keyring.clone(),
-            timer_keyring: Arc::new(azlin_keyring(&gate, Asking::Never)),
+            timer_keyring: timer_keyring.clone(),
             owner_keyring: owner_keyring.clone(),
             gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
             secrets: crate::ws_secrets::SecretServices::real(),
-            backends: crate::ws_backends::Backends::real(keyring, owner_keyring),
+            backends: crate::ws_backends::Backends::real(keyring, timer_keyring, owner_keyring),
             connect_dns: Arc::new(MicroDns::default()),
         }
     }
