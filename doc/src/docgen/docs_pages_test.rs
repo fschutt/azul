@@ -10,6 +10,11 @@ fn map() -> SiteMap {
     crate::docgen::apps::site_map()
 }
 
+/// The placeholders of the checkout.
+fn facts() -> Imprint {
+    crate::docgen::imprint::load(&root(), None).unwrap_or_else(|e| panic!("{e}"))
+}
+
 #[test]
 fn a_slug_is_lower_case_letters_digits_and_dashes() {
     for good in ["install", "connect-your-domain", "a1"] {
@@ -36,7 +41,7 @@ fn every_family_names_a_product_and_a_page_of_the_site_map_and_has_pages() {
 #[test]
 fn every_sub_page_is_a_docs_page_and_is_written_under_its_entry_page() {
     let map = map();
-    let written = pages(&root(), &map, false).unwrap_or_else(|e| panic!("{e}"));
+    let written = pages(&root(), &map, &facts()).unwrap_or_else(|e| panic!("{e}"));
     let read = read(&root()).unwrap();
     assert_eq!(written.len(), read.len());
     assert!(written.len() >= 40, "{} sub-pages", written.len());
@@ -112,7 +117,7 @@ fn a_link_to_a_sub_page_names_a_sub_page_that_exists() {
 
 #[test]
 fn a_page_with_a_translation_links_it_and_the_translation_links_the_german_pages() {
-    let written = pages(&root(), &map(), false).unwrap();
+    let written = pages(&root(), &map(), &facts()).unwrap();
     let page = |path: &str| written.iter().find(|(p, _)| p == path).map(|(_, html)| html.clone()).unwrap();
     let english = page("legal/imprint");
     let german = page("de/legal/imprint");
@@ -128,7 +133,6 @@ fn a_page_with_a_translation_links_it_and_the_translation_links_the_german_pages
         assert!(english.contains(&format!("<a href=\"/legal/{slug}\" data-lang-href=\"de\">")), "{slug}");
         assert!(german.contains(&format!("<a href=\"/de/legal/{slug}\" data-lang-href=\"de\">")), "{slug}");
     }
-    assert!(!page("legal/privacy").contains("{{"), "a field is left");
     assert!(!page("ci/docs/install").contains("site-lang"), "a page with no translation has no line");
 }
 
@@ -146,17 +150,21 @@ fn every_link_of_the_footer_has_its_page_in_every_released_language() {
     }
 }
 
-/// Each gap of `doc/imprint.toml` is marked on the pages, and a release with one is refused.
+/// The legal pages show the facts they are given, in both languages, and no field is left on them.
 #[test]
-fn the_gaps_of_the_imprint_are_marked_on_the_pages_and_refused_in_a_release() {
-    let facts = imprint::load(&root(), false).unwrap();
-    let gaps = facts.gaps();
-    let written = pages(&root(), &map(), false).unwrap();
-    for prefix in ["", "de/"] {
-        let text: String = written.iter().filter(|(p, _)| p.starts_with(&format!("{prefix}legal/"))).map(|(_, html)| html.as_str()).collect();
-        for gap in &gaps {
-            assert!(text.contains(&format!("data-imprint-gap=\"{gap}\"")), "{prefix}: {gap}");
+fn the_legal_pages_show_the_facts_of_the_imprint() {
+    let written = pages(&root(), &map(), &facts()).unwrap();
+    let page = |path: &str| written.iter().find(|(p, _)| p == path).map(|(_, html)| html.clone()).unwrap();
+    for (path, country) in [("legal/imprint", "Germany"), ("de/legal/imprint", "Deutschland")] {
+        let html = page(path);
+        for text in ["Azlin UG (haftungsbeschränkt)", "Musterstraße XX, XXXXX Musterstadt, ", country, "href=\"mailto:imprint@example.invalid\""] {
+            assert!(html.contains(text), "{path}: {text}");
         }
     }
-    assert_eq!(pages(&root(), &map(), true).is_err(), !gaps.is_empty());
+    for path in ["legal/support", "de/legal/support"] {
+        assert!(page(path).contains("href=\"mailto:support@example.invalid\""), "{path}");
+    }
+    for (path, html) in written.iter().filter(|(p, _)| p.contains("legal/")) {
+        assert!(!html.contains("{{") && !html.contains("}}"), "{path}: a field is left");
+    }
 }

@@ -1,22 +1,24 @@
-//! The facts of the imprint and the support page: `doc/imprint.toml`, which the owner fills.
+//! The facts of the imprint and the support page.
+//!
+//! The repository holds placeholders only: `doc/imprint.toml`. The real facts are personal data and come from outside, as the text of
+//! the environment variable [`SECRET`], which has the same fields. In CI it is a repository secret. Without it the pages show the
+//! placeholders and the build says so in one line. With it the text must be complete: a field that is missing, empty, not what it
+//! has to be, or still a placeholder stops the build. An error names the field and never says what is in it, since the log of
+//! a build is public. Nothing here writes a file.
 //!
 //! The pages are Markdown files of the family `legal` ([`super::docs_pages`]), one for each language. They hold the words, and a
-//! fact stands in them as `{{field}}`. A field has one of three states:
-//!
-//! - it is empty: the owner has not filled it. The page shows a red mark with the name of the field, and a build that needs the
-//!   imprint (`AZ_REQUIRE_IMPRINT`, the release build) fails with the names of all gaps;
-//! - it is `none`: there is no such thing, and the line of the Markdown that names the field is left out. Only an optional
-//!   field takes it;
-//! - it has a value: the value is put in as text. A mailbox, a telephone number and an https address are links.
-//!
-//! A value that is no answer (a mailbox with no `@`, a placeholder such as `TODO`) fails every build.
+//! fact stands in them as `{{field}}`. A field that is `none` says that there is no such thing, and the line of the Markdown
+//! that names it is left out; only an optional field takes it. A mailbox, a telephone number and an https address are links.
 
-use std::path::Path;
+use std::{ffi::OsStr, fmt, path::Path};
 
 use crate::docgen::example_block::esc;
 
-/// The file under `doc/`.
+/// The file with the placeholders, under `doc/`.
 pub const FILE: &str = "imprint.toml";
+
+/// The environment variable, and the repository secret, with the real facts.
+pub const SECRET: &str = "AZLIN_IMPRINT_TOML";
 
 /// The value that says that there is no such thing.
 const NONE: &str = "none";
@@ -24,8 +26,8 @@ const NONE: &str = "none";
 /// The most characters of one value.
 const VALUE_MAX: usize = 200;
 
-/// The most bytes of the file.
-const FILE_MAX: usize = 64 * 1024;
+/// The most bytes of the text.
+const TEXT_MAX: usize = 64 * 1024;
 
 /// What a value has to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,13 +38,14 @@ enum Kind {
     Reach,
 }
 
-/// The fields of the file: the name, whether `none` is an answer, and what the value has to be.
+/// The fields: the name, whether `none` is an answer, and what the value has to be.
 static FIELDS: &[(&str, bool, Kind)] = &[
     ("name", false, Kind::Text),
     ("represented_by", true, Kind::Text),
     ("street", false, Kind::Text),
     ("postal_code_and_city", false, Kind::Text),
     ("country", false, Kind::Text),
+    ("country_de", false, Kind::Text),
     ("email", false, Kind::Mail),
     ("direct_contact", false, Kind::Reach),
     ("register", true, Kind::Text),
@@ -51,13 +54,30 @@ static FIELDS: &[(&str, bool, Kind)] = &[
     ("support_email", false, Kind::Mail),
 ];
 
-/// Words that somebody writes to fill a gap for now. They are no answer.
-static PLACEHOLDERS: &[&str] = &["todo", "tbd", "fixme", "xxx", "example", "placeholder", "mustermann", "musterstadt", "lorem"];
+/// Words that stand for a value that nobody has written yet.
+static PLACEHOLDERS: &[&str] = &["todo", "tbd", "fixme", "placeholder", "mustermann", "musterfrau", "musterstraße", "musterstadt"];
+
+/// Where a text comes from: it decides whether a placeholder is allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// `doc/imprint.toml`.
+    Repository,
+    /// [`SECRET`].
+    Secret,
+}
 
 /// The facts, in the order of [`FIELDS`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Imprint {
     values: Vec<(&'static str, Kind, String)>,
+    source: Source,
+}
+
+/// The values are personal data: only where they come from is shown.
+impl fmt::Debug for Imprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Imprint").field("source", &self.source).finish_non_exhaustive()
+    }
 }
 
 /// Whether `value` is a mailbox: one `@` with text around it, a dot in the host, and only the characters of an address.
@@ -79,79 +99,111 @@ fn is_https(value: &str) -> bool {
     value.strip_prefix("https://").is_some_and(|rest| rest.contains('.') && !rest.contains(|c: char| c.is_whitespace() || "\"'<>".contains(c)))
 }
 
-/// What is wrong with a value that is not empty.
-fn fault(value: &str, optional: bool, kind: Kind) -> Option<String> {
+/// Whether `value` stands for a value that nobody has written yet: a word of [`PLACEHOLDERS`], a word of `X` only (`XX`), five `X` in a
+/// row, a host that no mail and no browser reaches (`.invalid`), or a telephone number of zeros after the country code.
+fn is_placeholder(value: &str) -> bool {
+    let word = |w: &str| PLACEHOLDERS.contains(&w.to_lowercase().as_str()) || (w.len() > 1 && w.chars().all(|c| c == 'X'));
+    value.contains("XXXXX")
+        || value.split(|c: char| !c.is_alphanumeric()).any(word)
+        || value.to_ascii_lowercase().split(['@', '/']).any(|part| part.ends_with(".invalid"))
+        || (is_phone(value) && value.chars().filter(char::is_ascii_digit).skip(3).all(|c| c == '0'))
+}
+
+/// What is wrong with a value. The words never hold the value.
+fn fault(value: &str, optional: bool, kind: Kind, source: Source) -> Option<String> {
+    if value.is_empty() {
+        return Some("is empty".to_string());
+    }
     if value.eq_ignore_ascii_case(NONE) {
-        return (!optional).then(|| format!("`{NONE}` is no answer here"));
+        return (!optional).then(|| format!("cannot be `{NONE}`"));
     }
     if value.chars().count() > VALUE_MAX {
-        return Some(format!("longer than {VALUE_MAX} characters"));
+        return Some(format!("is longer than {VALUE_MAX} characters"));
     }
     if value.chars().any(char::is_control) {
         return Some("holds a line break or another control character".to_string());
     }
-    let word = value
-        .split(|c: char| !c.is_alphanumeric())
-        .find(|w| PLACEHOLDERS.contains(&w.to_lowercase().as_str()));
-    if let Some(word) = word {
-        return Some(format!("`{word}` is a placeholder; leave the value empty until it is known"));
+    if source == Source::Secret && is_placeholder(value) {
+        return Some("is still a placeholder".to_string());
     }
     match kind {
         Kind::Text => None,
-        Kind::Mail => (!is_mail(value)).then(|| format!("`{value}` is no mailbox")),
+        Kind::Mail => (!is_mail(value)).then(|| "is no mailbox (name@host)".to_string()),
         Kind::Reach => (!is_phone(value) && !is_https(value))
-            .then(|| format!("`{value}` is no telephone number with its country code (+49 ...) and no https address")),
+            .then(|| "is no telephone number with its country code (+49 ...) and no https address".to_string()),
+    }
+}
+
+/// Where the text stops being TOML: the line, and the field that the line sets. The message of the TOML reader quotes the line, so it is
+/// not used.
+fn syntax_error(text: &str, error: &toml::de::Error) -> String {
+    let at = error.span().map_or(0, |span| span.start).min(text.len());
+    let number = text.as_bytes()[..at].iter().filter(|b| **b == b'\n').count();
+    let line = text.lines().nth(number).unwrap_or("");
+    let field = line.split('=').next().map(str::trim).and_then(|key| FIELDS.iter().find(|(name, _, _)| *name == key));
+    match field {
+        Some((name, _, _)) => format!("`{name}`: line {} is not valid TOML; a value stands in double quotes, and each field once", number + 1),
+        None => format!("line {} is not valid TOML", number + 1),
     }
 }
 
 impl Imprint {
-    /// Reads the text of the file. A gap is no error here ([`Imprint::gaps`]).
+    /// Reads a text with the fields.
     ///
     /// # Errors
     ///
-    /// Every field that is unknown, missing or has a value that is no answer.
-    pub fn parse(text: &str) -> Result<Imprint, String> {
-        if text.len() > FILE_MAX {
-            return Err(format!("longer than {FILE_MAX} bytes"));
+    /// Every field that is missing or has a value that is no answer, and fields that nobody knows. The words name the known fields and
+    /// hold nothing of the text.
+    fn parse(text: &str, source: Source) -> Result<Imprint, String> {
+        if text.len() > TEXT_MAX {
+            return Err(format!("longer than {TEXT_MAX} bytes"));
         }
-        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
-        let mut problems: Vec<String> = table
-            .keys()
-            .filter(|key| !FIELDS.iter().any(|(name, _, _)| name == key))
-            .map(|key| format!("`{key}` is no field"))
-            .collect();
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| syntax_error(text, &e))?;
+        let mut problems = Vec::new();
+        let unknown = table.keys().filter(|key| !FIELDS.iter().any(|(name, _, _)| name == key)).count();
+        if unknown > 0 {
+            let names: Vec<&str> = FIELDS.iter().map(|(name, _, _)| *name).collect();
+            problems.push(format!("{unknown} unknown field(s); the fields are {}", names.join(", ")));
+        }
         let mut values = Vec::new();
         for &(name, optional, kind) in FIELDS {
-            let Some(value) = table.get(name).and_then(toml::Value::as_str).map(str::trim) else {
-                problems.push(format!("`{name}` is missing or is no text"));
-                continue;
+            let why = match table.get(name).map(toml::Value::as_str) {
+                None => "is missing".to_string(),
+                Some(None) => "is no text in double quotes".to_string(),
+                Some(Some(value)) => {
+                    let value = value.trim();
+                    match fault(value, optional, kind, source) {
+                        Some(why) => why,
+                        None => {
+                            values.push((name, kind, value.to_string()));
+                            continue;
+                        }
+                    }
+                }
             };
-            if value.is_empty() {
-                values.push((name, kind, String::new()));
-                continue;
-            }
-            match fault(value, optional, kind) {
-                Some(why) => problems.push(format!("`{name}`: {why}")),
-                None => values.push((name, kind, value.to_string())),
-            }
+            problems.push(format!("`{name}` {why}"));
         }
         if problems.is_empty() {
-            Ok(Imprint { values })
+            Ok(Imprint { values, source })
         } else {
             Err(problems.join("\n  "))
         }
     }
 
-    /// The fields that the owner has not filled.
-    pub fn gaps(&self) -> Vec<&'static str> {
-        self.values.iter().filter(|(_, _, value)| value.is_empty()).map(|(name, _, _)| *name).collect()
+    /// The line that a build prints when the pages show the placeholders. `None` with the real facts.
+    pub fn warning(&self) -> Option<String> {
+        (self.source == Source::Repository).then(|| {
+            format!(
+                "WARNING: THE IMPRINT IS FAKE. {SECRET} is not set, so /legal/imprint and /legal/support show the placeholders of doc/{FILE}"
+            )
+        })
     }
 
     /// The Markdown with every `{{field}}` filled, and without the lines of the fields that are `none`.
     ///
     /// # Errors
     ///
-    /// A field that the file does not have, or a `{{` with no end.
+    /// A field that nobody knows, or a `{{` with no end.
     pub fn fill(&self, markdown: &str) -> Result<String, String> {
         let mut out = String::with_capacity(markdown.len());
         'lines: for line in markdown.split_inclusive('\n') {
@@ -159,7 +211,7 @@ impl Imprint {
             let mut rest = line;
             while let Some((before, after)) = rest.split_once("{{") {
                 let (field, tail) = after.split_once("}}").ok_or_else(|| format!("`{}`: `{{{{` has no end", line.trim()))?;
-                let (name, kind, value) = self
+                let (_, kind, value) = self
                     .values
                     .iter()
                     .find(|(name, _, _)| *name == field.trim())
@@ -168,7 +220,7 @@ impl Imprint {
                     continue 'lines;
                 }
                 done.push_str(before);
-                done.push_str(&value_html(name, *kind, value));
+                done.push_str(&value_html(*kind, value));
                 rest = tail;
             }
             out.push_str(&done);
@@ -191,11 +243,8 @@ fn literal(value: &str) -> String {
     out
 }
 
-/// A value as it stands in the Markdown, or the mark of a gap.
-fn value_html(name: &str, kind: Kind, value: &str) -> String {
-    if value.is_empty() {
-        return format!("<mark class=\"imprint-gap\" data-imprint-gap=\"{name}\">[MISSING / FEHLT: {}]</mark>", literal(name));
-    }
+/// A value as it stands in the Markdown.
+fn value_html(kind: Kind, value: &str) -> String {
     let href = match kind {
         Kind::Text => return literal(value),
         Kind::Mail => format!("mailto:{value}"),
@@ -207,24 +256,22 @@ fn value_html(name: &str, kind: Kind, value: &str) -> String {
     format!("<a href=\"{}\">{}</a>", esc(&href), literal(value))
 }
 
-/// The facts of the checkout `project_root`. With `required` (the release build) a gap is an error.
+/// The facts for the site: those of `secret` (the value of [`SECRET`]) when it holds a text, else the placeholders of the checkout
+/// `project_root`. A CI run hands over an empty text when the repository has no such secret.
 ///
 /// # Errors
 ///
-/// The file cannot be read, has a value that is no answer, or has a gap while the imprint is required.
-pub fn load(project_root: &Path, required: bool) -> Result<Imprint, String> {
+/// `secret` holds a text that is not complete, or the file of the checkout cannot be used.
+pub fn load(project_root: &Path, secret: Option<&OsStr>) -> Result<Imprint, String> {
+    if let Some(secret) = secret {
+        let text = secret.to_str().ok_or_else(|| format!("{SECRET}: not UTF-8"))?;
+        if !text.trim().is_empty() {
+            return Imprint::parse(text, Source::Secret).map_err(|e| format!("{SECRET}:\n  {e}"));
+        }
+    }
     let path = project_root.join("doc").join(FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let imprint = Imprint::parse(&text).map_err(|e| format!("doc/{FILE}:\n  {e}"))?;
-    let gaps = imprint.gaps();
-    if required && !gaps.is_empty() {
-        return Err(format!(
-            "doc/{FILE}: a release needs the imprint, and the owner has not filled {} field(s): {}",
-            gaps.len(),
-            gaps.join(", ")
-        ));
-    }
-    Ok(imprint)
+    Imprint::parse(&text, Source::Repository).map_err(|e| format!("doc/{FILE}:\n  {e}"))
 }
 
 #[cfg(test)]

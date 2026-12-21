@@ -6151,8 +6151,9 @@ jobs:
       - name: Build website with placeholders
         env:
           AZ_REQUIRE_SITE_SCREENS: "1"
-          # A run that publishes the site needs every field of doc/imprint.toml; the owner fills them.
-          AZ_REQUIRE_IMPRINT: ${{ (github.event.inputs.run_mode == 'website' || github.event.inputs.run_mode == 'deploy') && '1' || '' }}
+          # The real imprint, a text with the fields of doc/imprint.toml. Without the secret the site shows the placeholders and the
+          # build warns; a text that is not complete stops the build. The build never prints a value.
+          AZLIN_IMPRINT_TOML: ${{ secrets.AZLIN_IMPRINT_TOML }}
         run: azul-doc deploy
 
       - name: Debug - Tree before upload

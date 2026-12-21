@@ -6,7 +6,7 @@ name = "Felix Schütt"   # decided by the owner 2026-12-19: the seller name of e
 website = "https://azlin.io"   # from code: the site
 copyright = "Copyright \u00a9 2026 Felix Sch\u00fctt"   # new: NSHumanReadableCopyright, the About box; the seller is the person the owner named
 privacy_url = "https://azlin.io/legal/privacy"   # from code: doc/docs_pages/legal/privacy.md; German at /de/legal/privacy
-support_url = "https://azlin.io/legal/support"   # from code: doc/docs_pages/legal/support.md; German at /de/legal/support. Its mailbox is `support_email` of doc/imprint.toml
+support_url = "https://azlin.io/legal/support"   # from code: doc/docs_pages/legal/support.md; German at /de/legal/support. Its mailbox is `support_email` of the secret AZLIN_IMPRINT_TOML (placeholders: doc/imprint.toml)
 
 [ids]
 scheme = "io.azlin.<slug>"   # new: one id for CFBundleIdentifier, applicationId, the AppStream id, the Flatpak id and the desktop file name

@@ -4,7 +4,7 @@
 
 - Name: {{name}}
 - Vertreten durch: {{represented_by}}
-- Anschrift: {{street}}, {{postal_code_and_city}}, {{country}}
+- Anschrift: {{street}}, {{postal_code_and_city}}, {{country_de}}
 
 ## Kontakt
 

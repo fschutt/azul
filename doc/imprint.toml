@@ -1,38 +1,45 @@
-# The facts of the imprint and the support page (/legal/imprint, /legal/support, and the German pages below /de).
+# PLACEHOLDERS. Every value here is made up. Never write real data into this file: the repository is public.
 #
-# The owner fills this file. Nobody else writes a value here, and nobody guesses one.
+# The facts of the imprint and the support page (/legal/imprint, /legal/support, and the German pages below /de). The real values are
+# in the secret AZLIN_IMPRINT_TOML: a text with the same fields. rust.yml hands it to the step that builds the website, and a
+# build on your own computer reads it from the environment variable of the same name:
 #
-# An empty value ("") is a gap: an ordinary build shows a red mark in its place, and the release build
-# (AZ_REQUIRE_IMPRINT=1, set by rust.yml for the modes `website` and `deploy`) stops and names every gap.
-# "none" says that there is no such thing. Only the fields marked (or "none") take it, and the line is left out.
-# The words around the values are in doc/docs_pages/legal/{imprint,support}.md and .de.md.
+#   gh secret set AZLIN_IMPRINT_TOML --repo fschutt/azul < ~/azlin-imprint.toml
+#   AZLIN_IMPRINT_TOML="$(cat ~/azlin-imprint.toml)" azul-doc deploy
+#
+# Without it the site shows the placeholders, and the build prints one warning. With it every field below must be there and filled, or
+# the build stops and names the field. "none" says that there is no such thing; only the fields marked (or "none") take it, and
+# the line is left out. The words around the values are in doc/docs_pages/legal/{imprint,support}.md and .de.md.
 
 # The provider: the full name of the person, or the name of the company with its legal form.
-name = ""
+name = "Azlin UG (haftungsbeschränkt)"
 
 # Who represents the company, with first and last name (or "none": the provider is a person).
-represented_by = ""
+represented_by = "Max Mustermann"
 
 # The address where legal letters are delivered. A post-office box is not enough.
-street = ""
-postal_code_and_city = ""
-country = ""
+street = "Musterstraße XX"
+postal_code_and_city = "XXXXX Musterstadt"
+
+# The country, in English and in German.
+country = "Germany"
+country_de = "Deutschland"
 
 # The mailbox that is read. It is shown as a link.
-email = ""
+email = "imprint@example.invalid"
 
 # The second fast way to reach the provider: a telephone number with its country code ("+49 ..."), or the https address of a
 # contact form.
-direct_contact = ""
+direct_contact = "+49 000 0000000"
 
 # The register with its court and number (or "none").
-register = ""
+register = "Amtsgericht Musterstadt, HRB XXXXX"
 
 # The VAT identification number of the provider, or its business identification number (or "none"). Not the tax number.
-vat_id = ""
+vat_id = "DEXXXXXXXXX"
 
 # Who answers for the texts of the blog: a person with name and address (or "none").
-responsible_for_content = ""
+responsible_for_content = "Max Mustermann, Musterstraße XX, XXXXX Musterstadt"
 
 # The mailbox for questions about the apps. The stores show the page that names it. It may be the same as `email`.
-support_email = ""
+support_email = "support@example.invalid"

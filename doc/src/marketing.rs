@@ -377,7 +377,12 @@ pub fn write_site(
     }
     // The sub-pages of the docs: one Markdown file for each feature (doc/docs_pages/<family>/<slug>.md), written below the
     // entry page of its family.
-    for (path, html) in docgen::docs_pages::pages(project_root, &docgen::apps::site_map(), settings.require_imprint).map_err(anyhow::Error::msg)? {
+    // The imprint comes from the environment, or it is the placeholders of the checkout, and the build says so.
+    let imprint = docgen::imprint::load(project_root, settings.imprint_toml.as_deref()).map_err(anyhow::Error::msg)?;
+    if let Some(warning) = imprint.warning() {
+        eprintln!("{warning}");
+    }
+    for (path, html) in docgen::docs_pages::pages(project_root, &docgen::apps::site_map(), &imprint).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;
     }
     // The blog: a page of the root that belongs to no product (`blog` in site_map.toml), and a stub for each

@@ -71,9 +71,6 @@
 .pd-content pre code { white-space: pre; overflow-wrap: normal; }
 .pd-section:first-child h2 { margin-top: 0; }
 
-/* ---- A fact that the owner has not filled in doc/imprint.toml: nobody can overlook it, and a release is not built with one ---- */
-.imprint-gap { padding: 2px 8px; background: #b00020; color: #ffffff; font-weight: 700; }
-
 /* ---- Figures: a picture of AzCtl in the place where the text talks about it ---- */
 .pd-figure { margin: 8px 0 28px; }
 .pd-figure img { display: block; margin: 0; }

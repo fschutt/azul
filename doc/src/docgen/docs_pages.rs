@@ -14,13 +14,13 @@
 //! `/<code>/<address>/<slug>` with `lang="<code>"`. Both pages name each other in the head (`hreflang`) and in the last line of the
 //! footer, and the menu and the footer of the translation are in its language (`l10n/pass.rs`).
 //!
-//! The pages of the family `legal` take their facts from `doc/imprint.toml` ([`super::imprint`]).
+//! The pages of the family `legal` take their facts from the imprint ([`super::imprint`]).
 //!
 //! The files are read from the checkout when the site is written. They are not compiled into the binary.
 
 use std::path::Path;
 
-use super::imprint;
+use super::imprint::Imprint;
 use super::product_docs::{self, Docs};
 use super::site_map::SiteMap;
 use super::SITE_ROOT;
@@ -165,11 +165,9 @@ fn with_twins(html: &str, twins: &[(String, String)], current: &str) -> Result<S
     ))
 }
 
-/// Every sub-page as (path under the site root, html). With `require_imprint` (the release build) a gap in `doc/imprint.toml` is an
-/// error.
-pub fn pages(project_root: &Path, map: &SiteMap, require_imprint: bool) -> Result<Vec<(String, String)>, String> {
+/// Every sub-page as (path under the site root, html). `facts` fills the pages of the family `legal`.
+pub fn pages(project_root: &Path, map: &SiteMap, facts: &Imprint) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
-    let facts = imprint::load(project_root, require_imprint)?;
     let all = read(project_root)?;
     for page in &all {
         let Some(family) = FAMILIES.iter().find(|f| f.folder == page.folder) else { continue };

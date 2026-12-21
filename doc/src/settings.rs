@@ -81,8 +81,6 @@ const DOC_TG_CHAT_ID: &str = "AZ_DOC_TG_CHAT_ID";
 const TELEGRAM_CHAT_ID: &str = "TELEGRAM_CHAT_ID";
 /// CI sets it for the website job: the app screenshots must be there and fit.
 const REQUIRE_SITE_SCREENS: &str = "AZ_REQUIRE_SITE_SCREENS";
-/// The release build sets it: every field of `doc/imprint.toml` must be filled.
-const REQUIRE_IMPRINT: &str = "AZ_REQUIRE_IMPRINT";
 
 /// What the tool takes from the environment, read once.
 ///
@@ -153,9 +151,9 @@ pub struct ToolSettings {
     /// `AZ_REQUIRE_SITE_SCREENS` is set to a value other than `""` and `0`: the build needs the app
     /// screenshots, and a missing or unfit folder fails it (`docgen::site_screens::publish`).
     pub require_site_screens: bool,
-    /// `AZ_REQUIRE_IMPRINT` is set to a value other than `""` and `0`: the site is built for a release, and an empty field of
-    /// the imprint fails the build (`docgen::imprint::load`).
-    pub require_imprint: bool,
+    /// `AZLIN_IMPRINT_TOML`: the real facts of the imprint, over the placeholders of `doc/imprint.toml` (personal data, never
+    /// printed). It is kept as the OS gave it, so that `docgen::imprint::load` can refuse a text that is not UTF-8.
+    pub imprint_toml: Option<OsString>,
 }
 
 impl ToolSettings {
@@ -192,7 +190,7 @@ impl ToolSettings {
             require_site_screens: env
                 .var(REQUIRE_SITE_SCREENS)
                 .is_some_and(|v| !v.is_empty() && v != "0"),
-            require_imprint: env.var(REQUIRE_IMPRINT).is_some_and(|v| !v.is_empty() && v != "0"),
+            imprint_toml: env.var_os(crate::docgen::imprint::SECRET),
         }
     }
 
@@ -232,7 +230,7 @@ impl Default for ToolSettings {
     }
 }
 
-/// Secrets are never printed: the Telegram token shows as `<set>`.
+/// Secrets are never printed: the Telegram token and the imprint show as `<set>`.
 impl fmt::Debug for ToolSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ToolSettings")
@@ -264,7 +262,7 @@ impl fmt::Debug for ToolSettings {
             )
             .field("telegram_chat_id", &self.telegram_chat_id)
             .field("require_site_screens", &self.require_site_screens)
-            .field("require_imprint", &self.require_imprint)
+            .field("imprint_toml", &self.imprint_toml.as_ref().map(|_| "<set>"))
             .finish()
     }
 }
