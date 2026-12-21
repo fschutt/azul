@@ -14,6 +14,7 @@
 //! | `function __autoload($c)` | registered with `spl_autoload_register` |
 //! | `a ? b : c ? d : e` | `(a ? b : c) ? d : e`, as PHP 7 read it |
 //! | `A::f()` with `function f()` that uses no `$this` | `static function f()` |
+//! | `#[2005] a comment` | `# [2005] a comment`: PHP 8 has attributes there |
 //! | `function f($a, $a)` | the first one gets another name: the last one counted |
 //! | a method with fewer or stricter parameters than the one it replaces | the missing ones, with a default |
 //!
@@ -445,6 +446,9 @@ pub fn rewrite(source: &[u8], plan: &Plan<'_>, counts: &mut Counts) -> Option<Ve
             for &(from, to) in &lexed.inner {
                 let code = lex_code(&bytes[from..to]);
                 simple(&code.tokens, &outline(&code.tokens), from, plan, &mut edits, true);
+            }
+            for &at in &lexed.old_comments {
+                edits.push("#[ in a comment", at + 1, at + 1, " ");
             }
             methods(&lexed.tokens, &shape, plan, &mut edits);
         }

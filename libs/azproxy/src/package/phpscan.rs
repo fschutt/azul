@@ -49,6 +49,8 @@ pub struct Lexed {
     pub capped: bool,
     /// The code inside strings (`{$row['x']}`, without the braces), by its byte span; only from [`lex_full`].
     pub inner: Vec<(usize, usize)>,
+    /// The places of `#[` that start a comment of old code (PHP 8 reads an attribute there); only from [`lex_full`].
+    pub old_comments: Vec<usize>,
 }
 
 /// The most tokens of one file.
@@ -178,6 +180,15 @@ impl<'a> Lexer<'a> {
                 b'?' if self.peek(1) == Some(b'>') => {
                     self.advance(2);
                     return self.push(Tok::Close, start, line);
+                }
+                b'#' if self.full && self.peek(1) == Some(b'[') => {
+                    if is_attribute(self.bytes, self.at) {
+                        // Its brackets and words are code.
+                        self.advance(1);
+                    } else {
+                        self.out.old_comments.push(self.at);
+                        self.line_comment();
+                    }
                 }
                 b'#' => self.line_comment(),
                 b'/' if self.peek(1) == Some(b'/') => self.line_comment(),
@@ -389,6 +400,63 @@ impl<'a> Lexer<'a> {
         }
         Some(String::from_utf8_lossy(&body).into_owned())
     }
+}
+
+/// Whether `#[` at `at` starts an attribute of PHP 8: a name, brackets that close, and a declaration (or one more attribute) after them.
+/// Else it is a comment of old code, `#[2005-01-01] changed`.
+fn is_attribute(bytes: &[u8], at: usize) -> bool {
+    let after = |mut cursor: usize| {
+        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+            cursor += 1;
+        }
+        cursor
+    };
+    let first = after(at + 2);
+    if !bytes.get(first).is_some_and(|&byte| is_ident_start(byte) || byte == b'\\') {
+        return false;
+    }
+    let last = bytes.len().min(at + MAX_INNER_BYTES);
+    let mut depth = 0usize;
+    let mut cursor = at + 1;
+    while cursor < last {
+        match bytes[cursor] {
+            quote @ (b'\'' | b'"') => {
+                cursor += 1;
+                while cursor < last && bytes[cursor] != quote {
+                    cursor += if bytes[cursor] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        cursor += 1;
+    }
+    let mut next = after(cursor + 1);
+    // Comments may stand between the attribute and the declaration.
+    for _ in 0..16 {
+        let rest = &bytes[next.min(bytes.len())..];
+        let end = if rest.starts_with(b"/*") {
+            rest.windows(2).position(|pair| pair == b"*/").map(|end| end + 2)
+        } else if rest.starts_with(b"//") || (rest.starts_with(b"#") && !rest.starts_with(b"#[")) {
+            rest.iter().position(|&byte| byte == b'\n')
+        } else {
+            break;
+        };
+        let Some(end) = end else { return false };
+        next = after(next + end);
+    }
+    let rest = &bytes[next.min(bytes.len())..];
+    let word: Vec<u8> = rest.iter().take(16).take_while(|&&byte| is_ident_byte(byte)).map(u8::to_ascii_lowercase).collect();
+    static DECLARES: [&[u8]; 15] = [b"class", b"function", b"fn", b"abstract", b"final", b"public", b"protected", b"private", b"static", b"readonly", b"enum", b"interface", b"trait", b"const", b"case"];
+    // In the list of parameters a type or the variable comes next; a comment of old code ends at its line.
+    let one_line = !bytes[at..cursor.min(bytes.len())].contains(&b'\n') && bytes[cursor.min(bytes.len())..next.min(bytes.len())].contains(&b'\n');
+    DECLARES.contains(&word.as_slice()) || rest.starts_with(b"#[") || (cursor < last && !one_line && (rest.starts_with(b"$") || rest.starts_with(b"?") || rest.starts_with(b"\\") || !word.is_empty()))
 }
 
 /// The longest code inside a string that is read.

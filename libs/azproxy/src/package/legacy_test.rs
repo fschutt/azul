@@ -135,6 +135,14 @@ fn bytes_that_are_no_utf_8_stay_what_they_are() {
 }
 
 #[test]
+fn a_comment_that_php_8_takes_for_an_attribute_gets_a_space() {
+    assert_eq!(one("#[2005-01-01] it's old\n$a = 1; #[todo] later\n$b = 2;"), "# [2005-01-01] it's old\n$a = 1; # [todo] later\n$b = 2;");
+    for text in ["#[Attr]\nclass A { #[Pure] public function f(#[Sensitive] $a, #[X] ?int $b) {} }", "#[A(\n  'x',\n  [1, 2]\n)]\n// why\n#[B]\nfunction f() {}", "$f = #[Pure] static fn ($x) => 1;", "# [Attr]\n$a = 1;"] {
+        assert_eq!(one(text), "unchanged", "{text}");
+    }
+}
+
+#[test]
 fn the_data_after_the_end_of_the_code_is_no_code() {
     assert_eq!(one("echo $s{0}; __halt_compiler(); $s{0} (real) $r[name]"), "echo $s[0]; __halt_compiler(); $s{0} (real) $r[name]");
 }
