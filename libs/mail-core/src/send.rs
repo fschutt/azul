@@ -1199,11 +1199,28 @@ fn turn_file(root: &DriveFolder, account_id: &str) -> Option<std::fs::File> {
         .ok()
 }
 
-/// Waits for the turn at the account's Outbox.
-fn take_turn(root: &DriveFolder, account_id: &str) -> Turn {
+/// The longest wait for another AzMail's turn. It is longer than any of its deliveries takes: one that still
+/// holds the turn is stopped or hangs, and must not keep this one from sending for ever.
+const TURN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Waits for the turn at the account's Outbox: of this process without a limit, of another one up to `limit`.
+fn take_turn_within(root: &DriveFolder, account_id: &str, limit: std::time::Duration) -> Turn {
     let process = lock_outbox();
-    let file = turn_file(root, account_id).filter(|file| file.lock().is_ok());
+    let started = std::time::Instant::now();
+    let file = turn_file(root, account_id).filter(|file| loop {
+        match file.try_lock() {
+            Ok(()) => break true,
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(_) => break false,
+        }
+    });
     Turn { _process: process, _file: file }
+}
+
+fn take_turn(root: &DriveFolder, account_id: &str) -> Turn {
+    take_turn_within(root, account_id, TURN_LIMIT)
 }
 
 /// The turn at the account's Outbox if it is free now.
