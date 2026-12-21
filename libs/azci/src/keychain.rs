@@ -158,9 +158,14 @@ mod absent {
     }
 }
 
+/// Whether this build of azci reaches a keyring of the system for the keys of the machine.
+#[cfg(feature = "mesh")]
+pub const HAS_KEYRING: bool = cfg!(any(feature = "gui", target_os = "macos"));
+
 /// Where the keys of this machine in its network are kept, for a command the person typed ([`Dialogs::Allowed`]) or for the
 /// listener and the followers of jobs ([`Dialogs::Never`]). They are entries of the keyring that the Azlin apps share, because
-/// AzWorkspace takes machines out of the network with the owner key. A build without the window has no keyring.
+/// AzWorkspace takes machines out of the network with the owner key. The build without the window reaches the login keychain of macOS
+/// by itself (`login_keychain.rs`) and has no keyring on another system.
 #[cfg(all(feature = "gui", feature = "mesh"))]
 pub fn machine_keys(dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
     #[cfg(feature = "test-hooks")]
@@ -172,7 +177,14 @@ pub fn machine_keys(dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyrin
     }
 }
 
-#[cfg(all(not(feature = "gui"), feature = "mesh"))]
+#[cfg(all(not(feature = "gui"), feature = "mesh", target_os = "macos"))]
+pub fn machine_keys(dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
+    use azul_storage::keyring::{GatedKeyring, KeyringGate, KeyringNamespace};
+    let keychain = crate::login_keychain::LoginKeychain::new(KeyringNamespace::AZLIN_SHARED, dialogs == Dialogs::Never);
+    std::sync::Arc::new(GatedKeyring::new(keychain, KeyringGate::opened_for("an AzCI command")))
+}
+
+#[cfg(all(not(feature = "gui"), feature = "mesh", not(target_os = "macos")))]
 pub fn machine_keys(_dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
     std::sync::Arc::new(azul_storage::key_file::NoKeyring)
 }

@@ -39,7 +39,7 @@ fn key_of(text: &str) -> Option<[u8; KEY_BYTES]> {
 fn name_of(text: &str) -> Result<KeyName, String> {
     let key = key_of(text).ok_or("this is no key of the companion")?;
     let id = to_hex(&azul_storage::key_file::public_id("azreview companion", &key));
-    Ok(KeyName { item: format!("azreview/companion/{id}"), part: String::from("computer"), id })
+    Ok(KeyName { item: format!("azreview/companion/{id}"), id })
 }
 
 /// Keeps `key` for the companion's file `store`, unless it is kept already.
@@ -87,14 +87,20 @@ pub fn fill_in(ring: &dyn KeyringStore, store: &Path, text: &str) -> Result<(Str
     }
 }
 
-/// What goes to the disk of the companion's `text`: the text without the key, and the key is in the keyring.
+/// What goes to the disk of the companion's `text`: the text without the key, and the key is in the keyring. `before` is what the
+/// file holds now.
 ///
 /// # Errors
-/// The keyring did not take the key. The text without it is still to be written.
-pub fn take_out(ring: &dyn KeyringStore, store: &Path, text: &str) -> (String, Result<(), String>) {
+/// The keyring did not take the key. The text is still to be written: it keeps a key that the file `before` had (an earlier version
+/// put it there, and it is the only copy), and has no key that is new.
+pub fn take_out(ring: &dyn KeyringStore, store: &Path, before: Option<&str>, text: &str) -> (String, Result<(), String>) {
     let (stored, _) = Stored::parse(text);
-    let kept = stored.key().map_or(Ok(()), |key| keep(ring, store, &key));
-    (stored.without_key().to_json(), kept)
+    let Some(key) = stored.key() else { return (stored.to_json(), Ok(())) };
+    match keep(ring, store, &key) {
+        Ok(()) => (stored.without_key().to_json(), Ok(())),
+        Err(why) if before.is_some_and(|before| Stored::parse(before).0.key() == Some(key)) => (stored.to_json(), Err(why)),
+        Err(why) => (stored.without_key().to_json(), Err(why)),
+    }
 }
 
 /// The keyring the Threads ask: the one of the Azlin apps, quietly. A test build has none.

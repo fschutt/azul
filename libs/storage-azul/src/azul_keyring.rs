@@ -367,6 +367,16 @@ mod backing {
             Keyring::get_blocking_in(service, key)
         };
         match answer {
+            // The Secret Service of Linux says "not there" for an entry of a locked collection whose dialog the
+            // person dismissed. A caller that took that for "no key yet" would make a second key, so the keyring is asked
+            // once more, quietly: a locked one says that it would have to ask.
+            KeyringResult::NotFound if !quiet => {
+                match Keyring::get_quietly_in(azul_namespace(namespace), key) {
+                    KeyringResult::Retrieved(secret) => Ok(Some(secret.as_str().to_string())),
+                    KeyringResult::NotFound => Ok(None),
+                    other => Err(error_of(&other)),
+                }
+            }
             KeyringResult::Retrieved(secret) => Ok(Some(secret.as_str().to_string())),
             KeyringResult::NotFound => Ok(None),
             other => Err(error_of(&other)),

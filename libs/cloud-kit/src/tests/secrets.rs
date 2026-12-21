@@ -271,17 +271,42 @@ fn an_entry_that_is_in_both_places_is_the_one_of_the_file() {
     assert_eq!(state.secrets().get(&token).unwrap(), None);
 }
 
-/// A locked keyring takes nothing out of the file.
+/// A locked keyring takes nothing out of the file, and the session of the drive goes on from the file.
 #[test]
-fn a_keyring_that_refuses_leaves_the_file_as_it_was() {
+fn a_locked_keyring_costs_no_session() {
     let dir = TempDir::new("azcloud-secrets-locked");
     let token = drive_token_entry("d_1");
+    let ring = Arc::new(MemoryKeyring::new());
+    let gate = KeyringGate::closed();
     let state = StateDir::open(dir.path()).unwrap();
     state.secrets().set(&token, "dt_f.0.sesame").unwrap();
-    let before = std::fs::read(state.secrets().path()).unwrap();
+    let behind = state.clone().with_keyring(Arc::new(GatedKeyring::new(ring.clone(), gate.clone())));
+    assert_eq!(behind.secrets().get(&token).unwrap().as_deref(), Some("dt_f.0.sesame"));
+    // the token server spent the old token: the new one must be kept somewhere
+    behind.secrets().set(&token, "dt_f.1.sesame").unwrap();
+    assert_eq!(behind.secrets().get(&token).unwrap().as_deref(), Some("dt_f.1.sesame"));
+    assert!(ring.names().is_empty());
+    // the keyring opens: the newest token moves in and leaves the file
+    gate.open("a click");
+    assert_eq!(behind.secrets().get(&token).unwrap().as_deref(), Some("dt_f.1.sesame"));
+    assert_eq!(state.secrets().get(&token).unwrap(), None);
+    // locked again after the token is in the keyring: the next new one goes into the file and wins afterwards
+    gate.close();
+    assert!(behind.secrets().get(&token).is_err(), "nothing in the file, and the keyring does not answer");
+    behind.secrets().set(&token, "dt_f.2.sesame").unwrap();
+    gate.open("a click");
+    assert_eq!(behind.secrets().get(&token).unwrap().as_deref(), Some("dt_f.2.sesame"));
+    assert_eq!(state.secrets().get(&token).unwrap(), None);
+}
+
+/// A drive's key is not a session: a keyring that refuses it is an error, and the file does not get it.
+#[test]
+fn a_drive_key_that_the_keyring_refuses_does_not_go_into_the_file() {
+    let dir = TempDir::new("azcloud-secrets-drive-key");
+    let state = StateDir::open(dir.path()).unwrap();
     let locked = Arc::new(GatedKeyring::new(MemoryKeyring::new(), KeyringGate::closed()));
-    let behind = state.with_keyring(locked);
-    assert!(behind.secrets().get(&token).is_err());
-    assert!(behind.secrets().set(&token, "dt_f.1.sesame").is_err());
-    assert_eq!(std::fs::read(behind.secrets().path()).unwrap(), before);
+    let behind = state.clone().with_keyring(locked);
+    assert!(behind.secrets().set("azul-storage/drive-key/d_1", "sesame").is_err());
+    assert!(behind.secrets().get("azul-storage/drive-key/d_1").is_err());
+    assert!(!behind.secrets().path().exists());
 }

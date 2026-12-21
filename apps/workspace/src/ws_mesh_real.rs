@@ -130,7 +130,7 @@ impl AzciMesh {
     /// The mesh folder with the keyring `keys`: the key of this machine and the owner key of its network are there.
     fn mesh_home(dir: &Path, keys: Option<&Arc<dyn KeyringStore>>) -> Home {
         match keys {
-            Some(keys) => Home::with_keys(dir.to_path_buf(), keys.clone()),
+            Some(keys) => Home::for_reading(dir.to_path_buf(), keys.clone()),
             None => Home::without_keyring(dir.to_path_buf()),
         }
     }

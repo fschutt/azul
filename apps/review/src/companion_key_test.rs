@@ -36,10 +36,10 @@ fn what_is_written_has_no_key_and_the_keyring_has_it() {
     let store = dir.path().join("review.json");
     let ring = MemoryKeyring::new();
     let (stored, hex) = with_key();
-    let (text, kept) = take_out(&ring, &store, &stored.to_json());
+    let (text, kept) = take_out(&ring, &store, None, &stored.to_json());
     assert_eq!(kept, Ok(()));
     assert!(!text.contains(&hex));
-    assert_eq!(take_out(&ring, &store, &stored.to_json()).1, Ok(()), "the same key again is no error");
+    assert_eq!(take_out(&ring, &store, None, &stored.to_json()).1, Ok(()), "the same key again is no error");
     assert_eq!(Stored::parse(&fill_in(&ring, &store, &text).unwrap().0).0.key(), stored.key());
 }
 
@@ -50,7 +50,7 @@ fn a_locked_keyring_keeps_the_companion_off() {
     let store = dir.path().join("review.json");
     let (stored, _) = with_key();
     let ring = MemoryKeyring::new();
-    let (text, _) = take_out(&ring, &store, &stored.to_json());
+    let (text, _) = take_out(&ring, &store, None, &stored.to_json());
     let locked = GatedKeyring::new(ring, KeyringGate::closed());
     let (seen, why) = fill_in(&locked, &store, &text).unwrap_err();
     let seen = Stored::parse(&seen).0;
@@ -66,4 +66,37 @@ fn a_computer_that_never_had_the_companion_asks_the_keyring_nothing() {
     let text = Stored::default().to_json();
     assert_eq!(fill_in(&ring, &dir.path().join("review.json"), &text).unwrap(), (text, None));
     assert_eq!((gate.refused(), gate.admitted()), (0, 0));
+}
+
+/// The keyring refuses the key that an earlier version kept in the file. Whatever is saved meanwhile (a phone, a button), the file keeps
+/// the key, because it is the only copy; the next start with an open keyring moves it.
+#[test]
+fn a_keyring_that_refuses_costs_no_key() {
+    let dir = TempDir::new("companion-key-refused");
+    let store = dir.path().join("review.json");
+    let gate = KeyringGate::closed();
+    let ring = GatedKeyring::new(MemoryKeyring::new(), gate.clone());
+    let (mut stored, hex) = with_key();
+    std::fs::write(&store, stored.to_json()).unwrap();
+    let seen = crate::companion_io::look_with_key(&ring, &store);
+    assert_eq!(Stored::parse(&seen.text.unwrap()).0.key(), stored.key());
+    stored.enabled = false;
+    assert!(crate::companion_io::write_without_key(&ring, &store, stored.to_json().as_bytes()).is_err());
+    let left = std::fs::read_to_string(&store).unwrap();
+    assert!(left.contains(&hex) && !Stored::parse(&left).0.enabled, "saved, with the key");
+    gate.open("a click");
+    let seen = crate::companion_io::look_with_key(&ring, &store);
+    assert_eq!((Stored::parse(&seen.text.unwrap()).0.key(), seen.problem), (stored.key(), None));
+    assert!(!std::fs::read_to_string(&store).unwrap().contains(&hex));
+}
+
+/// A new key that the keyring refuses is not written in the clear.
+#[test]
+fn a_new_key_that_the_keyring_refuses_is_not_written() {
+    let dir = TempDir::new("companion-key-new-refused");
+    let store = dir.path().join("review.json");
+    let ring = GatedKeyring::new(MemoryKeyring::new(), KeyringGate::closed());
+    let (stored, hex) = with_key();
+    assert!(crate::companion_io::write_without_key(&ring, &store, stored.to_json().as_bytes()).is_err());
+    assert!(!std::fs::read_to_string(&store).unwrap().contains(&hex));
 }

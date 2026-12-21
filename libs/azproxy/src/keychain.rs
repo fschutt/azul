@@ -202,7 +202,8 @@ impl Keychain {
                 if file.is_file() {
                     settle_old_file(&file, &text, &mut notes)?;
                 }
-                note_in_keyring(&file, OWNER_ITEM)?;
+                // the key is had: a folder that takes no note (read-only, full) is no reason to stop
+                let _ = note_in_keyring(&file, OWNER_ITEM);
                 Ok(Held { keys, notes })
             }
             Ok(None) if file.is_file() => {
@@ -298,7 +299,7 @@ impl Keychain {
             None => control_file_text(&file, create)?,
             Some(store) => match store.get(CONTROL_ITEM) {
                 Ok(Some(text)) => {
-                    note_in_keyring(&file, CONTROL_ITEM)?;
+                    let _ = note_in_keyring(&file, CONTROL_ITEM);
                     Zeroizing::new(text)
                 }
                 Ok(None) if file.is_file() => {
@@ -360,7 +361,7 @@ fn not_reached(what: &str) -> Failure {
 
 fn entry_gone(what: &str, file: &Path) -> Failure {
     let reference = reference_of(file);
-    Failure::config("keyring-entry-gone", format!("the {what} was in the keyring of this computer (service {OWNER_SERVICE}) and is not there any more. No new key was made. Remove {} to start with a new one", reference.display()))
+    Failure::config("keyring-entry-gone", format!("the {what} was in the keyring of this computer (service {OWNER_SERVICE}), which does not show it now. The keyring may be locked, or the keyring of another user. No new key was made. If the key is lost for good, move {} away to start with a new one", reference.display()))
 }
 
 /// Keeps the control key `text` in the keyring and reads it back.

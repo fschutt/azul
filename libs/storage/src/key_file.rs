@@ -1,30 +1,31 @@
 //! A private key that a program looks for at a path, kept in the keyring.
 //!
 //! The first versions of several programs kept a private key as a file (mode 0600). Every program
-//! of the user could read it, and so could a backup. Here the key is in the keyring, and the file holds
-//! a reference to it, with no secret:
+//! of the user could read it, and so could a backup. Here the key is an entry of the keyring, and the file
+//! holds a reference to it, with no secret:
 //!
 //! ```text
 //! azlin-key-ref 1
 //! store=keyring
-//! item=mesh/keys/5f3a..        the entry in the keyring
-//! part=node                    the key in that entry
+//! item=mesh/node/5f3a..        the entry in the keyring; its name holds the id of the key
 //! id=5f3a..                    the public id of the key
 //! ```
 //!
-//! What this gives:
+//! # A key is never lost and never made a second time
 //!
-//! - The key is never made a second time. Where the reference is and the keyring does not answer, the
-//!   program says so and stops ([`KeyFileError::Keyring`]). A version from before reads the reference as a
-//!   file it does not know and stops as well.
-//! - The public id is read without the keyring ([`peek`]), so a list or a status asks the person nothing.
-//! - The keys of one program are one entry with several parts, so reading them is one question of the system
-//!   at most.
+//! - An entry is written once. Its name holds the id of the key, so no other key is ever written over it.
+//! - Where the reference is and the keyring does not give the key, the program says so and stops
+//!   ([`KeyFileError`]). It makes no new key. A version from before reads the reference as a file it does not
+//!   know and stops as well.
+//! - An old file moves in two calls of [`load`]. The first one puts the key into the keyring, reads it back and
+//!   compares it, and leaves the file. A later one, [`CONFIRM_AFTER`] or more after the first, finds the entry,
+//!   compares it again, and only then the reference replaces the file, in one rename. A keyring that takes a key and
+//!   has not written it to the disk when the power goes does not cost the key.
+//! - A stop at any point leaves the file, or the file and the same key in the keyring, or the reference with the
+//!   key in the keyring. The next [`load`] goes on from there.
+//! - Whatever the keyring refuses leaves the file as it was. [`Loaded::kept`] says where the key is and why.
 //!
-//! The move of an old file ([`load`]): the key is checked, put into the keyring, read back and compared, and
-//! then the reference replaces the file in one rename. A stop at any point leaves the file, or the file
-//! and the same key in the keyring, or the reference; the next [`load`] goes on from there. Whatever the
-//! keyring refuses leaves the file as it was, and [`Loaded::kept`] says why.
+//! The public id is read without the keyring ([`peek`]), so a list or a status asks the person nothing.
 //!
 //! A computer without a keyring (a server, a headless runner) keeps the key as a file with mode 0600.
 //! [`Loaded::kept`] says that too, and the program tells the person: a file like that is readable by
@@ -34,11 +35,11 @@
 //! backup made before the move still holds the key. A key that must not be there is made anew.
 
 use std::{
-    collections::BTreeMap,
     fmt,
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 use zeroize::Zeroizing;
@@ -54,18 +55,16 @@ use crate::{
 pub const REFERENCE_HEADER: &str = "azlin-key-ref 1";
 /// The longest key file that is read, in bytes.
 pub const MAX_KEY_FILE_BYTES: usize = 16 << 10;
-/// The most bytes one entry of the keyring takes: the Credential Manager of Windows keeps at most 2560.
-pub const MAX_ENTRY_BYTES: usize = 2560;
-/// The longest name of an entry, a part or an id.
+/// How long a key is in the keyring and in the file before the file goes.
+pub const CONFIRM_AFTER: Duration = Duration::from_secs(60);
+/// The longest name of an entry or an id.
 const MAX_NAME_BYTES: usize = 200;
 
 /// Where a key is in the keyring, and its public id. No secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyName {
-    /// The entry of the keyring. The keys of one program share one.
+    /// The entry of the keyring. It holds the id of the key, so that no two keys share one.
     pub item: String,
-    /// The key in that entry.
-    pub part: String,
     /// The public id of the key.
     pub id: String,
 }
@@ -84,6 +83,10 @@ pub enum Reason {
     Refused,
     /// The keyring failed.
     Failed(String),
+    /// The keyring has the key too, since less than [`CONFIRM_AFTER`]: the file goes with a later call.
+    Moving,
+    /// The caller reads the key and leaves it where it is ([`load_in_place`]).
+    NotAsked,
 }
 
 impl fmt::Display for Reason {
@@ -93,6 +96,8 @@ impl fmt::Display for Reason {
             Reason::NotOpened => f.write_str("the keyring is not opened yet"),
             Reason::Refused => f.write_str("the keyring was not opened"),
             Reason::Failed(why) => write!(f, "the keyring failed: {why}"),
+            Reason::Moving => f.write_str("the keyring has it since a moment ago, and the file goes with a later call"),
+            Reason::NotAsked => f.write_str("another program keeps it there"),
         }
     }
 }
@@ -145,7 +150,7 @@ pub enum KeyFileError {
     Damaged { path: PathBuf, why: String },
     /// The key is in the keyring, and the keyring did not give it.
     Keyring { path: PathBuf, item: String, why: Reason },
-    /// The file refers to an entry that is not in the keyring of this user.
+    /// The file refers to an entry that the keyring does not show.
     Gone { path: PathBuf, item: String },
     /// There is a key at the path already ([`create`]).
     Exists { path: PathBuf },
@@ -170,7 +175,7 @@ impl fmt::Display for KeyFileError {
             ),
             KeyFileError::Gone { path, item } => write!(
                 f,
-                "{}: the keyring of this computer has no entry {item} any more. No new key was made; remove this file to start with a new key",
+                "{}: the keyring of this computer did not show the entry {item}. It may be locked, or the keyring of another user or computer. No new key was made. If the key is lost for good, move this file away to start with a new one",
                 path.display()
             ),
             KeyFileError::Exists { path } => {
@@ -259,99 +264,80 @@ fn plain_name(text: &str) -> bool {
 }
 
 fn parse_reference(text: &str) -> Option<KeyName> {
-    let (mut store, mut item, mut part, mut id) = (None, None, None, None);
+    let (mut store, mut item, mut id) = (None, None, None);
     for line in text.lines().skip(1) {
         match line.split_once('=') {
             Some(("store", v)) => store = Some(v.trim()),
             Some(("item", v)) => item = Some(v.trim().to_string()),
-            Some(("part", v)) => part = Some(v.trim().to_string()),
             Some(("id", v)) => id = Some(v.trim().to_string()),
             _ => {}
         }
     }
-    let name = KeyName { item: item?, part: part?, id: id? };
-    let plain = plain_name(&name.item) && plain_name(&name.part) && plain_name(&name.id);
+    let name = KeyName { item: item?, id: id? };
+    let plain = plain_name(&name.item) && plain_name(&name.id);
     (store == Some("keyring") && plain).then_some(name)
 }
 
 fn write_reference(path: &Path, name: &KeyName) -> Result<(), KeyFileError> {
     let text = format!(
-        "{REFERENCE_HEADER}\nstore=keyring\nitem={}\npart={}\nid={}\n",
-        name.item, name.part, name.id
+        "{REFERENCE_HEADER}\nstore=keyring\nitem={}\nid={}\n",
+        name.item, name.id
     );
     durable::replace(path, text.as_bytes(), Mode::Private).map_err(|e| io_error(path, &e))
 }
 
-/// The keys of one entry, by part.
-type Parts = BTreeMap<String, Zeroizing<String>>;
-
-fn parts_of(entry: &str) -> Option<Parts> {
-    let map: BTreeMap<String, String> = serde_json::from_str(entry).ok()?;
-    Some(map.into_iter().map(|(part, text)| (part, Zeroizing::new(text))).collect())
+/// What the entry of a key holds.
+enum Entry {
+    Absent,
+    /// This key.
+    Same,
+    /// Something else. It is left as it is.
+    Other,
 }
 
-fn entry_of(parts: &Parts) -> Result<Zeroizing<String>, KeyringError> {
-    let map: BTreeMap<&str, &str> = parts.iter().map(|(part, text)| (part.as_str(), text.as_str())).collect();
-    serde_json::to_string(&map)
-        .map(Zeroizing::new)
-        .map_err(|_| KeyringError::Failed(String::from("the entry could not be written as text")))
+fn entry(ring: &dyn KeyringStore, name: &KeyName, text: &str) -> Result<Entry, KeyringError> {
+    Ok(match ring.get(&name.item)?.map(Zeroizing::new) {
+        None => Entry::Absent,
+        Some(there) if there.as_str() == text => Entry::Same,
+        Some(_) => Entry::Other,
+    })
 }
 
-fn entry(ring: &dyn KeyringStore, item: &str) -> Result<Parts, KeyringError> {
-    match ring.get(item)?.map(Zeroizing::new) {
-        None => Ok(Parts::new()),
-        Some(text) => parts_of(&text).ok_or_else(|| {
-            KeyringError::Failed(format!("the entry {item} holds something else and was left as it is"))
-        }),
+fn other_key(name: &KeyName) -> KeyringError {
+    KeyringError::Failed(format!("the entry {} holds something else and was left as it is", name.item))
+}
+
+/// Puts the key `text` into the keyring under `name` and reads it back. What is there is never written over.
+fn keep(ring: &dyn KeyringStore, name: &KeyName, text: &str) -> Result<(), KeyringError> {
+    if !plain_name(&name.item) || !plain_name(&name.id) {
+        return Err(KeyringError::Failed(String::from("the name of the key is no name of an entry")));
     }
-}
-
-/// Puts the key `text` into the keyring under `name` and reads it back. The name it has there: an entry
-/// that would grow past [`MAX_ENTRY_BYTES`] is left as it is, and the key gets an entry of its own.
-fn keep(ring: &dyn KeyringStore, name: &KeyName, text: &str) -> Result<KeyName, KeyringError> {
     let _held = ring.hold(&name.item)?;
-    let mut parts = entry(ring, &name.item)?;
-    match parts.get(&name.part) {
-        Some(there) if there.as_str() == text => return Ok(name.clone()),
-        Some(_) => {
-            return Err(KeyringError::Failed(format!(
-                "the entry {} holds a different key under {} and was left as it is",
-                name.item, name.part
-            )))
-        }
-        None => {}
+    match entry(ring, name, text)? {
+        Entry::Same => return Ok(()),
+        Entry::Other => return Err(other_key(name)),
+        Entry::Absent => {}
     }
-    let others = !parts.is_empty();
-    parts.insert(name.part.clone(), Zeroizing::new(text.to_string()));
-    let whole = entry_of(&parts)?;
-    if others && whole.len() > MAX_ENTRY_BYTES {
-        let own = KeyName { item: format!("{}/{}", name.item, name.part), ..name.clone() };
-        return keep(ring, &own, text);
-    }
-    ring.set(&name.item, &whole)?;
-    let back = entry(ring, &name.item)?;
-    if back.get(&name.part).map(|t| t.as_str()) == Some(text) {
-        Ok(name.clone())
-    } else {
-        Err(KeyringError::Failed(String::from("it took the key and did not give it back")))
+    ring.set(&name.item, text)?;
+    match entry(ring, name, text)? {
+        Entry::Same => Ok(()),
+        Entry::Absent | Entry::Other => Err(KeyringError::Failed(String::from("it took the key and did not give it back"))),
     }
 }
 
 fn from_ring(ring: &dyn KeyringStore, path: &Path, name: &KeyName, check: Check<'_>) -> Result<Loaded, KeyFileError> {
-    let mut parts = entry(ring, &name.item).map_err(|error| KeyFileError::Keyring {
+    let refused = |error: KeyringError| KeyFileError::Keyring {
         path: path.to_path_buf(),
         item: name.item.clone(),
         why: error.into(),
-    })?;
-    let text = parts.remove(&name.part).ok_or_else(|| KeyFileError::Gone {
-        path: path.to_path_buf(),
-        item: name.item.clone(),
-    })?;
-    let found = check(&text).map_err(|why| damaged(path, format!("the key in the keyring (entry {}): {why}", name.item)))?;
+    };
+    let gone = || KeyFileError::Gone { path: path.to_path_buf(), item: name.item.clone() };
+    let text = SecretText::new(ring.get(&name.item).map_err(refused)?.ok_or_else(gone)?);
+    let found = check(text.expose()).map_err(|why| damaged(path, format!("the key in the keyring (entry {}): {why}", name.item)))?;
     if found.id != name.id {
         return Err(damaged(path, format!("the entry {} of the keyring holds the key {}, not {}", name.item, found.id, name.id)));
     }
-    Ok(Loaded { text: SecretText::new(text.as_str().to_string()), kept: Kept::Keyring, moved: false })
+    Ok(Loaded { text, kept: Kept::Keyring, moved: false })
 }
 
 /// Takes turns with the other programs of this user at the key of `path`.
@@ -375,35 +361,96 @@ pub fn peek(path: &Path) -> Result<Option<Peek>, KeyFileError> {
     }))
 }
 
-/// The key of `path`; `None` when there is none. A key in the clear moves into the keyring first.
+/// The key of `path`; `None` when there is none. A key in the clear moves into the keyring, in two calls (see
+/// the module).
 ///
 /// # Errors
 ///
 /// See [`KeyFileError`]. A keyring that refuses is an error only when the key is in it: a key that is still
 /// in its file is given, and [`Loaded::kept`] says why it stayed there.
 pub fn load(ring: &dyn KeyringStore, path: &Path, check: Check<'_>) -> Result<Option<Loaded>, KeyFileError> {
+    load_at(ring, path, check, SystemTime::now())
+}
+
+/// [`load`] that moves nothing: for a program that reads a key which another program keeps. That program may
+/// have no keyring, and would not find a key that was moved.
+///
+/// # Errors
+///
+/// As [`load`].
+pub fn load_in_place(ring: &dyn KeyringStore, path: &Path, check: Check<'_>) -> Result<Option<Loaded>, KeyFileError> {
     match read(path)? {
-        None => return Ok(None),
-        Some(Content::Reference(name)) => return from_ring(ring, path, &name, check).map(Some),
-        Some(Content::Key(_)) => {}
+        None => Ok(None),
+        Some(Content::Reference(name)) => from_ring(ring, path, &name, check).map(Some),
+        Some(Content::Key(text)) => {
+            check(text.expose()).map_err(|why| damaged(path, why))?;
+            Ok(Some(Loaded { text, kept: Kept::File(Reason::NotAsked), moved: false }))
+        }
     }
-    let _turn = turn(path)?;
-    // Another program may have moved it while this one waited.
+}
+
+/// [`load`] at the time `now`.
+fn load_at(ring: &dyn KeyringStore, path: &Path, check: Check<'_>, now: SystemTime) -> Result<Option<Loaded>, KeyFileError> {
     let text = match read(path)? {
         None => return Ok(None),
         Some(Content::Reference(name)) => return from_ring(ring, path, &name, check).map(Some),
         Some(Content::Key(text)) => text,
     };
     let name = check(text.expose()).map_err(|why| damaged(path, why))?;
-    let kept = match keep(ring, &name, text.expose()) {
-        Ok(at) => match write_reference(path, &at) {
-            Ok(()) => Kept::Keyring,
-            Err(why) => Kept::File(Reason::Failed(why.to_string())),
+    let stays = |text: SecretText, why: Reason| Ok(Some(Loaded { text, kept: Kept::File(why), moved: false }));
+    match entry(ring, &name, text.expose()) {
+        // nothing is written on a computer without a keyring, not even a lock
+        Err(why) => stays(text, why.into()),
+        Ok(Entry::Other) => stays(text, other_key(&name).into()),
+        Ok(Entry::Absent) => match keep(ring, &name, text.expose()) {
+            Ok(()) => {
+                note_copied(path, now);
+                stays(text, Reason::Moving)
+            }
+            Err(why) => stays(text, why.into()),
         },
-        Err(why) => Kept::File(why.into()),
-    };
-    let moved = kept == Kept::Keyring;
-    Ok(Some(Loaded { text, kept, moved }))
+        Ok(Entry::Same) if !copied_long_ago(path, now) => stays(text, Reason::Moving),
+        Ok(Entry::Same) => match replace_file(path, &name, &text) {
+            Ok(()) => Ok(Some(Loaded { text, kept: Kept::Keyring, moved: true })),
+            Err(why) => stays(text, Reason::Failed(why.to_string())),
+        },
+    }
+}
+
+/// Notes in the time of the file that the key was put into the keyring now. A file system that refuses it keeps the older
+/// time; the next call then replaces the file without the wait, after it has found the entry again.
+fn note_copied(path: &Path, now: SystemTime) {
+    if let Ok(file) = File::options().write(true).open(path) {
+        let _ = file.set_modified(now);
+    }
+}
+
+/// Whether the file has the time of a copy made [`CONFIRM_AFTER`] or longer ago. A time in the future is noted anew.
+fn copied_long_ago(path: &Path, now: SystemTime) -> bool {
+    let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else { return false };
+    match now.duration_since(modified) {
+        Ok(age) => age >= CONFIRM_AFTER,
+        Err(_) => {
+            note_copied(path, now);
+            false
+        }
+    }
+}
+
+/// Replaces the file, which still holds `text`, by the reference.
+fn replace_file(path: &Path, name: &KeyName, text: &SecretText) -> Result<(), KeyFileError> {
+    let _turn = turn(path)?;
+    let plain_file = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+    if !plain_file {
+        // the reference would replace the link and leave the key where the link points
+        return Err(damaged(path, "it is a link, and a key moves from a plain file only"));
+    }
+    match read(path)? {
+        Some(Content::Key(there)) if there.expose() == text.expose() => write_reference(path, name),
+        // another program did it while this one waited
+        Some(Content::Reference(there)) if there == *name => Ok(()),
+        _ => Err(damaged(path, "it changed while the key was moved")),
+    }
 }
 
 /// Keeps the new key `text`: in the keyring, with the reference at `path`; on a computer without a keyring as
@@ -420,7 +467,7 @@ pub fn create(ring: &dyn KeyringStore, path: &Path, text: &SecretText, check: Ch
         return Err(KeyFileError::Exists { path: path.to_path_buf() });
     }
     match keep(ring, &name, text.expose()) {
-        Ok(at) => write_reference(path, &at).map(|()| Kept::Keyring),
+        Ok(()) => write_reference(path, &name).map(|()| Kept::Keyring),
         Err(KeyringError::Unavailable) => durable::replace(path, text.expose().as_bytes(), Mode::Private)
             .map(|()| Kept::File(Reason::NoKeyring))
             .map_err(|e| io_error(path, &e)),

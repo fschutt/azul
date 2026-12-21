@@ -123,7 +123,7 @@ pub fn look_with_key(ring: &dyn KeyringStore, path: &Path) -> Loaded {
 /// The keyring did not take the key (the rest is written), or what the file system said.
 pub fn write_without_key(ring: &dyn KeyringStore, path: &Path, bytes: &[u8]) -> Result<(), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "the companion's file is not text".to_string())?;
-    let (text, kept) = companion_key::take_out(ring, path, text);
+    let (text, kept) = companion_key::take_out(ring, path, look(path).text.as_deref(), text);
     write_private(path, text.as_bytes())?;
     kept
 }

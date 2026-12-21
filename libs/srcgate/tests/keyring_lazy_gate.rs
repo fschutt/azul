@@ -231,6 +231,12 @@ const ALLOWED: &[Allow] = &[
          bridge, git's helper, a program with a service of its own) that the person's command started",
     ),
     Allow::rule(
+        "libs/azci/src/keychain.rs",
+        OPEN,
+        "machine_keys of the build without the window, on macOS: the login keychain for one command the person typed, or quietly for the \
+         listener",
+    ),
+    Allow::rule(
         "apps/workspace/src/ws.rs",
         OPEN,
         "Services::sample: a sample run holds a map in memory, no OS keyring",

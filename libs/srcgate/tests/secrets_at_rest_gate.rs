@@ -169,7 +169,7 @@ const ALLOWED: &[Allow] = &[
     Allow::rule("apps/mail/src/bin/azmail_send.rs", WRITTEN, "`--dkim-generate FILE` of the test tool azmail-send: the person names the file"),
     Allow::rule("apps/drive-cli/src/tools/keys.rs", WRITTEN, "`azdrive keygen` makes a key file for a backup: it is what the person carries to the computer that restores"),
     // ---- files that name a key file ----
-    Allow::rule("libs/azci/src/mesh/net/util.rs", NAMES, "node.key and owner.key: a reference to the keyring, or the key on a machine without one (custody.rs)"),
+    Allow::rule("libs/azci/src/mesh/net/util.rs", NAMES, "node.key and owner.key: a reference to the keyring, or the key where custody.rs says that no keyring is reached"),
     Allow::rule("libs/azci/src/mesh/net/custody.rs", NAMES, "node.key: asks whether it is a reference"),
     Allow::rule("libs/azci/src/mesh/net/network.rs", NAMES, "the owner key of an ended network under its name: the same reference, renamed"),
     Allow::rule("libs/azci/src/cache_trust.rs", NAMES, "cache-sign.key: only `azci cache pool-key --create` on a CI machine makes it; every compiler process of a job reads it, where no person opens a keyring. `signer.key` is a field name"),

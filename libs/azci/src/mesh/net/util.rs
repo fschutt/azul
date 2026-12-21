@@ -41,6 +41,8 @@ pub struct Home {
     pub dir: PathBuf,
     /// Where the keys of this machine are ([`super::custody`]).
     keys: Arc<dyn KeyringStore>,
+    /// The keys are read where they are and move nowhere: another program than azci holds this value.
+    in_place: bool,
 }
 
 impl std::fmt::Debug for Home {
@@ -77,7 +79,18 @@ impl Home {
 
     /// The home in `dir` with its keys in the keyring `keys`. An entry is asked of the system once per home.
     pub fn with_keys(dir: PathBuf, keys: Arc<dyn KeyringStore>) -> Home {
-        Home { dir, keys: Arc::new(custody::Once::new(keys)) }
+        Home { dir, keys: Arc::new(custody::Once::new(keys)), in_place: false }
+    }
+
+    /// The home in `dir` for another program than azci (AzWorkspace): it reads the keys in the keyring `keys` and in the files,
+    /// and moves none, because the azci of this computer may have no keyring.
+    pub fn for_reading(dir: PathBuf, keys: Arc<dyn KeyringStore>) -> Home {
+        Home { in_place: true, ..Home::with_keys(dir, keys) }
+    }
+
+    /// Whether the keys stay where they are.
+    pub(super) fn in_place(&self) -> bool {
+        self.in_place
     }
 
     /// The home in `dir` on a machine without a keyring.
