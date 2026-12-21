@@ -1069,6 +1069,36 @@ fn a_step_cut_in_a_guest_halts_the_job_unless_it_may_fail() {
     assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
 }
 
+const PIPELINE_THEN_ECHO: &str = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: test
+        run: cargo test 2>&1 | tee log
+      - name: after
+        run: echo after
+";
+
+#[test]
+fn a_step_with_a_pipeline_stays_unrun_in_a_guest_and_runs_on_a_native_node() {
+    let workflow = of(PIPELINE_THEN_ECHO);
+    let plan = plan_of_first(&workflow);
+    let mut guest = Fake::new("pipe-guest", Place::Guest, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut guest, &Options::default(), &[]);
+    if crate::pipeline::base_is_faulty() {
+        assert_eq!(state_of(&report, "test"), StepState::NotRun);
+        assert_eq!(state_of(&report, "after"), StepState::NotRun);
+        assert!(guest.commands.is_empty(), "{:?}", guest.commands);
+        assert!(report.steps[0].reason.starts_with("a pipeline hides a failure before its last command in the WASM lane: a native node"), "{}", report.steps[0].reason);
+        assert_ne!(report.exit_code(), 0, "a job that did not run its test is not green");
+        assert!(report.blockers[0].native.starts_with("wasm-lib-fails: "), "{}", report.blockers[0].native);
+    }
+    let mut native = Fake::new("pipe-native", Place::Native, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut native, &Options::default(), &[]);
+    assert_eq!(state_of(&report, "test"), StepState::Passed);
+}
+
 #[test]
 fn a_step_with_a_multi_line_argument_stays_unrun_in_a_guest_and_runs_on_a_native_node() {
     let workflow = of(MULTI_LINE_STEPS);

@@ -1225,6 +1225,11 @@ fn a_job_with_step_cache_lines_is_run_and_the_store_is_asked_for_the_tools_of_it
 #[test]
 fn a_job_with_a_multi_line_argument_is_blocked_and_the_reason_names_the_step_and_the_program() {
     let entries = planned(include_str!("../testdata/multi-line-steps.yml"));
-    let Fate::Block(why) = fate(&entries, "test_lib_e2e_build") else { panic!("{:?}", fate(&entries, "test_lib_e2e_build")) };
-    assert!(why.contains("step 1") && why.contains("a multi-line argument of python3 is cut at the first line in the WASM lane"), "{why}");
+    let Fate::Block(why) = fate(&entries, "rubygems") else { panic!("{:?}", fate(&entries, "rubygems")) };
+    assert!(why.contains("step 1") && why.contains("a multi-line argument of ruby is cut at the first line in the WASM lane"), "{why}");
+    // the other job has a pipeline too, and that is what is told first
+    if crate::pipeline::base_is_faulty() {
+        let Fate::Block(why) = fate(&entries, "test_lib_e2e_build") else { panic!("{:?}", fate(&entries, "test_lib_e2e_build")) };
+        assert!(why.contains("step 1") && why.contains("a pipeline hides a failure before its last command in the WASM lane") && why.contains("1 more"), "{why}");
+    }
 }

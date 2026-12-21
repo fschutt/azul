@@ -314,3 +314,19 @@ fn an_engine_run_with_the_panic_message_of_the_guest_or_another_tag_passes() {
     let failing = fake_engine("exit3", "exit 3");
     assert!(run_engine(&mut Command::new(&*failing)).unwrap_err().contains("failed"));
 }
+
+#[test]
+fn a_command_that_asks_for_the_status_of_a_whole_pipeline_is_no_job_while_the_base_hides_it() {
+    let store = store("pipefail");
+    let spec = |command: &str| Spec { command: command.to_string(), ..Spec::default() };
+    let script = |work: &Path| fs::write(work.join("t.sh"), "set -eo pipefail\ncargo test | tee log\n").map_err(|e| e.to_string());
+    for command in ["set -o pipefail; cargo test | tee log", "bash t.sh"] {
+        let made = prepare(&store, &spec(command), script);
+        assert_eq!(made.is_err(), crate::pipeline::base_is_faulty(), "{command}");
+        if let Err(why) = made {
+            assert!(why.contains("hides a failure") && why.contains("native node"), "{why}");
+        }
+    }
+    // without pipefail the status is the one of the last command, as in every shell
+    assert!(prepare(&store, &spec("cat t.sh | wc -l"), script).is_ok());
+}

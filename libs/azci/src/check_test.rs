@@ -46,11 +46,25 @@ fn scripts(name: &str, files: &[(&str, &str)]) -> Scratch {
 
 #[test]
 fn programs_with_a_tool_are_ok() {
-    let report = of("      - run: cargo build && sort x | tee y\n      - run: git status\n");
+    let report = of("      - run: cargo build && sort x && tee y\n      - run: git status\n");
     assert_eq!(report.jobs["a"], Verdict::Ok);
     assert_eq!(finding(&report, "cargo").verdict, Verdict::Ok);
     assert_eq!(finding(&report, "sort").note, "coreutils 1.0.27");
     assert_eq!(report.exit_code(), 0);
+}
+
+#[test]
+fn a_step_with_a_pipeline_is_native_while_the_bash_of_the_base_hides_its_failures() {
+    let report = of("      - run: cargo test 2>&1 | tee log\n      - run: git status\n");
+    let faulty = crate::pipeline::base_is_faulty();
+    assert_eq!(report.jobs["a"], if faulty { Verdict::Native } else { Verdict::Ok });
+    assert_eq!(report.steps_wasm["a"][0].wasm, if faulty { Wasm::Native } else { Wasm::Yes });
+    assert_eq!(report.steps_wasm["a"][1].wasm, Wasm::Yes);
+    if faulty {
+        let found = finding(&report, "pipeline");
+        assert_eq!(found.note, "a pipeline hides a failure before its last command in the WASM lane");
+        assert_eq!(found.reason, Some(Reason::WasmLibFails));
+    }
 }
 
 #[test]
@@ -1196,7 +1210,9 @@ fn the_multi_line_python3_and_ruby_steps_of_rust_yml_are_blockers_that_name_the_
         assert_eq!(report.jobs[job], Verdict::Missing);
         assert_eq!(report.steps_wasm[job][0].wasm, Wasm::No, "{job}");
         let judged = verdicts.jobs.iter().find(|v| v.job == job).unwrap();
-        assert_eq!(judged.lane, verdict::Lane::Tool, "{job}");
+        // the step of the first job has a pipeline as well, which takes a native node with it
+        let piped = job == "test_lib_e2e_build" && crate::pipeline::base_is_faulty();
+        assert_eq!(judged.lane, if piped { verdict::Lane::Native } else { verdict::Lane::Tool }, "{job}");
         let blocker = judged.blockers.iter().find(|b| b.why.contains("multi-line argument")).unwrap_or_else(|| panic!("{job}: {:?}", judged.blockers));
         assert_eq!(blocker.step, Some(0));
         assert!(blocker.fix.contains(program) && blocker.fix.contains("heredoc") && blocker.fix.contains("native node"), "{}", blocker.fix);
