@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 use crate::{
     admin_model::{Action, Workspace},
     cli_line::Line,
+    installs::Program,
     limits::Limits,
     runners::{Runners, RunnersCtx},
     secret_stores::{
@@ -31,7 +32,7 @@ use crate::{
 };
 
 /// The name AzCI gives this computer as a runner.
-const LOCAL_RUNNER: &str = "local";
+pub const LOCAL_RUNNER: &str = "local";
 
 /// Overwrites a typed text with zeros and empties it: a token or a value that is no longer needed.
 pub fn wipe(text: &mut String) {
@@ -127,6 +128,13 @@ impl Workspace {
         } else {
             Err(Words::new("azworkspace-kept-not-allowed"))
         }
+    }
+
+    /// The runners a secret can be kept for: the name of the server, and the name its AzCI goes by, which is what a job on it is
+    /// matched with.
+    #[must_use]
+    pub fn runner_targets(&self) -> Vec<(String, String)> {
+        self.runner_servers().into_iter().map(|server| (server.name.clone(), self.program_name(&server.id, Program::Azci))).collect()
     }
 
     /// The names of the runners that may see the secret with this name, in the order of the
