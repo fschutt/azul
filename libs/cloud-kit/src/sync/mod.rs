@@ -4962,7 +4962,7 @@ const BASE_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// Held while the base at `index_path` is read, changed and written back. A pass holds the pairing's
 /// pass lock for as long as it runs, and opening a cloud-only file cannot wait for that; this short
 /// lock keeps the open's own entry and what a pass or "Free up space" writes from undoing each other.
-fn base_lock(index_path: &Path) -> CloudResult<azul_storage::lock::HeldLock> {
+pub(crate) fn base_lock(index_path: &Path) -> CloudResult<azul_storage::lock::HeldLock> {
     let dir = index_path.parent().unwrap_or_else(|| Path::new("."));
     let name = index_path
         .file_name()
