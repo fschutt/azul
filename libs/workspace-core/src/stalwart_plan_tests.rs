@@ -362,9 +362,9 @@ fn no_script_holds_a_secret_of_the_app_because_the_server_makes_its_own() {
     let scripts = install_scripts(&spec(), "x86_64-unknown-linux-musl").unwrap();
     for step in &scripts {
         assert_eq!(step.script, step.shown, "{:?}: with no secret of ours in it the shown text is the script", step.id);
-        // a literal secret would be a long run of hexadecimal digits
+        // a literal secret would be a long run of hexadecimal digits; the only ones are the public hashes of the files
         for word in step.script.split(|c: char| !c.is_ascii_hexdigit()) {
-            assert!(word.len() < 32, "{:?} holds {word}", step.id);
+            assert!(word.len() < 32 || crate::stalwart_files::pinned().iter().any(|f| f.sha256 == word), "{:?} holds {word}", step.id);
         }
     }
     let service = scripts.iter().find(|s| s.id == StepId::Service).unwrap();

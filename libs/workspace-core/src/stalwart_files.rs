@@ -82,7 +82,8 @@ impl ReleaseFile {
     }
 }
 
-/// The files of [`DEFAULT_STALWART`] and [`DEFAULT_CLI`]. The hashes are the ones of the releases of the project on 2026-12-21; each
+/// The files of [`DEFAULT_STALWART`] and [`DEFAULT_CLI`]. When the version moves on, the old lines stay (with their versions written
+/// out): a server that still has that release can get the same files again. The hashes are the ones of the releases of the project on 2026-12-21; each
 /// file was downloaded, hashed, and its build attestation checked (`gh attestation verify`).
 static PINNED: [(Program, &str, &str, &str, u64); 4] = [
     (Program::Server, DEFAULT_STALWART, "x86_64-unknown-linux-musl", "4013516dedf155dc5ca5d2e6e8c07fbd751211eea4d7ad0724417eacd5b04dd0", 72_787_782),

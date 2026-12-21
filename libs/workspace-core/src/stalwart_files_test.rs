@@ -79,74 +79,171 @@ fn a_look_at_an_older_release_still_works_and_the_install_of_one_stops_before_th
     assert!(script_for_mode(StepId::Download, &spec, X86, Mode::Check).is_ok());
 }
 
-/// The download of the script with a `curl` that serves files of a folder: no network, and nothing of the computer is changed
-/// (the script ends at the unpacking, because the files are no archives).
+/// The Download step in a real `sh`, with `/opt/stalwart` in a folder of the test and a `curl` that serves
+/// files of the test: no network, no root, and nothing of the computer is changed.
 #[cfg(target_os = "linux")]
 mod run {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use crate::stalwart_plan::replace_script;
+    use azul_storage::testing::TempDir;
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+        path::Path,
+        process::Command,
+    };
 
-    fn sha256(text: &str) -> String {
-        let out = Command::new("sh").arg("-c").arg(format!("printf %s '{text}' | sha256sum | cut -d' ' -f1")).output().unwrap();
+    const NEW: &str = "v9.9.9-v9.9.8";
+    const OLD: &str = "v1.2.4-v2.0.1";
+
+    fn sh(script: &str) -> String {
+        let out = Command::new("sh").arg("-euc").arg(script).output().unwrap();
+        assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    /// Runs the script. `served`: `(the end of the address, the text)`; any other address is a 404. Returns the exit code, what it
-    /// said, and the addresses that were asked.
-    fn download(addresses: &[&str], served: &[(&str, &str)]) -> (i32, String, String) {
-        let dir = azul_storage::testing::TempDir::new("stalwart-files");
-        let mut answers = String::new();
-        for (end, text) in served {
-            answers.push_str(&format!("  *{end}) printf %s '{text}' > \"$out\"; exit 0 ;;\n"));
+    fn program(path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    struct Bed {
+        dir: TempDir,
+        spec: Spec,
+    }
+
+    /// What a run of the script came to.
+    struct Ran {
+        code: i32,
+        said: String,
+        /// The addresses that were asked, by their last part.
+        asked: Vec<String>,
+        /// The release the link names.
+        link: String,
+    }
+
+    impl Bed {
+        /// A computer without a mail server. `addresses`: where the archive of the server is said to be.
+        fn new(addresses: &[&str]) -> Bed {
+            let dir = TempDir::new("stalwart-files");
+            let at = dir.path().display().to_string();
+            for folder in ["bin", "served", "make", "opt"] {
+                fs::create_dir_all(dir.path().join(folder)).unwrap();
+            }
+            program(&dir.path().join("make/stalwart"), "#!/bin/sh\necho 9.9.9\n");
+            program(&dir.path().join("make/stalwart-cli"), "#!/bin/sh\necho cli\n");
+            sh(&format!("cd '{at}/make' && tar -czf ../served/server stalwart && tar -cJf ../served/tool stalwart-cli && printf wrong > ../served/wrong && : > ../served/empty"));
+            // `curl`: the last part of the address is the file, one that is not there is a 404
+            program(&dir.path().join("bin/curl"), &format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=$2; shift ;; https://*) url=$1 ;; esac; shift; done\necho \"${{url##*/}}\" >> '{at}/asked'\ncp '{at}/served/'\"${{url##*/}}\" \"$out\" 2>/dev/null || exit 22\n"));
+            program(&dir.path().join("bin/sudo"), "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n");
+            for name in ["apt-get", "dnf"] {
+                program(&dir.path().join("bin").join(name), "#!/bin/sh\nexit 1\n");
+            }
+            fs::write(dir.path().join("asked"), "").unwrap();
+            let mut spec = Spec::new("example.org", Release { stalwart: "v9.9.9".to_string(), cli: "v9.9.8".to_string() }, &Limits::default()).unwrap();
+            let file = |program: Program, version: &str, name: &str, addresses: &[&str]| ReleaseFile {
+                program,
+                version: version.to_string(),
+                triple: X86.to_string(),
+                sha256: sh(&format!("sha256sum '{at}/served/{name}' | cut -d' ' -f1")),
+                size: 100_000,
+                addresses: addresses.iter().map(|a| format!("https://files.example/{a}")).collect(),
+            };
+            spec.files = vec![file(Program::Server, "v9.9.9", "server", addresses), file(Program::Tool, "v9.9.8", "tool", &["tool"])];
+            Bed { dir, spec }
         }
-        let stub = format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=$2; shift ;; https://*) url=$1 ;; esac; shift; done\necho \"$url\" >> '{0}/asked'\ncase \"$url\" in\n{answers}esac\nexit 22\n", dir.path().display());
-        fs::write(dir.path().join("curl"), stub).unwrap();
-        fs::set_permissions(dir.path().join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(dir.path().join("asked"), "").unwrap();
-        // whatever the script would do as root or install is refused here
-        for name in ["sudo", "apt-get", "dnf"] {
-            fs::write(dir.path().join(name), "#!/bin/sh\nexit 1\n").unwrap();
-            fs::set_permissions(dir.path().join(name), fs::Permissions::from_mode(0o755)).unwrap();
+
+        /// The computer has the release `OLD`, whole.
+        fn with_old(self) -> Bed {
+            let old = self.dir.path().join("opt/releases").join(OLD);
+            fs::create_dir_all(&old).unwrap();
+            program(&old.join("stalwart"), "#!/bin/sh\necho 1.2.4\n");
+            program(&old.join("stalwart-cli"), "#!/bin/sh\necho cli\n");
+            sh(&format!("cd '{}' && sha256sum stalwart stalwart-cli > SHA256SUMS", old.display()));
+            symlink(&old, self.dir.path().join("opt/bin")).unwrap();
+            self
         }
-        let mut spec = spec_of("v9.9.9");
-        spec.release.cli = "v9.9.8".to_string();
-        let file = |program: Program, version: &str, text: &str, addresses: Vec<String>| ReleaseFile { program, version: version.to_string(), triple: X86.to_string(), sha256: sha256(text), size: 1000, addresses };
-        spec.files = vec![
-            file(Program::Server, "v9.9.9", "the server", addresses.iter().map(|a| (*a).to_string()).collect()),
-            file(Program::Tool, "v9.9.8", "the tool", vec!["https://one.example/tool".to_string()]),
-        ];
-        let script = script_for(StepId::Download, &spec, X86).unwrap().script;
-        let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
-        let out = Command::new("sh").arg("-c").arg(&script).env("PATH", path).output().unwrap();
-        let asked = fs::read_to_string(dir.path().join("asked")).unwrap();
-        (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).into_owned(), asked)
+
+        fn run(&self, script: &str) -> Ran {
+            let at = self.dir.path().display().to_string();
+            let script = script.replace("/opt/stalwart", &format!("{at}/opt"));
+            let path = format!("{at}/bin:{}", std::env::var("PATH").unwrap_or_default());
+            let out = Command::new("sh").arg("-c").arg(&script).env("PATH", path).output().unwrap();
+            let link = fs::read_link(self.dir.path().join("opt/bin")).ok().and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            let asked = fs::read_to_string(self.dir.path().join("asked")).unwrap().lines().map(str::to_string).collect();
+            Ran { code: out.status.code().unwrap_or(-1), said: format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), asked, link }
+        }
+
+        fn apply(&self) -> Ran {
+            self.run(&script_for(StepId::Download, &self.spec, X86).unwrap().script)
+        }
+
+        fn look(&self) -> Ran {
+            self.run(&script_for_mode(StepId::Download, &self.spec, X86, Mode::Check).unwrap().script)
+        }
+
+        fn replace(&self) -> Ran {
+            self.run(&replace_script(&self.spec, X86).unwrap().script)
+        }
+    }
+
+    #[test]
+    fn a_new_server_gets_the_release_and_a_second_run_changes_nothing() {
+        let bed = Bed::new(&["server"]);
+        let look = bed.look();
+        assert!(look.code == 0 && look.said.contains("AZ-STATE=needed") && look.asked.is_empty(), "{}", look.said);
+        let first = bed.apply();
+        assert!(first.code == 0 && first.said.contains("VERSION=9.9.9\nAZ-STATE=changed"), "{}", first.said);
+        assert_eq!((first.link.as_str(), first.asked.len()), (NEW, 2));
+        let second = bed.apply();
+        assert!(second.said.contains("AZ-STATE=unchanged") && second.asked.len() == 2, "{}", second.said);
+        // a program that was changed is drift, and the same release puts it back
+        fs::write(bed.dir.path().join("opt/releases").join(NEW).join("stalwart"), "#!/bin/sh\necho evil\n").unwrap();
+        let look = bed.look();
+        assert!(look.said.contains("AZ-DRIFT=checksum:stalwart") && look.said.contains("AZ-STATE=drift"), "{}", look.said);
+        assert!(bed.apply().said.contains("VERSION=9.9.9\nAZ-STATE=changed"));
+        assert!(bed.look().said.contains("AZ-STATE=unchanged"));
+    }
+
+    #[test]
+    fn a_server_with_another_release_keeps_it() {
+        let bed = Bed::new(&["server"]).with_old();
+        for ran in [bed.look(), bed.apply()] {
+            assert!(ran.code == 0 && ran.said.contains("VERSION=1.2.4\nAZ-STATE=unchanged"), "{}", ran.said);
+            assert_eq!((ran.link.as_str(), ran.asked.len()), (OLD, 0));
+        }
+        // its files were changed: that is said, and nothing is put over it
+        fs::write(bed.dir.path().join("opt/releases").join(OLD).join("stalwart"), "x").unwrap();
+        let look = bed.look();
+        assert!(look.said.contains(&format!("AZ-DRIFT=version:{OLD}")) && look.said.contains("AZ-STATE=drift"), "{}", look.said);
+        let ran = bed.apply();
+        assert!(ran.code == 24 && ran.said.contains(&format!("AZ-ERROR=other-release:{OLD}")), "{}", ran.said);
+        assert_eq!((ran.link.as_str(), ran.asked.len()), (OLD, 0));
+    }
+
+    #[test]
+    fn the_script_of_the_upgrade_replaces_it() {
+        let ran = Bed::new(&["server"]).with_old().replace();
+        assert!(ran.code == 0 && ran.said.contains("AZ-STATE=changed") && ran.link == NEW, "{}", ran.said);
     }
 
     #[test]
     fn a_file_with_another_hash_is_never_used() {
-        let (code, said, asked) = download(&["https://one.example/server"], &[("one.example/server", "another server"), ("tool", "the tool")]);
-        assert_eq!(code, 21, "{said}");
-        assert!(said.contains("AZ-ERROR=checksum:stalwart.tar.gz"), "{said}");
-        assert_eq!(asked.lines().count(), 1, "the tool is not fetched after that: {asked}");
+        for name in ["wrong", "empty"] {
+            let ran = Bed::new(&[name]).apply();
+            assert!(ran.code == 21 && ran.said.contains("AZ-ERROR=checksum:stalwart.tar.gz"), "{}", ran.said);
+            assert_eq!((ran.link.as_str(), ran.asked), ("", vec![name.to_string()]), "nothing is installed and the tool is not fetched");
+        }
     }
 
     #[test]
-    fn a_file_that_is_gone_is_taken_from_the_next_address() {
-        let two = ["https://one.example/server", "https://two.example/server"];
-        let (_, said, asked) = download(&two, &[("two.example/server", "the server"), ("tool", "the tool")]);
-        assert!(!said.contains("AZ-ERROR"), "both files were taken: {said}");
-        assert_eq!(asked.lines().collect::<Vec<_>>(), ["https://one.example/server", "https://two.example/server", "https://one.example/tool"]);
-        // a wrong file at the first address does not stop the second
-        let (_, said, asked) = download(&two, &[("one.example/server", "bad"), ("two.example/server", "the server"), ("tool", "the tool")]);
-        assert!(!said.contains("AZ-ERROR") && asked.lines().count() == 3, "{said} {asked}");
-    }
-
-    #[test]
-    fn a_file_that_is_nowhere_is_named() {
-        let (code, said, _) = download(&["https://one.example/server"], &[]);
-        assert_eq!(code, 21, "{said}");
-        assert!(said.contains("AZ-ERROR=download:stalwart.tar.gz"), "{said}");
-        let (_, said, _) = download(&["https://one.example/server"], &[("one.example/server", "the server"), ("tool", "not the tool")]);
-        assert!(said.contains("AZ-ERROR=checksum:cli.tar.xz"), "{said}");
+    fn a_file_that_is_gone_or_wrong_is_taken_from_the_next_address() {
+        for first in ["gone", "wrong"] {
+            let ran = Bed::new(&[first, "server"]).apply();
+            assert!(ran.code == 0 && ran.link == NEW, "{}", ran.said);
+            assert_eq!(ran.asked, [first, "server", "tool"]);
+        }
+        let ran = Bed::new(&["gone"]).apply();
+        assert!(ran.code == 21 && ran.said.contains("AZ-ERROR=download:stalwart.tar.gz") && ran.link.is_empty(), "{}", ran.said);
     }
 }

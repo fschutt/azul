@@ -137,7 +137,7 @@ pub struct Spec {
     pub release: Release,
     /// The address of the certificate authority's directory (ACME).
     pub acme_directory: String,
-    /// The files that may be downloaded, with their hashes: the ones of this build, or a newer signed list.
+    /// The files that may be downloaded, with their hashes ([`stalwart_files::pinned`]).
     pub files: Vec<ReleaseFile>,
 }
 
@@ -426,8 +426,7 @@ BAD=''
 if [ -n "$CUR" ] && [ -f "$CUR/SHA256SUMS" ]; then
   BAD=$( (cd "$CUR" && sha256sum -c SHA256SUMS 2>/dev/null | sed -n 's/: FAILED.*$//p') || true )
 fi
-# a server that has another release keeps it: a new server program changes the data when it starts, so only the upgrade, which
-# stops the server and copies the data first, may replace it
+# a server that has another release keeps it: a new server program changes the data when it starts, so only the upgrade replaces it
 if [ -n "$CUR" ] && [ "$CUR" != "$DIR" ] && [ "$REPLACE" != 1 ]; then
   if [ -x "$CUR/stalwart" ] && [ -x "$CUR/stalwart-cli" ] && [ -z "$BAD" ]; then
     echo "VERSION=$("$CUR/stalwart" --version | head -1)"
@@ -895,8 +894,8 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
     Ok(secured(step, script))
 }
 
-/// The script that puts the release of `spec` in the place of the one the server has. Only the upgrade runs it: it has stopped the
-/// server and copied the data before.
+/// The script that puts the release of `spec` in the place of the one the server has. Only the upgrade runs it, after its steps
+/// Stop and Backup.
 ///
 /// # Errors
 ///

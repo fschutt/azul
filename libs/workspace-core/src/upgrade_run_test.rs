@@ -168,6 +168,10 @@ impl State {
                 ok(&format!("BACKUP_AT={at}\nAZ-STATE=changed\n"))
             }
             "download" => {
+                // the script of the set-up leaves a server that has a release alone
+                if !script.contains("\nREPLACE=1\n") {
+                    return ok("AZ-STATE=unchanged\n");
+                }
                 self.link = format!("{}-{}", quoted(script, "VER"), quoted(script, "CLI_VER"));
                 ok(&format!("VERSION=stalwart {}\nAZ-STATE=changed\n", self.version()))
             }
