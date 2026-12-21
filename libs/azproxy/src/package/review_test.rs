@@ -42,7 +42,7 @@ fn each_kind_has_its_place_and_what_is_surely_right_has_none() {
     ] {
         assert_eq!(kinds(text), [kind], "{text}");
     }
-    for text in ["if (count($a = array()) == 0) {}", "$i = 3; if ($i == 0) {}", "if ($a === 0) {}", "$l = array(); count($l); in_array(1, $l);", "$sum = 0; $sum += 1;", "$a = 'x'; echo $a . 'y';", "preg_replace('/e/', 'a', $x);", "$o->name['x'];", "$o->count($x);", "function f(&$a) {} f(&$x);", "class Text { function match() {} }", "implode(',', array(1));"] {
+    for text in ["if (strlen($a) == 0) {}", "$i = 3; if ($i == 0) {}", "if ($a === 0) {}", "$l = array(); count($l); in_array(1, $l);", "$sum = 0; $sum += 1;", "$a = 'x'; echo $a . 'y';", "preg_replace('/e/', 'a', $x);", "$o->name['x'];", "$o->count($x);", "function f(&$a) {} f(&$x);", "class Text { function match() {} }", "implode(',', array(1));"] {
         assert_eq!(kinds(text), Vec::<String>::new(), "{text}");
     }
 }
