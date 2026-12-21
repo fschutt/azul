@@ -14,10 +14,12 @@
 //!
 //! A GUI app keeps the same entries in the OS keyring (azul's
 //! `CallbackInfo::keyring_*`); the command line cannot reach that keyring
-//! without libazul, hence the file. Nothing here prints a secret: errors name
-//! the entry, never its value.
+//! without libazul, hence the file. A program that has a keyring and a state folder (the bridge)
+//! puts it behind this file ([`FileSecrets::in_keyring`]): the entries then live in the keyring, and
+//! what the file still holds moves there the first time it is used. Nothing here prints a secret:
+//! errors name the entry, never its value.
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use azul_storage::{
     footprint::{Allow, KeyEntry, Protection},
@@ -73,6 +75,16 @@ struct SecretsFile {
 pub struct FileSecrets {
     path: PathBuf,
     allow: Allow,
+    ring: Option<Behind>,
+}
+
+/// The keyring behind a secrets file ([`FileSecrets::in_keyring`]).
+#[derive(Clone)]
+struct Behind {
+    keyring: Arc<dyn KeyringStore>,
+    /// What stands before every entry name: the session of this state folder is not the one AzDrive
+    /// keeps for the same drive under the bare name (each has a token family of its own).
+    prefix: String,
 }
 
 impl std::fmt::Debug for FileSecrets {
@@ -90,7 +102,36 @@ impl FileSecrets {
         FileSecrets {
             path,
             allow: Allow::Nothing,
+            ring: None,
         }
+    }
+
+    /// These secrets kept in `keyring`, each under `prefix` and its name, and no longer in the file.
+    /// An entry the file still holds is the newer one: it is put into the keyring, read back and
+    /// compared, and only then taken out of the file.
+    ///
+    /// The session of a drive (its drive token and credentials) is never lost to a keyring that is
+    /// locked at the wrong moment: the token server has spent the old token when the new one is to be
+    /// kept, so a new one that the keyring refuses goes into the file, as before, and into the keyring
+    /// with a later call. Any other secret that the keyring refuses is an error.
+    #[must_use]
+    pub fn in_keyring(mut self, keyring: Arc<dyn KeyringStore>, prefix: &str) -> FileSecrets {
+        self.ring = Some(Behind { keyring, prefix: prefix.to_string() });
+        self
+    }
+
+    /// Moves the entry `name` out of the file into the keyring behind it, if the file has it.
+    fn move_in(&self, ring: &Behind, name: &str) -> CloudResult<()> {
+        if !self.load()?.entries.contains_key(name) {
+            return Ok(());
+        }
+        let _held = self.locks().lock(FILE_LOCK, FILE_LOCK_WAIT)?;
+        let mut file = self.load()?;
+        let Some(secret) = file.entries.remove(name) else {
+            return Ok(());
+        };
+        ring.keep(name, &secret)?;
+        write_json(&self.path, &file, true)
     }
 
     /// This file with the user's word on keeping a drive's keys in it: `--allow-plain-secrets`
@@ -153,6 +194,16 @@ impl FileSecrets {
     ///
     /// When the file cannot be read.
     pub fn get(&self, name: &str) -> CloudResult<Option<String>> {
+        if let Some(ring) = &self.ring {
+            if let Err(why) = self.move_in(ring, name) {
+                // Still in the file: that one is good, whatever the keyring says.
+                return match self.load()?.entries.get(name) {
+                    Some(secret) if is_session(name) => Ok(Some(secret.clone())),
+                    _ => Err(why),
+                };
+            }
+            return ring.keyring.get(&ring.entry(name)).map_err(keyring_failed);
+        }
         Ok(self.load()?.entries.get(name).cloned())
     }
 
@@ -162,6 +213,19 @@ impl FileSecrets {
     ///
     /// When the file cannot be read or written.
     pub fn set(&self, name: &str, secret: &str) -> CloudResult<()> {
+        if let Some(ring) = &self.ring {
+            // Out of the file first, so that what the file holds is never older than the keyring's.
+            let kept = self.move_in(ring, name).and_then(|()| ring.keep(name, secret));
+            return match kept {
+                Err(_) if is_session(name) => self.set_in_file(name, secret),
+                kept => kept,
+            };
+        }
+        self.set_in_file(name, secret)
+    }
+
+    /// Stores `secret` under `name` in the file.
+    fn set_in_file(&self, name: &str, secret: &str) -> CloudResult<()> {
         // The whole file is read, changed and written back: held, so that two processes on one
         // state folder (two commands, the command line and the bridge) do not lose each other's
         // change - a rotated drive token that is lost revokes the device's family
@@ -178,6 +242,13 @@ impl FileSecrets {
     ///
     /// When the file cannot be read or written.
     pub fn remove(&self, name: &str) -> CloudResult<bool> {
+        if let Some(ring) = &self.ring {
+            self.move_in(ring, name)?;
+            let entry = ring.entry(name);
+            let had = ring.keyring.get(&entry).map_err(keyring_failed)?.is_some();
+            ring.keyring.delete(&entry).map_err(keyring_failed)?;
+            return Ok(had);
+        }
         let _held = self.locks().lock(FILE_LOCK, FILE_LOCK_WAIT)?;
         let mut file = self.load()?;
         let had = file.entries.remove(name).is_some();
@@ -186,6 +257,32 @@ impl FileSecrets {
         }
         Ok(had)
     }
+}
+
+impl Behind {
+    fn entry(&self, name: &str) -> String {
+        format!("{}{name}", self.prefix)
+    }
+
+    /// Puts `secret` into the keyring under `name` and reads it back.
+    fn keep(&self, name: &str, secret: &str) -> CloudResult<()> {
+        let entry = self.entry(name);
+        self.keyring.set(&entry, secret).map_err(keyring_failed)?;
+        if self.keyring.get(&entry).map_err(keyring_failed)?.as_deref() != Some(secret) {
+            fail!("the keyring took {name} and did not give it back");
+        }
+        Ok(())
+    }
+}
+
+/// Whether `name` is a drive's session: its drive token or its credentials, which the file takes on every computer (they
+/// expire, and the token server revokes them), unlike a drive's keys.
+fn is_session(name: &str) -> bool {
+    [credentials_entry(""), drive_token_entry("")].iter().any(|prefix| name.starts_with(prefix.as_str()))
+}
+
+fn keyring_failed(error: KeyringError) -> CloudError {
+    CloudError::failed(error.to_string())
 }
 
 /// The secrets file as azlin-storage's keyring: the command line keeps an encrypted drive's
@@ -207,7 +304,10 @@ impl KeyringStore for FileSecrets {
     }
 
     fn protection(&self) -> Protection {
-        Protection::PlainFile { allow: self.allow }
+        match &self.ring {
+            Some(ring) => ring.keyring.protection(),
+            None => Protection::PlainFile { allow: self.allow },
+        }
     }
 
     /// The entry's lock is a file lock in `locks/` beside the secrets file, held by every process
