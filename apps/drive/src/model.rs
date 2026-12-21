@@ -1545,6 +1545,7 @@ mod tests {
             key_id: String::from("k1"),
             label: String::from("Ann"),
             sealed: String::from("sealed share"),
+            split: String::from("AB12CD34"),
             made: 1,
             received: Some(2),
         });
