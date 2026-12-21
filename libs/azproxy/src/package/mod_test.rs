@@ -105,7 +105,7 @@ fn a_missing_include_is_refused_until_the_overlay_gives_it() {
 fn a_live_secret_is_refused_with_the_ways_out_and_a_mark_lets_it_through() {
     let value: String = "Zq81Lm2pXr".to_string();
     let readme = format!("# Setup\n\nDB_HOST=127.0.0.1\nDB_PASSWORD={value}\n");
-    let repo = fixture("pkg-repo-secret", &[("index.php", "<?php echo 1;"), ("README.md", &readme), ("vendor/lib/tests/key.txt", &format!("DB_PASSWORD={value}"))]);
+    let repo = fixture("pkg-repo-secret", &[("index.php", "<?php echo 1;"), ("README.md", &readme), ("vendor/lib/tests/key.txt", &format!("DB_PASSWORD={value}")), ("vendor/autoload.php", "<?php")]);
     let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
     let secret = outcome.refusals.iter().find(|refusal| refusal.code == "pkg-secret").unwrap();
     assert_eq!(secret.text, "1 secrets that look live: README.md:4 (password)");

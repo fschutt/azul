@@ -272,7 +272,9 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
     let (mut live, mut others) = (0usize, 0usize);
     // The whole file once more for the keys: keyfind reads the lines after a marker and says whether the key is encrypted.
     let keys = keyfind::scan(bytes, &keyfind::Limits { max_bytes: bytes.len().max(1), max_hits: limits.max_findings });
+    // The places of passwords in calls over several lines; one in one line is found with the line.
     let calls = if super::detect::is_php_path(path) && !binary { connect_arguments(bytes) } else { Vec::new() };
+    let mut offset = 0usize;
     let translates = is_translation(path);
     let encrypted = |line: usize| keys.hits.iter().any(|hit| hit.line as usize == line && hit.encrypted == Some(true));
     for (at, line) in bytes.split(|&byte| byte == b'\n').enumerate() {
@@ -283,8 +285,10 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         // Whether the line names an account; read once for a line, however many values it has.
         let mut account: Option<bool> = None;
         let mut on_line: Vec<(&'static str, usize)> = Vec::new();
+        let line_start = offset;
+        offset += line.len() + 1;
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        for (kind, class, span) in pieces(line, limits.max_line_bytes, browser, binary).into_iter().chain(calls.iter().filter(|(number, _)| *number == at + 1).map(|_| ("db-password", Class::Live, None))) {
+        for (kind, class, span) in pieces(line, limits.max_line_bytes, browser, binary).into_iter().chain(calls.iter().filter(|(start, _)| (line_start..offset).contains(start)).map(|&(start, end)| ("db-password", Class::Live, (end <= line_start + line.len()).then(|| (start - line_start, end - line_start))))) {
             let text = span.map_or(&b""[..], |(start, end)| &line[start..end]);
             let is_word = class == Class::Live && span.is_some() && ((code && is_word_of_code(kind, text, browser) && !*account.get_or_insert_with(|| names_account(line))) || (translates && BY_NAME.contains(&kind) && !text.iter().any(u8::is_ascii_digit)));
             let class = if is_word { Class::Listed } else { class };
@@ -376,8 +380,8 @@ fn is_translation(path: &str) -> bool {
     [".l10n.php", ".po", ".pot"].iter().any(|end| lower.ends_with(end)) || (folder && !names_settings(path))
 }
 
-/// The lines (from 1) of a written password in a call that opens a database, wherever its arguments stand.
-fn connect_arguments(bytes: &[u8]) -> Vec<(usize, ())> {
+/// The places of a written password in a call that opens a database, without its quotes, wherever its arguments stand.
+fn connect_arguments(bytes: &[u8]) -> Vec<(usize, usize)> {
     if ![&b"connect"[..], b"mysqli", b"PDO", b"pdo"].iter().any(|word| find(bytes, word, 0).is_some()) {
         return Vec::new();
     }
@@ -392,7 +396,7 @@ fn connect_arguments(bytes: &[u8]) -> Vec<(usize, ())> {
         if let Some((from, to)) = phpscan::argument(&tokens, at + 1, *index) {
             if let (1, phpscan::Tok::Str(Some(value))) = (to - from, &tokens[from].tok) {
                 if literal_value(value.as_bytes(), Quote::Single) {
-                    out.push((tokens[from].line, ()));
+                    out.push((tokens[from].start + 1, tokens[from].end.saturating_sub(1)));
                 }
             }
         }
@@ -488,6 +492,7 @@ pub fn scan_line_spans(line: &[u8], browser: bool) -> Hits {
     assignments(line, browser, &mut out);
     identified_by(line, &mut out);
     in_urls(line, &mut out);
+    connect_calls(line, &mut out);
     out
 }
 
@@ -777,6 +782,15 @@ fn identified_by(line: &[u8], out: &mut Hits) {
                 out.push(("sql-password", Class::Live, Some(span_of(line, value))));
             }
         }
+    }
+}
+
+/// A literal password in a call that opens a database, in one line.
+fn connect_calls(line: &[u8], out: &mut Hits) {
+    let open = b"<?php ";
+    if [&b"PDO"[..], b"pdo", b"mysql"].iter().any(|word| find(line, word, 0).is_some()) && find(line, b"(", 0).is_some() {
+        let php = [open, line].concat();
+        out.extend(connect_arguments(&php).into_iter().filter(|(start, _)| *start >= open.len()).map(|(start, end)| ("db-password", Class::Live, Some((start - open.len(), end - open.len())))));
     }
 }
 
