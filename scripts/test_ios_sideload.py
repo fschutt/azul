@@ -38,7 +38,7 @@ elif name == "security" and args[0] == "find-identity":
     print('  1) {sha1} "Apple Development: a@b.c (QQQQQQQQQQ)"\n     1 valid identities found')
 elif name == "security" and args[0] == "find-certificate":
     print((here / "cert.pem").read_text())
-elif name == "security" and args[0] == "cms":
+elif name == "security" and args[:2] == ["cms", "-D"]:
     sys.stdout.write(pathlib.Path(after("-i")).read_text())
 elif name == "xcrun" and args[:3] == ["devicectl", "list", "devices"]:
     phone = {"identifier": "X", "hardwareProperties": {"platform": "iOS", "udid": "PHONE"}, "connectionProperties": {"transportType": "wired"}}
@@ -47,6 +47,14 @@ elif name == "ditto":
     zipfile.ZipFile(args[2]).extractall(args[3])
 elif name == "codesign" and "--entitlements" in args:
     shutil.copy(after("--entitlements"), here / "signed-entitlements")
+    shutil.copy(pathlib.Path(args[-1], "Info.plist"), here / "signed-plist")
+elif name == "xcrun" and args[:4] == ["devicectl", "device", "install", "app"]:
+    shutil.copy(pathlib.Path(args[-1], "Info.plist"), here / "installed-plist")
+elif name == "plutil" and args[0] == "-replace":
+    plist = pathlib.Path(args[-1])
+    data = plistlib.loads(plist.read_bytes())
+    data[args[1]] = args[args.index("-string") + 1]
+    plist.write_bytes(plistlib.dumps(data))
 elif name == "plutil" and args[0] == "-extract":
     print(plistlib.loads(pathlib.Path(args[-1]).read_bytes())[args[1]])
 elif name == "curl":
@@ -69,7 +77,7 @@ class Sideload(unittest.TestCase):
                         "-subj", "/CN=Apple Development: a@b.c (QQQQQQQQQQ)/OU=TEAM123456/O=A"], capture_output=True, check=True)
         self.zip = self.d / "release.zip"
         with zipfile.ZipFile(self.zip, "w") as z:
-            z.writestr("AzMail.app/Info.plist", "x")
+            z.writestr("AzMail.app/Info.plist", plistlib.dumps({"CFBundleIdentifier": "com.azul.AzMail", "CFBundleExecutable": "AzMail"}))
             z.writestr("AzMail.app/Frameworks/libone.dylib", "x")
 
     def run_it(self, *args, fail=None):
@@ -91,6 +99,10 @@ class Sideload(unittest.TestCase):
         self.assertTrue(steps[1].endswith("AzMail.app") and "--entitlements" in steps[1] and f"--sign {SHA1}" in steps[1], steps[1])
         self.assertIn("--verify", steps[2])
         self.assertIn("devicectl device install app --device PHONE", steps[3])
+        self.assertEqual(plistlib.loads((self.d / "signed-plist").read_bytes()),
+                         {"CFBundleIdentifier": "io.azlin.side.mail", "CFBundleExecutable": "AzMail"})
+        self.assertEqual((self.d / "installed-plist").read_bytes(), (self.d / "signed-plist").read_bytes(), "changed after signing")
+        self.assertTrue(next(c for c in calls if "process launch" in c).endswith("--device PHONE io.azlin.side.mail"))
         built = next(c for c in calls if "-scheme Stub" in c)
         self.assertIn("PRODUCT_BUNDLE_IDENTIFIER=io.azlin.side.mail DEVELOPMENT_TEAM=TEAM123456", built)
         signed = plistlib.loads((self.d / "signed-entitlements").read_bytes())

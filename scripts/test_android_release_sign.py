@@ -102,7 +102,8 @@ class Signing(unittest.TestCase):
 
 
 # What `security` does with the three commands the script gives it. Files in its folder make it fail: `deny` (the owner says no to the
-# question), `full` (the item cannot be added), `locked` (it cannot say what it has). `calls` is what stood in its arguments.
+# question), `full` (the item cannot be added), `unsure` (it is added, and an error comes all the same), `locked` (it cannot say what it has),
+# `blind` (it says "not there" whatever it has). `calls` is what stood in its arguments.
 STAND_IN = """#!{python} -I
 import pathlib, shlex, sys
 here = pathlib.Path(__file__).parent
@@ -114,12 +115,14 @@ if args == ["-i"]:
         sys.exit(1)
     line = shlex.split(sys.stdin.readline())
     assert line[0] == "add-generic-password" and line[line.index("-T") + 1] == ""
+    assert line[line.index("-a") + 1] == "azlin-release" and line[line.index("-s") + 1] == "azlin-android-signing-key"
     if item.exists():
         sys.exit(45)
     item.write_text(line[line.index("-w") + 1])
+    sys.exit(1 if (here / "unsure").exists() else 0)
 elif (here / "locked").exists():
     sys.exit(36)
-elif not item.exists():
+elif not item.exists() or (here / "blind").exists():
     sys.exit(44)
 elif "-w" in args:
     if (here / "deny").exists():
@@ -129,6 +132,12 @@ elif "-w" in args:
 
 
 class Key(unittest.TestCase):
+    def test_the_programs_are_the_ones_of_macos_not_the_first_of_a_path(self):
+        source = pathlib.Path(rs.__file__).read_text(encoding="utf-8")
+        self.assertIn('\nOPENSSL = "/usr/bin/openssl"\n', source)
+        self.assertIn('\nSECURITY = "/usr/bin/security" ', source)
+        self.assertNotIn('["security"', source)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -183,6 +192,58 @@ class Key(unittest.TestCase):
         (self.d / "full").unlink()
         self.run_it("create", self.cert)
 
+    def test_the_certificate_of_a_key_that_is_or_may_be_stored_is_never_deleted(self):
+        for trouble in ("unsure", "blind"):
+            (self.d / trouble).touch()
+            with self.assertRaises(rs.SignError):
+                self.run_it("create", self.cert)
+            self.assertTrue(self.cert.exists() and (self.d / "item").exists(), trouble)
+            (self.d / trouble).unlink()
+            self.assertIn("already", self.run_it("create", self.cert))
+            self.cert.unlink()
+            (self.d / "item").unlink()
+
+    def test_no_second_key_is_made_where_the_first_is_only_missing(self):
+        self.run_it("create", self.cert)
+        self.pin()
+        (self.d / "item").unlink()
+        for target in (self.cert, self.d / "other.pem"):
+            with self.assertRaisesRegex(rs.SignError, "backup"):
+                self.run_it("create", target)
+        rs.PIN.unlink()
+        with self.assertRaisesRegex(rs.SignError, "backup"):
+            self.run_it("create", self.cert)
+        self.assertFalse((self.d / "item").exists() or (self.d / "other.pem").exists())
+
+    def test_the_certificate_of_another_key_is_refused(self):
+        self.run_it("create", self.cert)
+        other = self.d / "other.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "/dev/null", "-out", str(other), "-subj", "/CN=Azlin"],
+                       capture_output=True, check=True)
+        source = self.d / "in.apk"
+        source.write_bytes(apk())
+        for args in (("create", other), ("sign", other, source, self.d / "out.apk")):
+            with self.assertRaisesRegex(rs.SignError, "not the certificate of the key"):
+                self.run_it(*args)
+        self.assertFalse((self.d / "out.apk").exists())
+
+    def test_the_pin_is_read_as_people_write_it_and_nothing_else_passes_for_one(self):
+        self.run_it("create", self.cert)
+        source = self.d / "in.apk"
+        source.write_bytes(apk())
+        said = self.run_it("cert", self.cert)
+        digest = said.split()[1]
+        for text in (said, digest.upper(), ":".join(digest[i:i + 2] for i in range(0, 64, 2))):
+            rs.PIN.write_text(text, encoding="utf-8")
+            self.run_it("sign", self.cert, source, self.d / "out.apk")
+        for text in ("", "Prüfsumme", digest[:-1], digest + "0", digest + " " + digest):
+            rs.PIN.write_text(text, encoding="utf-8")
+            with self.assertRaisesRegex(rs.SignError, "does not hold one SHA-256"):
+                self.run_it("sign", self.cert, source, self.d / "out.apk")
+
+    def pin(self):
+        rs.PIN.write_text(hashlib.sha256(rs.certificate(self.cert)[0]).hexdigest() + "\n", encoding="ascii")
+
     def test_a_keychain_that_cannot_answer_stops_everything(self):
         (self.d / "locked").touch()
         with self.assertRaises(rs.SignError):
@@ -203,7 +264,7 @@ class Key(unittest.TestCase):
 
     def test_another_certificate_of_the_same_key_is_refused_once_the_first_is_named(self):
         self.run_it("create", self.cert)
-        rs.PIN.write_text(hashlib.sha256(rs.certificate(self.cert)[0]).hexdigest() + "\n", encoding="ascii")
+        self.pin()
         source, other = self.d / "in.apk", self.d / "other.pem"
         source.write_bytes(apk())
         other.write_bytes(rs.run(["openssl", "req", "-new", "-x509", "-days", "9", "-subj", "/CN=Azlin", "-key", "KEY"], secret=rs.load_key()))

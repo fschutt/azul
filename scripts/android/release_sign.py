@@ -21,6 +21,7 @@ import binascii
 import hashlib
 import os
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -62,8 +63,8 @@ def run(args, data=b"", secret=None):
 
 
 def stored():
-    """Whether the keychain has the item. Asks for nothing: only the secret itself is behind the question. "Not there" is one exit code
-    of `security`; every other one means that nobody knows, and nothing may be made or deleted on that."""
+    """Whether the keychain has the item. Asks for nothing: only the secret itself is behind the question. True is certain. False is not:
+    `security` also says "not there" when its search failed or does not look into the keychain the item went to."""
     done = subprocess.run([SECURITY, "find-generic-password", "-a", ACCOUNT, "-s", ITEM], capture_output=True, check=False)
     if done.returncode not in (0, NOT_FOUND):
         raise SignError(f"the keychain does not say whether it has {ITEM}: {done.stderr.decode(errors='replace').strip()[:200]}")
@@ -78,6 +79,16 @@ def load_key():
     except binascii.Error:
         raise SignError(f"the keychain item {ITEM} holds no key") from None
     return b"-----BEGIN PRIVATE KEY-----\n" + base64.encodebytes(der) + b"-----END PRIVATE KEY-----\n"
+
+
+def pinned():
+    """The SHA-256 the repo names for the release certificate, None before there is one."""
+    if not PIN.exists():
+        return None
+    found = re.findall(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])", PIN.read_text(encoding="utf-8", errors="replace").lower().replace(":", ""))
+    if len(found) != 1:
+        raise SignError(f"{PIN.name} does not hold one SHA-256")
+    return found[0]
 
 
 def check_stored_key(cert_path):
@@ -96,8 +107,12 @@ def create(cert_path):
             return "the key was in the keychain already"
         raise SignError(f"the keychain has {ITEM} already, but {cert_path} is missing: put the certificate back (from the repo, the backup or "
                         "a published APK). A new one, or a second key, would lock every installed app out of updates")
+    if pinned():
+        raise SignError(f"the release key was made already ({PIN.name} names its certificate), but this keychain does not have it: put the backup "
+                        "of the key back. A second key would lock every installed app out of updates")
     if path.exists():
-        raise SignError(f"{cert_path} exists, but the keychain has no key: name another file")
+        raise SignError(f"{cert_path} exists, but this keychain does not have its key: put the backup of the key back. Only if that key was "
+                        "never stored (an earlier run stopped half way), delete the file and run this again")
     pem = run([OPENSSL, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:4096"])
     cert = run([OPENSSL, "req", "-new", "-x509", "-sha512", "-days", str(DAYS), "-subj", "/CN=Azlin", "-key", "KEY"], secret=pem)
     der = b"".join(line for line in pem.splitlines() if not line.startswith(b"-----"))
@@ -111,12 +126,13 @@ def create(cert_path):
         os.fsync(f.fileno())
     try:
         run([SECURITY, "-i"], data=line)
-        if not stored():
-            raise SignError("the keychain did not take the key")
     except SignError:
         if not stored():
-            path.unlink()                # nothing was made: the next run starts afresh
+            path.unlink()                # the key was refused and is not there: the next run starts afresh
         raise
+    # from here on the key counts as stored, whatever a search says: its certificate is never deleted
+    if not stored():
+        raise SignError(f"the keychain took the key but does not find it again: keep {cert_path}, and look for {ITEM} in Keychain Access")
     check_stored_key(cert_path)
     return "the key is in the keychain"
 
@@ -201,7 +217,7 @@ def main(argv):
         return 0
     if len(argv) >= 4 and len(argv) % 2 == 0 and argv[0] == "sign":
         cert, public = certificate(argv[1])
-        if PIN.exists() and PIN.read_text(encoding="ascii").split()[:1] != [hashlib.sha256(cert).hexdigest()]:
+        if pinned() not in (None, hashlib.sha256(cert).hexdigest()):
             raise SignError(f"{argv[1]} is not the certificate {PIN.name} names: installed apps would refuse the update")
         key = load_key()
         if public_key_of(key) != public:
