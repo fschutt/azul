@@ -185,7 +185,7 @@ while (($file = fgets(STDIN)) !== false) {
         if ($x->is([T_INLINE_HTML, T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_OPEN_TAG, T_OPEN_TAG_WITH_ECHO, T_CLOSE_TAG, T_LNUMBER, T_DNUMBER])) { continue; }
         if ($x->text === '"' || $x->text === '`' || $x->text === 'b"') { $q = substr($x->text, -1); $p = $x->pos + strlen($x->text) - 1; $out[] = "s$p-" . text($t, $i, fn($y) => $y->text === $q); continue; }
         if ($x->is(T_START_HEREDOC)) { $p = $x->pos; $out[] = "s$p-" . text($t, $i, fn($y) => $y->is(T_END_HEREDOC)); continue; }
-        if ($x->is(T_CONSTANT_ENCAPSED_STRING)) { $b = strcspn($x->text, "'\\""); $out[] = 's' . ($x->pos + $b) . '-' . ($x->pos + strlen($x->text)); continue; }
+        if ($x->is(T_CONSTANT_ENCAPSED_STRING)) { $b = strcspn($x->text, '\'"'); $out[] = 's' . ($x->pos + $b) . '-' . ($x->pos + strlen($x->text)); continue; }
         if ($x->is(T_VARIABLE)) { $out[] = "v$x->pos-" . ($x->pos + strlen($x->text)); continue; }
         preg_match_all('/[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*/', $x->text, $m, PREG_OFFSET_CAPTURE);
         foreach ($m[0] as [$w, $at]) { $out[] = 'w' . ($x->pos + $at) . '-' . ($x->pos + $at + strlen($w)); }
