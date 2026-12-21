@@ -468,3 +468,70 @@ fn a_conversation_let_go_for_a_new_one_loses_its_connections() {
     assert_eq!(net.peer_count(), 0, "the least touched conversation is let go, and its connection with it");
     assert_eq!(net.take_hangups(), vec![1]);
 }
+
+#[test]
+fn two_people_with_two_channels_have_one_connection_that_carries_both() {
+    let mut links = Links::default();
+    links.bound("n1");
+    links.ready("t");
+    links.next("a", NOW, true, false);
+    links.next("b", NOW, false, false);
+    links.listed("a", &[verified("n2", "d2")], NOW);
+    assert_eq!(links.take_dials().len(), 1);
+    assert_eq!(links.connected(1, "n2", NOW), Arrived::Chat(String::from("a")));
+    links.listed("b", &[verified("n2", "d2")], NOW + 5);
+    assert!(links.take_dials().is_empty(), "the connection that is there is used");
+    assert_eq!(links.count(), 1, "one connection");
+    assert_eq!(links.devices_of("b").into_iter().collect::<Vec<_>>(), vec!["d2"]);
+    links.forget("a");
+    assert!(links.take_hangups().is_empty(), "it still carries b");
+    assert!(links.devices_of("a").is_empty());
+    links.forget("b");
+    assert_eq!(links.take_hangups(), vec![1]);
+    assert_eq!(links.count(), 0);
+}
+
+#[test]
+fn a_connection_is_heard_only_in_the_conversations_a_member_signed_for_it() {
+    let (mut net, sp, me) = linked_net();
+    let other = space();
+    net.track(&other, "Ada", false, NOW);
+    let author = identity();
+    let record = record_of(&other.id, &author, "m1");
+    let refused = net.peer_message(&me, 1, &record.encode());
+    assert_eq!((refused.took, refused.out.len()), (0, 0), "node-z1 did not announce itself for this one");
+    assert_eq!(net.peer_message(&me, 1, &super::super::typing_bytes(&other.id)).typing, None);
+    net.links.next(&other.id, NOW, true, false);
+    net.links.listed(&other.id, &[verified("node-z1", "dev-1")], NOW + 1);
+    assert_eq!(net.peer_message(&me, 1, &record.encode()).took, 1, "now it did");
+    assert_eq!(net.peer_message(&me, 1, &super::super::typing_bytes(&other.id)).typing, Some((other.id.clone(), String::from("dev-1"))));
+    assert_eq!(net.peer_message(&me, 2, &super::super::typing_bytes(&other.id)).typing, None, "node-z2 still did not");
+    assert_eq!(net.typing_out(&sp.id).len(), 2);
+    assert_eq!(net.typing_out(&other.id).len(), 1);
+}
+
+#[test]
+fn a_list_that_came_too_early_is_sent_once_more() {
+    let (mut net, sp, me) = linked_net();
+    net.peer_flush(&me);
+    let have = ChatHave { room: sp.id.clone(), ids: vec![String::from("only-there")], since_ts: 0 };
+    net.peer_message(&me, 1, &have.encode());
+    let again = net.peer_flush(&me);
+    assert_eq!(again.iter().map(|o| o.handle).collect::<Vec<_>>(), vec![1], "to the device that holds more");
+    net.peer_message(&me, 1, &have.encode());
+    assert!(net.peer_flush(&me).is_empty(), "once: a record nobody can send does not make the two talk for ever");
+}
+
+#[test]
+fn a_person_is_here_while_connected_and_for_a_while_after_being_listed() {
+    let (net, _, _) = linked_net();
+    let here = net.present(NOW + 10);
+    assert!(here.contains("dev-1") && here.contains("dev-2"));
+    let mut links = Links::default();
+    links.bound("n1");
+    links.ready("t");
+    links.next("r", NOW, true, false);
+    links.listed("r", &[verified("n2", "d2")], NOW);
+    assert!(links.present(NOW + 100, 200).contains("d2"));
+    assert!(links.present(NOW + 200, 200).is_empty());
+}

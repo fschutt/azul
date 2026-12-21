@@ -553,9 +553,8 @@ fn show_team(s: &mut ChatApp, team: Option<String>) {
     let team = team.filter(|id| s.index.team(id).is_some());
     let key = team.clone().unwrap_or_default();
     let facts = ui::Facts::of(s);
-    let mut here = facts.column(team.as_deref());
     let last = s.last_open.get(&key).filter(|id| s.index.find(id).is_some()).cloned();
-    let id = last.or_else(|| here.next().map(|r| r.id.clone()));
+    let id = last.or_else(|| facts.column(team.as_deref()).next().map(|r| r.id.clone()));
     s.over = Over::Nothing;
     match id {
         // a phone keeps the drawer open: the person is on the way to a channel of the team
