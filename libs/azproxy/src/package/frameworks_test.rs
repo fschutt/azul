@@ -34,6 +34,18 @@ fn package(what: &str, files: &[(&str, &str)]) -> (Outcome, sitemeta::SiteMeta, 
     (outcome, meta, repo)
 }
 
+/// What a repository with these files is refused for; `history`: with its git history, all in one commit.
+fn refusals_of(what: &str, files: &[(&str, &str)], history: bool) -> Vec<crate::package::detect::Refusal> {
+    let repo = fixture(what, files);
+    if history {
+        for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
+            crate::package::history::tests::git(repo.path(), args);
+        }
+    }
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, fix_history: false };
+    prepare(&request).unwrap().refusals
+}
+
 fn built(outcome: &Outcome, path: &str) -> String {
     fs::read_to_string(outcome.build_dir.join("app").join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
@@ -98,7 +110,7 @@ fn drupal_11_as_a_composer_project_and_as_an_archive() {
     let settings = built(&outcome, "web/sites/default/settings.php");
     assert!(settings.contains("'password' => getenv('DB_PASSWORD')") && settings.contains("$settings['hash_salt'] = getenv('APP_SECRET');") && settings.contains("'/data/private/php'"), "{settings}");
     let router = built(&outcome, "web/azrun-router.php");
-    assert!(router.contains("$azScripts = ['/index.php', '/update.php',"), "{router}");
+    assert!(router.contains("    'scripts' => ['/index.php', '/update.php',"), "{router}");
     let (outcome, _, _repo) = package("pkg-drupal11-archive", &[("site/index.php", "<?php\n"), ("site/core/lib/Drupal.php", core.1), ("site/composer.json", "{}"), ("site/vendor/autoload.php", "<?php\n")]);
     assert_eq!(place_of(&outcome), ("Drupal 11.5.1".into(), "site", ""));
 }
@@ -138,7 +150,7 @@ fn joomla_5_with_its_three_front_controllers() {
 
 #[test]
 fn phpbb_3_3_with_and_without_its_settings() {
-    let files = [
+    let mut files = [
         ("phpBB3/index.php", "<?php\n"),
         ("phpBB3/app.php", "<?php\n"),
         ("phpBB3/viewtopic.php", "<?php\n"),
@@ -148,17 +160,15 @@ fn phpbb_3_3_with_and_without_its_settings() {
         ("phpBB3/cache/.htaccess", "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n"),
         ("phpBB3/config.php", ""),
     ];
-    let (outcome, meta, _repo) = package("pkg-phpbb", &files);
+    let refused = refusals_of("pkg-phpbb", &files, false);
+    assert_eq!(refused.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-no-settings"], "its installer cannot write the empty file of the release");
+    files[7].1 = "<?php\n$dbms = 'phpbb\\\\db\\\\driver\\\\mysqli';\n$dbpasswd = getenv('DB_PASSWORD');\n";
+    let (outcome, meta, _repo) = package("pkg-phpbb-set-up", &files);
     assert_eq!(place_of(&outcome), ("phpBB 3.3.16".into(), "phpBB3", ""));
-    assert_eq!(meta.routes.preview_only, ["/install/*"]);
-    assert!(built(&outcome, "config.php").contains("$dbpasswd = getenv('DB_PASSWORD');"), "an empty settings file is written");
     assert!(outcome.rules.fronts.iter().any(|front| front.dir == "/" && front.script == "/app.php"));
     assert_eq!(meta.routes.deny.iter().filter(|pattern| *pattern == "/cache/*").count(), 1);
-    let mut set_up = files;
-    set_up[7].1 = "<?php\n$dbms = 'phpbb\\\\db\\\\driver\\\\mysqli';\n$dbpasswd = getenv('DB_PASSWORD');\n";
-    let (outcome, meta, _repo) = package("pkg-phpbb-set-up", &set_up);
     assert!(is_denied(&meta, "/install/app.php") && meta.package.exclude.contains(&"install/*".to_string()), "phpBB closes the board while install/ is there");
-    assert_eq!(built(&outcome, "config.php"), set_up[7].1);
+    assert_eq!(built(&outcome, "config.php"), files[7].1);
 }
 
 #[test]
@@ -181,7 +191,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
     assert!(built(&outcome, "bootstrap/app.php").contains("    $app->useStoragePath(getenv('LARAVEL_STORAGE_PATH'));\n}\nreturn $app;"));
     assert!(built(&outcome, "azrun-start.php").contains("'/data/storage/framework/views'"));
     assert!(outcome.warnings.iter().any(|warning| warning.ends_with("does not have yet: STRIPE_KEY, MAIL_HOST")), "{:?}", outcome.warnings);
-    assert!(built(&outcome, "public/azrun-router.php").contains("$azScripts = ['/index.php'];"));
+    assert!(built(&outcome, "public/azrun-router.php").contains("    'scripts' => ['/index.php'],"));
 
     let (outcome, meta, _repo) = package(
         "pkg-symfony3",
@@ -240,19 +250,26 @@ fn a_hook_of_drupal_stays_on_the_server_by_its_name() {
 }
 
 #[test]
-fn stock_code_and_env_files_that_stay_here_do_not_stop_a_package() {
+fn only_exact_files_of_a_release_are_its_own() {
     let value = ["Zq81", "Lm2pXr"].concat();
-    let core = format!("<?php\n$password = '{value}';\n");
-    let env = format!("DB_PASSWORD={value}\n");
-    let version = ("wp-includes/version.php", "<?php\n");
-    let (outcome, _, _repo) = package("pkg-wp-own", &[("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), version, ("wp-includes/pass.php", &core), (".env", &env), (".gitignore", "/.env\n")]);
-    assert_eq!(outcome.detection.framework, Framework::WordPress);
-    let report = fs::read_to_string(outcome.out_dir.join("report.txt")).unwrap();
-    assert!(report.contains("wp-includes/pass.php:2 password") && report.contains(".env:1 password") && !report.contains(&value), "{report}");
-    let repo = fixture("pkg-wp-theirs", &[("wp-load.php", "<?php\n"), version, ("wp-content/themes/mine/pass.php", &core), (".env", &env)]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, fix_history: false };
-    let refused = prepare(&request).unwrap().refusals;
-    assert!(refused.len() == 1 && refused[0].text.starts_with("3 secrets that look live: .env:0"), "{refused:?}");
+    let word = ["qwmzkf", "jxtrplvbna"].concat();
+    let line = |value: &str| format!("<?php\n$password = '{value}';\n");
+    let base = [("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), (".gitignore", "/.env\n")];
+    let with = |path: &str, text: &str| {
+        let mut files = base.to_vec();
+        files.push((path, text));
+        refusals_of("pkg-wp-own", &files, false).into_iter().filter(|refusal| refusal.code == "pkg-secret").count()
+    };
+    for path in ["wp-includes/pass.php", "wp-admin/js/x.js", "wp-content/themes/twentytwentyone/functions.php", ".env"] {
+        assert_eq!(with(path, &line(&value)), 0, "{path}");
+    }
+    for path in ["wp-content/themes/twentytwentyone-child/functions.php", "wp-content/plugins/mine/a.php", "wp-includes/config.php", "wp-includes/pass.php.bak", "conf/.env", ".env.local", "contact.php"] {
+        assert_eq!(with(path, &line(&value)), 1, "{path}");
+    }
+    assert_eq!(with("contact.php", &format!("<?php\n$mail->Password = '{word}';\n")), 1, "sixteen letters are a password of an app");
+    let joomla = Framework::Joomla { version: None };
+    assert!(is_own_file(&joomla, "components/com_users/src/x.php") && !is_own_file(&joomla, "components/com_shop/shop.config.php") && !is_own_file(&joomla, "components/com_users/config.php"));
+    assert!(is_own_file(&joomla, "language/en-GB/com_shop.ini") && !is_own_file(&joomla, "language/en-GB/com_shop.php"));
 }
 
 #[test]

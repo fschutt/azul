@@ -1,8 +1,8 @@
 //! What a repository is (DESIGN 2.2): the detector chain, first match wins, and the facts that every PHP site is checked for.
 //!
 //! The chain: already packaged (`sdt.toml`), WordPress, the frameworks that are known by their files (Drupal, Joomla, phpBB, see
-//! `frameworks.rs`), Laravel, Symfony, another composer app, raw PHP, static files, a JS project. A detector says where the app is (`app_root`), the folder the web server served (`docroot`), and the router of the
-//! PHP built-in server when the framework has one (Laravel's `server.php`).
+//! `frameworks.rs`), Laravel, Symfony, another composer app, raw PHP, static files, a JS project. A detector
+//! says where the app is (`app_root`) and the folder the web server served (`docroot`).
 //!
 //! The facts of PHP code: short open tags, functions that PHP 8 removed or deprecated, the extensions the code calls (and whether
 //! the PHP of the app runner has them), includes of files that are not there, the composer platform, and what only a server can do
@@ -83,8 +83,6 @@ pub struct Detection {
     pub app_root: String,
     /// The folder the web server served, inside the app (`` or `public`).
     pub docroot: String,
-    /// The router script of the framework, from the app root (`server.php`).
-    pub router: Option<String>,
     /// The PHP files of the app (outside `vendor/`), from the app root.
     pub php_files: Vec<String>,
     /// The short open tags: how many, and the first places.
@@ -93,6 +91,8 @@ pub struct Detection {
     pub extensions: Vec<&'static str>,
     pub facts: Vec<Fact>,
     pub refusals: Vec<Refusal>,
+    /// A CMS in a folder of a larger site: the folder and the framework. The site around it is what is packaged.
+    pub inner: Option<(String, Framework)>,
     /// A missing include target and the places that include it.
     pub missing_includes: Vec<(String, Vec<String>)>,
 }
@@ -251,22 +251,31 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         framework: Framework::Unknown,
         app_root: String::new(),
         docroot: String::new(),
-        router: None,
         php_files: Vec::new(),
         short_tags: (0, Vec::new()),
         extensions: Vec::new(),
         facts: Vec::new(),
         refusals: Vec::new(),
+        inner: None,
         missing_includes: Vec::new(),
     };
     if tree.has("sdt.toml") {
         found.framework = Framework::Packaged;
         return found;
     }
-    if let Some(dir) = shallowest(tree, "wp-config-sample.php").or_else(|| shallowest(tree, "wp-load.php")).filter(|dir| tree.has(&under(dir, "wp-includes/version.php"))) {
-        found.framework = Framework::WordPress;
-        found.app_root = dir;
-    } else if let Some((framework, app_root, docroot)) = frameworks::by_marks(tree) {
+    let wordpress = || shallowest(tree, "wp-config-sample.php").or_else(|| shallowest(tree, "wp-load.php")).filter(|dir| tree.has(&under(dir, "wp-includes/version.php"))).map(|dir| (Framework::WordPress, dir, String::new()));
+    // A framework in `blog/` below the pages of a site is a part of that site, not the site.
+    let mut cms = wordpress().or_else(|| frameworks::by_marks(tree));
+    let mut above: Option<String> = None;
+    if let Some((framework, dir, docroot)) = cms.take_if(|(_, dir, docroot)| {
+        above = site_above(tree, &under(dir, docroot));
+        above.is_some()
+    }) {
+        let dir = under(&dir, &docroot).trim_end_matches('/').to_string();
+        found.facts.push(Fact { code: "php-inner-framework", text: format!("{} is in {dir}/, below the pages of another site: the whole site is packaged, as PHP files", framework.name()) });
+        found.inner = Some((dir, framework));
+    }
+    if let Some((framework, app_root, docroot)) = cms {
         found.framework = framework;
         found.app_root = app_root;
         found.docroot = docroot;
@@ -278,7 +287,6 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         let version = json_of(tree, &under(&dir, "composer.lock")).and_then(|lock| package_version(&lock, "laravel/framework"));
         found.framework = Framework::Laravel { version };
         found.docroot = "public".to_string();
-        found.router = tree.has(&under(&dir, "server.php")).then(|| "server.php".to_string());
         found.app_root = dir;
     } else if let Some(dir) = shallowest(tree, "console").filter(|dir| dir.ends_with("bin")).map(|dir| walk::parent(&dir).to_string()).filter(|dir| json_of(tree, &under(dir, "composer.json")).is_some_and(|composer| requires(&composer, "symfony/framework-bundle"))) {
         found.framework = Framework::Symfony;
@@ -290,7 +298,7 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         found.app_root = dir;
     } else if tree.ending(".php", &["vendor/"]).next().is_some() {
         found.framework = Framework::RawPhp;
-        found.app_root = shallowest(tree, "index.php").unwrap_or_default();
+        found.app_root = above.or_else(|| shallowest(tree, "index.php")).unwrap_or_default();
     } else if let Some(dir) = shallowest(tree, "package.json") {
         let tool = json_of(tree, &under(&dir, "package.json")).map_or("npm", |package| {
             ["astro", "next", "@sveltejs/kit", "gatsby", "@remix-run/react", "@angular/core", "vite"]
@@ -307,6 +315,19 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
     if found.framework.is_php() {
         php_facts(tree, overlay, &mut found);
         composer_facts(tree, &mut found);
+    }
+    found
+}
+
+/// The topmost folder above `dir` that has a start page of its own.
+fn site_above(tree: &Tree, dir: &str) -> Option<String> {
+    let mut found = None;
+    let mut above = dir.trim_end_matches('/');
+    while !above.is_empty() {
+        above = walk::parent(above);
+        if ["index.php", "index.html", "index.htm"].iter().any(|page| tree.has(&under(above, page))) {
+            found = Some(above.to_string());
+        }
     }
     found
 }
