@@ -615,7 +615,7 @@ fn limits(make: Make<'_>) {
     let raise = LimitChange { account: net.account.clone(), project: None, member: None, monthly_micros: 20_000_000, on: true, key: None };
     let body = serde_json::to_vec(&raise).expect("json");
     let headers = net.headers('o', "POST", "/v1/credits/limit", &body);
-    let mut replay = |net: &mut Net| read::<CreditsStatus>(net.world.call("POST", "/v1/credits/limit", &headers, &body, net.now));
+    let replay = |net: &mut Net| read::<CreditsStatus>(net.world.call("POST", "/v1/credits/limit", &headers, &body, net.now));
     assert_eq!(replay(&mut net).expect("raised").account.monthly_micros, 20_000_000);
     net.now += 1;
     assert_eq!(net.limit('m', None, None, 2).expect("lowered").account.monthly_micros, 2_000_000);
@@ -712,7 +712,7 @@ fn storage_rule(make: Make<'_>) {
     const GIB: u64 = 1 << 30;
     let mut net = Net::funded(make, 5);
     net.raise_all(50);
-    let mut day = |net: &mut Net, bytes: u64| -> String {
+    let day = |net: &mut Net, bytes: u64| -> String {
         let word = net.report('s', bytes).expect("taken").storage;
         net.now += DAY_S;
         net.world.tick(net.now);

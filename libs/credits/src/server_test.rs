@@ -14,7 +14,8 @@ use super::{
     ticket::{Ticket, TicketKey},
     *,
 };
-use crate::{ledger::*, Currency, Day, Micros};
+use crate::{ledger::*, Day, Micros};
+use azlin_contract::Currency;
 
 const NOW: u64 = 1_797_638_400; // 2026-12-19
 
