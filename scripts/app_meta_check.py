@@ -2,27 +2,29 @@
 """app_meta_check.py: checks the metadata file of every app (standard library only).
 
 Each app keeps `<dir>/app.toml` and `<dir>/icon.svg` next to its crate; `apps/app_common.toml` holds what all apps share,
-including the store limits in `[limits]`. The layout is described in doc/app_metadata.md.
+including the store limits in `[limits]`. The layout is described in doc/app_metadata.md, the reader is scripts/app_meta.py.
 
     python3 -I scripts/app_meta_check.py [repo root]
 
-Prints one `PROBLEM <file>: <text>` line per problem and a last line with the count. Exits 1 when a problem is found.
+Every app has its id `io.azlin.<slug>`, its names, a purpose for every permission and an icon; an app that ships has the store texts too.
+No file that names an app may hold an id of the time before (`com.azul.*`, `org.azul.*`: a phone would take the app for another one, and its
+data would be gone). Prints one `PROBLEM <file>: <text>` line per problem and a last line with the count. Exits 1 when a problem is found.
 """
-import glob
-import os
+import pathlib
 import re
 import sys
-import tomllib
 
-ROOT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-PATTERNS = ("apps/*/app.toml", "examples/*/app.toml", "libs/*/app.toml")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import app_icons  # noqa: E402
+import app_meta  # noqa: E402
+
+LISTS = ("scripts/demo_apps.toml",)
+OLD_ID = re.compile(r"\b(?:com|org)\.azul\.[A-Za-z]\w*")
 
 
-def main():
-    problems = []
-    common = tomllib.load(open(os.path.join(ROOT, "apps/app_common.toml"), "rb"))
-    lim = common["limits"]
-    # field -> the limit it is held to, in characters per language
+def store_problems(meta):
+    """The texts of the stores against the limits of apps/app_common.toml."""
+    lim, found = meta.common["limits"], []
     limits = {
         "name": min(lim["apple_name"], lim["play_title"]),
         "subtitle": lim["apple_subtitle"],
@@ -30,48 +32,72 @@ def main():
         "description": min(lim["apple_description"], lim["play_full_description"]),
         "keywords": lim["apple_keywords"],
     }
-    langs = common["locales"]["shipped"]
-    files = sorted(f for p in PATTERNS for f in glob.glob(os.path.join(ROOT, p)))
-    slugs = {}
-    for path in files:
-        rel = os.path.relpath(path, ROOT)
-        folder = os.path.dirname(rel)
+    for field, limit in limits.items():
+        for lang in meta.langs:
+            text = meta.text(field, lang)
+            if not text:
+                found.append(f"{field}.{lang} is missing")
+            elif len(text) > limit:
+                found.append(f"{field}.{lang} is {len(text)} characters, the limit is {limit}")
+    return found
+
+
+def icon_problems(folder):
+    path = folder / "icon.svg"
+    if not path.is_file():
+        return ["icon.svg is missing"]
+    if app_icons.VIEW_BOX not in path.read_text(encoding="utf-8"):
+        return [f"icon.svg does not have {app_icons.VIEW_BOX}"]
+    return []
+
+
+def old_ids(path):
+    """The ids of the time before in a file: ["line 12: com.azul.X"]. The Java packages of the engine are no ids and in none of these files."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return [f"line {n}: {m.group(0)} (an app of ours is io.azlin.<slug>)" for n, line in enumerate(lines, 1) for m in OLD_ID.finditer(line)]
+
+
+def problems(root=app_meta.ROOT):
+    """[(file, text)]"""
+    root, found, slugs = pathlib.Path(root), [], {}
+    try:
+        common = app_meta.read_toml(root / app_meta.COMMON)
+    except app_meta.MetaError as e:
+        return [(app_meta.COMMON, str(e))]
+    for path in app_meta.files(root):
+        rel = path.relative_to(root).as_posix()
+        folder = path.parent.relative_to(root).as_posix()
         try:
-            data = tomllib.load(open(path, "rb"))
-        except tomllib.TOMLDecodeError as e:
-            problems.append((rel, f"does not parse: {e}"))
+            meta = app_meta.AppMeta(app_meta.read_toml(path), common, path)
+        except app_meta.MetaError as e:
+            found.append((rel, str(e)))
             continue
-        app = data.get("app", {})
-        slug = app.get("slug", "")
-        if not re.fullmatch(r"[a-z0-9]+", slug):
-            problems.append((rel, f"slug {slug!r} is not [a-z0-9]+"))
-        if slug in slugs:
-            problems.append((rel, f"slug {slug!r} is also used by {slugs[slug]}"))
-        slugs[slug] = rel
-        if app.get("dir") != folder:
-            problems.append((rel, f"dir {app.get('dir')!r} differs from the folder {folder!r}"))
-        if not os.path.isfile(os.path.join(ROOT, folder, "icon.svg")):
-            problems.append((rel, f"{folder}/icon.svg is missing"))
-        if not app.get("ships", True):
-            continue
-        if app.get("bundle_id") != f"io.azlin.{slug}":
-            problems.append((rel, f"bundle_id {app.get('bundle_id')!r} is not 'io.azlin.{slug}'"))
-        for field, limit in limits.items():
-            table = data.get(field)
-            if not isinstance(table, dict):
-                problems.append((rel, f"[{field}] is missing"))
-                continue
-            for lang in langs:
-                text = table.get(lang)
-                if not isinstance(text, str) or not text.strip():
-                    problems.append((rel, f"{field}.{lang} is missing"))
-                elif len(text) > limit:
-                    problems.append((rel, f"{field}.{lang} is {len(text)} characters, the limit is {limit}"))
-    for rel, text in problems:
+        texts = []
+        if meta.slug in slugs:
+            texts.append(f"slug {meta.slug!r} is also used by {slugs[meta.slug]}")
+        slugs[meta.slug] = rel
+        if meta.dir != folder:
+            texts.append(f"dir {meta.dir!r} differs from the folder {folder!r}")
+        if meta.ships or meta.id or folder.startswith("apps/"):      # a preview window under libs/ is no app of its own: slug and icon only
+            texts += app_meta.build_problems(meta)
+        if meta.ships:
+            texts += store_problems(meta)
+        texts += icon_problems(path.parent) + old_ids(path)
+        found += [(rel, text) for text in texts]
+    for name in LISTS:
+        if (root / name).is_file():
+            found += [(name, text) for text in old_ids(root / name)]
+    return found
+
+
+def main(argv):
+    root = pathlib.Path(argv[0]).resolve() if argv else app_meta.ROOT
+    found = problems(root)
+    for rel, text in found:
         print(f"PROBLEM {rel}: {text}")
-    print(f"app_meta_check: {len(files)} app files, {len(problems)} problems")
-    return 1 if problems else 0
+    print(f"app_meta_check: {len(app_meta.files(root))} app files, {len(found)} problems")
+    return 1 if found else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

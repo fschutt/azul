@@ -181,7 +181,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: The demo apps agree with the workspace (scripts/demo_apps.toml)
-        run: python3 scripts/demo_apps.py check && python3 scripts/test_demo_apps.py
+        run: python3 scripts/app_meta_check.py && python3 scripts/demo_apps.py check && python3 scripts/test_app_meta.py && python3 scripts/test_demo_apps.py
 
       # The scenes of the app screenshots on the website (scripts/site_screens.toml) against the demo list, and the tests of their script.
       - name: The site screenshots agree with the demo apps (scripts/site_screens.toml)

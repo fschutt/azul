@@ -1,0 +1,85 @@
+# apps/selftest/app.toml: the platform metadata of AzSelfTest (doc/app_metadata.md).
+
+schema = 1
+
+[app]
+slug = "selftest"
+package = "AzSelfTest"
+dir = "apps/selftest"
+ships = false   # a QA build only (`qa_only` in scripts/demo_apps.toml)
+platforms = ["android", "ios"]
+bundle_id = "io.azlin.selftest"
+
+[name]
+en = "Azlin Self Test"
+de = "Azlin Selbsttest"
+
+[short_description]
+en = "Tries every device capability of a phone, one row each."
+de = "Prüft jede Gerätefunktion eines Telefons, je eine Zeile."
+
+[keywords]
+en = "test,camera,sensors"
+de = "Test,Kamera,Sensoren"
+
+[category]
+apple_macos = "public.app-category.developer-tools"
+freedesktop = ["Development"]
+
+[[permission]]
+kind = "camera"
+purpose = { en = "The camera is opened to prove that it works.", de = "Die Kamera wird geöffnet, um ihre Funktion zu prüfen." }
+
+[[permission]]
+kind = "microphone"
+purpose = { en = "The microphone is opened to prove that it works.", de = "Das Mikrofon wird geöffnet, um seine Funktion zu prüfen." }
+
+[[permission]]
+kind = "speech_recognition"
+purpose = { en = "You are listened to, to prove that speech recognition works.", de = "Ihre Stimme wird aufgenommen, um die Spracherkennung zu prüfen." }
+
+[[permission]]
+kind = "location"
+purpose = { en = "Your location is read to prove that it works.", de = "Ihr Standort wird gelesen, um die Ortung zu prüfen." }
+
+[[permission]]
+kind = "biometric"
+purpose = { en = "Face ID is asked for to prove that the sheet works.", de = "Face ID wird abgefragt, um den Dialog zu prüfen." }
+
+[[permission]]
+kind = "motion"
+purpose = { en = "The motion sensors are read to prove that they work.", de = "Die Bewegungssensoren werden gelesen, um ihre Funktion zu prüfen." }
+
+[[permission]]
+kind = "local_network"
+purpose = { en = "The local network is searched to prove that discovery on it works.", de = "Das lokale Netzwerk wird durchsucht, um die Gerätesuche zu prüfen." }
+
+[[permission]]
+kind = "notifications"
+purpose = { en = "A test notification is posted to prove that it appears.", de = "Eine Testbenachrichtigung wird gesendet, um die Anzeige zu prüfen." }
+
+# What AzSelfTest opens, for the rows files.open_in / files.share_in (the proof of "Open with" and "Share to": scripts/ci/android_files_proof.py,
+# scripts/ci/ios_files_proof.py): a type of its own, text and Markdown, and every other file (a QA app may take anything: the rows of the
+# limits send it 3 MiB of zeros). The declaration is the ONE place a phone build reads (scripts/documents_manifest.py).
+[[document]]
+name = "AzSelfTest probe file"
+role = "viewer"
+extensions = ["azt"]
+mime = ["application/vnd.azul.selftest"]
+uti = "io.azlin.selftest.probe"
+uti_conforms_to = ["public.data"]
+
+[[document]]
+name = "Text and Markdown"
+role = "editor"
+extensions = ["md", "markdown", "txt"]
+mime = ["text/markdown", "text/plain"]
+
+[[document]]
+name = "Any file"
+role = "viewer"
+mime = ["*/*"]
+uti = "public.data"
+
+[links]
+schemes = ["azselftest"]

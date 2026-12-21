@@ -10,12 +10,12 @@ package = "AzNotes"   # from code: scripts/demo_apps.toml
 dir = "apps/notes"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.notes"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzNotes (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.notes"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://notes.azlin.io"   # from code: api.json apps.AzNotes.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -60,14 +60,17 @@ play = "PRODUCTIVITY"   # new: the Google Play category
 microsoft = "Productivity"   # new: the Microsoft Store category
 freedesktop = ["Office"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+# What AzNotes opens (a viewer: a file or a shared text becomes a page of its own, a copy - the file it came from is never written back): the
+# system's "Open with" and "Share to" lists offer the app for these, and its open handler (`set_open_handler`, apps/notes/src/jobs.rs)
+# makes pages of them. Plain text is declared because "share this text to my notes" is what a notes app is for.
+[[document]]
 name = "Markdown document"
 role = "viewer"
 extensions = ["md", "markdown"]
 mime = ["text/markdown"]
 uti = "net.daringfireball.markdown"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Text document"
 role = "viewer"
 extensions = ["txt"]
