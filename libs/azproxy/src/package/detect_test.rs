@@ -30,7 +30,7 @@ fn a_laravel_app_in_a_subfolder_with_its_version_and_the_platform_refusal() {
         &[],
     );
     assert_eq!(found.framework, Framework::Laravel { version: Some("5.4.36".into()) });
-    assert_eq!((found.app_root.as_str(), found.docroot.as_str(), found.router.as_deref()), ("website", "public", Some("server.php")));
+    assert_eq!((found.app_root.as_str(), found.docroot.as_str()), ("website", "public"));
     let codes: Vec<&str> = found.refusals.iter().map(|refusal| refusal.code).collect();
     assert_eq!(codes, ["pkg-composer-platform"]);
     assert!(found.refusals[0].text.starts_with("2 of the locked packages"), "{}", found.refusals[0].text);
@@ -71,6 +71,25 @@ fn the_chain_knows_wordpress_static_js_and_a_packaged_folder() {
     assert_eq!(detected(&[("index.html", "<p>")], &[]).framework, Framework::Static);
     assert_eq!(detected(&[("package.json", r#"{"devDependencies": {"astro": "5"}}"#), ("index.html", "x")], &[]).framework, Framework::Js { tool: "astro" });
     assert_eq!(detected(&[("notes.txt", "x")], &[]).framework, Framework::Unknown);
+}
+
+#[test]
+fn a_cms_below_the_pages_of_a_site_is_a_part_of_it() {
+    let drupal = [("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/modules/system/system.module", "<?php")];
+    let mut files = vec![("index.php", "<?php"), ("cart.php", "<?php")];
+    files.extend(drupal);
+    let found = detected(&files, &[]);
+    assert_eq!((found.framework, found.app_root.as_str()), (Framework::RawPhp, ""), "the shop is not left out");
+    assert_eq!(found.inner.as_ref().map(|(dir, framework)| (dir.as_str(), framework.name())), Some(("cms", "Drupal".to_string())));
+    let mut files = vec![("site/index.html", "<p>")];
+    let moved: Vec<(String, &str)> = drupal.iter().map(|(path, text)| (format!("site/{path}"), *text)).collect();
+    files.extend(moved.iter().map(|(path, text)| (path.as_str(), *text)));
+    let found = detected(&files, &[]);
+    assert_eq!((found.framework, found.app_root.as_str()), (Framework::RawPhp, "site"), "a start page in HTML is a site too");
+    let blog = detected(&[("index.php", "<?php"), ("blog/wp-load.php", "<?php"), ("blog/wp-includes/version.php", "<?php")], &[]);
+    assert_eq!((blog.framework, blog.inner.map(|(dir, _)| dir)), (Framework::RawPhp, Some("blog".to_string())));
+    let alone = detected(&[("README.md", "x"), ("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/modules/system/system.module", "<?php")], &[]);
+    assert_eq!((alone.app_root.as_str(), alone.inner), ("cms", None));
 }
 
 #[test]

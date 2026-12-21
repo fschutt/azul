@@ -32,7 +32,8 @@ pub struct Settings {
     /// From the served folder, or from the app folder when `in_app` is set.
     pub path: &'static str,
     pub in_app: bool,
-    /// Written into the build when the site has no such file (or an empty one): it reads the environment.
+    /// Written into the build when the site has no such file (or an empty one): it reads the environment. `None`: the site is refused
+    /// without the file, since its installer has to write it, and the app folder is read only.
     pub written: Option<&'static str>,
     /// PHP lines for the end of the build's copy of the file: where the writable folders are.
     pub tail: Option<&'static str>,
@@ -68,9 +69,10 @@ pub struct Platform {
     pub install_files: &'static [&'static str],
     /// Pages that change the database after an update: only for the holder of a preview link.
     pub upkeep: &'static [&'static str],
-    /// The pages where people sign in or administer: no search engine lists them.
+    /// The pages where people sign in or administer: `[[header]]` rows ask search engines not to list them (the proxy adds a header to its
+    /// own answers; one of the app has it only when the app sets it).
     pub admin: &'static [&'static str],
-    /// The paths that take a password, by POST: a visitor has few tries a minute.
+    /// The paths that take a password, by POST: `[[limit]]` rows are written for them (the proxy does not count them yet).
     pub login: &'static [&'static str],
     pub deny: &'static [&'static str],
     pub writable: &'static [Writable],
@@ -86,10 +88,13 @@ pub struct Platform {
     pub patches: &'static [Patch],
     pub secrets: &'static [&'static str],
     pub exclude: &'static [&'static str],
-    /// The start of a stock `.htaccess` argument (a pattern of `<FilesMatch>`, a tested text of `RewriteCond`, a pattern of
-    /// `RewriteRule`) that this row covers, so it is no refusal.
+    /// Arguments of the stock `.htaccess` that this row covers, by their whole text: a tested text of `RewriteCond` or a pattern of
+    /// `RewriteRule`, which is no refusal then, or the regular expression of a `<FilesMatch>` that is for no file a browser needs, so
+    /// that the proxy may send the folders without PHP itself.
     pub htaccess_known: &'static [&'static str],
-    /// The start of the paths of its own files (see [`own_files`]).
+    /// Files and folders of the release with names that the packer takes for keys (`id_map`, `cacert.pem`): they are none.
+    pub allow: &'static [&'static str],
+    /// Its own files, by exact folders (`modules/user/`), files, or a start and an ending (`language/*.ini`); see [`is_own_file`].
     pub own: &'static [&'static str],
     pub memory_mb: u32,
     pub request_seconds: u32,
@@ -119,6 +124,7 @@ const NOTHING: Platform = Platform {
     secrets: &["DB_PASSWORD"],
     exclude: &[],
     htaccess_known: &[],
+    allow: &[],
     own: &[],
     memory_mb: 768,
     request_seconds: 60,
@@ -146,7 +152,7 @@ pub static DRUPAL_7: Platform = Platform {
     }],
     install: &["/install.php"],
     install_files: &["install.php"],
-    upkeep: &["/update.php", "/authorize.php"],
+    upkeep: &["/update.php", "/update.php/*", "/authorize.php"],
     admin: &["/admin/*", "/user/*", "/user"],
     login: &["/user", "/user/login", "/user/password"],
     deny: &[
@@ -155,8 +161,17 @@ pub static DRUPAL_7: Platform = Platform {
     ],
     writable: &[DRUPAL_FILES, DRUPAL_PRIVATE],
     secrets: &["DB_PASSWORD", "APP_SECRET"],
-    htaccess_known: &["\\.(engine|inc|"],
-    own: &["includes/", "modules/", "misc/", "profiles/minimal/", "profiles/standard/", "profiles/testing/", "scripts/", "themes/", ".gitlab-ci", "sites/default/default.settings.php"],
+    htaccess_known: &[
+        "\\.(engine|inc|info|install|make|module|profile|test|po|sh|.*sql|theme|tpl(\\.php)?|xtmpl)(~|\\.sw[op]|\\.bak|\\.orig|\\.save)?$|^(\\.(?!well-known).*|Entries.*|Repository|Root|Tag|Template|composer\\.(json|lock)|web\\.config)$|^#.*#$|\\.php(~|\\.sw[op]|\\.bak|\\.orig|\\.save)$",
+    ],
+    own: &[
+        "includes/", "misc/", "scripts/", "modules/aggregator/", "modules/announcements_feed/", "modules/block/", "modules/blog/", "modules/book/", "modules/color/", "modules/comment/",
+        "modules/contact/", "modules/contextual/", "modules/dashboard/", "modules/dblog/", "modules/field/", "modules/field_ui/", "modules/file/", "modules/filter/", "modules/forum/",
+        "modules/help/", "modules/image/", "modules/locale/", "modules/menu/", "modules/node/", "modules/openid/", "modules/overlay/", "modules/path/", "modules/php/", "modules/poll/",
+        "modules/profile/", "modules/rdf/", "modules/search/", "modules/shortcut/", "modules/simpletest/", "modules/statistics/", "modules/syslog/", "modules/system/", "modules/taxonomy/",
+        "modules/toolbar/", "modules/tracker/", "modules/translation/", "modules/trigger/", "modules/update/", "modules/user/", "themes/bartik/", "themes/engines/", "themes/garland/",
+        "themes/seven/", "themes/stark/", "profiles/minimal/", "profiles/standard/", "profiles/testing/", ".gitlab-ci/", ".gitlab-ci.yml", "sites/default/default.settings.php",
+    ],
     ..NOTHING
 };
 
@@ -179,7 +194,7 @@ pub static DRUPAL: Platform = Platform {
     }],
     install: &["/core/install.php"],
     install_files: &["core/install.php"],
-    upkeep: &["/update.php", "/core/authorize.php", "/core/rebuild.php"],
+    upkeep: &["/update.php", "/update.php/*", "/core/authorize.php", "/core/rebuild.php"],
     admin: &["/admin/*", "/user/*"],
     login: &["/user/login", "/user/password"],
     deny: &[
@@ -189,8 +204,12 @@ pub static DRUPAL: Platform = Platform {
     writable: &[DRUPAL_FILES, DRUPAL_PRIVATE],
     secrets: &["DB_PASSWORD", "APP_SECRET"],
     exclude: &["core/tests/*"],
-    htaccess_known: &["\\.(engine|inc|", "^(.*)?/(install\\.php)", "^(.*)?/(rebuild\\.php)", "^core/install\\.php", "^(.+/.*|autoload)\\.php($|/)"],
-    own: &["core/", "sites/default/default.settings.php", "sites/example."],
+    htaccess_known: &[
+        "\\.(engine|inc|install|make|module|profile|po|sh|.*sql|theme|twig|tpl(\\.php)?|xtmpl|yml)(~|\\.sw[op]|\\.bak|\\.orig|\\.save)?$|^(\\.(?!well-known).*|Entries.*|Repository|Root|Tag|Template|composer\\.(json|lock)|web\\.config|yarn\\.lock|package(-lock)?\\.json)$|^#.*#$|\\.php(~|\\.sw[op]|\\.bak|\\.orig|\\.save)$",
+        "^(.*)?/(install\\.php)", "^(.*)?/(rebuild\\.php)", "!core", "^core/install\\.php", "^(.+/.*|autoload)\\.php($|/)",
+    ],
+    allow: &["core/modules/migrate/src/Plugin/migrate/id_map", "core/modules/migrate/tests/src/Kernel/Plugin/id_map"],
+    own: &["core/", "sites/default/default.settings.php", "sites/example.settings.local.php", "sites/example.sites.php"],
     memory_mb: 1024,
     ..NOTHING
 };
@@ -216,8 +235,28 @@ pub static JOOMLA: Platform = Platform {
         Writable { path: "tmp", in_app: false, name: "tmp", quota_mb: 512, moved: false },
         Writable { path: "administrator/logs", in_app: false, name: "logs", quota_mb: 256, moved: false },
     ],
-    htaccess_known: &["base64_encode[", "(<|%3C)", "GLOBALS(", "_REQUEST("],
-    own: &["administrator/", "api/", "components/com_", "installation/", "language/", "layouts/", "libraries/", "media/", "modules/mod_", "plugins/", "templates/cassiopeia", "templates/system"],
+    htaccess_known: &["base64_encode[^(]*\\([^)]*\\)", "(<|%3C)([^s]*s)+cript.*(>|%3E)", "GLOBALS(=|\\[|\\%[0-9A-Z]{0,2})", "_REQUEST(=|\\[|\\%[0-9A-Z]{0,2})"],
+    allow: &["media/mod_languages/images/id_id.gif"],
+    own: &[
+        "administrator/includes/", "administrator/language/*.ini", "language/*.ini", "installation/", "libraries/src/", "libraries/php-encryption/", "libraries/phpass/", "media/com_actionlogs/", "media/com_admin/", "media/com_associations/", "media/com_banners/", "media/com_cache/", "media/com_categories/", "media/com_config/",
+        "media/com_contact/", "media/com_content/", "media/com_contenthistory/", "media/com_cpanel/", "media/com_fields/", "media/com_finder/", "media/com_guidedtours/",
+        "media/com_installer/", "media/com_joomlaupdate/", "media/com_languages/", "media/com_mails/", "media/com_media/", "media/com_menus/", "media/com_modules/",
+        "media/com_scheduler/", "media/com_tags/", "media/com_templates/", "media/com_users/", "media/com_workflow/", "media/com_wrapper/",
+        "media/vendor/",
+        "media/system/", "layouts/joomla/", "api/components/com_users/", "administrator/components/com_actionlogs/", "administrator/components/com_admin/",
+        "administrator/components/com_ajax/", "administrator/components/com_associations/", "administrator/components/com_banners/", "administrator/components/com_cache/",
+        "administrator/components/com_categories/", "administrator/components/com_checkin/", "administrator/components/com_config/", "administrator/components/com_contact/",
+        "administrator/components/com_content/", "administrator/components/com_contenthistory/", "administrator/components/com_cpanel/", "administrator/components/com_fields/",
+        "administrator/components/com_finder/", "administrator/components/com_guidedtours/", "administrator/components/com_installer/", "administrator/components/com_joomlaupdate/",
+        "administrator/components/com_languages/", "administrator/components/com_login/", "administrator/components/com_mails/", "administrator/components/com_media/",
+        "administrator/components/com_menus/", "administrator/components/com_messages/", "administrator/components/com_modules/", "administrator/components/com_newsfeeds/",
+        "administrator/components/com_plugins/", "administrator/components/com_postinstall/", "administrator/components/com_privacy/", "administrator/components/com_redirect/",
+        "administrator/components/com_scheduler/", "administrator/components/com_tags/", "administrator/components/com_templates/", "administrator/components/com_users/",
+        "administrator/components/com_workflow/", "administrator/components/com_wrapper/", "components/com_ajax/", "components/com_banners/", "components/com_config/",
+        "components/com_contact/", "components/com_content/", "components/com_contenthistory/", "components/com_fields/", "components/com_finder/", "components/com_media/",
+        "components/com_menus/", "components/com_modules/", "components/com_newsfeeds/", "components/com_privacy/", "components/com_tags/", "components/com_users/",
+        "components/com_wrapper/",
+    ],
     memory_mb: 1024,
     ..NOTHING
 };
@@ -231,9 +270,7 @@ pub static PHPBB: Platform = Platform {
     settings: &[Settings {
         path: "config.php",
         in_app: false,
-        written: Some(
-            "<?php\n// Written by azproxy package: the database of the board, from the environment.\n$dbms = 'phpbb\\\\db\\\\driver\\\\mysqli';\n$dbhost = getenv('DB_HOST');\n$dbport = getenv('DB_PORT');\n$dbname = getenv('DB_NAME');\n$dbuser = getenv('DB_USER');\n$dbpasswd = getenv('DB_PASSWORD');\n$table_prefix = 'phpbb_';\n$phpbb_adm_relative_path = 'adm/';\n$acm_type = 'phpbb\\\\cache\\\\driver\\\\file';\n@define('PHPBB_INSTALLED', true);\n@define('PHPBB_ENVIRONMENT', 'production');\n",
-        ),
+        written: None,
         tail: None,
     }],
     install: &["/install/*"],
@@ -248,7 +285,9 @@ pub static PHPBB: Platform = Platform {
         Writable { path: "images/avatars/upload", in_app: false, name: "avatars", quota_mb: 512, moved: false },
     ],
     exclude: &["docs/*"],
-    own: &["adm/", "assets/", "config/", "docs/", "includes/", "install/", "language/", "phpbb/", "styles/prosilver/", "posting.php"],
+    own: &[
+        "adm/", "assets/", "config/default/", "docs/", "includes/", "install/", "language/en/", "phpbb/", "styles/prosilver/", "styles/all/", "posting.php", "ucp.php",
+    ],
     ..NOTHING
 };
 
@@ -312,7 +351,7 @@ pub static SYMFONY: Platform = Platform {
     start: "$_SERVER['APP_RUNTIME_OPTIONS'] = ['disable_dotenv' => true];\n",
     secrets: &["APP_SECRET", "DB_PASSWORD"],
     exclude: &["var/*", "tests/*"],
-    htaccess_known: &["^index\\.php(?:/(.*)|$)"],
+    htaccess_known: &["^index\\.php(?:/(.*)|$)", "="],
     own: &["tests/"],
     memory_mb: 1024,
     ..NOTHING
@@ -412,6 +451,17 @@ pub fn place(detection: &Detection, path: &str, in_app: bool) -> String {
     under(&dir, path)
 }
 
+/// The paths for `[package] allow`: what the release has under a name that looks like a key, and the public certificates that composer
+/// packages bring, as far as they are there.
+#[must_use]
+pub fn allowed_names(tree: &Tree, detection: &Detection) -> Vec<String> {
+    let app = under(&detection.app_root, "");
+    let platform = detection.framework.platform().map_or(&[][..], |platform| platform.allow);
+    let mut out: Vec<String> = platform.iter().map(|path| place(detection, path, false)).filter(|path| tree.has(path) || tree.has_dir(path)).collect();
+    out.extend(tree.files.iter().filter(|file| file.path.starts_with(&app) && file.path.ends_with("vendor/composer/ca-bundle/res/cacert.pem")).map(|file| file.path.clone()));
+    out.iter().map(|path| format!("/{}", path.strip_prefix(&app).unwrap_or(path))).collect()
+}
+
 /// Whether the site has its settings: a settings file that says something (phpBB ships an empty one).
 #[must_use]
 pub fn is_set_up(tree: &Tree, overlay: Option<&Tree>, detection: &Detection) -> bool {
@@ -451,32 +501,83 @@ pub fn with_tail(text: &[u8], tail: &str) -> Vec<u8> {
     out
 }
 
-/// The start of the paths (from the served folder) of the framework's own files, which nobody writes a password into.
+/// The files of a WordPress release; the themes by their names, so a child theme (`twentytwentyone-child`) is the owner's.
+static WORDPRESS_OWN: [&str; 26] = [
+    "wp-admin/", "wp-includes/", "wp-login.php", "wp-signup.php", "wp-activate.php", "wp-settings.php", "wp-mail.php", "xmlrpc.php", "wp-content/plugins/akismet/",
+    "wp-content/plugins/hello.php", "wp-content/themes/twentyten/", "wp-content/themes/twentyeleven/", "wp-content/themes/twentytwelve/", "wp-content/themes/twentythirteen/",
+    "wp-content/themes/twentyfourteen/", "wp-content/themes/twentyfifteen/", "wp-content/themes/twentysixteen/", "wp-content/themes/twentyseventeen/", "wp-content/themes/twentynineteen/",
+    "wp-content/themes/twentytwenty/", "wp-content/themes/twentytwentyone/", "wp-content/themes/twentytwentytwo/", "wp-content/themes/twentytwentythree/",
+    "wp-content/themes/twentytwentyfour/", "wp-content/themes/twentytwentyfive/", "wp-content/themes/ipsum/",
+];
+
+/// Whether a file (its path from the served folder) is one that the release of the framework has: by the exact names of its folders and
+/// files, never a file whose name says that it holds settings. An extension, a child theme or a file beside them is the owner's.
 #[must_use]
-pub fn own_files(framework: &Framework) -> &'static [&'static str] {
-    match framework {
-        Framework::WordPress => &["wp-admin/", "wp-includes/", "wp-content/plugins/akismet/", "wp-content/themes/twenty", "wp-login.php", "wp-signup.php", "wp-activate.php", "wp-settings.php"],
-        _ => framework.platform().map_or(&[], |platform| platform.own),
+pub fn is_own_file(framework: &Framework, inside: &str) -> bool {
+    if stays_here(inside) && !inside.ends_with(".sql") {
+        return false;
     }
+    let own: &[&str] = if *framework == Framework::WordPress { &WORDPRESS_OWN } else { framework.platform().map_or(&[], |platform| platform.own) };
+    own.iter().any(|entry| match entry.split_once('*') {
+        Some((start, end)) => inside.starts_with(start) && inside.ends_with(end),
+        None if entry.ends_with('/') => inside.starts_with(entry) && !holds_settings(inside),
+        None => inside == *entry,
+    })
 }
 
-/// The `.env` files (from the root) that a finding does not refuse: git ignores them, so they are on this computer only, or the
-/// framework has them in the repository by custom (Symfony) and no value in them looks like a secret. None is ever packaged.
+/// Whether the first part of a file's name is one that settings have (`config.inc.php`, `db.php`, `local.settings.php`).
+fn holds_settings(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.split('.').next().unwrap_or(name);
+    ["config", "configuration", "settings", "database", "db", "connect", "connection", "credentials", "secrets", "secret", "local", "env", "parameters", "wp-config", "my"].contains(&stem) || name.contains(".local.")
+}
+
+/// Whether a file is a `.env` file by its name: `.env`, `.env.local`, `.env.example`, `prod.env`.
 #[must_use]
-pub fn env_files_kept_out(tree: &Tree, app_dir: &str, framework: &Framework, findings: &[Finding]) -> Vec<String> {
+pub fn is_env_file(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|name| name == ".env" || name.starts_with(".env.") || name.ends_with(".env"))
+}
+
+/// Endings of copies and dumps.
+static COPY_ENDINGS: [&str; 12] = ["~", ".bak", ".orig", ".save", ".swp", ".swo", ".old", ".sql", ".sql.gz", ".sql.zip", ".sql.bz2", ".sql.xz"];
+
+/// Whether a file never goes into the build, in no folder: a `.env` file, a copy of an editor or by hand (`wp-config.php.old`, `db.php~`), a
+/// dump of a database, what a version control keeps. No page needs one, and the proxy or the PHP server would send it with everything in
+/// it. A secret in one refuses the package as in any other file.
+#[must_use]
+pub fn stays_here(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    // `wp-config.php.old`, `db.php_backup`, `index.php-2019`; a template like `page.php.twig` is none.
+    let copied_script = name.rfind(".php").map(|at| &name[at + 4..]).filter(|rest| rest.starts_with(['.', '_', '-'])).is_some_and(|rest| {
+        rest.bytes().all(|byte| byte.is_ascii_digit() || b"._-".contains(&byte)) || ["old", "bak", "back", "copy", "kopie", "orig", "sav", "tmp", "temp", "alt", "off", "disabled"].iter().any(|word| rest.contains(word))
+    });
+    is_env_file(&lower) || copied_script || name == ".htpasswd" || name == ".ds_store" || COPY_ENDINGS.iter().any(|end| name.ends_with(end)) || lower.split('/').any(|part| [".git", ".svn", ".hg", ".bzr", "cvs"].contains(&part))
+}
+
+/// The `.env` files of the app folder itself (from the root) that refuse nothing, since no build has them, and whether any finding in them
+/// is let through. Git ignores the file: it is on this computer only, as it should be, and only the file here is meant, not one of the
+/// history. Or the framework has it in the repository by custom (Symfony) and no value in it, now or before, looks like a secret: then only
+/// the finding about its name is let through. A `.env` in another folder is no file that a framework reads: a secret in it is refused.
+#[must_use]
+pub fn env_files_kept_out(tree: &Tree, app_dir: &str, framework: &Framework, findings: &[Finding]) -> Vec<(String, bool)> {
     let ignored: Vec<String> = [String::new(), app_dir.to_string()]
         .iter()
         .filter_map(|dir| tree.read(&format!("{dir}.gitignore")))
         .flat_map(|text| String::from_utf8_lossy(&text).lines().map(|line| line.trim().trim_start_matches('/').to_string()).collect::<Vec<_>>())
         .collect();
-    let is_env = |path: &str| path.rsplit('/').next().is_some_and(|name| name == ".env" || name.starts_with(".env."));
-    let mut out: Vec<String> = Vec::new();
-    for finding in findings.iter().filter(|finding| finding.commit.is_none() && is_env(&finding.path)) {
-        let name = finding.path.rsplit('/').next().unwrap_or("");
-        let git_ignores = ignored.iter().any(|line| line == name || (line == ".env*" || line == ".env.*" && name != ".env"));
-        let custom = *framework == Framework::Symfony && !findings.iter().any(|other| other.path == finding.path && other.commit.is_none() && other.line > 0 && other.class == Class::Live);
-        if (git_ignores || custom) && !out.contains(&finding.path) {
-            out.push(finding.path.clone());
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for finding in findings.iter().filter(|finding| is_env_file(&finding.path)) {
+        let Some(name) = finding.path.strip_prefix(app_dir).filter(|name| !name.contains('/')) else { continue };
+        if out.iter().any(|(path, _)| *path == finding.path) {
+            continue;
+        }
+        let git_ignores = ignored.iter().any(|line| line == name || line == ".env*" || (line == ".env.*" && name != ".env"));
+        let has_values = findings.iter().any(|other| other.path == finding.path && other.line > 0 && other.class == Class::Live);
+        if git_ignores {
+            out.push((finding.path.clone(), true));
+        } else if *framework == Framework::Symfony && !has_values {
+            out.push((finding.path.clone(), false));
         }
     }
     out

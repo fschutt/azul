@@ -165,3 +165,81 @@ fn a_repository_that_is_no_php_site_is_refused_with_the_templates() {
     let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
     assert_eq!(outcome.refusals[0].code, "pkg-not-php");
 }
+
+/// The names in a finished file, and whether any entry holds `value`.
+fn entries_of(file: &Path) -> Vec<String> {
+    let source = azlin_sdt::source::FileSource::open(file).unwrap();
+    azlin_sdt::zip::open(&source, &SdtLimits::default()).unwrap().entries.into_iter().map(|entry| entry.name).collect()
+}
+
+/// What nobody wants on a server, in a sub folder: the name, and whether git has it.
+const LEFT_BEHIND: [&str; 9] = [".env.local", ".env.production", ".env", "config.bak", "index.php~", "dump.sql", "wp-config.php.old", "dump.sql.gz", ".git/config"];
+
+#[test]
+fn env_files_copies_dumps_and_repositories_are_in_no_build_and_a_secret_in_them_refuses() {
+    let value = ["Zq81", "Lm2pXr"].concat();
+    let token = ["sk_", "live_", &"q7Lm2Zr9Tb4Wk8Hd3Np6".repeat(2)].concat();
+    let secret = format!("DB_PASSWORD={value}\nSTRIPE={token}\n");
+    // Once in a folder that the proxy sends itself, once beside scripts. Git ignores the .env files, as it should, and has the rest.
+    for (folder, neighbour) in [("assets", ("assets/site.css", "a{}")), ("lib/shop", ("lib/shop/cart.php", "<?php\n"))] {
+        for name in LEFT_BEHIND {
+            let path = format!("{folder}/{name}");
+            let base = [("index.php", "<?php echo 1;"), neighbour, (".gitignore", ".env*\n")];
+            let git = crate::package::history::tests::git;
+
+            // With a secret in it: refused, and the finding is live, not only listed.
+            let mut files = base.to_vec();
+            files.push((path.as_str(), secret.as_str()));
+            let repo = fixture("pkg-left-behind", &files);
+            git(repo.path(), &["init", "-q"]);
+            git(repo.path(), &["add", "-A"]);
+            git(repo.path(), &["commit", "-q", "-m", "one"]);
+            let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
+            let found: Vec<&Finding> = outcome.secrets.iter().filter(|finding| finding.path == path).collect();
+            assert!(found.iter().all(|finding| finding.class == SecretClass::Live), "{path}: {found:?}");
+            if name == ".git/config" {
+                assert!(outcome.warnings.iter().any(|warning| warning.starts_with(&format!("{folder}/.git: left out"))), "{:?}", outcome.warnings);
+            } else {
+                assert!(found.iter().any(|finding| finding.kind == "stripe-secret-key"), "{path}: {found:?}");
+                assert!(outcome.refusals.iter().any(|refusal| refusal.code == "pkg-secret"), "{path}");
+                assert!(!outcome.build_dir.exists(), "{path}");
+            }
+
+            // Marked as public, or without a secret: packaged, and not in the file.
+            let marks = [path.clone()];
+            for (text, marks) in [(secret.as_str(), &marks[..]), ("a harmless line\n", &marks[..])] {
+                let mut files = base.to_vec();
+                files.push((path.as_str(), text));
+                let repo = fixture("pkg-left-behind-marked", &files);
+                let outcome = prepare(&Request { history: false, ..request(repo.path(), None, marks, SqlMode::Text) }).unwrap();
+                assert_eq!(outcome.refusals, [], "{path}");
+                let home = fixture("pkg-left-behind-home", &[]);
+                let out = home.path().join("site.sdt");
+                package_folder(&Home::new(home.path().join("home")), &FolderRequest { folder: &outcome.build_dir, out: &out, version: None, allow: &[], now: 1_800_000_000, valid_days: None }, &SdtLimits::default(), &mut OsRng).unwrap_or_else(|failure| panic!("{path}: {}", failure.message));
+                let entries = entries_of(&out);
+                assert!(entries.iter().any(|entry| entry.ends_with(neighbour.0)) && entries.iter().any(|entry| entry.ends_with("/index.php")), "{entries:?}");
+                let last = name.rsplit('/').next().unwrap();
+                assert!(!entries.iter().any(|entry| entry.ends_with(&path) || entry.contains(&format!("{folder}/{last}")) || entry.contains("/.git/")), "{path} is in {entries:?}");
+                assert!(!fs::read(&out).unwrap().windows(token.len()).any(|window| window == token.as_bytes()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scan_that_ends_at_its_cap_refuses_and_words_do_not_end_it() {
+    let value = ["Zq81", "Lm2pXr"].concat();
+    let words = "{token: \"keyword.operator\"}\n".repeat(400);
+    let settings = format!("<?php\n$db_password = '{value}';\n");
+    let scan = ScanLimits { max_findings: 20, ..ScanLimits::default() };
+    let repo = fixture("pkg-many-words", &[("index.php", "<?php"), ("ace/modes.js", &words), ("ace/more.js", &words), ("includes/config.php", &settings)]);
+    let outcome = prepare(&Request { scan, history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals.iter().map(|refusal| (refusal.code, refusal.text.as_str())).collect::<Vec<_>>(), [("pkg-secret", "1 secrets that look live: includes/config.php:2 (password)")]);
+    let many: Vec<(String, String)> = (0..30).map(|at| (format!("conf/a{at:02}.ini"), format!("password = {value}\n"))).collect();
+    let mut files: Vec<(&str, &str)> = many.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+    files.push(("index.php", "<?php"));
+    let repo = fixture("pkg-many-secrets", &files);
+    let marks: Vec<String> = many.iter().map(|(path, _)| path.clone()).collect();
+    let outcome = prepare(&Request { scan, history: false, ..request(repo.path(), None, &marks, SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret-scan"], "all that was read is marked, and not all was read");
+}

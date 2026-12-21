@@ -92,7 +92,7 @@ fn a_secret_that_a_later_commit_removed_is_found_once_with_its_commits_and_refs(
     std::fs::write(dir.path().join("pay.php"), "<?php\n$key = getenv('STRIPE_KEY');\n").unwrap();
     git(dir.path(), &["rm", "-q", "--cached", ".env"]);
     git(dir.path(), &["commit", "-q", "-am", "two"]);
-    let history = scan_history(dir.path(), ScanLimits::default()).unwrap();
+    let history = scan_history(dir.path(), ScanLimits::default(), &|_| false).unwrap();
     assert_eq!(history.commits, 2);
     assert!(!history.capped, "{:?}", history.notes);
     assert_eq!(history.blobs, 4, "pay.php twice, .env, logo.bin");
@@ -124,12 +124,12 @@ fn the_caps_of_the_history_hold() {
     git(dir.path(), &["init", "-q"]);
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "one"]);
-    let small = scan_history(dir.path(), ScanLimits { max_blob_bytes: 100, ..ScanLimits::default() }).unwrap();
+    let small = scan_history(dir.path(), ScanLimits { max_blob_bytes: 100, ..ScanLimits::default() }, &|_| false).unwrap();
     assert_eq!(small.over_size, 1, "big.txt is judged by its name only");
     assert!(small.findings.iter().any(|finding| finding.kind == "env-file"));
-    let budget = scan_history(dir.path(), ScanLimits { max_history_bytes: 30, ..ScanLimits::default() }).unwrap();
+    let budget = scan_history(dir.path(), ScanLimits { max_history_bytes: 30, ..ScanLimits::default() }, &|_| false).unwrap();
     assert!(budget.capped && !budget.notes.is_empty());
     assert!(budget.bytes_read <= 30);
     let plain = fixture("pkg-history-nogit", &[("a.txt", "a")]);
-    assert_eq!(scan_history(plain.path(), ScanLimits::default()).unwrap().commits, 0);
+    assert_eq!(scan_history(plain.path(), ScanLimits::default(), &|_| false).unwrap().commits, 0);
 }

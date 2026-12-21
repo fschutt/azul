@@ -94,6 +94,9 @@ pub fn walk(root: &Path, limits: WalkLimits) -> io::Result<Tree> {
                 tree.skipped.push((path, "a link (never followed)"));
             } else if kind.is_dir() {
                 if name == ".git" || (depth == 0 && name == OUT_DIR) {
+                    if depth > 0 {
+                        tree.skipped.push((path, "a repository of its own: not packaged, and its history was not read"));
+                    }
                     continue;
                 }
                 if depth + 1 > limits.max_depth {
