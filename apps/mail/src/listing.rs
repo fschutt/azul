@@ -264,6 +264,20 @@ pub const LOCAL_FOLDERS: &str = "Local Folders";
 /// into `_`.
 pub const OUTBOX_KEY: &str = "*outbox";
 
+/// The numbers in `new` of the messages that have the numbers `uids` in `old`, found by their files: the
+/// Outbox numbers its rows anew each time it is read.
+pub fn same_files(old: &[IndexEntry], uids: &[u32], new: &[IndexEntry]) -> Vec<u32> {
+    let files: std::collections::HashSet<&str> = old
+        .iter()
+        .filter(|entry| uids.contains(&entry.uid))
+        .map(|entry| entry.path.as_str())
+        .collect();
+    new.iter()
+        .filter(|entry| files.contains(entry.path.as_str()))
+        .map(|entry| entry.uid)
+        .collect()
+}
+
 /// The Outbox as the folder pane shows it: its count is how many mails wait in it (Outlook's
 /// "Outbox [1]").
 pub fn outbox_folder(waiting: usize) -> FolderInfo {

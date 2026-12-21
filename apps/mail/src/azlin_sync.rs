@@ -91,6 +91,9 @@ pub struct AzlinOptions {
     /// ([`sync_account`]). A snapshot: the token server is asked again, when it matters, through
     /// [`AskRestore`].
     pub restore: Option<RestoreNotice>,
+    /// Objects that are to go from the drive and are not listed until they have
+    /// ([`crate::azlin_gone`]).
+    pub gone: std::collections::BTreeSet<String>,
 }
 
 impl AzlinOptions {
@@ -115,6 +118,7 @@ impl Default for AzlinOptions {
             chunk: azul_storage::transfer::CHUNK,
             now: 0,
             restore: None,
+            gone: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -895,7 +899,10 @@ pub fn sync_account(
     // Before anything is listed or written: a memory of the drive that cannot be read is an
     // error, never "no restore taken".
     let mut pass = Pass::new(read_restore_epoch(store)?, options.restore.as_ref(), ask);
-    let remote = list_mailbox(drive).map_err(drive_error)?;
+    let mut remote = list_mailbox(drive).map_err(drive_error)?;
+    for folder in &mut remote {
+        folder.messages.retain(|object| !options.gone.contains(&object.key));
+    }
     // What the clock of this computer is set against, read before this pass writes a stamp.
     // The floor is read strictly: one that cannot be read refuses every hold of this Send/Receive and sweeps nothing,
     // and the Send/Receive goes on (X-DELTA-APPS5-6; a damaged state is made again by the folder's own write).
@@ -988,15 +995,16 @@ pub fn sync_session(
     ask: &dyn AskRestore,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<SyncReport, SyncError> {
-    // Drafts that went out while the drive was away: before the folders are read, or they come back.
-    crate::azlin_gone::settle(store, drive)?;
-    sync_account(
-        drive,
-        store,
-        &AzlinOptions::for_session(session, now),
-        ask,
-        progress,
-    )
+    let options = AzlinOptions {
+        gone: crate::azlin_gone::waiting(store).map_err(io)?,
+        ..AzlinOptions::for_session(session, now)
+    };
+    let report = sync_account(drive, store, &options, ask, progress)?;
+    // After the push: the draft that was saved anew is in the drive before its old version goes.
+    if let Err(e) = crate::azlin_gone::settle(store, drive) {
+        eprintln!("[azmail] a draft that was sent or saved anew is still in the drive: {e}");
+    }
+    Ok(report)
 }
 
 /// Syncs one folder: push, pull, flags (the module documentation). `in_drive`: the drive lists
@@ -1593,7 +1601,9 @@ pub fn upload_message(
         .map(str::trim)
         .filter(|old| !old.is_empty() && *old != object)
     {
-        let _ = drive.delete(old);
+        if !matches!(drive.delete(old), Ok(()) | Err(DriveError::NotFound { .. })) {
+            crate::azlin_gone::note(store, old).map_err(io)?;
+        }
     }
     Ok(object)
 }
@@ -1870,7 +1880,26 @@ mod tests {
             chunk: 8 * 1024 * 1024,
             now: SEP_30,
             restore: None,
+            gone: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// RED before: the version of a draft that was saved anew, or sent, while the drive was away was fetched as a
+    /// new draft, ready to be sent a second time.
+    #[test]
+    fn a_draft_that_is_to_go_from_the_drive_does_not_come_back_from_it() {
+        let f = fixture();
+        let old = deliver(&f, "Drafts", &mail(1, "The old version"), SEP_30);
+        let other = deliver(&f, "Drafts", &mail(2, "Another draft"), SEP_30);
+        crate::azlin_gone::note(&f.store, &old).unwrap();
+        let session = AzlinSession::with_token("d_mail", "dt_1");
+        for _ in 0..2 {
+            sync_session(&f.bucket, &f.store, &session, SEP_30, &no_restore(), &mut |_| true).unwrap();
+            let subjects: Vec<String> = index(&f.store, "drafts").into_iter().map(|e| e.subject).collect();
+            assert_eq!(subjects, ["Another draft"]);
+            assert!(missing(&f.bucket, &old) && !missing(&f.bucket, &other));
+        }
+        assert!(crate::azlin_gone::waiting(&f.store).unwrap().is_empty());
     }
 
     /// The token server says that no restore was announced (and counts nothing: the tests of the

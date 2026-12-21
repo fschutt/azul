@@ -12,7 +12,7 @@ use crate::{
     announce,
     held::{self, Held, Place, Pull, Restored},
     ids, listing, message, spawn_io,
-    store::MailStore,
+    store::{DriveFolder, MailStore},
     ui_backstage, ui_main, with_app, IoJob, MailApp, SyncState,
 };
 
@@ -26,6 +26,39 @@ pub(crate) struct Page {
     pub(crate) pulls: Vec<Pull>,
     /// What the last restore did, or why the list cannot be read.
     pub(crate) notice: String,
+}
+
+/// The mailbox the Thread works on: an account's, or Local Folders'.
+#[derive(Debug, Clone)]
+pub(crate) struct Mailbox {
+    pub(crate) id: String,
+    /// Its mail folder.
+    pub(crate) mail: DriveFolder,
+    /// Its own folder, which has the Outbox.
+    pub(crate) own: DriveFolder,
+    /// Its local copy is of an Azlin drive.
+    pub(crate) azlin: bool,
+}
+
+impl Mailbox {
+    pub(crate) fn of(root: &DriveFolder, accounts: &[Account], id: &str) -> Option<Mailbox> {
+        let own = account::account_dir(root, id);
+        if id == account::LOCAL_ID {
+            return Some(Mailbox {
+                id: id.to_string(),
+                mail: own.clone(),
+                own,
+                azlin: false,
+            });
+        }
+        let account = accounts.iter().find(|account| account.id == id)?;
+        Some(Mailbox {
+            id: id.to_string(),
+            mail: account::mail_root(root, account),
+            own,
+            azlin: account.is_azlin(),
+        })
+    }
 }
 
 /// What the page asks the Thread for.
@@ -45,13 +78,13 @@ pub(crate) struct Answer {
 }
 
 /// The Thread's part (blocking).
-pub(crate) fn work(root: &crate::store::DriveFolder, account: &Account, wanted: Option<&Wanted>, now: i64) -> Answer {
+pub(crate) fn work(mailbox: &Mailbox, wanted: Option<&Wanted>, now: i64) -> Answer {
     let place = Place {
-        mail: MailStore::new(account::mail_root(root, account)),
-        account: MailStore::new(account::account_dir(root, &account.id)),
+        mail: MailStore::new(mailbox.mail.clone()),
+        account: MailStore::new(mailbox.own.clone()),
     };
     // The local copy of an Azlin account is one Thread's at a time.
-    let _cache = account.is_azlin().then(crate::azlin_sync::lock_cache);
+    let _cache = mailbox.azlin.then(crate::azlin_sync::lock_cache);
     // Send/Receive writes the Outbox too.
     let _outbox = crate::send::lock_outbox();
     let restored = wanted.map(|w| {
@@ -64,20 +97,20 @@ pub(crate) fn work(root: &crate::store::DriveFolder, account: &Account, wanted: 
     }
 }
 
-/// Opens the page for the account shown, else the first one.
+/// Opens the page for the mailbox shown, else the first one.
 pub(crate) fn open(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
-    let account = s.current_account().or_else(|| s.accounts.first()).map(|a| a.id.clone());
+    let mailbox = s.mailbox_id(s.current.unwrap_or(0));
     s.editor = None;
     s.backstage = Some(ui_backstage::PAGE_HELD);
     s.held_page = Page {
-        account: account.unwrap_or_default(),
+        account: mailbox.unwrap_or_default(),
         ..Page::default()
     };
     ask(s, info, app, None);
 }
 
 fn ask(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, wanted: Option<Wanted>) {
-    let Some(account) = s.accounts.iter().find(|a| a.id == s.held_page.account).cloned() else {
+    let Some(mailbox) = Mailbox::of(&s.root, &s.accounts, &s.held_page.account) else {
         return;
     };
     if s.held_page.busy {
@@ -90,12 +123,7 @@ fn ask(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, wanted: Option<Wan
     }
     s.held_page.busy = true;
     s.held_page.notice.clear();
-    let job = IoJob::Held {
-        root: s.root.clone(),
-        account,
-        wanted,
-    };
-    spawn_io(info, app, job);
+    spawn_io(info, app, IoJob::Held { mailbox, wanted });
 }
 
 /// The Thread answered.
@@ -155,8 +183,9 @@ fn folder_name(key: &str) -> String {
 pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
     let state = &s.held_page;
     let mut children = Vec::new();
-    if let Some(account) = s.accounts.iter().find(|a| a.id == state.account) {
-        children.push(note(&account.sender()));
+    match s.accounts.iter().find(|a| a.id == state.account) {
+        Some(account) => children.push(note(&account.sender())),
+        None => children.push(note(&listing::local_folders())),
     }
     if !state.notice.is_empty() {
         children.push(note(&state.notice));

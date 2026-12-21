@@ -196,7 +196,7 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
 /// The OAuth app of `provider`: the ID there is, why the team's cannot be used, and a field for one's own.
 fn app_rows(s: &MailApp, app: &RefAny, provider: Provider) -> Vec<Dom> {
     let (found, problem) = migrate::app_among(provider, &s.app_folders(), &s.app_ids);
-    let name = Arg::from(t(&format!("azmail-provider-{}", provider.word())));
+    let name = Arg::from(provider.name());
     let mut rows = vec![note(&match &found {
         Some(app) => t_args(
             "azmail-app-id-is",

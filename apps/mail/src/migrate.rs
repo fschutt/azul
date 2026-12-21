@@ -99,6 +99,14 @@ impl Provider {
         }
     }
 
+    /// The provider's name for people, the same in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Google => "Google",
+            Provider::Microsoft => "Microsoft",
+        }
+    }
+
     /// The settings file of the provider's app, in [`SETTINGS_DIR`].
     pub fn file(self) -> String {
         format!("{SETTINGS_DIR}/{}.json", self.word())
@@ -270,6 +278,13 @@ pub fn provider_of(token_url: &str) -> Option<Provider> {
     }
 }
 
+/// There is no app ID for `provider`; `why`: a settings file that could not be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingApp {
+    pub provider: Provider,
+    pub why: Option<String>,
+}
+
 /// `grant` with the app ID it lacks: a sign-in can be renewed only under the ID it was made with, and a pasted one may
 /// come without. `Ok(None)`: nothing is missing.
 ///
@@ -280,7 +295,7 @@ pub fn with_app_id(
     grant: &crate::oauth::Grant,
     folders: &[std::path::PathBuf],
     pasted: &AppIds,
-) -> Result<Option<crate::oauth::Grant>, String> {
+) -> Result<Option<crate::oauth::Grant>, MissingApp> {
     if !grant.client_id.is_empty() || grant.refresh_token.is_empty() {
         return Ok(None);
     }
@@ -292,11 +307,7 @@ pub fn with_app_id(
             client_id: app.client_id,
             ..grant.clone()
         })),
-        (None, why) => Err(format!(
-            "no app ID for {}{}",
-            provider.word(),
-            why.map(|why| format!(" ({why})")).unwrap_or_default()
-        )),
+        (None, why) => Err(MissingApp { provider, why }),
     }
 }
 

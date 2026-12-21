@@ -24,12 +24,34 @@ fn the_thread_restores_and_lists_what_is_left() {
     mail.put(&format!("{held}/index.jsonl"), format!("{line}\n").as_bytes()).unwrap();
     mail.put(&format!("{held}/2026/12/1.eml"), b"Subject: Plan\r\n\r\nHi\r\n").unwrap();
 
-    let listed = work(&root, &account, None, 1_797_847_200);
+    let mailbox = Mailbox::of(&root, &[account.clone()], &account.id).unwrap();
+    let listed = work(&mailbox, None, 1_797_847_200);
     assert!(listed.restored.is_none());
     let pull = listed.pulls.unwrap().remove(0);
     let wanted = Wanted { folder: pull.folder, stamp: pull.stamp, only: None };
-    let after = work(&root, &account, Some(&wanted), 1_797_847_200);
+    let after = work(&mailbox, Some(&wanted), 1_797_847_200);
     assert_eq!(after.restored, Some((String::from("inbox"), Ok(Restored { back: 1, there: 0, missing: 0 }))));
     assert_eq!(after.pulls, Ok(Vec::new()));
     assert_eq!(crate::read_index(&mail, "inbox").len(), 1);
+}
+
+#[test]
+fn what_was_deleted_from_the_outbox_of_local_folders_is_listed_too() {
+    let dir = TempDir::new("ui-held-local");
+    let root = dir.folder();
+    assert!(Mailbox::of(&root, &[], "nobody").is_none());
+    let mailbox = Mailbox::of(&root, &[], account::LOCAL_ID).unwrap();
+    let entry = r#"{"format":"azmail.outbox","version":1,"id":"a1","message_id":"m@x","from":"ada@example.org",
+        "subject":"Plan","created":1,"attempts":1,"last_attempt":1,"next_attempt":1,"state":"failed",
+        "recipients":[{"address":"ben@example.net","state":"failed"}]}"#;
+    let own = MailStore::new(mailbox.own.clone());
+    own.put("outbox/a1.json", entry.as_bytes()).unwrap();
+    own.put("outbox/a1.eml", b"Subject: Plan\r\n\r\nHi\r\n").unwrap();
+    crate::send::remove_failed_entry(&root, account::LOCAL_ID, "a1", 1_797_847_200).unwrap();
+    assert!(crate::send::outbox_entries(&root, account::LOCAL_ID).is_empty());
+
+    let pull = work(&mailbox, None, 1_797_847_200).pulls.unwrap().remove(0);
+    let wanted = Wanted { folder: pull.folder, stamp: pull.stamp, only: None };
+    work(&mailbox, Some(&wanted), 1_797_847_200).restored.unwrap().1.unwrap();
+    assert_eq!(crate::send::outbox_entries(&root, account::LOCAL_ID).len(), 1);
 }

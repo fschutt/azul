@@ -334,6 +334,17 @@ fn info_page(s: &MailApp, app: &RefAny) -> Dom {
             "azmail-info-new-mail",
         ));
     }
+    children.push(command(
+        command_button(
+            "azmail-held-title",
+            "restore",
+            ids::INFO_RESTORE_MAIL,
+            action_ref(app, Action::RestoreMail),
+            on_action as ButtonOnClickCallbackType,
+        ),
+        "azmail-held-title",
+        "azmail-info-restore-mail-what",
+    ));
     if !s.accounts.is_empty() {
         children.push(command(
             command_button(
@@ -356,17 +367,6 @@ fn info_page(s: &MailApp, app: &RefAny) -> Dom {
             ),
             "azmail-info-move-mail",
             "azmail-info-move-mail-what",
-        ));
-        children.push(command(
-            command_button(
-                "azmail-held-title",
-                "restore",
-                ids::INFO_RESTORE_MAIL,
-                action_ref(app, Action::RestoreMail),
-                on_action as ButtonOnClickCallbackType,
-            ),
-            "azmail-held-title",
-            "azmail-info-restore-mail-what",
         ));
         if s.accounts.iter().any(ui_rules::applies_to) {
             children.push(command(

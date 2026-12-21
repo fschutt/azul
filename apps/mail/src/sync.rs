@@ -321,6 +321,8 @@ pub struct SyncReport {
     /// An Azlin account's: the mail server the drive names (`.azlin/mail/settings/server.json`, read at the end of the pass).
     /// `None`: the drive names none.
     pub server: Option<crate::server_settings::ServerSettings>,
+    /// An Azlin account's: the drive answered what OAuth app IDs it has.
+    pub apps_read: bool,
     /// Why the drive's file about its mail server could not be used (the text). The next Send / Receive reads it again.
     pub server_problem: Option<String>,
 }

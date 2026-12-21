@@ -280,6 +280,9 @@ impl Compose {
     fn keep_only_refused(&mut self, delivery: &send::Delivery) {
         let refused: Vec<String> = delivery.refused.iter().map(|r| r.address.clone()).collect();
         let fields = self.fields();
+        // What was typed while it was sent is in no mail.
+        let sent = self.recovered.take();
+        self.edited = sent != Some((fields.clone(), self.attachments.len()));
         self.to = compose::only_these(&fields.to, &refused);
         self.cc = compose::only_these(&fields.cc, &refused);
         self.bcc = compose::only_these(&fields.bcc, &refused);
@@ -296,7 +299,6 @@ impl Compose {
         self.status = ComposeStatus::Editing;
         self.draft_uid = None;
         self.draft_message_id.clear();
-        self.edited = false;
         self.close_after_send = false;
         self.send_after_save = false;
     }
@@ -448,7 +450,7 @@ fn open_compose_from(
         None => (None, String::new()),
     };
     // Opened twice (a double tap), a draft would be sent twice: the window that has it stays the one.
-    if kind == ComposeKind::Draft && is_being_written(&s.composes, &account_id, draft_uid) {
+    if kind == ComposeKind::Draft && is_being_written(&s.composes, &account_id, draft_uid, &draft_message_id) {
         s.notice = t("azmail-notice-draft-open");
         return;
     }
@@ -579,9 +581,13 @@ pub(crate) fn resend_of(entry: &send::OutboxEntry) -> Option<Resend> {
     })
 }
 
-/// Whether a message window has the draft `uid` of the account `account_id` open.
-fn is_being_written(composes: &[Compose], account_id: &str, uid: Option<u32>) -> bool {
-    uid.is_some() && composes.iter().any(|c| c.account_id == account_id && c.draft_uid == uid)
+/// Whether a message window has the draft `uid` of the account `account_id` open. A Send/Receive gives a draft
+/// the server's number while its window is open: it is the same draft by its Message-ID.
+fn is_being_written(composes: &[Compose], account_id: &str, uid: Option<u32>, message_id: &str) -> bool {
+    uid.is_some()
+        && composes.iter().filter(|c| c.account_id == account_id && c.draft_uid.is_some()).any(|c| {
+            c.draft_uid == uid || (!message_id.is_empty() && c.draft_message_id == message_id)
+        })
 }
 
 /// Takes the compose at `at` out of the app: its message is saved, sent or let go of, so its copy on
@@ -1278,13 +1284,38 @@ fn send_question(c: &Compose, app: &RefAny, doubt: SendDoubt) -> Dom {
         .dom()
 }
 
-/// A draft of an IMAP account that is the server's (its UID is the server's) was replaced or sent: the
-/// server's copy is deleted at the next Send/Receive. Nothing for Local Folders and for an Azlin drive.
-fn note_server_draft(job: &OutgoingJob, store: &MailStore, uid: u32) {
-    if job.azlin.is_none() && job.account_id != crate::account::LOCAL_ID && uid < send::LOCAL_UID_FLOOR {
-        if let Err(e) = crate::imap_actions::note_server_delete(store, uid) {
-            eprintln!("[azmail] the server's copy of the draft could not be noted for deletion: {e}");
-        }
+/// The copy of a draft on an IMAP account's server that is to go with the next Send/Receive.
+enum ServerDraft {
+    None,
+    /// The server's number of it.
+    Uid(u32),
+    /// Written here, and filed on the server a moment ago by a Send/Receive that has not fetched it yet: known by
+    /// its Message-ID only.
+    Filed(String),
+}
+
+/// The server's copy of the draft `uid`, asked while the draft is still here.
+fn server_draft(job: &OutgoingJob, store: &MailStore, uid: u32) -> ServerDraft {
+    if job.azlin.is_some() || job.account_id == crate::account::LOCAL_ID {
+        ServerDraft::None
+    } else if uid < send::LOCAL_UID_FLOOR {
+        ServerDraft::Uid(uid)
+    } else if job.draft_message_id.is_empty() || crate::imap_actions::has_draft(store, uid) {
+        ServerDraft::None
+    } else {
+        ServerDraft::Filed(job.draft_message_id.clone())
+    }
+}
+
+/// Notes that the server's copy is to go.
+fn note_server_draft(store: &MailStore, draft: &ServerDraft) {
+    let noted = match draft {
+        ServerDraft::None => Ok(()),
+        ServerDraft::Uid(uid) => crate::imap_actions::note_server_delete(store, *uid),
+        ServerDraft::Filed(message_id) => crate::imap_actions::note_filed_draft(store, message_id),
+    };
+    if let Err(e) = noted {
+        eprintln!("[azmail] the server's copy of the draft could not be noted for deletion: {e}");
     }
 }
 
@@ -1840,8 +1871,8 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 };
                 if send {
                     println!("AZMAIL_SEND_START {}", c.window_id);
-                    // The copy a crash leaves goes once the Outbox has the mail (`run_outgoing`).
-                    c.recovered = None;
+                    // The thread writes this as the copy a crash leaves, until the Outbox has the mail.
+                    c.recovered = Some((fields.clone(), c.attachments.len()));
                 } else {
                     // What is typed from here on is not in this draft: it asks again.
                     c.edited = false;
@@ -2068,16 +2099,20 @@ fn read_attachment(file: &AttachedFile) -> Result<send::Attachment, Text> {
 }
 
 /// Takes the draft `uid` out of Drafts: here, on an IMAP account's server with the next Send/Receive,
-/// and in an Azlin account's drive, where its key is `on_drive`.
+/// and in an Azlin account's drive, where its key is `on_drive`. What is to go elsewhere is noted first: a
+/// stop in between must not bring the draft back.
 fn remove_draft(job: &OutgoingJob, store: &MailStore, uid: u32, on_drive: Option<&str>) -> std::io::Result<()> {
+    let on_drive = on_drive.filter(|_| job.azlin.is_some());
+    if let Some(key) = on_drive {
+        crate::azlin_gone::note(store, key)?;
+    }
+    note_server_draft(store, &server_draft(job, store, uid));
     compose::delete_draft(store, uid)?;
-    note_server_draft(job, store, uid);
     if let (Some(context), Some(key)) = (job.azlin.as_ref(), on_drive) {
         use azul_storage::Drive;
-        let removed = context.open_drive().and_then(|drive| drive.delete(key).map_err(|e| e.to_string()));
-        if let Err(e) = removed {
-            eprintln!("[azmail] the draft {key} goes from the drive with the next Send/Receive: {e}");
-            crate::azlin_gone::note(store, key)?;
+        match context.open_drive().and_then(|drive| drive.delete(key).map_err(|e| e.to_string())) {
+            Ok(()) => crate::azlin_gone::forget(store, key)?,
+            Err(e) => eprintln!("[azmail] the draft {key} goes from the drive with the next Send/Receive: {e}"),
         }
     }
     Ok(())
@@ -2098,6 +2133,14 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     }
     let now = crate::now_unix();
     let store = MailStore::new(job.store_root.clone());
+    if job.step == OutgoingStep::Send {
+        // A running Send/Receive keeps this waiting for the Outbox, minutes at worst: until the mail is in it,
+        // the copy a crash leaves is the only one.
+        let copy = compose::draft_bytes(&compose::draft_mail(&job.fields, attachments.clone()), now);
+        if let Err(e) = job.recovery.write(&copy) {
+            eprintln!("[azmail] the copy of a message being sent could not be written: {e}");
+        }
+    }
     // An Azlin account's local copy is one Thread's at a time (Send/Receive writes it too).
     let _cache = job.azlin.as_ref().map(|_| crate::azlin_sync::lock_cache());
     // The draft as it is now: Send / Receive may have filed it on the server meanwhile.
@@ -2120,12 +2163,11 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     if job.step == OutgoingStep::Save {
         let mail = compose::draft_mail(&job.fields, attachments);
         let bytes = compose::draft_bytes(&mail, now);
+        let on_server = draft_uid.map_or(ServerDraft::None, |uid| server_draft(job, &store, uid));
         return match compose::save_draft(&job.store_root, draft_uid, &bytes, now) {
             Ok(entry) => {
                 // An IMAP account's draft the server has: its copy goes at the next Send/Receive.
-                if let Some(uid) = draft_uid {
-                    note_server_draft(job, &store, uid);
-                }
+                note_server_draft(&store, &on_server);
                 // The draft has the refused recipients now: the Outbox must not offer them too.
                 let forgotten = job
                     .resend
@@ -2135,16 +2177,24 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
                     eprintln!("[azmail] the Outbox entry of a mail saved as a draft stays: {e}");
                 }
                 let uploaded = job.azlin.as_ref().map(|context| {
-                    let drive = context.open_drive()?;
-                    crate::azlin_sync::upload_message(
-                        &drive,
-                        &store,
-                        compose::DRAFTS_FOLDER,
-                        entry.uid,
-                        replaced.as_deref(),
-                        now,
-                    )
-                    .map_err(|e| e.to_string())
+                    let uploaded = context.open_drive().and_then(|drive| {
+                        crate::azlin_sync::upload_message(
+                            &drive,
+                            &store,
+                            compose::DRAFTS_FOLDER,
+                            entry.uid,
+                            replaced.as_deref(),
+                            now,
+                        )
+                        .map_err(|e| e.to_string())
+                    });
+                    // Nothing here names the version before any more: it would come back as a second draft.
+                    if let (Err(_), Some(old)) = (&uploaded, replaced.as_deref()) {
+                        if let Err(e) = crate::azlin_gone::note(&store, old) {
+                            eprintln!("[azmail] the draft {old} stays in the drive: {e}");
+                        }
+                    }
+                    uploaded
                 });
                 OutgoingDone::DraftSaved {
                     uid: entry.uid,
@@ -2292,6 +2342,7 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
                     // typed or not: a link's, a forward's).
                     c.close_after_send = false;
                     c.edited = true;
+                    c.recovered = None;
                 }
                 Update::RefreshDomAllWindows
             }
@@ -2333,6 +2384,7 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
                     c.status = ComposeStatus::Problem(t_text(&text));
                     // Neither saved nor sent: this window has the only copy.
                     c.edited = true;
+                    c.recovered = None;
                     c.send_after_save = false;
                     c.close_after_save = false;
                     c.close_after_send = false;

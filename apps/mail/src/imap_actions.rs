@@ -477,7 +477,14 @@ const DRAFT_DELETES: &str = "server-deletes.json";
 struct DraftDeletes {
     uidvalidity: u32,
     uids: Vec<u32>,
+    /// Drafts a Send/Receive had filed and not fetched yet when they were sent: found by their Message-ID
+    /// once they are here ([`note_filed_draft`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    message_ids: Vec<String>,
 }
+
+/// The most drafts that wait to be found by their Message-ID.
+const MAX_FILED: usize = 100;
 
 fn draft_deletes_key() -> String {
     format!("{}/{DRAFT_DELETES}", store::folder_prefix(Role::Drafts.key().unwrap_or("drafts")))
@@ -514,6 +521,53 @@ pub fn note_server_delete(store: &MailStore, uid: u32) -> std::io::Result<()> {
     store.put(&draft_deletes_key(), text.as_bytes())
 }
 
+/// Whether the Drafts folder here has the draft `uid`. One that cannot be read has it: nothing is noted then.
+pub fn has_draft(store: &MailStore, uid: u32) -> bool {
+    sync::read_index(store, Role::Drafts.key().unwrap_or("drafts")).map_or(true, |index| index.contains_key(&uid))
+}
+
+/// A draft that a Send/Receive has filed on the server and not fetched yet was replaced or sent: nothing here
+/// names the server's copy, so it is noted by its Message-ID and deleted by the Send/Receive after the one that
+/// fetches it.
+///
+/// # Errors
+///
+/// The list cannot be read or written.
+pub fn note_filed_draft(store: &MailStore, message_id: &str) -> std::io::Result<()> {
+    let mut deletes = read_draft_deletes(store)?;
+    if deletes.message_ids.iter().any(|known| known == message_id) {
+        return Ok(());
+    }
+    if deletes.message_ids.len() >= MAX_FILED {
+        deletes.message_ids.remove(0);
+    }
+    deletes.message_ids.push(message_id.to_string());
+    let text = serde_json::to_string(&deletes).map_err(std::io::Error::other)?;
+    store.put(&draft_deletes_key(), text.as_bytes())
+}
+
+/// Turns the noted Message-IDs whose drafts were fetched meanwhile into the numbers the server knows them by.
+fn find_filed_drafts(store: &MailStore) -> Result<(), SyncError> {
+    let storage = |e: std::io::Error| SyncError::Storage(e.to_string());
+    let deletes = read_draft_deletes(store).map_err(storage)?;
+    if deletes.message_ids.is_empty() {
+        return Ok(());
+    }
+    let index = sync::read_index(store, Role::Drafts.key().unwrap_or("drafts"))?;
+    let found: Vec<(u32, String)> = index
+        .into_values()
+        .filter(|entry| entry.uid < LOCAL_UID_FLOOR && deletes.message_ids.contains(&entry.message_id))
+        .map(|entry| (entry.uid, entry.message_id))
+        .collect();
+    for (uid, _) in &found {
+        note_server_delete(store, *uid).map_err(storage)?;
+    }
+    let mut left = read_draft_deletes(store).map_err(storage)?;
+    left.message_ids.retain(|id| !found.iter().any(|(_, known)| known == id));
+    let text = serde_json::to_string(&left).map_err(|e| SyncError::Storage(e.to_string()))?;
+    store.put(&draft_deletes_key(), text.as_bytes()).map_err(storage)
+}
+
 /// Deletes on the server the drafts that replaced ones ([`note_server_delete`]) took the place of, and clears
 /// the list. A server that has no Drafts folder, or renumbered it since, deletes nothing (a renumbered folder's
 /// UIDs name other messages; the list is dropped then). Returns how many were deleted.
@@ -523,6 +577,7 @@ pub fn note_server_delete(store: &MailStore, uid: u32) -> std::io::Result<()> {
 /// The list cannot be read or cleared, or the server refused: the list stays for the next Send/Receive.
 pub fn apply_draft_deletes(source: &mut dyn MailSource, store: &MailStore) -> Result<u64, SyncError> {
     let storage = |e: std::io::Error| SyncError::Storage(e.to_string());
+    find_filed_drafts(store)?;
     let deletes = read_draft_deletes(store).map_err(storage)?;
     if deletes.uids.is_empty() {
         return Ok(0);
@@ -532,7 +587,10 @@ pub fn apply_draft_deletes(source: &mut dyn MailSource, store: &MailStore) -> Re
         return Ok(0);
     };
     let selected = source.select_rw(&drafts.server_name)?;
-    let cleared = DraftDeletes::default();
+    let cleared = DraftDeletes {
+        message_ids: deletes.message_ids.clone(),
+        ..DraftDeletes::default()
+    };
     let clear = |store: &MailStore| {
         let text = serde_json::to_string(&cleared).map_err(std::io::Error::other)?;
         store.put(&draft_deletes_key(), text.as_bytes())
