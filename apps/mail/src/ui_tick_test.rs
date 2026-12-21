@@ -194,3 +194,19 @@ fn a_change_the_watch_saw_is_brought_up_to_date_once_when_nothing_else_runs() {
     assert!(matches!(clock.plan(start + MARKS_DELAY, false, &accounts), Tick::PushMarks { .. }));
     assert!(matches!(clock.plan(start + MARKS_DELAY, false, &accounts), Tick::Refresh { .. }));
 }
+
+#[test]
+fn a_send_that_waits_for_the_keyring_runs_send_receive_even_where_nothing_runs_by_itself() {
+    let start = Instant::now();
+    let mut clock = Clock::new(start, false);
+    clock.want("ada@example.org");
+    clock.want("ada@example.org");
+    assert_eq!(clock.plan(start, true, &[]), Tick::Nothing, "a Send/Receive runs already");
+    assert_eq!(
+        clock.plan(start, false, &[]),
+        Tick::SendReceive {
+            account: String::from("ada@example.org")
+        }
+    );
+    assert_eq!(clock.plan(start, false, &[]), Tick::Nothing, "asked for once");
+}

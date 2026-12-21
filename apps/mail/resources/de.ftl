@@ -124,6 +124,11 @@ azmail-notice-outbox-waiting = Nur Nachrichten mit dem Status „Nicht gesendet�
 azmail-notice-outbox-busy = Senden/Empfangen benutzt den Postausgang gerade. Gleich noch einmal versuchen.
 azmail-notice-outbox-remove-failed = Eine E-Mail konnte nicht aus dem Postausgang entfernt werden: { $why }
 azmail-notice-select-first = Zuerst eine Nachricht auswählen.
+azmail-notice-draft-open = Dieser Entwurf ist bereits in einem Nachrichtenfenster geöffnet.
+azmail-notice-recovered = { $count ->
+    [one] Eine nicht gespeicherte Nachricht liegt in „Entwürfe“.
+   *[other] { $count } nicht gespeicherte Nachrichten liegen in „Entwürfe“.
+ }
 azmail-error-download = Diese Nachricht konnte nicht heruntergeladen werden: { $why }
 azmail-notice-marks-wait = Die Lese- und Kennzeichnungsmarkierungen warten auf das nächste Senden/Empfangen: { $why }
 azmail-notice-keywords-not-set = Der Server hat die Markierung nicht angenommen: { $why }
@@ -559,6 +564,11 @@ azmail-compose-insert-link = Link einfügen
 azmail-compose-save-question = Möchten Sie die Änderungen an dieser Nachricht speichern?
 azmail-compose-save-question-detail = Eine gespeicherte Nachricht wird in „Entwürfe“ aufbewahrt.
 azmail-compose-dont-save = Nicht speichern
+azmail-compose-ask-no-subject = Ohne Betreff senden?
+azmail-compose-ask-no-subject-detail = Die Betreffzeile ist leer.
+azmail-compose-ask-no-attachment = Ohne Anhang senden?
+azmail-compose-ask-no-attachment-detail = Im Text ist von einem Anhang die Rede, es ist aber keiner angehängt.
+azmail-compose-send-anyway = Trotzdem senden
 azmail-compose-attached = Angefügt:
 azmail-compose-remove = Entfernen
 azmail-compose-body = Nachrichtentext
@@ -689,6 +699,11 @@ azmail-ask-delete-all = { $count ->
  }
 azmail-ask-delete-all-to-trash = Die Nachrichten wandern in den Papierkorb.
 azmail-ask-delete-all-for-good = Die Nachrichten werden endgültig gelöscht.
+azmail-ask-delete-chosen = { $count ->
+    [one] Diese Nachricht endgültig löschen?
+   *[other] Diese { $count } Nachrichten endgültig löschen?
+ }
+azmail-ask-delete-chosen-detail = Dies kann nicht rückgängig gemacht werden.
 azmail-ask-button-delete = Löschen
 azmail-ask-folder-name = Name (Work/2027 schreiben für einen Ordner in Work):
 azmail-ask-new-folder = Neuer Ordner
@@ -699,11 +714,6 @@ azmail-notice-folder-has-a-task = Posteingang, Gesendet, Entwürfe, Papierkorb, 
 azmail-notice-folder-is-empty = Der Ordner ist leer.
 azmail-notice-folder-made = Ordner angelegt
 azmail-notice-folder-not-made = Der Ordner konnte nicht angelegt werden: { $why }
-azmail-ask-delete-chosen = { $count ->
-    [one] Diese Nachricht endgültig löschen?
-   *[other] Diese { $count } Nachrichten endgültig löschen?
- }
-azmail-ask-delete-chosen-detail = Dies kann nicht rückgängig gemacht werden.
 azmail-notice-folder-renamed = Ordner umbenannt
 azmail-notice-folder-not-renamed = Der Ordner konnte nicht umbenannt werden: { $why }
 azmail-notice-folder-deleted = Ordner gelöscht

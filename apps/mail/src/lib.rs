@@ -134,6 +134,7 @@ mod sync_drive_tests;
 mod server_mode_test;
 mod mailto;
 mod nav;
+mod recovery;
 mod ui_account;
 mod ui_ask;
 mod ui_backstage;
@@ -400,6 +401,8 @@ pub(crate) struct MailApp {
     // -- compose windows --
     pub(crate) composes: Vec<ui_compose::Compose>,
     pub(crate) next_compose: u64,
+    /// This run's name in the copies a crash leaves of what was being written ([`recovery`]).
+    pub(crate) run_id: String,
     /// File > Exit was chosen while message windows were open: each closes through its own
     /// guard ("Save changes?", a send's answer), then the main window
     /// (`ui_compose::quit_after_messages`). A Cancel on one of the questions clears it.
@@ -691,6 +694,7 @@ impl MailApp {
             composes: Vec::new(),
             quitting: false,
             next_compose: 1,
+            run_id: new_id(),
             data_root,
             tasks: todo.tasks,
             task_list: todo.new_task_list,
@@ -919,26 +923,26 @@ impl MailApp {
             view = self.collapse_conversations(view);
         }
         listing::sort_by_date(&mut view, self.newest_first);
+        // The selection is by row, and new mail moves the rows: it stays on its MESSAGES, or Delete
+        // would take the mail that stands where the chosen one stood.
+        let selected = ui_main::selected_uids(self);
         let today = chrono::NaiveDate::from_ymd_opt(
             self.today.0 as i32,
             self.today.1,
             self.today.2,
-        // The selection is by row, and new mail moves the rows: it stays on its MESSAGES, or Delete
-        // would take the mail that stands where the chosen one stood.
-        let selected = ui_main::selected_uids(self);
         )
         .unwrap_or_default();
         self.rows = listing::grouped_rows(&view, today, &chrono::Local);
         self.view = view;
-        if self.first_row >= self.rows.len() {
-            self.first_row = 0;
-        }
-    }
         if !self.selection.is_empty() {
             let rows = listing::rows_of(&self.rows, &selected);
             self.selection = ListSelection::create();
             self.selection.select_keys(rows);
         }
+        if self.first_row >= self.rows.len() {
+            self.first_row = 0;
+        }
+    }
 
     /// `view` with each conversation of more than one message cut to its newest, except the open one; the sizes
     /// of the cut ones are noted in `thread_counts`.
@@ -1404,6 +1408,20 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
 /// leaves such an account alone until the person opened the keyring.
 pub(crate) fn needs_keyring_read(s: &MailApp, account: &Account) -> bool {
     !s.secrets.contains_key(&account.id) && (account.is_azlin() || test_secret().is_none())
+}
+
+/// Whether a mail of `account_id` cannot leave before the keyring is read: a secret its way out needs is
+/// not in memory (the start reads none). Send / Receive reads them.
+pub(crate) fn send_needs_keyring(s: &MailApp, account_id: &str) -> bool {
+    let Some(account) = s.accounts.iter().find(|a| a.id == account_id) else {
+        return false;
+    };
+    let sending = send::SendSettings::load(&s.root, account_id);
+    let signs = sending.dkim.as_ref().is_some_and(|dkim| dkim.key_file.is_none());
+    let relays = matches!(sending.route, send::SendRoute::Relay { .. }) || sending.azlin_submission;
+    needs_keyring_read(s, account)
+        || (signs && !s.dkim_keys.contains_key(account_id))
+        || (relays && !s.relay_keys.contains_key(account_id))
 }
 
 /// Whether the keychain has not been asked yet and an account waits for it: the status bar says so until the
@@ -3424,6 +3442,24 @@ fn resolve_endpoints(kit_ref: &RefAny, flags: &azlin::Endpoints) -> azlin::Endpo
     azlin::Endpoints::resolve(config.as_deref(), &env, flags)
 }
 
+/// Files what a crash left of messages being written in Drafts, every account's and Local Folders'
+/// ([`recovery::restore`]); how many.
+fn restore_unsaved(state: &MailApp) -> usize {
+    let now = now_unix();
+    let local = recovery::restore(
+        &state.root,
+        account::LOCAL_ID,
+        &account::account_dir(&state.root, account::LOCAL_ID),
+        now,
+    );
+    state
+        .accounts
+        .iter()
+        .map(|a| recovery::restore(&state.root, &a.id, &account::mail_root(&state.root, a), now))
+        .sum::<usize>()
+        + local
+}
+
 pub fn start() {
     // This thread runs the window: it never waits for a network answer, or every frame would
     // wait with it (debug builds assert it).
@@ -3511,6 +3547,8 @@ pub fn start() {
     // Send / Receive by itself every few minutes, but not in a run that is a test or a picture
     // (the sample account, a test password, another screen than the mail window).
     state.clock.auto = !args.kit.sample && test_secret().is_none() && matches!(screen, Screen::Mail);
+    // What a crash (or a phone that ended the app) left of messages being written: drafts now.
+    let recovered = restore_unsaved(&state);
     if state.accounts.is_empty() {
         // Local Folders' tree (Drafts, Sent Items, Outbox), with nothing shown yet.
         state.reload_folders();
@@ -3535,6 +3573,9 @@ pub fn start() {
     // AzMail's words and azlin-cloud-kit's error table, in English and German (the engine's
     // locale decides).
     let _words = l10n::register(&mut config);
+    if recovered > 0 {
+        state.notice = t_args("azmail-notice-recovered", &[("count", Arg::from(recovered))]);
+    }
     // The phone's layout asked for on a desktop (`AZMAIL_FORM=phone`: the scenarios and the pictures)
     // is a phone's window: a phone's size, and no desktop minimum in its way.
     let (size, minimum) = if state.form == azul::widgets::FormFactor::Phone {

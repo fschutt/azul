@@ -25,7 +25,7 @@
 //! `#__azmail_compose_to`, `_cc`, `_bcc`, `_subject`, `_send`, `_body` (the editor), `_link`; the
 //! window id is `azmail-compose-<n>`.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 use azul::{
     callbacks::{
@@ -59,8 +59,10 @@ use azul_appkit::l10n::{label, t, t_args, t_label, t_phrase, t_text, Arg, Phrase
 
 use crate::{
     account::{self, Account},
-    compose::{self, ComposeFields, ComposeKind, StartFields},
-    ids, message, send,
+    compose::{self, ComposeFields, ComposeKind, SendDoubt, StartFields},
+    ids, message,
+    recovery::{self, Recovery},
+    send,
     store::{DriveFolder, MailStore},
     with_app, MailApp,
 };
@@ -116,11 +118,26 @@ pub(crate) struct Compose {
     pub(crate) edited: bool,
     /// The window's close was held back: the "Save changes?" bar is shown.
     pub(crate) asking_close: bool,
-    /// "Save" on that bar: the window closes once the draft is saved.
+    /// "Save" on that bar, or a close while the draft is being saved: the window closes once the
+    /// draft is saved.
     pub(crate) close_after_save: bool,
+    /// Send was pressed while the draft was being saved: the mail goes once the draft is saved.
+    pub(crate) send_after_save: bool,
+    /// Send asks about this before it sends: the "Send anyway?" question is shown.
+    pub(crate) asking_send: Option<SendDoubt>,
+    /// What the user answered "Send Anyway" to: not asked again in this window.
+    pub(crate) send_accepted: Vec<SendDoubt>,
     /// The window's close came while the mail was being sent: the send's answer comes to this
     /// window, so the close waits for it (`closes_after_send`).
     pub(crate) close_after_send: bool,
+    /// The Message-ID of the draft `draft_uid`: Send / Receive files a draft written here on the
+    /// server and gives it another UID while this window is open; the draft is found by this then.
+    pub(crate) draft_message_id: String,
+    /// The copy on disk that a crash leaves ([`crate::recovery`]), when it was last looked at, and
+    /// what it holds.
+    pub(crate) recovery: Recovery,
+    pub(crate) recovery_seen: Instant,
+    pub(crate) recovered: Option<(ComposeFields, usize)>,
     /// A phone's window shows the Cc and Bcc rows (they show whenever one holds a recipient).
     pub(crate) recipients_open: bool,
     /// What a phone's two toolbars measured (`ui_compose_phone.rs`), so the tools that fit stay in them.
@@ -209,9 +226,29 @@ impl Compose {
     }
 
     /// Closing the window waits: the mail is being sent, and the answer (sent, in the Outbox,
-    /// refused) comes to this window.
+    /// refused) comes to this window; or its draft is being saved and nothing was typed since (a
+    /// save that fails must still have a window to say so).
     fn close_waits(&self) -> bool {
-        matches!(self.status, ComposeStatus::Sending)
+        match self.status {
+            ComposeStatus::Sending => true,
+            ComposeStatus::Saving => !self.edited,
+            _ => false,
+        }
+    }
+
+    /// Where the caret starts: in To for a message to nobody yet, in the text for an answer.
+    fn starts_at_to(&self) -> bool {
+        matches!(self.kind, ComposeKind::New | ComposeKind::Forward) && self.to.trim().is_empty()
+    }
+
+    /// Something changed that no draft and no copy holds yet: what the copy a crash leaves is
+    /// written of. `None`: nothing to write (untouched, saved, or on its way out).
+    fn unkept(&self) -> Option<(ComposeFields, usize)> {
+        if !self.close_asks() {
+            return None;
+        }
+        let now = (self.fields(), self.attachments.len());
+        (self.recovered.as_ref() != Some(&now)).then_some(now)
     }
 
     /// Whether the answer `done` to Send closes the window: a sent mail's always does; a mail
@@ -229,7 +266,7 @@ impl Compose {
     /// guard. A window that asks "Save changes?" or waits for its send's answer is closing
     /// already.
     pub(crate) fn closes_for_quit(&self, quitting: bool) -> bool {
-        quitting && !self.asking_close && !self.close_after_send
+        quitting && !self.asking_close && !self.close_after_send && !self.close_after_save
     }
 
     /// Sending, or sent to the Outbox: Send would send it twice.
@@ -349,11 +386,16 @@ fn open_compose_from(
     // Who "me" is in a Reply All (never answered to).
     let me = compose::bare_address(&from).unwrap_or_default();
     let carried = carried_attachments(s, kind);
-    let draft_uid = s
-        .open
-        .as_ref()
-        .filter(|_| kind == ComposeKind::Draft)
-        .map(|o| o.entry.uid);
+    let (draft_uid, draft_message_id) = match s.open.as_ref().filter(|_| kind == ComposeKind::Draft) {
+        Some(open) => (Some(open.entry.uid), open.entry.message_id.clone()),
+        None => (None, String::new()),
+    };
+    // Opened twice (a double tap), a draft would be sent twice: the window that has it stays the one.
+    if kind == ComposeKind::Draft && is_being_written(&s.composes, &account_id, draft_uid) {
+        s.notice = t("azmail-notice-draft-open");
+        return;
+    }
+    let given_body = given.as_ref().is_some_and(|(_, body)| !body.to_plain_text().as_str().trim().is_empty());
     let header_date = |date: &str| compose::header_date_in(date, &chrono::Local);
     let (start, body) = match (given, kind, original.as_ref()) {
         (Some(given), _, _) => given,
@@ -379,6 +421,9 @@ fn open_compose_from(
     s.next_compose += 1;
     let window_id = format!("azmail-compose-{id}");
     let title = compose::window_title(&start.subject);
+    let recovery = Recovery::create(&s.root, &account_id, &s.run_id, id);
+    // A `mailto:` link's text is nowhere else: closing the window asks about it.
+    let edited = given_body;
     s.composes.push(Compose {
         id,
         window_id: window_id.clone(),
@@ -394,6 +439,10 @@ fn open_compose_from(
         references: start.references,
         attachments: carried,
         draft_uid,
+        draft_message_id,
+        recovery,
+        recovery_seen: Instant::now(),
+        recovered: None,
         status: ComposeStatus::Editing,
         show_link: false,
         link: String::new(),
@@ -401,9 +450,12 @@ fn open_compose_from(
         to_typed: String::new(),
         cc_typed: String::new(),
         bcc_typed: String::new(),
-        edited: false,
+        edited,
         asking_close: false,
         close_after_save: false,
+        send_after_save: false,
+        asking_send: None,
+        send_accepted: Vec::new(),
         close_after_send: false,
         recipients_open: false,
         fit_top: azul_appkit::pieces::ToolbarFit::default(),
@@ -419,6 +471,20 @@ fn open_compose_from(
     info.create_window(window);
     println!("AZMAIL_COMPOSE_OPEN {window_id} {}", kind.name());
     let _ = app;
+}
+
+/// Whether a message window has the draft `uid` of the account `account_id` open.
+fn is_being_written(composes: &[Compose], account_id: &str, uid: Option<u32>) -> bool {
+    uid.is_some() && composes.iter().any(|c| c.account_id == account_id && c.draft_uid == uid)
+}
+
+/// Takes the compose at `at` out of the app: its message is saved, sent or let go of, so its copy on
+/// disk goes with it.
+fn drop_compose(s: &mut MailApp, at: usize) -> Compose {
+    let c = s.composes.remove(at);
+    c.recovery.finish();
+    println!("AZMAIL_COMPOSE_CLOSED {}", c.window_id);
+    c
 }
 
 /// The compose window is up: once its editor is laid out, the caret goes to the top (above a
@@ -456,18 +522,71 @@ extern "C" fn on_compose_created(mut data: RefAny, mut info: CallbackInfo) -> Up
 /// How often a window looks whether File > Exit asks it to close.
 const QUIT_WATCH_MS: u64 = 400;
 
-/// File > Exit: this message window closes through its own guard (`closes_for_quit`).
+/// File > Exit: this message window closes through its own guard (`closes_for_quit`). The same clock
+/// keeps the copy a crash leaves (`keep_copy`).
 extern "C" fn on_quit_watch(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
     let Some((mut app, id)) = target_of(&mut data) else {
         return TimerCallbackReturn::terminate_unchanged();
     };
     let closes = with_compose(&mut app, id, |s, at, _| s.composes[at].closes_for_quit(s.quitting))
         .unwrap_or(false);
+    let mut callback_info = info.callback_info;
     if closes {
-        let mut callback_info = info.callback_info;
         callback_info.close_window();
+    } else {
+        let _ = with_compose(&mut app, id, |s, at, app| keep_copy(s, at, &mut callback_info, app));
     }
     TimerCallbackReturn::continue_unchanged()
+}
+
+/// Writes the copy a crash leaves, on a Thread, when the message changed since the last one.
+fn keep_copy(s: &mut MailApp, at: usize, info: &mut CallbackInfo, app: RefAny) {
+    let c = &mut s.composes[at];
+    let now = Instant::now();
+    if !recovery::due(c.recovery_seen, now) {
+        return;
+    }
+    c.recovery_seen = now;
+    let Some(unkept) = c.unkept() else {
+        return;
+    };
+    let job = RecoveryJob {
+        recovery: c.recovery.clone(),
+        fields: unkept.0.clone(),
+        attachments: c.attachments.clone(),
+    };
+    c.recovered = Some(unkept);
+    info.add_thread(
+        ThreadId::unique(),
+        Thread::create(RefAny::new(job), app, recovery_thread),
+    );
+}
+
+/// What the thread that writes the copy is given.
+#[derive(Clone)]
+struct RecoveryJob {
+    recovery: Recovery,
+    fields: ComposeFields,
+    attachments: Vec<AttachedFile>,
+}
+
+extern "C" fn recovery_thread(mut init: RefAny, _sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some(job) = init
+        .downcast_ref::<RecoveryJob>()
+        .map(|job| RecoveryJob::clone(&job))
+    else {
+        return;
+    };
+    // A file that is gone by now is left out: the text is what must not be lost.
+    let attachments = job
+        .attachments
+        .iter()
+        .filter_map(|file| read_attachment(file).ok())
+        .collect();
+    let mail = compose::draft_mail(&job.fields, attachments);
+    if let Err(e) = job.recovery.write(&compose::draft_bytes(&mail, crate::now_unix())) {
+        eprintln!("[azmail] the copy of a message being written could not be written: {e}");
+    }
 }
 
 /// File > Exit with message windows open (Outlook asks about each, then quits): every message
@@ -500,7 +619,7 @@ extern "C" fn on_main_quit_watch(mut data: RefAny, info: TimerCallbackInfo) -> T
 }
 
 /// Puts the caret at the top of the editor once the host is there (a few frames at most).
-extern "C" fn on_caret_timer(_data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+extern "C" fn on_caret_timer(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
     let mut callback_info = info.callback_info;
     let dom = DomId { inner: 0 };
     let node = callback_info.get_node_id_by_id_attribute(dom, ids::COMPOSE_BODY);
@@ -514,6 +633,21 @@ extern "C" fn on_caret_timer(_data: RefAny, info: TimerCallbackInfo) -> TimerCal
     let host = azul::dom::DomNodeId { dom, node };
     callback_info.set_focus(FocusTarget::Id(host));
     callback_info.reset_editor_content(host, false);
+    // A message to nobody yet starts in To, as every mail program has it: the entry is the first
+    // thing in the field of an empty address line.
+    let to_first = target_of(&mut data)
+        .and_then(|(mut app, id)| with_compose(&mut app, id, |s, at, _| s.composes[at].starts_at_to()))
+        .unwrap_or(false);
+    if to_first {
+        let node = callback_info.get_node_id_by_id_attribute(dom, ids::COMPOSE_TO);
+        let entry = (node.into_raw() != 0)
+            .then(|| callback_info.get_first_child(azul::dom::DomNodeId { dom, node }).into_option())
+            .flatten()
+            .and_then(|field| callback_info.get_first_child(field).into_option());
+        if let Some(entry) = entry {
+            callback_info.set_focus(FocusTarget::Id(entry));
+        }
+    }
     TimerCallbackReturn::terminate_unchanged()
 }
 
@@ -585,6 +719,8 @@ pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackIn
     };
     if c.asking_close {
         column.add_child(save_changes_question(c, &app));
+    } else if let Some(doubt) = c.asking_send {
+        column.add_child(send_question(c, &app, doubt));
     }
     Dom::create_body()
         .with_css(crate::WINDOW_BODY_CSS)
@@ -617,6 +753,10 @@ pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackIn
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComposeAction {
     Send,
+    /// The "Send anyway?" question: send all the same.
+    SendAnyway,
+    /// The "Send anyway?" question: back to the message.
+    SendBack,
     Save,
     Discard,
     Bold,
@@ -956,6 +1096,31 @@ fn save_changes_question(c: &Compose, app: &RefAny) -> Dom {
         .dom()
 }
 
+/// "Send without a subject?", "Send without an attachment?": asked once before the mail goes.
+fn send_question(c: &Compose, app: &RefAny, doubt: SendDoubt) -> Dom {
+    let (question, detail) = match doubt {
+        SendDoubt::NoSubject => ("azmail-compose-ask-no-subject", "azmail-compose-ask-no-subject-detail"),
+        SendDoubt::NoAttachment => ("azmail-compose-ask-no-attachment", "azmail-compose-ask-no-attachment-detail"),
+    };
+    let question = MessageBox::create(MessageBoxKind::Question, label(question), label(detail))
+        .with_buttons(
+            vec![label("azmail-compose-send-anyway"), label("kit-button-cancel")],
+            1,
+        )
+        .with_on_event(
+            compose_ref(app, c.id),
+            on_send_answer as StandardDialogOnEventCallbackType,
+        );
+    Modal::create(question.dom())
+        .with_title("AzMail")
+        .with_open(true)
+        .with_on_close(
+            compose_ref(app, c.id),
+            on_send_question_dismissed as ModalOnCloseCallbackType,
+        )
+        .dom()
+}
+
 /// A draft of an IMAP account that is the server's (its UID is the server's) was replaced or sent: the
 /// server's copy is deleted at the next Send/Receive. Nothing for Local Folders and for an Azlin drive.
 fn note_server_draft(job: &OutgoingJob, store: &MailStore, uid: u32) {
@@ -1124,6 +1289,7 @@ extern "C" fn on_address_event(mut data: RefAny, _info: CallbackInfo, event: Tok
             ComposeField::Cc => (&mut c.cc, &mut c.cc_typed),
             _ => (&mut c.bcc, &mut c.bcc_typed),
         };
+        let retyped = *slot != typed;
         *slot = typed;
         match kind {
             TokenInputEventKind::Add | TokenInputEventKind::Remove => {
@@ -1133,6 +1299,8 @@ extern "C" fn on_address_event(mut data: RefAny, _info: CallbackInfo, event: Tok
             TokenInputEventKind::Refuse => c.status = ComposeStatus::Problem(refused),
             _ => {}
         }
+        // An address typed and not ended yet goes with Send: closing the window must not lose it.
+        c.edited |= retyped;
     });
     match (changed, kind) {
         (Some(()), TokenInputEventKind::Open) | (None, _) => Update::DoNothing,
@@ -1199,8 +1367,14 @@ extern "C" fn on_compose_close_requested(mut data: RefAny, mut info: CallbackInf
     };
     let held = with_compose(&mut app, id, |s, at, _| {
         if s.composes[at].close_waits() {
-            // The send's answer comes to this window: it closes once it is there.
-            s.composes[at].close_after_send = true;
+            // The answer of the send (or of the save) comes to this window: it closes once it is
+            // there.
+            let c = &mut s.composes[at];
+            if matches!(c.status, ComposeStatus::Saving) {
+                c.close_after_save = true;
+            } else {
+                c.close_after_send = true;
+            }
             println!("AZMAIL_COMPOSE_CLOSE_WAITS {}", s.composes[at].window_id);
             return true;
         }
@@ -1209,8 +1383,7 @@ extern "C" fn on_compose_close_requested(mut data: RefAny, mut info: CallbackInf
             println!("AZMAIL_COMPOSE_ASK_SAVE {}", s.composes[at].window_id);
             return true;
         }
-        let c = s.composes.remove(at);
-        println!("AZMAIL_COMPOSE_CLOSED {}", c.window_id);
+        let _ = drop_compose(s, at);
         false
     })
     .unwrap_or(false);
@@ -1249,6 +1422,27 @@ extern "C" fn on_save_changes_dismissed(mut data: RefAny, mut info: CallbackInfo
         return Update::DoNothing;
     };
     run_compose_action(&mut app, &mut info, id, ComposeAction::CloseCancel)
+}
+
+/// The answer to "Send anyway?": Send Anyway (button 0) sends, Cancel (1, Escape) goes back.
+extern "C" fn on_send_answer(mut data: RefAny, mut info: CallbackInfo, event: StandardDialogEvent) -> Update {
+    let Some((mut app, id)) = target_of(&mut data) else {
+        return Update::DoNothing;
+    };
+    let action = match (event.kind, event.index) {
+        (StandardDialogEventKind::Button, 0) => ComposeAction::SendAnyway,
+        (StandardDialogEventKind::Button | StandardDialogEventKind::Cancel, _) => ComposeAction::SendBack,
+        _ => return Update::DoNothing,
+    };
+    run_compose_action(&mut app, &mut info, id, action)
+}
+
+/// The question's modal was closed (its close button, Escape): back to the message.
+extern "C" fn on_send_question_dismissed(mut data: RefAny, mut info: CallbackInfo, _state: ModalState) -> Update {
+    let Some((mut app, id)) = target_of(&mut data) else {
+        return Update::DoNothing;
+    };
+    run_compose_action(&mut app, &mut info, id, ComposeAction::SendBack)
 }
 
 extern "C" fn on_compose_action(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -1360,9 +1554,22 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 s.quitting = false;
                 Update::RefreshDom
             }
-            ComposeAction::Save | ComposeAction::Send | ComposeAction::CloseSave => {
+            ComposeAction::SendBack => {
+                s.composes[at].asking_send = None;
+                Update::RefreshDom
+            }
+            ComposeAction::Save | ComposeAction::Send | ComposeAction::SendAnyway | ComposeAction::CloseSave => {
+                let send = matches!(action, ComposeAction::Send | ComposeAction::SendAnyway);
                 if s.composes[at].busy() {
+                    // Send while the draft is being saved: the mail goes once it is.
+                    let c = &mut s.composes[at];
+                    c.send_after_save |= send && matches!(c.status, ComposeStatus::Saving);
                     return Update::DoNothing;
+                }
+                if let Some(doubt) = s.composes[at].asking_send.take() {
+                    if action == ComposeAction::SendAnyway {
+                        s.composes[at].send_accepted.push(doubt);
+                    }
                 }
                 if action == ComposeAction::CloseSave {
                     let c = &mut s.composes[at];
@@ -1372,7 +1579,6 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 if s.composes[at].body.sync(*info) {
                     s.composes[at].edited = true;
                 }
-                let send = action == ComposeAction::Send;
                 let fields = s.composes[at].fields();
                 if send {
                     // Refused before anything is written: no recipient, a bad address.
@@ -1384,6 +1590,13 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                     if let Some(why) = s.sending_refused(&s.composes[at].account_id) {
                         println!("AZMAIL_SEND_REFUSED {}", s.composes[at].window_id);
                         s.composes[at].status = ComposeStatus::Problem(t_text(&why));
+                        return Update::RefreshDom;
+                    }
+                    // No subject, or a text that speaks of an attachment there is none of: asked
+                    // once, before anything goes.
+                    let c = &mut s.composes[at];
+                    if let Some(doubt) = compose::send_doubt(&fields, c.attachments.len(), &c.send_accepted) {
+                        c.asking_send = Some(doubt);
                         return Update::RefreshDom;
                     }
                 }
@@ -1398,6 +1611,7 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                         .find(|a| a.id == s.composes[at].account_id)
                         .cloned()
                     else {
+                        s.composes[at].close_after_save = false;
                         s.composes[at].status =
                             ComposeStatus::Problem(t("azmail-compose-account-gone"));
                         return Update::RefreshDom;
@@ -1433,6 +1647,12 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 };
                 if send {
                     println!("AZMAIL_SEND_START {}", c.window_id);
+                    // From here the Outbox keeps it: a crash must not bring it back as a draft too.
+                    c.recovery.clear();
+                    c.recovered = None;
+                } else {
+                    // What is typed from here on is not in this draft: it asks again.
+                    c.edited = false;
                 }
                 let job = OutgoingJob {
                     compose_id: c.id,
@@ -1443,6 +1663,7 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                     fields,
                     attachments: c.attachments.clone(),
                     draft_uid: c.draft_uid,
+                    draft_message_id: c.draft_message_id.clone(),
                     send,
                     dkim_key,
                     relay_key,
@@ -1456,9 +1677,15 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 );
                 Update::RefreshDom
             }
+            // On its way out: there is nothing to discard any more, and the mail would go unseen.
+            ComposeAction::Discard if matches!(s.composes[at].status, ComposeStatus::Sending) => Update::DoNothing,
+            // One click must not lose what was written.
+            ComposeAction::Discard if s.composes[at].close_asks() => {
+                s.composes[at].asking_close = true;
+                Update::RefreshDom
+            }
             ComposeAction::Discard | ComposeAction::CloseDiscard => {
-                let c = s.composes.remove(at);
-                println!("AZMAIL_COMPOSE_CLOSED {}", c.window_id);
+                let _ = drop_compose(s, at);
                 info.close_window();
                 Update::DoNothing
             }
@@ -1515,8 +1742,9 @@ struct OutgoingJob {
     store_root: DriveFolder,
     fields: ComposeFields,
     attachments: Vec<AttachedFile>,
-    /// The draft saved before (replaced by a save, removed once sent).
+    /// The draft saved before (replaced by a save, removed once sent), and its Message-ID.
     draft_uid: Option<u32>,
+    draft_message_id: String,
     /// Send (else save a draft).
     send: bool,
     /// The DKIM private key for an account that signs (from `MailApp::dkim_keys`).
@@ -1535,9 +1763,9 @@ struct OutgoingJob {
 #[derive(Clone)]
 enum OutgoingDone {
     Sent(send::SendStatus),
-    /// The draft's local UID, and for an Azlin account its key in the drive (or why it is not
-    /// there yet).
-    DraftSaved(u32, Option<Result<String, String>>),
+    /// The draft's local UID and Message-ID, and for an Azlin account its key in the drive (or why
+    /// it is not there yet).
+    DraftSaved(u32, String, Option<Result<String, String>>),
     /// Why not (said on the UI thread).
     Problem(Text),
 }
@@ -1569,52 +1797,58 @@ extern "C" fn outgoing_thread(mut init: RefAny, mut sender: ThreadSender, _recei
     }));
 }
 
+/// The attached file with its bytes, or why it cannot be read (blocking).
+fn read_attachment(file: &AttachedFile) -> Result<send::Attachment, Text> {
+    match &file.source {
+        // A file the user picked outside the data tree: the kit's one way to read one
+        // (a drive at its folder that keeps no manifest).
+        AttachSource::File(path) => match azul_appkit::files::read_outside(path) {
+            Ok(bytes) => Ok(send::Attachment {
+                file_name: file.name.clone(),
+                mime_type: compose::mime_type_for(&file.name).to_string(),
+                bytes,
+            }),
+            Err(e) => Err(Phrase::new("azmail-error-read")
+                .arg("path", file.name.as_str())
+                .arg("why", e.to_string())
+                .into()),
+        },
+        AttachSource::Carried { mime_type, bytes } => Ok(send::Attachment {
+            file_name: file.name.clone(),
+            mime_type: mime_type.clone(),
+            bytes: bytes.clone(),
+        }),
+    }
+}
+
 /// Reads the attachments, then saves the draft or sends (blocking: DNS, SMTP, files).
 fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     let mut attachments = Vec::with_capacity(job.attachments.len());
     for file in &job.attachments {
-        match &file.source {
-            // A file the user picked outside the data tree: the kit's one way to read one
-            // (a drive at its folder that keeps no manifest).
-            AttachSource::File(path) => match azul_appkit::files::read_outside(path) {
-                Ok(bytes) => attachments.push(send::Attachment {
-                    file_name: file.name.clone(),
-                    mime_type: compose::mime_type_for(&file.name).to_string(),
-                    bytes,
-                }),
-                Err(e) => {
-                    return OutgoingDone::Problem(
-                        Phrase::new("azmail-error-read")
-                            .arg("path", file.name.as_str())
-                            .arg("why", e.to_string())
-                            .into(),
-                    );
-                }
-            },
-            AttachSource::Carried { mime_type, bytes } => attachments.push(send::Attachment {
-                file_name: file.name.clone(),
-                mime_type: mime_type.clone(),
-                bytes: bytes.clone(),
-            }),
+        match read_attachment(file) {
+            Ok(attachment) => attachments.push(attachment),
+            Err(why) => return OutgoingDone::Problem(why),
         }
     }
     let now = crate::now_unix();
     let store = MailStore::new(job.store_root.clone());
     // An Azlin account's local copy is one Thread's at a time (Send/Receive writes it too).
     let _cache = job.azlin.as_ref().map(|_| crate::azlin_sync::lock_cache());
+    // The draft as it is now: Send / Receive may have filed it on the server meanwhile.
+    let draft_uid = compose::current_draft(&store, job.draft_uid, &job.draft_message_id);
     // The draft this one replaces, in the drive.
     let replaced = job
         .azlin
         .as_ref()
-        .and(job.draft_uid)
+        .and(draft_uid)
         .and_then(|uid| crate::azlin_sync::remote_of(&store, compose::DRAFTS_FOLDER, uid));
     if !job.send {
         let mail = compose::draft_mail(&job.fields, attachments);
         let bytes = compose::draft_bytes(&mail, now);
-        return match compose::save_draft(&job.store_root, job.draft_uid, &bytes, now) {
+        return match compose::save_draft(&job.store_root, draft_uid, &bytes, now) {
             Ok(entry) => {
                 // An IMAP account's draft the server has: its copy goes at the next Send/Receive.
-                if let Some(uid) = job.draft_uid {
+                if let Some(uid) = draft_uid {
                     note_server_draft(job, &store, uid);
                 }
                 let uploaded = job.azlin.as_ref().map(|context| {
@@ -1629,7 +1863,7 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
                     )
                     .map_err(|e| e.to_string())
                 });
-                OutgoingDone::DraftSaved(entry.uid, uploaded)
+                OutgoingDone::DraftSaved(entry.uid, entry.message_id, uploaded)
             }
             Err(e) => OutgoingDone::Problem(
                 Phrase::new("azmail-compose-draft-not-saved").arg("why", e.to_string()).into(),
@@ -1657,7 +1891,7 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     // else straight to the recipients' mail servers.
     let status = send::send_mail(&job.root, &job.account_id, &settings, &mail);
     if let (send::SendStatus::Sent { .. } | send::SendStatus::Queued { .. }, Some(uid)) =
-        (&status, job.draft_uid)
+        (&status, draft_uid)
     {
         // Sent, or in the Outbox (Outlook moves it there): the draft it was is not a draft any
         // more - here, and in an Azlin account's drive.
@@ -1686,7 +1920,8 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
     else {
         return Update::DoNothing;
     };
-    with_app(&mut app, |s, _| {
+    let mut send_now = false;
+    let update = with_app(&mut app, |s, _| {
         let at = s.composes.iter().position(|c| c.id == id);
         let closes = match (&done, at) {
             (OutgoingDone::Sent(status), Some(at)) => s.composes[at].closes_after_send(status),
@@ -1696,9 +1931,8 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
             OutgoingDone::Sent(send::SendStatus::Sent { message_id }) => {
                 println!("AZMAIL_SEND_DONE {window_id} sent {message_id}");
                 if let Some(at) = at {
-                    let c = s.composes.remove(at);
+                    let c = drop_compose(s, at);
                     s.notice = sent_notice(&c.subject);
-                    println!("AZMAIL_COMPOSE_CLOSED {}", c.window_id);
                 }
                 info.close_window();
                 Update::RefreshDomAllWindows
@@ -1710,14 +1944,21 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
                     c.status = ComposeStatus::Queued(reason);
                     // Out of Drafts, into the Outbox (`run_outgoing`).
                     c.draft_uid = None;
+                    c.draft_message_id.clear();
+                    c.recovery.finish();
+                    let account_id = c.account_id.clone();
+                    // It waits only for a password the keyring has: the main window's clock runs
+                    // Send / Receive, which reads it and empties the Outbox.
+                    if crate::send_needs_keyring(s, &account_id) {
+                        s.clock.want(&account_id);
+                    }
                     s.notice = t_args(
                         "azmail-compose-in-outbox",
                         &[("subject", Arg::from(s.composes[at].subject.as_str()))],
                     );
                     if closes {
                         // Closed while it was sent: the Outbox has it, the window goes.
-                        let c = s.composes.remove(at);
-                        println!("AZMAIL_COMPOSE_CLOSED {}", c.window_id);
+                        let _ = drop_compose(s, at);
                         info.close_window();
                     }
                 }
@@ -1729,12 +1970,14 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
                     let c = &mut s.composes[at];
                     c.status = ComposeStatus::Failed(reason);
                     // A close that waited for the answer stays undone: the window says why
-                    // the mail was refused, a new close asks about it.
+                    // the mail was refused, a new close asks about it (its text is here only,
+                    // typed or not: a link's, a forward's).
                     c.close_after_send = false;
+                    c.edited = true;
                 }
                 Update::RefreshDomAllWindows
             }
-            OutgoingDone::DraftSaved(uid, uploaded) => {
+            OutgoingDone::DraftSaved(uid, message_id, uploaded) => {
                 println!("AZMAIL_DRAFT_SAVED {window_id} {uid}");
                 match uploaded {
                     Some(Ok(key)) => println!("AZMAIL_DRAFT_UPLOADED {window_id} {key}"),
@@ -1747,12 +1990,17 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
                 if let Some(at) = at {
                     let c = &mut s.composes[at];
                     c.draft_uid = Some(uid);
-                    c.edited = false;
+                    c.draft_message_id = message_id;
                     c.status = ComposeStatus::Saved(chrono::Local::now().format("%H:%M").to_string());
-                    if c.close_after_save {
+                    send_now = core::mem::take(&mut c.send_after_save);
+                    if !c.edited {
+                        c.recovery.clear();
+                        c.recovered = None;
+                    }
+                    // Typed on while it was saved: that is not in the draft, the window stays.
+                    if core::mem::take(&mut c.close_after_save) && !c.edited && !send_now {
                         // "Save" on the "Save changes?" bar: saved, so the window goes.
-                        let c = s.composes.remove(at);
-                        println!("AZMAIL_COMPOSE_CLOSED {}", c.window_id);
+                        let _ = drop_compose(s, at);
                         info.close_window();
                     }
                 }
@@ -1762,6 +2010,9 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
                 if let Some(at) = at {
                     let c = &mut s.composes[at];
                     c.status = ComposeStatus::Problem(t_text(&text));
+                    // Neither saved nor sent: this window has the only copy.
+                    c.edited = true;
+                    c.send_after_save = false;
                     c.close_after_save = false;
                     c.close_after_send = false;
                 }
@@ -1773,14 +2024,22 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
         s.reload_messages();
         update
     })
-    .unwrap_or(Update::DoNothing)
+    .unwrap_or(Update::DoNothing);
+    if send_now {
+        let _ = run_compose_action(&mut app, &mut info, id, ComposeAction::Send);
+    }
+    update
 }
+
+#[cfg(test)]
+#[path = "ui_compose_test.rs"]
+mod ui_compose_test;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn compose() -> Compose {
+    pub(super) fn compose() -> Compose {
         Compose {
             id: 1,
             window_id: String::from("azmail-compose-1"),
@@ -1796,6 +2055,15 @@ mod tests {
             references: Vec::new(),
             attachments: Vec::new(),
             draft_uid: None,
+            draft_message_id: String::new(),
+            recovery: Recovery::create(
+                &DriveFolder::outside(std::env::temp_dir().join("azmail-compose-tests")),
+                "ada",
+                "test",
+                1,
+            ),
+            recovery_seen: Instant::now(),
+            recovered: None,
             status: ComposeStatus::Editing,
             show_link: false,
             link: String::new(),
@@ -1806,6 +2074,9 @@ mod tests {
             edited: false,
             asking_close: false,
             close_after_save: false,
+            send_after_save: false,
+            asking_send: None,
+            send_accepted: Vec::new(),
             close_after_send: false,
             recipients_open: false,
             fit_top: azul_appkit::pieces::ToolbarFit::default(),
