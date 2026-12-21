@@ -380,6 +380,30 @@ fn a_version_that_the_runner_gave_up_is_announced_again_after_a_while() {
     assert!(fake.seen().last().unwrap().starts_with("POST /v1/version"), "{:?}", fake.seen());
 }
 
+/// A version that ran as a preview worked on a copy of the database. When it goes live it is announced again, so that the runner starts it on
+/// the folders of the site, and it is not switched to as it is.
+#[test]
+fn a_preview_on_a_copy_that_goes_live_is_announced_and_not_switched_to() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 2)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let state = |own: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":2,"state":"ready","mode":"preview"{own}}}]}}}}}}"#);
+    let mut last = String::new();
+    fake.says(200, &state(r#","own_folders":true"#));
+    assert!(sync(&store, &shared, 100, &mut last, &mut |_| {}), "it looks again soon");
+    let seen = fake.seen();
+    assert!(seen.last().unwrap().starts_with("POST /v1/version") && seen.last().unwrap().contains(r#""mode":"live""#), "{seen:?}");
+    assert!(!seen.iter().any(|line| line.contains("switch")), "{seen:?}");
+    // On the folders of the site, without files, or from an earlier runner: the switch, as before.
+    for own in [r#","own_folders":false"#, r#","own_folders":null"#, ""] {
+        let before = fake.seen().len();
+        fake.says(200, &state(own));
+        sync(&store, &shared, 101, &mut last, &mut |_| {});
+        assert!(fake.seen()[before..].iter().any(|line| line.contains("switch")) && !fake.seen()[before..].iter().any(|line| line.starts_with("POST /v1/version ")), "{own}: {:?}", &fake.seen()[before..]);
+    }
+}
+
 #[test]
 fn a_site_without_an_app_and_a_proxy_without_a_runner_are_silent() {
     let dir = TempDir::new("app");
