@@ -86,6 +86,7 @@ fn a_note_is_its_authors() {
 #[test]
 fn who_may_comment_only_changes_nothing_else() {
     let mut w = world();
+    w.roles_stay = true;
     {
         let mut s = w.shared.borrow_mut();
         let mut entry = s.members.entries[0].clone();

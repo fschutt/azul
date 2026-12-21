@@ -245,6 +245,8 @@ pub(crate) struct World {
     pub trace: Vec<String>,
     /// Look after each tick, too.
     pub loud: bool,
+    /// Nobody gets the right to write back at the end.
+    pub roles_stay: bool,
     /// Snapshots gone on from, own steps done again, horizons that moved, people who came late.
     pub counts: [u64; 3],
 }
@@ -400,6 +402,7 @@ impl World {
             gone: BTreeSet::new(),
             trace: Vec::new(),
             loud: false,
+            roles_stay: false,
             counts: [0; 3],
         }
     }
@@ -554,7 +557,10 @@ impl World {
                 let undone = self.sites[site].session.replica.undo(now);
                 if undone {
                     let left = self.words_of_others(site);
-                    let lost: Vec<&char> = others.difference(&left).collect();
+                    // (An item somebody deleted knowing all in it, and that stayed for the step that is taken
+                    // back now, goes with that step.)
+                    let lost: Vec<&char> =
+                        others.difference(&left).filter(|c| !self.gone.contains(&c.to_string())).collect();
                     assert!(lost.is_empty(), "undo took away what others wrote: {lost:?}");
                     self.after_undo(site);
                 }
@@ -891,7 +897,7 @@ impl World {
         for s in &mut self.sites {
             s.files.fail = false;
         }
-        for site in (1..self.sites.len()).filter(|s| !self.may_edit(*s)).collect::<Vec<_>>() {
+        for site in (1..self.sites.len()).filter(|s| !self.roles_stay && !self.may_edit(*s)).collect::<Vec<_>>() {
             self.change_role(site, Role::Edit);
         }
         for round in 0..400 {
