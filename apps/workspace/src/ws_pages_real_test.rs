@@ -138,6 +138,7 @@ fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
         memory_body_bytes: 0,
         app_cache_bytes: 0,
         services: azproxy::service_state::Services::default(),
+        monitor: Default::default(),
     }
 }
 
