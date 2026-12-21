@@ -98,10 +98,26 @@ pub fn pinned() -> Vec<ReleaseFile> {
     PINNED.iter().map(|(program, version, triple, sha256, size)| ReleaseFile::published(*program, version, triple, sha256, *size)).collect()
 }
 
-/// The entry of `program` in `version` for `triple`, when there is a sound one.
+/// The most builds of one program the download tries.
+pub const MAX_BUILDS: usize = 4;
+
+/// The sound entries of `program` in `version` for `triple`, in the order they are tried. Two entries are two builds of the same
+/// version, each with its own hash.
+#[must_use]
+pub fn find_all<'a>(files: &'a [ReleaseFile], program: Program, version: &str, triple: &str) -> Vec<&'a ReleaseFile> {
+    let mut found: Vec<&ReleaseFile> = Vec::new();
+    for file in files.iter().filter(|f| f.program == program && f.version == version && f.triple == triple && f.is_sound()) {
+        if found.len() < MAX_BUILDS && !found.iter().any(|known| known.sha256 == file.sha256) {
+            found.push(file);
+        }
+    }
+    found
+}
+
+/// The first of [`find_all`].
 #[must_use]
 pub fn find<'a>(files: &'a [ReleaseFile], program: Program, version: &str, triple: &str) -> Option<&'a ReleaseFile> {
-    files.iter().find(|f| f.program == program && f.version == version && f.triple == triple).filter(|f| f.is_sound())
+    find_all(files, program, version, triple).into_iter().next()
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
-//! The upgrade card of the Servers page, read only: which version is installed, which is the
-//! newest, what the operating system waits for, how long the certificate lasts. The app only
-//! shows it; it upgrades nothing (that is a later step). The notes say how to upgrade by hand.
+//! The upgrade card of the Servers page, read only: which version is installed, which one Azlin
+//! approved ([`crate::stalwart_approved`]), whether the installed one has known holes, what the operating system waits for,
+//! how long the certificate lasts. The upgrade itself is [`crate::upgrade_run`].
 //!
-//! The newest version comes from the project's public releases (the GitHub releases API for the
+//! The app upgrades to the approved version and to no other. The newest version of the project is asked as well, to say that
+//! one is out that Azlin has not checked yet. It comes from the project's public releases (the GitHub releases API for the
 //! Stalwart repository), asked from the user's computer with a conditional request (`ETag`), so a
 //! repeat costs nothing and nothing about the user is sent. The page asks when it opens and then at
 //! most every six hours. **Offline is not an error**: the card shows the last answer in grey with
@@ -21,7 +22,9 @@ use crate::{
     checks::Level,
     cloudflare::Endpoints,
     limits::Limits,
-    stalwart_plan::{values, DEFAULT_STALWART},
+    stalwart_approved::Approved,
+    stalwart_holes::Severity,
+    stalwart_plan::values,
     words::Words,
 };
 
@@ -280,13 +283,13 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// Where the installed version stands against the newest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpgradeState {
-    /// The installed version is the newest.
+    /// The installed version is the approved one.
     Current,
-    /// A newer one exists.
+    /// The approved one is newer.
     Available,
-    /// The installed one is newer than the newest published (a pre-release or a build of the owner).
+    /// The installed one is newer than the approved one (a build of the owner).
     Ahead,
-    /// Not enough is known: nothing installed, or the newest was never read.
+    /// Not enough is known: nothing installed.
     Unknown,
 }
 
@@ -312,7 +315,10 @@ pub enum Freshness {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeCard {
     pub installed: Option<Version>,
+    /// The approved release, the one an upgrade goes to.
     pub newest: Option<Newest>,
+    /// "Security update": the installed version has known holes that the approved one has not.
+    pub security: Option<CardLine>,
     pub state: UpgradeState,
     /// "Stalwart 1.2.4 installed. 1.2.5 is available."
     pub headline: Words,
@@ -324,7 +330,7 @@ pub struct UpgradeCard {
     pub notes_first: bool,
     /// A later "Upgrade" button needs a tick "I read the notes".
     pub needs_tick: bool,
-    /// "Newer than the newest version Azlin tested (1.2.4)".
+    /// "Azlin has tested versions up to 1.3.2. The newest one is not tested yet."
     pub untested: Option<Words>,
     pub freshness: Freshness,
     /// The program of the mail-to-drive path, with its version.
@@ -333,16 +339,36 @@ pub struct UpgradeCard {
     pub system: Vec<CardLine>,
 }
 
-fn tested_version() -> Option<Version> {
-    parse_version(DEFAULT_STALWART)
+/// The approved release as the card shows it: the date and the "read first" mark come from the last answer when that is the same
+/// release.
+fn approved_release(refresh: &Refresh, approved: &Approved) -> Option<Newest> {
+    let tag = &approved.release.stalwart;
+    let same = refresh.cache.newest.as_ref().filter(|n| n.tag == *tag);
+    Some(Newest {
+        tag: tag.clone(),
+        version: approved.version()?,
+        published: same.and_then(|n| n.published.clone()),
+        notes_url: format!("https://github.com/stalwartlabs/stalwart/releases/tag/{tag}"),
+        notes_first: same.is_some_and(|n| n.notes_first),
+    })
 }
 
-/// The card from the last answer about the newest release, what the server said, and the clock.
+/// The line of a version with known holes: how many the approved version closes, red when one of them is serious.
+#[must_use]
+pub fn security_line(approved: &Approved, installed: Version) -> Option<CardLine> {
+    let goal = approved.version().filter(|goal| *goal > installed)?;
+    let closed: Vec<_> = approved.holes_of(installed).into_iter().filter(|hole| !hole.is_in(goal)).collect();
+    let serious = closed.iter().any(|hole| hole.severity == Severity::Serious);
+    let words = Words::new("azworkspace-upgrade-security").arg("installed", installed).arg("newest", goal).arg("count", closed.len());
+    (!closed.is_empty()).then_some(CardLine { words, level: if serious { Level::Fail } else { Level::Warn } })
+}
+
+/// The card from the last answer about the newest release, the approved release, what the server said, and the clock.
 /// `renews_by_itself`: the server asks for its own certificate (the certificate step is done).
 #[must_use]
-pub fn card(refresh: &Refresh, facts: Option<&ServerFacts>, now: i64, renews_by_itself: bool) -> UpgradeCard {
+pub fn card(refresh: &Refresh, approved: &Approved, facts: Option<&ServerFacts>, now: i64, renews_by_itself: bool) -> UpgradeCard {
     let installed = facts.and_then(|f| f.stalwart);
-    let newest = refresh.cache.newest.clone();
+    let newest = approved_release(refresh, approved);
     let state = match (installed, &newest) {
         (Some(have), Some(n)) if have < n.version => UpgradeState::Available,
         (Some(have), Some(n)) if have > n.version => UpgradeState::Ahead,
@@ -359,7 +385,7 @@ pub fn card(refresh: &Refresh, facts: Option<&ServerFacts>, now: i64, renews_by_
     };
     let major_changes = matches!((installed, &newest), (Some(have), Some(n)) if n.version.major != have.major);
     let notes_first = state == UpgradeState::Available && (major_changes || newest.as_ref().is_some_and(|n| n.notes_first));
-    let untested = match (&newest, tested_version()) {
+    let untested = match (&refresh.cache.newest, approved.version()) {
         (Some(n), Some(tested)) if n.version > tested => Some(Words::new("azworkspace-upgrade-untested").arg("tested", tested)),
         _ => None,
     };
@@ -380,6 +406,7 @@ pub fn card(refresh: &Refresh, facts: Option<&ServerFacts>, now: i64, renews_by_
         notes_url: newest.as_ref().map(|n| n.notes_url.clone()),
         released: newest.as_ref().and_then(|n| n.published.clone()),
         needs_tick: notes_first,
+        security: installed.and_then(|have| security_line(approved, have)),
         installed,
         newest,
         state,

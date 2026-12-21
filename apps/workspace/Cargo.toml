@@ -69,6 +69,8 @@ default = []
 test-hooks = ["azlin-appkit/test-hooks"]
 
 [dev-dependencies]
+# signs the list of the mail server in a test (`ws_mail_release`)
+azlin-crypto = { path = "../../libs/crypto" }
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 # The unit tests run a manager whose config spells the update choice (a fake engine proves

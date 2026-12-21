@@ -26,6 +26,7 @@ use azworkspace_core::{
     limits::Limits,
     ssh::{HostKey, OpenSsh, SshTransport},
     ssh_keys::KeyRef,
+    stalwart_approved::Approved,
     stalwart_ssh::{Reach, TcpReach},
     upgrade::{ReleaseCache, RefreshState, ServerFacts},
     words::Words,
@@ -74,6 +75,8 @@ pub(crate) struct Services {
     pub(crate) backends: crate::ws_backends::Backends,
     /// The DNS of "Connect" of a page: who keeps the zone of a host, and whether the host answers with the servers.
     pub(crate) connect_dns: Arc<dyn DnsLookup>,
+    /// The version of the mail server that is installed and updated to, with its files and the known holes.
+    pub(crate) approved: Arc<Approved>,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -110,6 +113,7 @@ impl Services {
             secrets: crate::ws_secrets::SecretServices::real(),
             backends: crate::ws_backends::Backends::real(keyring, timer_keyring, owner_keyring),
             connect_dns: Arc::new(MicroDns::default()),
+            approved: Arc::new(Approved::default()),
         }
     }
 
@@ -166,6 +170,7 @@ impl Services {
             secrets: crate::ws_secrets::SecretServices::sample(),
             backends: crate::ws_backends::Backends::sample(azul_appkit::update::unix_now()),
             connect_dns: Arc::new(ws_fakes::connect_dns()),
+            approved: Arc::new(Approved::default()),
         }
     }
 
@@ -554,6 +559,8 @@ pub(crate) struct Releases {
     pub(crate) cache: Option<ReleaseCache>,
     /// How the last try of this run went; `None`: no try yet.
     pub(crate) last: Option<RefreshState>,
+    /// When the last question by itself was sent (seconds since 1970; 0: none in this run).
+    pub(crate) asked_at: u64,
 }
 
 /// The file of the last answer about the newest version, in the workspace folder.
@@ -716,7 +723,7 @@ impl Ws {
             Ok(loaded) => (loaded.workspace, loaded.notice, None),
             Err(words) => (Workspace::default(), None, Some(words)),
         };
-        let releases = Releases { cache: load_releases(&dir), last: None };
+        let releases = Releases { cache: load_releases(&dir), last: None, asked_at: 0 };
         let real = services.sample_dns.is_none();
         let mut services = services;
         // the stores of secrets live in `<azlin folder>/ci`, where AzCI looks too
@@ -725,6 +732,8 @@ impl Ws {
                 azlin_keyring_of(&services.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action"),
             );
             services.secrets = crate::ws_secrets::SecretServices::real_in(dir.join("ci"), keyring);
+            let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
+            services.approved = Arc::new(Approved::default().with_list(crate::ws_mail_release::load(&dir, now)));
         }
         let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
         ws.releases = releases;
@@ -866,6 +875,7 @@ impl Ws {
     /// The lines to look at now.
     pub(crate) fn lines(&self) -> Vec<Line> {
         let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
+        lines.extend(crate::ws_versions::lines(self));
         lines.extend(crate::ws_sync::lines(self));
         lines.extend(crate::ws_host_pages::lines(self));
         lines.extend(crate::ws_mail_work::lines(self));

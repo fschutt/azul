@@ -462,6 +462,7 @@ azworkspace-drift-listener = Der Mailserver lauscht nicht mehr auf „{ $what }�
 azworkspace-drift-domain = Die Domain { $what } ist nicht mehr auf dem Mailserver.
 azworkspace-drift-dkim = Der Mailserver hat keine DKIM-Schlüssel.
 azworkspace-drift-account = Der Mailserver hat keine Adresse { $what }@. Berichte über die Mails kommen zurück.
+azworkspace-drift-register = Jedes Programm kann sich selbst für die Anmeldung am Mailserver registrieren.
 azworkspace-drift-drive = Die Verbindung zum Laufwerk weicht ab: { $what }.
 azworkspace-drift-rules = Die Sync-Regeln weichen ab: { $what }.
 azworkspace-drift-credentials = Die Zugangsdaten des Laufwerks brauchen Aufmerksamkeit: { $what }.
@@ -1244,11 +1245,17 @@ azworkspace-upgrade-unreadable = Die Liste neuer Versionen konnte nicht gelesen 
 azworkspace-upgrade-rate-limited = Die Liste neuer Versionen bittet uns zu warten. Gezeigt wird die letzte Antwort.
 azworkspace-upgrade-status = Die Liste neuer Versionen hat mit dem Status { $status } geantwortet.
 azworkspace-upgrade-available = Stalwart { $installed } ist installiert. { $newest } ist verfügbar.
-azworkspace-upgrade-current = Stalwart { $installed } ist installiert. Das ist die neueste Version.
-azworkspace-upgrade-ahead = Stalwart { $installed } ist installiert. Das ist neuer als die neueste veröffentlichte Version.
+azworkspace-upgrade-current = Stalwart { $installed } ist installiert. Das ist die Version, die Azlin installiert.
+azworkspace-upgrade-ahead = Stalwart { $installed } ist installiert. Das ist neuer als die Version, die Azlin installiert.
 azworkspace-upgrade-newest-unknown = Stalwart { $installed } ist installiert. Die neueste Version haben wir noch nicht abgefragt.
 azworkspace-upgrade-installed-unknown = Wir konnten die installierte Version von Stalwart nicht lesen.
 azworkspace-upgrade-untested = Azlin hat Versionen bis { $tested } getestet. Die neueste ist noch nicht getestet.
+azworkspace-upgrade-security = Sicherheitsupdate: { $newest } schließt { $count ->
+    [one] eine bekannte Lücke
+   *[other] { $count } bekannte Lücken
+} in { $installed }.
+azworkspace-upgrade-list-bad = Die Liste der geprüften Versionen ist nicht lesbar (Zeile { $line }).
+azworkspace-upgrade-list-old = Die Liste der geprüften Versionen ist zu alt, oder die Uhr dieses Computers geht falsch.
 azworkspace-upgrade-program = { $name } { $version } ist installiert.
 azworkspace-upgrade-program-missing = { $name } ist nicht installiert.
 azworkspace-upgrade-updates-none = Das System ist auf dem neuesten Stand.

@@ -34,6 +34,7 @@ use azworkspace_core::{
     ssh::{self, HostKey, HostTrust, Target},
     vm::cloud_init,
     ssh_keys::{self, KeyRef},
+    stalwart_approved::Approved,
     stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
     stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
     test_mail,
@@ -261,7 +262,7 @@ pub(crate) enum WsResult {
     /// What the test mail found: one line of the checks.
     MailTested { address: String, check: Check },
     /// The answer about the newest published version, or the reason there is none.
-    Released { refresh: Box<Refresh> },
+    Released { refresh: Box<Refresh>, list: Option<Box<Approved>> },
     /// What a server said about its versions and its system.
     Facts { server: String, result: Result<Box<ServerFacts>, Words>, at: u64 },
     /// What the work of the Sync tab found.
@@ -474,7 +475,7 @@ pub(crate) fn mail_server_of(ws: &Ws, domain: &str) -> Option<String> {
 
 /// What a fix does on the server.
 fn server_fix(services: &Services, target: &Target, domain: &str, fix: Fix, limits: &Limits) -> Result<(), Words> {
-    let spec = Spec::new(domain, stalwart_plan::Release::default(), limits)?;
+    let spec = Spec::approved(domain, &services.approved, limits)?;
     let ssh = services.ssh.as_ref();
     match fix {
         Fix::RestartService => stalwart_ssh::restart(ssh, target, limits),
@@ -542,16 +543,16 @@ pub(crate) fn apply_step_job(ws: &Ws, server: &str, step: StepId) -> Option<WsJo
 }
 
 /// The server's triple and the spec of the install: what the steps are looked at and done with.
-fn install_facts(services: &Services, target: &Target, domain: &str, release: &stalwart_plan::Release, limits: &Limits) -> Result<(HostCheck, Spec, &'static str), Words> {
+fn install_facts(services: &Services, target: &Target, domain: &str, limits: &Limits) -> Result<(HostCheck, Spec, &'static str), Words> {
     let host = stalwart_ssh::check_host(services.ssh.as_ref(), target, limits)?;
-    let spec = Spec::new(domain, release.clone(), limits)?;
+    let spec = Spec::approved(domain, &services.approved, limits)?;
     let triple = stalwart_plan::triple_for(&host.report.arch)?;
     Ok((host, spec, triple))
 }
 
 /// What a server says about its versions, its system and its certificate.
 fn read_facts(services: &Services, target: &Target, domain: &str, limits: &Limits) -> Result<ServerFacts, Words> {
-    let host = Spec::new(domain, stalwart_plan::Release::default(), limits)?.mail_host;
+    let host = Spec::approved(domain, &services.approved, limits)?.mail_host;
     let script = upgrade::facts_script(&host).ok_or_else(|| Words::new("azworkspace-versions-facts-failed"))?;
     let output = services.ssh.run(target, &script, Duration::from_secs(60))?;
     if output.code != 0 {
@@ -666,7 +667,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
                 let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
                 // the version Azlin checked last, not the one a first try wrote down: its files may be gone. A server that has
                 // a version keeps it (the Download step)
-                let spec = Spec::new(&domain, stalwart_plan::Release::default(), limits)?;
+                let spec = Spec::approved(&domain, &services.approved, limits)?;
                 let resume = Resume { ssh: services.ssh.as_ref(), target: &target, spec: &spec, host: &host, put_back: false, limits };
                 let resumed = resume.run(&mut install, &mut |step, event| {
                     let status = match event {
@@ -681,7 +682,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             WsResult::Installed { server, domain, install, result }
         }
         WsJob::Health { server, target, domain, services } => {
-            let result = Spec::new(&domain, stalwart_plan::Release::default(), limits)
+            let result = Spec::approved(&domain, &services.approved, limits)
                 .and_then(|spec| stalwart_ssh::health(services.ssh.as_ref(), &target, &spec, services.reach.as_ref(), limits))
                 .map(Box::new);
             WsResult::Healthy { server, result, at: now() }
@@ -704,10 +705,14 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Releases { previous, store, services } => {
             let at = now();
             let refresh = upgrade::refresh(services.http.as_ref(), &Endpoints::production(), upgrade::RELEASES_API, previous.as_ref(), i64::try_from(at).unwrap_or(i64::MAX), limits);
+            let folder = store.as_deref().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf);
             if let Some(path) = store.filter(|_| !matches!(refresh.state, RefreshState::Offline(_))) {
                 keep_releases(&path, &refresh.cache);
             }
-            WsResult::Released { refresh: Box::new(refresh) }
+            // the signed list of the approved version lies beside it; a sample run asks for none
+            let time = i64::try_from(at).unwrap_or(i64::MAX);
+            let list = folder.and_then(|dir| crate::ws_mail_release::fetch(services.http.as_ref(), &dir, services.approved.serial, time));
+            WsResult::Released { refresh: Box::new(refresh), list: list.map(Box::new) }
         }
         WsJob::Facts { server, target, domain, services } => {
             let result = read_facts(&services, &target, &domain, limits).map(Box::new);
@@ -732,15 +737,13 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::PageConnect(job) => WsResult::PageConnect(Box::new(crate::ws_connect::run(*job))),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
-            let release = stalwart_plan::Release::default();
-            let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
+            let result = install_facts(&services, &target, &domain, limits).map(|(_host, spec, triple)| {
                 stalwart_ssh::check_install(services.ssh.as_ref(), &target, &spec, triple, limits)
             });
             WsResult::InstallLooked { server, result, at: now() }
         }
         WsJob::ApplyStep { server, target, domain, step, services } => {
-            let release = stalwart_plan::Release::default();
-            let result = install_facts(&services, &target, &domain, &release, limits)
+            let result = install_facts(&services, &target, &domain, limits)
                 .and_then(|(_host, spec, triple)| stalwart_ssh::apply_step(services.ssh.as_ref(), &target, &spec, step, triple, limits))
                 .map(StepStatus::Done);
             WsResult::StepApplied { server, step, result }
@@ -973,18 +976,31 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             Next::nothing()
         }
-        WsResult::Released { refresh } => {
+        WsResult::Released { refresh, list } => {
             let Refresh { cache, state } = *refresh;
-            ws.releases = Releases { cache: (cache != ReleaseCache::default()).then_some(cache), last: Some(state) };
+            ws.releases = Releases { cache: (cache != ReleaseCache::default()).then_some(cache), last: Some(state), asked_at: ws.releases.asked_at };
+            if let Some(list) = list {
+                ws.services.approved = Arc::new(Approved::default().with_list(Some(*list)));
+            }
             Next::nothing()
         }
         WsResult::Facts { server, result, at } => {
             let look = VersionsLook { server: server.clone(), at, facts: result.map(|f| *f) };
+            // the saved version follows the server: the Overview reads it before the first look of a run
+            let found = look.facts.as_ref().ok().and_then(|facts| facts.stalwart).map(|version| format!("stalwart {version}"));
+            let saved = ws.workspace.server_mut(&server).map(|entry| &mut entry.install.version);
+            let save = match (saved, found) {
+                (Some(saved), Some(found)) if saved.as_deref().and_then(upgrade::parse_version) != upgrade::parse_version(&found) => {
+                    *saved = Some(found);
+                    true
+                }
+                _ => false,
+            };
             match ws.versions.iter_mut().find(|l| l.server == server) {
                 Some(entry) => *entry = look,
                 None => ws.versions.push(look),
             }
-            Next::nothing()
+            Next { save, ..Next::nothing() }
         }
         WsResult::Sync(answer) => crate::ws_sync::apply(ws, *answer),
         WsResult::Mail(answer) => crate::ws_mail_work::apply(ws, *answer),

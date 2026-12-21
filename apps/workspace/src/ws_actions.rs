@@ -98,6 +98,8 @@ pub(crate) enum Act {
     CheckServer(String),
     /// Reads the versions on the servers and asks for the newest published one.
     LookVersions,
+    /// Asks for the newest version only: the Overview says by itself that a security update waits.
+    LookReleases,
     RemoveServer(String),
     /// A text on the clipboard (a public key, an address).
     CopyText(String),
@@ -536,6 +538,11 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             }
             _ => ws.open_section(Section::Servers),
         },
+        crate::ws_lines::Place::Versions => {
+            ws.open_section(Section::Servers);
+            let at = ws.views().iter().position(|view| *view == crate::ws_nav::View::Versions).unwrap_or(0);
+            show_view(ws, at);
+        }
         crate::ws_lines::Place::Mail => ws.open_section(Section::Mail),
         crate::ws_lines::Place::Updates => ws.open_section(Section::Updates),
         crate::ws_lines::Place::Page(id) => {
@@ -956,6 +963,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::LookVersions => look_versions(ws, &mut out),
+        Act::LookReleases => {
+            ws.releases.asked_at = now();
+            let job = ws_jobs::releases_job(ws);
+            work(ws, "azworkspace-busy-versions", job, &mut out);
+        }
         Act::RemoveServer(id) => {
             let _removed = ws.workspace.remove_server(&id);
             ws.server_open = None;
@@ -1141,6 +1153,20 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
     azworkspace_core::upgrade::due(ws.releases.cache.as_ref(), at, opened) && (opened || now.saturating_sub(ws.versions_at) >= HEALTH_EVERY_SECS)
 }
 
+/// How often the app asks for the newest version of the mail server by itself, whatever page is open.
+const RELEASES_EVERY_SECS: u64 = 24 * 60 * 60;
+
+/// Whether the app asks for the newest version of the mail server by itself now: there is a server with a mail program, the last
+/// answer is a day old, and nothing runs. It asks two public addresses and no server, and after a try that failed it waits an hour.
+pub(crate) fn releases_due(ws: &Ws, now: u64) -> bool {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+        return false;
+    }
+    let installed = ws.workspace.servers.iter().any(|server| server.install.version.is_some());
+    let answered = ws.releases.cache.as_ref().and_then(|cache| u64::try_from(cache.checked_at).ok()).unwrap_or(0);
+    installed && now.saturating_sub(answered) >= RELEASES_EVERY_SECS && now.saturating_sub(ws.releases.asked_at) >= 60 * 60
+}
+
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     if let Some(mut guard) = app.downcast_mut::<Manager>() {
@@ -1157,12 +1183,13 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
-    let (due, health, waiting, versions, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect) = match app.downcast_ref::<Manager>() {
+    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
             health_due(&m.ws, now()),
             ws_picker::wait_due(&m.ws, now()),
             versions_due(&m.ws, now()),
+            releases_due(&m.ws, now()),
             crate::ws_sync::due(&m.ws, now()),
             crate::ws_mail_work::due(&m.ws, now()),
             crate::ws_vm_picker::due(&m.ws, now()),
@@ -1189,6 +1216,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if versions {
         let _updated = run_timed(app, &mut info.callback_info, Act::LookVersions);
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if releases {
+        let _updated = run_timed(app, &mut info.callback_info, Act::LookReleases);
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if sync {

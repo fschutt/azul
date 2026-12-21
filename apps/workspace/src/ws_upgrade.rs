@@ -110,7 +110,7 @@ pub(crate) struct UpUi {
     pub(crate) step: Step,
     /// What the look found.
     pub(crate) pre: Option<Preflight>,
-    /// The release the upgrade goes to: the one this app has checked files for.
+    /// The release the upgrade goes to: the approved one.
     pub(crate) target: Option<Release>,
     /// The notes of the new release ask to be read first (it needs a tick).
     pub(crate) notes_first: bool,
@@ -168,15 +168,15 @@ pub(crate) fn card_of(ws: &Ws, server: &str) -> Option<UpgradeCard> {
     let look = ws.versions.iter().find(|look| look.server == server)?;
     let facts = look.facts.as_ref().ok()?;
     let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
-    Some(upgrade::card(&crate::ws_versions::refresh_of(&ws.releases), Some(facts), now, false))
+    Some(upgrade::card(&crate::ws_versions::refresh_of(&ws.releases), &ws.services.approved, Some(facts), now, false))
 }
 
-/// The release the server of `pre` goes to: the one this app has checked files for, whatever newer one the project has. A server that
-/// has a newer one stays there (the data may not fit an older program).
-fn target_of(pre: &Preflight) -> Option<Release> {
-    let checked = Release::default();
+/// The release the server of `pre` goes to: the approved one, unless the server has a newer one (the app never goes to an older
+/// version: the data may not fit it).
+fn target_of(ws: &Ws, pre: &Preflight) -> Option<Release> {
+    let approved = &ws.services.approved.release;
     let current = release_of_dir(&pre.current)?;
-    (upgrade::parse_version(&checked.stalwart) >= upgrade::parse_version(&current.stalwart)).then_some(checked)
+    (upgrade::parse_version(&approved.stalwart) >= upgrade::parse_version(&current.stalwart)).then(|| approved.clone())
 }
 
 /// One line of the list of what was looked at.
@@ -272,7 +272,7 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(Answer)) -> An
         Job::Run { plan, server, target, domain, release, services } => {
             let up = Upgrade::new(services.ssh.as_ref(), &target, services.reach.as_ref(), limits);
             let mut steps: Vec<(UpStep, Mark)> = Vec::new();
-            let result = Spec::new(&domain, release, limits)
+            let result = Spec::of(&domain, release, &services.approved, limits)
                 .and_then(|spec| {
                     let mut on_step = |step: UpStep, event: &Event| {
                         let mark = match event {
@@ -304,7 +304,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             match result {
                 Ok(pre) => {
-                    ws.upgrade.target = target_of(&pre);
+                    ws.upgrade.target = target_of(ws, &pre);
                     if pre.marker.is_some() {
                         if !ws.upgrade.pending.contains(&server) {
                             ws.upgrade.pending.push(server);

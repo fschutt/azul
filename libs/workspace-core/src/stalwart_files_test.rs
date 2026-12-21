@@ -75,7 +75,7 @@ fn a_look_at_an_older_release_still_works_and_the_install_of_one_stops_before_th
     let stop = apply.find("AZ-ERROR=not-checked").unwrap();
     assert!(apply.find("AZ-STATE=unchanged").unwrap() < stop, "a server that has the release says so first");
     assert!(stop < apply.find("mktemp").unwrap() && stop < apply.find("curl -fsSL").unwrap());
-    assert!(apply.contains("S_SHA=''\n"));
+    assert!(apply.contains("if [ 0 = 0 ]; then echo \"AZ-ERROR=not-checked:$VER\""));
     assert!(script_for_mode(StepId::Download, &spec, X86, Mode::Check).is_ok());
 }
 

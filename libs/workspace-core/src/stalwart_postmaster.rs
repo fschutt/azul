@@ -36,8 +36,7 @@ pub(crate) fn look() -> String {
 }
 
 /// The repair: the one line of the group, with the id of the domain read from the server (only
-/// letters and digits are taken for an id), applied to the running server. It ends the script
-/// with `AZ-STATE=changed` when it made the group; when it did not, the script goes on.
+/// letters and digits are taken for an id), applied to the running server. It sets `REPAIRED=1` when it made the group.
 #[must_use]
 pub(crate) fn repair() -> String {
     let line = group_line("@ID@").to_string();
@@ -48,9 +47,9 @@ pub(crate) fn repair() -> String {
          \x20   if [ -n \"$ID\" ]; then\n\
          \x20     FILE=$(mktemp)\n\
          \x20     printf '%s\\n' '{head}'\"$ID\"'{tail}' > \"$FILE\"\n\
-         \x20     if cli apply --file \"$FILE\"; then rm -f \"$FILE\"; echo 'AZ-STATE=changed'; exit 0; fi\n\
+         \x20     if cli apply --file \"$FILE\"; then rm -f \"$FILE\"; REPAIRED=1; else\n\
          \x20     rm -f \"$FILE\"\n\
-         \x20     echo 'the group {POSTMASTER} could not be made' >&2; exit 1\n\
+         \x20     echo 'the group {POSTMASTER} could not be made' >&2; exit 1; fi\n\
          \x20   fi\n\
          \x20 fi\n"
     )

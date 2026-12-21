@@ -25,7 +25,7 @@ use azworkspace_core::{
     server_files::{DriveLink, DropFile, Rules, ServerBinary},
     ssh::Target,
     stalwart_flow::{Flow, StorageInputs, StorageRun},
-    stalwart_plan::{Release, Spec, StepId, StepState},
+    stalwart_plan::{Spec, StepId, StepState},
     stalwart_ssh::{self, Event},
     words::{Outcome, Words},
     zone_net::CheckSource,
@@ -362,7 +362,7 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> 
     let Steps { server, target, domain, mut install, link, drop: drop_file, rules, binaries, records, services } = *job;
     let result = (|| {
         let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
-        let spec = Spec::new(&domain, Release::default(), limits)?;
+        let spec = Spec::approved(&domain, &services.approved, limits)?;
         let storage = StorageInputs { binaries: &binaries, list_dir: Path::new("."), link: &link, drop: &drop_file, credentials: None, rules: &rules, now: azul_appkit::update::unix_now() };
         let flow = Flow { ssh: services.ssh.as_ref(), target: &target, spec: &spec, host: &host, storage: &storage, limits };
         flow.run_storage(&mut install, &mut || names_there(&services, &domain, &records), &mut |step, event| {

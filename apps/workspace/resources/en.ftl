@@ -462,6 +462,7 @@ azworkspace-drift-listener = The mail server is no longer listening on “{ $wha
 azworkspace-drift-domain = The domain { $what } is not on the mail server any more.
 azworkspace-drift-dkim = The mail server has no DKIM keys.
 azworkspace-drift-account = The mail server has no address { $what }@. Reports about your mail bounce.
+azworkspace-drift-register = Any program can register itself for the sign-in at the mail server.
 azworkspace-drift-drive = The link to the drive is different: { $what }.
 azworkspace-drift-rules = The sync rules are different: { $what }.
 azworkspace-drift-credentials = The drive's credentials need attention: { $what }.
@@ -1244,11 +1245,17 @@ azworkspace-upgrade-unreadable = The list of new versions could not be read.
 azworkspace-upgrade-rate-limited = The list of new versions asks us to wait. The last answer is shown.
 azworkspace-upgrade-status = The list of new versions answered with the status { $status }.
 azworkspace-upgrade-available = Stalwart { $installed } installed. { $newest } is available.
-azworkspace-upgrade-current = Stalwart { $installed } installed. It is the newest.
-azworkspace-upgrade-ahead = Stalwart { $installed } installed. It is newer than the newest published version.
+azworkspace-upgrade-current = Stalwart { $installed } installed. It is the version Azlin installs.
+azworkspace-upgrade-ahead = Stalwart { $installed } installed. It is newer than the version Azlin installs.
 azworkspace-upgrade-newest-unknown = Stalwart { $installed } installed. We have not found out the newest version yet.
 azworkspace-upgrade-installed-unknown = We could not read the installed version of Stalwart.
 azworkspace-upgrade-untested = Azlin has tested versions up to { $tested }. The newest one is not tested yet.
+azworkspace-upgrade-security = Security update: { $newest } closes { $count ->
+    [one] a known hole
+   *[other] { $count } known holes
+} in { $installed }.
+azworkspace-upgrade-list-bad = The list of checked versions cannot be read (line { $line }).
+azworkspace-upgrade-list-old = The list of checked versions is too old, or the clock of this computer is wrong.
 azworkspace-upgrade-program = { $name } { $version } installed.
 azworkspace-upgrade-program-missing = { $name } is not installed.
 azworkspace-upgrade-updates-none = The system is up to date.

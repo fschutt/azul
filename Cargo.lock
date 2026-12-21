@@ -2370,6 +2370,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-azci",
  "azlin-azproxy",
+ "azlin-crypto",
  "azlin-deliver",
  "azlin-mesh-requests",
  "azlin-start-mode",

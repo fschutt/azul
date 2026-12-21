@@ -23,6 +23,8 @@ pub(crate) enum Place {
     Page(String),
     /// An alert that has no page of its own: the Alerts tab of the Overview.
     Alerts,
+    /// The Versions tab of the servers: an update of the mail server.
+    Versions,
     /// The mesh of the runners: a machine that wants to join, a runner that does not answer.
     Runners,
 }
@@ -31,7 +33,7 @@ impl Place {
     /// The section the line is shown in besides the Overview.
     pub(crate) fn section(&self) -> Section {
         match self {
-            Place::Server(_) => Section::Servers,
+            Place::Server(_) | Place::Versions => Section::Servers,
             Place::Domain(_) => Section::Domains,
             Place::Mail => Section::Mail,
             Place::Updates => Section::Updates,

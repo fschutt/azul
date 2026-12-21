@@ -1,5 +1,5 @@
 //! The Versions tab of the servers, read only: which version of the mail program is installed and
-//! which is the newest, what the operating system waits for, how long the certificate lasts. The
+//! which one Azlin approved, whether the installed one has known holes (that server stands first, with "Security update"), what the operating system waits for, how long the certificate lasts. The
 //! card is the core crate's (`upgrade::card`); this file reads what the window holds into it and
 //! draws it. Nothing here upgrades anything: the notes say how to do it by hand.
 //!
@@ -22,6 +22,7 @@ use crate::{
     ws::{Releases, Ws},
     ws_actions::Act,
     ws_domains,
+    ws_lines::{Line, Place},
     ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, idle_button, line_row, muted, plain},
     Manager,
 };
@@ -45,10 +46,33 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     if ws.workspace.servers.is_empty() {
         children.push(card("workspace-versions-none", vec![plain(&t("azworkspace-servers-none"))]));
     }
-    for server in &ws.workspace.servers {
+    for server in in_order(ws) {
         children.push(server_part(ws, app, server));
     }
     frame_page("workspace-page-versions", children)
+}
+
+/// The line of a server whose mail program has known holes, from the last look or from the version that is saved.
+pub(crate) fn security_of(ws: &Ws, server: &Server) -> Option<CardLine> {
+    let looked = ws.versions.iter().find(|look| look.server == server.id).and_then(|look| look.facts.as_ref().ok()).and_then(|facts| facts.stalwart);
+    let installed = looked.or_else(|| server.install.version.as_deref().and_then(upgrade::parse_version))?;
+    upgrade::security_line(&ws.services.approved, installed)
+}
+
+/// The servers of the page: the ones with a security update first, the serious ones before the others, else as they are kept.
+fn in_order(ws: &Ws) -> Vec<&Server> {
+    let mut servers: Vec<&Server> = ws.workspace.servers.iter().collect();
+    servers.sort_by_key(|server| std::cmp::Reverse(security_of(ws, server).map(|line| line.level)));
+    servers
+}
+
+/// The lines of the Overview: a security update of the mail server waits.
+pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
+    let line = |server: &Server| {
+        let found = security_of(ws, server)?;
+        Some(Line { id: format!("server:{}:security-update", server.id), level: found.level, source: server.name.clone(), words: found.words, fix: None, place: Place::Versions })
+    };
+    ws.workspace.servers.iter().filter_map(line).collect()
 }
 
 /// What the app holds of the newest version, as the core crate's card wants it. A try that was not
@@ -89,7 +113,7 @@ fn server_part(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
                 let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
                 // "It renews by itself" is said only when the app knows the server asked for its
                 // certificate; it keeps no record of that request yet
-                let full = upgrade::card(&refresh_of(&ws.releases), Some(facts), now, false);
+                let full = upgrade::card(&refresh_of(&ws.releases), &ws.services.approved, Some(facts), now, false);
                 parts.push(mail_card(app, id, &full, ws.releases.last.as_ref()));
                 parts.push(crate::ws_upgrade_sheets::card(ws, app, id, &full));
                 if !full.programs.is_empty() {
@@ -132,6 +156,9 @@ fn tag(id: &str, text: &str) -> Dom {
 /// The mark of the mail program: yellow when a newer version waits or the notes ask to be read,
 /// green when it is the newest, grey when it is not known.
 fn mail_level(card: &UpgradeCard) -> Option<Level> {
+    if let Some(line) = &card.security {
+        return Some(line.level);
+    }
     match card.state {
         UpgradeState::Unknown => None,
         UpgradeState::Available => Some(Level::Warn),
@@ -141,7 +168,11 @@ fn mail_level(card: &UpgradeCard) -> Option<Level> {
 
 /// The card of the mail program: installed and newest, the date, the notes, the tag.
 fn mail_card(app: &RefAny, id: &str, card_: &UpgradeCard, last: Option<&RefreshState>) -> Dom {
-    let mut rows = vec![title(mail_level(card_), "azworkspace-versions-mail"), plain(&ws_look::say(&card_.headline))];
+    let mut rows = vec![title(mail_level(card_), "azworkspace-versions-mail")];
+    if let Some(line) = &card_.security {
+        rows.push(line_row(&format!("workspace-versions-security-{id}"), line.level, "", &ws_look::say(&line.words), Vec::new()));
+    }
+    rows.push(plain(&ws_look::say(&card_.headline)));
     if let Some(date) = &card_.released {
         rows.push(muted(&t_args("azworkspace-versions-released", &[("date", Arg::from(date.as_str()))])));
     }

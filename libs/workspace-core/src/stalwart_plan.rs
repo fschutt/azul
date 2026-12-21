@@ -26,6 +26,7 @@ use crate::{
     dns::normalize_name,
     dns_records::{mail_host, DkimAlgorithm, DkimKey},
     limits::Limits,
+    stalwart_approved::Approved,
     stalwart_files::{self, Program, ReleaseFile},
     words::{redact_hex_runs, Outcome, Words},
 };
@@ -156,6 +157,24 @@ impl Spec {
             }
         }
         Ok(Spec { mail_host: mail_host(&domain), domain, release, acme_directory: ACME_LETS_ENCRYPT.to_string(), files: stalwart_files::pinned() })
+    }
+
+    /// A checked spec of the release Azlin approved, with its files.
+    ///
+    /// # Errors
+    ///
+    /// As [`Spec::new`].
+    pub fn approved(domain: &str, approved: &Approved, limits: &Limits) -> Outcome<Spec> {
+        Spec::of(domain, approved.release.clone(), approved, limits)
+    }
+
+    /// A checked spec of `release`, with the files `approved` knows.
+    ///
+    /// # Errors
+    ///
+    /// As [`Spec::new`].
+    pub fn of(domain: &str, release: Release, approved: &Approved, limits: &Limits) -> Outcome<Spec> {
+        Ok(Spec { files: approved.files.clone(), ..Spec::new(domain, release, limits)? })
     }
 
     /// The two files of the release for `triple`: the server and the tool.
@@ -457,10 +476,8 @@ if [ "${MODE:-apply}" = check ]; then
   exit 0
 fi
 # the hashes are known before the download, or nothing is downloaded
-S_SHA=@@SERVER_SHA@@
-C_SHA=@@TOOL_SHA@@
-if [ -z "$S_SHA" ]; then echo "AZ-ERROR=not-checked:$VER" >&2; exit 23; fi
-if [ -z "$C_SHA" ]; then echo "AZ-ERROR=not-checked:$CLI_VER" >&2; exit 23; fi
+if [ @@SERVER_COUNT@@ = 0 ]; then echo "AZ-ERROR=not-checked:$VER" >&2; exit 23; fi
+if [ @@TOOL_COUNT@@ = 0 ]; then echo "AZ-ERROR=not-checked:$CLI_VER" >&2; exit 23; fi
 @@GUARD@@if ! may_replace; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
 MISSING=''
 for t in curl tar xz sha256sum openssl; do command -v "$t" >/dev/null 2>&1 || MISSING="$MISSING $t"; done
@@ -477,10 +494,11 @@ fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 get() {
-  # get <file> <sha256> <size> <address>...: the first address that has the file with that hash
-  file=$1; want=$2; size=$3; shift 3
+  # get <file> (<sha256> <size> <address>)...: the first address that has a file with its hash
+  file=$1; shift
   code=download
-  for url in "$@"; do
+  while [ $# -ge 3 ]; do
+    want=$1; size=$2; url=$3; shift 3
     rm -f "$TMP/$file"
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 --max-time 900 --max-filesize "$size" -o "$TMP/$file" "$url" || continue
     got=$(sha256sum "$TMP/$file" | awk '{ print $1 }')
@@ -491,8 +509,8 @@ get() {
   echo "AZ-ERROR=$code:$file" >&2
   exit 21
 }
-get stalwart.tar.gz "$S_SHA" @@SERVER_SIZE@@ @@SERVER_ADDRESSES@@
-get cli.tar.xz "$C_SHA" @@TOOL_SIZE@@ @@TOOL_ADDRESSES@@
+get stalwart.tar.gz @@SERVER_FILES@@
+get cli.tar.xz @@TOOL_FILES@@
 mkdir "$TMP/s" "$TMP/c"
 tar -xzf "$TMP/stalwart.tar.gz" -C "$TMP/s"
 tar -xJf "$TMP/cli.tar.xz" -C "$TMP/c"
@@ -609,10 +627,11 @@ if [ "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" = activ
     done
     if ! cli query Domain --json --fields name 2>/dev/null | grep -q "\"$DOMAIN\""; then echo "AZ-DRIFT=domain:$DOMAIN"; DRIFT=$((DRIFT + 1)); fi
     if [ -z "$(cli query DkimSignature --json --fields selector 2>/dev/null || true)" ]; then echo 'AZ-DRIFT=dkim:none'; DRIFT=$((DRIFT + 1)); fi
-@@POSTMASTER_LOOK@@    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
+@@POSTMASTER_LOOK@@@@REGISTER_LOOK@@    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
     exit 0
   fi
-@@POSTMASTER_REPAIR@@  echo 'AZ-STATE=unchanged'
+  REPAIRED=0
+@@POSTMASTER_REPAIR@@@@REGISTER_REPAIR@@  if [ "$REPAIRED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
   exit 0
 fi
 if [ "${MODE:-apply}" = check ]; then
@@ -782,6 +801,8 @@ pub fn config_plan(spec: &Spec, with_certificate: bool) -> String {
     // take mail, or every report bounces. A group has an address and no password, and the server
     // watches `postmaster@*` by default and reads the reports that come in there.
     lines.push(crate::stalwart_postmaster::group_line("#dom"));
+    // nobody registers a program for the sign-in
+    lines.push(crate::stalwart_register::plan_line());
     let mut text = String::new();
     for line in lines {
         text.push_str(&line.to_string());
@@ -885,6 +906,8 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
                 ("LISTENER_NAMES", &listener_names()),
                 ("POSTMASTER_LOOK", &crate::stalwart_postmaster::look()),
                 ("POSTMASTER_REPAIR", &crate::stalwart_postmaster::repair()),
+                ("REGISTER_LOOK", &crate::stalwart_register::look()),
+                ("REGISTER_REPAIR", &crate::stalwart_register::repair()),
                 ("RECOVERY", RECOVERY_SESSION),
                 ("PLAN_WITH_CERTIFICATE", &plan_with),
                 ("PLAN_WITHOUT_CERTIFICATE", &plan_without),
@@ -919,12 +942,13 @@ const NO_GUARD: &str = "may_replace() { return 0; }\n";
 /// (`replace` is its guard). A release without a checked file still gets a script: on a server that has the release it
 /// says `unchanged`, on any other it stops with `AZ-ERROR=not-checked` before it fetches anything.
 fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: Option<&str>) -> String {
-    let texts = |program: Program, version: &str| match stalwart_files::find(&spec.files, program, version, triple) {
-        Some(file) => (sh_quote(&file.sha256), file.size.to_string(), file.addresses.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ")),
-        None => (sh_quote(""), "0".to_string(), String::new()),
+    let texts = |program: Program, version: &str| {
+        let builds = stalwart_files::find_all(&spec.files, program, version, triple);
+        let each = builds.iter().flat_map(|file| file.addresses.iter().map(|a| format!("{} {} {}", file.sha256, file.size, sh_quote(a))));
+        (builds.len().to_string(), each.collect::<Vec<_>>().join(" "))
     };
-    let (server_sha, server_size, server_addresses) = texts(Program::Server, &spec.release.stalwart);
-    let (tool_sha, tool_size, tool_addresses) = texts(Program::Tool, &spec.release.cli);
+    let (server_count, server_files) = texts(Program::Server, &spec.release.stalwart);
+    let (tool_count, tool_files) = texts(Program::Tool, &spec.release.cli);
     fill(
         DOWNLOAD,
         &[
@@ -934,12 +958,10 @@ fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: Option<&st
             ("VERSION", &sh_quote(&spec.release.stalwart)),
             ("CLI_VERSION", &sh_quote(&spec.release.cli)),
             ("TRIPLE", &sh_quote(triple)),
-            ("SERVER_SHA", &server_sha),
-            ("SERVER_SIZE", &server_size),
-            ("SERVER_ADDRESSES", &server_addresses),
-            ("TOOL_SHA", &tool_sha),
-            ("TOOL_SIZE", &tool_size),
-            ("TOOL_ADDRESSES", &tool_addresses),
+            ("SERVER_COUNT", &server_count),
+            ("SERVER_FILES", &server_files),
+            ("TOOL_COUNT", &tool_count),
+            ("TOOL_FILES", &tool_files),
         ],
     )
 }
@@ -1028,6 +1050,7 @@ pub fn drift_word(code: &str) -> Words {
         "domain" => "azworkspace-drift-domain",
         "dkim" => "azworkspace-drift-dkim",
         "account" => "azworkspace-drift-account",
+        "register" => "azworkspace-drift-register",
         "drive" => "azworkspace-drift-drive",
         "rules" => "azworkspace-drift-rules",
         "credentials" => "azworkspace-drift-credentials",

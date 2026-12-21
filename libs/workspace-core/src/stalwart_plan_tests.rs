@@ -438,7 +438,7 @@ fn the_download_checks_the_checksum_before_it_installs_anything() {
     let check = text.find("checksum:").expect("a checksum check");
     let install = text.find("install -m 0755").expect("an install");
     assert!(check < install);
-    assert!(text.contains("S_SHA='9f8ee51605dcea55e3bd881f462ef8a2d72bc67b74c7968bb8ef4eec288b127b'"), "the hash is in the script, not beside the file");
+    assert!(text.contains("get stalwart.tar.gz 9f8ee51605dcea55e3bd881f462ef8a2d72bc67b74c7968bb8ef4eec288b127b 65916305 'https://github.com/"), "the hash is in the script, not beside the file");
     assert!(text.contains("https://github.com/stalwartlabs/stalwart/releases/download/") && text.contains("https://github.com/stalwartlabs/cli/releases/download/"));
 }
 

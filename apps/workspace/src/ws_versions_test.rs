@@ -181,3 +181,58 @@ fn the_last_answer_of_an_earlier_run_is_read_back_and_a_bad_file_is_left_out() {
     assert_eq!(crate::ws::load_releases(&dir), None, "a file that is too big is not read");
     std::fs::remove_dir_all(&dir).expect("the test folder goes");
 }
+
+#[test]
+fn a_server_with_known_holes_stands_first_and_is_a_line_of_the_overview() {
+    use azworkspace_core::admin_model::{NewServer, ServerRole};
+    let mut ws = window();
+    let first = ws.workspace.servers[0].id.clone();
+    let add = |ws: &mut Ws, host: &str| {
+        let server = NewServer { name: host.to_string(), host: host.to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] };
+        ws.workspace.add_server(server, &Limits::default()).expect("a server").id
+    };
+    let (lower, serious) = (add(&mut ws, "203.0.113.41"), add(&mut ws, "203.0.113.42"));
+    let install = |ws: &mut Ws, id: &str, version: &str| ws.workspace.server_mut(id).expect("the server").install.version = Some(format!("stalwart {version}"));
+    install(&mut ws, &first, "1.3.2");
+    install(&mut ws, &lower, "1.3.1");
+    install(&mut ws, &serious, "1.1.1");
+    // a version with the lesser holes only
+    let mut approved = (*ws.services.approved).clone();
+    approved.holes.retain(|hole| hole.severity == azworkspace_core::stalwart_holes::Severity::Lower || hole.fixed_in < Version { major: 1, minor: 3, patch: 2 });
+    ws.services.approved = Arc::new(approved);
+    assert_eq!(in_order(&ws).iter().map(|s| s.id.clone()).collect::<Vec<_>>(), vec![serious.clone(), lower.clone(), first.clone()]);
+    let found = lines(&ws);
+    assert_eq!(found.iter().map(|l| (l.id.clone(), l.level)).collect::<Vec<_>>(), vec![
+        (format!("server:{lower}:security-update"), Level::Warn),
+        (format!("server:{serious}:security-update"), Level::Fail),
+    ]);
+    // the button of the line opens the tab
+    let _effects = reduce(&mut ws, Act::Fix(format!("server:{serious}:security-update")));
+    assert_eq!((ws.section, ws.view()), (Section::Servers, crate::ws_nav::View::Versions));
+}
+
+#[test]
+fn a_look_saves_the_version_that_runs() {
+    let mut ws = window();
+    ws.workspace.servers[0].install.version = Some("stalwart 1.1.1".to_string());
+    press(&mut ws, Act::LookVersions);
+    assert_eq!(ws.workspace.servers[0].install.version.as_deref(), Some("stalwart 1.2.4"));
+}
+
+#[test]
+fn the_app_asks_by_itself_once_a_day_when_there_is_a_mail_server() {
+    use crate::ws_actions::releases_due;
+    let mut ws = window();
+    ws.services.sample_dns = None;
+    ws.workspace.servers[0].install.version = None;
+    assert!(!releases_due(&ws, 2_000_000_000), "no mail server");
+    ws.workspace.servers[0].install.version = Some("stalwart 1.3.2".to_string());
+    assert!(releases_due(&ws, 2_000_000_000));
+    ws.releases.asked_at = 2_000_000_000 - 60;
+    assert!(!releases_due(&ws, 2_000_000_000), "a try a minute ago");
+    ws.releases.asked_at = 0;
+    ws.releases.cache = Some(azworkspace_core::upgrade::ReleaseCache { etag: None, checked_at: 2_000_000_000 - 3600, newest: None });
+    assert!(!releases_due(&ws, 2_000_000_000), "an answer an hour ago");
+    ws.releases.cache = Some(azworkspace_core::upgrade::ReleaseCache { etag: None, checked_at: 2_000_000_000 - 25 * 3600, newest: None });
+    assert!(releases_due(&ws, 2_000_000_000));
+}

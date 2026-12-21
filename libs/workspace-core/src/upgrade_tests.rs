@@ -10,9 +10,12 @@ use crate::{
     checks::Level,
     cloudflare::Endpoints,
     limits::Limits,
+    stalwart_approved::Approved,
+    stalwart_holes::{Hole, Severity},
+    stalwart_plan::Release,
     upgrade::{
-        card, due, facts_script, notes_say_read_first, parse_facts, parse_not_after, parse_version, refresh, Freshness, Newest, Refresh, RefreshState, ReleaseCache, ServerFacts, UpgradeState, Version, ASK_EVERY_SECS,
-        RELEASES_API,
+        card, due, facts_script, notes_say_read_first, parse_facts, parse_not_after, parse_version, refresh, security_line, Freshness, Newest, Refresh, RefreshState, ReleaseCache, ServerFacts, UpgradeCard, UpgradeState, Version,
+        ASK_EVERY_SECS, RELEASES_API,
     },
 };
 
@@ -249,31 +252,63 @@ fn facts(stalwart: Option<Version>) -> ServerFacts {
     ServerFacts { stalwart, drive: Some(v(0, 2, 0)), updates: Some(0), security: Some(0), restart_needed: false, cert_end: None }
 }
 
+/// The card with an approved release of the same version as the newest one of `r`, and without known holes.
+fn card_for(r: &Refresh, facts: Option<&ServerFacts>, now: i64, renews: bool) -> UpgradeCard {
+    let stalwart = r.cache.newest.as_ref().map_or_else(|| "v1.2.4".to_string(), |n| n.tag.clone());
+    let approved = Approved { release: Release { stalwart, cli: "v2.0.1".to_string() }, holes: Vec::new(), ..Approved::default() };
+    card(r, &approved, facts, now, renews)
+}
+
+#[test]
+fn a_version_with_known_holes_is_a_security_update_and_only_the_approved_version_is_offered() {
+    let approved = Approved::default();
+    let goal = approved.version().unwrap();
+    // the project has a newer one that Azlin has not checked
+    let r = refresh_with(Some(("v9.0.0", "BREAKING")), RefreshState::Fresh, NOW);
+    let c = card(&r, &approved, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
+    let line = c.security.as_ref().expect("a security update");
+    assert_eq!((line.words.key.as_str(), line.level), ("azworkspace-upgrade-security", Level::Fail));
+    assert_eq!(line.words.get("newest"), Some(goal.to_string().as_str()));
+    assert_eq!(line.words.get("count"), Some(approved.holes_of(v(1, 2, 4)).len().to_string().as_str()));
+    assert_eq!(c.newest.as_ref().map(|n| n.version), Some(goal), "never the one that was not checked");
+    assert!(!c.notes_first, "the notes of another release say nothing about this one");
+    assert_eq!(c.untested.as_ref().and_then(|w| w.get("tested")), Some(goal.to_string().as_str()));
+    // the approved version itself has none, and a newer one of the owner is left alone
+    assert!(card(&r, &approved, Some(&facts(Some(goal))), NOW, false).security.is_none());
+    let own = card(&r, &approved, Some(&facts(Some(v(9, 0, 0)))), NOW, false);
+    assert!(own.security.is_none() && own.state == UpgradeState::Ahead);
+    // holes without a serious one are yellow; a hole the approved version still has is not counted
+    let hole = |fixed: Version| Hole { advisory: "GHSA-x".to_string(), severity: Severity::Lower, since: None, fixed_in: fixed };
+    let some = Approved { holes: vec![hole(goal), hole(v(9, 9, 9))], ..approved };
+    let line = security_line(&some, v(1, 2, 4)).unwrap();
+    assert_eq!((line.level, line.words.get("count")), (Level::Warn, Some("1")));
+}
+
 #[test]
 fn a_newer_release_says_so_with_the_date_and_the_notes_link() {
     let r = refresh_with(Some(("v1.3.3", "fixes")), RefreshState::Fresh, NOW);
-    let c = card(&r, Some(&facts(Some(v(1, 3, 2)))), NOW, true);
+    let c = card_for(&r, Some(&facts(Some(v(1, 3, 2)))), NOW, true);
     assert_eq!(c.state, UpgradeState::Available);
     assert_eq!(c.headline.key, "azworkspace-upgrade-available");
     assert_eq!((c.headline.get("installed"), c.headline.get("newest")), (Some("1.3.2"), Some("1.3.3")));
     assert_eq!(c.released.as_deref(), Some("2026-12-05"));
     assert_eq!(c.notes_url.as_deref(), Some("https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.3"));
     assert!(!c.notes_first && !c.needs_tick);
-    assert_eq!(c.untested.as_ref().unwrap().get("tested"), Some("1.3.2"), "newer than the one Azlin tested");
+    assert!(c.untested.is_none(), "the newest one is the approved one");
     assert_eq!(c.freshness, Freshness::Current);
 }
 
 #[test]
 fn the_notes_tag_comes_from_the_text_or_from_a_new_major_number_and_asks_for_a_tick() {
     let from_text = refresh_with(Some(("v1.2.5", "## Upgrade instructions\nstep one")), RefreshState::Fresh, NOW);
-    let c = card(&from_text, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
+    let c = card_for(&from_text, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
     assert!(c.notes_first && c.needs_tick);
     let major = refresh_with(Some(("v2.0.0", "fixes")), RefreshState::Fresh, NOW);
-    let c = card(&major, Some(&facts(Some(v(1, 9, 0)))), NOW, false);
+    let c = card_for(&major, Some(&facts(Some(v(1, 9, 0)))), NOW, false);
     assert!(c.notes_first && c.needs_tick, "the major number changes");
     // no upgrade to read about when the installed one is the newest
     let same = refresh_with(Some(("v1.2.4", "BREAKING")), RefreshState::Fresh, NOW);
-    let c = card(&same, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
+    let c = card_for(&same, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
     assert_eq!(c.state, UpgradeState::Current);
     assert!(!c.notes_first);
     assert!(c.untested.is_none());
@@ -283,11 +318,11 @@ fn the_notes_tag_comes_from_the_text_or_from_a_new_major_number_and_asks_for_a_t
 #[test]
 fn an_installed_version_ahead_of_the_newest_and_a_missing_one_are_said_plainly() {
     let r = refresh_with(Some(("v1.2.4", "x")), RefreshState::Fresh, NOW);
-    let c = card(&r, Some(&facts(Some(v(1, 3, 0)))), NOW, false);
+    let c = card_for(&r, Some(&facts(Some(v(1, 3, 0)))), NOW, false);
     assert_eq!((c.state, c.headline.key.as_str()), (UpgradeState::Ahead, "azworkspace-upgrade-ahead"));
-    let c = card(&r, Some(&facts(None)), NOW, false);
+    let c = card_for(&r, Some(&facts(None)), NOW, false);
     assert_eq!((c.state, c.headline.key.as_str()), (UpgradeState::Unknown, "azworkspace-upgrade-installed-unknown"));
-    let c = card(&r, None, NOW, false);
+    let c = card_for(&r, None, NOW, false);
     assert_eq!(c.headline.key, "azworkspace-upgrade-installed-unknown");
     assert!(c.programs.is_empty() && c.system.is_empty());
 }
@@ -296,14 +331,14 @@ fn an_installed_version_ahead_of_the_newest_and_a_missing_one_are_said_plainly()
 fn offline_shows_the_last_answer_grey_with_its_age_and_never_as_an_error() {
     let three_days = 3 * 86_400;
     let r = refresh_with(Some(("v1.2.5", "x")), RefreshState::Offline(crate::words::Words::new("azworkspace-upgrade-offline")), NOW - three_days);
-    let c = card(&r, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
+    let c = card_for(&r, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
     assert_eq!(c.freshness, Freshness::LastChecked { seconds_ago: three_days });
     assert_eq!(c.state, UpgradeState::Available, "the old answer still counts");
     // never asked, and offline now
     let never = refresh_with(None, RefreshState::Offline(crate::words::Words::new("azworkspace-upgrade-offline")), 0);
-    let c = card(&never, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
+    let c = card_for(&never, Some(&facts(Some(v(1, 2, 4)))), NOW, false);
     assert_eq!(c.freshness, Freshness::Never);
-    assert_eq!(c.headline.key, "azworkspace-upgrade-newest-unknown");
+    assert_eq!(c.headline.key, "azworkspace-upgrade-current", "the app knows the version it installs without the list");
     assert!(c.system.iter().chain(c.programs.iter()).all(|l| l.level != Level::Fail));
 }
 
@@ -314,24 +349,24 @@ fn the_program_and_the_system_have_their_own_lines() {
     f.updates = Some(12);
     f.security = Some(3);
     f.restart_needed = true;
-    let c = card(&r, Some(&f), NOW, false);
+    let c = card_for(&r, Some(&f), NOW, false);
     assert_eq!(c.programs.len(), 1, "one program, azdrive");
     assert_eq!(c.programs[0].words.key, "azworkspace-upgrade-program");
     assert_eq!((c.programs[0].words.get("name"), c.programs[0].words.get("version")), (Some("azdrive"), Some("0.2.0")));
     let mut missing = f.clone();
     missing.drive = None;
-    assert_eq!(card(&r, Some(&missing), NOW, false).programs[0].words.key, "azworkspace-upgrade-program-missing");
+    assert_eq!(card_for(&r, Some(&missing), NOW, false).programs[0].words.key, "azworkspace-upgrade-program-missing");
     assert_eq!(c.system[0].words.key, "azworkspace-upgrade-updates");
     assert_eq!((c.system[0].words.get("total"), c.system[0].words.get("security")), (Some("12"), Some("3")));
     assert_eq!(c.system[0].level, Level::Warn, "security updates wait");
     assert_eq!(c.system[1].words.key, "azworkspace-upgrade-restart-needed");
     f.security = Some(0);
     f.restart_needed = false;
-    assert_eq!(card(&r, Some(&f), NOW, false).system[0].level, Level::Ok, "ordinary updates are no warning");
+    assert_eq!(card_for(&r, Some(&f), NOW, false).system[0].level, Level::Ok, "ordinary updates are no warning");
     f.updates = Some(0);
-    assert_eq!(card(&r, Some(&f), NOW, false).system[0].words.key, "azworkspace-upgrade-updates-none");
+    assert_eq!(card_for(&r, Some(&f), NOW, false).system[0].words.key, "azworkspace-upgrade-updates-none");
     f.updates = None;
-    assert_eq!(card(&r, Some(&f), NOW, false).system[0].words.key, "azworkspace-upgrade-updates-unknown");
+    assert_eq!(card_for(&r, Some(&f), NOW, false).system[0].words.key, "azworkspace-upgrade-updates-unknown");
 }
 
 #[test]
@@ -340,7 +375,7 @@ fn the_certificate_says_its_days_and_that_it_renews_and_warns_before_it_ends() {
     let line = |end_in_days: i64, renews: bool| {
         let mut f = facts(Some(v(1, 2, 4)));
         f.cert_end = Some(NOW + end_in_days * 86_400 + 60);
-        card(&r, Some(&f), NOW, renews).system.into_iter().skip(1).collect::<Vec<_>>()
+        card_for(&r, Some(&f), NOW, renews).system.into_iter().skip(1).collect::<Vec<_>>()
     };
     let healthy = line(61, true);
     assert_eq!(healthy[0].words.key, "azworkspace-upgrade-cert-days");
