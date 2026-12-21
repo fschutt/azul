@@ -402,6 +402,12 @@ pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, mac
 fn keep_looks(st: &mut FleetUi, model: &mut Workspace, looks: Looks, at: u64) {
     st.looked_at = at;
     for (proxy, look) in looks {
+        match &look {
+            Ok(_) => model.note_answer(&proxy, true, at),
+            Err(FleetError::Unreachable) => model.note_answer(&proxy, false, at),
+            // a key or a host key that is wrong says nothing about the server
+            Err(_) => {}
+        }
         if let Ok(seen) = &look {
             let server = model.server_of_program(&proxy, azworkspace_core::installs::Program::Azproxy).map(|s| s.id.clone());
             for node in &seen.nodes {

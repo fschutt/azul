@@ -344,6 +344,8 @@ fn footer(ws: &Ws, lines: &[Line]) -> Dom {
 pub(crate) fn bottom_sheet(content: Dom, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let insets = Insets::of(info);
     let under = window_draws_under_the_bars(info);
+    // the words of a sheet keep away from the edges of the screen
+    let content = Dom::create_div().with_css("display: flex; flex-direction: column; padding: 0px 12px; box-sizing: border-box; width: 100%; min-width: 0px;").with_child(content);
     BottomSheet::create(content)
         .with_label(label("azworkspace-sheet"))
         .with_grip_label(label("azworkspace-sheet-grip"))

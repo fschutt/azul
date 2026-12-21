@@ -237,8 +237,8 @@ pub(crate) fn sheet(model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &Flee
             ("azworkspace-fleet-keys-title", rows, vec![close("azworkspace-fleet-keys-keep"), danger(app, "azworkspace-fleet-keys-delete", "workspace-fleet-keys-delete", act(FleetAct::DeleteKeys))])
         }
     };
-    rows.extend(said_words(f.notice));
     rows.push(controls(buttons));
+    let rows = said_words(f.notice).into_iter().chain(rows).collect();
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
 

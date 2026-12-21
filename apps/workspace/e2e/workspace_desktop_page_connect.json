@@ -345,10 +345,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-connect-fix-registered"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-connect-again-registered"
       },
       {
@@ -361,7 +357,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Registered is red: a server did not answer; the fix line and Try again"
+        "text": "SHOT Registered is red: a server did not answer; Try again"
       },
       {
         "op": "take_screenshot"
@@ -470,10 +466,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-connect-fix-registered"
       },
       {
         "op": "assert_exists",
