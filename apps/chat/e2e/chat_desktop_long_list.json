@@ -691,11 +691,40 @@
         "equals": true
       },
       {
+        "op": "print_response"
+      },
+      {
         "op": "print",
         "text": "SHOT Back at the end"
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "mouse_move",
+        "x": 600,
+        "y": 655
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.hovered",
+        "equals": "I can take the second half."
       }
     ]
   }

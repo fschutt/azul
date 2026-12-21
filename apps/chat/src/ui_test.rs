@@ -212,6 +212,7 @@ fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
         app.logs.get_mut(&home).expect("the home").apply(&record);
         crate::engine::take_places(app, &home);
     };
+    app.notice.clear();
     taken_away(&mut app, &empty);
     assert!(app.index.find(&empty).is_none(), "nothing was said in it");
     assert_eq!((app.current.as_deref(), app.notice.as_str()), (Some(seeds.as_str()), ""));

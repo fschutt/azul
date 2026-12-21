@@ -1133,6 +1133,10 @@ extern "C" fn on_scroll(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
         None => None,
     };
     if let Some((id, how)) = id {
+        // the messages move under the pointer: the tools of the one it was on go with it
+        if let Some(mut s) = data.downcast_mut::<ChatApp>() {
+            crate::tool_bar::hide(&mut s, &mut info.callback_info);
+        }
         let node = info.callback_info.get_node_id_by_id_attribute(ROOT, id);
         if node.into_raw() != 0 {
             info.callback_info.scroll_node_into_view(DomNodeId { dom: ROOT, node }, how.with_instant());

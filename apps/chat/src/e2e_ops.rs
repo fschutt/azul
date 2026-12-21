@@ -124,7 +124,7 @@ static OPS: [Op; 10] = [
     Op {
         name: STATE,
         summary: "what the window holds: the conversation, the list, the thread, the composer",
-        description: "Answers one JSON object: spaces, team, current, kind, listed, built, first, at_end, filled, unread, reading \
+        description: "Answers one JSON object: spaces, team, current, kind, listed, built, first, at_end, filled, hovered, unread, reading \
                       (conversation, new, join, members, report or storage), thread, thread_answers, over, side, pinned, editing, \
                       quoting, recording, mic, sound, draft, query, channels, notice, settings, backup_waiting, backup, live, peers, \
                       here, writes, frame_us, layout_us, phone. A scenario reads one with assert_response and a path such as result.reading.",
@@ -196,6 +196,7 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
         first: s.win.first,
         at_end: s.at_end,
         filled: true,
+        hovered: text_of_message(&s.hover.as_ref().map(|h| h.id.clone())),
         unread: facts.unread(),
         reading: match &s.reading {
             Reading::Conversation => "conversation",
