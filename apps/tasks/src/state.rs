@@ -7,7 +7,11 @@
 //! `AZTASKS_DELETED <task>`, `AZTASKS_MOVED <task> <list>`, `AZTASKS_SELECTED <task>`,
 //! `AZTASKS_VIEW <view>`, `AZTASKS_LIST <list> <name>` (a new list).
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use azul::widgets::{FormFactor, ListSelection, SidebarState};
 use azul_appkit::follow::{Follow, ListScroll};
@@ -206,6 +210,9 @@ pub struct Tasks {
     // ---- reminders
     /// Tasks reminding now (ids), shown in the banner.
     pub banners: Vec<String>,
+    /// The snoozed tasks' own reminders, by id: until when it is snoozed, and the reminder that is
+    /// put back when the task is completed (a repeating task's next occurrence takes it).
+    pub snoozed: BTreeMap<String, (NaiveDateTime, Option<model::Reminder>)>,
     /// `PlatformCapability::notifications()`: available, and the backend or why not.
     pub os_notifications: (bool, String),
     // ---- feedback
@@ -332,6 +339,7 @@ impl Tasks {
             editing_list: None,
             confirm: None,
             banners: Vec::new(),
+            snoozed: BTreeMap::new(),
             os_notifications: (false, String::new()),
             notice: String::new(),
             undo: None,
@@ -733,6 +741,9 @@ impl Tasks {
                         }
                     }
                     self.tasks[i].reminded = None;
+                    if effect != E::Flag {
+                        reanchor(&mut self.tasks[i]);
+                    }
                     self.save_task(i);
                 }
             }
@@ -762,7 +773,26 @@ impl Tasks {
         }
     }
 
+    /// Whether something is on its way to the drive: queued writes, or files being copied or moved
+    /// (attachments). A close waits for it.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        !self.queue.is_idle() || self.files.running > 0
+    }
+
     // ==== Drafts ====
+
+    /// Keeps the notes as typed so far (the tick calls it): a crash or a phone that ends the app
+    /// loses a few seconds, not the text. The title waits for Enter or the blur: Escape takes it back.
+    pub fn keep_typed_notes(&mut self) {
+        let Some(i) = self.index_of(&self.drafts.task) else {
+            return;
+        };
+        if self.tasks[i].notes != self.drafts.notes {
+            self.tasks[i].notes = self.drafts.notes.clone();
+            self.save_task(i);
+        }
+    }
 
     /// Writes the name and group typed in the list settings into their list.
     pub fn commit_list_drafts(&mut self) {
@@ -884,6 +914,24 @@ impl Tasks {
         i
     }
 
+    /// Task `id` reminds again ten minutes after `now`.
+    pub fn snooze(&mut self, id: &str, now: NaiveDateTime) {
+        let Some(i) = self.index_of(id) else {
+            return;
+        };
+        let until = now + chrono::Duration::minutes(10);
+        let own = match self.snoozed.get(id) {
+            // Snoozed once more: its own reminder is the one from before the first time.
+            Some((at, own)) if self.tasks[i].reminder == Some(model::Reminder::At(*at)) => *own,
+            _ => self.tasks[i].reminder,
+        };
+        self.snoozed.insert(id.to_string(), (until, own));
+        self.tasks[i].reminder = Some(model::Reminder::At(until));
+        self.tasks[i].reminded = None;
+        self.banners.retain(|b| b != id);
+        self.save_task(i);
+    }
+
     /// Completes task `i` (or opens it again). A repeating task leaves its next occurrence
     /// behind as a new task, which takes the rule; the completed one keeps none, so opening
     /// it again does not make a second one. Returns the new task's index.
@@ -896,6 +944,12 @@ impl Tasks {
             println!("AZTASKS_REOPENED {}", self.tasks[i].id);
             self.save_task(i);
             return None;
+        }
+        // The snooze is over: the next occurrence reminds as this one was meant to.
+        if let Some((until, own)) = self.snoozed.remove(&self.tasks[i].id) {
+            if self.tasks[i].reminder == Some(model::Reminder::At(until)) {
+                self.tasks[i].reminder = own;
+            }
         }
         // The task store's completion (shared with the To-Do bars): a repeating task hands its
         // rule to the next occurrence.
@@ -1195,8 +1249,19 @@ impl Tasks {
     /// Takes in what the files said; an empty folder gets a first list named `first_list` ("Tasks" in
     /// the window's language), or the sample when `--sample` asked for it.
     pub fn take_loaded(&mut self, loaded: store::Loaded, now: NaiveDateTime, first_list: &str) {
-        self.lists = loaded.lists;
-        self.tasks = loaded.tasks;
+        // What was added before the files were read stays (it is queued already).
+        let early_lists = std::mem::replace(&mut self.lists, loaded.lists);
+        for l in early_lists {
+            if self.list_index(&l.id).is_none() {
+                self.lists.push(l);
+            }
+        }
+        let early_tasks = std::mem::replace(&mut self.tasks, loaded.tasks);
+        for t in early_tasks {
+            if self.index_of(&t.id).is_none() {
+                self.tasks.push(t);
+            }
+        }
         if let Some(s) = loaded.settings {
             self.settings = s;
         }
@@ -1241,6 +1306,10 @@ impl Tasks {
 #[cfg(test)]
 #[path = "state_follow_test.rs"]
 mod state_follow_test;
+
+#[cfg(test)]
+#[path = "state_keep_test.rs"]
+mod state_keep_test;
 
 #[cfg(test)]
 #[path = "state_import_test.rs"]

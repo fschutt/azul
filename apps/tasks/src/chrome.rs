@@ -19,6 +19,7 @@ use azul::{
     widgets::{AlertKind, ButtonType, DropDown, InfoBar, SidebarState, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask},
 };
 use azul_appkit::{
+    args::{ModePref, Theme},
     form::after_choice,
     l10n::{label, t, t_args, Arg},
     ribbon::RibbonCommand,
@@ -471,7 +472,7 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
         Command::Close => {
             s.commit_drafts();
             let failures = s.queue.failures().len();
-            match s.close_hold.request(!s.queue.is_idle(), failures) {
+            match s.close_hold.request(s.is_busy(), failures) {
                 store::MainClose::Close => info.close_window(),
                 // the last write's answer closes the window (`jobs.rs`)
                 store::MainClose::Wait => jobs::pump(info, app, s),
@@ -497,12 +498,34 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             s.settings.sort = mode;
             s.save_settings();
         }
-        Command::ThemeFlat => info.set_theme("flat"),
-        Command::ThemeFlora => info.set_theme("flora"),
-        Command::ModeLight => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light)),
-        Command::ModeDark => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark)),
-        Command::ModeSystem => info.set_mode(OptionDarkLightMode::None),
+        Command::ThemeFlat => keep_theme(info, s, Theme::Flat),
+        Command::ThemeFlora => keep_theme(info, s, Theme::Flora),
+        Command::ModeLight => {
+            info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light));
+            keep_mode(s, ModePref::Light);
+        }
+        Command::ModeDark => {
+            info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark));
+            keep_mode(s, ModePref::Dark);
+        }
+        Command::ModeSystem => {
+            info.set_mode(OptionDarkLightMode::None);
+            keep_mode(s, ModePref::System);
+        }
     }
+}
+
+/// The theme now and for the next start, as the settings page does it.
+fn keep_theme(info: &mut CallbackInfo, s: &mut Tasks, theme: Theme) {
+    info.set_theme(theme.name());
+    s.appearance.theme = theme;
+    s.save_appearance();
+}
+
+/// The mode for the next start.
+fn keep_mode(s: &mut Tasks, mode: ModePref) {
+    s.appearance.mode = mode;
+    s.save_appearance();
 }
 
 /// What a ribbon button or a menu row carries.

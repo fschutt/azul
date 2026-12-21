@@ -342,7 +342,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
     }
     pump(&mut info, &handle, s);
     let failures = s.queue.failures().len();
-    match s.close_hold.landed(!s.queue.is_idle(), failures) {
+    match s.close_hold.landed(s.is_busy(), failures) {
         Some(store::MainClose::Close) => {
             println!("AZTASKS_CLOSED_AFTER_WRITES");
             info.close_window();

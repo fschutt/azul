@@ -94,7 +94,6 @@ use azul_storage::{Drive, LocalDrive};
 use crate::{
     args::{Args, Screen},
     chrome::Command,
-    model::Reminder,
     state::{Page, Tasks},
     views::{Smart, View},
 };
@@ -188,7 +187,7 @@ extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Up
     let s = &mut *guard;
     s.commit_drafts();
     let failures = s.queue.failures().len();
-    match s.close_hold.request(!s.queue.is_idle(), failures) {
+    match s.close_hold.request(s.is_busy(), failures) {
         store::MainClose::Close => Update::DoNothing,
         store::MainClose::Wait => {
             println!("AZTASKS_CLOSE_WAITS {}", s.queue.pending() + s.queue.in_flight());
@@ -427,10 +426,7 @@ extern "C" fn on_notification(mut data: RefAny, mut info: CallbackInfo) -> Updat
                 }
             }
             "action" if action == "snooze" => {
-                s.tasks[i].reminder = Some(Reminder::At(state::now() + chrono::Duration::minutes(10)));
-                s.tasks[i].reminded = None;
-                s.banners.retain(|b| *b != id);
-                s.save_task(i);
+                s.snooze(&id, state::now());
             }
             "failed" => {
                 s.os_notifications.1 = reason.clone();
@@ -457,6 +453,7 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         s.clock = now;
         refresh = true;
     }
+    s.keep_typed_notes();
     jobs::pump(&mut info.callback_info, &app, s);
     if refresh {
         TimerCallbackReturn::continue_and_refresh_dom()

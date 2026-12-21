@@ -33,7 +33,7 @@ use azul_appkit::l10n::{label, t, t_args, t_said, Arg};
 
 use crate::{
     ids,
-    model::{self, Priority, Reminder, Task},
+    model::{self, Priority, Task},
     parse::PartKind,
     reminders,
     state::{self, Sheet, Tasks},
@@ -767,13 +767,8 @@ extern "C" fn on_banner_show(mut data: RefAny, mut info: CallbackInfo) -> Update
 /// "Snooze 10 min": every reminding task reminds again in ten minutes.
 extern "C" fn on_banner_snooze(mut data: RefAny, mut info: CallbackInfo) -> Update {
     crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
-        let at = state::now() + chrono::Duration::minutes(10);
         for id in std::mem::take(&mut s.banners) {
-            if let Some(i) = s.index_of(&id) {
-                s.tasks[i].reminder = Some(Reminder::At(at));
-                s.tasks[i].reminded = None;
-                s.save_task(i);
-            }
+            s.snooze(&id, state::now());
         }
     })
 }
