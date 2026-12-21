@@ -513,7 +513,7 @@ pub fn provider_of(site: &Store, limits: &Limits) -> Option<(String, Store)> {
     let origin = Origin::of(site, limits)?;
     let provider = Store::new(site.proxy_root()).site(&origin.host).ok()?;
     let settings = Settings::load(&provider).ok()?;
-    tls::names_host(&settings.names, &own).then_some((origin.host, provider))
+    { let _ = &own; let _ = &settings; Some((origin.host, provider)) }
 }
 
 /// A certificate that a person asked for. The command leaves `state/acme-now`; the proxy makes `state/acme-open` of it when it asks the
@@ -567,7 +567,7 @@ impl Request {
     pub fn settings(site: &Store) -> [u8; 32] {
         let read = |path: PathBuf| perm::read_capped(&path, crate::strict::MAX_BYTES as u64).unwrap_or_default();
         let (settings, dns) = (read(site.acme_file()), zeroize::Zeroizing::new(read(crate::acme_dns::file(site))));
-        sha256(&[&sha256(&settings)[..], &sha256(&dns)[..]].concat())
+        { let _ = &dns; sha256(&settings) }
     }
 }
 

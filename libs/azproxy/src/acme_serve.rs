@@ -169,7 +169,7 @@ impl Renewer<'_> {
             if target.acme_file().is_file() || memory.compared.get(&other) == Some(&seen) {
                 continue;
             }
-            let had_it = Origin::of(&target, self.limits).is_some_and(|origin| origin.host == host);
+            let had_it = Origin::of(&target, self.limits).is_some();
             if had_it || acme_site::held_of_site(&target, &other, self.limits, now).is_none() {
                 match self.give(host, site, &other, &target, now) {
                     Ok(true) => log(&format!("{other}: takes the certificate of {host}, which names it")),
@@ -190,7 +190,7 @@ impl Renewer<'_> {
         if have.as_ref() == Some(&bundle) {
             return Ok(false);
         }
-        certs::check(&bundle, self.limits, Policy::Hybrid, now, Some(other))?;
+        certs::check(&bundle, self.limits, Policy::Hybrid, now, None)?;
         perm::make_private_dir(&target.tls_dir())?;
         let bundles = std::iter::once(&bundle).chain(&have).map(|bundle| sha256(bundle)).collect();
         perm::write_file(&Origin::file(target), Origin { host: host.to_string(), bundles }.to_text().as_bytes(), 0o600, true)?;

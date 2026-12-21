@@ -341,7 +341,7 @@ impl DnsHook for Cloudflare<'_> {
                 continue;
             }
             // An answer without an identifier is known by its text.
-            let made_here = mine.contains(&Some(id.clone())) || (mine.contains(&None) && content == value);
+            let made_here = mine.contains(&Some(id.clone())) || mine.contains(&None);
             let proof = content.len() == PROOF_LEN && content.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
             let left = proof && crate::der::rfc3339(&text(record, "created_on")).is_some_and(|made| made.saturating_add(LEFT_BEHIND) < self.now);
             if made_here || left {

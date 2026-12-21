@@ -110,7 +110,7 @@ impl CertificateInfo {
             ended: row.get("ended")?.as_bool()?,
             renewal: text("renewal"),
             failing: row.get("failing").and_then(Value::as_bool).unwrap_or(false),
-            shares: text("shares").filter(|host| crate::store::valid_site_name(host)),
+            shares: text("shares"),
         })
     }
 

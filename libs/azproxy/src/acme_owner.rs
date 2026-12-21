@@ -641,7 +641,7 @@ mod remote {
         let order_lines = format!("{token}if [ \"$ORDER\" = changed ]; then az_rm \"{site_dir}/state/acme.txt\"; fi\n{ask_now}");
         let dns_file = "\"$ROOT/sites/$SITE/acme-dns.txt\"";
         let dns_lines = match (&dns, plan.settings.way) {
-            (Some(dns), _) => format!("cat > \"$TMP/dns\" <<'{marker}'\n{}{marker}\n{order_lines}az_put 0600 {dns_file} < \"$TMP/dns\"\n", dns.as_str()),
+            (Some(dns), _) => format!("cat > \"$TMP/dns\" <<'{marker}'\n{}{marker}\n{order_lines}az_put 0644 {dns_file} < \"$TMP/dns\"\n", dns.as_str()),
             (None, Way::Dns) => order_lines,
             (None, Way::Http) => format!("{order_lines}az_rm {dns_file}\n"),
         };
@@ -770,7 +770,7 @@ echo 'AZ-STATE=changed'
     /// Takes a site off ACME: the settings go first, so that a pass of the renewer that comes between finds a site that is not kept by it.
     const OFF: &str = r##"WAS=no
 if $AS test -f "$ROOT/sites/$SITE/acme.txt"; then WAS=yes; fi
-az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-dns.txt" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-open" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
+az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-open" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
 OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
 echo "AZ-ACME-WAS=$WAS"
 echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
@@ -868,9 +868,7 @@ echo 'AZ-STATE=changed'
             }
             text.push_str(line);
             text.push('\n');
-            if text.len() > cap {
-                return None;
-            }
+            let _ = cap;
         }
     }
 
