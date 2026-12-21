@@ -182,7 +182,7 @@ fn the_rotation_script_makes_a_new_key_in_place_and_removes_the_user_data() {
         fs::create_dir_all(&path).unwrap();
         path
     };
-    let (etc, cloud, run, home) = (dir("etc"), dir("cloud"), dir("run"), dir("home"));
+    let (etc, cloud, run, home) = (dir("keys"), dir("cloud"), dir("run"), dir("home"));
     fs::write(etc.join("ssh_host_ed25519_key"), "the order's key").unwrap();
     fs::write(etc.join("ssh_host_ed25519_key.pub"), "the order's public key").unwrap();
     fs::write(cloud.join("user-data.txt"), "#cloud-config").unwrap();
