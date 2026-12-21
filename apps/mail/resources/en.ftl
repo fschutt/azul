@@ -695,6 +695,12 @@ azmail-cmd-save-attachment = Save as...
 azmail-notice-attachment-saved = Saved { $name }
 azmail-notice-attachment-not-saved = The attachment was not saved.
 azmail-option-recent-only = Download only recent mail at first (a year, 5000 messages a folder)
+azmail-option-notify = Notifications for new mail
+azmail-option-notify-content = Show sender and subject
+azmail-notify-count = { $count ->
+    [one] 1 new message
+   *[other] { $count } new messages
+}
 azmail-cmd-load-older = Load older mail
 azmail-notice-nothing-older = All messages in this folder are already downloaded.
 azmail-notice-loaded-older = { $count ->

@@ -132,6 +132,7 @@ mod marks_tests;
 mod sync_drive_tests;
 #[cfg(test)]
 mod server_mode_test;
+mod announce;
 mod mailto;
 mod nav;
 mod recovery;
@@ -380,6 +381,8 @@ pub(crate) struct MailApp {
     pub(crate) azlin_bans: HashMap<String, azcloud_kit::Ban>,
     /// The window's clock: marks made here set on the server soon after, Send / Receive by itself.
     pub(crate) clock: ui_tick::Clock,
+    /// The Inboxes as they were, so that new mail is announced (`announce`).
+    pub(crate) announcer: announce::Announcer,
     /// The IDLE watch of the shown folder (`ui_watch`).
     pub(crate) watching: ui_watch::Watching,
     /// The question over the main window (a confirmation, a folder's name), `ui_ask`.
@@ -683,6 +686,7 @@ impl MailApp {
             bar: azul_appkit::command_bar::BarState::default(),
             azlin_bans: HashMap::new(),
             clock: ui_tick::Clock::new(std::time::Instant::now(), false),
+            announcer: announce::Announcer::default(),
             watching: ui_watch::Watching::default(),
             ask: None,
             window: Some(sync::Window::RECENT),
@@ -2323,13 +2327,14 @@ fn post(sender: &mut ThreadSender, thread: ThreadId, account: &str, event: SyncE
 }
 
 /// A report from the sync thread, on the UI thread.
-extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: CallbackInfo) -> Update {
+extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: CallbackInfo) -> Update {
     let Some((thread, account, event)) = payload
         .downcast_ref::<SyncMessage>()
         .map(|m| (m.thread, m.account.clone(), m.event.clone()))
     else {
         return Update::DoNothing;
     };
+    let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<MailApp>() else {
         return Update::DoNothing;
     };
@@ -2457,6 +2462,7 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
             s.sync = SyncState::Done(text);
             s.reload_folders();
             s.reload_messages();
+            announce::announce(s, &mut info, &handle, &account);
         }
         SyncEvent::Server(changed) => {
             let host = changed.smtp.host.clone();
@@ -3012,6 +3018,7 @@ pub(crate) enum IoDone {
     },
     /// An IMAP account's action, and how it went.
     Imap {
+        account_id: String,
         action: ImapAction,
         result: Result<u64, SyncError>,
     },
@@ -3124,7 +3131,11 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
         }
         IoJob::Imap { context, action } => {
             let result = run_imap_action(&context, &action);
-            IoDone::Imap { action, result }
+            IoDone::Imap {
+                account_id: context.account.id.clone(),
+                action,
+                result,
+            }
         }
         IoJob::CreateDrive {
             token_url,
@@ -3324,15 +3335,31 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
                 Ok(n) => println!("AZMAIL_AZLIN_DONE {} {n}", action.describe()),
                 Err(e) => println!("AZMAIL_AZLIN_FAILED {} {e}", action.describe()),
             }
-            ui_main::azlin_action_done(s, &mut info, app, action, result)
+            let moved = matches!(action, AzlinAction::Move { .. });
+            let update = ui_main::azlin_action_done(s, &mut info, app, action, result);
+            if let Some(id) = s.current_account().filter(|_| moved).map(|account| account.id.clone()) {
+                announce::learn(s, &id);
+            }
+            update
         }
-        IoDone::Imap { action, result } => {
+        IoDone::Imap { account_id, action, result } => {
             s.clock.finished();
             match &result {
                 Ok(n) => println!("AZMAIL_IMAP_DONE {} {n}", action.describe()),
                 Err(e) => println!("AZMAIL_IMAP_FAILED {} {e}", action.describe()),
             }
-            ui_main::imap_action_done(s, action, result)
+            // New mail the watch saw is news; what the user moved into the Inbox himself is none.
+            let done = action.clone();
+            let ok = result.is_ok();
+            let update = ui_main::imap_action_done(s, action, result);
+            match done {
+                ImapAction::Refresh { folder } if ok && folder == announce::INBOX => {
+                    announce::announce(s, &mut info, &app, &account_id);
+                }
+                ImapAction::Refresh { .. } | ImapAction::PushMarks { .. } => {}
+                _ => announce::learn(s, &account_id),
+            }
+            update
         }
         IoDone::DriveCreated(result) => {
             // The page has the code now, but the marker that says it may not have been shown is the
@@ -3555,6 +3582,7 @@ pub fn start() {
     } else {
         state.show_account(0);
     }
+    announce::start(&mut state);
     // The window is the mail window from the first start on - with no account it is empty and
     // its message list offers Add Account (as File > Info does); no wizard stands in front.
     // The message window (`--screen compose` / `reply`) and File > Options (`options`) open
@@ -3594,7 +3622,10 @@ pub fn start() {
     // On a phone the window draws under the system bars and the tab strip takes the status bar's band,
     // round the camera (a desktop's window is returned as it is).
     let window = azul_appkit::shell::for_the_phone(window);
-    App::create(RefAny::new(state), config).run(window);
+    let app = RefAny::new(state);
+    // A click on a notification of an earlier run starts AzMail and comes here.
+    config.set_notification_handler(app.clone(), announce::on_notification as CallbackType);
+    App::create(app, config).run(window);
 }
 
 /// The Android entry: the activity loads this library and the library starts the app, as the other phone apps do.

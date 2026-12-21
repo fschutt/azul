@@ -60,6 +60,14 @@ play = "COMMUNICATION"   # new: the Google Play category
 microsoft = "Productivity"   # new: the Microsoft Store category
 freedesktop = ["Network", "Email"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
+[[permission]]
+kind = "notifications"
+used = true
+used_in = "apps/mail/src/announce.rs"   # from code: the first use in the sources
+declared_today = ["android"]   # from code: the Android template declares it
+# effect: POST_NOTIFICATIONS
+purpose = { en = "New mail appears as a notification.", de = "Neue E-Mails erscheinen als Benachrichtigung." }   # new
+
 [links]   # from code: scripts/demo_apps.toml [app.links]
 schemes = ["mailto"]
 

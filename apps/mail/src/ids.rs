@@ -73,6 +73,11 @@ pub const OPTION_NAVIGATION_PANE: AzString =
 pub const OPTION_NEWEST_FIRST: AzString = AzString::from_const_str("__azmail_option_newest_first");
 pub const OPTION_PLAIN_TEXT: AzString = AzString::from_const_str("__azmail_option_plain_text");
 pub const OPTION_RECENT_ONLY: AzString = AzString::from_const_str("__azmail_option_recent_only");
+pub const OPTION_NOTIFY_CONTENT: AzString = AzString::from_const_str("__azmail_option_notify_content");
+/// The switch of the n-th account's notifications.
+pub fn option_notify(index: usize) -> AzString {
+    AzString::from(format!("__azmail_option_notify_{index}"))
+}
 pub const OPTION_THREADS: AzString = AzString::from_const_str("__azmail_option_threads");
 pub const OPTION_ISP_DATABASE: AzString = AzString::from_const_str("__azmail_option_isp_database");
 /// Options > Mail: the drop-down of the methods of moving mail.

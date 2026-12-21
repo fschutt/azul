@@ -695,6 +695,12 @@ azmail-cmd-save-attachment = Speichern unter...
 azmail-notice-attachment-saved = „{ $name }“ gespeichert
 azmail-notice-attachment-not-saved = Der Anhang wurde nicht gespeichert.
 azmail-option-recent-only = Zuerst nur neuere Post laden (ein Jahr, 5000 Nachrichten je Ordner)
+azmail-option-notify = Benachrichtigungen bei neuer Post
+azmail-option-notify-content = Absender und Betreff anzeigen
+azmail-notify-count = { $count ->
+    [one] 1 neue Nachricht
+   *[other] { $count } neue Nachrichten
+}
 azmail-cmd-load-older = Ältere Post laden
 azmail-notice-nothing-older = Alle Nachrichten dieses Ordners sind bereits heruntergeladen.
 azmail-notice-loaded-older = { $count ->
