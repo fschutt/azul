@@ -180,7 +180,7 @@ extern "C" fn table_render(
     let rows: Vec<Dom> = tdata.visible_rows.iter().map(|r| {
         Dom::create_div()
             .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(r.text.clone()))
-            .with_css(&format!("height: {}px;", tdata.row_height))
+            .with_css(format!("height: {}px;", tdata.row_height))
     }).collect();
     let dom = Dom::create_div().with_children(rows);
 
