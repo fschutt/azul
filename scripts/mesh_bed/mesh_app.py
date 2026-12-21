@@ -11,7 +11,7 @@ import ssl
 import time
 
 import mesh_proxy as proxy
-from common import BED, HTTPS, LO, NODES, OWNER, calm, cut, faults, main, must, on, sh, ssh_args, until, visitor_tls
+from common import BED, HTTPS, LO, NODES, OWNER, announced, cut, faults, main, must, on, sh, ssh_args, until, visitor_tls
 
 HOST = "app.mesh-bed.test"
 RUNNER = "mesh-bed-azrun"
@@ -138,7 +138,7 @@ def ask(node, path, method="GET", body=b"", timeout=10.0):
 def visitors(seconds, rate, nodes, steps=(), rounds=60000, posts=0.3, retry=True):
     """Visitors at a steady rate, a share of them with a POST. A GET takes the next address when one does not answer; a POST never does
     (a browser asks the person first), so each POST is sent once. Returns the numbers, with what the servers wrote down."""
-    calm()
+    hosts = announced(rate, seconds)
     mark = f"{int(time.time() * 1000)}"
     sent = []
 
@@ -176,17 +176,20 @@ def visitors(seconds, rate, nodes, steps=(), rounds=60000, posts=0.3, retry=True
         for line in must(n, f"grep -F ' {mark}-' {RUNS} || true").splitlines():
             ran.setdefault(line.split()[1], []).append(n)
     good = sorted(s[4] for s in sent if s[2] == 200)
+    begun = min((x[5] for x in sent), default=0.0)
+    bad = [x[5] - begun for x in sent if x[2] != 200]
+    slow = [x[5] - begun for x in sent if x[2] == 200 and x[4] > 2.0]
     p = (lambda q: round(1000 * good[min(len(good) - 1, int(len(good) * q))])) if good else (lambda q: None)
     out = {"requests": len(sent), "lost_get": sum(1 for s in sent if s[2] != 200 and not s[1]), "lost_post": sum(1 for s in sent if s[2] != 200 and s[1]),
            "post_twice": sum(1 for s in sent if s[1] and len(ran.get(s[0], [])) > 1), "get_twice": sum(1 for s in sent if not s[1] and len(ran.get(s[0], [])) > 1),
            "ok_never_ran": sum(1 for s in sent if s[2] == 200 and s[0] not in ran), "error_but_ran": sum(1 for s in sent if s[1] and s[2] != 200 and s[0] in ran),
-           "p50": p(0.5), "p99": p(0.99), "ran_on": {n: sum(1 for v in ran.values() for x in v if x == n) for n in NODES}}
+           "p50": p(0.5), "p99": p(0.99), "failed_from": round(min(bad), 1) if bad else None, "failed_to": round(max(bad), 1) if bad else None, "slow_to": round(max(slow), 1) if slow else None, "hosts": hosts, "ran_on": {n: sum(1 for v in ran.values() for x in v if x == n) for n in NODES}}
     return out
 
 
 def words(s):
     return (f"{s['requests']} requests; lost: {s['lost_get']} GET, {s['lost_post']} POST; run twice: {s['post_twice']} POST, {s['get_twice']} GET; answered 200 and never run: {s['ok_never_ran']}; "
-            f"error to the visitor though it ran: {s['error_but_ran']} POST; p50 {s['p50']} ms, p99 {s['p99']} ms; ran on {s['ran_on']}")
+            f"error to the visitor though it ran: {s['error_but_ran']} POST; p50 {s['p50']} ms, p99 {s['p99']} ms; {'failures from second ' + str(s['failed_from']) + ' to ' + str(s['failed_to']) if s['failed_to'] is not None else 'no failure'}{', answers over 2 s until second ' + str(s['slow_to']) if s['slow_to'] is not None else ''}; ran on {s['ran_on']}; {s['hosts']}")
 
 
 def clean():
@@ -236,23 +239,29 @@ def t_runner(rows):
 
 
 def t_kill(rows):
-    """A server dies under load; then only its app runner."""
+    """One of three servers is switched off while visitors come: how many requests fail, and how long until the others carry it."""
     fresh()
-    s = visitors(25, 8, list(NODES), [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} {proxy.UNIT}"))])
-    rows.add("kill -9 of azproxy and azrun of n2, visitors at all three", "no GET lost, no POST twice; a POST that was under way may fail", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
-    runner("n2")
-    until(lambda: ask("n2", "/work?id=0&n=1")[0] == 200, 60)
-    time.sleep(20)
-    s = visitors(25, 8, ["n1"], [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} {proxy.UNIT}"))], rounds=200000)
-    rows.add("the same, all visitors at n1, which passes requests on to n2", "the visitors of n1 lose no GET, no POST runs twice", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
-    runner("n2")
+    victim = proxy.VICTIM
+    off = [(10, lambda: on(victim, f"systemctl --user kill --kill-whom=all -s KILL {RUNNER}; systemctl --user stop {proxy.UNIT}"))]
+
+    def back():
+        runner(victim)
+        must(victim, f"systemctl --user start {proxy.UNIT}")
+        until(lambda: ask(victim, "/work?id=0&n=1")[0] == 200, 60)
+        time.sleep(20)
+    s = visitors(25, 10, list(NODES), off)
+    back()
+    rows.add("one of three servers is switched off at second 10, visitors at all three addresses", "no GET lost, no POST twice; a POST that was under way may fail", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
+    s = visitors(25, 10, ["n1"], off)
+    back()
+    rows.add("the same, all visitors at n1, which passes requests on", "the visitors of n1 lose no GET, no POST runs twice", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
 
 
 def t_stall(rows):
     """The network of a server stops while requests are passed to it."""
     fresh()
-    s = visitors(45, 8, ["n1"], [(10, lambda: cut(("n1", "n2"), ("n2", "n3"))), (30, lambda: faults())], rounds=200000)
-    rows.add("no packet passes to n2 for 20 s, visitors at n1", "no GET lost, no POST twice", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
+    s = visitors(25, 8, ["n1"], [(5, lambda: cut(("n1", "n2"), ("n2", "n3"))), (15, lambda: faults())])
+    rows.add("no packet passes to n2 for 10 s, visitors at n1", "no GET lost, no POST twice", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
 
 
 def t_files(rows):

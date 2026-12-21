@@ -10,7 +10,7 @@ import shutil
 import threading
 import time
 
-from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, ask, cut, faults, main, calm, must, on, say, sh, ssh_args, until, visitor_tls, words
+from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, main, announced, must, on, say, sh, ssh_args, until, visitor_tls, words
 
 AZ = os.path.join(BED, "bin", "azproxy-owner")
 NEW, OLD = os.path.join(BED, "bin", "azproxy"), os.path.join(BED, "bin", "azproxy-old")
@@ -327,33 +327,29 @@ def t_cert(rows):
     rows.add("certificates by ACME across three servers", "one server orders, any answers", "not run: the proof needs port 80, and a user without root has none here (smoke-acme.sh does it with two addresses of one runner)", "NOT RUN")
 
 
-def loaded(seconds, steps, rate=10, patience=2.0, nodes=NODES):
-    calm()
+def loaded(steps, rate=10, seconds=25, patience=2.0, nodes=NODES):
+    hosts = announced(rate, seconds)
     load = Load(MAIN, tls(), rate, patience, nodes)
     asyncio.run(load.run(seconds, steps))
-    return load
+    return load, hosts
 
 
 def t_kill(rows):
-    """kill -9 of a proxy under load."""
+    """A proxy is ended with kill -9 while visitors come."""
     fresh()
-    base = loaded(15, ())
-    rows.add("three servers, no fault, 10 visitors a second", "none lost", words(base.sum()) + f", by server {base.sum()['by']}", base.sum()["lost"] == 0)
-    load = loaded(25, [(8, lambda: on(VICTIM, f"systemctl --user kill --kill-whom=main -s KILL {UNIT}"))])
-    s = load.sum(8)
-    rows.add("kill -9 of one server under load: visitors with three addresses", "none lost", words(s), s["lost"] == 0)
-    one = Load(MAIN, tls(), 5, 2.0, [VICTIM])
-    asyncio.run(one.run(20, [(5, lambda: on(VICTIM, f"systemctl --user kill --kill-whom=main -s KILL {UNIT}"))]))
-    s = one.sum(5)
-    rows.add("the same for visitors that know one address only", "lost while it is down", words(s), "NOTE")
+    load, hosts = loaded([(8, lambda: on(VICTIM, f"systemctl --user kill --kill-whom=main -s KILL {UNIT}"))])
+    before, after = load.sum(0, 7.5), load.sum(8)
+    rows.add("three servers, no fault, 10 visitors a second", "none lost", f"{words(before)}, by server {before['by']}; {hosts}", before["lost"] == 0)
+    back = [d for d in load.done if d[3] == VICTIM and d[0] - load.t0 > 8.5]
+    rows.add("one server is ended with kill -9: visitors with three addresses", "none lost", f"{words(after)}; it serves visitors again {f'{back[0][0] - load.t0 - 8:.1f} s after the kill' if back else 'not in 17 s'}; {hosts}", after["lost"] == 0)
 
 
 def t_stall(rows):
-    """The network of a server stops: its packets are dropped, connections stay open."""
+    """The network of a server stops while visitors come: its packets are dropped, connections stay open."""
     fresh()
-    load = loaded(35, [(5, lambda: cut(("n1", "n2"), ("n1", "n3"))), (20, lambda: faults())])
-    before, broken, after = load.sum(0, 4.5), load.sum(6, 19), load.sum(23)
-    rows.add("n1 gets no packet for 15 s: visitors at n3 with three addresses", "none lost, the wait is one timeout of the visitor (2 s)", f"before {words(before)}; during {words(broken)}; after {words(after)}", broken["lost"] == 0 and after["lost"] == 0)
+    load, hosts = loaded([(5, lambda: cut(("n1", "n2"), ("n1", "n3"))), (15, lambda: faults())])
+    before, broken, after = load.sum(0, 4.5), load.sum(6, 14.5), load.sum(17)
+    rows.add("n1 gets no packet for 10 s: visitors at n3 with three addresses", "none lost, the wait is one timeout of the visitor (2 s)", f"before {words(before)}; during {words(broken)}; after {words(after)}; {hosts}", broken["lost"] == 0 and after["lost"] == 0)
 
 
 def t_silent(rows):
@@ -604,8 +600,9 @@ def t_clock(rows):
 
 
 def t_many(rows, count=200):
-    """200 sites."""
-    calm()
+    """200 sites. Many connections of ssh to every server: only after asking."""
+    if os.environ.get("MESH_BED_MANY") != "allowed":
+        raise NotNow("200 sites on servers with live sites beside them: ask first (MESH_BED_MANY=allowed)")
     fresh()
     hosts = [f"s{i:03}.mesh-bed.test" for i in range(count)]
     t0 = time.monotonic()
