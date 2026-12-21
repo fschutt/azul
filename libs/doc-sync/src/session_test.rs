@@ -378,3 +378,46 @@ fn a_log_that_leaves_a_line_out_is_not_read_on() {
     assert_eq!(w.sites[0].session.replica.fold(&entry, &members), Err(Stop::Order));
     assert_eq!(text(w.replica(0)), "hello");
 }
+
+#[test]
+fn a_comment_on_ones_own_new_words_stays_on_them_when_they_are_done_again() {
+    let mut w = World::new(24, 3);
+    w.set_pace(Pace { snapshot_every: 4, keep: 1_000, ..Pace::default() });
+    write(&mut w, 0, 0, "old words");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    w.shared.borrow_mut().island[2] = 7;
+    write(&mut w, 2, 4, "NEW ");
+    let now = w.now(2);
+    let on = crate::On::Text { place: body(), from: 4, to: 7 };
+    w.sites[2].session.replica.edit(now, false, |e| e.comment(&on, "good?")).expect("a comment");
+    for k in 0..12 {
+        write(&mut w, k % 2, 0, "more ");
+        rounds(&mut w, &[2], 2, 86_400_000);
+    }
+    let me = w.replica(2).me();
+    w.settle();
+    w.check();
+    assert_ne!(w.replica(2).me(), me, "it was done again");
+    let all = text(w.replica(0));
+    let at = all.find("NEW").expect("the words") as u64;
+    let thread = &w.replica(0).threads()[0];
+    assert_eq!(thread.on, crate::On::Text { place: body(), from: at, to: at + 3 }, "{all}");
+}
+
+#[test]
+fn letting_go_is_quick_when_many_devices_are_behind() {
+    let mut s = State::new();
+    // Every change had read one line less than the one before it: the worst order there is.
+    for k in 0..200_000u64 {
+        let actor = crate::Actor { person: person(1), session: k };
+        s.recs.insert(crate::Id { actor, n: 0 }, crate::state::Rec { len: 1, base: 0, extra: vec![], stamp: k, line: k + 1 });
+    }
+    for (k, r) in s.recs.values_mut().enumerate() {
+        r.base = (k as u64).saturating_sub(1);
+    }
+    s.line = 200_000;
+    let t = std::time::Instant::now();
+    s.cut(150_000);
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+}

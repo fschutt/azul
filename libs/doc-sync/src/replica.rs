@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The most changes of peers that wait for one that is missing.
-const WAITING_MAX: usize = 2_000;
+const WAITING_MAX: usize = 500;
 /// The device saves the settled state again when it has read so many lines, or so many bytes of them.
 const TAIL_LINES: usize = 200;
 const TAIL_BYTES: usize = 60_000;

@@ -13,7 +13,7 @@ use crate::{
         VALUE_MAX,
     },
     seq::byte_at,
-    state::{Field, Role, State, COMMENTS, DAY, LIVE, NOTES},
+    state::{Field, Role, State, COMMENTS, DAY, LIST_STEP, LIVE, NOTES},
     wire::{MAX_N, NAME_MAX},
 };
 
@@ -23,8 +23,6 @@ const CHANGE_FULL: usize = 24_000;
 const START: At = At { parent: None, side: Side::Right };
 /// The most runs one deletion names.
 const RUNS: usize = 400;
-/// The most items one step puts into a list or a text.
-const ITEMS_STEP: u64 = 1_024;
 
 /// Why an edit is not made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,8 +207,8 @@ impl Edit<'_> {
         self.delete(place, index + text.chars().count() as u64, count)
     }
 
-    /// Puts `count` new items at `index`, or marks into a text. Returns the first one's id; the others
-    /// follow it if they are at most 1,024 (2^20 rows or columns).
+    /// Puts `count` new items at `index`, or marks into a text. Returns the first one's id; the others have the
+    /// next ones.
     ///
     /// # Errors
     ///
@@ -222,7 +220,7 @@ impl Edit<'_> {
         if index > self.len(place) || count == 0 {
             return Err(Refused::NotThere);
         }
-        let most = if place.kind == Kind::Axis { ITEMS_MAX } else { ITEMS_STEP };
+        let most = if place.kind == Kind::Axis { ITEMS_MAX } else { LIST_STEP };
         let (mut done, mut first) = (0, None);
         while done < count {
             let n = (count - done).min(most);

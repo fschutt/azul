@@ -31,8 +31,9 @@ use crate::{
 
 /// The line of a change that is in no log yet.
 pub(crate) const LIVE: u64 = u64::MAX;
-/// The most items one step puts into a list or a text (an axis takes [`ITEMS_MAX`]).
-const LIST_STEP: u64 = 1_024;
+/// The most items one step puts into a list or a text (an axis takes [`ITEMS_MAX`]): a line makes no more
+/// paragraphs than it has bytes for.
+pub(crate) const LIST_STEP: u64 = 16;
 /// So far a clock may be ahead of another one, in milliseconds.
 pub(crate) const DAY: u64 = 86_400_000;
 /// The most sessions a change names in [`Change::extra`].
@@ -1229,12 +1230,10 @@ impl State {
     /// older steps no later step can change.
     pub(crate) fn cut(&mut self, floor: u64) {
         let mut h = floor.min(self.line);
-        loop {
-            let low = self.recs.values().filter(|r| r.line > h).map(|r| r.base).min().unwrap_or(h);
-            if low >= h {
-                break;
-            }
-            h = low;
+        let mut changes: Vec<(u64, u64)> = self.recs.values().map(|r| (r.line, r.base)).collect();
+        changes.sort_unstable();
+        while let Some((_, base)) = changes.pop_if(|c| c.0 > h) {
+            h = h.min(base);
         }
         if h <= self.horizon {
             return;

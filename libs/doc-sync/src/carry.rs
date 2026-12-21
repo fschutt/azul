@@ -36,7 +36,7 @@ struct Carry<'a, 'b, 'c> {
     mine: &'c State,
     /// The session the steps were made in.
     me: Actor,
-    /// New ids of the items that are put in again, as runs.
+    /// New ids of what is put in again, as runs.
     ids: BTreeMap<Id, (u64, Id)>,
     /// Items that are put in again as a whole, with what others wrote in them.
     whole: BTreeSet<Id>,
@@ -88,14 +88,15 @@ impl<'c> Carry<'_, '_, 'c> {
         self.to.state.home_of(id).is_some() && self.to.state.shows(id)
     }
 
+    /// The new id of something that was put in again.
+    fn put_again(&self, id: Id) -> Option<Id> {
+        let (at, (len, new)) = self.ids.range(..=id).next_back()?;
+        (at.actor == id.actor && id.n - at.n < *len).then(|| new.plus(id.n - at.n))
+    }
+
     /// What the item is called now; `None`: it is gone.
     fn id(&self, id: Id) -> Option<Id> {
-        if let Some((at, (len, new))) = self.ids.range(..=id).next_back() {
-            if at.actor == id.actor && id.n - at.n < *len {
-                return Some(new.plus(id.n - at.n));
-            }
-        }
-        self.there(id).then_some(id)
+        self.put_again(id).or_else(|| self.there(id).then_some(id))
     }
 
     fn new_owner(&self, owner: Owner) -> Option<Owner> {
@@ -111,9 +112,11 @@ impl<'c> Carry<'_, '_, 'c> {
         match value {
             Value::Owner(o) => self.new_owner(*o).map_or(Value::Null, Value::Owner),
             Value::Range(place, from, to) => {
-                let there = |p: &Place| self.to.state.places.get(p).is_some_and(|s| s.has(*from) && s.has(*to));
-                match self.new_owner(place.owner).map(|owner| Place { owner, ..place.clone() }) {
-                    Some(place) if there(&place) => Value::Range(place, *from, *to),
+                let place = self.new_owner(place.owner).map(|owner| Place { owner, ..place.clone() });
+                let seq = place.as_ref().and_then(|p| self.to.state.places.get(p));
+                let end = |id: &Id| self.put_again(*id).or(Some(*id)).filter(|id| seq.is_some_and(|s| s.has(*id)));
+                match (&place, end(from), end(to)) {
+                    (Some(place), Some(from), Some(to)) => Value::Range(place.clone(), from, to),
                     _ => Value::Null,
                 }
             }
@@ -324,6 +327,9 @@ impl<'c> Carry<'_, '_, 'c> {
                         let rest = text.get(byte_at(text, at)..).unwrap_or_default();
                         let attrs: &Attrs = &seg.attrs;
                         let last = self.to.text(&to, next, rest.get(..byte_at(rest, n)).unwrap_or_default(), attrs)?;
+                        if let Some(first) = last.and_then(|l| Some(Id { n: l.n.checked_sub(n - 1)?, ..l })) {
+                            self.ids.insert(id, (n, first));
+                        }
                         before = last.or(before);
                     }
                 } else {
