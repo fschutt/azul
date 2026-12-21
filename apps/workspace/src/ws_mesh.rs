@@ -14,7 +14,7 @@
 //! for each request (its id is the id of the request), only while the setting is on, and the card
 //! and the line in the list of lines carry the same news where notifications are not there.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use azworkspace_core::{
     admin_model::Workspace,
@@ -77,6 +77,8 @@ pub(crate) struct MeshUi {
     pub(crate) error: Option<Words>,
     /// The requests that were told to the system.
     pub(crate) notified: BTreeSet<String>,
+    /// Since when a machine does not answer, by its name (seconds since 1970): the mesh only says that it does not answer now.
+    pub(crate) silent: BTreeMap<String, u64>,
 }
 
 /// How often the mesh is looked at while the app runs, in seconds: a request lives five minutes.
@@ -366,7 +368,16 @@ pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Op
     st.error = None;
     match answer.machines {
         Ok(list) => {
-            let (list, note) = machine_list(list, f.limits);
+            let (mut list, note) = machine_list(list, f.limits);
+            for machine in &mut list {
+                if let MachineState::Silent(minutes) = &mut machine.state {
+                    let since = *st.silent.entry(machine.name.clone()).or_insert(answer.at);
+                    *minutes = (*minutes).max(u32::try_from(answer.at.saturating_sub(since) / 60).unwrap_or(u32::MAX));
+                } else {
+                    st.silent.remove(&machine.name);
+                }
+            }
+            st.silent.retain(|name, _| list.iter().any(|machine| machine.name == *name));
             st.machines = list;
             st.error = note;
         }

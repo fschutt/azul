@@ -4054,3 +4054,4 @@ azworkspace-close-stay = Stay
 azworkspace-install-ended = { $count } apps installed, { $failed } failed.
 azworkspace-storage-saved = Saved
 azworkspace-databases-page-none = None yet: this app needs one
+azworkspace-mesh-state-unknown = Not checked

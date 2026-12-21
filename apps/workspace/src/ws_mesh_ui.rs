@@ -22,7 +22,7 @@ use crate::{
     ws_cli,
     ws_group_sheets::said_words,
     ws_groups_ui::{gbutton, tag, YELLOW},
-    ws_look::{self, button, card, code, controls, danger, dot, heading, muted, plain},
+    ws_look::{self, button, card, code, controls, danger, dot, grey_dot, heading, muted, plain},
     ws_mesh::{request, MeshAct, MeshSheet, MeshUi},
     ws_runners_ui::switch,
 };
@@ -72,6 +72,8 @@ pub(crate) fn state_words(state: &MachineState) -> String {
     match state {
         MachineState::Idle => t("azworkspace-mesh-state-idle"),
         MachineState::Running(jobs) => t_args("azworkspace-mesh-state-running", &[("jobs", Arg::from(*jobs as usize))]),
+        MachineState::Unknown => t("azworkspace-mesh-state-unknown"),
+        MachineState::Silent(0 | 1) => t("azworkspace-fleet-unreachable"),
         MachineState::Silent(minutes) => t_args("azworkspace-mesh-state-silent", &[("minutes", Arg::from(*minutes as usize))]),
     }
 }
@@ -88,7 +90,11 @@ pub(crate) fn update_words(update: &UpdateState) -> (String, bool) {
 }
 
 fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine, index: usize) -> Dom {
-    let level = if matches!(machine.state, MachineState::Silent(_)) { Level::Fail } else { Level::Ok };
+    let light = match machine.state {
+        MachineState::Silent(_) => dot(Level::Fail),
+        MachineState::Unknown => grey_dot(),
+        MachineState::Idle | MachineState::Running(_) => dot(Level::Ok),
+    };
     let (update, can_update) = update_words(&machine.update);
     let version = machine.version.as_deref().map(|v| t_args("azworkspace-pages-vm-version", &[("version", Arg::from(v))])).unwrap_or_default();
     let may = f.may_manage_servers(model);
@@ -104,7 +110,7 @@ fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine
     ];
     pieces::flex_row(
         "gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px;",
-        vec![dot(level), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines), controls(buttons)],
+        vec![light, pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines), controls(buttons)],
     )
     .with_id(format!("workspace-mesh-machine-{index}").as_str())
 }

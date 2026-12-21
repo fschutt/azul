@@ -37,6 +37,8 @@ pub enum MachineState {
     Running(u32),
     /// Did not answer for this many minutes.
     Silent(u32),
+    /// Nobody asked it: a machine over SSH is in the list, and only a check says whether it answers.
+    Unknown,
 }
 
 /// Whether a machine runs the newest program.

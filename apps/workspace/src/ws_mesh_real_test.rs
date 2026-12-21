@@ -242,3 +242,26 @@ fn a_machine_that_announces_itself_is_found_on_the_local_network() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!((found[0].name.as_str(), found[0].address.as_str(), found[0].ssh_port, found[0].addable), ("pi", "127.0.0.1", Some(22), true));
 }
+
+/// Row 21 of the review: a machine over SSH was not asked, so it is not "Idle" with a green light.
+#[test]
+fn a_machine_that_nobody_asked_is_neither_idle_nor_silent() {
+    let entry = |online: Option<bool>, jobs: Option<u32>| azci::install::MachineEntry {
+        kind: azci::install::MachineKind::Mesh,
+        name: "box".to_string(),
+        login: "root@192.0.2.9".to_string(),
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        version: None,
+        update: azci::install::MachineUpdate::Unknown,
+        online,
+        jobs,
+        why: None,
+        this_machine: false,
+    };
+    use azworkspace_core::mesh::MachineState;
+    assert_eq!(machine_of(&entry(None, None)).state, MachineState::Unknown);
+    assert_eq!(machine_of(&entry(Some(false), None)).state, MachineState::Silent(0));
+    assert_eq!(machine_of(&entry(Some(true), Some(0))).state, MachineState::Idle);
+    assert_eq!(machine_of(&entry(Some(true), Some(2))).state, MachineState::Running(2));
+}

@@ -420,3 +420,19 @@ fn the_sheets_have_names_for_the_state_op() {
     assert_eq!(name(&MeshSheet::Request { id: "r".into() }), "mesh-request");
     assert_eq!(name(&MeshSheet::Remove { name: "m".into() }), "mesh-remove");
 }
+
+/// Row 21 of the review: the mesh only says that a machine does not answer now, so the screen counts the minutes itself.
+#[test]
+fn a_machine_that_stays_silent_gets_a_line_after_two_minutes() {
+    let (model, stage) = world();
+    let mut st = MeshUi::default();
+    let look = |state: MachineState, at: u64| Answer { machines: Ok(vec![Machine { state, ..stage.backends.mesh.machines().expect("the sample")[0].clone() }]), ..found(Vec::new(), at) };
+    let at = Stage::NOW;
+    let _ = apply(&mut st, &model, &stage.facts(), None, look(MachineState::Silent(0), at));
+    assert_eq!(st.machines[0].state, MachineState::Silent(0));
+    let _ = apply(&mut st, &model, &stage.facts(), None, look(MachineState::Silent(0), at + 185));
+    assert_eq!(st.machines[0].state, MachineState::Silent(3));
+    let _ = apply(&mut st, &model, &stage.facts(), None, look(MachineState::Idle, at + 200));
+    let _ = apply(&mut st, &model, &stage.facts(), None, look(MachineState::Silent(0), at + 300));
+    assert_eq!(st.machines[0].state, MachineState::Silent(0), "it answered in between");
+}

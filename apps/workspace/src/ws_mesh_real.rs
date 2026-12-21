@@ -175,7 +175,7 @@ pub(crate) fn machine_of(entry: &MachineEntry) -> Machine {
         (Some(true), Some(jobs)) if jobs > 0 => MachineState::Running(jobs),
         (Some(true), _) => MachineState::Idle,
         (Some(false), _) => MachineState::Silent(0),
-        (None, _) => MachineState::Idle,
+        (None, _) => MachineState::Unknown,
     };
     Machine {
         name: clean_text(&entry.name, NAME_CHARS),
