@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_phone_contacts_are_searched_and_removed_mail_comes_back",
-    "description": "AzMail started with --sample in a phone's window: the Contacts place lists and searches the address book, and File > Info > Restore Mail puts the mail that was removed on the server back into the Inbox.",
+    "description": "AzMail started with --sample in a window as narrow as a phone's (the desktop's layout): the Contacts place lists and searches the address book, and File > Info > Restore Mail puts the mail that was removed on the server back into the Inbox.",
     "only_on": [
       "linux",
       "windows",
@@ -9,8 +9,9 @@
     ],
     "steps": [
       {
-        "op": "set_display_preset",
-        "preset": "pixel8"
+        "op": "resize",
+        "width": 411,
+        "height": 760
       },
       {
         "op": "set_mode",
