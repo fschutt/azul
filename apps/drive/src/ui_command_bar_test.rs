@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// A fresh bar has run nothing, shows no output and keeps no history until the file is read.
+/// A fresh bar has run nothing, shows no output and has no lines to bring back.
 #[test]
 fn a_fresh_bar_runs_nothing() {
     let bar = CommandBar::default();
@@ -10,8 +10,31 @@ fn a_fresh_bar_runs_nothing() {
     assert!(bar.run.is_none());
     assert!(!bar.output_open);
     assert!(bar.notice.is_none());
-    assert_eq!(bar.history_file, HistoryFile::Unread);
     assert!(bar.bar.history().entries().is_empty());
+}
+
+/// The history file of an earlier version held the lines in the clear: it goes at the start, and a data tree that has none
+/// is left alone.
+#[test]
+fn the_history_file_of_an_earlier_version_is_removed() {
+    let dir = azul_storage::testing::TempDir::new("azdrive-old-history");
+    let drive = LocalDrive::new(dir.path().to_path_buf());
+    remove_old_history(&drive);
+    drive.put(OLD_HISTORY_KEY, b"/sh export TOKEN=sesame\n").unwrap();
+    drive.put(crate::SETTINGS_KEY, b"{}").unwrap();
+    remove_old_history(&drive);
+    assert!(drive.get(OLD_HISTORY_KEY).is_err());
+    assert!(!dir.path().join(OLD_HISTORY_KEY).exists());
+    assert!(drive.get(crate::SETTINGS_KEY).is_ok(), "the settings beside it stay");
+}
+
+/// No code of the bar writes a line to the disk: a line may hold a secret.
+#[test]
+fn no_line_of_the_bar_is_written_to_the_disk() {
+    let source = include_str!("ui_command_bar.rs");
+    for call in [".put(", ".put_from(", "fs::write", "durable::", "File::create"] {
+        assert!(!source.contains(call), "ui_command_bar.rs calls {call}");
+    }
 }
 
 /// The box around the output's TerminalView is positioned and as tall as the pane, so the absolute view fills that box
