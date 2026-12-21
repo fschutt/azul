@@ -23,7 +23,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -370,11 +370,20 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     if runs_as_code(name) {
         return None;
     }
-    let base = instance.mounts().iter().find(|mount| mount.persist.as_ref().is_some_and(|persist| persist.name == route.mount))?.host.clone();
-    // The path is resolved first and must lie inside the folder; a plain file is then opened by its resolved path and must be the file that
-    // was looked at (same device and inode), so a link that is put in place between the two steps cannot change which file is sent.
+    let (host, persist) = instance.mounts().iter().find_map(|mount| mount.persist.as_ref().filter(|persist| persist.name == route.mount).map(|persist| (&mount.host, persist)))?;
+    // Behind the own folder of a preview is the live one, which its app cannot reach.
+    let (file, opened) = std::iter::once(host).chain(&persist.behind).find_map(|base| plain_file(base, relative))?;
+    let modified = opened.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let etag = format!("W/\"{:x}-{:x}-{:x}\"", opened.len(), modified.as_secs(), modified.subsec_nanos());
+    Some(MountFile { file, length: opened.len(), etag, kind: content_type_of(name) })
+}
+
+/// Opens the plain file `relative` of the folder `base`. The path is resolved first and must lie inside the folder; the file is then opened by
+/// its resolved path and must be the one that was looked at (same device and inode), so a link that is put in place between the two steps cannot
+/// change which file is sent.
+fn plain_file(base: &Path, relative: &str) -> Option<(File, fs::Metadata)> {
     let real = fs::canonicalize(base.join(relative)).ok()?;
-    if !real.starts_with(fs::canonicalize(&base).ok()?) {
+    if !real.starts_with(fs::canonicalize(base).ok()?) {
         return None;
     }
     let resolved = fs::metadata(&real).ok()?;
@@ -383,12 +392,7 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     }
     let file = File::open(&real).ok()?;
     let opened = file.metadata().ok()?;
-    if (opened.dev(), opened.ino()) != (resolved.dev(), resolved.ino()) {
-        return None;
-    }
-    let modified = opened.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    let etag = format!("W/\"{:x}-{:x}-{:x}\"", opened.len(), modified.as_secs(), modified.subsec_nanos());
-    Some(MountFile { file, length: opened.len(), etag, kind: content_type_of(name) })
+    ((opened.dev(), opened.ino()) == (resolved.dev(), resolved.ino())).then_some((file, opened))
 }
 
 /// Answers a request from a file of a mount: the file with its type, length and ETag, or a 304 for a visitor that has this ETag already.
