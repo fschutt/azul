@@ -166,7 +166,7 @@ extern "C" fn on_event(data: RefAny, info: CallbackInfo) -> Update {
 
 ## Testing without hardware
 
-`layout/tests/synthetic_events.rs` injects synthetic sensor, gamepad, location, and pen inputs via `push_sensor_reading`, `push_gamepad_state`, `push_location_fix`, and `GestureAndDragManager::update_pen_state`. See [e2e-testing](../debugging/e2e-testing.md).
+`layout/tests/synthetic_events.rs` injects synthetic sensor, gamepad, location, and pen inputs via `SensorChannel::push_reading`, `GamepadStates::push`, `GeolocationChannel::push_fix`, and `GestureAndDragManager::update_pen_state`. See [e2e-testing](../debugging/e2e-testing.md).
 
 ## See also
 
