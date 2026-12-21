@@ -9,6 +9,7 @@
   <field name="label" value="Mail folders"/>
   <field name="state" value="Expanded"/>
   <field name="surface"/>
+  <field name="user"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="header">
     <p>maria@example.com</p>

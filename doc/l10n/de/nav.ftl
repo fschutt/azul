@@ -7,6 +7,7 @@ nav-group-workspace-suite = Suite
 nav-page-workspace = Überblick
 nav-page-app-workspace = Workspace
 nav-page-workspace-apps = Apps
+nav-page-workspace-docs = Dokumentation
 nav-page-workspace-faq = FAQ
 nav-page-blog = Blog
 nav-group-workspace-workspace = Workspace
