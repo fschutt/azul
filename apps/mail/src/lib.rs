@@ -133,6 +133,7 @@ mod sync_drive_tests;
 #[cfg(test)]
 mod server_mode_test;
 mod announce;
+mod azlin_gone;
 mod held;
 mod ui_contacts;
 mod ui_held;

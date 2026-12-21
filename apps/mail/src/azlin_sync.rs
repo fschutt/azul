@@ -988,6 +988,8 @@ pub fn sync_session(
     ask: &dyn AskRestore,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<SyncReport, SyncError> {
+    // Drafts that went out while the drive was away: before the folders are read, or they come back.
+    crate::azlin_gone::settle(store, drive)?;
     sync_account(
         drive,
         store,
