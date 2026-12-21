@@ -205,6 +205,13 @@ impl Instance {
         &self.run_dir
     }
 
+    /// Whether the version works on folders of its own, which are thrown away with it (a preview beside a live version), and not on the ones of
+    /// the site. `None` for an app that keeps no files.
+    #[must_use]
+    pub fn on_own_folders(&self) -> Option<bool> {
+        self.mounts.iter().filter_map(|mount| mount.persist.as_ref()).map(|persist| !persist.live).max()
+    }
+
     #[must_use]
     pub fn mounts(&self) -> &[MountPath] {
         &self.mounts
@@ -358,11 +365,18 @@ impl Instance {
             "health_misses": live.health_misses,
             "rss_kib": rss,
             "in_flight": self.in_flight(),
+            "own_folders": self.on_own_folders(),
         });
         if let State::Failed(why) = &live.state {
             value["reason"] = json!(why);
         }
         value
+    }
+
+    /// Whether the version was told to end; its process may still be there.
+    #[must_use]
+    pub fn is_stopping(&self) -> bool {
+        self.lock().stopping
     }
 
     /// Sleeps `how_long` or until something changes; true when the instance is to stop.

@@ -187,6 +187,9 @@ struct Known {
     seconds: u64,
     /// Why it failed, for a version that did.
     reason: String,
+    /// Whether it works on folders that are thrown away with it (a preview beside a live version). `None` for an app that keeps no files, and
+    /// from a runner of an earlier version.
+    own_folders: Option<bool>,
 }
 
 /// The versions the runner has for a site, and the live one.
@@ -203,6 +206,7 @@ fn known(link: &Link, host: &str) -> Result<(Vec<Known>, Option<u64>), String> {
             state: entry["state"].as_str()?.to_string(),
             seconds: entry["seconds_in_state"].as_u64().unwrap_or(0),
             reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
+            own_folders: entry["own_folders"].as_bool(),
         })
     };
     let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
@@ -265,7 +269,15 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
     for (site, mode) in wanted {
         let version = site.version;
         let have = running.iter().find(|known| known.version == version);
-        match have.map(|known| known.state.as_str()) {
+        // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
+        // announced again, it starts anew on the folders that go with what it is now.
+        let beside_live = wanted.iter().any(|(other, mode)| *mode == AppMode::Live && other.version != version);
+        let moves = match have.and_then(|known| known.own_folders) {
+            Some(true) => *mode != AppMode::Preview,
+            Some(false) => *mode == AppMode::Preview && beside_live,
+            None => false,
+        };
+        match have.filter(|known| !(moves && matches!(known.state.as_str(), "starting" | "ready"))).map(|known| known.state.as_str()) {
             Some("starting") => {
                 done.starting = true;
                 continue;
