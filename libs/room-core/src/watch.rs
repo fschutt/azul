@@ -207,6 +207,12 @@ impl Watch {
         now_ms >= self.absent_until
     }
 
+    /// Whether the last request found no service, or one that answered with an error.
+    #[must_use]
+    pub fn failing(&self) -> bool {
+        self.failures > 0
+    }
+
     /// The service's clock at `now_ms`: the time a signed request carries.
     #[must_use]
     pub fn server_now(&self, now_ms: u64) -> u64 {
@@ -322,7 +328,10 @@ impl Watch {
         }
         if let Some(node) = node {
             body["node"] = json!({ "node_id": node.id, "ticket": node.ticket });
-            body["stay"] = json!(STAY_SECS);
+            // Whoever is listed in a call is taken for somebody in it: an app that crashed there is off the list a minute after its
+            // request would have ended.
+            let in_call = asks.iter().any(|a| a.announce && !a.chat_only);
+            body["stay"] = json!(if in_call { 0 } else { STAY_SECS });
         }
 
         self.next_id += 1;

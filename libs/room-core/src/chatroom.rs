@@ -1327,10 +1327,21 @@ impl ChatRoom {
     /// The app has written everything it was given of this room to its disk. The service deletes a message once every member's device has
     /// said so ([`ChatRoom::stored`]): an app that keeps nothing must never call this.
     pub fn mark_stored(&mut self) {
+        self.mark_stored_to(self.given());
+    }
+
+    /// Up to which number of the service the app was given the messages: what a file written from [`ChatRoom::messages`] now holds. An
+    /// app that writes on another thread keeps the number and says it when the file is there ([`ChatRoom::mark_stored_to`]).
+    #[must_use]
+    pub fn given(&self) -> u64 {
         // A record that waits for its key was not given to the app yet.
         let waits = self.waiting.iter().map(|(m, _)| m.seq).filter(|seq| *seq != UNNUMBERED).min();
-        let up_to = waits.map_or(self.cursor, |seq| self.cursor.min(seq.saturating_sub(1)));
-        self.stored_seq = self.stored_seq.max(up_to);
+        waits.map_or(self.cursor, |seq| self.cursor.min(seq.saturating_sub(1)))
+    }
+
+    /// The messages up to `seq` are on the app's disk ([`ChatRoom::given`]).
+    pub fn mark_stored_to(&mut self, seq: u64) {
+        self.stored_seq = self.stored_seq.max(seq.min(self.cursor));
     }
 
     /// Up to which number of the service this device has the messages on its own disk.
