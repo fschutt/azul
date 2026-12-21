@@ -912,7 +912,8 @@ mod engine {
             })
             .collect();
 
-        let mut doc = PdfDocument::new("AzulDoc");
+        // Without a title of its own: a viewer then shows the name of the file.
+        let mut doc = PdfDocument::new("");
         // Register collected fonts under `"F{hash}"` matching the bridge's `SetFont` ops.
         for (font_hash, parsed_font) in font_data.into_iter() {
             let font_id = printpdf::FontId(format!("F{}", font_hash.font_hash));
@@ -967,6 +968,7 @@ mod tests {
             "no fonts embedded in the PDF — the text walk regressed to rect-only"
         );
         assert!(!doc.pages.is_empty(), "PDF has no pages");
+        assert_eq!(doc.metadata.info.document_title, "", "a viewer shows the file's name");
     }
 
     /// Verifies that raw images in the DOM are registered as Image XObjects by `resolve_raw_images`.
