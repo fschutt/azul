@@ -424,6 +424,42 @@ def provenance(t, label):
     return json.dumps(p, sort_keys=True, separators=(",", ":"))
 
 
+def conformance_refusal(t, out):
+    """Why the exit status of this tool is not proven, or None. The record is conformance.json beside ingest.json, written by conformance/run.py: a tool
+    that turns a failure into a success must not reach a node, and a smoke test cannot see it (the Go and the bash of the first store passed theirs)."""
+    wasm, engine = t.get("target", TARGET) == TARGET, t["name"] == "wasmer"
+    if (not wasm and not engine) or t["name"].startswith("wasix-sysroot-"):
+        return None  # a program of a release, a signed text, a sysroot
+    file = out / "conformance.json"
+    if not file.is_file():
+        return f"there is no {file}: run libs/azci-tools/conformance/run.py --files DIR --out {file}"
+    record = json.loads(file.read_text())
+    digest = "sha384:" + hashlib.sha384((out / t["file"]).read_bytes()).hexdigest()
+    if engine:
+        if t.get("target") != "x86_64-unknown-linux-gnu":
+            print(f"note: {t['name']} {t['version']} ({t.get('target')}): the conformance suite ran on another platform, if at all")
+            return None
+        counts = record.get("counts", {})
+        if record.get("engine_sha384") != digest or not record.get("complete") or counts.get("FALSE PASS") or counts.get("NOT RUN") or not counts.get("ok"):
+            return "the conformance suite has no complete run without a false pass on this engine file"
+        return None
+    row = record["tools"].get(t["name"])
+    if row is None:
+        return f"the conformance suite has no case for it: add one to conformance/cases.json (what must fail, and with which code) and one that must succeed"
+    if row["sha384"] != digest:
+        return "the conformance suite ran with another file of this tool"
+    if not row["proven"]:
+        return f"the conformance suite does not prove it: {json.dumps(row['cases'])[:300]}"
+    return None
+
+
+def check_conformance(items, out):
+    """Stops before anything is sent when a tool or an engine is not proven to keep a failure a failure."""
+    refused = [(label, why) for table, label, t, *_ in items if table == "tools" and (why := conformance_refusal(t, out))]
+    if refused:
+        sys.exit("\n".join(f"{label}: {why}" for label, why in refused) + "\nNothing was uploaded.")
+
+
 def planned(out):
     """Every object of OUT_DIR as (label, row for tools or artifacts, plain bytes loader, kind, encoding).
     Stops before anything is sent when a tool has no true provenance."""
@@ -501,6 +537,7 @@ def dry_run(out, list_file=None):
     """What would go into the store: one line per object, the totals, and nothing sent. With list_file the same list is written as a file (see check_list)."""
     print(NOT_UPLOADED)
     items = planned(out)
+    check_conformance(items, out)
     work = out / "pack-work"
     total_plain = total_stored = 0
     sizes = {}
@@ -640,6 +677,7 @@ def signed_digests(db):
 
 def upload(db, out, list_file):
     items = planned(out)  # all are checked before one is sent
+    check_conformance(items, out)
     expected = check_list(items, out, list_file)  # every digest and size, before the first byte
     migrate(db)
     # A node takes only the bytes that the signed list names. Other bytes under the same key would stop that tool on every node until the next list.

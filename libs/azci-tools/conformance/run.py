@@ -12,7 +12,8 @@ name, the files of the case in /work. Its exit code has to be the documented one
   NOT RUN      the guest did not start, or a program of the case is not in it. It fails the run: a case that wants 1 or 127 would count this as ok
   SKIP         a tool of the case is not among the files; never silent
 DIR holds the tools as NAME.webc or NAME.wasm. --base holds bash.webc and coreutils.webc (default: DIR). --strict: a WRONG CODE fails the run too.
-FILE gets one record for each tool: its sha384, the engine, the cases and the verdict. upload.py asks for it (class.json says for which tools).
+FILE gets one record for each tool: its sha384, the cases and whether it is proven, and one for the engine: its sha384, whether the run was complete
+and how it ended. upload.py takes no tool and no engine without it: put FILE as conformance.json beside ingest.json.
 Before the script of a case, the guest prints a mark and looks for every program that the case needs ("programs").
 Exit codes: 0 no false pass, 1 a false pass or a case that did not run (or, with --strict, a wrong code), 2 usage.
 """
@@ -158,7 +159,7 @@ def main(argv=None):
                     records.setdefault(tool, {}).setdefault(verdict, []).append(case["id"])
         engine = subprocess.run([args.engine, "--version"], capture_output=True, text=True).stdout.strip()
         if args.out:
-            out = {"engine": engine, "engine_sha384": sha384(shutil.which(args.engine) or args.engine), "tools": {}}
+            out = {"engine": engine, "engine_sha384": sha384(shutil.which(args.engine) or args.engine), "complete": not args.case and not args.tool, "counts": counts, "tools": {}}
             for tool, by in sorted(records.items()):
                 file = suite.file_of(tool)
                 if file is None and tool in ("bash", "coreutils"):
