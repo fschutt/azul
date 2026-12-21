@@ -53,9 +53,11 @@ azdrive backup verify postgres-shop --secret-file backups.key
 `put`, `get`, `ls` and `rm` work on single objects and on streams. They fit into a pipe:
 
 ```bash
-pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
-azdrive get backups/mydb/2026-12-09.dump - --secret-file backups.key | pg_restore -d mydb_copy
+tar -C /srv/www -c . | azdrive put - backups/www/$(date +%F).tar
+azdrive get backups/www/2026-12-09.tar - --secret-file backups.key | tar -C /srv/www_copy -x
 ```
+
+A pipe does not say that the program before it failed: `put` stores what came, and refuses only an empty input. For a dump use `azdrive backup db`, or `azdrive backup command --set NAME -- PROGRAM`, which start the program themselves and store nothing when it fails.
 
 The data is sealed in chunks of 1 MiB and uploaded in parts. A part that fails is sent again. An upload that stops half way leaves the drive as it was. A download writes under a temporary name and renames it when every chunk checked out.
 
@@ -194,7 +196,6 @@ Flags:
 Examples:
 
 ```bash
-pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
 azdrive put report.pdf reports/
 tar -C /srv/www -c . | azdrive put - backups/www.tar --kind tar
 ```
