@@ -1614,6 +1614,18 @@ criteria = "safe-to-deploy"
 version = "0.3.34"
 criteria = "safe-to-deploy"
 
+[[exemptions.g2gen]]
+version = "1.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.g2p]]
+version = "1.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.g2poly]]
+version = "1.2.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.genawaiter]]
 version = "0.99.1"
 criteria = "safe-to-deploy"
@@ -4164,6 +4176,10 @@ criteria = "safe-to-deploy"
 [[exemptions.rpassword]]
 version = "7.5.5"
 criteria = "safe-to-run"
+
+[[exemptions.rqrr]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
 
 [[exemptions.rsa]]
 version = "0.9.10"

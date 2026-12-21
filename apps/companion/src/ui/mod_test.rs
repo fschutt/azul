@@ -664,6 +664,70 @@ fn the_phones_own_app_makes_its_connection_in_that_one_setup_and_never_again() {
     assert_eq!(root.window_setup(), WindowSetup { timer: false, connect: false });
 }
 
+// ---- scanning the pairing code
+
+#[test]
+fn a_scanned_offer_starts_the_pairing_as_a_pasted_one_does_and_the_camera_goes() {
+    let (mut root, calls) = root_with(PhoneView::new());
+    assert_eq!(root.scanned(&[offer_text()]), None, "a frame that arrives late, when nobody scans any more");
+    root.perform(0, Action::PairScan);
+    assert!(root.ui.scan.is_some());
+    let action = root.scanned(&["https://example.com".into(), offer_text()]).expect("the offer among the codes of the picture");
+    assert_eq!(action, Action::PairPaste(offer_text()));
+    assert!(root.perform(1, action));
+    assert_eq!(taken(&calls), [Call::BeginPairing(offer_text())]);
+    assert!(root.ui.scan.is_none() && toast_key(&root).is_none());
+}
+
+#[test]
+fn a_code_that_is_no_offer_is_told_once_and_the_camera_stays() {
+    let (mut root, calls) = root_with(PhoneView::new());
+    root.perform(0, Action::PairScan);
+    assert_eq!(root.scanned(&[]), None);
+    let other = ["https://example.com".to_string()];
+    let action = root.scanned(&other).expect("the person is told that this is another code");
+    root.perform(1, action);
+    assert_eq!(toast_key(&root), Some("pair-paste-not-offer"));
+    assert!(root.ui.scan.is_some(), "the next code may be the right one");
+    assert_eq!(root.scanned(&other), None, "not four times a second");
+    assert!(root.scanned(&[offer_text()]).is_some(), "the right one is taken at once, whatever the line says");
+    assert_eq!(taken(&calls).len(), 1);
+}
+
+#[test]
+fn back_leaves_the_camera_first_and_a_mac_that_answers_again_ends_it() {
+    let (mut root, _calls) = root_with(PhoneView::new());
+    root.ui.pair_again = true;
+    root.perform(0, Action::PairScan);
+    assert_eq!(root.back_action(), Some(Action::ScanClose));
+    root.perform(1, Action::ScanClose);
+    assert_eq!((root.ui.scan, root.back_action()), (None, Some(Action::PairBack)));
+
+    let mut answered = PhoneView::new();
+    answered.session = Session::Connected { mac_name: "Mac".into() };
+    let (mut root, _calls) = root_with(answered);
+    root.ui.scan = Some(Scan::default());
+    root.tick(0);
+    assert_eq!(root.ui.scan, None);
+}
+
+#[test]
+fn a_refused_camera_changes_the_page_once_each_way() {
+    let (mut root, _calls) = root_with(PhoneView::new());
+    assert!(!root.camera_refused(true), "nobody scans");
+    root.perform(0, Action::PairScan);
+    assert!(root.camera_refused(true) && !root.camera_refused(true));
+    assert!(root.camera_refused(false), "it was allowed in the settings");
+}
+
+#[test]
+fn a_frame_is_looked_at_only_while_the_page_scans() {
+    let (mut root, _calls) = root_with(PhoneView::new());
+    assert!(!root.looks_at_frame(0));
+    root.perform(0, Action::PairScan);
+    assert!(root.looks_at_frame(5) && !root.looks_at_frame(100) && root.looks_at_frame(5 + crate::scan::EVERY_MS));
+}
+
 // ---- a new phone touches no network until a pairing starts
 
 #[test]

@@ -8,7 +8,7 @@ use std::time::Instant;
 use azul_review_link::frame::{is_safe_relative_path, AgentFinished, ButtonSet, Focus, Haptic, Phase, QuickButton, Rect, ReplyStatus};
 use azul_review_link::limits::Capped;
 use azul_review_link::link::Millis;
-use azul_review_link::pairing::OfferError;
+use azul_review_link::pairing::{OfferError, PairingOffer};
 use azul_review_link::phone::PhoneApi;
 use azul_review_link::view::{PhoneView, Session};
 use azul_review_link::viewport::{apply_gesture_in, resolve_focus, PanDirection, Space};
@@ -16,6 +16,7 @@ use azul_review_link::viewport::{apply_gesture_in, resolve_focus, PanDirection, 
 use crate::env::{Env, Lang};
 use crate::l10n::Strings;
 use crate::pad::{PadOut, PadScale, PadState};
+use crate::scan::Scan;
 
 pub mod chrome;
 pub mod editor;
@@ -61,7 +62,12 @@ pub enum Action {
     ForgetYes,
     ForgetNo,
     PairFind,
+    /// "Scan QR code": the camera's picture, until a pairing code is in it.
     PairScan,
+    /// Back from the camera's picture.
+    ScanClose,
+    /// The system's page of the camera's permission.
+    OpenCameraSettings,
     /// "Paste pairing code": the pairing text AzReview showed, from the clipboard (the shell fills it in when the key is tapped).
     PairPaste(String),
     PairCancel,
@@ -110,6 +116,8 @@ pub struct Ui {
     pub pair_card: bool,
     /// The pairing screen is open over a Mac that cannot be reached ("Pair again").
     pub pair_again: bool,
+    /// The pairing screen shows the camera's picture and looks for a code in it.
+    pub scan: Option<Scan>,
     /// The screens are drawn as the phone's own app draws them (a scene of the layout study: the simulator shows less on the pairing screen).
     pub device_look: bool,
     /// What the session was at the last look (a pairing that just went through shows the card).
@@ -182,6 +190,7 @@ impl Ui {
             hint: true,
             pair_card: false,
             pair_again: false,
+            scan: None,
             device_look: false,
             last_session: SessionKind::Unpaired,
             status_seen: [None; 4],
@@ -265,7 +274,7 @@ impl Root {
     /// was never paired touches the local network when the person starts a pairing and not before, and the demo never does.
     #[must_use]
     pub fn wants_connection_for(&self, action: &Action) -> bool {
-        self.connect_later && !self.demo && matches!(action, Action::PairPaste(text) if azul_review_link::pairing::PairingOffer::parse(text).is_ok())
+        self.connect_later && !self.demo && matches!(action, Action::PairPaste(text) if PairingOffer::parse(text).is_ok())
     }
 
     /// The window says it is ready (its creation callback and the first mount of the screens both say so): what is to be done now. It is
@@ -325,6 +334,10 @@ impl Root {
         let mut changed = self.api.poll(now);
         let kind = SessionKind::of(&self.api.view().session);
         if kind != self.ui.last_session {
+            // the Mac answers again: the pairing screen goes, and the camera with it
+            if kind == SessionKind::Connected {
+                self.ui.scan = None;
+            }
             if kind == SessionKind::Connected && self.ui.last_session == SessionKind::Pairing {
                 self.ui.pair_card = true;
             }
@@ -403,12 +416,39 @@ impl Root {
         match self.api.begin_pairing(now, text) {
             Ok(()) => {
                 self.ui.pair_again = false;
+                self.ui.scan = None;
                 Ok(())
             }
             Err(OfferError::NotAnOffer) => Err("pair-paste-not-offer"),
             Err(OfferError::WrongVersion) => Err("pair-paste-version"),
             Err(OfferError::BadSecret | OfferError::BadCheck | OfferError::BadTicket) => Err("pair-paste-damaged"),
             Err(OfferError::TooLong) => Err("pair-paste-toolong"),
+        }
+    }
+
+    /// Whether the frame of the camera that arrived at `now` is read.
+    pub fn looks_at_frame(&mut self, now: Millis) -> bool {
+        self.ui.scan.as_mut().is_some_and(|scan| scan.looks_at(now))
+    }
+
+    /// What to do about the texts of the codes in a frame: the one that is a pairing offer starts the pairing as a pasted one does. Any
+    /// other code is told once, and again only when that line is gone: the camera sees it four times a second.
+    #[must_use]
+    pub fn scanned(&self, texts: &[String]) -> Option<Action> {
+        self.ui.scan?;
+        let offer = texts.iter().find(|text| PairingOffer::parse(text).is_ok());
+        let other = || texts.first().filter(|_| self.ui.toast.is_none());
+        offer.or_else(other).map(|text| Action::PairPaste(text.clone()))
+    }
+
+    /// The system's word on the camera while its picture is asked for. True when the page has to say something else than before.
+    pub fn camera_refused(&mut self, refused: bool) -> bool {
+        match &mut self.ui.scan {
+            Some(scan) if scan.refused != refused => {
+                scan.refused = refused;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -428,6 +468,9 @@ impl Root {
     /// is left).
     #[must_use]
     pub fn back_action(&self) -> Option<Action> {
+        if self.ui.scan.is_some() {
+            return Some(Action::ScanClose);
+        }
         if self.ui.pair_again {
             return Some(Action::PairBack);
         }
@@ -594,7 +637,12 @@ impl Root {
                 true
             }
             Action::PairScan => {
-                self.ui.toast = Some((String::from("pair-scan-soon"), now));
+                self.ui.scan = Some(Scan::default());
+                self.ui.toast = None;
+                true
+            }
+            Action::ScanClose => {
+                self.ui.scan = None;
                 true
             }
             Action::PairCancel => {
@@ -614,7 +662,7 @@ impl Root {
                 self.ui.pair_again = false;
                 true
             }
-            Action::OpenSystemSettings => false,
+            Action::OpenSystemSettings | Action::OpenCameraSettings => false,
             Action::DismissHint => {
                 self.ui.hint = false;
                 true
