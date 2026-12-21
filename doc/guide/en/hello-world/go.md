@@ -107,7 +107,7 @@ There are certain Go-specific things this example shows:
    the function will look for the `.dll` in the current working directory. The idea is that you can `//go:embed` the `.dll` itself and then unpack it to a certain path before initializing for a "single binary" deployment.
 4. The callbacks will auto-upcast and auto-downcast from `any` to `RefAny` to reduce manual boilerplate. If the
    downcast fails, it will log an error and return whatever the default is (i.e. `Update_DoNothing` or 
-   `azul.DomBody()`), to keep the app running, yet also log the error:
+   `azul.DomCreateBody()`), to keep the app running, yet also log the error:
 
   ```
   azul.Bind: type assertion failed, expected *main.profileModel, got *main.counterModel
