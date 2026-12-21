@@ -4053,3 +4053,4 @@ azworkspace-close-now = Close now
 azworkspace-close-stay = Stay
 azworkspace-install-ended = { $count } apps installed, { $failed } failed.
 azworkspace-storage-saved = Saved
+azworkspace-databases-page-none = None yet: this app needs one

@@ -279,3 +279,25 @@ fn a_new_person_gets_the_picked_domain() {
     ws.drafts.person_domain = Some("gone.example".to_string());
     assert_eq!(crate::ws_actions::person_domain(&ws).as_deref(), Some("example.org"), "a domain that left the list is none");
 }
+
+/// The way of the owner: the page of an app that needs a database leads to the form, with the website and the access filled in.
+#[test]
+fn the_page_of_an_app_leads_to_its_database() {
+    use azworkspace_core::databases::DbAccess;
+    let mut ws = empty();
+    scene(&mut ws, "connect-new");
+    let page = ws.pages_ui.page.clone().expect("the page of the file");
+    let card = |ws: &Ws| crate::ws_host_pages::page_card(ws, &azul::prelude::RefAny::new(()), &page);
+    assert!(crate::has_id(&card(&ws), "workspace-page-database-add"));
+    press(&mut ws, Act::PageDatabase("wp.example.org".to_string()));
+    assert!(matches!(ws.sheet, Sheet::Databases(crate::ws_databases::DatabaseSheet::Add)));
+    assert_eq!((ws.databases_ui.site.as_deref(), ws.databases_ui.access), (Some("wp.example.org"), DbAccess::ReadWrite));
+    use crate::ws_databases::{DatabaseField, DatabasesAct};
+    for (field, text) in [(DatabaseField::Name, "WordPress"), (DatabaseField::Address, "db.example.net"), (DatabaseField::Database, "wp"), (DatabaseField::User, "wp"), (DatabaseField::Password, "sample")] {
+        type_in(&mut ws, Field::Databases(field), text);
+    }
+    press(&mut ws, Act::Databases(DatabasesAct::Submit));
+    assert_eq!(ws.workspace.databases.list[0].bindings.len(), 1, "{:?}", ws.notice);
+    let card = card(&ws);
+    assert!(crate::has_id(&card, "workspace-page-database") && !crate::has_id(&card, "workspace-page-database-add"));
+}

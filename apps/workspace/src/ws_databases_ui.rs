@@ -14,6 +14,7 @@ use azworkspace_core::{
     checks::Level,
     databases::{Database, DbAccess, DbTls, Engine, SiteBinding},
     databases_backend::{AuditFormat, AuditSummary, AuditVerify, DbHealth, StatementRow, StatementState},
+    pages::Page,
     words::Words,
 };
 
@@ -127,6 +128,21 @@ pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &Ref
         children.push(muted(&t("azworkspace-backend-sample")).with_id("workspace-databases-sample"));
     }
     frame_page("workspace-page-databases", children)
+}
+
+/// The database of a page on its card: which one it uses, or the way to the form when its app asks for one.
+pub(crate) fn page_part(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &Page) -> Vec<Dom> {
+    let used = model.databases.list.iter().find(|db| db.bindings.iter().any(|b| b.host.eq_ignore_ascii_case(&page.address)));
+    let row = |level: Option<Level>, words: &str| pieces::flex_row(LINE, vec![level.map_or_else(grey_dot, dot), plain(words)]).with_id("workspace-page-database");
+    match used {
+        Some(db) => vec![heading(&t("azworkspace-databases-database")), row(Some(Level::Ok), &format!("{} ({})", db.name, db.host()))],
+        None if page.source.as_ref().is_some_and(|source| source.needs_database) => vec![
+            heading(&t("azworkspace-databases-database")),
+            row(None, &t("azworkspace-databases-page-none")),
+            controls(vec![gbutton(app, "azworkspace-databases-add", "workspace-page-database-add", Act::PageDatabase(page.address.clone()), f.may_manage_servers(model), NOT_ALLOWED)]),
+        ],
+        None => Vec::new(),
+    }
 }
 
 // ---- the sheets ----

@@ -160,6 +160,8 @@ pub(crate) enum Act {
     Programs(crate::ws_programs::ProgramsAct),
     /// A button of the Networks tab and its sheets.
     Networks(crate::ws_networks::NetworksAct),
+    /// The form of a new database, for the website at this address.
+    PageDatabase(String),
     /// A button of the Databases section.
     Databases(crate::ws_databases::DatabasesAct),
     /// A button of the calls to the machines that serve a page.
@@ -753,6 +755,14 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Programs(act) => crate::ws_host_programs::reduce(ws, act, &mut out),
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
         Act::Databases(act) => crate::ws_host_databases::reduce(ws, act, &mut out),
+        Act::PageDatabase(host) => {
+            use crate::ws_databases::{DatabaseSheet, DatabasesAct};
+            ws.open_section(Section::Databases);
+            crate::ws_host_databases::reduce(ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
+            if ws.workspace.sites_for_databases().iter().any(|site| site.eq_ignore_ascii_case(&host)) {
+                crate::ws_host_databases::reduce(ws, DatabasesAct::Site(host.to_ascii_lowercase()), &mut out);
+            }
+        }
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
         Act::File(act) => crate::ws_host_openfile::reduce(ws, act, &mut out),
