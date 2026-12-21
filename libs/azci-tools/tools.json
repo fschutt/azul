@@ -4122,6 +4122,39 @@
         ],
         "expect": "Scanner: govulncheck"
       }
+    },
+    {
+      "name": "wasix-goimports",
+      "version": "0.49.0",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+        }
+      },
+      "needed_by": "Go projects that check their imports and format with goimports as a CI step (0.50 needs Go 1.26)",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/golang/tools",
+        "ref": "v0.49.0",
+        "commit": "18332fec72972efbb8ab9881984fec2d8cfc2b58"
+      },
+      "go": {
+        "package": "./cmd/goimports",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-l",
+          "/src/libs/azci-tools/LANGUAGES.md"
+        ],
+        "expect": "illegal character U+0023",
+        "exit": 2,
+        "mount_source": true
+      }
     }
   ]
 }
