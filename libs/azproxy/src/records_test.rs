@@ -338,3 +338,25 @@ fn the_end_of_a_record_is_from_one_hour_to_366_days_after_it_was_issued_and_is_a
         assert_eq!(Record::from_line(&line).unwrap_err().code, "record-malformed", "{why}: {line}");
     }
 }
+
+#[test]
+fn a_pin_record_round_trips_with_a_bool_and_has_its_own_counter() {
+    let pin_on = Record { proxy: PROXY.to_string(), seq: 4, issued: 1_800_000_000, until: None, body: Body::Pin { host: "pages.example.org".to_string(), pinned: true } };
+    let pin_off = Record { proxy: PROXY.to_string(), seq: 5, issued: 1_800_000_000, until: None, body: Body::Pin { host: "pages.example.org".to_string(), pinned: false } };
+    assert_eq!(pin_on.to_line(), format!("{{\"v\":1,\"kind\":\"pin\",\"proxy\":\"{PROXY}\",\"seq\":4,\"issued\":1800000000,\"host\":\"pages.example.org\",\"pinned\":true}}"));
+    assert_eq!(pin_off.to_line(), format!("{{\"v\":1,\"kind\":\"pin\",\"proxy\":\"{PROXY}\",\"seq\":5,\"issued\":1800000000,\"host\":\"pages.example.org\",\"pinned\":false}}"));
+    assert_eq!(Record::from_line(&pin_on.to_line()).unwrap(), pin_on);
+    assert_eq!(Record::from_line(&pin_off.to_line()).unwrap(), pin_off);
+    assert_eq!(pin_on.counter(), "pin:pages.example.org");
+    assert_eq!(pin_on.kind(), "pin");
+    let good = pin_on.to_line();
+    for bad in [
+        good.replace("\"pinned\":true", "\"pinned\":1"),
+        good.replace("\"pinned\":true", "\"pinned\":\"true\""),
+        good.replace(",\"pinned\":true", ""),
+        good.replace("pages.example.org", "BAD"),
+        good.replace("}", ",\"extra\":1}"),
+    ] {
+        assert_eq!(Record::from_line(&bad).unwrap_err().code, "record-malformed", "{bad}");
+    }
+}

@@ -1,26 +1,35 @@
-//! The runners through the folder of the mesh and the local network, against a folder of a test and a stand-in serving machine (a
-//! thread that does what `azci mesh serve` does with a decision), and an announcer on this computer's loopback.
+//! The runners through the folder of the mesh, `azci::install`, and the local network, against test folders, a stand-in
+//! serving machine, a scripted SSH transport, and an announcer on this computer's loopback.
 
 use std::{
+    collections::VecDeque,
     net::{Ipv4Addr, SocketAddr, UdpSocket},
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
 
+use azci::mesh::net::{devices, keys, util::Home};
 use azlin_mesh_requests::{write_private, Requests};
 use azproxy::lan::{announce_on, Announcement, DiscoverSettings};
 use azul_storage::testing::TempDir;
-use azworkspace_core::mesh::{MeshBackend, MeshError};
+use azworkspace_core::{
+    mesh::{MeshBackend, MeshError, UpdateState},
+    ssh::{self, HostKey, Output, SshTransport, Target},
+    words::{Outcome, Words},
+};
 use serde_json::json;
 
-use super::AzciMesh;
+use super::{machine_of, AzciMesh};
 
 const NOW: u64 = 1_800_000_000;
+const FP: &str = "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU";
+const HOST_LINE: &str = "10.0.0.2 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKRXV5SCpECPszp/IH5lbzyilMVsbssgYt9YU48KgmmD";
 
-fn mirror(dir: &std::path::Path, handle: &str, name: &str) {
+fn mirror(dir: &Path, handle: &str, name: &str) {
     let value = json!({"v": 1, "handle": handle, "name": name, "id": "00", "fp": "ab:cd", "code": "123456", "os": "linux", "arch": "x86_64",
         "azci": "0.1.0", "relayed_by": null, "founder": true, "founder_name": "pc", "asked": false, "expires": u64::MAX / 2, "served_by": "pc"});
     let requests = Requests::of_mesh(dir);
@@ -28,7 +37,7 @@ fn mirror(dir: &std::path::Path, handle: &str, name: &str) {
 }
 
 /// A serving machine that answers the first decision for `handle` with `answer`, and says what it was given.
-fn serving(dir: &std::path::Path, handle: &'static str, answer: Result<String, String>) -> std::thread::JoinHandle<Option<(&'static str, String, String)>> {
+fn serving(dir: &Path, handle: &'static str, answer: Result<String, String>) -> std::thread::JoinHandle<Option<(&'static str, String, String)>> {
     let requests = Requests::of_mesh(dir);
     std::thread::spawn(move || {
         for _ in 0..500 {
@@ -42,6 +51,58 @@ fn serving(dir: &std::path::Path, handle: &'static str, answer: Result<String, S
     })
 }
 
+struct ScriptedSsh {
+    fp: String,
+    answers: Mutex<VecDeque<Output>>,
+}
+
+impl ScriptedSsh {
+    fn new(fp: &str, answers: Vec<Output>) -> ScriptedSsh {
+        ScriptedSsh { fp: fp.to_string(), answers: Mutex::new(answers.into()) }
+    }
+}
+
+impl SshTransport for ScriptedSsh {
+    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+        Ok(HostKey { line: HOST_LINE.to_string(), algorithm: "ssh-ed25519".to_string(), fingerprint: self.fp.clone() })
+    }
+
+    fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
+        Ok(self.answers.lock().unwrap().pop_front().unwrap_or_else(|| panic!("unexpected script: {script}")))
+    }
+
+    fn copy_file(&self, _target: &Target, _local: &Path, _remote: &str, _timeout: Duration) -> Outcome<()> {
+        Ok(())
+    }
+}
+
+fn ok(stdout: &str) -> Output {
+    Output { code: 0, stdout: stdout.to_string(), stderr: String::new(), truncated: false, kex: None }
+}
+
+fn unhex(hex: &str) -> Vec<u8> {
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+}
+
+fn write_signed_azci(dir: &Path) -> (String, String) {
+    let signer = azci::cache_trust::Signing::generate().unwrap();
+    let mut bytes = vec![0u8; 64];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[18..20].copy_from_slice(&0x3eu16.to_le_bytes());
+    bytes.extend_from_slice(b"azci-mesh-update-test");
+    let file = dir.join("azci-x86_64-unknown-linux-musl");
+    std::fs::write(&file, &bytes).unwrap();
+    let program = azci::update::Program::read(&file, &azci::replicate::sha384_of).unwrap();
+    let text = azci::update_record::text_of(&program);
+    let sig_hex = azci::cache_trust::sign_bytes(&signer, azci::cache_trust::DOMAIN_POOL, text.as_bytes()).unwrap();
+    let (record, sig) = azci::update_record::files_of(&file);
+    std::fs::write(record, text).unwrap();
+    std::fs::write(sig, unhex(&sig_hex)).unwrap();
+    (signer.public_hex(), program.sha384)
+}
+
 #[test]
 fn the_open_requests_are_read_from_the_folder_and_cleaned() {
     let dir = TempDir::new("mesh-real-requests");
@@ -53,7 +114,35 @@ fn the_open_requests_are_read_from_the_folder_and_cleaned() {
     let one = &requests[0];
     assert_eq!((one.id.as_str(), one.code.as_str(), one.from.as_str(), one.can_accept), ("laptop", "123456", "pc", true));
     assert!(!one.name.contains('\u{202e}') && !one.name.contains('\u{7}'), "{:?}", one.name);
-    assert_eq!(mesh.machines(), Err(MeshError::NotBuilt("azci")));
+    assert_eq!(mesh.machines(), Ok(Vec::new()), "empty store and mesh return empty list without creating folders");
+    assert!(!dir.path().join("store").exists());
+}
+
+#[test]
+fn foreign_machine_fields_and_update_versions_are_sanitized() {
+    let dirty = azci::install::MachineEntry {
+        kind: azci::install::MachineKind::Mesh,
+        name: "box\u{202e}1".to_string(),
+        login: "mesh\u{7}".to_string(),
+        os: "lin\u{1b}[31mux".to_string(),
+        arch: "x86\u{202e}_64".to_string(),
+        version: Some("0.1\u{7}.0".to_string()),
+        update: azci::install::MachineUpdate::Available("0.2\u{202e}.0\u{7}".to_string()),
+        online: Some(true),
+        jobs: Some(0),
+        why: None,
+        this_machine: false,
+    };
+    let cleaned = machine_of(&dirty);
+    for field in [&cleaned.name, &cleaned.login, &cleaned.os, &cleaned.arch] {
+        assert!(!field.contains('\u{202e}') && !field.contains('\u{7}') && !field.contains('\u{1b}'), "{field:?}");
+    }
+    let version = cleaned.version.unwrap();
+    assert!(!version.contains('\u{7}'), "{version:?}");
+    match cleaned.update {
+        UpdateState::Available(latest) => assert!(!latest.contains('\u{202e}') && !latest.contains('\u{7}'), "{latest:?}"),
+        other => panic!("expected Available, got {other:?}"),
+    }
 }
 
 #[test]
@@ -78,6 +167,63 @@ fn a_decision_that_no_serving_machine_answers_is_unreachable() {
     let mesh = AzciMesh::at(dir.path().to_path_buf(), Duration::from_millis(100), None);
     mirror(dir.path(), "laptop", "laptop");
     assert_eq!(mesh.refuse("laptop"), Err(MeshError::Unreachable));
+}
+
+#[test]
+fn update_and_remove_handle_ssh_and_mesh_machines() {
+    let dir = TempDir::new("mesh-real-manage");
+    let home_dir = dir.path().join("home");
+    let store_root = dir.path().join("store");
+    let exe_dir = dir.path().join("bin");
+    std::fs::create_dir_all(store_root.join("nodes")).unwrap();
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let (release_hex, sha384) = write_signed_azci(&exe_dir);
+    ssh::pin(&store_root.join("known_hosts"), &HostKey { line: HOST_LINE.to_string(), algorithm: "ssh-ed25519".to_string(), fingerprint: FP.to_string() }).unwrap();
+    std::fs::write(store_root.join("nodes/vm"), "login=me@10.0.0.2\nport=22\nkey=store:k1\n").unwrap();
+
+    // Mesh list with founder "pc" and member "worker".
+    let home = Home { dir: home_dir.clone() };
+    let founder = keys::Identity::generate().unwrap();
+    let worker = keys::Identity::generate().unwrap();
+    let owner = keys::create_owner(&home).unwrap();
+    let mut list = devices::List::new(&owner, &founder, "pc").named("office");
+    list.add(devices::Device::of(&worker, "worker", devices::ROLE_MEMBER)).unwrap();
+    devices::commit(&home, &owner, &list).unwrap();
+
+    let facts = "azci=0.1.0+g000000000001\ntarget=x86_64-unknown-linux-musl\nos=linux\narch=x86_64\nproto=3\n";
+    let ssh = Arc::new(ScriptedSsh::new(FP, vec![ok(facts), ok("0\n"), ok(&format!("{sha384}  azci\n"))]));
+    let mesh = AzciMesh::at(home_dir.clone(), Duration::from_millis(100), None)
+        .with_store_ssh(store_root.clone(), ssh)
+        .with_exe_dir(exe_dir.clone())
+        .with_release_key(release_hex.clone());
+
+    assert_eq!(mesh.update("vm"), Ok(()));
+    assert_eq!(mesh.update("worker"), Err(MeshError::Refused(Words::new("azworkspace-mesh-update-pull-only").arg("name", "worker"))));
+    assert_eq!(mesh.update("nobody"), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
+
+    // Changed host key stops SSH update.
+    let changed = Arc::new(ScriptedSsh::new("SHA256:changed", Vec::new()));
+    let mesh_changed = AzciMesh::at(home_dir.clone(), Duration::from_millis(100), None)
+        .with_store_ssh(store_root.clone(), changed)
+        .with_exe_dir(exe_dir)
+        .with_release_key(release_hex);
+    assert!(matches!(mesh_changed.update("vm"), Err(MeshError::Failed(msg)) if msg.contains("host key")));
+
+    // Remove: founder refused, ambiguous refused, missing refused, ssh removed, mesh removed.
+    assert_eq!(mesh.remove("pc"), Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", "pc"))));
+    std::fs::write(store_root.join("nodes/worker"), "login=me@10.0.0.3\nport=22\nkey=/k\n").unwrap();
+    assert_eq!(mesh.remove("worker"), Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-ambiguous").arg("name", "worker"))));
+    std::fs::remove_file(store_root.join("nodes/worker")).unwrap();
+    assert_eq!(mesh.remove("nobody"), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
+    assert_eq!(mesh.remove("vm"), Ok(()));
+    assert!(!store_root.join("nodes/vm").exists());
+    assert_eq!(mesh.remove("worker"), Ok(()));
+
+    // Missing owner key refuses mesh removal.
+    let no_owner_dir = dir.path().join("no-owner");
+    devices::commit(&Home { dir: no_owner_dir.clone() }, &owner, &list).unwrap();
+    let mesh_no_owner = AzciMesh::at(no_owner_dir, Duration::from_millis(100), None);
+    assert_eq!(mesh_no_owner.remove("worker"), Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-owner-only").arg("name", "worker"))));
 }
 
 #[test]

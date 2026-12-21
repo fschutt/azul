@@ -34,15 +34,15 @@ fn add(bench: &Bench, version: u64, page: &str) -> [u8; 32] {
 
 fn info(host: &str, live: Option<u64>) -> SiteInfo {
     let version = |number: u64| VersionRef { version: number, root: format!("{number:064x}") };
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None, publisher: None }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None, publisher: None, pinned: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0 }
 }
 
 fn down(name: &str, why: &str) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()) }
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()), memory: None }
 }
 
 fn proxy(name: &str, sites: Vec<SiteInfo>) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites) }
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites), memory: None }
 }
 
 #[test]
@@ -559,4 +559,35 @@ fn going_back_is_to_the_old_version_of_the_share_that_is_on_else_to_the_kept_ver
     let why = first.way_back().unwrap_err();
     assert!(why.contains("no older version on the servers") && why.contains("keep the last 3"), "{why}");
     assert!(info("a.test", None).way_back().is_err());
+}
+
+#[test]
+fn pinned_flag_participates_in_agreement_and_proxy_memory_round_trips() {
+    let mut pinned = info("a.test", Some(7));
+    pinned.pinned = true;
+    pinned.memory_index_bytes = 512;
+    pinned.memory_body_bytes = 1024;
+    pinned.app_cache_bytes = 256;
+    assert_eq!(SiteInfo::from_json(&pinned.to_json()), Some(pinned.clone()));
+    let mut p1 = proxy("web1", vec![pinned.clone()]);
+    p1.memory = Some(ProxyMemory {
+        total_bytes: 10240,
+        surge_headroom_bytes: 2048,
+        pin_budget_bytes: 8192,
+        pinned_used_bytes: 1536,
+        app_cache_used_bytes: 256,
+        unpinned_used_bytes: 0,
+        evictions: 3,
+    });
+    let listing = Listing { proxies: vec![p1.clone(), proxy("web2", vec![info("a.test", Some(7))])] };
+    assert!(listing.agreement("a.test").contains("pinned in memory"), "{}", listing.agreement("a.test"));
+    let json = listing.to_json().to_string();
+    let (sites, mem) = read_server_json_with_memory(&json).unwrap();
+    assert_eq!(sites, vec![pinned]);
+    assert_eq!(mem, p1.memory);
+    let old = r#"{"proxies":[{"name":"old","address":"","reachable":true,"sites":[{"host":"a.test","mode":"auto","live":null,"staged":[],"older":[],"rollout":null,"previews":{"count":0,"open":0,"last_end":0},"bytes":0,"changed":0,"follows":null,"certificate":null,"problem":null}],"error":null}]}"#;
+    let (old_sites, old_mem) = read_server_json_with_memory(old).unwrap();
+    assert_eq!(old_mem, None);
+    assert!(!old_sites[0].pinned);
+    assert_eq!((old_sites[0].memory_index_bytes, old_sites[0].memory_body_bytes, old_sites[0].app_cache_bytes), (0, 0, 0));
 }

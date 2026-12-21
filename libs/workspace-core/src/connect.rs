@@ -27,7 +27,7 @@ use crate::{
     dns::DnsLookup,
     dns_records::{page_records, verify, ChecklistRow, Expected, State},
     dns_writer::{DnsWriter, Handoff, RowsWriter, Wanted},
-    domain_connect::find_zone,
+    domain_connect::{apply_url, find_zone, page_variables, ApplyRequest, Discovery, Service, SignatureOrder, UrlSigner},
     presets::{dns_host, DnsHost},
     providers::{ProviderApi, ProviderId, ProviderWriter},
     stalwart_plan::Secret,
@@ -464,6 +464,8 @@ pub enum Way {
     Cloudflare,
     /// The app writes them with the saved key of this provider.
     Provider(ProviderId),
+    /// The provider's own Domain Connect page writes the records after the person approves them.
+    DomainConnect,
     /// The person types them at the provider.
     Manual,
 }
@@ -530,6 +532,35 @@ pub fn provider_records(api: &dyn ProviderApi, plan: &Plan, zone: &str) -> Resul
 pub fn provider_token(api: &dyn ProviderApi, zone: &str) -> Result<ZoneFound, Stop> {
     api.check(zone).map_err(|words| Stop::of_provider(Step::Token, words))?;
     Ok(ZoneFound { id: String::new(), name: zone.to_string() })
+}
+
+/// Builds the signed Domain Connect apply link for pointing `host` at 1 or 2 IPv4 server `addresses`.
+///
+/// # Errors
+///
+/// Refuses non-IPv4 addresses, zero or more than two servers, a `service` that does not match the
+/// address count, a host outside `dc.zone`, a provider without a synchronous UX page, a missing
+/// signer, or a signer error.
+pub fn dc_apply_link(dc: &Discovery, service: Service, host: &str, addresses: &[IpAddr], signer: Option<&dyn UrlSigner>) -> Result<String, Words> {
+    let settings = dc.settings.as_ref().ok_or_else(|| Words::new("azworkspace-dc-no-sync"))?;
+    let ips: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+    let (matched, variables) = page_variables(&ips)?;
+    if matched != service {
+        return Err(Words::new("azworkspace-dc-variables-missing").arg("what", "ip"));
+    }
+    let clean = clean_host(host)?;
+    let zone = dc.zone.trim().trim_end_matches('.').to_ascii_lowercase();
+    let rel_host = if clean == zone {
+        None
+    } else {
+        let suffix = format!(".{zone}");
+        let Some(sub) = clean.strip_suffix(&suffix).filter(|h| !h.is_empty()) else {
+            return Err(Words::new("azworkspace-connect-host-invalid").arg("host", clean));
+        };
+        Some(sub)
+    };
+    let request = ApplyRequest { settings, service, zone: &zone, host: rel_host, variables: &variables, groups: None, state: None, order: SignatureOrder::default() };
+    apply_url(&request, signer)
 }
 
 /// Step 2 by hand: the rows the person types at the provider, and the same as zone-file text to copy.

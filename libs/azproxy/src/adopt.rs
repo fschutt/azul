@@ -97,9 +97,17 @@ pub(crate) fn lock_adoption(store: &Store) -> Result<fs::File, Failure> {
 /// (A push and the follower of a link that take the same file meet here, and the second must not take the folder away
 /// from under the answers that the first one already gives.) A folder that does not load is what a crash left: it is
 /// replaced.
-fn put_in_place(partial: &Path, target: &Path, limits: &Limits) -> Result<Site, Failure> {
+fn put_in_place(partial: &Path, target: &Path, limits: &Limits, body_budget: Option<u64>) -> Result<Site, Failure> {
     let io = |path: &Path, error: &std::io::Error| Failure::io(&path.display().to_string(), error);
-    if let Ok(site) = Site::load_with(target, Some(limits)) {
+    let load_existing = |path: &Path| match body_budget {
+        Some(budget) => Site::load_with_budget(path, budget),
+        None => Site::load_with(path, Some(limits)),
+    };
+    let load_fresh = |path: &Path| match body_budget {
+        Some(budget) => Site::load_decoded_with_budget(path, budget),
+        None => Site::load_decoded(path, Some(limits)),
+    };
+    if let Ok(site) = load_existing(target) {
         let _ = fs::remove_dir_all(partial);
         return Ok(site);
     }
@@ -109,9 +117,9 @@ fn put_in_place(partial: &Path, target: &Path, limits: &Limits) -> Result<Site, 
     match fs::rename(partial, target) {
         // The folder was written by this process a moment ago, each file after its digest was compared with the signed one: the load reads
         // the files for the bodies it keeps and does not hash them a second time.
-        Ok(()) => Site::load_decoded(target, Some(limits)),
+        Ok(()) => load_fresh(target),
         // Another process put the same folder in place between the look and the rename: take its folder.
-        Err(error) => match Site::load_with(target, Some(limits)) {
+        Err(error) => match load_existing(target) {
             Ok(site) => {
                 let _ = fs::remove_dir_all(partial);
                 Ok(site)
@@ -231,17 +239,32 @@ impl Adopter<'_> {
         }
         let memory = index_memory(generated.files.iter().filter_map(|(name, _)| name.strip_prefix("files")).map(|path| (path.len(), azlin_sdt::path::content_type(path).len(), ETAG_BYTES)));
         let rows = generated.files.iter().filter(|(name, _)| name.starts_with("files/")).count();
-        if memory > self.limits.site_memory_bytes() {
-            return self.refuse(
-                seen,
-                format!(
-                    "the table of the file ({rows} files) would hold {memory} bytes in memory and a site has {} (memory-mb={} shared by sites={}): raise memory-mb, or lower sites",
-                    self.limits.site_memory_bytes(),
-                    self.limits.memory_mb,
-                    self.limits.sites
-                ),
-            );
-        }
+        let proxy = Store::new(self.store.proxy_root());
+        let pinned_list = crate::memory::PinnedList::load(&proxy)?;
+        let host = self.store.site_name();
+        let is_pinned = host.as_deref().is_some_and(|h| pinned_list.contains(h));
+        let body_budget = if is_pinned {
+            let other_pinned = crate::memory::other_pinned_bytes(&proxy, &pinned_list, host.as_deref());
+            let body_bytes = crate::memory::estimate_sdt_body_bytes(&file);
+            let required = memory.saturating_add(body_bytes);
+            if other_pinned.saturating_add(required) > self.limits.pin_budget_bytes() {
+                return self.refuse(seen, crate::memory::pin_budget_error(self.limits, required, other_pinned).message);
+            }
+            Some(self.limits.pin_budget_bytes().saturating_sub(other_pinned).saturating_sub(memory))
+        } else {
+            if memory > self.limits.site_memory_bytes() {
+                return self.refuse(
+                    seen,
+                    format!(
+                        "the table of the file ({rows} files) would hold {memory} bytes in memory and a site has {} (memory-mb={} shared by sites={}): raise memory-mb, or lower sites",
+                        self.limits.site_memory_bytes(),
+                        self.limits.memory_mb,
+                        self.limits.sites
+                    ),
+                );
+            }
+            None
+        };
         let name = version_name(generated.version, &file.build_id);
         // A folder of its own for each process and thread: a push and the follower of a link may decode the same file at
         // the same time.
@@ -262,7 +285,7 @@ impl Adopter<'_> {
             let _ = fs::remove_dir_all(&partial);
             return Ok(done);
         }
-        let site = put_in_place(&partial, &target, &self.limits)?;
+        let site = put_in_place(&partial, &target, &self.limits, body_budget)?;
         // The signed file stays beside its version: a peer of the network that was off asks for it (`crate::catchup`) and checks it as
         // a push is checked.
         crate::catchup::keep_signed(part, &target);

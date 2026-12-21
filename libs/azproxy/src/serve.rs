@@ -38,6 +38,7 @@ use crate::{
     certs::Keeper,
     config::{Config, Exposure},
     limits::Limits,
+    memory::{pinned_modified, MemoryPool, PinnedList},
     migrate,
     proxylist::ListPuller,
     pull::Puller,
@@ -73,20 +74,29 @@ pub struct Fleet {
     noted: BTreeSet<String>,
     /// Whether the live versions are loaded by the thread of each site after the listeners are up (a proxy that serves), and not here.
     lazy: bool,
+    /// The pinned site list loaded from `control/pinned.txt`.
+    pinned: PinnedList,
+    /// The last observed mtime of `control/pinned.txt`.
+    pinned_mtime: Option<std::time::SystemTime>,
 }
 
 impl Fleet {
     fn new(proxy: &Store, config: &Config, limits: &Limits, clock: &Clock, lazy: bool) -> Fleet {
+        let memory = Arc::new(MemoryPool::new(limits));
+        let pinned = PinnedList::load(proxy).unwrap_or_default();
+        let pinned_mtime = pinned_modified(proxy);
         Fleet {
             proxy: proxy.clone(),
             limits: limits.clone(),
             policy: config.https.as_ref().map(|https| https.policy),
             clock: Arc::clone(clock),
-            sites: Arc::new(Sites::with_runner(crate::app::socket_for(proxy.proxy_root()))),
+            sites: Arc::new(Sites::with_memory(crate::app::socket_for(proxy.proxy_root()), memory)),
             certificates: config.https.as_ref().map(|_| Arc::new(Certificates::new())),
             runs: BTreeMap::new(),
             noted: BTreeSet::new(),
             lazy,
+            pinned,
+            pinned_mtime,
         }
     }
 
@@ -96,10 +106,11 @@ impl Fleet {
             log(&format!("{host}: not served: {}", failure.message));
             return None;
         }
+        let is_pinned = self.pinned.contains(host);
         let site = if self.lazy {
             None
         } else {
-            let site = load_current(&store, &self.limits, &mut |line| log(&format!("{host}: {line}")));
+            let site = load_current_with_pool(&store, &self.limits, host, is_pinned, self.sites.memory(), &mut |line| log(&format!("{host}: {line}")));
             match &site {
                 Some(site) => log(&format!("{host}: live at the start: version {} ({} files)", site.version, site.files().len())),
                 None => log(&format!("{host}: no live version at the start")),
@@ -107,6 +118,9 @@ impl Fleet {
             site
         };
         let shared = Arc::new(Shared::new(site));
+        let budget: Arc<dyn crate::appcache::Budget> = self.sites.memory().clone();
+        shared.app_cache.set_budget(host, budget);
+        self.sites.memory().register(host, is_pinned, &shared);
         let keeper = self.certificates.as_ref().zip(self.policy).map(|(certificates, policy)| Keeper::new(Arc::clone(certificates), policy, host.to_string()));
         if let Some(keeper) = &keeper {
             if let (_, Some(line)) = keeper.look(&store, &self.limits, (self.clock)()) {
@@ -120,11 +134,25 @@ impl Fleet {
     /// Looks at the folders: a new one is started, one that is gone is taken out. Returns the sites that were added and
     /// the ones that went.
     pub fn scan(&mut self, log: &mut dyn FnMut(&str)) -> (Vec<Arc<SiteRun>>, Vec<Arc<SiteRun>>) {
+        let current_mtime = pinned_modified(&self.proxy);
+        if current_mtime != self.pinned_mtime {
+            self.pinned_mtime = current_mtime;
+            match PinnedList::load(&self.proxy) {
+                Ok(list) => {
+                    self.pinned = list;
+                    self.sites.memory().sync_pinned(&self.pinned);
+                }
+                Err(failure) => {
+                    log(&format!("control/pinned.txt could not be reloaded; keeping previous list: {}", failure.message));
+                }
+            }
+        }
         let names = self.proxy.site_names();
         let mut gone = Vec::new();
         for host in self.runs.keys().filter(|host| !names.contains(host)).cloned().collect::<Vec<_>>() {
             if let Some(run) = self.runs.remove(&host) {
                 self.sites.remove(&host);
+                self.sites.memory().unregister(&host);
                 if let Some(certificates) = &self.certificates {
                     certificates.remove(&host);
                 }
@@ -217,6 +245,28 @@ pub fn load_current(store: &Store, limits: &Limits, log: &mut dyn FnMut(&str)) -
     }
 }
 
+/// [`load_current`], charging the proxy-wide [`MemoryPool`] and capping unpinned body buffers via LRU eviction.
+pub fn load_current_with_pool(store: &Store, limits: &Limits, host: &str, pinned: bool, pool: &MemoryPool, log: &mut dyn FnMut(&str)) -> Option<Site> {
+    match store.current() {
+        Ok(Some(dir)) => {
+            let (index_bytes, _) = crate::memory::measure_version_memory(&dir);
+            let budget = pool.budget_for_site(host, pinned, index_bytes, limits);
+            match Site::load_with_budget(&dir, budget) {
+                Ok(site) => Some(site),
+                Err(failure) => {
+                    log(&format!("the live version in {} cannot be loaded and is left out: {}", dir.display(), failure.message));
+                    None
+                }
+            }
+        }
+        Ok(None) => None,
+        Err(failure) => {
+            log(&format!("the file that names the live version is not usable: {}", failure.message));
+            None
+        }
+    }
+}
+
 /// Makes the folders, moves the files of the first version into the folder of their site, loads the live versions and
 /// the certificates of the sites there are, and starts listening.
 ///
@@ -298,6 +348,7 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
 #[allow(clippy::too_many_arguments)]
 pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
     let mut started = start_with(store, config, limits, clock, log, true)?;
+    let memory_pool = Arc::clone(started.fleet.sites.memory());
     let (tx, rx) = mpsc::channel::<String>();
     let restart = Arc::new(AtomicBool::new(false));
     let control_stop = Arc::new(AtomicBool::new(false));
@@ -343,8 +394,9 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 let flag = Arc::new(AtomicBool::new(false));
                 flags.insert(run.host.clone(), Arc::clone(&flag));
                 let tx = tx.clone();
+                let memory_pool = Arc::clone(&memory_pool);
                 scope.spawn(move || {
-                    let runner = Runner { store: &run.store, limits, opener, transport, shared: &run.shared, keeper: run.keeper.as_ref() };
+                    let runner = Runner { store: &run.store, limits, opener, transport, shared: &run.shared, keeper: run.keeper.as_ref(), memory: Some(memory_pool.as_ref()) };
                     runner.run(clock, &flag, &mut |line| {
                         let _ = tx.send(format!("{}: {line}", run.host));
                     });
@@ -362,10 +414,14 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             }
             thread::sleep(Duration::from_millis(100));
             ticks = ticks.wrapping_add(1);
-            // What `azproxy status` shows of the connections, every five seconds.
+            // What `azproxy status` shows of the connections and memory pool, every five seconds.
             if ticks.is_multiple_of(50) {
-                if let Err(failure) = started.connections(clock()).save(store) {
+                let now = clock();
+                if let Err(failure) = started.connections(now).save(store) {
                     log(&format!("the count of the connections could not be written: {}", failure.message));
+                }
+                if let Err(failure) = started.fleet.sites.memory().snapshot(now).save(store) {
+                    log(&format!("the memory status could not be written: {}", failure.message));
                 }
             }
             if ticks.is_multiple_of(10) {

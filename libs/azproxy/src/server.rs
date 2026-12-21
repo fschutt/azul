@@ -24,7 +24,7 @@ use std::{
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, RwLock,
     },
     thread,
@@ -57,12 +57,107 @@ pub struct Shared {
     picture: RwLock<Arc<Picture>>,
     /// The answers of the app of the site that the proxy keeps (`[app_cache]`).
     pub app_cache: Arc<crate::appcache::Cache>,
+    /// Seconds since 1970 of the last request served for this site (for LRU eviction).
+    pub last_hit: AtomicU64,
+    /// Whether this site is pinned in memory (static bodies are never evicted).
+    pinned: AtomicBool,
 }
 
 impl Shared {
     #[must_use]
     pub fn new(site: Option<Site>) -> Shared {
-        Shared { site: RwLock::new(site.map(Arc::new)), previous: RwLock::new(None), picture: RwLock::new(Arc::new(Picture::default())), app_cache: Arc::default() }
+        Shared {
+            site: RwLock::new(site.map(Arc::new)),
+            previous: RwLock::new(None),
+            picture: RwLock::new(Arc::new(Picture::default())),
+            app_cache: Arc::default(),
+            last_hit: AtomicU64::new(0),
+            pinned: AtomicBool::new(false),
+        }
+    }
+
+    /// Notes a request hit at `now` (monotonic max for LRU ordering).
+    pub fn touch(&self, now: u64) {
+        self.last_hit.fetch_max(now, Ordering::Relaxed);
+    }
+
+    /// The last request timestamp recorded on this site.
+    #[must_use]
+    pub fn last_hit(&self) -> u64 {
+        self.last_hit.load(Ordering::Relaxed)
+    }
+
+    /// Sets whether this site is pinned in memory.
+    pub fn set_pinned(&self, pinned: bool) {
+        self.pinned.store(pinned, Ordering::Relaxed);
+    }
+
+    /// Whether this site is pinned in memory.
+    #[must_use]
+    pub fn is_pinned(&self) -> bool {
+        self.pinned.load(Ordering::Relaxed)
+    }
+
+    /// Returns `(index_bytes, body_bytes)` currently held across live, previous, split, and preview versions,
+    /// deduplicated by build root.
+    #[must_use]
+    pub fn memory_usage(&self) -> (u64, u64) {
+        let mut seen: Vec<[u8; 32]> = Vec::new();
+        let (mut index_bytes, mut body_bytes) = (0u64, 0u64);
+        let mut count = |site: &Site| {
+            if seen.contains(&site.root) {
+                return;
+            }
+            seen.push(site.root);
+            index_bytes = index_bytes.saturating_add(site.memory_bytes());
+            body_bytes = body_bytes.saturating_add(site.pinned_bytes());
+        };
+        if let Some(live) = self.get() {
+            count(&live);
+        }
+        if let Some(previous) = self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+            count(&previous);
+        }
+        let picture = self.picture();
+        if let Some(split) = &picture.split {
+            count(&split.new);
+            count(&split.old);
+        }
+        for preview in &picture.previews {
+            count(&preview.site);
+        }
+        (index_bytes, body_bytes)
+    }
+
+    /// Drops cached body buffers from `previous` (keeping its index in RAM). Returns bytes reclaimed.
+    pub fn drop_previous_bodies(&self) -> u64 {
+        if self.is_pinned() {
+            return 0;
+        }
+        let mut guard = self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(prev) = guard.as_ref() else { return 0 };
+        let freed = prev.pinned_bytes();
+        if freed == 0 {
+            return 0;
+        }
+        *guard = Some(Arc::new(prev.without_bodies()));
+        freed
+    }
+
+    /// Drops cached body buffers from the live `Site` (swapping `Arc<Site>` to `without_bodies()` so the index stays
+    /// in RAM and bodies serve from disk with zero downtime). Refuses for pinned sites. Returns bytes reclaimed.
+    pub fn unpin_bodies(&self) -> u64 {
+        if self.is_pinned() {
+            return 0;
+        }
+        let mut guard = self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(live) = guard.as_ref() else { return 0 };
+        let freed = live.pinned_bytes();
+        if freed == 0 {
+            return 0;
+        }
+        *guard = Some(Arc::new(live.without_bodies()));
+        freed
     }
 
     #[must_use]
@@ -494,6 +589,7 @@ fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, res
 }
 
 fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
+    shared.touch(now);
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
         Chosen::Serve { site, cookies, between, unreleased } => {

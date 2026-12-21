@@ -50,6 +50,9 @@ azlin-workspace-testbeds = { path = "../../libs/workspace-testbeds" }
 # so the Cloudflare token of the DNS proof is handed over in memory and never stands in the arguments of a program. Default
 # features (`install`, the part that reaches a server over ssh); not `keyring`, which links libazul a second way.
 azlin-azproxy = { path = "../../libs/azproxy" }
+# Installing azci over ssh, listing the machines, updating SSH nodes, and removing machines in this process (`ws_install_real`,
+# `ws_mesh_real`). Default features off so libazul is never linked statically (`gui` pulls `link-static`).
+azlin-azci = { path = "../../libs/azci", default-features = false, features = ["mesh", "install"] }
 # The runners screen: the requests to join the AzCI mesh, in the folder the serving machine of this computer keeps (no azci program
 # is started).
 azlin-mesh-requests = { path = "../../libs/mesh-requests" }

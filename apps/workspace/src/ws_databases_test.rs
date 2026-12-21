@@ -30,7 +30,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Log(..) => "log",
             Cmd::Notify(_) => "notify",
             Cmd::Unfocus => "unfocus",
-            Cmd::Out(never) => match *never {},
+            Cmd::Out(Out::Job { .. }) => "job",
         })
         .collect()
 }
@@ -43,7 +43,10 @@ fn said(cmds: &[Cmd]) -> Option<&str> {
 }
 
 fn typed(name: &str, address: &str) -> DatabasesUi {
-    DatabasesUi { drafts: DatabasesDrafts { name: name.to_string(), address: address.to_string() } }
+    DatabasesUi {
+        drafts: DatabasesDrafts { name: name.to_string(), address: address.to_string(), ..DatabasesDrafts::default() },
+        ..DatabasesUi::default()
+    }
 }
 
 #[test]
@@ -70,7 +73,7 @@ fn the_form_adds_a_database_saves_and_closes() {
     let (mut model, stage) = world();
     let mut st = typed("Blog", "mysql://db.example.net:3306/blog");
     let cmds = update(&mut st, &mut model, &stage.facts(), Some(&DatabaseSheet::Add), DatabasesAct::Add);
-    assert_eq!(shape(&cmds), ["quiet", "save", "close"]);
+    assert_eq!(shape(&cmds), ["save", "close", "quiet"]);
     assert_eq!(model.databases.list.len(), 1);
     assert_eq!(model.databases.list[0].name, "Blog");
     assert_eq!(st, DatabasesUi::default(), "the form is empty for the next one");
@@ -96,7 +99,7 @@ fn enter_adds_only_while_the_form_lies_open() {
     assert!(update(&mut st, &mut model, &stage.facts(), Some(&remove), DatabasesAct::Enter).is_empty());
     assert!(model.databases.list.is_empty());
     let cmds = update(&mut st, &mut model, &stage.facts(), Some(&DatabaseSheet::Add), DatabasesAct::Enter);
-    assert_eq!(shape(&cmds), ["quiet", "save", "close"]);
+    assert_eq!(shape(&cmds), ["save", "close", "quiet"]);
     assert_eq!(model.databases.list.len(), 1);
 }
 

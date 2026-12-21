@@ -243,3 +243,26 @@ fn what_a_deploy_does_on_the_machines_is_what_the_page_takes_in_afterwards() {
     assert_eq!(now.staged_versions().len(), 2);
     assert_eq!(ws.page_agreement(&now), crate::pages_net::Agreement::All { count: 2 });
 }
+
+#[test]
+fn pinning_and_memory_enforce_surge_headroom_budget_and_report_telemetry() {
+    let (mut ws, fake, page) = world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    fake.set_machine_memory("proxy-1", 16, 15);
+    fake.set_site_memory("proxy-1", HOST, 100_000, 1_100_000, 50_000);
+    let pin = ws.plan_page_pin(&c, &page, true).expect("pin plan").remove(0);
+    assert_eq!(fake.set_pinned(&pin), Err(PagesError::Refused(Words::new("azworkspace-pages-backend-pin-budget"))));
+    fake.set_machine_memory("proxy-1", 32, 16);
+    assert!(fake.set_pinned(&pin).expect("fits now").complete());
+    let site = fake.site_on("proxy-1", HOST).unwrap();
+    assert!(site.pinned);
+    assert_eq!((site.memory_index_bytes, site.memory_body_bytes, site.app_cache_bytes), (100_000, 1_100_000, 50_000));
+    let shrink = ws.plan_network_memory(&c, &ws.networks_of_kind(NetworkKind::Pages)[0].id.clone(), 16, 15).unwrap();
+    assert_eq!(fake.set_memory(&shrink), Err(PagesError::Refused(Words::new("azworkspace-pages-backend-pin-budget"))));
+    let grow = ws.plan_network_memory(&c, &ws.networks_of_kind(NetworkKind::Pages)[0].id.clone(), 64, 16).unwrap();
+    assert!(fake.set_memory(&grow).expect("grow works").complete());
+    let read = NetworkRead { network: "main".to_string(), sites: fake.read_sites("main").unwrap() };
+    ws.note_sites(&[read], 1_000, 20_833, &limits);
+    assert!(ws.page(&page).unwrap().pin_in_memory);
+}

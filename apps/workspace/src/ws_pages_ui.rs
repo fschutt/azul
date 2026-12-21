@@ -17,7 +17,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Workspace,
     dns_records::zone_text,
-    networks::NetworkKind,
+    networks::{NetworkKind, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
     pages::{Page, PageMode, PageRow, PagesVmRow},
 };
 
@@ -25,7 +25,7 @@ use crate::{
     screen::Facts,
     ws::Field,
     ws_actions::Act,
-    ws_deploy::DeployUi,
+    ws_deploy::{DeployAct, DeploySheet, DeployUi},
     ws_groups::date_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, PICKED},
     ws_look::{self, button, button_text, card, code, code_block, controls, danger, dot, frame_page, heading, idle_button, muted, plain, pressable, primary},
@@ -310,6 +310,27 @@ pub(crate) fn pages_vms(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     };
     let mut children = vec![controls(vec![add])];
     children.extend(crate::ws_networks_ui::hint(model, f, app, NetworkKind::Pages));
+    for (i, net) in model.networks_of_kind(NetworkKind::Pages).iter().enumerate() {
+        let memory_mb = net.memory_mb.unwrap_or(DEFAULT_MEMORY_MB);
+        let headroom_mb = net.surge_headroom_mb.unwrap_or(DEFAULT_SURGE_HEADROOM_MB);
+        let summary = t_args(
+            "azworkspace-pages-memory-summary",
+            &[
+                ("network", Arg::from(net.name.as_str())),
+                ("memory", Arg::from(memory_mb as usize)),
+                ("headroom", Arg::from(headroom_mb as usize)),
+            ],
+        );
+        let open = Act::Deploy(DeployAct::Sheet(DeploySheet::Memory { network: net.id.clone() }));
+        let btn = change(model, f, app, "azworkspace-pages-memory-edit", &format!("workspace-pagesvm-memory-{i}"), open);
+        children.push(
+            pieces::flex_row(
+                "gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px;",
+                vec![pieces::column("gap: 1px; flex-grow: 1; min-width: 180px;", vec![muted(&summary)]), controls(vec![btn])],
+            )
+            .with_id(format!("workspace-pagesvm-memory-row-{i}").as_str()),
+        );
+    }
     let rows = model.pages_vm_rows();
     if rows.is_empty() {
         children.push(muted(&t("azworkspace-pages-vms-empty")).with_id("workspace-pagesvm-empty"));

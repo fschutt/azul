@@ -400,13 +400,58 @@ impl Site {
         }
     }
 
+    /// [`Site::load`], keeping bodies in memory up to `body_budget` bytes (the same file selection rules as
+    /// [`Site::load_with`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Site::load`].
+    pub fn load_with_budget(dir: &Path, body_budget: u64) -> Result<Site, Failure> {
+        if dir.join(COMPLETE_FILE).exists() {
+            Site::load_zip_budget(dir, Some(body_budget), true)
+        } else {
+            Site::load_first(dir)
+        }
+    }
+
+    /// [`Site::load_with_budget`] for a folder that `decode` wrote a moment ago in this process (skips re-hashing).
+    ///
+    /// # Errors
+    ///
+    /// As [`Site::load_decoded`].
+    pub fn load_decoded_with_budget(dir: &Path, body_budget: u64) -> Result<Site, Failure> {
+        if dir.join(COMPLETE_FILE).exists() {
+            Site::load_zip_budget(dir, Some(body_budget), false)
+        } else {
+            Site::load_first(dir)
+        }
+    }
+
+    /// A clone of this version with all cached body buffers dropped; the file index and headers stay in RAM and
+    /// bodies are read from disk on demand with zero downtime.
+    #[must_use]
+    pub fn without_bodies(&self) -> Site {
+        let mut copy = self.clone();
+        copy.pinned = vec![Pinned::default(); self.files.len()];
+        copy.pinned_bytes = 0;
+        copy
+    }
+
     /// The version of the zip form in `dir`, with every file and every copy compared with the digest that `sdt.toml` lists.
     fn load_zip(dir: &Path, pin: Option<&Limits>, digests: bool) -> Result<Site, Failure> {
+        Site::load_zip_inner(dir, pin, None, digests)
+    }
+
+    fn load_zip_budget(dir: &Path, body_budget: Option<u64>, digests: bool) -> Result<Site, Failure> {
+        Site::load_zip_inner(dir, None, body_budget, digests)
+    }
+
+    fn load_zip_inner(dir: &Path, pin: Option<&Limits>, body_budget: Option<u64>, digests: bool) -> Result<Site, Failure> {
         let bad = |why: String| Failure::config("site-index", format!("{}: {why}", dir.display()));
         let Header { meta, generated, suite, build_id, site_id, signer } = read_header(dir)?;
         // What is read to compare the digest is kept, when it is to be kept, so that no file is read twice.
         let table = index_memory(generated.files.iter().filter_map(|(name, _)| name.strip_prefix("files")).map(|path| (path.len(), azlin_sdt::path::content_type(path).len(), ETAG_BYTES)));
-        let pin_bytes = pin.map_or(0, |limits| limits.pin_bytes(table));
+        let pin_bytes = body_budget.unwrap_or_else(|| pin.map_or(0, |limits| limits.pin_bytes(table)));
         let check = |path: &Path, listed: &str, size: u64| -> Result<Vec<u8>, Failure> {
             let bytes = azdrive_cli::tools::perm::read_capped(path, size.max(1) + 1).map_err(|failure| if failure.exit == exit::REFUSED { bad(format!("{} is not there", path.display())) } else { failure })?;
             if bytes.len() as u64 != size {

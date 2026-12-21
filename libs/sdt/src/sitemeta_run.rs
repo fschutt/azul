@@ -120,6 +120,66 @@ pub struct AppCache {
     pub warm: Vec<String>,
 }
 
+/// The mode of the site's SQL relay (`[relay] mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayMode {
+    /// Only approved statement handles (`CALL az_<handle>(...)`).
+    Handles,
+    /// Raw SQL text checked against the allowlist (or classifier) for unmodified apps.
+    Text,
+}
+
+impl RelayMode {
+    /// The word in `sdt.toml`.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            RelayMode::Handles => "handles",
+            RelayMode::Text => "text",
+        }
+    }
+}
+
+/// Optional `[relay]` table declaring a site's SQL relay settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relay {
+    pub alias: String,
+    pub mode: RelayMode,
+    pub row_cap: u64,
+    pub secret_name: String,
+    pub max_running: u64,
+    pub max_read_queue: u64,
+    pub max_write_queue: u64,
+    pub cache_ttl_s: u64,
+    pub cache_max_mb: u64,
+    pub stmts_per_10s: u64,
+    pub conns_per_token: u64,
+    pub handles_cap: u64,
+    pub session_life_s: u64,
+    pub allow_write: bool,
+}
+
+impl Default for Relay {
+    fn default() -> Relay {
+        Relay {
+            alias: "main".to_string(),
+            mode: RelayMode::Handles,
+            row_cap: 1000,
+            secret_name: "DB_URL".to_string(),
+            max_running: 8,
+            max_read_queue: 256,
+            max_write_queue: 64,
+            cache_ttl_s: 10,
+            cache_max_mb: 8,
+            stmts_per_10s: 200,
+            conns_per_token: 4,
+            handles_cap: 2000,
+            session_life_s: 3600,
+            allow_write: true,
+        }
+    }
+}
+
 /// The most paths of `[app_cache] warm`.
 pub const MAX_WARM: usize = 32;
 
@@ -207,6 +267,22 @@ pub(crate) static LIMIT_KEYS: [(&str, &str); 5] = [
     ("per_address", "per_address = \"5/min\""),
     ("per_site", "per_site = \"60/min\""),
     ("scope", "scope = \"app\""),
+];
+pub(crate) static RELAY_KEYS: [(&str, &str); 14] = [
+    ("alias", "alias = \"main\""),
+    ("mode", "mode = \"handles\""),
+    ("row_cap", "row_cap = 1000"),
+    ("secret_name", "secret_name = \"DB_URL\""),
+    ("max_running", "max_running = 8"),
+    ("max_read_queue", "max_read_queue = 256"),
+    ("max_write_queue", "max_write_queue = 64"),
+    ("cache_ttl_s", "cache_ttl_s = 10"),
+    ("cache_max_mb", "cache_max_mb = 8"),
+    ("stmts_per_10s", "stmts_per_10s = 200"),
+    ("conns_per_token", "conns_per_token = 4"),
+    ("handles_cap", "handles_cap = 2000"),
+    ("session_life_s", "session_life_s = 3600"),
+    ("allow_write", "allow_write = true"),
 ];
 
 /// Names of cookies that carry a login or a session, which an `allow_cookies` entry must not match (a page made for one visitor
@@ -644,4 +720,53 @@ pub(crate) fn parse_limit(rd: &Rd<'_>) -> Result<LimitRule> {
         Some(other) => return Err(rd.fail("sdt-toml-value", "scope", format!("scope = {other:?} is site (every request) or app (the requests that reach the app)"))),
     };
     Ok(LimitRule { pattern: pattern.to_string(), method, per_address, per_site, app_only })
+}
+
+/// Reads `[relay]`.
+///
+/// # Errors
+///
+/// `sdt-toml-*` for the first value that is wrong.
+pub(crate) fn parse_relay(rd: &Rd<'_>) -> Result<Relay> {
+    let mut relay = Relay::default();
+    if let Some(alias) = rd.str_opt("alias")? {
+        if !name_ok(alias, 32, false) {
+            return Err(rd.fail("sdt-toml-value", "alias", format!("alias {alias:?} is 1 to 32 characters a-z, 0-9 or -, starting with a letter")));
+        }
+        relay.alias = alias.to_string();
+    }
+    if let Some(mode) = rd.str_opt("mode")? {
+        relay.mode = match mode {
+            "handles" => RelayMode::Handles,
+            "text" => RelayMode::Text,
+            other => return Err(rd.fail("sdt-toml-value", "mode", format!("mode = {other:?} is \"handles\" or \"text\""))),
+        };
+    }
+    if let Some(secret_name) = rd.str_opt("secret_name")? {
+        if !name_ok(secret_name, 64, true) {
+            return Err(rd.fail("sdt-toml-value", "secret_name", format!("secret_name {secret_name:?} is written with A-Z, 0-9 and _, starting with a letter")));
+        }
+        relay.secret_name = secret_name.to_string();
+    }
+    let ranges: [(&str, u64, u64, &mut u64); 10] = [
+        ("row_cap", 1, 100_000, &mut relay.row_cap),
+        ("max_running", 1, 256, &mut relay.max_running),
+        ("max_read_queue", 0, 16_384, &mut relay.max_read_queue),
+        ("max_write_queue", 0, 4_096, &mut relay.max_write_queue),
+        ("cache_ttl_s", 0, 3_600, &mut relay.cache_ttl_s),
+        ("cache_max_mb", 0, 256, &mut relay.cache_max_mb),
+        ("stmts_per_10s", 1, 100_000, &mut relay.stmts_per_10s),
+        ("conns_per_token", 1, 128, &mut relay.conns_per_token),
+        ("handles_cap", 1, 20_000, &mut relay.handles_cap),
+        ("session_life_s", 1, 86_400, &mut relay.session_life_s),
+    ];
+    for (key, least, most, slot) in ranges {
+        if let Some(number) = rd.int_opt(key, least, most)? {
+            *slot = number;
+        }
+    }
+    if let Some(allow_write) = rd.bool_opt("allow_write")? {
+        relay.allow_write = allow_write;
+    }
+    Ok(relay)
 }

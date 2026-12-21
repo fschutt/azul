@@ -112,8 +112,13 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
     list
 }
 
+/// External DB credentials/URLs are never auto-generated; they must be configured via `azproxy set --site HOST --secret NAME`.
+fn is_external_db_secret(name: &str) -> bool {
+    matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
+}
+
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
-/// that the runner cannot enter). A secret that has no file yet, or whose file is empty, is made from the random source of the system and
+/// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
 /// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
 fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, String)>, String> {
     let folder = root.join("secrets").join(host);
@@ -133,6 +138,9 @@ fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, 
         if !kept.is_empty() {
             out.push((name.clone(), kept));
             continue;
+        }
+        if is_external_db_secret(name) {
+            return Err(format!("the secret {name} is not set for {host}: set it with `azproxy set --site {host} --secret {name}`"));
         }
         // A file that is not there, or that a look that was cut short left empty: a new value is written whole under a temporary name and
         // renamed in place, so no look sees half of it.
@@ -227,7 +235,11 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
         let secrets = secrets_of(store.proxy_root(), &host, &names)?;
-        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets };
+        let relay_socket = {
+            let candidate = store.relay_socket(&host);
+            candidate.exists().then_some(candidate)
+        };
+        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay_socket };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.lines.push(format!("app: version {version} of {host} announced to the runner as {}", mode.word()));
@@ -478,6 +490,7 @@ fn error_page(site: &Site) -> Option<Arc<[u8]>> {
 /// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one the rollout picks
 /// for this visitor, as it is for a file.
 pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
+    claim.shared.touch(now);
     let extras = http::extras(head);
     let visit = Visit { address, extras: &extras, secure };
     let (site, cookies, between) = match rollout::choose(&claim.shared, &claim.probe, &visit, now) {

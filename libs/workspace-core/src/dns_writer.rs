@@ -126,7 +126,12 @@ impl DnsWriter for DomainConnectWriter<'_> {
 
     fn write(&self, wanted: &Wanted) -> Outcome<WriteReport> {
         let (service, variables) = wanted.template.as_ref().ok_or_else(|| Words::new("azworkspace-dc-variables-missing").arg("what", "template"))?;
-        let request = ApplyRequest { settings: self.settings, service: *service, zone: &wanted.zone, host: None, variables, groups: None, state: self.state, order: self.order };
+        let suffix = format!(".{}", wanted.zone);
+        let host = match service {
+            Service::MailStalwart => None,
+            Service::PagesProxy | Service::PagesProxyTwo => wanted.records.first().and_then(|record| record.fqdn.strip_suffix(&suffix)).filter(|h| !h.is_empty()),
+        };
+        let request = ApplyRequest { settings: self.settings, service: *service, zone: &wanted.zone, host, variables, groups: None, state: self.state, order: self.order };
         let link = apply_url(&request, self.signer)?;
         Ok(WriteReport { kind: WriterKind::DomainConnect, written: Written::default(), handoff: Handoff::OpenLink(link), notes: Vec::new() })
     }

@@ -193,9 +193,10 @@ impl Services {
         }
     }
 
-    /// Whether the signing service answers: asked once with a harmless query.
+    /// Whether a signing service is configured (matching `dns_path::apply_or_rows`).
+    /// No probe query is sent because the real signer refuses unknown parameters.
     pub(crate) fn can_sign(&self) -> bool {
-        self.signer.as_ref().is_some_and(|signer| signer.sign("probe=1").is_ok())
+        self.signer.is_some()
     }
 }
 

@@ -19,8 +19,10 @@ use azlin_sdt::text::hex;
 use crate::{
     certs::CertStatus,
     commands::ago,
+    memory::{measure_version_memory, PinnedList},
     plan::{Mode, Plan},
     site::Site,
+    status::{MemoryStatus, SiteMemory},
     store::Store,
 };
 
@@ -141,6 +143,67 @@ pub struct SiteInfo {
     /// The key of the publisher the site is pinned to, in hexadecimal; `None` before the first version, and from a server of an
     /// earlier version of this program.
     pub publisher: Option<String>,
+    /// Whether this host is pinned in memory (`control/pinned.txt`).
+    pub pinned: bool,
+    /// Resident index bytes (live telemetry from `memory.txt`, or measured fallback).
+    pub memory_index_bytes: u64,
+    /// Resident static body bytes (live telemetry from `memory.txt`, or eligible bytes when pinned).
+    pub memory_body_bytes: u64,
+    /// Resident dynamic app cache bytes (live telemetry from `memory.txt`).
+    pub app_cache_bytes: u64,
+}
+
+/// Live proxy-wide memory accounting reported alongside a proxy's site listing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProxyMemory {
+    pub total_bytes: u64,
+    pub surge_headroom_bytes: u64,
+    pub pin_budget_bytes: u64,
+    pub pinned_used_bytes: u64,
+    pub app_cache_used_bytes: u64,
+    pub unpinned_used_bytes: u64,
+    pub evictions: u64,
+}
+
+impl ProxyMemory {
+    #[must_use]
+    pub fn from_status(status: &MemoryStatus) -> ProxyMemory {
+        ProxyMemory {
+            total_bytes: status.total_bytes,
+            surge_headroom_bytes: status.surge_headroom_bytes,
+            pin_budget_bytes: status.pin_budget_bytes,
+            pinned_used_bytes: status.pinned_used_bytes,
+            app_cache_used_bytes: status.app_cache_used_bytes,
+            unpinned_used_bytes: status.unpinned_used_bytes,
+            evictions: status.evictions,
+        }
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "total_bytes": self.total_bytes,
+            "surge_headroom_bytes": self.surge_headroom_bytes,
+            "pin_budget_bytes": self.pin_budget_bytes,
+            "pinned_used_bytes": self.pinned_used_bytes,
+            "app_cache_used_bytes": self.app_cache_used_bytes,
+            "unpinned_used_bytes": self.unpinned_used_bytes,
+            "evictions": self.evictions,
+        })
+    }
+
+    #[must_use]
+    pub fn from_json(value: &Value) -> Option<ProxyMemory> {
+        Some(ProxyMemory {
+            total_bytes: value.get("total_bytes")?.as_u64()?,
+            surge_headroom_bytes: value.get("surge_headroom_bytes")?.as_u64()?,
+            pin_budget_bytes: value.get("pin_budget_bytes")?.as_u64()?,
+            pinned_used_bytes: value.get("pinned_used_bytes")?.as_u64()?,
+            app_cache_used_bytes: value.get("app_cache_used_bytes")?.as_u64()?,
+            unpinned_used_bytes: value.get("unpinned_used_bytes")?.as_u64()?,
+            evictions: value.get("evictions").and_then(Value::as_u64).unwrap_or(0),
+        })
+    }
 }
 
 fn version_of_name(name: &str) -> Option<VersionRef> {
@@ -164,14 +227,17 @@ pub fn collect(proxy: &Store, now: u64, only: Option<&str>) -> Result<Vec<SiteIn
             return Err(Failure::usage(format!("this proxy has no site {host}{}", if names.is_empty() { String::new() } else { format!(" (it has: {})", names.join(", ")) })));
         }
     }
+    let pinned = PinnedList::load(proxy).unwrap_or_default();
+    let live_mem = MemoryStatus::load_fresh(proxy, now);
     let mut infos = Vec::new();
     for host in names.iter().filter(|name| only.is_none_or(|only| only == name.as_str())) {
-        infos.push(collect_site(&proxy.site(host)?, host, now));
+        let mem = live_mem.as_ref().and_then(|status| status.sites.iter().find(|site| site.host == *host));
+        infos.push(collect_site(&proxy.site(host)?, host, now, pinned.contains(host), mem));
     }
     Ok(infos)
 }
 
-fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
+fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&SiteMemory>) -> SiteInfo {
     let mut problems: Vec<String> = Vec::new();
     let plan = match Plan::load(store) {
         Ok(plan) => plan,
@@ -221,6 +287,13 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
             None
         }
     };
+    let (memory_index_bytes, memory_body_bytes, app_cache_bytes) = match mem {
+        Some(m) => (m.index_bytes, m.body_bytes, m.app_cache_bytes),
+        None => {
+            let (idx, bodies) = live_dir.as_ref().map_or((0, 0), |dir| measure_version_memory(dir));
+            (idx, if pinned { bodies } else { 0 }, 0)
+        }
+    };
     SiteInfo {
         host: host.to_string(),
         mode: match plan.mode {
@@ -238,6 +311,10 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
         certificate,
         problem: if problems.is_empty() { None } else { Some(problems.join("; ")) },
         publisher: crate::status::load_publisher(store).ok().flatten().map(|key| azlin_sdt::text::hex(&key)),
+        pinned,
+        memory_index_bytes,
+        memory_body_bytes,
+        app_cache_bytes,
     }
 }
 
@@ -276,6 +353,10 @@ impl SiteInfo {
             "certificate": self.certificate.as_ref().map(|one| json!({ "state": one.state, "days_left": one.days_left, "ended": one.ended, "renewal": one.renewal, "failing": one.failing })),
             "problem": self.problem,
             "publisher": self.publisher,
+            "pinned": self.pinned,
+            "memory_index_bytes": self.memory_index_bytes,
+            "memory_body_bytes": self.memory_body_bytes,
+            "app_cache_bytes": self.app_cache_bytes,
         })
     }
 
@@ -303,6 +384,10 @@ impl SiteInfo {
             certificate: value.get("certificate").filter(|row| row.is_object()).and_then(|row| Some(CertificateInfo { state: row.get("state")?.as_str()?.to_string(), days_left: row.get("days_left")?.as_u64()?, ended: row.get("ended")?.as_bool()?, renewal: row.get("renewal").and_then(|text| text.as_str()).map(str::to_string), failing: row.get("failing").and_then(Value::as_bool).unwrap_or(false) })),
             problem: value.get("problem").and_then(Value::as_str).map(str::to_string),
             publisher: value.get("publisher").and_then(Value::as_str).filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())).map(str::to_string),
+            pinned: value.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+            memory_index_bytes: value.get("memory_index_bytes").and_then(Value::as_u64).unwrap_or(0),
+            memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
+            app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
         })
     }
 
@@ -310,7 +395,7 @@ impl SiteInfo {
     fn state(&self) -> String {
         let roots = |versions: &[VersionRef]| versions.iter().map(|one| one.root.as_str()).collect::<Vec<_>>().join(",");
         let rollout = self.rollout.as_ref().map_or_else(String::new, |rollout| format!("{}:{}:{}", rollout.percent, rollout.new_root, rollout.old_root.as_deref().unwrap_or("-")));
-        format!("{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.count)
+        format!("{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.count, u8::from(self.pinned))
     }
 
     /// How this row differs from `other` for the visitors, in words; `None` when it does not.
@@ -332,6 +417,9 @@ impl SiteInfo {
         }
         if self.previews.count != other.previews.count {
             return Some(format!("{} preview grants where the others have {}", self.previews.count, other.previews.count));
+        }
+        if self.pinned != other.pinned {
+            return Some(if self.pinned { "pinned in memory where the others are not" } else { "not pinned in memory where the others are" }.to_string());
         }
         None
     }
@@ -374,6 +462,9 @@ impl SiteInfo {
         if self.previews.open > 0 {
             parts.push(format!("{} preview{} open", self.previews.open, if self.previews.open == 1 { "" } else { "s" }));
         }
+        if self.pinned {
+            parts.push("pinned".to_string());
+        }
         parts.join("   ")
     }
 
@@ -382,6 +473,9 @@ impl SiteInfo {
     pub fn row_words(&self) -> String {
         let mut parts = vec![self.live.as_ref().map_or_else(|| "nothing live".to_string(), |live| format!("v{}", live.version))];
         parts.extend(self.staged_words(" staged"));
+        if self.pinned {
+            parts.push("pinned".to_string());
+        }
         if let Some(certificate) = &self.certificate {
             parts.push(certificate.words());
         }
@@ -486,6 +580,8 @@ pub struct ProxySites {
     pub address: String,
     /// Its sites, or why it could not be asked.
     pub sites: Result<Vec<SiteInfo>, String>,
+    /// Live proxy-wide memory accounting, when reported by the proxy.
+    pub memory: Option<ProxyMemory>,
 }
 
 /// What the proxies answered, side by side.
@@ -736,6 +832,17 @@ impl Listing {
                             text.push_str(&format!("  changed    {}\n", ago(now, info.changed)));
                         }
                     }
+                    if info.pinned {
+                        text.push_str("  pinned     yes\n");
+                    }
+                    if info.memory_index_bytes > 0 || info.memory_body_bytes > 0 || info.app_cache_bytes > 0 {
+                        text.push_str(&format!(
+                            "  memory     index {}, bodies {}, cache {}\n",
+                            bytes_text(info.memory_index_bytes),
+                            bytes_text(info.memory_body_bytes),
+                            bytes_text(info.app_cache_bytes)
+                        ));
+                    }
                     if let Some(certificate) = &info.certificate {
                         text.push_str(&format!("  certificate {}\n", certificate.words()));
                     }
@@ -867,7 +974,13 @@ impl Listing {
             .proxies
             .iter()
             .map(|proxy| match &proxy.sites {
-                Ok(sites) => json!({ "name": proxy.proxy, "address": proxy.address, "reachable": true, "sites": sites.iter().map(SiteInfo::to_json).collect::<Vec<_>>(), "error": Value::Null }),
+                Ok(sites) => {
+                    let mut obj = json!({ "name": proxy.proxy, "address": proxy.address, "reachable": true, "sites": sites.iter().map(SiteInfo::to_json).collect::<Vec<_>>(), "error": Value::Null });
+                    if let Some(memory) = &proxy.memory {
+                        obj["memory"] = memory.to_json();
+                    }
+                    obj
+                }
                 Err(why) => json!({ "name": proxy.proxy, "address": proxy.address, "reachable": false, "sites": Value::Null, "error": why }),
             })
             .collect();
@@ -920,7 +1033,26 @@ pub fn list_root(proxy: &Store, now: u64, only: Option<&str>) -> Result<Listing,
     if let Some(host) = only {
         sites.retain(|info| info.host == host);
     }
-    Ok(Listing { proxies: vec![ProxySites { proxy: label, address: String::new(), sites: Ok(sites) }] })
+    let memory = MemoryStatus::load_fresh(proxy, now).map(|status| ProxyMemory::from_status(&status));
+    Ok(Listing { proxies: vec![ProxySites { proxy: label, address: String::new(), sites: Ok(sites), memory }] })
+}
+
+/// Reads what `azproxy site list --root DIR --json` printed on a server: the listing of that one proxy, plus its optional memory object.
+///
+/// # Errors
+///
+/// A failure (1) for text that is not that, or for a proxy that says it could not list its sites.
+pub fn read_server_json_with_memory(text: &str) -> Result<(Vec<SiteInfo>, Option<ProxyMemory>), Failure> {
+    let bad = |why: &str| Failure::new(exit::FAILED, "site-list", format!("the answer of the proxy is not a list of sites: {why}"));
+    let value: Value = serde_json::from_str(text).map_err(|error| bad(&error.to_string()))?;
+    let proxy = value.get("proxies").and_then(Value::as_array).and_then(|rows| rows.first()).ok_or_else(|| bad("there is no \"proxies\""))?;
+    if let Some(why) = proxy.get("error").and_then(Value::as_str) {
+        return Err(Failure::new(exit::FAILED, "site-list", format!("the proxy could not list its sites: {why}")));
+    }
+    let rows = proxy.get("sites").and_then(Value::as_array).ok_or_else(|| bad("there is no \"sites\""))?;
+    let sites = rows.iter().map(|row| SiteInfo::from_json(row).ok_or_else(|| bad("a row is not a site"))).collect::<Result<Vec<_>, _>>()?;
+    let memory = proxy.get("memory").filter(|v| v.is_object()).and_then(ProxyMemory::from_json);
+    Ok((sites, memory))
 }
 
 /// Reads what `azproxy site list --root DIR --json` printed on a server: the listing of that one proxy.
@@ -929,14 +1061,7 @@ pub fn list_root(proxy: &Store, now: u64, only: Option<&str>) -> Result<Listing,
 ///
 /// A failure (1) for text that is not that, or for a proxy that says it could not list its sites.
 pub fn read_server_json(text: &str) -> Result<Vec<SiteInfo>, Failure> {
-    let bad = |why: &str| Failure::new(exit::FAILED, "site-list", format!("the answer of the proxy is not a list of sites: {why}"));
-    let value: Value = serde_json::from_str(text).map_err(|error| bad(&error.to_string()))?;
-    let proxy = value.get("proxies").and_then(Value::as_array).and_then(|rows| rows.first()).ok_or_else(|| bad("there is no \"proxies\""))?;
-    if let Some(why) = proxy.get("error").and_then(Value::as_str) {
-        return Err(Failure::new(exit::FAILED, "site-list", format!("the proxy could not list its sites: {why}")));
-    }
-    let rows = proxy.get("sites").and_then(Value::as_array).ok_or_else(|| bad("there is no \"sites\""))?;
-    rows.iter().map(|row| SiteInfo::from_json(row).ok_or_else(|| bad("a row is not a site"))).collect()
+    read_server_json_with_memory(text).map(|(sites, _)| sites)
 }
 
 #[cfg(feature = "install")]
@@ -1030,7 +1155,7 @@ mod remote_list {
         )
     }
 
-    fn ask(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Vec<super::SiteInfo>, Failure> {
+    fn ask(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<(Vec<super::SiteInfo>, Option<super::ProxyMemory>), Failure> {
         let record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;
         let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -1042,20 +1167,24 @@ mod remote_list {
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let json = values(&output.stdout, "AZ-JSON", ANSWER_MAX).into_iter().next().unwrap_or("");
         let said = values(&output.stdout, "AZ-ERR", ANSWER_MAX).into_iter().next().unwrap_or("").trim();
-        answer_of(code, json, said)
+        answer_of_with_memory(code, json, said)
+    }
+
+    pub(crate) fn answer_of_with_memory(code: i32, json: &str, said: &str) -> Result<(Vec<super::SiteInfo>, Option<super::ProxyMemory>), Failure> {
+        match code {
+            0 => super::read_server_json_with_memory(json).map_err(|failure| if said.is_empty() { failure } else { Failure::new(failure.exit, &failure.code, format!("{}; the program also said: {said}", failure.message)) }),
+            _ => {
+                let words = [said, json].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("; ");
+                Err(Failure::new(exit::FAILED, "site-list", format!("the proxy said: {}", if words.is_empty() { "nothing" } else { &words })))
+            }
+        }
     }
 
     /// The sites from the answer of [`list_script`]: the JSON on the standard output when the program ended well (a line on its
     /// standard error, such as a warning of the loader, is not part of it and is named only when the JSON does not read), else
     /// the words of its standard error.
     pub(crate) fn answer_of(code: i32, json: &str, said: &str) -> Result<Vec<super::SiteInfo>, Failure> {
-        match code {
-            0 => super::read_server_json(json).map_err(|failure| if said.is_empty() { failure } else { Failure::new(failure.exit, &failure.code, format!("{}; the program also said: {said}", failure.message)) }),
-            _ => {
-                let words = [said, json].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("; ");
-                Err(Failure::new(exit::FAILED, "site-list", format!("the proxy said: {}", if words.is_empty() { "nothing" } else { &words })))
-            }
-        }
+        answer_of_with_memory(code, json, said).map(|(sites, _)| sites)
     }
 
     /// Asks the proxies of `scope` for their sites, one after the other, and puts the answers side by side. A proxy that cannot
@@ -1089,16 +1218,18 @@ mod remote_list {
         let proxies = names
             .into_iter()
             .map(|name| {
-                let sites = ask(ssh, home, &name).map(|mut rows| {
-                    // A server that has no such site is a row that says so, not a failure.
-                    if let Some(host) = site {
-                        rows.retain(|info| info.host == host);
+                let (sites, memory) = match ask(ssh, home, &name) {
+                    Ok((mut rows, memory)) => {
+                        // A server that has no such site is a row that says so, not a failure.
+                        if let Some(host) = site {
+                            rows.retain(|info| info.host == host);
+                        }
+                        (Ok(rows), memory)
                     }
-                    rows
-                });
-                let sites = sites.map_err(|failure| failure.message);
+                    Err(failure) => (Err(failure.message), None),
+                };
                 let address = home.record(&name).ok().and_then(|record| split_login(&record.login).ok().map(|(_, host)| host.to_string())).unwrap_or_default();
-                ProxySites { proxy: name, address, sites }
+                ProxySites { proxy: name, address, sites, memory }
             })
             .collect();
         Ok(super::Listing { proxies })

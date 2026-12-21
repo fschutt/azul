@@ -186,3 +186,72 @@ fn no_owner_key_stops_with_the_import_and_never_falls_back() {
     fake.import_owner_key(&Secret::new("azproxy-owner-key 1\nsuite 3\n")).expect("imported");
     assert_eq!(register(&fake, &network(), HOST, &folder), Ok(Registration::New));
 }
+
+struct StubSigner;
+
+impl UrlSigner for StubSigner {
+    fn sign(&self, _query: &str) -> Result<Vec<crate::domain_connect::Signed>, Words> {
+        Ok(vec![crate::domain_connect::Signed {
+            algorithm: "rsa-sha256".to_string(),
+            signature: "c2ln".to_string(),
+            key: "_dcpubkeyv1".to_string(),
+        }])
+    }
+}
+
+fn dc_discovery(zone: &str) -> Discovery {
+    Discovery {
+        input: zone.to_string(),
+        zone: zone.to_string(),
+        host: None,
+        name_servers: vec!["ns1.domaincontrol.com".to_string()],
+        endpoint: Some("domainconnect.api.godaddy.com".to_string()),
+        found_by: Some(crate::domain_connect::FoundBy::Txt),
+        settings: Some(crate::domain_connect::ProviderSettings {
+            provider_id: "godaddy.com".to_string(),
+            provider_name: "GoDaddy".to_string(),
+            provider_display_name: None,
+            url_api: "https://domainconnect.api.godaddy.com".to_string(),
+            url_sync_ux: Some("https://dcc.godaddy.com/manage/dnstemplate".to_string()),
+            url_async_ux: None,
+        }),
+        template: crate::domain_connect::TemplateState::Known,
+        problems: Vec::new(),
+    }
+}
+
+#[test]
+fn dc_apply_link_builds_signed_links_for_apex_subdomain_and_one_or_two_ipv4() {
+    let dc = dc_discovery("example.org");
+    let one = [IpAddr::from([198, 51, 100, 31])];
+    let two = [IpAddr::from([198, 51, 100, 31]), IpAddr::from([198, 51, 100, 32])];
+
+    let apex_url = dc_apply_link(&dc, Service::PagesProxy, "example.org", &one, Some(&StubSigner)).unwrap();
+    assert!(apex_url.contains("/services/pages-proxy/apply?"), "{apex_url}");
+    assert!(apex_url.contains("domain=example.org&ip=198.51.100.31&"), "{apex_url}");
+    assert!(!apex_url.contains("host="), "{apex_url}");
+    assert!(apex_url.ends_with("&key=_dcpubkeyv1&sig=c2ln"), "{apex_url}");
+
+    let sub_url = dc_apply_link(&dc, Service::PagesProxyTwo, "docs.example.org", &two, Some(&StubSigner)).unwrap();
+    assert!(sub_url.contains("/services/pages-proxy-2/apply?"), "{sub_url}");
+    assert!(sub_url.contains("domain=example.org&host=docs&ip=198.51.100.31&ip2=198.51.100.32&"), "{sub_url}");
+    assert!(sub_url.ends_with("&key=_dcpubkeyv1&sig=c2ln"), "{sub_url}");
+}
+
+#[test]
+fn dc_apply_link_refuses_invalid_addresses_service_mismatch_outside_zone_and_no_signer() {
+    let dc = dc_discovery("example.org");
+    let one = [IpAddr::from([198, 51, 100, 31])];
+    let two = [IpAddr::from([198, 51, 100, 31]), IpAddr::from([198, 51, 100, 32])];
+    let three = [IpAddr::from([198, 51, 100, 31]), IpAddr::from([198, 51, 100, 32]), IpAddr::from([198, 51, 100, 33])];
+    let v6 = [IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1])];
+
+    assert_eq!(dc_apply_link(&dc, Service::PagesProxy, "example.org", &v6, Some(&StubSigner)).unwrap_err().key, "azworkspace-dc-variables-missing");
+    assert_eq!(dc_apply_link(&dc, Service::PagesProxyTwo, "example.org", &three, Some(&StubSigner)).unwrap_err().key, "azworkspace-dc-variables-missing");
+    assert_eq!(dc_apply_link(&dc, Service::PagesProxy, "example.org", &two, Some(&StubSigner)).unwrap_err().key, "azworkspace-dc-variables-missing");
+    assert_eq!(dc_apply_link(&dc, Service::PagesProxy, "www.other.net", &one, Some(&StubSigner)).unwrap_err().key, "azworkspace-connect-host-invalid");
+    assert_eq!(dc_apply_link(&dc, Service::PagesProxy, "example.org", &one, None).unwrap_err().key, "azworkspace-dc-no-signer");
+    let mut no_settings = dc.clone();
+    no_settings.settings = None;
+    assert_eq!(dc_apply_link(&no_settings, Service::PagesProxy, "example.org", &one, Some(&StubSigner)).unwrap_err().key, "azworkspace-dc-no-sync");
+}

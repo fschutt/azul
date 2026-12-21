@@ -333,4 +333,38 @@ fn every_sheet_has_a_name_for_the_state_op() {
     assert_eq!(name(&DeploySheet::RollBack { page: p() }), "rollback");
     assert_eq!(name(&DeploySheet::Preview { page: p() }), "preview");
     assert_eq!(name(&DeploySheet::Links { page: p() }), "preview-links");
+    assert_eq!(name(&DeploySheet::Memory { network: p() }), "memory");
+    assert_eq!(DeploySheet::Memory { network: p() }.page(), "");
+}
+
+#[test]
+fn pin_and_memory_actions_run_jobs_and_update_model() {
+    let (mut model, stage, _machines) = world();
+    let docs = page(&model, "Documentation");
+    let net_id = model.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages)[0].id.clone();
+    let mut st = DeployUi::default();
+
+    let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Pin { page: docs.clone(), pinned: true });
+    let (_, job) = job_of(cmds).expect("pin job");
+    let cmds = apply(&mut st, &mut model, &stage.facts(), run(job));
+    assert!(model.page(&docs).unwrap().pin_in_memory);
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::Save)));
+
+    let sheet = DeploySheet::Memory { network: net_id.clone() };
+    update(&mut st, &mut model, &stage.facts(), None, DeployAct::Sheet(sheet.clone()));
+    assert_eq!(st.drafts.get(DeployField::MemoryMb), "2048");
+    assert_eq!(st.drafts.get(DeployField::SurgeHeadroomMb), "256");
+    st.drafts.set(DeployField::MemoryMb, "1024");
+    st.drafts.set(DeployField::SurgeHeadroomMb, "128");
+    assert_eq!(commands(&st, &model, &stage.facts(), &sheet), ["azproxy set memory-mb=1024 surge-headroom-mb=128 --network main"]);
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Memory);
+    let (_, job) = job_of(cmds).expect("memory job");
+    let cmds = apply(&mut st, &mut model, &stage.facts(), run(job));
+    assert_eq!((model.network(&net_id).unwrap().memory_mb, model.network(&net_id).unwrap().surge_headroom_mb), (Some(1024), Some(128)));
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::Save)));
+
+    // Invalid headroom refuses without starting a job.
+    st.drafts.set(DeployField::SurgeHeadroomMb, "1024");
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Memory);
+    assert_eq!(said(&cmds), Some("azworkspace-networks-headroom-too-large"));
 }

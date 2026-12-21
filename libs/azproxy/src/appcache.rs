@@ -127,6 +127,15 @@ struct Entry {
     bytes: Arc<[u8]>,
 }
 
+/// Optional proxy-wide memory budget hook for an app cache.
+/// Called outside the cache's own mutex to avoid lock-ordering cycles during eviction.
+pub trait Budget: Send + Sync {
+    /// Reserves `bytes` for `host`, reclaiming lower-priority buffers if needed. Returns `false` if refused.
+    fn reserve(&self, host: &str, bytes: u64) -> bool;
+    /// Releases `bytes` previously reserved for `host`.
+    fn release(&self, host: &str, bytes: u64);
+}
+
 #[derive(Default)]
 struct Inner {
     /// The version the pages are of; a look or a store for another one drops them.
@@ -144,33 +153,41 @@ struct Inner {
     warming: bool,
     /// What the fetches of the `warm` paths found, for the log of the loop of the site ([`Cache::take_notes`]).
     notes: Vec<String>,
+    /// Optional proxy-wide memory budget hook and the host name it accounts under.
+    budget: Option<(String, Arc<dyn Budget>)>,
 }
 
 /// The most notes of the warm fetches that wait for the log; more are dropped.
 const MOST_NOTES: usize = 8;
 
 impl Inner {
-    fn clear(&mut self) -> usize {
+    fn clear(&mut self) -> (usize, usize) {
         let count = self.entries.len();
+        let freed = self.bytes;
         self.entries.clear();
         self.order.clear();
         self.bytes = 0;
         self.refreshing.clear();
-        count
+        (count, freed)
     }
 
-    fn for_version(&mut self, version: u64) {
+    fn for_version(&mut self, version: u64) -> usize {
         if self.version != Some(version) {
-            self.clear();
+            let (_, freed) = self.clear();
             self.version = Some(version);
+            return freed;
         }
+        0
     }
 
-    fn remove(&mut self, key: &str) {
+    fn remove(&mut self, key: &str) -> usize {
         if let Some(entry) = self.entries.remove(key) {
-            self.bytes = self.bytes.saturating_sub(entry.bytes.len());
+            let freed = entry.bytes.len();
+            self.bytes = self.bytes.saturating_sub(freed);
             self.order.retain(|have| have != key);
+            return freed;
         }
+        0
     }
 }
 
@@ -192,52 +209,133 @@ impl Cache {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Attaches a proxy-wide memory budget hook for `host`.
+    pub fn set_budget(&self, host: impl Into<String>, budget: Arc<dyn Budget>) {
+        self.lock().budget = Some((host.into(), budget));
+    }
+
+    /// Evicts oldest entries (FIFO) until at least `target_bytes` are freed or the cache is empty.
+    /// Does not invoke the global budget hook (the caller accounts for reclaimed bytes directly).
+    /// Returns `(evicted_count, freed_bytes)`.
+    pub fn evict_bytes(&self, target_bytes: usize) -> (usize, usize) {
+        if target_bytes == 0 {
+            return (0, 0);
+        }
+        let mut inner = self.lock();
+        let mut count = 0usize;
+        let mut freed = 0usize;
+        while freed < target_bytes {
+            let Some(oldest) = inner.order.pop_front() else { break };
+            if let Some(entry) = inner.entries.remove(&oldest) {
+                let len = entry.bytes.len();
+                inner.bytes = inner.bytes.saturating_sub(len);
+                freed = freed.saturating_add(len);
+                count += 1;
+            }
+        }
+        (count, freed)
+    }
+
     /// The page of `key` at the time `now`.
     pub fn look(&self, rule: &Rule, key: &Key, now: u64) -> Look {
-        let mut inner = self.lock();
-        inner.for_version(key.version);
-        let Some(entry) = inner.entries.get(&key.text) else { return Look::Miss };
-        let age = now.saturating_sub(entry.stored);
-        let bytes = Arc::clone(&entry.bytes);
-        if age < rule.ttl {
-            return Look::Fresh { bytes, age };
+        let (result, released, hook) = {
+            let mut inner = self.lock();
+            let mut released = inner.for_version(key.version);
+            let Some(entry) = inner.entries.get(&key.text) else {
+                let hook = (released > 0).then(|| inner.budget.clone()).flatten();
+                return self.finish_look(Look::Miss, released, hook);
+            };
+            let age = now.saturating_sub(entry.stored);
+            let bytes = Arc::clone(&entry.bytes);
+            if age < rule.ttl {
+                let hook = (released > 0).then(|| inner.budget.clone()).flatten();
+                (Look::Fresh { bytes, age }, released, hook)
+            } else if age < rule.ttl.saturating_add(rule.stale_while_revalidate) {
+                let refresh = inner.refreshing.insert(key.text.clone());
+                let hook = (released > 0).then(|| inner.budget.clone()).flatten();
+                (Look::Stale { bytes, age, refresh }, released, hook)
+            } else {
+                released = released.saturating_add(inner.remove(&key.text));
+                let hook = (released > 0).then(|| inner.budget.clone()).flatten();
+                (Look::Miss, released, hook)
+            }
+        };
+        self.finish_look(result, released, hook)
+    }
+
+    fn finish_look(&self, result: Look, released: usize, hook: Option<(String, Arc<dyn Budget>)>) -> Look {
+        if let Some((host, budget)) = hook {
+            budget.release(&host, released as u64);
         }
-        if age < rule.ttl.saturating_add(rule.stale_while_revalidate) {
-            let refresh = inner.refreshing.insert(key.text.clone());
-            return Look::Stale { bytes, age, refresh };
-        }
-        inner.remove(&key.text);
-        Look::Miss
+        result
     }
 
     /// Keeps the answer `bytes` for `key` when it may be kept ([`storable`]) and fits. Returns whether it was kept. Only a look changes the
     /// version of the pages: a page of another version than the last look's (a refresh or a warm fetch that ended after a switch) is not kept,
     /// so it cannot drop the pages of the version that visitors get now.
     pub fn store(&self, rule: &Rule, key: &Key, bytes: Vec<u8>, now: u64) -> bool {
-        let mut inner = self.lock();
-        inner.refreshing.remove(&key.text);
         let entry_cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
         let total_cap = usize::try_from(rule.max_mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
-        if bytes.len() > entry_cap || bytes.len() > total_cap || !storable(&bytes) {
+        let len = bytes.len();
+        let (hook, released) = {
+            let mut inner = self.lock();
+            inner.refreshing.remove(&key.text);
+            if len > entry_cap || len > total_cap || !storable(&bytes) {
+                return false;
+            }
+            if inner.version.is_some_and(|version| version != key.version) {
+                return false;
+            }
+            let mut released = inner.for_version(key.version);
+            released = released.saturating_add(inner.remove(&key.text));
+            let variants = usize::try_from(rule.max_variants_per_path).unwrap_or(usize::MAX).max(1);
+            while inner.entries.values().filter(|entry| entry.path == key.path).count() >= variants {
+                let Some(oldest) = inner.order.iter().find(|have| inner.entries.get(*have).is_some_and(|entry| entry.path == key.path)).cloned() else { break };
+                released = released.saturating_add(inner.remove(&oldest));
+            }
+            while inner.bytes.saturating_add(len) > total_cap {
+                let Some(oldest) = inner.order.front().cloned() else { break };
+                released = released.saturating_add(inner.remove(&oldest));
+            }
+            let Some(hook) = inner.budget.clone() else {
+                inner.bytes += len;
+                inner.order.push_back(key.text.clone());
+                inner.entries.insert(key.text.clone(), Entry { path: key.path.clone(), stored: now, bytes: bytes.into() });
+                return true;
+            };
+            (hook, released)
+        };
+        // Global budget reservation happens outside `self.inner` so eviction can never deadlock.
+        let (host, budget) = hook;
+        if released > 0 {
+            budget.release(&host, released as u64);
+        }
+        if !budget.reserve(&host, len as u64) {
             return false;
         }
+        let mut inner = self.lock();
         if inner.version.is_some_and(|version| version != key.version) {
+            drop(inner);
+            budget.release(&host, len as u64);
             return false;
         }
-        inner.for_version(key.version);
-        inner.remove(&key.text);
+        let mut extra_released = inner.remove(&key.text);
         let variants = usize::try_from(rule.max_variants_per_path).unwrap_or(usize::MAX).max(1);
         while inner.entries.values().filter(|entry| entry.path == key.path).count() >= variants {
             let Some(oldest) = inner.order.iter().find(|have| inner.entries.get(*have).is_some_and(|entry| entry.path == key.path)).cloned() else { break };
-            inner.remove(&oldest);
+            extra_released = extra_released.saturating_add(inner.remove(&oldest));
         }
-        while inner.bytes.saturating_add(bytes.len()) > total_cap {
+        while inner.bytes.saturating_add(len) > total_cap {
             let Some(oldest) = inner.order.front().cloned() else { break };
-            inner.remove(&oldest);
+            extra_released = extra_released.saturating_add(inner.remove(&oldest));
         }
-        inner.bytes += bytes.len();
+        inner.bytes += len;
         inner.order.push_back(key.text.clone());
         inner.entries.insert(key.text.clone(), Entry { path: key.path.clone(), stored: now, bytes: bytes.into() });
+        drop(inner);
+        if extra_released > 0 {
+            budget.release(&host, extra_released as u64);
+        }
         true
     }
 
@@ -248,7 +346,16 @@ impl Cache {
 
     /// Drops every page; returns how many there were.
     pub fn purge(&self) -> usize {
-        self.lock().clear()
+        let (count, freed, hook) = {
+            let mut inner = self.lock();
+            let (count, freed) = inner.clear();
+            let hook = (freed > 0).then(|| inner.budget.clone()).flatten();
+            (count, freed, hook)
+        };
+        if let Some((host, budget)) = hook {
+            budget.release(&host, freed as u64);
+        }
+        count
     }
 
     /// How many pages and bytes are kept.
@@ -272,12 +379,17 @@ impl Cache {
     /// [`Cache::store`] for a warm fetch: the page of the version that is live for everybody is kept, and the pages of an older version are
     /// dropped (no visitor has asked for the new one yet, so no look has switched the version). A page of any other version is not kept.
     pub fn store_live(&self, rule: &Rule, key: &Key, bytes: Vec<u8>, now: u64) -> bool {
-        {
+        let (released, hook) = {
             let mut inner = self.lock();
             if inner.live != Some(key.version) {
                 return false;
             }
-            inner.for_version(key.version);
+            let released = inner.for_version(key.version);
+            let hook = (released > 0).then(|| inner.budget.clone()).flatten();
+            (released, hook)
+        };
+        if let Some((host, budget)) = hook {
+            budget.release(&host, released as u64);
         }
         self.store(rule, key, bytes, now)
     }

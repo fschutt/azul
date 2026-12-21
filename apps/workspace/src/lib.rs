@@ -49,6 +49,10 @@ mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
 mod ws_connect_real;
+#[cfg(test)]
+#[path = "ws_connect_signer_test.rs"]
+mod ws_connect_signer_test;
+mod ws_databases_real;
 mod ws_install_real;
 mod ws_mesh_real;
 mod ws_pages_real;

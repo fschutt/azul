@@ -451,8 +451,13 @@ pub struct View {
 /// The mesh of this machine, or `None` when it is in no mesh (nothing is made then: no key, no endpoint).
 pub fn view(store: &Store) -> Result<Option<View>, String> {
     let home = Home::open()?;
-    let Some(signed) = devices::load(&home)? else { return Ok(None) };
-    let identity = keys::load_or_create(&home)?;
+    view_at(store, &home)
+}
+
+/// The mesh rooted at `home`, or `None` when it is in no mesh (nothing is made then: no key, no endpoint).
+pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
+    let Some(signed) = devices::load(home)? else { return Ok(None) };
+    let identity = keys::load_or_create(home)?;
     let me = identity.id_hex();
     let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
     let fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
@@ -464,12 +469,12 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
             machines.push(json!({
                 "kind": "mesh", "name": d.name, "id": d.id, "role": d.role, "this_machine": true, "online": true, "listener": listening,
                 "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
-                "target": release::target(), "releases": release::summary(&home, &signed.list.owner_keys),
+                "target": release::target(), "releases": release::summary(home, &signed.list.owner_keys),
                 "epoch": signed.list.epoch, "why": Value::Null, "kvm": here.usable, "kvm_why": here.why,
             }));
         }
     }
-    let targets = client::targets(&home, &me)?;
+    let targets = client::targets(home, &me)?;
     if !targets.is_empty() {
         let relay = settings::load(store).relay;
         let rt = runtime()?;
@@ -479,12 +484,12 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
             for target in &targets {
                 let answer = async {
                     // the addresses kept so far: an earlier answer of this loop may have told one
-                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &client::hints_of(&home, &target.id)).await?;
+                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &client::hints_of(home, &target.id)).await?;
                     let pong = client::ping(&conn).await;
                     let moved = match &pong {
                         Ok(pong) => {
-                            let moved = client::sync_list(&conn, &home, pong).await;
-                            client::keep_pong_hints(&home, &me, pong);
+                            let moved = client::sync_list(&conn, home, pong).await;
+                            client::keep_pong_hints(home, &me, pong);
                             moved
                         }
                         Err(_) => None,
@@ -602,10 +607,15 @@ pub fn own_name() -> Option<String> {
     signed.list.devices.iter().find(|d| d.id == me).map(|d| d.name.clone())
 }
 
+/// Whether the list of members in `home` (read from the file; nothing is asked on the network) has a member of that name.
+pub fn is_member_at(home: &Home, name: &str) -> bool {
+    matches!(devices::load(home), Ok(Some(signed)) if signed.list.devices.iter().any(|d| d.name == name))
+}
+
 /// Whether the list of members of this machine (read from the file; nothing is asked on the network) has a member of that name.
 pub fn is_member(name: &str) -> bool {
     let Ok(home) = Home::open() else { return false };
-    matches!(devices::load(&home), Ok(Some(signed)) if signed.list.devices.iter().any(|d| d.name == name))
+    is_member_at(&home, name)
 }
 
 /// The header of a view in JSON, `{"founder":..,"epoch":..,"owner_fingerprint":..}`.

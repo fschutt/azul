@@ -30,7 +30,7 @@ const MOST_BYTES: u64 = 256 * 1024;
 /// Most nodes one warning tells about.
 const MOST_SHOWN: usize = 5;
 /// The program that `node update` sends is a file of at most this many bytes.
-const MOST_PROGRAM_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MOST_PROGRAM_BYTES: u64 = 256 * 1024 * 1024;
 const HOUR_MS: u64 = 3_600_000;
 const DAY_MS: u64 = 24 * HOUR_MS;
 /// `until_ms` of an ignore that never ends.
@@ -85,7 +85,7 @@ pub fn program_sha384() -> String {
 }
 
 /// The 96 hex digits of `sha384:<hex>` or `<hex>`, in lower case; empty when the text is another word.
-fn digest_word(text: &str) -> String {
+pub(crate) fn digest_word(text: &str) -> String {
     let hex = text.trim().trim_start_matches("sha384:");
     if hex.len() == 96 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
         hex.to_ascii_lowercase()
@@ -100,7 +100,7 @@ pub fn running_here(store: &Store) -> usize {
 }
 
 /// How many jobs the table of `azci status` shows as preparing or running: what a node of an older azci can say.
-fn running_in(table: &str) -> usize {
+pub(crate) fn running_in(table: &str) -> usize {
     table
         .lines()
         .filter(|line| matches!(line.split_whitespace().nth(1), Some("preparing" | "running")))
@@ -140,13 +140,13 @@ pub fn parse_reported(text: &str) -> Reported {
 }
 
 /// The processor of a node's report, as the names of an ELF header: `x86_64` or `aarch64`.
-fn arch_in(facts: &str) -> Option<&'static str> {
+pub(crate) fn arch_in(facts: &str) -> Option<&'static str> {
     let arch = crate::fsio::field(facts, "arch")?.split_whitespace().next()?;
     arch_word(arch)
 }
 
 /// The system of a node's report: `linux` or `macos`.
-fn os_in(facts: &str) -> Option<&'static str> {
+pub(crate) fn os_in(facts: &str) -> Option<&'static str> {
     match crate::fsio::field(facts, "os")?.split_whitespace().next()? {
         "linux" => Some("linux"),
         "macos" | "darwin" => Some("macos"),
@@ -650,7 +650,7 @@ impl Program {
 }
 
 /// The 96 hex digits of a sha384 in the answer of `sha384sum`, `shasum -a 384` or `openssl dgst -sha384`.
-fn hex_of(text: &str) -> Option<String> {
+pub(crate) fn hex_of(text: &str) -> Option<String> {
     text.split(|c: char| c.is_whitespace() || c == '=')
         .find(|w| w.len() == 96 && w.chars().all(|c| c.is_ascii_hexdigit()))
         .map(str::to_ascii_lowercase)
@@ -831,7 +831,7 @@ pub struct SshFleet<'a> {
     pub store: &'a Store,
 }
 
-fn digest_script(file: &str) -> String {
+pub(crate) fn digest_script(file: &str) -> String {
     format!(
         "f={file}; if command -v sha384sum >/dev/null 2>&1; then sha384sum \"$f\"; \
          elif command -v shasum >/dev/null 2>&1; then shasum -a 384 \"$f\"; \
@@ -875,6 +875,7 @@ fn must(command: &mut Command, what: &str) -> Result<(), String> {
 impl Fleet for SshFleet<'_> {
     fn facts(&self, name: &str) -> Option<String> {
         let node = Node::load(self.store, name).ok()?;
+        node.check_cli_key().ok()?;
         let text = node::facts(&node)?;
         record(self.store, &[(name.to_string(), text.clone())], now_ms());
         Some(text)
@@ -882,6 +883,7 @@ impl Fleet for SshFleet<'_> {
 
     fn running(&self, name: &str) -> Option<usize> {
         let node = Node::load(self.store, name).ok()?;
+        node.check_cli_key().ok()?;
         let asked = node::ask(&mut node.azci(&["__running".to_string()])).and_then(|t| t.trim().parse::<usize>().ok());
         // an azci that has no `__running` can still print its table
         asked.or_else(|| node::ask(&mut node.azci(&["status".to_string()])).map(|table| running_in(&table)))
@@ -889,11 +891,13 @@ impl Fleet for SshFleet<'_> {
 
     fn digest(&self, name: &str) -> Option<String> {
         let node = Node::load(self.store, name).ok()?;
+        node.check_cli_key().ok()?;
         hex_of(&node::ask(&mut node.ssh(&digest_script(&format!("{THERE_DIR}/azci"))))?)
     }
 
     fn send(&self, name: &str, file: &Path) -> Result<String, String> {
         let node = Node::load(self.store, name)?;
+        node.check_cli_key()?;
         let input = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
         let script = receive_script();
         let out = node
@@ -912,6 +916,7 @@ impl Fleet for SshFleet<'_> {
 
     fn swap(&self, name: &str) -> Result<(), String> {
         let node = Node::load(self.store, name)?;
+        node.check_cli_key()?;
         must(
             &mut node.ssh(&format!("set -e; cd {THERE_DIR}; ln -f azci azci.prev; mv -f azci.new azci")),
             "replacing the program",
@@ -920,12 +925,15 @@ impl Fleet for SshFleet<'_> {
 
     fn restore(&self, name: &str) -> Result<(), String> {
         let node = Node::load(self.store, name)?;
+        node.check_cli_key()?;
         must(&mut node.ssh(&format!("set -e; cd {THERE_DIR}; mv -f azci.prev azci")), "putting the old program back")
     }
 
     fn discard(&self, name: &str) {
         if let Ok(node) = Node::load(self.store, name) {
-            let _ = must(&mut node.ssh(&format!("rm -f {THERE_DIR}/azci.new")), "deleting azci.new");
+            if node.check_cli_key().is_ok() {
+                let _ = must(&mut node.ssh(&format!("rm -f {THERE_DIR}/azci.new")), "deleting azci.new");
+            }
         }
     }
 
@@ -938,11 +946,14 @@ impl Fleet for SshFleet<'_> {
     }
 
     fn smoke(&self, name: &str) -> Result<(), String> {
-        node::smoke(self.store, &Node::load(self.store, name)?)
+        let node = Node::load(self.store, name)?;
+        node.check_cli_key()?;
+        node::smoke(self.store, &node)
     }
 
     fn store_check(&self, name: &str) -> Result<(), String> {
         let node = Node::load(self.store, name)?;
+        node.check_cli_key()?;
         let out = node.ssh(&format!("{THERE_DIR}/azci.new __store-check")).stdin(Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
         if out.status.success() {
             return Ok(());
@@ -969,7 +980,7 @@ pub fn update_command(store: &Store, args: &[String]) -> Result<(), String> {
     }
     let names = match (name, all) {
         (Some(name), false) => {
-            Node::load(store, &name)?;
+            Node::load(store, &name)?.check_cli_key()?;
             vec![name]
         }
         (None, true) => node::names(store),

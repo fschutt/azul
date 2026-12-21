@@ -103,19 +103,47 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     }
 }
 
-/// The machines that were installed over ssh, as JSON: they are not asked, so `online` is null.
-fn ssh_machines(store: &Store) -> Vec<Value> {
-    let mut machines = Vec::new();
+/// One SSH node read from `<store>/nodes/<name>` without calling `ssh` or printing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshEntry {
+    pub name: String,
+    /// `Some` when the file parsed; `None` when it is missing or damaged.
+    pub node: Option<Node>,
+    /// The last loss note for a valid node, or the read/parse error for a damaged node.
+    pub why: Option<String>,
+}
+
+/// Reads all SSH nodes from `<store>/nodes/` without printing or spawning `ssh`.
+pub fn list_ssh(store: &Store) -> Vec<SshEntry> {
+    let mut entries = Vec::new();
     for name in node::names(store) {
-        match Node::load(store, &name) {
-            Ok(node) => machines.push(json!({
-                "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "key": node.key.display().to_string(),
-                "this_machine": false, "online": Value::Null, "why": node::last_lost(store, &name),
-            })),
-            Err(why) => machines.push(json!({"kind": "ssh", "name": name, "this_machine": false, "online": false, "why": why})),
+        if !node::valid_name(&name) {
+            entries.push(SshEntry { name: name.clone(), node: None, why: Some(format!("there is no node {name:?}, see `azci list`")) });
+            continue;
+        }
+        match std::fs::read_to_string(store.root.join("nodes").join(&name)) {
+            Ok(text) => match Node::parse(&name, &text) {
+                Some(node) => entries.push(SshEntry { name: name.clone(), node: Some(node), why: node::last_lost(store, &name) }),
+                None => entries.push(SshEntry { name: name.clone(), node: None, why: Some(format!("the file of node {name:?} is damaged")) }),
+            },
+            Err(_) => entries.push(SshEntry { name: name.clone(), node: None, why: Some(format!("there is no node {name:?}, see `azci list`")) }),
         }
     }
-    machines
+    entries
+}
+
+/// The machines that were installed over ssh, as JSON: they are not asked, so `online` is null.
+fn ssh_machines(store: &Store) -> Vec<Value> {
+    list_ssh(store)
+        .into_iter()
+        .map(|entry| match entry.node {
+            Some(node) => json!({
+                "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "key": node.key.display().to_string(),
+                "this_machine": false, "online": Value::Null, "why": entry.why,
+            }),
+            None => json!({"kind": "ssh", "name": entry.name, "this_machine": false, "online": false, "why": entry.why.unwrap_or_default()}),
+        })
+        .collect()
 }
 
 /// The names of the other members of the mesh of this machine, from the file.
@@ -248,10 +276,19 @@ fn remove(store: &Store, args: &[String]) -> Result<u8, String> {
     forget_ssh(store, name, json_out)
 }
 
-/// An ssh machine is forgotten here: its file in `nodes` and its note about the last loss go. `name` is one of the entries of the folder.
-fn forget_ssh(store: &Store, name: &str, json_out: bool) -> Result<u8, String> {
+/// An ssh machine is forgotten here without printing: its file in `nodes` and its note about the last loss go.
+pub fn forget_ssh_quiet(store: &Store, name: &str) -> Result<(), String> {
+    if !node::valid_name(name) {
+        return Err(format!("there is no node {name:?}, see `azci list`"));
+    }
     std::fs::remove_file(store.root.join("nodes").join(name)).map_err(|e| format!("{name}: {e}"))?;
     let _ = std::fs::remove_file(store.root.join("node-status").join(name));
+    Ok(())
+}
+
+/// An ssh machine is forgotten here: its file in `nodes` and its note about the last loss go. `name` is one of the entries of the folder.
+fn forget_ssh(store: &Store, name: &str, json_out: bool) -> Result<u8, String> {
+    forget_ssh_quiet(store, name)?;
     if json_out {
         crate::say(&json!({"v": 1, "ok": true, "kind": "ssh", "removed": name}).to_string());
     } else {

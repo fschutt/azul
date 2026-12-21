@@ -909,6 +909,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
+ "azlin-workspace-core",
  "azul-dll",
  "flate2",
  "iroh",
@@ -2314,6 +2315,7 @@ name = "azlin-workspace"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit",
+ "azlin-azci",
  "azlin-azproxy",
  "azlin-deliver",
  "azlin-mesh-requests",

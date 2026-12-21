@@ -28,11 +28,11 @@ fn after(home: &Home, request: &Request, proxy: &str) -> (Result<(), Failure>, S
 }
 
 fn site(host: &str) -> SiteInfo {
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false }), problem: None, publisher: None }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false }), problem: None, publisher: None, pinned: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0 }
 }
 
 fn listing(names: &[&str], hosts: &[&str]) -> Listing {
-    Listing { proxies: names.iter().map(|name| ProxySites { proxy: (*name).to_string(), address: format!("{name}.example.org"), sites: Ok(hosts.iter().map(|host| site(host)).collect()) }).collect() }
+    Listing { proxies: names.iter().map(|name| ProxySites { proxy: (*name).to_string(), address: format!("{name}.example.org"), sites: Ok(hosts.iter().map(|host| site(host)).collect()), memory: None }).collect() }
 }
 
 fn bind(home: &Home, host: &str, network: &str, folder: &std::path::Path) {
@@ -302,7 +302,7 @@ fn row(certificate: Option<(&str, bool)>) -> SiteInfo {
 
 /// What the servers `servers` answered for the site of `row`: each with its row, or without one when the server does not have the site.
 fn round_of(servers: Vec<(&str, Option<SiteInfo>)>) -> CertificateRound {
-    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()) }).collect();
+    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()), memory: None }).collect();
     Listing { proxies }.certificate_round("pages.example.org")
 }
 
@@ -357,8 +357,8 @@ fn a_server_without_a_certificate_makes_the_deploy_order_even_when_another_serve
     assert_eq!(two_lack, CertificateRound { words: None, lacking: vec!["web1".to_string(), "web2".to_string()] });
     // A server that could not be asked is not counted as one that has none.
     let proxies = vec![
-        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]) },
-        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()) },
+        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]), memory: None },
+        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()), memory: None },
     ];
     let asked = Listing { proxies }.certificate_round("pages.example.org");
     assert_eq!(certificate_step(Some(&asked), &points, "web2.example.org"), CertificateStep::InPlace("certificate 60 days".to_string()));

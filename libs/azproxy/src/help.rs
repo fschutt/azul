@@ -141,12 +141,33 @@ static CONTROL_LINK_FLAGS: [Flag; 3] = [
     Flag { name: "remove", value: None, help: "the proxy follows no control link from now on" },
 ];
 
-static SET_FLAGS: [Flag; 5] = [
-    Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" },
-    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" },
+static SET_FLAGS: [Flag; 9] = [
+    RECORDS_PROXY_FLAG,
+    RECORDS_NETWORK_FLAG,
+    RECORDS_ROOT_FLAG,
     OUT_FLAG,
     VALID_DAYS_FLAG,
     Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
+    Flag { name: "site", value: Some("HOST"), help: "the site whose secret file is written (used with --secret)" },
+    Flag { name: "secret", value: Some("NAME"), help: "write a mode-0600 secret file from standard input or --file" },
+    Flag { name: "file", value: Some("PATH"), help: "read the secret value from this file instead of standard input (used with --secret)" },
+];
+
+static RELAY_FLAGS: [Flag; 14] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site host whose SQL relay is configured or queried" },
+    RECORDS_ROOT_FLAG,
+    Flag { name: "alias", value: Some("ALIAS"), help: "the database alias (default: main)" },
+    Flag { name: "engine", value: Some("ENGINE"), help: "the database engine: libsql, mysql or postgres" },
+    Flag { name: "url", value: Some("URL"), help: "the database URL without credentials (secret holds credentials)" },
+    Flag { name: "access", value: Some("MODE"), help: "access mode: ro or rw" },
+    Flag { name: "secret", value: Some("NAME"), help: "the secret file holding the database URL or credentials" },
+    Flag { name: "id", value: Some("ID"), help: "the statement ID to approve or disable" },
+    Flag { name: "manifest", value: Some("PATH"), help: "path to handle-only statements.toml (push-statements)" },
+    Flag { name: "text-store", value: Some("PATH"), help: "path to server-side statements.text.toml (push-statements)" },
+    Flag { name: "limit", value: Some("N"), help: "maximum number of audit entries to return" },
+    Flag { name: "verify", value: None, help: "verify the hash chain of the audit log" },
+    Flag { name: "export", value: Some("FORMAT"), help: "export the audit log as json or csv" },
+    JSON_FLAG,
 ];
 
 static PACKAGE_FLAGS: [Flag; 11] = [
@@ -257,7 +278,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 33] = [
+pub static COMMANDS: [Command; 34] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -332,12 +353,12 @@ pub static COMMANDS: [Command; 33] = [
     },
     Command {
         name: "site",
-        summary: "what the proxies have for each site; take a site away, or set its mode",
-        usage: "site (list | show HOST | remove HOST | mode HOST (staged | auto)) [--proxy NAME | --network NAME | --root DIR] [--out FILE] [--valid-days N] [--yes] [--json]",
-        details: "site list says, for each proxy and each site, the live version, the versions kept and not live, the mode, the rollout, the preview links in force (how many, when the last ends), the size and when it changed, and then one line: all N proxies agree, or which one differs and how. site show HOST says the same for one site, with the root of each version. Without --proxy, --network or --root it asks every proxy installed from this computer, one after the other, over ssh; a proxy that cannot be asked is a line with the reason. With --root it reads the folder of a proxy that runs on this computer (run as the user the proxy runs as). With --json the whole answer is one object.\n\nsite remove and site mode sign a record for the proxy named (for each proxy of a network, with --network) and send it. The proxy checks the signature against the owner key it was given (azproxy trust), that the record is for it, and that its counter is above the last one.\n\nsite remove HOST says the site HOST is removed. The proxy moves the folder of the site to sites/.removed/HOST-TIME and stops serving the host within a second. The folder, with its versions and its certificate, stays there until you remove it by hand. It asks once before it does anything, and not at all with --yes.\n\nsite mode HOST staged keeps every new file that the proxy verifies and makes none of them live. Which visitors see which version is then said by azproxy deploy --percent. The first version of a site is held back the same way: a visitor sees a 503 with the words that no version is released, until a deploy gives one a share. site mode HOST auto is the mode a site has by default: a new verified file goes live at once. It is refused while a share of the visitors gets a new version: finish that with azproxy deploy --percent 100 or azproxy deploy --percent 0.\n\nWith --out the signed records are written to a file instead of being sent: give the file to the server by any means and run azproxy apply there.\n\nA record is valid for 30 days after it was signed (the setting record-days of the proxy); a proxy that finds an older one refuses it as record-expired, with its age and the setting that ended it: sign the record again. --valid-days N gives the records an end of their own, from 1 to 366 days from now.",
+        summary: "what the proxies have for each site; take a site away, set its mode, or pin it in memory",
+        usage: "site (list | show HOST | remove HOST | mode HOST (staged | auto) | pin HOST (on | off) | pinned) [--proxy NAME | --network NAME | --root DIR] [--out FILE] [--valid-days N] [--yes] [--json]",
+        details: "site list says, for each proxy and each site, the live version, the versions kept and not live, the mode, the rollout, the preview links in force (how many, when the last ends), the size and when it changed, and then one line: all N proxies agree, or which one differs and how. site show HOST says the same for one site, with the root of each version. Without --proxy, --network or --root it asks every proxy installed from this computer, one after the other, over ssh; a proxy that cannot be asked is a line with the reason. With --root it reads the folder of a proxy that runs on this computer (run as the user the proxy runs as). With --json the whole answer is one object.\n\nsite remove, site mode and site pin sign a record for the proxy named (for each proxy of a network, with --network) and send it. The proxy checks the signature against the owner key it was given (azproxy trust), that the record is for it, and that its counter is above the last one.\n\nsite pin HOST on keeps the index and eligible static bodies of HOST resident in memory within memory-mb minus surge-headroom-mb, refusing with pin-budget-exceeded when the pinned budget would be exceeded. site pin HOST off removes HOST from control/pinned.txt so its static bodies may be evicted when memory is needed. site pinned lists every pinned host and the live memory figures for each proxy.\n\nsite remove HOST says the site HOST is removed. The proxy moves the folder of the site to sites/.removed/HOST-TIME and stops serving the host within a second. The folder, with its versions and its certificate, stays there until you remove it by hand. It asks once before it does anything, and not at all with --yes.\n\nsite mode HOST staged keeps every new file that the proxy verifies and makes none of them live. Which visitors see which version is then said by azproxy deploy --percent. The first version of a site is held back the same way: a visitor sees a 503 with the words that no version is released, until a deploy gives one a share. site mode HOST auto is the mode a site has by default: a new verified file goes live at once. It is refused while a share of the visitors gets a new version: finish that with azproxy deploy --percent 100 or azproxy deploy --percent 0.\n\nWith --out the signed records are written to a file instead of being sent: give the file to the server by any means and run azproxy apply there.\n\nA record is valid for 30 days after it was signed (the setting record-days of the proxy); a proxy that finds an older one refuses it as record-expired, with its age and the setting that ended it: sign the record again. --valid-days N gives the records an end of their own, from 1 to 366 days from now.",
         flags: &SITE_FLAGS,
         positionals: 3,
-        examples: &["azproxy site list --network main", "azproxy site show pages.example.org", "azproxy site remove old.example.org --proxy pages", "azproxy site mode pages.example.org staged --network main"],
+        examples: &["azproxy site list --network main", "azproxy site show pages.example.org", "azproxy site remove old.example.org --proxy pages", "azproxy site mode pages.example.org staged --network main", "azproxy site pin pages.example.org on --network main", "azproxy site pinned --network main"],
     },
     Command {
         name: "preview",
@@ -359,12 +380,21 @@ pub static COMMANDS: [Command; 33] = [
     },
     Command {
         name: "set",
-        summary: "change the settings of a proxy (signed with the control key)",
-        usage: "set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--valid-days N] [--no-restart]",
-        details: "Signs a record with the settings, for the one proxy named, and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
+        summary: "change proxy settings or write a site secret file",
+        usage: "set NAME=VALUE... (--proxy NAME | --network NAME | --root DIR) [--out FILE] [--valid-days N] [--no-restart] | set --site HOST --secret NAME [--root DIR] [--file PATH]",
+        details: "Signs a record with the settings for the proxy named (or every proxy of a network with --network) and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nWith --site HOST --secret NAME, reads a secret value from standard input (or --file PATH) and writes it atomically with mode 0600 into secrets/HOST/NAME inside the proxy folder (or AZPROXY_HOME).\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
         flags: &SET_FLAGS,
         positionals: 64,
-        examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages"],
+        examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages", "azproxy set memory-mb=2048 surge-headroom-mb=256 --network main", "azproxy set --site wp.azlin.io --secret DB_URL < db-url.txt"],
+    },
+    Command {
+        name: "relay",
+        summary: "manage a site's SQL relay, statements and audit log",
+        usage: "relay (bind | check | push-statements | statements | approve | disable | enable | audit) --site HOST [--root DIR] [...]",
+        details: "Configures and inspects the SQL relay of one site under sites/HOST/relay/ inside the proxy folder (--root DIR, or AZPROXY_HOME). bind stores the database engine, alias, access mode and secret reference. check verifies connectivity to the configured backend. push-statements validates and stores statements.toml and statements.text.toml. statements lists statement metadata without SQL templates. approve and disable update statement status. audit reads, verifies or exports the hash-chained audit log as JSON or CSV.",
+        flags: &RELAY_FLAGS,
+        positionals: 4,
+        examples: &["azproxy relay check --site wp.azlin.io --alias main --json", "azproxy relay statements --site wp.azlin.io --json", "azproxy relay audit --site wp.azlin.io --verify --json"],
     },
     Command {
         name: "control-link",

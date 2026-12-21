@@ -129,8 +129,24 @@ fn certificate_lines(store: &Store, config: &Config, limits: &Limits, now: u64, 
 }
 
 /// The lines about one site: what it follows, its certificate, what its last look found.
-fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
+fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: u64, pinned: bool, mem: Option<&crate::status::SiteMemory>, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("site          {host}"))?;
+    if pinned || mem.is_some() {
+        let pin_word = if pinned { "yes" } else { "no" };
+        if let Some(m) = mem {
+            say(
+                out,
+                &format!(
+                    "memory        pinned {pin_word}; index {}, bodies {}, app cache {}",
+                    crate::sitelist::bytes_text(m.index_bytes),
+                    crate::sitelist::bytes_text(m.body_bytes),
+                    crate::sitelist::bytes_text(m.app_cache_bytes)
+                ),
+            )?;
+        } else {
+            say(out, &format!("memory        pinned {pin_word}"))?;
+        }
+    }
     certificate_lines(store, config, limits, now, out)?;
     match store.place() {
         Ok(place) => {
@@ -196,6 +212,30 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     }
     let names = proxy.site_names();
     say(out, &format!("sites         {} (at most {}, setting sites); memory for the pages {} MiB, {} KiB for each site at most (setting memory-mb)", names.len(), limits.sites, limits.memory_mb, limits.site_memory_bytes() / 1024))?;
+    let pinned_list = crate::memory::PinnedList::load(proxy).unwrap_or_default();
+    let live_mem = crate::status::MemoryStatus::load_fresh(proxy, now);
+    say(
+        out,
+        &format!(
+            "memory        surge headroom {} (setting surge-headroom-mb={}), pin budget {}, pinned sites {}",
+            crate::sitelist::bytes_text(limits.effective_headroom_bytes()),
+            limits.surge_headroom_mb,
+            crate::sitelist::bytes_text(limits.pin_budget_bytes()),
+            pinned_list.len()
+        ),
+    )?;
+    if let Some(mem) = &live_mem {
+        say(
+            out,
+            &format!(
+                "memory live   pinned {}, unpinned {}, app cache {}, evictions {}",
+                crate::sitelist::bytes_text(mem.pinned_used_bytes),
+                crate::sitelist::bytes_text(mem.unpinned_used_bytes),
+                crate::sitelist::bytes_text(mem.app_cache_used_bytes),
+                mem.evictions
+            ),
+        )?;
+    }
     if let Some(count) = crate::status::Connections::load_fresh(proxy, now) {
         let busiest = count.addresses.first().map_or_else(String::new, |(address, held)| if limits.per_address_is_off() { format!("; the address with the most is {address} with {held} (no cap for one address: setting per-address)") } else { format!("; the address with the most is {address} with {held} (at most {} for one address, setting per-address)", limits.per_address) });
         say(out, &format!("connections   {} open now (at most {} for each listener, setting connections){busiest}", count.open, limits.connections))?;
@@ -216,7 +256,8 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         }
     }
     for host in names.iter().filter(|name| only.is_none_or(|only| only == name.as_str())) {
-        site_lines(&proxy.site(host)?, config, limits, host, now, out)?;
+        let mem = live_mem.as_ref().and_then(|status| status.sites.iter().find(|site| site.host == *host));
+        site_lines(&proxy.site(host)?, config, limits, host, now, pinned_list.contains(host), mem, out)?;
     }
     Ok(())
 }

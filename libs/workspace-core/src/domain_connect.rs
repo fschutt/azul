@@ -244,18 +244,53 @@ pub(crate) fn find_zone(dns: &dyn DnsLookup, name: &str) -> Outcome<Option<(Stri
     Ok(None)
 }
 
-/// Finds the zone, the provider and whether it takes the template of `service`.
-///
-/// # Errors
-///
-/// The name is no domain name; DNS could not be asked at all; no zone was found.
-pub fn discover(
-    dns: &dyn DnsLookup,
-    http: &dyn Transport,
-    input: &str,
-    service: Service,
-    limits: &Limits,
-) -> Outcome<Discovery> {
+/// What a Domain Connect check found for a Pages host: the discovery (with `template` set to
+/// [`Service::PagesProxy`]'s state) and the state of both Pages templates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PagesDiscovery {
+    pub discovery: Discovery,
+    /// State of [`Service::PagesProxy`] (one server).
+    pub one_server: TemplateState,
+    /// State of [`Service::PagesProxyTwo`] (two servers).
+    pub two_servers: TemplateState,
+}
+
+impl PagesDiscovery {
+    /// The template state for `service` ([`Service::PagesProxy`] or [`Service::PagesProxyTwo`]).
+    #[must_use]
+    pub fn template_for(&self, service: Service) -> TemplateState {
+        match service {
+            Service::PagesProxy => self.one_server,
+            Service::PagesProxyTwo => self.two_servers,
+            Service::MailStalwart => self.discovery.template,
+        }
+    }
+
+    /// Whether the provider exposes a synchronous UX page and has at least one Pages template onboarded.
+    #[must_use]
+    pub fn offered(&self) -> bool {
+        let has_sync = self.discovery.settings.as_ref().and_then(|s| s.url_sync_ux.as_deref()).is_some_and(|u| !u.trim().is_empty());
+        has_sync && (self.one_server == TemplateState::Known || self.two_servers == TemplateState::Known)
+    }
+}
+
+/// Asks the provider's API whether `service`'s template is onboarded.
+pub fn probe_template(http: &dyn Transport, api: &str, service: Service, limits: &Limits, problems: &mut Vec<Words>) -> TemplateState {
+    let api = api.trim_end_matches('/');
+    let probe = format!("{api}/v2/domainTemplates/providers/{PROVIDER_ID}/services/{}", service.id());
+    match http.send(&web_call(&probe, limits)) {
+        Ok(reply) if reply.is_success() => TemplateState::Known,
+        Ok(reply) if reply.status == 404 => TemplateState::NotOnboarded,
+        Ok(reply) => {
+            problems.push(Words::new("azworkspace-dc-probe-status").arg("status", reply.status));
+            TemplateState::NotChecked
+        }
+        Err(_) => TemplateState::NotChecked,
+    }
+}
+
+/// Finds the zone, the provider and its `/v2/<zone>/settings`, without probing any template.
+fn discover_settings(dns: &dyn DnsLookup, http: &dyn Transport, input: &str, limits: &Limits) -> Outcome<Discovery> {
     let name = dns::normalize_name(input, limits)?;
     if !name.contains('.') {
         return Err(Words::new("azworkspace-dns-name-invalid").arg("name", name));
@@ -323,19 +358,50 @@ pub fn discover(
         Err(_) => found.problems.push(Words::new("azworkspace-dc-settings-unreachable").arg("host", endpoint)),
     }
 
+    Ok(found)
+}
+
+/// Finds the zone, the provider and whether it takes the template of `service`.
+///
+/// # Errors
+///
+/// The name is no domain name; DNS could not be asked at all; no zone was found.
+pub fn discover(
+    dns: &dyn DnsLookup,
+    http: &dyn Transport,
+    input: &str,
+    service: Service,
+    limits: &Limits,
+) -> Outcome<Discovery> {
+    let mut found = discover_settings(dns, http, input, limits)?;
     if let Some(api) = found.settings.as_ref().map(|s| s.url_api.clone()).filter(|a| !a.is_empty()) {
-        let probe = format!("{api}/v2/domainTemplates/providers/{PROVIDER_ID}/services/{}", service.id());
-        found.template = match http.send(&web_call(&probe, limits)) {
-            Ok(reply) if reply.is_success() => TemplateState::Known,
-            Ok(reply) if reply.status == 404 => TemplateState::NotOnboarded,
-            Ok(reply) => {
-                found.problems.push(Words::new("azworkspace-dc-probe-status").arg("status", reply.status));
-                TemplateState::NotChecked
-            }
-            Err(_) => TemplateState::NotChecked,
-        };
+        found.template = probe_template(http, &api, service, limits, &mut found.problems);
     }
     Ok(found)
+}
+
+/// Finds the zone, fetches `/v2/<zone>/settings` once, and probes both [`Service::PagesProxy`]
+/// and [`Service::PagesProxyTwo`].
+///
+/// # Errors
+///
+/// The name is no domain name; DNS could not be asked at all; no zone was found.
+pub fn discover_pages(
+    dns: &dyn DnsLookup,
+    http: &dyn Transport,
+    input: &str,
+    limits: &Limits,
+) -> Outcome<PagesDiscovery> {
+    let mut discovery = discover_settings(dns, http, input, limits)?;
+    let (one_server, two_servers) = match discovery.settings.as_ref().map(|s| s.url_api.clone()).filter(|a| !a.is_empty()) {
+        Some(api) => (
+            probe_template(http, &api, Service::PagesProxy, limits, &mut discovery.problems),
+            probe_template(http, &api, Service::PagesProxyTwo, limits, &mut discovery.problems),
+        ),
+        None => (TemplateState::NotChecked, TemplateState::NotChecked),
+    };
+    discovery.template = one_server;
+    Ok(PagesDiscovery { discovery, one_server, two_servers })
 }
 
 /// The signature algorithms an apply link may carry. Providers verify RSA with SHA-256 only (the

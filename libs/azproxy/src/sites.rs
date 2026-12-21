@@ -21,7 +21,7 @@ use std::{
 
 use azdrive_cli::tools::exit::{self, Failure};
 
-use crate::{limits::Limits, server::Shared, store::Store};
+use crate::{limits::Limits, memory::MemoryPool, server::Shared, store::Store};
 
 /// The table of the sites that run, by host.
 #[derive(Debug, Default)]
@@ -29,6 +29,8 @@ pub struct Sites {
     map: RwLock<BTreeMap<String, Arc<Shared>>>,
     /// The socket of the app runner of this proxy: the same for all of its sites.
     runner: Option<PathBuf>,
+    /// Proxy-wide memory accounting and LRU eviction pool.
+    memory: Arc<MemoryPool>,
 }
 
 /// What the plain listener does with a request.
@@ -51,7 +53,19 @@ impl Sites {
     /// The sites of a proxy whose app runner listens on `socket`.
     #[must_use]
     pub fn with_runner(socket: PathBuf) -> Sites {
-        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket) }
+        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket), memory: Arc::default() }
+    }
+
+    /// The sites of a proxy with an explicit runner socket and shared memory pool.
+    #[must_use]
+    pub fn with_memory(socket: PathBuf, memory: Arc<MemoryPool>) -> Sites {
+        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket), memory }
+    }
+
+    /// The proxy-wide memory accounting pool.
+    #[must_use]
+    pub fn memory(&self) -> &Arc<MemoryPool> {
+        &self.memory
     }
 
     /// The socket of the app runner of this proxy, when it was told ([`Sites::with_runner`]).

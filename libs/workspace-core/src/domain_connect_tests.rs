@@ -9,8 +9,8 @@ use crate::{
     dns::{Kind, StaticDns},
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec},
     domain_connect::{
-        apply_query, apply_url, discover, mail_variables, page_variables, percent_encode, ApplyRequest, Discovery, FoundBy, ProviderSettings,
-        Route, Service, SignatureOrder, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
+        apply_query, apply_url, discover, discover_pages, mail_variables, page_variables, percent_encode, probe_template, ApplyRequest, Discovery, FoundBy,
+        ProviderSettings, Route, Service, SignatureOrder, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
     },
     limits::Limits,
 };
@@ -526,4 +526,76 @@ fn an_empty_list_of_signatures_is_refused_with_a_diagnostic() {
     let settings = settings();
     let error = apply_url(&request(&settings, &[]), Some(&ListSigner(Vec::new()))).unwrap_err();
     assert_eq!((error.key.as_str(), error.get("algorithm")), ("azworkspace-dc-signature-algorithm", Some("none")));
+}
+
+#[test]
+fn discover_pages_fetches_settings_once_and_probes_both_page_templates() {
+    let http = FakeProvider::new(&[
+        ("https://domainconnect.api.godaddy.com/v2/example.org/settings", 200, GODADDY_SETTINGS),
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy", 200, "{}"),
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy-2", 200, "{}"),
+    ]);
+    let found = discover_pages(&godaddy_dns(), &http, "docs.example.org", &limits()).unwrap();
+    assert_eq!(found.discovery.zone, "example.org");
+    assert_eq!(found.discovery.host.as_deref(), Some("docs"));
+    assert_eq!(found.one_server, TemplateState::Known);
+    assert_eq!(found.two_servers, TemplateState::Known);
+    assert_eq!(found.template_for(Service::PagesProxy), TemplateState::Known);
+    assert_eq!(found.template_for(Service::PagesProxyTwo), TemplateState::Known);
+    assert!(found.offered());
+    assert!(found.discovery.problems.is_empty(), "{:?}", found.discovery.problems);
+    let asked = http.asked();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked.iter().filter(|u| u.ends_with("/v2/example.org/settings")).count(), 1);
+    assert!(asked.iter().any(|u| u.ends_with("/services/pages-proxy")));
+    assert!(asked.iter().any(|u| u.ends_with("/services/pages-proxy-2")));
+}
+
+#[test]
+fn discover_pages_reports_partial_onboarding_and_missing_sync_ux() {
+    let partial = FakeProvider::new(&[
+        ("https://domainconnect.api.godaddy.com/v2/example.org/settings", 200, GODADDY_SETTINGS),
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy", 200, "{}"),
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy-2", 404, "{}"),
+    ]);
+    let found = discover_pages(&godaddy_dns(), &partial, "example.org", &limits()).unwrap();
+    assert_eq!(found.one_server, TemplateState::Known);
+    assert_eq!(found.two_servers, TemplateState::NotOnboarded);
+    assert!(found.offered());
+
+    let none_onboarded = FakeProvider::new(&[
+        ("https://domainconnect.api.godaddy.com/v2/example.org/settings", 200, GODADDY_SETTINGS),
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy", 404, "{}"),
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy-2", 404, "{}"),
+    ]);
+    let found = discover_pages(&godaddy_dns(), &none_onboarded, "example.org", &limits()).unwrap();
+    assert!(!found.offered());
+
+    let no_sync_body = r#"{"providerId":"x","providerName":"X","urlAPI":"https://domainconnect.api.godaddy.com"}"#;
+    let no_sync = FakeProvider::new(&[
+        ("https://domainconnect.api.godaddy.com/v2/example.org/settings", 200, no_sync_body),
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy", 200, "{}"),
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy-2", 200, "{}"),
+    ]);
+    let found = discover_pages(&godaddy_dns(), &no_sync, "example.org", &limits()).unwrap();
+    assert!(!found.offered());
+}
+
+#[test]
+fn discover_pages_with_unknown_provider_makes_no_http_calls_and_probe_trims_slash() {
+    let dns = StaticDns::new().with("example.org", Kind::Ns, &["ns1.exampledns.net"]);
+    let http = FakeProvider::new(&[]);
+    let found = discover_pages(&dns, &http, "www.example.org", &limits()).unwrap();
+    assert_eq!(found.one_server, TemplateState::NotChecked);
+    assert_eq!(found.two_servers, TemplateState::NotChecked);
+    assert!(!found.offered());
+    assert!(http.asked().is_empty());
+
+    let probe_http = FakeProvider::new(&[
+        ("https://domainconnect.api.godaddy.com/v2/domainTemplates/providers/azlin.io/services/pages-proxy", 200, "{}"),
+    ]);
+    let mut problems = Vec::new();
+    let state = probe_template(&probe_http, "https://domainconnect.api.godaddy.com/", Service::PagesProxy, &limits(), &mut problems);
+    assert_eq!(state, TemplateState::Known);
+    assert!(problems.is_empty());
 }

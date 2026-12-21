@@ -95,3 +95,33 @@ fn a_damaged_count_of_the_connections_is_not_shown_and_not_read() {
     let many: String = (0..=MOST_ADDRESSES).map(|n| format!("address 10.0.0.{n} 1\n")).collect();
     assert!(Connections::parse(&format!("azproxy-connections 1\nchecked 5\nopen 1\n{many}")).is_err(), "more addresses than the file holds");
 }
+
+#[test]
+fn memory_status_round_trips_caps_sites_and_expires() {
+    let dir = TempDir::new("azproxy-status");
+    let store = store(&dir);
+    let sites: Vec<SiteMemory> = (0..MOST_MEMORY_SITES + 5)
+        .map(|n| SiteMemory { host: format!("s{n}.test"), pinned: n % 2 == 0, index_bytes: 100, body_bytes: 200, app_cache_bytes: 50 })
+        .collect();
+    let status = MemoryStatus {
+        checked: 2000,
+        total_bytes: 1000,
+        surge_headroom_bytes: 200,
+        pin_budget_bytes: 800,
+        pinned_used_bytes: 300,
+        app_cache_used_bytes: 50,
+        unpinned_used_bytes: 150,
+        evictions: 4,
+        sites,
+    };
+    status.save(&store).unwrap();
+    assert!(!store.memory_file().starts_with(store.state_dir()), "memory.txt must be sibling to connections.txt, not under state/");
+    let back = MemoryStatus::load_fresh(&store, 2000 + MEMORY_FRESH_SECONDS).unwrap();
+    assert_eq!(back.sites.len(), MOST_MEMORY_SITES);
+    assert_eq!(back.evictions, 4);
+    assert_eq!(MemoryStatus::parse(&back.to_text()).unwrap(), back);
+    assert_eq!(MemoryStatus::load_fresh(&store, 2001 + MEMORY_FRESH_SECONDS), None);
+    assert_eq!(MemoryStatus::load_fresh(&store, 1999 - MEMORY_FRESH_SECONDS), None);
+    std::fs::write(store.memory_file(), "azproxy-memory 2\n").unwrap();
+    assert_eq!(MemoryStatus::load_fresh(&store, 2000), None);
+}

@@ -144,6 +144,8 @@ pub enum Body {
     /// The browsers that may see a version of a site before it is live. The grants replace all grants of the site; no grant
     /// takes them all back.
     Preview { host: String, grants: Vec<PreviewGrant> },
+    /// Whether a site is pinned in memory (static index and body buffers kept hot and exempt from eviction).
+    Pin { host: String, pinned: bool },
 }
 
 /// One browser that may see one version: the hash of its token (never the token) and the time the grant ends.
@@ -178,10 +180,11 @@ impl Record {
             Body::Proxy { .. } => "proxy",
             Body::Rollout { .. } => "rollout",
             Body::Preview { .. } => "preview",
+            Body::Pin { .. } => "pin",
         }
     }
 
-    /// What the counter of this record counts by: `proxy`, `page:HOST`, `rollout:HOST` or `preview:HOST`. Two sites have two
+    /// What the counter of this record counts by: `proxy`, `page:HOST`, `rollout:HOST`, `preview:HOST` or `pin:HOST`. Two sites have two
     /// counters, so a bundle that has a record for each of them is taken whole.
     #[must_use]
     pub fn counter(&self) -> String {
@@ -190,6 +193,7 @@ impl Record {
             Body::Proxy { .. } => "proxy".to_string(),
             Body::Rollout { host, .. } => format!("rollout:{host}"),
             Body::Preview { host, .. } => format!("preview:{host}"),
+            Body::Pin { host, .. } => format!("pin:{host}"),
         }
     }
 
@@ -224,6 +228,10 @@ impl Record {
                 members.push(("host".to_string(), Json::Str(host.clone())));
                 let list = grants.iter().map(|grant| Json::Obj(vec![("root".to_string(), Json::Str(hex(&grant.root))), ("token".to_string(), Json::Str(hex(&grant.token))), ("until".to_string(), Json::Int(grant.until))])).collect();
                 members.push(("grants".to_string(), Json::Arr(list)));
+            }
+            Body::Pin { host, pinned } => {
+                members.push(("host".to_string(), Json::Str(host.clone())));
+                members.push(("pinned".to_string(), Json::Bool(*pinned)));
             }
         }
         json::to_text(&Json::Obj(members))
@@ -333,13 +341,19 @@ impl Record {
                 }
                 Body::Preview { host, grants }
             }
-            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout and preview"))),
+            "pin" => {
+                let host = host_of(text("host")?)?;
+                let pinned = value.get("pinned").and_then(Json::as_bool).ok_or_else(|| Refusal::malformed("the record has no boolean \"pinned\""))?;
+                Body::Pin { host, pinned }
+            }
+            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview and pin"))),
         };
         let known: &[&str] = match body {
             Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "state"],
             Body::Proxy { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "limits"],
             Body::Rollout { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "new", "old", "percent"],
             Body::Preview { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "grants"],
+            Body::Pin { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "pinned"],
         };
         if let Some((name, _)) = members.iter().find(|(name, _)| !known.contains(&name.as_str())) {
             return Err(Refusal::malformed(format!("the record has a member {name:?} that its kind does not have")));

@@ -25,7 +25,7 @@ fn world(ws: &Ws) -> World {
     let held = ws.services.backends.connect.clone();
     let backend: Arc<dyn ConnectBackend> =
         if held.is_sample() { held } else { Arc::new(AzproxyConnect::of_this_computer().with_keyring(ws.services.owner_keyring_for_jobs())) };
-    World { http: ws.services.http.clone(), dns: ws.services.connect_dns.clone(), keyring, reach: ws.services.reach.clone(), backend, limits: ws.limits.clone() }
+    World { http: ws.services.http.clone(), dns: ws.services.connect_dns.clone(), keyring, reach: ws.services.reach.clone(), backend, signer: ws.services.signer.clone(), limits: ws.limits.clone() }
 }
 
 /// A sheet of "Connect" was closed: the token and the flow are forgotten.
@@ -39,6 +39,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             let job = Job { work: what, world: world(ws) };
             work(ws, busy, WsJob::PageConnect(Box::new(job)), out);
         }
+        Out::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
     }
 }
 

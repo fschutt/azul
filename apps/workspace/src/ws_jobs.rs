@@ -152,6 +152,8 @@ pub(crate) enum WsJob {
     /// One step of "Connect" of a page: the provider, the token, the records, DNS, the site, the certificate. A token is in
     /// this job and nowhere else.
     PageConnect(Box<crate::ws_connect::Job>),
+    /// Calls to the SQL relay for databases: bind, set secret, check, statements, audit.
+    Databases(Box<crate::ws_databases::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -203,6 +205,7 @@ impl WsJob {
             WsJob::Login(_) => "login",
             WsJob::Ssh(_) => "ssh-keys",
             WsJob::PageConnect(_) => "page-connect",
+            WsJob::Databases(_) => "databases",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -296,6 +299,8 @@ pub(crate) enum WsResult {
     Ssh(Box<crate::ws_sshkeys::SshAnswer>),
     /// What one step of "Connect" of a page found.
     PageConnect(Box<crate::ws_connect::Answer>),
+    /// What the SQL relay backend answered.
+    Databases(Box<crate::ws_databases::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -313,6 +318,8 @@ pub(crate) struct Next {
     pub(crate) save: bool,
     /// More work that follows from the answer.
     pub(crate) jobs: Vec<WsJob>,
+    /// Links to open in the system browser after the window state lock is dropped.
+    pub(crate) open_urls: Vec<String>,
 }
 
 impl Next {
@@ -321,7 +328,7 @@ impl Next {
     }
 
     pub(crate) fn save() -> Next {
-        Next { save: true, jobs: Vec::new() }
+        Next { save: true, jobs: Vec::new(), open_urls: Vec::new() }
     }
 }
 
@@ -721,6 +728,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Login(job) => WsResult::Login(Box::new(crate::ws_login::run(*job, limits))),
         WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
         WsJob::PageConnect(job) => WsResult::PageConnect(Box::new(crate::ws_connect::run(*job))),
+        WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
@@ -783,7 +791,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             // the lines are read back from DNS at once: only that turns a line green
             let jobs = if wrote { crate::ws_actions::look_job(ws, &domain).into_iter().collect() } else { Vec::new() };
-            Next { save: false, jobs }
+            Next { save: false, jobs, open_urls: Vec::new() }
         }
         WsResult::Waited { result, at } => {
             if let Some(domain) = ws.onboard.picker.waited(result, at) {
@@ -993,6 +1001,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Login(answer) => crate::ws_host_login::apply(ws, *answer),
         WsResult::Ssh(answer) => crate::ws_sshkeys::apply(ws, *answer),
         WsResult::PageConnect(answer) => crate::ws_host_connect::apply(ws, *answer),
+        WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()
@@ -1236,6 +1245,11 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     }
     for notice in &outgoing {
         crate::ws_notify::post(&mut info, notice);
+    }
+    for url in next.open_urls {
+        if let Ok(parsed) = azul::url::Url::parse(url.as_str()).into_result() {
+            let _opened = parsed.open();
+        }
     }
     for job in next.jobs {
         spawn(&mut info, &app, job, limits.clone());

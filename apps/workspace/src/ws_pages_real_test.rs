@@ -133,6 +133,10 @@ fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
         certificate: None,
         problem: None,
         publisher: None,
+        pinned: false,
+        memory_index_bytes: 0,
+        memory_body_bytes: 0,
+        app_cache_bytes: 0,
     }
 }
 
@@ -143,9 +147,9 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     shop.previews = PreviewInfo { count: 1, open: 1, last_end: 1_800_003_600, ends: vec![(4, 1_800_003_600)] };
     let listing = Listing {
         proxies: vec![
-            ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop, site("blog.example.org", 1, &[])]) },
-            ProxySites { proxy: "web2".to_string(), address: "b".to_string(), sites: Ok(vec![site("shop.example.org", 3, &[])]) },
-            ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("connection refused".to_string()) },
+            ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop, site("blog.example.org", 1, &[])]), memory: None },
+            ProxySites { proxy: "web2".to_string(), address: "b".to_string(), sites: Ok(vec![site("shop.example.org", 3, &[])]), memory: None },
+            ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("connection refused".to_string()), memory: None },
         ],
     };
     let json = serde_json::to_vec(&listing.to_json()).unwrap();
@@ -156,7 +160,7 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     let one = &shop.proxies[0];
     assert_eq!((one.live, one.staged.clone(), one.rollout, one.previews.clone(), one.bytes), (Some(3), vec![4], Some((4, 25)), vec![(4, 1_800_003_600)], 2048));
     assert_eq!(sites[0].proxies[1].live, None, "web2 answered and has no blog");
-    let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()) }] };
+    let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()), memory: None }] };
     assert_eq!(sites_of_listing(&serde_json::to_vec(&down.to_json()).unwrap()), Err(PagesError::Unreachable));
     assert!(matches!(sites_of_listing(b"not json"), Err(PagesError::Failed(_))));
 }
@@ -167,4 +171,22 @@ fn the_link_of_a_preview_is_the_line_of_its_version() {
     assert_eq!(link_of(out, 4).as_deref().map(String::as_str), Some("https://shop.example.org/?azp-preview=0123abcd"));
     assert!(link_of(out, 5).is_none());
     assert!(link_of(b"version 4: http://elsewhere/\n", 4).is_none(), "only a link of a preview");
+}
+
+#[test]
+fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
+    let members = names(&["web1"]);
+    let pin_err = delivery_of(&ran(2, "refused: pin-budget-exceeded\n"), &members).unwrap_err();
+    assert_eq!(pin_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-pin-budget")));
+    let full_err = delivery_of(&ran(2, "refused: memory-full\n"), &members).unwrap_err();
+    assert_eq!(full_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-memory-full")));
+    let mut pinned = site("shop.example.org", 3, &[]);
+    pinned.pinned = true;
+    pinned.memory_index_bytes = 512;
+    pinned.memory_body_bytes = 1024;
+    pinned.app_cache_bytes = 256;
+    let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![pinned]), memory: None }] };
+    let sites = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
+    let p = &sites[0].proxies[0];
+    assert_eq!((p.pinned, p.memory_index_bytes, p.memory_body_bytes, p.app_cache_bytes), (true, 512, 1024, 256));
 }

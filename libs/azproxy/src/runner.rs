@@ -43,9 +43,28 @@ pub struct Runner<'a> {
     pub shared: &'a Shared,
     /// The certificate to look at again with each look at the place; `None` when HTTPS is not set up.
     pub keeper: Option<&'a Keeper>,
+    /// The proxy-wide memory pool, when run under `azproxy serve`.
+    pub memory: Option<&'a crate::memory::MemoryPool>,
 }
 
 impl Runner<'_> {
+    fn load_site(&self, dir: &std::path::Path) -> Result<Site, azdrive_cli::tools::exit::Failure> {
+        if let Some(pool) = self.memory {
+            let host = self.store.site_name().unwrap_or_default();
+            let (index_bytes, _) = crate::memory::measure_version_memory(dir);
+            let budget = pool.budget_for_site(&host, self.shared.is_pinned(), index_bytes, self.limits);
+            Site::load_with_budget(dir, budget)
+        } else {
+            Site::load_with(dir, Some(self.limits))
+        }
+    }
+
+    fn note_memory(&self) {
+        if let Some(pool) = self.memory {
+            pool.refresh_from_shared();
+        }
+    }
+
     fn idle(&self, now: u64, state: State, note: String) -> Pass {
         let live = self.shared.get();
         let status = Status { checked: now, state, version: live.as_ref().map_or(0, |site| site.version), root: live.as_ref().map(|site| site.root), note };
@@ -60,10 +79,11 @@ impl Runner<'_> {
         if live.as_ref().is_some_and(|site| site.dir().file_name() == dir.file_name()) {
             return;
         }
-        if let Ok(site) = Site::load_with(&dir, Some(self.limits)) {
+        if let Ok(site) = self.load_site(&dir) {
             let status = Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live (put in place by push)", site.version) };
             let _ = status.save(self.store);
             self.shared.set(site);
+            self.note_memory();
         }
     }
 
@@ -106,15 +126,18 @@ impl Runner<'_> {
         };
         if let Some(site) = pass.switched.clone() {
             self.shared.set(site);
+            self.note_memory();
         }
         pass
     }
 
     /// Applies the plan of the site: the picture of a rollout and the previews, and, at 0 or 100 percent, the live version
-    /// ([`crate::rollout::take`]). Gives a sentence while something waits.
+    /// ([`crate::rollout::take_with_memory`]). Gives a sentence while something waits.
     #[must_use]
     pub fn take_plan(&self) -> Option<String> {
-        rollout::take(self.store, self.limits, self.shared)
+        let note = rollout::take_with_memory(self.store, self.limits, self.shared, self.memory);
+        self.note_memory();
+        note
     }
 
     /// What a change of the plan or of the versions on the disk looks like: the live version, the date of the plan file, the number
@@ -146,9 +169,15 @@ impl Runner<'_> {
         // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
         // answers 503 with Retry-After until its version is loaded, and the others answer as before.
         if self.shared.get().is_none() {
-            if let Some(site) = crate::serve::load_current(self.store, self.limits, log) {
+            let host = self.store.site_name().unwrap_or_default();
+            let loaded = match self.memory {
+                Some(pool) => crate::serve::load_current_with_pool(self.store, self.limits, &host, self.shared.is_pinned(), pool, log),
+                None => crate::serve::load_current(self.store, self.limits, log),
+            };
+            if let Some(site) = loaded {
                 log(&format!("live at the start: version {} ({} files)", site.version, site.files().len()));
                 self.shared.set(site);
+                self.note_memory();
             }
         }
         // The version this server answers with, for `azproxy accept` to wait on ([`crate::serving`]).

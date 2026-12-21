@@ -12,10 +12,15 @@ pub const STATUS_HEADER: &str = "azproxy-status 1";
 pub const SEEN_HEADER: &str = "azproxy-seen 1";
 pub const PUBLISHER_HEADER: &str = "azproxy-publisher 1";
 pub const CONNECTIONS_HEADER: &str = "azproxy-connections 1";
+pub const MEMORY_HEADER: &str = "azproxy-memory 1";
 /// The most addresses that the file of the connections names.
 pub const MOST_ADDRESSES: usize = 10;
+/// The most sites that `memory.txt` lists.
+pub const MOST_MEMORY_SITES: usize = 256;
 /// The seconds that the count of the connections counts as now (the proxy writes it every five seconds).
 pub const CONNECTIONS_FRESH_SECONDS: u64 = 30;
+/// The seconds that `memory.txt` counts as now (the proxy writes it every five seconds).
+pub const MEMORY_FRESH_SECONDS: u64 = 30;
 
 /// What the proxy is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +175,121 @@ impl Connections {
     pub fn load_fresh(store: &Store, now: u64) -> Option<Connections> {
         let count = Connections::parse(&Store::read_text(&store.connections_file()).ok()?).ok()?;
         (count.checked <= now.saturating_add(CONNECTIONS_FRESH_SECONDS) && now.saturating_sub(count.checked) <= CONNECTIONS_FRESH_SECONDS).then_some(count)
+    }
+}
+
+/// Live memory accounting for one site in `memory.txt`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteMemory {
+    pub host: String,
+    pub pinned: bool,
+    pub index_bytes: u64,
+    pub body_bytes: u64,
+    pub app_cache_bytes: u64,
+}
+
+/// Live proxy-wide memory accounting written to `<proxy_root>/memory.txt` every five seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryStatus {
+    /// When, in seconds since 1970.
+    pub checked: u64,
+    pub total_bytes: u64,
+    pub surge_headroom_bytes: u64,
+    pub pin_budget_bytes: u64,
+    pub pinned_used_bytes: u64,
+    pub app_cache_used_bytes: u64,
+    pub unpinned_used_bytes: u64,
+    pub evictions: u64,
+    pub sites: Vec<SiteMemory>,
+}
+
+impl MemoryStatus {
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let mut text = format!(
+            "{MEMORY_HEADER}\nchecked {}\ntotal {}\nsurge_headroom {}\npin_budget {}\npinned_used {}\napp_cache_used {}\nunpinned_used {}\nevictions {}\n",
+            self.checked,
+            self.total_bytes,
+            self.surge_headroom_bytes,
+            self.pin_budget_bytes,
+            self.pinned_used_bytes,
+            self.app_cache_used_bytes,
+            self.unpinned_used_bytes,
+            self.evictions,
+        );
+        for site in self.sites.iter().take(MOST_MEMORY_SITES) {
+            text.push_str(&format!(
+                "site {} {} {} {} {}\n",
+                site.host,
+                u8::from(site.pinned),
+                site.index_bytes,
+                site.body_bytes,
+                site.app_cache_bytes,
+            ));
+        }
+        text
+    }
+
+    /// # Errors
+    ///
+    /// A config failure (78) for a file that is not an `azproxy-memory 1` file.
+    pub fn parse(text: &str) -> Result<MemoryStatus, Failure> {
+        let mut lines = Lines::new("the memory file", text, MEMORY_HEADER)?;
+        let bad = || Failure::config("file-line", "the memory file has a value that is not what its line holds");
+        let num = |lines: &mut Lines<'_>, name: &str| lines.line(name)?.parse::<u64>().map_err(|_| bad());
+        let checked = num(&mut lines, "checked")?;
+        let total_bytes = num(&mut lines, "total")?;
+        let surge_headroom_bytes = num(&mut lines, "surge_headroom")?;
+        let pin_budget_bytes = num(&mut lines, "pin_budget")?;
+        let pinned_used_bytes = num(&mut lines, "pinned_used")?;
+        let app_cache_used_bytes = num(&mut lines, "app_cache_used")?;
+        let unpinned_used_bytes = num(&mut lines, "unpinned_used")?;
+        let evictions = num(&mut lines, "evictions")?;
+        let mut sites = Vec::new();
+        while let Some(value) = lines.optional("site")? {
+            if sites.len() >= MOST_MEMORY_SITES {
+                return Err(bad());
+            }
+            let parts: Vec<&str> = value.split_whitespace().collect();
+            let [host, pinned, index_bytes, body_bytes, app_cache_bytes] = parts.as_slice() else {
+                return Err(bad());
+            };
+            if !crate::store::valid_site_name(host) {
+                return Err(bad());
+            }
+            let pinned = match *pinned {
+                "0" => false,
+                "1" => true,
+                _ => return Err(bad()),
+            };
+            sites.push(SiteMemory {
+                host: (*host).to_string(),
+                pinned,
+                index_bytes: index_bytes.parse().map_err(|_| bad())?,
+                body_bytes: body_bytes.parse().map_err(|_| bad())?,
+                app_cache_bytes: app_cache_bytes.parse().map_err(|_| bad())?,
+            });
+        }
+        lines.end()?;
+        Ok(MemoryStatus { checked, total_bytes, surge_headroom_bytes, pin_budget_bytes, pinned_used_bytes, app_cache_used_bytes, unpinned_used_bytes, evictions, sites })
+    }
+
+    /// Writes the file (mode 0600, replacing the old one).
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn save(&self, store: &Store) -> Result<(), Failure> {
+        perm::make_private_dir(store.proxy_root())?;
+        perm::write_file(&store.memory_file(), self.to_text().as_bytes(), 0o600, true)
+    }
+
+    /// The memory status as the proxy last wrote it, when it is from the last [`MEMORY_FRESH_SECONDS`] seconds before `now`;
+    /// `None` for no file, a stale file, or a damaged file.
+    #[must_use]
+    pub fn load_fresh(store: &Store, now: u64) -> Option<MemoryStatus> {
+        let status = MemoryStatus::parse(&Store::read_text(&store.memory_file()).ok()?).ok()?;
+        (status.checked <= now.saturating_add(MEMORY_FRESH_SECONDS) && now.saturating_sub(status.checked) <= MEMORY_FRESH_SECONDS).then_some(status)
     }
 }
 

@@ -26,6 +26,10 @@ fn info(version: u64, byte: char) -> SiteInfo {
         certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 60, ended: false, renewal: None, failing: false }),
         problem: None,
         publisher: Some("7".repeat(64)),
+        pinned: false,
+        memory_index_bytes: 0,
+        memory_body_bytes: 0,
+        app_cache_bytes: 0,
     }
 }
 

@@ -84,6 +84,9 @@
 //! | [`mesh`] | the machines of the azci mesh, requests to join, the update state, and when a request is worth a desktop notification |
 //! | [`mesh_fake`] | the stand-in mesh for the tests and the sample run |
 //! | [`cli_line`] | one command line, quoted for a shell: what a button of the window equals |
+//! | [`databases`] | the databases of a workspace: names, addresses without passwords, secret names, site bindings |
+//! | [`databases_backend`] | the seam to the SQL relay of azproxy: bind, set secret via stdin, check, statements, hash-chained audit |
+//! | [`databases_backend_fake`] | the in-memory SQL relay stand-in for tests and the sample run |
 //! | [`metrics`] | monitoring: the sources, the dashboards, the alerts, what the workspace file keeps of them |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
@@ -116,6 +119,8 @@ pub mod groups_ops;
 pub mod groups_settings;
 pub mod key_store;
 pub mod databases;
+pub mod databases_backend;
+pub mod databases_backend_fake;
 pub mod limits;
 pub mod move_dns;
 pub mod page_link;

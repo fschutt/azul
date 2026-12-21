@@ -108,10 +108,10 @@ fn reads_as_a_command(line: &str, parsers: bool) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------------------------
 // the commands that exist and the commands that the help lists
 
-/// The words that start an arm of the dispatch of `command` in main.rs, read from the source.
+/// The words that start an arm of the dispatch of `command` in lib.rs, read from the source.
 fn dispatch_words() -> Vec<String> {
-    let source = include_str!("main.rs");
-    let start = source.find("fn command(args: &[String])").expect("the dispatch");
+    let source = include_str!("lib.rs");
+    let start = source.find("pub fn command(args: &[String])").expect("the dispatch");
     let end = start + source[start..].find("\nfn job_named").expect("the end of the dispatch");
     let mut words = Vec::new();
     for line in source[start..end].lines() {

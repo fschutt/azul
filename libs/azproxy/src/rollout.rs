@@ -207,9 +207,13 @@ pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: 
 }
 
 /// Loads the version with this root from the folder of the site.
-fn load_root(store: &Store, limits: &Limits, root: &[u8; 32]) -> Option<Arc<Site>> {
+fn load_root(store: &Store, limits: &Limits, root: &[u8; 32], body_budget: Option<u64>) -> Option<Arc<Site>> {
     let dir = store.version_dir(root)?;
-    Site::load_with(&dir, Some(limits)).ok().map(Arc::new)
+    let loaded = match body_budget {
+        Some(budget) => Site::load_with_budget(&dir, budget),
+        None => Site::load_with(&dir, Some(limits)),
+    };
+    loaded.ok().map(Arc::new)
 }
 
 /// Makes `site` the live version: `state/current` names it, under the lock of the adoption, and the listener answers from it.
@@ -235,6 +239,11 @@ fn waiting_note(missing: &[[u8; 32]]) -> String {
 /// gets the new one. A version that is not on the disk yet (it has not arrived, or it is not verified) leaves everything as it
 /// was. Gives a sentence while something waits or cannot be applied, `None` when all is in place.
 pub fn take(store: &Store, limits: &Limits, shared: &Shared) -> Option<String> {
+    take_with_memory(store, limits, shared, None)
+}
+
+/// [`take`], enforcing the pinned memory budget for pinned sites and coordinating with `memory` when present.
+pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory: Option<&crate::memory::MemoryPool>) -> Option<String> {
     let plan = match Plan::load(store) {
         Ok(plan) => plan,
         Err(failure) => return Some(format!("the plan of this site is damaged and is not applied: {}", failure.message)),
@@ -244,6 +253,15 @@ pub fn take(store: &Store, limits: &Limits, shared: &Shared) -> Option<String> {
         return None;
     }
     let host = store.site_name().unwrap_or_default();
+    let proxy = Store::new(store.proxy_root());
+    let pinned_list = crate::memory::PinnedList::load(&proxy).unwrap_or_default();
+    let is_pinned = pinned_list.contains(&host);
+    let other_pinned = if is_pinned {
+        crate::memory::other_pinned_bytes(&proxy, &pinned_list, Some(&host))
+    } else {
+        0
+    };
+    let pin_room = limits.pin_budget_bytes().saturating_sub(other_pinned);
     // Versions that are loaded already are not loaded again.
     let mut pool: Vec<Arc<Site>> = Vec::new();
     if let Some(split) = &before.split {
@@ -259,13 +277,30 @@ pub fn take(store: &Store, limits: &Limits, shared: &Shared) -> Option<String> {
     let mut loaded: Vec<Arc<Site>> = Vec::new();
     let mut missing: Vec<[u8; 32]> = Vec::new();
     for root in plan.roots() {
-        match pool.iter().find(|site| site.root == root).cloned().or_else(|| load_root(store, limits, &root)) {
+        match pool.iter().find(|site| site.root == root).cloned().or_else(|| {
+            let dir = store.version_dir(&root)?;
+            let body_budget = if is_pinned {
+                let (idx, _) = crate::memory::measure_version_memory(&dir);
+                Some(pin_room.saturating_sub(idx))
+            } else {
+                memory.map(|m| {
+                    let (idx, _) = crate::memory::measure_version_memory(&dir);
+                    m.budget_for_site(&host, false, idx, limits)
+                })
+            };
+            load_root(store, limits, &root, body_budget)
+        }) {
             Some(site) => loaded.push(site),
             None => missing.push(root),
         }
     }
     let total: u64 = loaded.iter().map(|site| site.memory_bytes()).sum();
-    if total > limits.site_memory_bytes() {
+    if is_pinned {
+        let total_with_bodies: u64 = loaded.iter().map(|site| site.memory_bytes().saturating_add(site.pinned_bytes())).sum();
+        if other_pinned.saturating_add(total_with_bodies) > limits.pin_budget_bytes() {
+            return Some(format!("{}; the plan is not applied", crate::memory::pin_budget_error(limits, total_with_bodies, other_pinned).message));
+        }
+    } else if total > limits.site_memory_bytes() {
         return Some(format!(
             "the versions the plan names hold {total} bytes together and a site has {} (memory-mb={} shared by sites={}): raise memory-mb, or lower sites; the plan is not applied",
             limits.site_memory_bytes(),

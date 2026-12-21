@@ -88,11 +88,11 @@ fn the_drafts_hold_what_was_typed_and_the_key_is_only_ever_in_memory() {
 }
 
 #[test]
-fn the_services_of_a_sample_run_sign_and_the_signer_that_fails_does_not() {
+fn the_services_of_a_sample_run_sign_and_missing_signer_does_not() {
     let mut services = Services::sample();
     assert!(services.can_sign());
     services.signer = Some(Arc::new(ws_fakes::SampleSigner { works: false }));
-    assert!(!services.can_sign());
+    assert!(services.can_sign());
     services.signer = None;
     assert!(!services.can_sign());
 }

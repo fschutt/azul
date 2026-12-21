@@ -1,24 +1,32 @@
-//! The real seam of the runners: the requests to join the mesh of AzCI and the machines on the local network, in this process.
+//! The real seam of the runners: the requests to join the mesh of AzCI, the machines (SSH nodes and mesh members),
+//! updating SSH nodes over `SshTransport`, removing SSH or mesh machines, and discovering machines on the local network,
+//! all in this process.
 //!
 //! A machine of this computer that serves the mesh (`azci mesh serve`, the listener service) mirrors every open request to join
 //! into its folder and acts on the decision a person writes there ([`azlin_mesh_requests`], the one protocol AzCI's own command
-//! line and window use). The window reads the requests, writes "accept", "refuse" or "ask" with the code the person compared,
-//! and waits for the answer of the serving machine. No program is started and no key is read: the serving machine holds the keys
-//! and checks the code again. Looking for machines is the question of the local network of azproxy (`azproxy::lan`), which a
-//! machine that waits to be installed answers (`azproxy announce`).
-//!
-//! The list of the machines, their update and their removal are commands of the azci program over the mesh; this build has no
-//! library of them, so those calls answer `NotBuilt`. Every call blocks: only a job makes it.
+//! line and window use). Listing, updating SSH nodes, and removing machines call [`azci::install`] directly without starting an
+//! `azci` process. Mesh-only updates are pull-only (`azci update --apply`) and return `MeshError::Refused`. Every call blocks:
+//! only a job makes it.
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
 
+use azci::{
+    install::{self, MachineEntry, MachineUpdate, RemoveError, TransportFleet},
+    mesh::net::util::Home,
+    node::{self, Node},
+    update::{self, Outcome as UpdateOutcome, Program},
+};
 use azlin_mesh_requests::{digits_of, text_of, Requests};
 use azproxy::lan::{self, DiscoverSettings};
-use azworkspace_core::mesh::{Found, JoinRequest, Machine, MeshBackend, MeshError};
+use azul_storage::keyring::KeyringStore;
+use azworkspace_core::{
+    mesh::{clean_text, Found, JoinRequest, Machine, MachineState, MeshBackend, MeshError, UpdateState, NAME_CHARS},
+    ssh::{check_host_key, HostTrust, OpenSsh, SshTransport},
+    words::Words,
+};
 use serde_json::Value;
 
-/// What is not wired in: the program whose commands list, update and remove the machines.
-const MACHINES: &str = "azci";
+use crate::ws_keystore::StoreSsh;
 
 /// How long a decision waits for the answer of the serving machine (the command line of azci waits as long).
 const ANSWER_WAIT: Duration = Duration::from_secs(40);
@@ -26,10 +34,21 @@ const ANSWER_WAIT: Duration = Duration::from_secs(40);
 /// How often the answer is looked for.
 const ANSWER_STEP: Duration = Duration::from_millis(200);
 
-/// The requests of the mesh folder of this computer, and the local network.
+/// The requests, machines, updates, removals, and local network discovery of AzCI.
 pub(crate) struct AzciMesh {
     /// The mesh folder of azci; none when this computer has no home folder.
     dir: Option<PathBuf>,
+    /// The store folder of azci (`nodes/`, `update/`, `known_hosts`); none when this computer has no home folder.
+    store_root: Option<PathBuf>,
+    /// The folder of this program, where `azci-<target>` and its signed record may live.
+    exe_dir: Option<PathBuf>,
+    /// The keyring of the SSH keys the app keeps, for an SSH node whose key is `store:NAME`.
+    keyring: Option<Arc<dyn KeyringStore>>,
+    /// The transport of a test; none: OpenSSH for a key file, `StoreSsh` for `store:NAME`.
+    ssh: Option<Arc<dyn SshTransport>>,
+    /// Optional release key hex override for tests.
+    #[cfg(test)]
+    release_key: Option<String>,
     /// How long a decision waits for its answer, and how often it looks.
     wait: Duration,
     step: Duration,
@@ -42,19 +61,77 @@ fn variable(name: &str) -> Option<String> {
 }
 
 impl AzciMesh {
-    /// The mesh folder as azci finds it (`AZCI_MESH_HOME`, `AZCI_NODE_HOME`, `AZCI_HOME`, `HOME`). Reads the environment only.
-    pub(crate) fn of_this_computer() -> AzciMesh {
-        AzciMesh { dir: azlin_mesh_requests::mesh_dir_in(&variable).ok(), wait: ANSWER_WAIT, step: ANSWER_STEP, lan: None }
+    /// The mesh folder and store folder as azci finds them (`AZCI_MESH_HOME`, `AZCI_NODE_HOME`, `AZCI_HOME`, `HOME`).
+    /// Reads the environment only; creates no folders.
+    pub(crate) fn of_this_computer(keyring: Option<Arc<dyn KeyringStore>>) -> AzciMesh {
+        AzciMesh {
+            dir: Home::open_in(&variable).ok().map(|home| home.dir),
+            store_root: azci::job::store_root_in(&variable).ok(),
+            exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
+            keyring,
+            ssh: None,
+            #[cfg(test)]
+            release_key: None,
+            wait: ANSWER_WAIT,
+            step: ANSWER_STEP,
+            lan: None,
+        }
     }
 
     /// The mesh folder `dir`, an answer that waits `wait`, the question of the local network to `lan`.
     #[cfg(test)]
     pub(crate) fn at(dir: PathBuf, wait: Duration, lan: Option<DiscoverSettings>) -> AzciMesh {
-        AzciMesh { dir: Some(dir), wait, step: Duration::from_millis(20), lan }
+        AzciMesh {
+            store_root: Some(dir.join("store")),
+            dir: Some(dir),
+            exe_dir: None,
+            keyring: None,
+            ssh: None,
+            release_key: None,
+            wait,
+            step: Duration::from_millis(20),
+            lan,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_store_ssh(mut self, store_root: PathBuf, ssh: Arc<dyn SshTransport>) -> AzciMesh {
+        self.store_root = Some(store_root);
+        self.ssh = Some(ssh);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_exe_dir(mut self, dir: PathBuf) -> AzciMesh {
+        self.exe_dir = Some(dir);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_release_key(mut self, hex: String) -> AzciMesh {
+        self.release_key = Some(hex);
+        self
     }
 
     fn requests_folder(&self) -> Result<Requests, MeshError> {
         self.dir.as_deref().map(Requests::of_mesh).ok_or_else(|| MeshError::Failed("no home folder: set AZCI_HOME".to_string()))
+    }
+
+    fn store_and_home(&self) -> Result<(&Path, &Path), MeshError> {
+        let store_root = self.store_root.as_deref().ok_or_else(|| MeshError::Failed("no home folder: set AZCI_HOME".to_string()))?;
+        let home = self.dir.as_deref().ok_or_else(|| MeshError::Failed("no home folder: set AZCI_HOME".to_string()))?;
+        Ok((store_root, home))
+    }
+
+    fn transport_for_key(&self, key: &Path) -> Result<Arc<dyn SshTransport>, MeshError> {
+        if let Some(ssh) = &self.ssh {
+            return Ok(ssh.clone());
+        }
+        match (node::store_name(key), &self.keyring) {
+            (Some(name), Some(keyring)) => Ok(Arc::new(StoreSsh::device(keyring.clone(), name.to_string()))),
+            (Some(_), None) => Err(MeshError::Refused(Words::new("azworkspace-connect-no-keychain"))),
+            (None, _) => Ok(Arc::new(OpenSsh::default())),
+        }
     }
 
     /// Writes the decision `verb` for the request `id` and waits for the answer.
@@ -85,6 +162,30 @@ impl AzciMesh {
             std::thread::sleep(self.step);
             waited += self.step;
         }
+    }
+}
+
+/// Converts an `azci::install::MachineEntry` into a window `Machine`, sanitizing all foreign text.
+pub(crate) fn machine_of(entry: &MachineEntry) -> Machine {
+    let update = match &entry.update {
+        MachineUpdate::Current => UpdateState::Current,
+        MachineUpdate::Available(latest) => UpdateState::Available(clean_text(latest, NAME_CHARS)),
+        MachineUpdate::Unknown => UpdateState::Unknown,
+    };
+    let state = match (entry.online, entry.jobs) {
+        (Some(true), Some(jobs)) if jobs > 0 => MachineState::Running(jobs),
+        (Some(true), _) => MachineState::Idle,
+        (Some(false), _) => MachineState::Silent(0),
+        (None, _) => MachineState::Idle,
+    };
+    Machine {
+        name: clean_text(&entry.name, NAME_CHARS),
+        login: clean_text(&entry.login, NAME_CHARS),
+        os: clean_text(&entry.os, NAME_CHARS),
+        arch: clean_text(&entry.arch, NAME_CHARS),
+        version: entry.version.as_deref().map(|v| clean_text(v, NAME_CHARS)),
+        update,
+        state,
     }
 }
 
@@ -130,7 +231,14 @@ impl MeshBackend for AzciMesh {
     }
 
     fn machines(&self) -> Result<Vec<Machine>, MeshError> {
-        Err(MeshError::NotBuilt(MACHINES))
+        let (store_root, home) = self.store_and_home()?;
+        let listed = install::list_machines(store_root, home);
+        if listed.machines.is_empty() {
+            if let Some(why) = listed.mesh_error {
+                return Err(MeshError::Failed(why));
+            }
+        }
+        Ok(listed.machines.iter().map(machine_of).collect())
     }
 
     fn requests(&self, now: u64) -> Result<Vec<JoinRequest>, MeshError> {
@@ -159,12 +267,72 @@ impl MeshBackend for AzciMesh {
         Ok(found.iter().take(lan::MAX_FOUND).map(found_of).collect())
     }
 
-    fn update(&self, _name: &str) -> Result<(), MeshError> {
-        Err(MeshError::NotBuilt(MACHINES))
+    fn update(&self, name: &str) -> Result<(), MeshError> {
+        let no_machine = || MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name));
+        if name.is_empty() || name.starts_with(['.', '-']) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+            return Err(no_machine());
+        }
+        let (store_root, home) = self.store_and_home()?;
+        let node_file = store_root.join("nodes").join(name);
+        let is_ssh = node_file.is_file();
+        let is_mesh = azci::mesh::net::cli::is_member_at(&Home { dir: home.to_path_buf() }, name);
+        match (is_ssh, is_mesh) {
+            (false, true) => Err(MeshError::Refused(Words::new("azworkspace-mesh-update-pull-only").arg("name", name))),
+            (false, false) => Err(no_machine()),
+            (true, _) => {
+                let text = std::fs::read_to_string(&node_file).map_err(|e| MeshError::Failed(format!("{name}: {e}")))?;
+                let parsed = Node::parse(name, &text).ok_or_else(|| MeshError::Failed(format!("the file of node {name:?} is damaged")))?;
+                let host = parsed.login.split_once('@').map_or(parsed.login.as_str(), |(_, h)| h);
+                let ssh = self.transport_for_key(&parsed.key)?;
+                let known_hosts = store_root.join("known_hosts");
+                match check_host_key(ssh.as_ref(), &known_hosts, host, parsed.port).map_err(|w| MeshError::Failed(w.to_string()))? {
+                    HostTrust::Pinned { .. } => {}
+                    HostTrust::Changed { .. } => {
+                        return Err(MeshError::Failed(format!("the host key of {host} changed; nothing was sent")));
+                    }
+                    HostTrust::New(_) => {
+                        return Err(MeshError::Failed(format!("the host key of {host} is not confirmed yet; nothing was sent")));
+                    }
+                }
+                let store = azci::job::Store { root: store_root.to_path_buf() };
+                let fleet = TransportFleet::new(ssh.as_ref(), &store, known_hosts);
+                #[cfg(test)]
+                let release_key = self.release_key.as_deref();
+                #[cfg(not(test))]
+                let release_key: Option<&str> = None;
+                let programs = |os: &str, arch: &str| -> Result<Program, String> {
+                    let file = install::find_binary(store_root, self.exe_dir.as_deref(), os, arch)?;
+                    let program = Program::read(&file, &azci::replicate::sha384_of)?;
+                    if program.os != os || program.arch != arch {
+                        return Err(format!("{} is for {} {}, the node is {os} {arch}", file.display(), program.os, program.arch));
+                    }
+                    let release = match release_key {
+                        Some(hex) => azci::cache_trust::release_key_from(Some(hex)),
+                        None => azci::cache_trust::release_key(),
+                    };
+                    azci::update_record::check_with(&program, release)?;
+                    Ok(program)
+                };
+                match update::update_node(&fleet, name, &programs, false) {
+                    UpdateOutcome::Updated(_) | UpdateOutcome::Current(_) | UpdateOutcome::Planned(_) => Ok(()),
+                    UpdateOutcome::Refused(why) | UpdateOutcome::Failed(why) => Err(MeshError::Failed(why)),
+                }
+            }
+        }
     }
 
-    fn remove(&self, _name: &str) -> Result<(), MeshError> {
-        Err(MeshError::NotBuilt(MACHINES))
+    fn remove(&self, name: &str) -> Result<(), MeshError> {
+        let (store_root, home) = self.store_and_home()?;
+        match install::remove_machine(store_root, home, name) {
+            Ok(_) => Ok(()),
+            Err(RemoveError::NotFound(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name))),
+            Err(RemoveError::Ambiguous(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-ambiguous").arg("name", name))),
+            Err(RemoveError::Refused(why)) if why.contains("stays in the list") => {
+                Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", name)))
+            }
+            Err(RemoveError::Refused(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-owner-only").arg("name", name))),
+            Err(RemoveError::Failed(why)) => Err(MeshError::Failed(why)),
+        }
     }
 }
 

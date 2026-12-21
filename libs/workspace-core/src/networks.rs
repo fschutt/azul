@@ -37,6 +37,13 @@ pub const NETWORK_NAME_MAX: usize = 32;
 /// The name of the network that is made when there is none.
 pub const MAIN_NETWORK: &str = "main";
 
+/// Memory pool bounds matching `azproxy` (`memory-mb` and `surge-headroom-mb`).
+pub const MIN_MEMORY_MB: u64 = 16;
+pub const MAX_MEMORY_MB: u64 = 65_536;
+pub const MAX_SURGE_HEADROOM_MB: u64 = 65_536;
+pub const DEFAULT_MEMORY_MB: u64 = 2048;
+pub const DEFAULT_SURGE_HEADROOM_MB: u64 = 256;
+
 /// Whether `name` can name a network or a machine in it: letters, digits, `.`, `_` and `-`, not first a dot or a
 /// dash. The rule `azproxy` applies, so that the name goes to it as it is.
 #[must_use]
@@ -95,6 +102,12 @@ pub struct Network {
     pub kind: NetworkKind,
     /// The servers in it, by id.
     pub members: Vec<Id>,
+    /// Configured `memory-mb` for proxies in this Pages network, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u64>,
+    /// Configured `surge-headroom-mb` for proxies in this Pages network, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surge_headroom_mb: Option<u64>,
 }
 
 /// The saved networks.
@@ -332,7 +345,7 @@ impl Workspace {
         }
         let id = format!("net-{}", self.networks.counter);
         self.networks.counter += 1;
-        self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new() });
+        self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new(), memory_mb: None, surge_headroom_mb: None });
         self.networks.rev += 1;
         Ok(Added { id, notes: Vec::new() })
     }
@@ -356,6 +369,30 @@ impl Workspace {
             Some(first) => Ok(first.id.clone()),
             None => Ok(self.add_network(c, MAIN_NETWORK, kind)?.id),
         }
+    }
+
+    /// Validates and saves `memory-mb` and `surge-headroom-mb` for a Pages network.
+    ///
+    /// # Errors
+    ///
+    /// The actor may not; the network is unknown or not a Pages network (`azworkspace-networks-unknown`);
+    /// values fall outside `MIN_MEMORY_MB..=MAX_MEMORY_MB` or `0..=MAX_SURGE_HEADROOM_MB`
+    /// (`azworkspace-networks-memory-range`), or `surge_headroom_mb >= memory_mb`
+    /// (`azworkspace-networks-headroom-too-large`).
+    pub fn set_network_memory(&mut self, c: &PagesCtx<'_>, id: &str, memory_mb: u64, surge_headroom_mb: u64) -> Outcome<()> {
+        self.may_change_networks(c)?;
+        if !self.network(id).is_some_and(|n| n.kind == NetworkKind::Pages) {
+            return Err(Words::new("azworkspace-networks-unknown"));
+        }
+        validate_network_memory(memory_mb, surge_headroom_mb)?;
+        if let Some(network) = self.networks.list.iter_mut().find(|n| n.id == id) {
+            if network.memory_mb != Some(memory_mb) || network.surge_headroom_mb != Some(surge_headroom_mb) {
+                network.memory_mb = Some(memory_mb);
+                network.surge_headroom_mb = Some(surge_headroom_mb);
+                self.networks.rev += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Takes a network away. A network that serves a page is not taken away: the page is moved first.
@@ -450,7 +487,7 @@ impl Workspace {
                 None if self.networks.list.len() < limits.networks && valid_name(&network.name) => {
                     let id = format!("net-{}", self.networks.counter);
                     self.networks.counter += 1;
-                    self.networks.list.push(Network { id, name: network.name.clone(), kind, members });
+                    self.networks.list.push(Network { id, name: network.name.clone(), kind, members, memory_mb: None, surge_headroom_mb: None });
                 }
                 None => {}
             }
@@ -539,6 +576,21 @@ impl Workspace {
         }
         dropped
     }
+}
+
+/// Validates `memory-mb` and `surge-headroom-mb` against `azproxy` bounds.
+///
+/// # Errors
+///
+/// Out-of-range settings (`azworkspace-networks-memory-range`) or headroom meeting/exceeding total memory (`azworkspace-networks-headroom-too-large`).
+pub fn validate_network_memory(memory_mb: u64, surge_headroom_mb: u64) -> Outcome<()> {
+    if !(MIN_MEMORY_MB..=MAX_MEMORY_MB).contains(&memory_mb) || surge_headroom_mb > MAX_SURGE_HEADROOM_MB {
+        return Err(Words::new("azworkspace-networks-memory-range").arg("min", MIN_MEMORY_MB).arg("max", MAX_MEMORY_MB));
+    }
+    if surge_headroom_mb >= memory_mb {
+        return Err(Words::new("azworkspace-networks-headroom-too-large").arg("memory", memory_mb).arg("headroom", surge_headroom_mb));
+    }
+    Ok(())
 }
 
 /// Pages that name a network that is not there lose it; this is the page's side of [`Workspace::heal_networks`].

@@ -45,6 +45,8 @@ pub struct Announce {
     pub mode: Mode,
     /// The secrets that are set for the site, by name.
     pub secrets: Vec<(String, String)>,
+    /// Optional host path of the per-site SQL relay Unix domain socket to bind-mount into Wasmer.
+    pub relay_socket: Option<PathBuf>,
 }
 
 /// A host name: lower-case letters, digits, `-` and `.`, at most 253 bytes.
@@ -109,14 +111,29 @@ impl Announce {
                 secrets.push((name.clone(), value.to_string()));
             }
         }
-        Ok(Announce { site: site.to_string(), version, dir, mode, secrets })
+        let relay_socket = match object.get("relay_socket") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(text)) => {
+                let path = PathBuf::from(text);
+                if text.is_empty() || text.len() > 1024 || text.contains([':', '\0']) || text.chars().any(char::is_control) || !plain_absolute(&path) {
+                    return Err(format!("relay_socket {text:?} is an absolute path without ., .., : or control characters"));
+                }
+                Some(path)
+            }
+            Some(_) => return Err("\"relay_socket\" is text (an absolute socket path)".to_string()),
+        };
+        Ok(Announce { site: site.to_string(), version, dir, mode, secrets, relay_socket })
     }
 
     /// The JSON of the call, as the proxy writes it.
     #[must_use]
     pub fn to_json(&self) -> String {
         let secrets: serde_json::Map<String, serde_json::Value> = self.secrets.iter().map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone()))).collect();
-        serde_json::json!({ "site": self.site, "version": self.version, "dir": self.dir.display().to_string(), "mode": self.mode.word(), "secrets": secrets }).to_string()
+        let mut obj = serde_json::json!({ "site": self.site, "version": self.version, "dir": self.dir.display().to_string(), "mode": self.mode.word(), "secrets": secrets });
+        if let Some(socket) = &self.relay_socket {
+            obj["relay_socket"] = serde_json::Value::String(socket.display().to_string());
+        }
+        obj.to_string()
     }
 }
 
@@ -143,6 +160,8 @@ pub struct Plan {
     pub secrets: Vec<(String, String)>,
     /// The static routes that read a persistent folder, in the order of `sdt.toml`.
     pub statics: Vec<MountRoute>,
+    /// Optional host path of the per-site SQL relay Unix domain socket bind-mounted into the guest.
+    pub relay_socket: Option<PathBuf>,
 }
 
 impl Plan {
@@ -202,7 +221,24 @@ impl Plan {
             Source::Tree => None,
         });
         let statics: Vec<MountRoute> = statics.collect();
-        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics })
+        let relay_socket = match &announce.relay_socket {
+            None => None,
+            Some(socket) => {
+                let text = socket.to_str().ok_or("relay_socket must be valid UTF-8")?;
+                if text.is_empty() || text.len() > 1024 || text.contains([':', '\0']) || text.chars().any(char::is_control) || !plain_absolute(socket) {
+                    return Err(format!("relay_socket {text:?} is an absolute path without ., .., : or control characters"));
+                }
+                Some(socket.clone())
+            }
+        };
+        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics, relay_socket })
+    }
+
+    /// Returns this plan with its SQL relay Unix socket path set.
+    #[must_use]
+    pub fn with_relay_socket(mut self, relay_socket: Option<PathBuf>) -> Plan {
+        self.relay_socket = relay_socket;
+        self
     }
 
     /// The values of the secrets, for the lines of a log to be cleaned of them.

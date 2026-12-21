@@ -72,7 +72,7 @@ fn a_proxy_answers_503_until_the_first_look_and_then_serves_the_site_without_a_r
 
     let run = started.fleet.run("pages.test").expect("the site runs");
     let sim = LinkSim::new();
-    let runner = Runner { store: &run.store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &run.shared, keeper: None };
+    let runner = Runner { store: &run.store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &run.shared, keeper: None, memory: None };
     assert_eq!(runner.step(1).status.state, State::Waiting);
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     put(&drive, "site.sdt", &bytes, 1_700_000_050);
@@ -120,7 +120,7 @@ fn a_proxy_that_serves_opens_its_listeners_first_and_loads_each_live_version_in_
     let run = lazy.fleet.run("pages.test").expect("the site runs");
     assert!(run.shared.get().is_none());
     let sim = LinkSim::new();
-    let runner = Runner { store: &run.store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &run.shared, keeper: None };
+    let runner = Runner { store: &run.store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &run.shared, keeper: None, memory: None };
     let stop = std::sync::atomic::AtomicBool::new(true);
     let mut said = Vec::new();
     runner.run(&clock, &stop, &mut |line| said.push(line.to_string()));

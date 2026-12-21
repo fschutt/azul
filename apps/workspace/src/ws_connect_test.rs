@@ -491,3 +491,157 @@ fn without_an_owner_key_registered_stops_and_the_imported_key_lets_it_go_on() {
     assert!(!format!("{:?}", ws.connect_ui).contains("root 00"), "no Debug output holds the key");
 }
 
+// ---- Domain Connect ----
+
+fn sample_dc_discovery(one: TemplateState, two: TemplateState) -> DcDiscovery {
+    DcDiscovery {
+        discovery: Discovery {
+            input: CASE_SHOP_HOST.to_string(),
+            zone: CASE_SHOP_ZONE.to_string(),
+            host: Some("shop".to_string()),
+            name_servers: vec!["anna.ns.cloudflare.com".to_string(), "bob.ns.cloudflare.com".to_string()],
+            endpoint: Some("api.cloudflare.com/client/v4/dns/domainconnect".to_string()),
+            found_by: Some(azworkspace_core::domain_connect::FoundBy::Txt),
+            settings: Some(azworkspace_core::domain_connect::ProviderSettings {
+                provider_id: "cloudflare.com".to_string(),
+                provider_name: "Cloudflare".to_string(),
+                provider_display_name: Some("Cloudflare".to_string()),
+                url_api: "https://api.cloudflare.com/client/v4/dns/domainconnect".to_string(),
+                url_sync_ux: Some("https://dash.cloudflare.com/domainconnect".to_string()),
+                url_async_ux: None,
+            }),
+            template: one,
+            problems: Vec::new(),
+        },
+        one_server: one,
+        two_servers: two,
+    }
+}
+
+#[test]
+fn domain_connect_chip_requires_sync_url_template_and_signer() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    go(&mut ws, ConnectAct::Find);
+    go(&mut ws, ConnectAct::Go(ConnectSheet::Credentials { page: page.clone() }));
+
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(!has_id(&dom, "workspace-connect-way-domain-connect"), "not offered without DC discovery");
+
+    ws.connect_ui.dc = Some(sample_dc_discovery(TemplateState::NotOnboarded, TemplateState::NotOnboarded));
+    ws.connect_ui.can_sign = true;
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(!has_id(&dom, "workspace-connect-way-domain-connect"), "not offered when no template is Known");
+
+    ws.connect_ui.dc = Some(sample_dc_discovery(TemplateState::Known, TemplateState::Known));
+    ws.connect_ui.can_sign = false;
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(!has_id(&dom, "workspace-connect-way-domain-connect"), "not offered without signer");
+
+    ws.connect_ui.can_sign = true;
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-way-domain-connect"));
+
+    go(&mut ws, ConnectAct::Way(Way::DomainConnect));
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-dc-note"));
+    assert!(!has_id(&dom, "workspace-connect-token"));
+    assert!(!has_id(&dom, "workspace-connect-dc-warning"));
+}
+
+#[test]
+fn domain_connect_skips_token_waits_for_dns_suppresses_replace_and_exposes_open_and_copy() {
+    let _words = crate::l10n::in_english();
+    let cf = cloudflare();
+    let dns = SwitchDns::answering(&[]);
+    let (mut ws, page) = shop_with(&cf, dns.clone(), &FakeConnect::new());
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    go(&mut ws, ConnectAct::Find);
+    ws.connect_ui.dc = Some(sample_dc_discovery(TemplateState::Known, TemplateState::Known));
+    ws.connect_ui.can_sign = true;
+    go(&mut ws, ConnectAct::Way(Way::DomainConnect));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Source), "~/Sites/shop");
+    go(&mut ws, ConnectAct::Start);
+
+    assert_eq!(rows(&ws), ["skipped", "running", "running", "waiting", "waiting"]);
+    assert!(ws.connect_ui.token.is_none());
+    let url = ws.connect_ui.dc_url.clone().expect("signed URL stored");
+    assert!(url.contains("/services/pages-proxy-2/apply?"), "{url}");
+    assert!(url.contains("host=shop&"), "{url}");
+
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-dc-open"));
+    assert!(has_id(&dom, "workspace-connect-dc-copy"));
+
+    let mut open_effects = Vec::new();
+    crate::ws_host_connect::reduce(&mut ws, ConnectAct::OpenDcLink, &mut open_effects);
+    assert_eq!(open_effects, vec![crate::ws_actions::Effect::OpenUrl(url.clone())]);
+
+    let mut copy_effects = Vec::new();
+    crate::ws_host_connect::reduce(&mut ws, ConnectAct::CopyDcLink, &mut copy_effects);
+    assert_eq!(copy_effects, vec![crate::ws_actions::Effect::Copy(url)]);
+
+    // orange cloud stops Resolves without offering Cloudflare Replace button
+    dns.answer(&["104.16.10.20"]);
+    ws.connect_ui.next_at = Some(0);
+    go(&mut ws, ConnectAct::Poll);
+    assert_eq!(stop_at(&ws, Step::Resolves).fix, ConnectFix::ReplaceRecords);
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(!has_id(&dom, "workspace-connect-replace"), "no Replace button for Domain Connect");
+
+    // once DNS matches and polling runs again, both Records and Resolves turn Done
+    dns.answer(&SHOP_ADDRESSES);
+    go(&mut ws, ConnectAct::Again(Step::Resolves));
+    assert_eq!(rows(&ws), ["skipped", "done", "done", "done", "done"]);
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(!has_id(&dom, "workspace-connect-dc-open"));
+    assert!(!has_id(&dom, "workspace-connect-dc-copy"));
+
+    ws.close_sheet();
+    assert!(ws.connect_ui.dc.is_none());
+    assert!(ws.connect_ui.dc_url.is_none());
+    assert!(!ws.connect_ui.can_sign);
+}
+
+#[test]
+fn domain_connect_start_refuses_unonboarded_template_ipv6_and_three_servers() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    go(&mut ws, ConnectAct::Find);
+    ws.connect_ui.dc = Some(sample_dc_discovery(TemplateState::Known, TemplateState::NotOnboarded));
+    ws.connect_ui.can_sign = true;
+    go(&mut ws, ConnectAct::Way(Way::DomainConnect));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Source), "~/Sites/shop");
+
+    // main network has 2 servers, but pages-proxy-2 is NotOnboarded
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-dc-why-no-template"));
+    assert!(ws.connect_ui.dc_url.is_none());
+
+    // 2 servers with IPv6 address refused
+    ws.connect_ui.dc = Some(sample_dc_discovery(TemplateState::Known, TemplateState::Known));
+    let first_server = match &ws.connect_ui.target {
+        Some(Target::Network(id)) => ws.workspace.network(id).unwrap().members[0].clone(),
+        other => panic!("expected network target, got {other:?}"),
+    };
+    let saved_ip = ws.workspace.server_mut(&first_server).unwrap().ipv4.clone();
+    ws.workspace.server_mut(&first_server).unwrap().ipv4 = Some("2001:db8::1".to_string());
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pageconnect-dc-addresses"));
+    ws.workspace.server_mut(&first_server).unwrap().ipv4 = saved_ip;
+
+    // 3 servers in the network refused
+    let net_id = match &ws.connect_ui.target {
+        Some(Target::Network(id)) => id.clone(),
+        other => panic!("expected network target, got {other:?}"),
+    };
+    let extra = ws.workspace.pages_vm_servers().iter().find(|s| !ws.workspace.network(&net_id).unwrap().members.contains(&s.id)).unwrap().id.clone();
+    let actor = ws.workspace.people.iter().find(|p| p.role == azworkspace_core::admin_model::Role::Owner).map(azworkspace_core::admin_model::Person::address).unwrap();
+    let c = azworkspace_core::pages::PagesCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
+    ws.workspace.set_network_member(&c, &net_id, &extra, true).unwrap();
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pageconnect-dc-addresses"));
+}
+

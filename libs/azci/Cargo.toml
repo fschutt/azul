@@ -38,6 +38,9 @@ real-node-tests = []
 # (`AZCI_ENGINE=embedded`). Off unless asked for. Wasmer ends a guest by unwinding, so it needs `panic = "unwind"`: build it with
 # `cargo build --profile azci-embedded`; the release profile aborts and the build says so. Cranelift is the only compiler in it.
 embedded = ["dep:wasmer-cli"]
+# `install`: in-process library API for `install --ssh`, `list`, `update`, and `remove` over AzWorkspace's SSH transport trait.
+# Without `gui`, `azlin-azci` links no libazul.
+install = ["dep:azlin-workspace-core"]
 
 [dependencies]
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
@@ -107,6 +110,8 @@ n0-future = { version = "0.3", optional = true }
 # apply the six patch files of the same names of libs/azci-tools/tools.json; patch set 42218e89c63b). The same features as the
 # engine of the store, without the ones that need LLVM or V8 at build time (llvm, napi-v8) and without the C API.
 wasmer-cli = { git = "https://github.com/fschutt/wasmer", rev = "6f3711948642fc4c191b9664acca4585f55eb1c4", default-features = false, features = ["sys", "wat", "cranelift", "singlepass"], optional = true }
+# The SSH layer of AzWorkspace: the transport trait, host-key pinning, and shell quoting (no libazul, no cycle).
+azlin-workspace-core = { path = "../workspace-core", optional = true }
 
 # The disk (statvfs), the name of the machine, the memory (sysctlbyname) and the process groups are read with calls of the system,
 # not with `df`, `hostname`, `sysctl` and `kill`; macOS reads the processes of a step with libproc, not with `ps`.
@@ -123,6 +128,13 @@ azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 # `azci credits` end to end: the token server's credits routes of the test sandbox, on loopback.
 azlin-pay-sandbox = { path = "../../apps/pay-sandbox" }
 
+[lib]
+name = "azci"
+path = "src/lib.rs"
+
 [[bin]]
 name = "azci"
 path = "src/main.rs"
+# The binary has no tests of its own (all tests are in the library): without this, `cargo test` builds an
+# empty harness for it, and the strict zero-test guard of the azci_tests job refuses a harness that runs nothing.
+test = false

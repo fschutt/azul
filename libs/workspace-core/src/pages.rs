@@ -111,6 +111,13 @@ pub struct Page {
     /// What each machine reported at the last look, one report each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reports: Vec<ProxyReport>,
+    /// Whether this Proxy page is pinned in memory on its proxies.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pin_in_memory: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The pages' side of the workspace.
@@ -187,6 +194,8 @@ pub struct PageRow {
     /// Whether every machine of the network says the same, in words, and how bad it is when not.
     pub agree: Words,
     pub agree_level: Level,
+    /// Whether the page is kept pinned in memory on its proxies.
+    pub pinned: bool,
 }
 
 /// One line of the list of Pages VMs.
@@ -343,6 +352,7 @@ impl Workspace {
                     rollout: page.rollout.as_ref().map(|r| (r.version.clone(), r.percent)),
                     agree,
                     agree_level,
+                    pinned: page.pin_in_memory,
                 }
             })
             .collect()
@@ -485,6 +495,7 @@ impl Workspace {
             history: Vec::new(),
             previews: Vec::new(),
             reports: Vec::new(),
+            pin_in_memory: false,
         });
         self.pages.rev += 1;
         Ok(Added { id, notes: cut.into_iter().collect() })
@@ -537,6 +548,7 @@ impl Workspace {
                 page.rollout = None;
                 page.previews.clear();
                 page.reports.clear();
+                page.pin_in_memory = false;
             }
             PageMode::Proxy => {
                 if page.link.take().is_some() {
@@ -647,6 +659,33 @@ impl Workspace {
         let page = self.the_page(id)?;
         if page.paused != paused {
             page.paused = paused;
+            self.pages.rev += 1;
+        }
+        Ok(())
+    }
+
+    /// Sets whether a Proxy page is kept pinned in memory on its proxies.
+    ///
+    /// # Errors
+    ///
+    /// The actor may not; the page is not there; it is a Link page (`-pin-needs-proxy`).
+    pub fn set_page_pinned(&mut self, c: &PagesCtx<'_>, id: &str, pinned: bool) -> Outcome<()> {
+        self.may_change_pages(c)?;
+        if self.pages.get(id).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?.mode != PageMode::Proxy {
+            return Err(Words::new("azworkspace-pages-pin-needs-proxy"));
+        }
+        self.note_page_pinned(id, pinned)
+    }
+
+    /// Records that the proxies now keep `id` pinned (or unpinned) in memory.
+    ///
+    /// # Errors
+    ///
+    /// The page is not there (`azworkspace-pages-unknown`).
+    pub fn note_page_pinned(&mut self, id: &str, pinned: bool) -> Outcome<()> {
+        let page = self.the_page(id)?;
+        if page.pin_in_memory != pinned {
+            page.pin_in_memory = pinned;
             self.pages.rev += 1;
         }
         Ok(())
@@ -831,6 +870,7 @@ impl Workspace {
                     dropped += usize::from(!page.address.is_empty()) + page.vms.len();
                     page.address.clear();
                     page.vms.clear();
+                    page.pin_in_memory = false;
                 }
                 PageMode::Proxy => dropped += usize::from(page.link.take().is_some()),
             }

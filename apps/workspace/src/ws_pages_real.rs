@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -24,6 +24,8 @@ use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 /// The exit status azproxy gives when no server could be asked (sysexits' "try again later").
 const TRY_LATER: i32 = 75;
+/// The exit status azproxy gives when a request is refused by policy or budget.
+const REFUSED: i32 = 2;
 
 /// The most networks that are read.
 const MAX_NETWORKS: usize = 64;
@@ -86,6 +88,14 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
     if ran.status == 0 {
         return Ok(Delivery { done, missed });
     }
+    if ran.status == REFUSED {
+        if text.contains("pin-budget-exceeded") || ran.why.contains("pin-budget-exceeded") {
+            return Err(PagesError::Refused(Words::new("azworkspace-pages-backend-pin-budget")));
+        }
+        if text.contains("memory-full") || ran.why.contains("memory-full") {
+            return Err(PagesError::Refused(Words::new("azworkspace-pages-backend-memory-full")));
+        }
+    }
     if !missed.is_empty() {
         return if done.is_empty() { Err(PagesError::Unreachable) } else { Ok(Delivery { done, missed }) };
     }
@@ -136,6 +146,10 @@ fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
     row.previews = info.previews.ends.iter().take(MAX_PREVIEWS).copied().collect();
     row.bytes = info.bytes;
     row.changed = info.changed;
+    row.pinned = info.pinned;
+    row.memory_index_bytes = info.memory_index_bytes;
+    row.memory_body_bytes = info.memory_body_bytes;
+    row.app_cache_bytes = info.app_cache_bytes;
     row
 }
 
@@ -236,6 +250,14 @@ impl PagesBackend for AzproxyPages {
 
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError> {
         self.for_network(&site.network, &site.remove_args(), self.keychain()?).map(|(delivery, _)| delivery)
+    }
+
+    fn set_pinned(&self, plan: &PinPlan) -> Result<Delivery, PagesError> {
+        self.for_network(&plan.site.network, &plan.args(), self.keychain()?).map(|(delivery, _)| delivery)
+    }
+
+    fn set_memory(&self, plan: &MemoryPlan) -> Result<Delivery, PagesError> {
+        self.for_network(&plan.network, &plan.args(), self.keychain()?).map(|(delivery, _)| delivery)
     }
 }
 

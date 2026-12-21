@@ -2,10 +2,9 @@
 //!
 //! The window never calls a program of the pages or the runners itself: it holds one handle for
 //! each seam of the core crate (`PagesBackend`, `MeshBackend`, `InstallBackend`). A sample run and
-//! the scenes hold the stand-ins of the core crate. A run for users holds the library of azproxy for
-//! the pages ([`crate::ws_pages_real`]) and the folder of the requests of the mesh with the local network
-//! for the runners ([`crate::ws_mesh_real`]), azproxy's install for the programs ([`crate::ws_install_real`]);
-//! a seam whose program is not wired in holds [`Unbuilt`]: every
+//! the scenes hold the stand-ins of the core crate. A run for users holds the library of azproxy for the pages
+//! ([`crate::ws_pages_real`]), the library of azci for the runners ([`crate::ws_mesh_real`]), and both libraries for
+//! installing programs over ssh ([`crate::ws_install_real`]); a seam whose program is not wired in holds [`Unbuilt`]: every
 //! call answers `NotBuilt` with the name of what is missing, so a screen says so in words and never
 //! shows invented machines as real ones.
 
@@ -14,6 +13,8 @@ use std::sync::Arc;
 use azworkspace_core::{
     connect::ConnectBackend,
     connect_fake::FakeConnect,
+    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow},
+    databases_backend_fake::FakeDatabases,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
     installs_fake::FakeInstall,
     mesh::{Found, JoinRequest, Machine, MeshBackend, MeshError},
@@ -22,11 +23,12 @@ use azworkspace_core::{
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, SiteReport},
     pages_backend_fake::FakePages,
     pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
+    stalwart_plan::Secret,
 };
 
 use azul_storage::keyring::KeyringStore;
 
-use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_install_real::AzproxyInstall, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages};
+use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_databases_real::AzproxyDatabases, ws_install_real::AzproxyInstall, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages};
 
 /// The handles of a window.
 #[derive(Clone)]
@@ -36,31 +38,35 @@ pub(crate) struct Backends {
     pub(crate) install: Arc<dyn InstallBackend>,
     /// "Connect" of a page: the site and its certificate through the library of azproxy.
     pub(crate) connect: Arc<dyn ConnectBackend>,
+    /// SQL relay of databases: bind, secret rotation, health check, statements, audit log.
+    pub(crate) databases: Arc<dyn DatabasesBackend>,
 }
 
 impl Backends {
-    /// The real world: the pages, the install of azproxy and "Connect" call the library of azproxy in this process, with the
+    /// The real world: the pages, "Connect", databases, and the installs of azproxy and azci call their libraries in this process, with the
     /// keyring of the app's keys (`keyring`, the ssh keys the app keeps) and the one of azproxy's keys (`owner_keyring`), both
     /// behind the gate of the app: they are read only when a job runs.
     pub(crate) fn real(keyring: Arc<dyn KeyringStore>, owner_keyring: Arc<dyn KeyringStore>) -> Backends {
         let azproxy = AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone()));
+        let azproxy_db = AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone()));
         Backends {
             pages: Arc::new(AzproxyPages::new(azproxy)),
-            mesh: Arc::new(AzciMesh::of_this_computer()),
+            mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()))),
             install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring))),
             connect: Arc::new(AzproxyConnect::of_this_computer()),
+            databases: Arc::new(AzproxyDatabases::new(azproxy_db)),
         }
     }
 
     /// A run whose programs are all missing: every call answers `NotBuilt` (the tests of the words of the screens).
     #[cfg(test)]
     pub(crate) fn unbuilt() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()) }
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt) }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()) }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)) }
     }
 }
 
@@ -78,6 +84,7 @@ pub(crate) struct Unbuilt;
 const PAGES: &str = "azproxy";
 const MESH: &str = "azci";
 const INSTALL: &str = "azproxy, azci";
+const DATABASES: &str = "azproxy";
 
 impl PagesBackend for Unbuilt {
     fn is_sample(&self) -> bool {
@@ -166,6 +173,48 @@ impl InstallBackend for Unbuilt {
 
     fn install(&self, _plan: &InstallPlan, _progress: &mut dyn FnMut(InstallStage)) -> Result<Installed, InstallError> {
         Err(InstallError::NotBuilt(INSTALL))
+    }
+}
+
+impl DatabasesBackend for Unbuilt {
+    fn is_sample(&self) -> bool {
+        false
+    }
+
+    fn bind(&self, _plan: &BindPlan) -> Result<DbDelivery, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
+    fn set_secret(&self, _host: &str, _name: &str, _value: &Secret) -> Result<(), DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
+    fn check(&self, _host: &str, _alias: &str) -> Result<DbHealth, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
+    fn statements(&self, _host: &str) -> Result<Vec<StatementRow>, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
+    fn approve_statement(&self, _host: &str, _id: &str) -> Result<(), DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
+    fn disable_statement(&self, _host: &str, _id: &str) -> Result<(), DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
+    fn audit_read(&self, _host: &str, _limit: usize) -> Result<AuditSummary, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
+    fn audit_verify(&self, _host: &str) -> Result<AuditVerify, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
+    }
+
+    fn audit_export(&self, _host: &str, _format: AuditFormat) -> Result<String, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
     }
 }
 

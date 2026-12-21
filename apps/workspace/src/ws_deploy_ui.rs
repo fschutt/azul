@@ -29,7 +29,7 @@ use crate::{
     ws_deploy::{commands, default_version, why_not, why_not_roll_back, DeployAct, DeployField, DeploySheet, DeployUi, SourceKind, MINUTE_CHOICES},
     ws_domains::ago,
     ws_group_sheets::said_words,
-    ws_groups_ui::{chip, gbutton, tag, GREY, YELLOW},
+    ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
     ws_look::{self, button, code, controls, danger, dot, field, heading, muted, plain, primary},
     ws_runners_ui::switch,
 };
@@ -61,7 +61,20 @@ pub(crate) fn chips(row: &PageRow) -> Vec<Dom> {
     if row.agree_level != Level::Ok {
         out.push(tag(&t("azworkspace-pages-chip-problem"), YELLOW));
     }
+    if row.pinned {
+        out.push(tag(&t("azworkspace-pages-chip-pinned"), GREEN));
+    }
     out
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    match bytes {
+        0..KIB => format!("{bytes} B"),
+        KIB..MIB => format!("{:.1} KiB", bytes as f64 / KIB as f64),
+        _ => format!("{:.1} MiB", bytes as f64 / MIB as f64),
+    }
 }
 
 // ---- the part of the page card ----
@@ -78,6 +91,19 @@ pub(crate) fn report_line(report: &ProxyReport) -> String {
     }
     if let Some((version, percent)) = &report.rollout {
         parts.push(t_args("azworkspace-pages-report-rollout", &[("version", Arg::from(version.as_str())), ("percent", Arg::from(usize::from(*percent)))]));
+    }
+    if report.pinned {
+        parts.push(t("azworkspace-pages-report-pinned"));
+    }
+    if report.memory_index_bytes > 0 || report.memory_body_bytes > 0 || report.app_cache_bytes > 0 {
+        parts.push(t_args(
+            "azworkspace-pages-report-memory",
+            &[
+                ("index", Arg::from(format_bytes(report.memory_index_bytes))),
+                ("bodies", Arg::from(format_bytes(report.memory_body_bytes))),
+                ("cache", Arg::from(format_bytes(report.app_cache_bytes))),
+            ],
+        ));
     }
     parts.join(". ")
 }
@@ -116,6 +142,15 @@ pub(crate) fn part(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny
     }
     more.push(if f.running > 0 { gbutton(app, "azworkspace-pages-look", "workspace-page-look", act(DeployAct::Look), false, "azworkspace-busy") } else { button(app, "azworkspace-pages-look", "workspace-page-look", act(DeployAct::Look)) });
     rows.push(controls(more));
+    rows.push(switch(
+        app,
+        "workspace-page-pin",
+        &t("azworkspace-pages-pin-in-memory"),
+        page.pin_in_memory,
+        act(DeployAct::Pin { page: id.to_string(), pinned: !page.pin_in_memory }),
+        on,
+    ));
+    rows.push(muted(&t("azworkspace-pages-pin-note")));
     if page.reports.is_empty() {
         rows.push(muted(&t("azworkspace-pages-report-none")).with_id("workspace-page-reports-none"));
     }
@@ -168,6 +203,7 @@ pub(crate) fn sheet(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAn
         DeploySheet::RollBack { page } => ("azworkspace-pages-sheet-rollback", roll_back(st, model, f, app, sheet, page)),
         DeploySheet::Preview { page } => ("azworkspace-pages-sheet-preview", preview(st, model, f, app, sheet, page)),
         DeploySheet::Links { page } => ("azworkspace-pages-sheet-links", links(st, f, app, page)),
+        DeploySheet::Memory { network } => ("azworkspace-pages-sheet-memory", memory_sheet(st, model, f, app, sheet, network)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -271,6 +307,20 @@ fn links(st: &DeployUi, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
         rows.push(muted(&t("azworkspace-pages-links-gone")));
     }
     rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", act(DeployAct::Back(Some(page.to_string()))))]));
+    rows
+}
+
+fn memory_sheet(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &DeploySheet, network: &str) -> Vec<Dom> {
+    let Some(net) = model.network(network) else { return vec![muted(&t("azworkspace-networks-unknown"))] };
+    let mut rows = vec![muted(&t_args("azworkspace-pages-memory-note", &[("network", Arg::from(net.name.as_str()))]))];
+    rows.extend(said_words(f.notice));
+    rows.push(field(app, key(DeployField::MemoryMb), &st.drafts.memory_mb, "azworkspace-pages-memory-mb", "azworkspace-pages-memory-mb-ph", "workspace-memory-mb", "gap: 3px;"));
+    rows.push(field(app, key(DeployField::SurgeHeadroomMb), &st.drafts.surge_headroom_mb, "azworkspace-pages-surge-headroom-mb", "azworkspace-pages-surge-headroom-mb-ph", "workspace-surge-headroom-mb", "gap: 3px;"));
+    rows.extend(command_lines(st, model, f, app, sheet));
+    rows.push(controls(vec![
+        button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(DeployAct::Back(None))),
+        primary(app, "azworkspace-save", "workspace-memory-save", act(DeployAct::Memory)),
+    ]));
     rows
 }
 

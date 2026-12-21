@@ -1,8 +1,13 @@
-//! azproxy's install in this process, against its home in a folder of a test and transports that stand for a server: one that
-//! does not answer, one that shows another host key than the one the person confirmed. Nothing reaches a server and no step
-//! begins before the host key is the confirmed one.
+//! azproxy's and azci's install in this process, against test folders and transports that stand for a server: one that
+//! does not answer, one that shows another host key than the one the person confirmed, and one that walks all four steps
+//! for azci. Nothing reaches a server and no step begins before the host key is the confirmed one.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
@@ -11,10 +16,11 @@ use azworkspace_core::{
     words::{Outcome, Words},
 };
 
-use super::{error_of, install_args, AzproxyInstall};
+use super::{azci_install_args, error_of, install_args, AzproxyInstall};
 use crate::ws_fakes::UnreachableSsh;
 
 const SEEN: &str = "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU";
+const HOST_LINE: &str = "203.0.113.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKRXV5SCpECPszp/IH5lbzyilMVsbssgYt9YU48KgmmD";
 
 /// A server that shows its host key and runs nothing.
 struct ShowsKey;
@@ -27,6 +33,59 @@ impl SshTransport for ShowsKey {
     fn run(&self, target: &Target, _script: &str, _timeout: Duration) -> Outcome<Output> {
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
     }
+}
+
+struct ScriptedSsh {
+    answers: Mutex<VecDeque<Output>>,
+    copies: Mutex<Vec<String>>,
+}
+
+impl ScriptedSsh {
+    fn new(answers: Vec<Output>) -> ScriptedSsh {
+        ScriptedSsh { answers: Mutex::new(answers.into()), copies: Mutex::new(Vec::new()) }
+    }
+}
+
+impl SshTransport for ScriptedSsh {
+    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+        Ok(HostKey { line: HOST_LINE.to_string(), algorithm: "ssh-ed25519".to_string(), fingerprint: SEEN.to_string() })
+    }
+
+    fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
+        Ok(self.answers.lock().unwrap().pop_front().unwrap_or_else(|| panic!("unexpected script: {script}")))
+    }
+
+    fn copy_file(&self, _target: &Target, _local: &Path, remote: &str, _timeout: Duration) -> Outcome<()> {
+        self.copies.lock().unwrap().push(remote.to_string());
+        Ok(())
+    }
+}
+
+fn unhex(hex: &str) -> Vec<u8> {
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+}
+
+fn write_signed_azci(dir: &Path) -> String {
+    let signer = azci::cache_trust::Signing::generate().unwrap();
+    let mut bytes = vec![0u8; 64];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[18..20].copy_from_slice(&0x3eu16.to_le_bytes());
+    bytes.extend_from_slice(b"azci-workspace-test");
+    let file = dir.join("azci-x86_64-unknown-linux-musl");
+    std::fs::write(&file, &bytes).unwrap();
+    let program = azci::update::Program::read(&file, &azci::replicate::sha384_of).unwrap();
+    let text = azci::update_record::text_of(&program);
+    let sig_hex = azci::cache_trust::sign_bytes(&signer, azci::cache_trust::DOMAIN_POOL, text.as_bytes()).unwrap();
+    let (record, sig) = azci::update_record::files_of(&file);
+    std::fs::write(record, text).unwrap();
+    std::fs::write(sig, unhex(&sig_hex)).unwrap();
+    signer.public_hex()
+}
+
+fn ok(stdout: &str) -> Output {
+    Output { code: 0, stdout: stdout.to_string(), stderr: String::new(), truncated: false, kex: None }
 }
 
 fn plan(program: Program, host_key: &str) -> InstallPlan {
@@ -63,6 +122,9 @@ fn another_host_key_than_the_confirmed_one_stops_before_the_first_step() {
     let (stages, result) = install(&backend, &plan(Program::Azproxy, "SHA256:another"));
     assert_eq!(result, Err(InstallError::HostKeyChanged));
     assert!(stages.is_empty(), "{stages:?}");
+    let (stages, result) = install(&backend, &plan(Program::Azci, "SHA256:another"));
+    assert_eq!(result, Err(InstallError::HostKeyChanged));
+    assert!(stages.is_empty(), "{stages:?}");
 }
 
 #[test]
@@ -72,15 +134,41 @@ fn a_server_that_does_not_answer_is_unreachable() {
     let (stages, result) = install(&backend, &plan(Program::Azproxy, SEEN));
     assert_eq!(result, Err(InstallError::Unreachable));
     assert!(stages.is_empty());
+    let (stages, result) = install(&backend, &plan(Program::Azci, SEEN));
+    assert_eq!(result, Err(InstallError::Unreachable));
+    assert!(stages.is_empty());
 }
 
 #[test]
-fn the_runner_program_has_no_library_yet_and_a_server_without_a_key_is_refused() {
+fn azci_installs_in_process_and_a_server_without_a_key_is_refused() {
     let dir = TempDir::new("install-real-azci");
-    let backend = AzproxyInstall::at(home(&dir), Arc::new(UnreachableSsh));
-    assert_eq!(install(&backend, &plan(Program::Azci, SEEN)), (Vec::new(), Err(InstallError::NotBuilt("azci"))));
+    let exe_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let release_hex = write_signed_azci(&exe_dir);
+    let ssh = Arc::new(ScriptedSsh::new(vec![
+        ok("Linux x86_64\n"),
+        ok(""),
+        ok("AZ-STATE=changed\n"),
+        ok("yes\n"),
+        ok("hello from AzCI\n"),
+        ok("azci=0.1.0+g0123456789ab\ntarget=x86_64-unknown-linux-musl\nos=linux\narch=x86_64\nproto=3\nkvm=yes\n"),
+    ]));
+    let home_dir = home(&dir);
+    let backend = AzproxyInstall::at(home_dir.clone(), ssh.clone()).with_exe_dir(exe_dir).with_azci_release_key(release_hex);
+    let (stages, result) = install(&backend, &plan(Program::Azci, SEEN));
+    assert_eq!(stages, vec![1, 2, 3, 4]);
+    let installed = result.unwrap();
+    assert_eq!(installed.version, "azci 0.1.0+g0123456789ab");
+    assert!(installed.changed);
+    assert_eq!(installed.answers_on, None);
+    assert_eq!(installed.next.as_deref(), Some("azci run --node web1 -- 'ls'"));
+    assert_eq!(ssh.copies.lock().unwrap().len(), 1);
+    assert!(home_dir.join("azci/nodes/web1").is_file());
+
     let mut keyless = plan(Program::Azproxy, SEEN);
     keyless.key_store = None;
+    assert_eq!(install(&backend, &keyless).1, Err(InstallError::Refused(Words::new("azworkspace-program-no-key"))));
+    keyless.program = Program::Azci;
     assert_eq!(install(&backend, &keyless).1, Err(InstallError::Refused(Words::new("azworkspace-program-no-key"))));
 }
 
@@ -92,6 +180,8 @@ fn the_arguments_are_the_ones_of_the_command_line() {
     assert_eq!(args.key, PathBuf::from("store:deploy-0011"));
     one.ssh_port = 2222;
     assert_eq!(install_args(&one, PathBuf::from("/k"), None).ssh, "root@203.0.113.12:2222");
+    let azci_args = azci_install_args(&one, PathBuf::from("store:deploy-0011"), None);
+    assert_eq!((azci_args.ssh.as_str(), azci_args.name.as_deref(), azci_args.host_key.as_deref()), ("root@203.0.113.12:2222", Some("web1"), Some(SEEN)));
     assert_eq!(error_of("host-key-changed", 77, "", None), InstallError::HostKeyChanged);
     assert_eq!(error_of("no-binary", 2, "no program for the server", Some(2)), InstallError::Failed { step: Some(2), text: "no program for the server".to_string() });
 }

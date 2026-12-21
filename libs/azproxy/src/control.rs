@@ -305,6 +305,7 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
         Body::Proxy { limits } => (write_limits(store, limits).map_err(apply_failed)?, true),
         Body::Rollout { host, new, old, percent } => (set_rollout(store, host, &Rollout { new: *new, old: *old, percent: *percent, issued: record.issued })?, false),
         Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
+        Body::Pin { host, pinned } => (set_pin(store, host, *pinned)?, false),
     };
     Ok((record, said, restart))
 }
@@ -408,11 +409,51 @@ fn set_grants(store: &Store, host: &str, grants: &[PreviewGrant], now: u64) -> R
     Ok(if grants.is_empty() { format!("site {host}: every preview grant is taken back") } else { format!("site {host}: {} preview grants", grants.len()) })
 }
 
+/// Pins or unpins a site in memory (`control/pinned.txt`), refusing if pinning would exceed `pin_budget_bytes`.
+fn set_pin(store: &Store, host: &str, pinned: bool) -> Result<String, Refusal> {
+    if pinned {
+        let site = site_of(store, host)?;
+        let mut limits = Limits::default();
+        load_limits(store, &mut limits).map_err(|failure| Refusal::new("record-apply", failure.message))?;
+        let required = match site.current().map_err(|failure| Refusal::new("record-apply", failure.message))? {
+            Some(dir) => {
+                let (index_bytes, body_bytes) = crate::memory::measure_version_memory(&dir);
+                index_bytes.saturating_add(body_bytes)
+            }
+            None => 0,
+        };
+        let (_, changed) = crate::memory::PinnedList::update(store, |list| {
+            let other = crate::memory::other_pinned_bytes(store, list, Some(host));
+            if other.saturating_add(required) > limits.pin_budget_bytes() {
+                return Err(crate::memory::pin_budget_error(&limits, required, other));
+            }
+            list.set(host, true)
+        })
+        .map_err(|failure| Refusal::new(if failure.code == "pin-budget-exceeded" { "pin-budget-exceeded" } else { "record-apply" }, failure.message))?;
+        Ok(if changed {
+            format!("site {host} pinned in memory")
+        } else {
+            format!("site {host} is already pinned in memory")
+        })
+    } else {
+        let (_, changed) = crate::memory::PinnedList::update(store, |list| list.set(host, false))
+            .map_err(|failure| Refusal::new("record-apply", failure.message))?;
+        Ok(if changed {
+            format!("site {host} unpinned from memory")
+        } else {
+            format!("site {host} was not pinned in memory")
+        })
+    }
+}
+
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
-/// Nothing is deleted. A site that is not there is taken away already.
+/// Nothing is deleted. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
 fn remove_site(store: &Store, host: &str, now: u64) -> Result<String, Failure> {
     let from = store.site(host)?.root().to_path_buf();
     if !from.is_dir() {
+        if crate::memory::pinned_file(store).is_file() {
+            let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
+        }
         return Ok(format!("site {host} was not there"));
     }
     let graveyard = store.sites_dir().join(".removed");
@@ -427,6 +468,9 @@ fn remove_site(store: &Store, host: &str, now: u64) -> Result<String, Failure> {
         to = graveyard.join(format!("{host}-{now}-{number}"));
     }
     fs::rename(&from, &to).map_err(|error| Failure::io(&from.display().to_string(), &error))?;
+    if crate::memory::pinned_file(store).is_file() {
+        crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
+    }
     Ok(format!("site {host} taken away; its folder is kept as {}", to.display()))
 }
 
@@ -437,6 +481,13 @@ fn write_limits(store: &Store, limits: &[(String, u64)]) -> Result<String, Failu
         check.set(name, &value.to_string()).map_err(|failure| Failure::usage(failure.message.replace("--limit ", "")))?;
     }
     check.check()?;
+    let pinned = crate::memory::PinnedList::load(store)?;
+    if !pinned.is_empty() {
+        let used = crate::memory::total_pinned_bytes(store, &pinned);
+        if used > check.pin_budget_bytes() {
+            return Err(crate::memory::pin_budget_error(&check, used, 0));
+        }
+    }
     let mut text = format!("{LIMITS_HEADER}\n");
     let mut sorted: Vec<&(String, u64)> = limits.iter().collect();
     sorted.sort();

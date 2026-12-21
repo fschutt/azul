@@ -196,3 +196,41 @@ fn keep_passes_everything_on_and_gives_up_the_copy_past_its_cap() {
     alone.write_all(b"page").unwrap();
     assert_eq!((alone.copy.as_slice(), alone.over), (&b"page"[..], false));
 }
+
+#[test]
+fn evict_bytes_removes_oldest_entries_and_budget_tracks_reserve_and_release() {
+    use std::sync::{Arc, Mutex};
+    struct MockBudget(Mutex<(u64, u64)>);
+    impl Budget for MockBudget {
+        fn reserve(&self, _host: &str, bytes: u64) -> bool {
+            let mut st = self.0.lock().unwrap();
+            if st.0 + bytes > st.1 {
+                return false;
+            }
+            st.0 += bytes;
+            true
+        }
+        fn release(&self, _host: &str, bytes: u64) {
+            let mut st = self.0.lock().unwrap();
+            st.0 = st.0.saturating_sub(bytes);
+        }
+    }
+    let cache = Cache::default();
+    let rule = Rule { max_entry_kb: 4, max_mb: 1, ..rule() };
+    let budget = Arc::new(MockBudget(Mutex::new((0, 500))));
+    cache.set_budget("a.test", budget.clone());
+    let k1 = key_of("GET /1 HTTP/1.1\nHost: a.test\n").unwrap();
+    let k2 = key_of("GET /2 HTTP/1.1\nHost: a.test\n").unwrap();
+    let k3 = key_of("GET /3 HTTP/1.1\nHost: a.test\n").unwrap();
+    let p1 = page(&"1".repeat(120));
+    let p2 = page(&"2".repeat(120));
+    let p3 = page(&"3".repeat(120));
+    assert!(cache.store(&rule, &k1, p1.clone(), 1));
+    assert!(cache.store(&rule, &k2, p2.clone(), 2));
+    assert!(!cache.store(&rule, &k3, p3, 3), "budget refuses third entry");
+    let (count, freed) = cache.evict_bytes(p1.len());
+    assert_eq!((count, freed), (1, p1.len()));
+    assert_eq!(cache.look(&rule, &k1, 4), Look::Miss);
+    assert!(matches!(cache.look(&rule, &k2, 4), Look::Fresh { .. }));
+    assert_eq!(cache.purge(), 1);
+}

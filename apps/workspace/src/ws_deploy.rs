@@ -21,10 +21,10 @@ use std::{
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     checks::Level,
-    networks::NetworkSync,
+    networks::{NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
     pages::{PageMode, PagesCtx},
     pages_backend::{Delivery, NetworkRead, PagesBackend},
-    pages_net::{DeployPlan, DeploySource, ModePlan, RolloutPlan, SitePlan, PREVIEW_MINUTES},
+    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, RolloutPlan, SitePlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -49,6 +49,8 @@ pub(crate) enum DeploySheet {
     Preview { page: String },
     /// The links that were made, shown until the sheet is closed.
     Links { page: String },
+    /// Memory pool and surge headroom settings for a Pages network.
+    Memory { network: String },
 }
 
 impl DeploySheet {
@@ -56,6 +58,7 @@ impl DeploySheet {
     pub(crate) fn page(&self) -> &str {
         match self {
             DeploySheet::Deploy { page } | DeploySheet::Rollout { page } | DeploySheet::RollBack { page } | DeploySheet::Preview { page } | DeploySheet::Links { page } => page,
+            DeploySheet::Memory { .. } => "",
         }
     }
 }
@@ -90,6 +93,10 @@ pub(crate) enum DeployAct {
     Resend(String),
     /// Looks at what the machines hold now.
     Look,
+    /// Pins or unpins a Proxy page in memory on its proxies.
+    Pin { page: String, pinned: bool },
+    /// Saves `memory-mb` and `surge-headroom-mb` for the open Memory sheet.
+    Memory,
     /// Puts the link with this number on the clipboard.
     CopyLink(usize),
     /// Enter in a field of a sheet: the button of that sheet.
@@ -116,12 +123,18 @@ impl fmt::Debug for ShownLink {
 pub(crate) enum DeployField {
     /// The folder or the file a new version of a page comes from.
     Path,
+    /// Total memory pool in MiB (`memory-mb`).
+    MemoryMb,
+    /// Surge headroom in MiB (`surge-headroom-mb`).
+    SurgeHeadroomMb,
 }
 
-/// What the form of a new version holds.
+/// What the form of a new version or network memory settings holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DeployDrafts {
     pub(crate) path: String,
+    pub(crate) memory_mb: String,
+    pub(crate) surge_headroom_mb: String,
 }
 
 impl DeployDrafts {
@@ -129,12 +142,16 @@ impl DeployDrafts {
     pub(crate) fn get(&self, field: DeployField) -> &str {
         match field {
             DeployField::Path => &self.path,
+            DeployField::MemoryMb => &self.memory_mb,
+            DeployField::SurgeHeadroomMb => &self.surge_headroom_mb,
         }
     }
 
     pub(crate) fn set(&mut self, field: DeployField, text: &str) {
         match field {
             DeployField::Path => self.path = text.to_string(),
+            DeployField::MemoryMb => self.memory_mb = text.to_string(),
+            DeployField::SurgeHeadroomMb => self.surge_headroom_mb = text.to_string(),
         }
     }
 }
@@ -221,6 +238,8 @@ enum Call {
     Revoke { page: Id, sites: Vec<SitePlan> },
     Resend { page: Id, plans: Vec<RolloutPlan> },
     Sync { syncs: Vec<NetworkSync> },
+    Pin { page: Id, plans: Vec<PinPlan>, pinned: bool },
+    Memory { plan: MemoryPlan },
     Look,
 }
 
@@ -234,6 +253,8 @@ pub(crate) enum What {
     Revoke,
     Resend,
     Sync,
+    Pin,
+    Memory,
     Look,
 }
 
@@ -242,6 +263,8 @@ pub(crate) enum What {
 pub(crate) struct Answer {
     pub(crate) what: What,
     pub(crate) page: Option<Id>,
+    /// The network updated by a Memory call.
+    pub(crate) network: Option<Id>,
     /// The version the call was about, as the page names it.
     pub(crate) label: Option<String>,
     /// The share it was rolled out to.
@@ -252,6 +275,10 @@ pub(crate) struct Answer {
     pub(crate) rolled: Option<RolloutPlan>,
     /// The mode the machines took (`true`: new versions wait).
     pub(crate) mode: Option<bool>,
+    /// The pin state the machines took.
+    pub(crate) pinned: Option<bool>,
+    /// The `(memory_mb, surge_headroom_mb)` the machines took.
+    pub(crate) memory: Option<(u64, u64)>,
     pub(crate) links: Vec<ShownLink>,
     /// What the machines held when they were looked at after the call.
     pub(crate) reads: Vec<NetworkRead>,
@@ -262,7 +289,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, label: None, percent: None, result: Ok(Delivery::default()), rolled: None, mode: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), rolled: None, mode: None, pinned: None, memory: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -386,6 +413,25 @@ pub(crate) fn run(job: Job) -> Answer {
             }
             answer
         }
+        Call::Pin { page, plans, pinned } => {
+            let mut answer = Answer::new(What::Pin, Some(page), at);
+            let mut go = true;
+            for plan in &plans {
+                go = go && got.take(backend.set_pinned(plan));
+            }
+            if go {
+                answer.pinned = Some(pinned);
+            }
+            answer
+        }
+        Call::Memory { plan } => {
+            let mut answer = Answer::new(What::Memory, None, at);
+            answer.network = Some(plan.network_id.clone());
+            if got.take(backend.set_memory(&plan)) {
+                answer.memory = Some((plan.memory_mb, plan.surge_headroom_mb));
+            }
+            answer
+        }
         Call::Look => Answer::new(What::Look, None, at),
     };
     answer.result = got.finish();
@@ -480,6 +526,7 @@ pub(crate) fn name(sheet: &DeploySheet) -> &'static str {
         DeploySheet::RollBack { .. } => "rollback",
         DeploySheet::Preview { .. } => "preview",
         DeploySheet::Links { .. } => "preview-links",
+        DeploySheet::Memory { .. } => "memory",
     }
 }
 
@@ -528,6 +575,11 @@ fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: Deploy
             st.minutes = DEFAULT_MINUTES;
         }
         DeploySheet::RollBack { .. } | DeploySheet::Links { .. } => {}
+        DeploySheet::Memory { network } => {
+            let net = model.network(network);
+            st.drafts.memory_mb = net.and_then(|n| n.memory_mb).unwrap_or(DEFAULT_MEMORY_MB).to_string();
+            st.drafts.surge_headroom_mb = net.and_then(|n| n.surge_headroom_mb).unwrap_or(DEFAULT_SURGE_HEADROOM_MB).to_string();
+        }
     }
     cmds.push(Cmd::Open(sheet));
 }
@@ -596,6 +648,27 @@ fn plan_resend(model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
     Ok((Call::Resend { page: page.to_string(), plans }, page_networks(model, page)))
 }
 
+fn plan_pin(model: &Workspace, f: &Facts<'_>, page: &str, pinned: bool) -> Planned {
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let plans = model.plan_page_pin(&c, page, pinned)?;
+    Ok((Call::Pin { page: page.to_string(), plans, pinned }, page_networks(model, page)))
+}
+
+fn parse_memory_drafts(st: &DeployUi) -> Result<(u64, u64), Words> {
+    let invalid = || Words::new("azworkspace-networks-memory-range").arg("min", MIN_MEMORY_MB).arg("max", MAX_MEMORY_MB);
+    let memory_mb = st.drafts.memory_mb.trim().parse::<u64>().map_err(|_| invalid())?;
+    let headroom_mb = st.drafts.surge_headroom_mb.trim().parse::<u64>().map_err(|_| invalid())?;
+    Ok((memory_mb, headroom_mb))
+}
+
+fn plan_memory(st: &DeployUi, model: &Workspace, f: &Facts<'_>, network: &str) -> Planned {
+    let (memory_mb, headroom_mb) = parse_memory_drafts(st)?;
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let plan = model.plan_network_memory(&c, network, memory_mb, headroom_mb)?;
+    let looks = vec![plan.network.clone()];
+    Ok((Call::Memory { plan }, looks))
+}
+
 /// What a button of a page cannot do now, as the key of the words that say why. None: it can.
 pub(crate) fn why_not(model: &Workspace, f: &Facts<'_>, page: &str) -> Option<&'static str> {
     if !f.may_manage_servers(model) {
@@ -645,6 +718,10 @@ pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &
             .map(|plans| plans.iter().map(azworkspace_core::pages_net::PreviewPlan::command).collect())
             .unwrap_or_default(),
         DeploySheet::Links { .. } => Vec::new(),
+        DeploySheet::Memory { network } => {
+            let Ok((memory_mb, headroom_mb)) = parse_memory_drafts(st) else { return Vec::new() };
+            model.plan_network_memory(&c, network, memory_mb, headroom_mb).map(|plan| vec![plan.command()]).unwrap_or_default()
+        }
     }
 }
 
@@ -684,16 +761,37 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
         DeployAct::Percent(percent) => st.percent = percent.clamp(1, 100),
         DeployAct::Minutes(minutes) => st.minutes = minutes.clamp(PREVIEW_MINUTES.0, PREVIEW_MINUTES.1),
         DeployAct::Deploy | DeployAct::Enter => {
-            if let Some(DeploySheet::Deploy { page }) = sheet {
-                let planned = plan_deploy(st, model, f, page);
-                if planned.is_ok() {
-                    let path = st.drafts.path.trim().to_string();
-                    st.paths.insert(page.clone(), path);
+            match sheet {
+                Some(DeploySheet::Deploy { page }) => {
+                    let planned = plan_deploy(st, model, f, page);
+                    if planned.is_ok() {
+                        let path = st.drafts.path.trim().to_string();
+                        st.paths.insert(page.clone(), path);
+                    }
+                    if start(f, planned, "azworkspace-busy-pages-deploy", &mut cmds) {
+                        leave(st, f, page, &mut cmds);
+                    }
                 }
-                if start(f, planned, "azworkspace-busy-pages-deploy", &mut cmds) {
-                    leave(st, f, page, &mut cmds);
+                Some(DeploySheet::Memory { network }) if act == DeployAct::Enter => {
+                    let planned = plan_memory(st, model, f, network);
+                    if start(f, planned, "azworkspace-busy-pages-memory", &mut cmds) {
+                        cmds.push(Cmd::Close);
+                    }
+                }
+                _ => {}
+            }
+        }
+        DeployAct::Memory => {
+            if let Some(DeploySheet::Memory { network }) = sheet {
+                let planned = plan_memory(st, model, f, network);
+                if start(f, planned, "azworkspace-busy-pages-memory", &mut cmds) {
+                    cmds.push(Cmd::Close);
                 }
             }
+        }
+        DeployAct::Pin { page, pinned } => {
+            let planned = plan_pin(model, f, &page, pinned);
+            start(f, planned, "azworkspace-busy-pages-pin", &mut cmds);
         }
         DeployAct::Rollout => {
             if let Some(DeploySheet::Rollout { page }) = sheet {
@@ -758,6 +856,8 @@ fn done_words(answer: &Answer) -> Option<Words> {
         What::RollBack => Some(Words::new("azworkspace-pages-done-rollback").arg("version", answer.label.clone()?)),
         What::Revoke => Some(Words::new("azworkspace-pages-done-revoke")),
         What::Resend => Some(Words::new("azworkspace-pages-done-resend")),
+        What::Pin => Some(Words::new(if answer.pinned == Some(true) { "azworkspace-pages-done-pin" } else { "azworkspace-pages-done-unpin" })),
+        What::Memory => Some(Words::new("azworkspace-pages-done-memory")),
         What::Preview | What::Sync | What::Look => None,
     }
 }
@@ -817,6 +917,14 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
             let _noted = model.note_page_mode(page, staged);
         }
     }
+    if answer.result.is_ok() {
+        if let (Some(page), Some(pinned)) = (&answer.page, answer.pinned) {
+            let _noted = model.note_page_pin(page, pinned);
+        }
+        if let (Some(network), Some((memory_mb, headroom_mb))) = (&answer.network, answer.memory) {
+            let _noted = model.note_network_memory(network, memory_mb, headroom_mb);
+        }
+    }
     if !answer.reads.is_empty() {
         let _unlisted = model.note_sites(&answer.reads, answer.at, f.today, f.limits);
         update_silence(st, model, &answer.reads, answer.at, &mut cmds);
@@ -827,7 +935,7 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
         cmds.push(Cmd::Open(DeploySheet::Links { page: page.clone() }));
     }
     // a look that found nothing to note leaves the file alone
-    if !answer.reads.is_empty() || answer.rolled.is_some() || answer.mode.is_some() {
+    if !answer.reads.is_empty() || answer.rolled.is_some() || answer.mode.is_some() || answer.pinned.is_some() || answer.memory.is_some() {
         cmds.push(Cmd::Save);
     }
     cmds

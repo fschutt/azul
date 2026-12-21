@@ -36,7 +36,7 @@ fn setup() -> Setup {
 
 impl Setup {
     fn runner(&self) -> Runner<'_> {
-        Runner { store: &self.store, limits: &self.limits, opener: &NoOpener, transport: &*self.sim, shared: &self.shared, keeper: None }
+        Runner { store: &self.store, limits: &self.limits, opener: &NoOpener, transport: &*self.sim, shared: &self.shared, keeper: None, memory: None }
     }
 
     fn drive_root(&self) -> PathBuf {

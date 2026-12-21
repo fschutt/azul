@@ -118,6 +118,23 @@ pub fn parse_target(target: &str) -> Result<(String, u16), String> {
     Ok((login.to_string(), port))
 }
 
+/// What starts the reference of a key kept in an app's key store (read into memory by an `SshTransport`, never a file).
+pub const STORE_PREFIX: &str = "store:";
+/// The longest name of a key in a key store.
+pub const STORE_NAME_MAX: usize = 200;
+
+/// The name of the key in the key store that `key` refers to; `None` for a key file.
+pub fn store_name(key: &Path) -> Option<&str> {
+    key.to_str()?.strip_prefix(STORE_PREFIX)
+}
+
+/// Whether `name` can name a key of the key store: letters, digits, `.`, `_` and `-`, at most [`STORE_NAME_MAX`].
+pub fn valid_store_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= STORE_NAME_MAX
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(['.', '-'])
@@ -135,11 +152,17 @@ impl Node {
         // the file of a node is read as `node add` wrote it: a login that `node add` would refuse (a leading `-` is an option
         // for ssh, such as -oProxyCommand=...) makes the file damaged
         let (login, _) = parse_target(value("login")?).ok()?;
+        let key = PathBuf::from(value("key")?);
+        if let Some(store_key) = store_name(&key) {
+            if !valid_store_name(store_key) {
+                return None;
+            }
+        }
         Some(Node {
             name: name.to_string(),
             login,
             port: value("port")?.parse().ok()?,
-            key: PathBuf::from(value("key")?),
+            key,
             control: None,
             kex: Kex { allow_classical: value("kex") == Some("classical"), known: None },
         })
@@ -173,6 +196,18 @@ impl Node {
         let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
         let path = folder.join(format!("cm-{}", &hex[..hex.len().min(SOCKET_LETTERS)]));
         (path.as_os_str().len() + SSH_SOCKET_SUFFIX <= LONGEST_SOCKET_PATH).then_some(path)
+    }
+
+    /// Refuses a node whose key lives in an app's key store (`store:NAME`) before the CLI invokes system `ssh`.
+    pub(crate) fn check_cli_key(&self) -> Result<(), String> {
+        if store_name(&self.key).is_some() {
+            return Err(format!(
+                "the key of node {:?} is kept in the key store of AzWorkspace ({}), and this command reads a key from a file. Use AzWorkspace for this node, or add it again with --key FILE",
+                self.name,
+                self.key.display()
+            ));
+        }
+        Ok(())
     }
 
     /// `ssh ... user@host <script>`
@@ -230,6 +265,7 @@ impl Node {
 
 /// Runs AzCI on the node, its output going here; the result is its exit code.
 pub fn forward(node: &Node, args: &[String]) -> Result<u8, String> {
+    node.check_cli_key()?;
     let status = node
         .azci(args)
         .stdin(Stdio::null())
@@ -240,6 +276,7 @@ pub fn forward(node: &Node, args: &[String]) -> Result<u8, String> {
 
 /// Like `forward`, with what the node says going to stderr, so that stdout of `install --ssh --json` is one line.
 fn forward_to_stderr(node: &Node, args: &[String]) -> Result<u8, String> {
+    node.check_cli_key()?;
     let status = node
         .azci(args)
         .stdin(Stdio::null())
@@ -328,6 +365,7 @@ pub fn send(
     from: &Path,
     files: &[String],
 ) -> Result<String, String> {
+    node.check_cli_key()?;
     let variables = pack_variables(&spec.variables);
     let args = receive_args(spec, secrets.len(), variables.len());
 
@@ -382,6 +420,7 @@ pub fn send(
 
 /// Waits for a job on the node. An error means the node did not answer.
 pub fn wait_for(node: &Node, job: &str) -> Result<Outcome, String> {
+    node.check_cli_key()?;
     let answer = output(
         node.azci(&["__wait".to_string(), job.to_string()])
             .stdin(Stdio::null()),
@@ -411,21 +450,27 @@ pub(crate) fn ask(command: &mut Command) -> Option<String> {
 
 /// What the node says about itself, `None` when it does not answer.
 pub fn health(node: &Node) -> Option<Health> {
+    node.check_cli_key().ok()?;
     ask(&mut node.ssh(lost::ASK)).map(|text| Health::parse(&text))
 }
 
 /// What the node says about its cores, memory, system and tools (`AzCI __facts`).
 pub fn facts(node: &Node) -> Option<String> {
+    node.check_cli_key().ok()?;
     ask(&mut node.azci(&["__facts".to_string()]))
 }
 
 /// The state of a job on the node.
 pub fn job_status(node: &Node, job: &str) -> Option<Status> {
+    node.check_cli_key().ok()?;
     let answer = ask(&mut node.azci(&["__state".to_string(), job.to_string()]))?;
     Status::parse(answer.trim())
 }
 
 pub fn cancel(node: &Node, job: &str) {
+    if node.check_cli_key().is_err() {
+        return;
+    }
     let _ = ask(&mut node.azci(&["cancel".to_string(), job.to_string()]));
 }
 
@@ -445,6 +490,7 @@ pub fn last_lost(store: &Store, name: &str) -> Option<String> {
 
 /// Copies what a job on the node wrote into the folder `to`.
 pub fn fetch_outputs(node: &Node, job: &str, to: &Path, back: &Back) -> Result<(), String> {
+    node.check_cli_key()?;
     let mut ssh = node
         .azci(&["__outputs".to_string(), job.to_string(), back.to_text()])
         .stdin(Stdio::null())
@@ -476,6 +522,7 @@ pub fn run(node: &Node, spec: &Spec, secrets: &[u8]) -> Result<String, String> {
 
 /// Copies one file of a job on the node to this machine.
 pub fn get(node: &Node, args: &[String]) -> Result<PathBuf, String> {
+    node.check_cli_key()?;
     let (Some(job), Some(path)) = (args.first(), args.get(1)) else {
         return Err("usage: azci get --node <name> <job> <path> [dest]".to_string());
     };
@@ -516,6 +563,7 @@ fn output(command: &mut Command) -> Result<String, String> {
 /// it used. A node added with `--allow-classical-kex` that used a classical exchange says so in one line; a node that offers no
 /// post-quantum exchange is a sentence with what it offers.
 fn first_contact(node: &Node) -> Result<String, String> {
+    node.check_cli_key()?;
     let out = node
         .ssh_with(&["ControlPath=none".to_string(), "LogLevel=DEBUG1".to_string()], "uname -sm")
         .stdin(Stdio::null())
@@ -607,6 +655,11 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     #[cfg(not(feature = "lan"))]
     let found: Option<String> = None;
     let given = key.ok_or(USAGE)?;
+    if store_name(Path::new(given)).is_some() {
+        return Err(format!(
+            "the key {given:?} is kept in the key store of AzWorkspace, and this command reads a key from a file. Use AzWorkspace for this node, or give --key FILE"
+        ));
+    }
     let key = std::path::absolute(given).map_err(|e| crate::fsio::io_error(std::path::Path::new(given), &e))?;
     if !key.is_file() {
         return Err(format!("there is no key file {}", key.display()));

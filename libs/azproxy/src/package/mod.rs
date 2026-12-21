@@ -377,7 +377,18 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
     if outcome.refusals.is_empty() {
         let app_dir = build_dir.join("app");
         write(&build_dir.join(BUILD_MARKER), b"azproxy package\n")?;
-        let sdt_text = fs::read(&edited).map_err(|error| io(&edited, &error))?;
+        let mut sdt_text = fs::read(&edited).map_err(|error| io(&edited, &error))?;
+        let include_relay = outcome.sql == SqlMode::Handles || !outcome.planner.entries.is_empty();
+        if include_relay {
+            let manifest_bytes = manifest_toml(&outcome.planner.entries, false);
+            // Copy only the handle-only manifest into build/; statements.text.toml stays strictly outside build/ and .sdt.
+            write(&build_dir.join("statements.toml"), manifest_bytes.as_bytes())?;
+            let sdt_str = String::from_utf8_lossy(&sdt_text);
+            let has_relay = sdt_str.lines().any(|line| line.trim() == "[relay]");
+            if !has_relay {
+                sdt_text.extend_from_slice(sdtwrite::relay_toml(outcome.sql).as_bytes());
+            }
+        }
         write(&build_dir.join("sdt.toml"), &sdt_text)?;
         let rewrite = outcome.sql == SqlMode::Handles;
         for file in tree.files.iter().filter(|file| file.path.starts_with(&app_tree_prefix)) {

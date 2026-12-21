@@ -56,6 +56,10 @@ pub(crate) fn report(proxy: &str, live: &str, staged: &[&str], rollout: Option<(
         rollout: rollout.map(|(label, percent)| (label.to_string(), percent)),
         previews: 0,
         at: 1,
+        pinned: false,
+        memory_index_bytes: 0,
+        memory_body_bytes: 0,
+        app_cache_bytes: 0,
     }
 }
 
@@ -638,4 +642,30 @@ fn the_arguments_of_a_call_are_the_words_of_the_line_unquoted() {
     let folder = DeploySource::Folder("/home/anna/my site".to_string());
     assert_eq!(deploy.args(&folder), ["deploy", "/home/anna/my site", "--network", "main", "--site", HOST, "--version", "4"]);
     assert!(deploy.command(&folder).contains("'/home/anna/my site'"));
+}
+
+#[test]
+fn pin_and_memory_plans_validate_and_note_changes() {
+    let (mut ws, _, net, page) = setup();
+    let limits = Limits::default();
+    let c = ctx(ANNA, &limits);
+    let pin = ws.plan_page_pin(&c, &page, true).expect("pin plan").remove(0);
+    assert_eq!(pin.args(), ["site", "pin", HOST, "on", "--network", "main"]);
+    assert_eq!(pin.command(), format!("azproxy site pin {HOST} on --network main"));
+    ws.note_page_pin(&page, true).expect("note pin");
+    assert!(the(&ws, &page).pin_in_memory);
+    let unpin = ws.plan_page_pin(&c, &page, false).expect("unpin plan").remove(0);
+    assert_eq!(unpin.args(), ["site", "pin", HOST, "off", "--network", "main"]);
+    ws.set_page_mode(&c, &page, PageMode::Link).expect("switch to link");
+    assert!(!the(&ws, &page).pin_in_memory, "switching to Link clears pin_in_memory");
+
+    let mem = ws.plan_network_memory(&c, &net, 1024, 128).expect("memory plan");
+    assert_eq!(mem.args(), ["set", "memory-mb=1024", "surge-headroom-mb=128", "--network", "main"]);
+    assert_eq!(mem.command(), "azproxy set memory-mb=1024 surge-headroom-mb=128 --network main");
+    ws.note_network_memory(&net, 1024, 128).expect("note memory");
+    assert_eq!((ws.network(&net).unwrap().memory_mb, ws.network(&net).unwrap().surge_headroom_mb), (Some(1024), Some(128)));
+    assert_eq!(key(ws.plan_network_memory(&c, &net, 8, 0)), "azworkspace-networks-memory-range");
+    assert_eq!(key(ws.plan_network_memory(&c, &net, 512, 512)), "azworkspace-networks-headroom-too-large");
+    ws.set_network_memory(&c, &net, 2048, 256).expect("set network memory");
+    assert_eq!((ws.network(&net).unwrap().memory_mb, ws.network(&net).unwrap().surge_headroom_mb), (Some(2048), Some(256)));
 }

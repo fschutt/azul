@@ -72,6 +72,20 @@ impl Names {
     pub fn proxy_root(&self) -> String {
         self.suffixed(PROXY_ROOT)
     }
+
+    /// The folder that holds per-site SQL relay Unix domain sockets for this instance.
+    /// `PrivateNetwork=yes` remains set on the runner unit: guests talk to databases only
+    /// through the bind-mounted relay socket (`/run/azl/relay.sock`), never over the network.
+    #[must_use]
+    pub fn relay_dir(&self) -> String {
+        format!("/run/{}/relay", self.suffixed("azproxy"))
+    }
+
+    /// The SQL relay Unix domain socket path for `host`.
+    #[must_use]
+    pub fn relay_socket_for(&self, host: &str) -> String {
+        format!("{}/{host}.sock", self.relay_dir())
+    }
 }
 
 fn plain(path: &str) -> bool {
@@ -106,6 +120,8 @@ RuntimeDirectory={runtime_name}
 RuntimeDirectoryMode=0750
 UMask=0027
 # The app has the loopback network and no other: no route out of the machine.
+# Database access goes solely through per-site SQL relay Unix sockets bind-mounted
+# into the guest at /run/azl/relay.sock (AZL_RELAY_SOCKET).
 PrivateNetwork=yes
 NoNewPrivileges=yes
 ProtectSystem=strict

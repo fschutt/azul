@@ -173,6 +173,20 @@ fn with_no_pages_vm_the_tab_says_so_and_still_offers_the_button() {
     assert!(has_id(&dom, "workspace-pagesvm-add"));
 }
 
+#[test]
+fn pages_vms_tab_shows_network_memory_row_and_button_when_a_pages_network_exists() {
+    let _words = crate::l10n::in_english();
+    let (mut model, stage) = world();
+    let limits = azworkspace_core::limits::Limits::default();
+    let c = azworkspace_core::pages::PagesCtx { actor: "anna@example.org", today: 20_833, limits: &limits };
+    if model.networks_of_kind(NetworkKind::Pages).is_empty() {
+        model.add_network(&c, "main", NetworkKind::Pages).expect("main");
+    }
+    let dom = pages_vms(&model, &stage.facts(), &app());
+    assert!(has_id(&dom, "workspace-pagesvm-memory-row-0"));
+    assert!(has_id(&dom, "workspace-pagesvm-memory-0"));
+}
+
 // ---- the share links ----
 
 #[test]

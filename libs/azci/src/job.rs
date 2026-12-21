@@ -332,6 +332,29 @@ pub struct Store {
     pub root: PathBuf,
 }
 
+/// The folder of the store from a variable lookup: `$AZCI_HOME`, else the user's data folder. Pure: creates no folders.
+pub fn store_root_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    let var = |name: &str| get(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(root) = var("AZCI_HOME") {
+        let root = std::path::absolute(root).map_err(|e| format!("AZCI_HOME: {e}"))?;
+        return Ok(root);
+    }
+    if cfg!(windows) {
+        if let Some(data) = var("LOCALAPPDATA").or_else(|| var("APPDATA")) {
+            return Ok(data.join("AzCI"));
+        }
+    }
+    let home = crate::nodehome::home_folder_in(get).ok_or("HOME is not set: set AZCI_HOME")?;
+    let root = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/AzCI")
+    } else {
+        var("XDG_DATA_HOME")
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("azci")
+    };
+    Ok(root)
+}
+
 impl Store {
     /// `$AZCI_HOME`, else the user's data folder, made and checked.
     pub fn open_default() -> Result<Store, String> {
@@ -340,29 +363,7 @@ impl Store {
 
     /// The folder of the store: `$AZCI_HOME`, else the user's data folder.
     pub fn default_root() -> Result<PathBuf, String> {
-        let var = |name: &str| {
-            std::env::var_os(name)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        };
-        if let Some(root) = var("AZCI_HOME") {
-            let root = std::path::absolute(root).map_err(|e| format!("AZCI_HOME: {e}"))?;
-            return Ok(root);
-        }
-        if cfg!(windows) {
-            if let Some(data) = var("LOCALAPPDATA").or_else(|| var("APPDATA")) {
-                return Ok(data.join("AzCI"));
-            }
-        }
-        let home = crate::nodehome::home_folder().ok_or("HOME is not set: set AZCI_HOME")?;
-        let root = if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/AzCI")
-        } else {
-            var("XDG_DATA_HOME")
-                .unwrap_or_else(|| home.join(".local/share"))
-                .join("azci")
-        };
-        Ok(root)
+        store_root_in(&|name| std::env::var(name).ok())
     }
 
     /// The store in a folder: made with mode 0700 when it is missing, and refused when other accounts can write in it.

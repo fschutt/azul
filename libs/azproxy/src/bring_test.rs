@@ -20,11 +20,15 @@ fn site(host: &str, live: Option<(u64, char)>, follows: Option<&str>, mode: &str
         certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 80, ended: false, renewal: acme.then(|| "renews by itself".to_string()), failing: false }),
         problem: None,
         publisher: None,
+        pinned: false,
+        memory_index_bytes: 0,
+        memory_body_bytes: 0,
+        app_cache_bytes: 0,
     }
 }
 
 fn listing(rows: Vec<(&str, Result<Vec<SiteInfo>, String>)>) -> Listing {
-    Listing { proxies: rows.into_iter().map(|(name, sites)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites }).collect() }
+    Listing { proxies: rows.into_iter().map(|(name, sites)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites, memory: None }).collect() }
 }
 
 fn kept(host: &str) -> Option<(PathBuf, String)> {

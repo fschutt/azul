@@ -221,3 +221,41 @@ fn an_address_that_is_not_https_or_not_plain_is_refused_and_no_call_is_made() {
         assert_eq!(stub.asked(), 0);
     }
 }
+
+#[test]
+fn domain_connect_writer_preserves_subdomain_host_and_omits_apex_and_mail() {
+    use crate::{
+        dns_records::{DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec},
+        dns_writer::{DnsWriter, DomainConnectWriter, Handoff, Wanted},
+    };
+    let stub = Stub::new(|_| reply(200, &signed("rsa-sha256")));
+    let signer = HttpSigner::configured(stub.clone(), "").unwrap();
+    let settings = godaddy(TemplateState::Known).settings.unwrap();
+    let writer = DomainConnectWriter { settings: &settings, signer: Some(&signer), state: None, order: SignatureOrder::default() };
+
+    let sub = Wanted::page("example.org", "docs.example.org", &["198.51.100.31".to_string()]);
+    let report = writer.write(&sub).unwrap();
+    let Handoff::OpenLink(sub_url) = report.handoff else { panic!("expected OpenLink") };
+    assert!(sub_url.contains("host=docs&"), "{sub_url}");
+    assert!(sub_url.contains("/services/pages-proxy/apply?"), "{sub_url}");
+
+    let apex = Wanted::page("example.org", "example.org", &["198.51.100.31".to_string(), "198.51.100.32".to_string()]);
+    let report = writer.write(&apex).unwrap();
+    let Handoff::OpenLink(apex_url) = report.handoff else { panic!("expected OpenLink") };
+    assert!(!apex_url.contains("host="), "{apex_url}");
+    assert!(apex_url.contains("/services/pages-proxy-2/apply?"), "{apex_url}");
+
+    let mail = Wanted::mail(&MailSpec {
+        domain: "example.org".to_string(),
+        server_ip: Some("203.0.113.7".to_string()),
+        dkim: vec![
+            DkimKey { selector: "rsa1".to_string(), algorithm: DkimAlgorithm::Rsa, public_key: "RSAKEY".to_string() },
+            DkimKey { selector: "ed1".to_string(), algorithm: DkimAlgorithm::Ed25519, public_key: "EDKEY".to_string() },
+        ],
+        dmarc: DmarcPolicy::None,
+    });
+    let report = writer.write(&mail).unwrap();
+    let Handoff::OpenLink(mail_url) = report.handoff else { panic!("expected OpenLink") };
+    assert!(!mail_url.contains("host="), "{mail_url}");
+    assert!(mail_url.contains("/services/mail-stalwart/apply?"), "{mail_url}");
+}

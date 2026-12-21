@@ -21,10 +21,11 @@ use azworkspace_core::{
     admin_model::{Id, Workspace},
     cloudflare::{Cloudflare, Endpoints},
     connect::{
-        certify, clean_host, find_provider, manual_rows, provider_records, provider_token, register, resolves, zone_token_entry, ConnectBackend, ConnectFix, Connector, Found, Plan, Points, Proof,
-        RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, ZoneFound,
+        certify, clean_host, dc_apply_link, find_provider, manual_rows, provider_records, provider_token, register, resolves, zone_token_entry, ConnectBackend, ConnectFix, Connector, Found, Plan,
+        Points, Proof, RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, ZoneFound,
     },
     dns::DnsLookup,
+    domain_connect::{discover_pages, page_variables, Discovery, PagesDiscovery as DcDiscovery, TemplateState, UrlSigner},
     installs::Program,
     limits::Limits,
     networks::NetworkKind,
@@ -158,6 +159,12 @@ pub(crate) struct ConnectUi {
     pub(crate) page: Option<Id>,
     /// The provider of the host, once it was found.
     pub(crate) found: Option<Found>,
+    /// What Domain Connect discovery found for the host (both Pages templates).
+    pub(crate) dc: Option<DcDiscovery>,
+    /// Whether a Domain Connect URL signer was configured when the host was checked.
+    pub(crate) can_sign: bool,
+    /// The signed Domain Connect approval link generated for the current run.
+    pub(crate) dc_url: Option<String>,
     /// The way the person picked (the found one at first).
     pub(crate) way: Option<Way>,
     pub(crate) target: Option<Target>,
@@ -219,6 +226,10 @@ pub(crate) enum ConnectAct {
     Replace,
     /// Puts the records to type by hand on the clipboard.
     CopyRows,
+    /// Opens the Domain Connect approval link in the browser.
+    OpenDcLink,
+    /// Puts the Domain Connect approval link on the clipboard.
+    CopyDcLink,
     /// The timer: DNS is asked again.
     Poll,
     /// Save under the pasted key of the provider: it goes into the keychain.
@@ -237,7 +248,7 @@ pub(crate) enum ConnectAct {
 pub(crate) enum Work {
     Find { host: String },
     Token { plan: Plan, way: Way, zone: String, token: Option<Secret> },
-    Records { plan: Plan, way: Way, zone: ZoneFound, token: Option<Secret>, keep: bool },
+    Records { plan: Plan, way: Way, zone: ZoneFound, token: Option<Secret>, keep: bool, dc: Option<Discovery> },
     Resolves { plan: Plan, since: u64, now: u64 },
     Registered { serve: Serve, host: String, points: Points },
     Certificate { serve: Serve, plan: Plan, token: Option<Secret> },
@@ -245,7 +256,7 @@ pub(crate) enum Work {
     ImportKey { key: Secret },
 }
 
-/// What a job reaches: the web, DNS, the keychain (none in a sample run), port 80 of the servers, azproxy.
+/// What a job reaches: the web, DNS, the keychain (none in a sample run), port 80 of the servers, azproxy, the signer.
 #[derive(Clone)]
 pub(crate) struct World {
     pub(crate) http: Arc<dyn Transport>,
@@ -253,6 +264,7 @@ pub(crate) struct World {
     pub(crate) keyring: Option<Arc<dyn KeyringStore>>,
     pub(crate) reach: Arc<dyn Reach>,
     pub(crate) backend: Arc<dyn ConnectBackend>,
+    pub(crate) signer: Option<Arc<dyn UrlSigner>>,
     pub(crate) limits: Limits,
 }
 
@@ -266,11 +278,13 @@ pub(crate) struct Job {
 /// What a job found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
-    /// The provider of `host`; `key_saved` when the keychain holds a key of it.
-    Found { host: String, result: Result<Found, Words>, key_saved: bool },
+    /// The provider of `host`; `key_saved` when the keychain holds a key of it; `dc` when Domain Connect discovery ran; `can_sign` when a signer is configured.
+    Found { host: String, result: Result<Found, Words>, key_saved: bool, dc: Option<DcDiscovery>, can_sign: bool },
     /// The zone, and the token when it was read from the keychain.
     Token(Result<(ZoneFound, Option<Secret>), Stop>),
     Records(Result<RecordsDone, Stop>),
+    /// The signed Domain Connect approval link to open in the browser.
+    DcLink(Result<String, Stop>),
     Resolves(Result<Resolved, Stop>),
     Registered(Result<Registration, Stop>),
     Certificate(Result<Proof, Stop>),
@@ -343,8 +357,19 @@ fn token_step(world: &World, plan: &Plan, way: Way, zone: &str, typed: Option<Se
             let api = providers::connect(id, &key, &Site::Production, world.http.as_ref(), &pace, world.limits.clone()).map_err(token_stop)?;
             Ok((provider_token(api.as_ref(), zone)?, None))
         }
-        Way::Manual => Ok((ZoneFound { id: String::new(), name: zone.to_string() }, None)),
+        Way::DomainConnect | Way::Manual => Ok((ZoneFound { id: String::new(), name: zone.to_string() }, None)),
     }
+}
+
+fn dc_link_step(world: &World, plan: &Plan, dc: Option<&Discovery>) -> Result<String, Stop> {
+    let Some(dc) = dc else {
+        return Err(Stop { step: Step::Records, words: Words::new("azworkspace-pageconnect-dc-unavailable"), fix: ConnectFix::TryAgain });
+    };
+    let ips: Vec<String> = plan.addresses.iter().map(ToString::to_string).collect();
+    let (service, _) = page_variables(&ips)
+        .map_err(|_| Stop { step: Step::Records, words: Words::new("azworkspace-pageconnect-dc-addresses"), fix: ConnectFix::TryAgain })?;
+    dc_apply_link(dc, service, &plan.host, &plan.addresses, world.signer.as_deref())
+        .map_err(|words| Stop { step: Step::Records, words, fix: ConnectFix::TryAgain })
 }
 
 fn records_step(world: &World, plan: &Plan, way: Way, zone: &ZoneFound, token: Option<&Secret>, keep: bool) -> Result<RecordsDone, Stop> {
@@ -367,7 +392,7 @@ fn records_step(world: &World, plan: &Plan, way: Way, zone: &ZoneFound, token: O
             let api = providers::connect(id, &key, &Site::Production, world.http.as_ref(), &pace, world.limits.clone()).map_err(token_stop)?;
             provider_records(api.as_ref(), plan, &zone.name)
         }
-        Way::Manual => Ok(RecordsDone::default()),
+        Way::DomainConnect | Way::Manual => Ok(RecordsDone::default()),
     }
 }
 
@@ -381,12 +406,19 @@ pub(crate) fn run(job: Job) -> Answer {
                 Ok(Found { way: Way::Provider(id), .. }) => has_key(world, *id),
                 _ => false,
             };
-            Answer::Found { host, result, key_saved }
+            let dc = if result.is_ok() {
+                discover_pages(world.dns.as_ref(), world.http.as_ref(), &host, &world.limits).ok()
+            } else {
+                None
+            };
+            let can_sign = world.signer.is_some();
+            Answer::Found { host, result, key_saved, dc, can_sign }
         }
         Work::SaveKey { id, key } => Answer::KeySaved(save_key(world, id, &key)),
         Work::ImportKey { key } => Answer::KeyImported(world.backend.import_owner_key(&key)),
         Work::Token { plan, way, zone, token } => Answer::Token(token_step(world, &plan, way, &zone, token)),
-        Work::Records { plan, way, zone, token, keep } => Answer::Records(records_step(world, &plan, way, &zone, token.as_ref(), keep)),
+        Work::Records { plan, way: Way::DomainConnect, dc, .. } => Answer::DcLink(dc_link_step(world, &plan, dc.as_ref())),
+        Work::Records { plan, way, zone, token, keep, .. } => Answer::Records(records_step(world, &plan, way, &zone, token.as_ref(), keep)),
         Work::Resolves { plan, since, now } => Answer::Resolves(resolves(world.dns.as_ref(), &plan, since, now)),
         Work::Registered { serve, host, points } => Answer::Registered(register(world.backend.as_ref(), &serve, &host, &points)),
         Work::Certificate { serve, plan, token } => {
@@ -402,6 +434,8 @@ pub(crate) fn run(job: Job) -> Answer {
 pub(crate) enum Out {
     /// A step goes to a worker; the host gives it its world. `busy` is the key of the words shown while it runs.
     Job { busy: &'static str, work: Work },
+    /// Opens a link in the user's browser.
+    OpenUrl(String),
 }
 
 pub(crate) type Cmd = screen::Cmd<ConnectSheet, Out>;
@@ -460,6 +494,11 @@ pub(crate) fn serve_of(model: &Workspace, target: &Target) -> Option<(Serve, Vec
     }
 }
 
+/// Whether Domain Connect can be offered for the current host (`urlSyncUX` present, at least one template `Known`, and a signer configured).
+pub(crate) fn dc_offered(st: &ConnectUi) -> bool {
+    st.can_sign && st.dc.as_ref().is_some_and(DcDiscovery::offered)
+}
+
 /// The records to type by hand and their text, for the open flow.
 pub(crate) fn manual(st: &ConnectUi) -> Option<(Vec<azworkspace_core::dns_records::ChecklistRow>, String)> {
     let plan = st.plan.as_ref()?;
@@ -500,8 +539,12 @@ fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) 
     st.plan = Some(plan.clone());
     let at = index(step);
     if st.rows[at] == Row::Skipped {
-        // the records by hand: the first step that runs is DNS
-        return run_from(st, f, Step::Resolves, cmds);
+        let next = match step {
+            Step::Token => Step::Records,
+            Step::Records => Step::Resolves,
+            _ => return,
+        };
+        return run_from(st, f, next, cmds);
     }
     for row in st.rows.iter_mut().skip(at) {
         if *row != Row::Skipped {
@@ -516,7 +559,7 @@ fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) 
     let work = match step {
         Step::Token => Work::Token { plan, way, zone: zone_name, token: st.token.clone() },
         Step::Records => match st.zone.clone() {
-            Some(zone) => Work::Records { plan, way, zone, token: st.token.clone(), keep: st.keep },
+            Some(zone) => Work::Records { plan, way, zone, token: st.token.clone(), keep: st.keep, dc: st.dc.as_ref().map(|d| d.discovery.clone()) },
             None => return run_from(st, f, Step::Token, cmds),
         },
         Step::Resolves => {
@@ -560,6 +603,39 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-source-missing"))));
         return;
     }
+    if way == Way::DomainConnect {
+        let Some(dc) = st.dc.as_ref() else {
+            cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-dc-unavailable"))));
+            return;
+        };
+        if !st.can_sign {
+            cmds.push(Cmd::Notice(Some(Words::new("azworkspace-dc-why-no-signer"))));
+            return;
+        }
+        if dc.discovery.settings.as_ref().and_then(|s| s.url_sync_ux.as_deref()).is_none_or(|u| u.trim().is_empty()) {
+            cmds.push(Cmd::Notice(Some(Words::new("azworkspace-dc-why-no-sync"))));
+            return;
+        }
+        let ips: Vec<String> = plan.addresses.iter().map(ToString::to_string).collect();
+        let service = match page_variables(&ips) {
+            Ok((service, _)) => service,
+            Err(_) => {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-dc-addresses"))));
+                return;
+            }
+        };
+        match dc.template_for(service) {
+            TemplateState::Known => {}
+            TemplateState::NotOnboarded => {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-dc-why-no-template"))));
+                return;
+            }
+            TemplateState::NotChecked => {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-dc-why-unchecked"))));
+                return;
+            }
+        }
+    }
     let typed = st.drafts.token.trim();
     if way == Way::Cloudflare && (typed.chars().count() > MAX_TOKEN_CHARS || typed.chars().any(char::is_whitespace)) {
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-cf-token-shape"))));
@@ -571,13 +647,21 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
     st.rows = Default::default();
     st.zone = None;
     st.proof = None;
+    st.dc_url = None;
     st.busy = false;
     st.plan = Some(plan);
     st.serve = Some(serve);
-    if way == Way::Manual {
-        st.rows[index(Step::Token)] = Row::Skipped;
-        st.rows[index(Step::Records)] = Row::Skipped;
-        st.zone = Some(ZoneFound { id: String::new(), name: found.zone.clone() });
+    match way {
+        Way::Manual => {
+            st.rows[index(Step::Token)] = Row::Skipped;
+            st.rows[index(Step::Records)] = Row::Skipped;
+            st.zone = Some(ZoneFound { id: String::new(), name: found.zone.clone() });
+        }
+        Way::DomainConnect => {
+            st.rows[index(Step::Token)] = Row::Skipped;
+            st.zone = Some(ZoneFound { id: String::new(), name: found.zone.clone() });
+        }
+        Way::Cloudflare | Way::Provider(_) => {}
     }
     cmds.push(Cmd::Unfocus);
     cmds.push(Cmd::Open(ConnectSheet::Progress { page }));
@@ -604,6 +688,9 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
             Ok(host) => {
                 st.found = None;
                 st.way = None;
+                st.dc = None;
+                st.can_sign = false;
+                st.dc_url = None;
                 job(st, Work::Find { host }, &mut cmds);
             }
             Err(words) => cmds.push(Cmd::Notice(Some(words))),
@@ -633,6 +720,16 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
         ConnectAct::CopyRows => {
             if let Some((_, text)) = manual(st) {
                 cmds.push(Cmd::Copy(text));
+            }
+        }
+        ConnectAct::OpenDcLink => {
+            if let Some(url) = st.dc_url.clone() {
+                cmds.push(Cmd::Out(Out::OpenUrl(url)));
+            }
+        }
+        ConnectAct::CopyDcLink => {
+            if let Some(url) = st.dc_url.clone() {
+                cmds.push(Cmd::Copy(url));
             }
         }
         ConnectAct::Poll => {
@@ -707,15 +804,19 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
         return cmds;
     }
     match answer {
-        Answer::Found { host, result, key_saved } => {
+        Answer::Found { host, result, key_saved, dc, can_sign } => {
             if clean_host(&st.drafts.host).ok().as_deref() != Some(host.as_str()) {
                 return cmds;
             }
+            st.dc = None;
+            st.can_sign = false;
             match result {
                 Ok(found) => {
                     st.way = Some(found.way);
                     st.found = Some(found);
                     st.key_saved = key_saved;
+                    st.dc = dc;
+                    st.can_sign = can_sign;
                 }
                 Err(words) => cmds.push(Cmd::Notice(Some(words))),
             }
@@ -732,7 +833,16 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
             st.rows[index(Step::Records)] = Row::Done;
             run_from(st, f, Step::Resolves, &mut cmds);
         }
+        Answer::DcLink(Ok(url)) => {
+            st.dc_url = Some(url.clone());
+            st.rows[index(Step::Records)] = Row::Running;
+            cmds.push(Cmd::Out(Out::OpenUrl(url)));
+            run_from(st, f, Step::Resolves, &mut cmds);
+        }
         Answer::Resolves(Ok(Resolved::Done)) => {
+            if st.way() == Some(Way::DomainConnect) && st.rows[index(Step::Records)] == Row::Running {
+                st.rows[index(Step::Records)] = Row::Done;
+            }
             st.rows[index(Step::Resolves)] = Row::Done;
             st.missing.clear();
             run_from(st, f, Step::Registered, &mut cmds);
@@ -772,7 +882,7 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
             }
         }
         Answer::KeyImported(Err(words)) => cmds.push(Cmd::Notice(Some(words))),
-        Answer::Token(Err(stop)) | Answer::Records(Err(stop)) | Answer::Resolves(Err(stop)) | Answer::Registered(Err(stop)) | Answer::Certificate(Err(stop)) => fail(st, stop),
+        Answer::Token(Err(stop)) | Answer::Records(Err(stop)) | Answer::DcLink(Err(stop)) | Answer::Resolves(Err(stop)) | Answer::Registered(Err(stop)) | Answer::Certificate(Err(stop)) => fail(st, stop),
     }
     cmds
 }

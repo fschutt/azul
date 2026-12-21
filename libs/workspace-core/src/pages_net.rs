@@ -90,16 +90,28 @@ pub struct ProxyReport {
     pub previews: u32,
     /// When it said this (seconds since 1970).
     pub at: u64,
+    /// Whether this host is pinned in memory on the proxy.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Resident index bytes reported by the proxy.
+    #[serde(default)]
+    pub memory_index_bytes: u64,
+    /// Resident static body bytes reported by the proxy.
+    #[serde(default)]
+    pub memory_body_bytes: u64,
+    /// Resident dynamic app cache bytes reported by the proxy.
+    #[serde(default)]
+    pub app_cache_bytes: u64,
 }
 
-/// What a machine says about a page, as one value to compare: the live version, the staged ones (sorted), the rollout.
-type State<'a> = (Option<&'a str>, Vec<&'a str>, Option<(&'a str, u8)>);
+/// What a machine says about a page, as one value to compare: the live version, the staged ones (sorted), the rollout, pinned flag.
+type State<'a> = (Option<&'a str>, Vec<&'a str>, Option<(&'a str, u8)>, bool);
 
 impl ProxyReport {
     fn state(&self) -> State<'_> {
         let mut staged: Vec<&str> = self.staged.iter().map(String::as_str).collect();
         staged.sort_unstable();
-        (self.live.as_deref(), staged, self.rollout.as_ref().map(|(label, percent)| (label.as_str(), *percent)))
+        (self.live.as_deref(), staged, self.rollout.as_ref().map(|(label, percent)| (label.as_str(), *percent)), self.pinned)
     }
 }
 
@@ -347,6 +359,60 @@ impl PreviewPlan {
     }
 }
 
+/// Pinning or unpinning a site in memory across a network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinPlan {
+    pub site: SitePlan,
+    pub pinned: bool,
+}
+
+impl PinPlan {
+    /// `azproxy site pin HOST on|off --network NAME`.
+    #[must_use]
+    pub fn command(&self) -> String {
+        self.line().finish()
+    }
+
+    /// The arguments of [`PinPlan::command`].
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        self.line().args()
+    }
+
+    fn line(&self) -> Line {
+        Line::new("azproxy").word("site").word("pin").arg(&self.site.host).word(if self.pinned { "on" } else { "off" }).flag("--network", &self.site.network)
+    }
+}
+
+/// Updating `memory-mb` and `surge-headroom-mb` across a Pages network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryPlan {
+    pub network_id: Id,
+    pub network: String,
+    pub memory_mb: u64,
+    pub surge_headroom_mb: u64,
+}
+
+impl MemoryPlan {
+    /// `azproxy set memory-mb=M surge-headroom-mb=H --network NAME`.
+    #[must_use]
+    pub fn command(&self) -> String {
+        self.line().finish()
+    }
+
+    /// The arguments of [`MemoryPlan::command`].
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        self.line().args()
+    }
+
+    fn line(&self) -> Line {
+        let mem = format!("memory-mb={}", self.memory_mb);
+        let headroom = format!("surge-headroom-mb={}", self.surge_headroom_mb);
+        Line::new("azproxy").word("set").arg(&mem).arg(&headroom).flag("--network", &self.network)
+    }
+}
+
 /// The number of the version `label` of the page; it must be in the list.
 fn known_version(page: &Page, label: &str) -> Outcome<u64> {
     page.versions
@@ -530,6 +596,28 @@ impl Workspace {
         Ok(sites.into_iter().map(|site| PreviewPlan { site, label: label.to_string(), version, minutes }).collect())
     }
 
+    /// Pins or unpins a Proxy page in memory on each network serving it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Workspace::plan_page_sites`].
+    pub fn plan_page_pin(&self, c: &PagesCtx<'_>, id: &str, pinned: bool) -> Outcome<Vec<PinPlan>> {
+        let page = self.page_of(c, id)?;
+        Ok(self.sites_of(page)?.into_iter().map(|site| PinPlan { site, pinned }).collect())
+    }
+
+    /// Updates `memory-mb` and `surge-headroom-mb` on a Pages network.
+    ///
+    /// # Errors
+    ///
+    /// The actor may not; the network is unknown or not a Pages network; bounds or headroom validation fails.
+    pub fn plan_network_memory(&self, c: &PagesCtx<'_>, network_id: &str, memory_mb: u64, surge_headroom_mb: u64) -> Outcome<MemoryPlan> {
+        self.may_change_networks(c)?;
+        let net = self.network(network_id).filter(|n| n.kind == NetworkKind::Pages).ok_or_else(|| Words::new("azworkspace-networks-unknown"))?;
+        crate::networks::validate_network_memory(memory_mb, surge_headroom_mb)?;
+        Ok(MemoryPlan { network_id: net.id.clone(), network: net.name.clone(), memory_mb, surge_headroom_mb })
+    }
+
     // ---- what the machines said ----
 
     /// The machines took the mode: the page holds new versions back (`staged`) or follows the newest.
@@ -542,6 +630,30 @@ impl Workspace {
         if page.follow_newest == staged {
             page.follow_newest = !staged;
             self.pages.rev += 1;
+        }
+        Ok(())
+    }
+
+    /// The machines took a pin change: the page records it.
+    ///
+    /// # Errors
+    ///
+    /// The page is not there (`azworkspace-pages-unknown`).
+    pub fn note_page_pin(&mut self, id: &str, pinned: bool) -> Outcome<()> {
+        self.note_page_pinned(id, pinned)
+    }
+
+    /// The machines of a network took updated memory settings: the network records them.
+    ///
+    /// # Errors
+    ///
+    /// The network is not there (`azworkspace-networks-unknown`).
+    pub fn note_network_memory(&mut self, network_id: &str, memory_mb: u64, surge_headroom_mb: u64) -> Outcome<()> {
+        let net = self.networks.list.iter_mut().find(|n| n.id == network_id).ok_or_else(|| Words::new("azworkspace-networks-unknown"))?;
+        if net.memory_mb != Some(memory_mb) || net.surge_headroom_mb != Some(surge_headroom_mb) {
+            net.memory_mb = Some(memory_mb);
+            net.surge_headroom_mb = Some(surge_headroom_mb);
+            self.networks.rev += 1;
         }
         Ok(())
     }

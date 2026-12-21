@@ -13,7 +13,7 @@ use crate::{
     pattern::{expand, Pattern},
     proxy::valid_host,
     rd::{problem, Known, Rd},
-    sitemeta_run::{self as run, AppCache, Health, LimitRule, Run, APP_CACHE_KEYS, HEALTH_KEYS, LIMIT_KEYS, RUN_KEYS},
+    sitemeta_run::{self as run, AppCache, Health, LimitRule, Relay, Run, APP_CACHE_KEYS, HEALTH_KEYS, LIMIT_KEYS, RELAY_KEYS, RUN_KEYS},
     tomlite::{self, Table, Value},
     zip::Variant,
 };
@@ -227,6 +227,7 @@ pub struct SiteMeta {
     pub run: Option<Run>,
     pub health: Option<Health>,
     pub app_cache: Option<AppCache>,
+    pub relay: Option<Relay>,
     pub deploy: Deploy,
     pub client: Option<Declared>,
     pub generated: Option<Generated>,
@@ -240,7 +241,7 @@ pub struct Options {
     pub program_version: String,
 }
 
-static ROOT_KEYS: [(&str, &str); 19] = [
+static ROOT_KEYS: [(&str, &str); 20] = [
     ("format", "format = 2"),
     ("min_azproxy", "min_azproxy = \"0.2.0\""),
     ("site", "[site]"),
@@ -256,6 +257,7 @@ static ROOT_KEYS: [(&str, &str); 19] = [
     ("run", "[run]"),
     ("health", "[health]"),
     ("app_cache", "[app_cache]"),
+    ("relay", "[relay]"),
     ("deploy", "[deploy]"),
     ("client", "[client.app]"),
     ("build", "[build] (written by azproxy package)"),
@@ -831,6 +833,7 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
     let run = run_table.as_ref().map(run::parse_run).transpose()?;
     let health = root.table_opt("health", &HEALTH_KEYS)?.map(|rd| run::parse_health(&rd)).transpose()?;
     let app_cache = root.table_opt("app_cache", &APP_CACHE_KEYS)?.map(|rd| run::parse_app_cache(&rd)).transpose()?;
+    let relay = root.table_opt("relay", &RELAY_KEYS)?.map(|rd| run::parse_relay(&rd)).transpose()?;
     let deploy = parse_deploy(&root)?;
     let client = parse_client(&root)?;
     let generated = match (options.mode, table.get("files")) {
@@ -838,7 +841,7 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
         (Mode::Built, _) => return Err(problem("sdt-toml-missing", "", 0, "the table [files] is missing: a .sdt file lists the digest of every entry")),
         (Mode::Author, _) => None,
     };
-    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, deploy, client, generated };
+    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, deploy, client, generated };
     check_kind(&meta, &root)?;
     Ok(meta)
 }
@@ -876,6 +879,9 @@ fn check_kind(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
             }
             if kind == Kind::Static && meta.client.is_some() {
                 return Err(refuse("client", "remove it, or set kind = \"client-run\""));
+            }
+            if kind == Kind::Static && meta.relay.is_some() {
+                return Err(refuse("relay", "a static site has no database relay"));
             }
         }
     }

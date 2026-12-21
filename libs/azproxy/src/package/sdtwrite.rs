@@ -252,6 +252,15 @@ return true;
     ))
 }
 
+/// The `[relay]` table appended to `build/sdt.toml` when packaging a site that uses the SQL relay.
+#[must_use]
+pub fn relay_toml(sql: super::SqlMode) -> String {
+    format!(
+        "\n[relay]\nalias = \"main\"\nmode = {}\nrow_cap = 1000\nsecret_name = \"DB_URL\"\nmax_running = 8\nmax_read_queue = 256\nmax_write_queue = 64\ncache_ttl_s = 10\ncache_max_mb = 8\nstmts_per_10s = 200\nconns_per_token = 4\nhandles_cap = 2000\nsession_life_s = 3600\nallow_write = true\n",
+        toml_string(sql.word())
+    )
+}
+
 #[cfg(test)]
 #[path = "sdtwrite_test.rs"]
 mod tests;

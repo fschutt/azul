@@ -214,42 +214,66 @@ pub fn show_command(rest: &[String]) -> Result<u8, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // network remove
 
+/// What [`remove_member`] did: the removed member, the new epoch, and the push result for each remaining member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedMember {
+    pub name: String,
+    pub id: String,
+    pub network: String,
+    pub epoch: u64,
+    pub handed_to: Vec<(String, Result<(), String>)>,
+}
+
+/// Takes a member out of the list using the owner key in `home`, commits the new epoch, and tries to push it to
+/// the remaining members without printing. When only the founder remains, no key is created and no endpoint is bound.
+pub fn remove_member(store: &Store, home: &Home, key: &str) -> Result<RemovedMember, String> {
+    let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key takes a machine out of the list")?;
+    let signed = client::my_list(home)?;
+    let mut list = signed.list.clone();
+    let gone = list.remove(key)?;
+    let committed = devices::commit(home, &owner, &list)?;
+    let relay = settings::load(store).relay;
+    let handed_to = if committed.list.devices.len() > 1 {
+        let identity = keys::load_or_create(home)?;
+        let skip = vec![identity.id_hex(), gone.id.clone()];
+        let remaining = committed.list.devices.iter().any(|d| !skip.contains(&d.id));
+        if remaining {
+            let rt = runtime()?;
+            rt.block_on(async {
+                let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
+                let pushed = client::push_list(&bound.endpoint, home, &committed, &skip).await;
+                bound.endpoint.close().await;
+                Ok::<_, String>(pushed)
+            })?
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    Ok(RemovedMember { name: gone.name, id: gone.id, network: committed.list.name, epoch: committed.list.epoch, handed_to })
+}
+
 /// `azci network remove MACHINE [--json]`: the machine that holds the owner key takes a machine out of the list and hands the new list to the others.
 pub fn remove_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
     let [key] = args.as_slice() else { return Err("usage: azci network remove MACHINE [--json]".to_string()) };
     let home = Home::open()?;
-    let identity = keys::load_or_create(&home)?;
-    let owner = keys::load_owner(&home)?.ok_or("only the machine with the owner key takes a machine out of the list")?;
-    let signed = client::my_list(&home)?;
-    let mut list = signed.list.clone();
-    let gone = list.remove(key)?;
-    let committed = devices::commit(&home, &owner, &list)?;
-    if !json_out {
-        crate::say(&format!(
-            "removed \"{}\" ({}) from {}; the list of members is at epoch {}. The machine is refused from its next connection.",
-            gone.name,
-            id12(&gone.id),
-            committed.list.name,
-            committed.list.epoch
-        ));
-    }
-    let relay = settings::load(store).relay;
-    let rt = runtime()?;
-    let skip = vec![identity.id_hex(), gone.id.clone()];
-    let pushed = rt.block_on(async {
-        let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
-        let pushed = client::push_list(&bound.endpoint, &home, &committed, &skip).await;
-        bound.endpoint.close().await;
-        Ok::<_, String>(pushed)
-    })?;
+    let removed = remove_member(store, &home, key)?;
     if json_out {
-        let handed: Vec<Value> = pushed.iter().map(|(name, outcome)| json!({"name": name, "ok": outcome.is_ok(), "why": outcome.as_ref().err()})).collect();
-        json_line(&json!({"v": 1, "ok": true, "kind": "network", "removed": gone.name, "id": gone.id, "epoch": committed.list.epoch, "handed_to": handed}));
+        let handed: Vec<Value> = removed.handed_to.iter().map(|(name, outcome)| json!({"name": name, "ok": outcome.is_ok(), "why": outcome.as_ref().err()})).collect();
+        json_line(&json!({"v": 1, "ok": true, "kind": "network", "removed": removed.name, "id": removed.id, "epoch": removed.epoch, "handed_to": handed}));
         return Ok(0);
     }
-    for (name, outcome) in pushed {
+    crate::say(&format!(
+        "removed \"{}\" ({}) from {}; the list of members is at epoch {}. The machine is refused from its next connection.",
+        removed.name,
+        id12(&removed.id),
+        removed.network,
+        removed.epoch
+    ));
+    for (name, outcome) in removed.handed_to {
         match outcome {
             Ok(()) => crate::say(&format!("  {name} has the new list")),
             Err(why) => crate::say(&format!("  {name} could not be reached ({why}); it takes the list when it next talks to a machine that has it")),
@@ -365,6 +389,7 @@ fn default_key() -> Result<std::path::PathBuf, String> {
 /// this machine compares the code that the machine prints with the code of the request it holds and accepts. The lines that
 /// the machine printed.
 pub fn bring_over_ssh(_store: &Store, node: &Node) -> Result<Vec<String>, String> {
+    node.check_cli_key()?;
     use std::{
         io::Read,
         process::Stdio,

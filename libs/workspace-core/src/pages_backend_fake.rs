@@ -14,10 +14,10 @@ use std::{
 
 use crate::{
     admin_model::Workspace,
-    networks::{NetworkKind, NetworkSync},
+    networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
     pages::PageMode,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{version_number, DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -45,17 +45,28 @@ struct SiteState {
     previews: Vec<(u64, u64)>,
     bytes: u64,
     changed: u64,
+    pinned: bool,
+    memory_index_bytes: u64,
+    memory_body_bytes: u64,
+    app_cache_bytes: u64,
 }
 
 #[derive(Clone, Debug)]
 struct Machine {
     health: Health,
+    memory_mb: u64,
+    surge_headroom_mb: u64,
     sites: BTreeMap<String, SiteState>,
 }
 
 impl Default for Machine {
     fn default() -> Machine {
-        Machine { health: Health::Up, sites: BTreeMap::new() }
+        Machine {
+            health: Health::Up,
+            memory_mb: DEFAULT_MEMORY_MB,
+            surge_headroom_mb: DEFAULT_SURGE_HEADROOM_MB,
+            sites: BTreeMap::new(),
+        }
     }
 }
 
@@ -113,6 +124,10 @@ impl FakePages {
                         rollout: page.rollout.as_ref().and_then(|r| version_number(&r.version).map(|v| (v, r.percent))),
                         previews: page.previews.iter().filter_map(|p| version_number(&p.version).map(|v| (v, p.until))).collect(),
                         changed: world.now,
+                        pinned: page.pin_in_memory,
+                        memory_index_bytes: 4_096,
+                        memory_body_bytes: if page.pin_in_memory { 40_000 } else { 0 },
+                        app_cache_bytes: 0,
                     };
                     for name in &members {
                         if let Some(machine) = world.machines.get_mut(name) {
@@ -146,6 +161,24 @@ impl FakePages {
     /// Moves the clock of the world.
     pub fn set_now(&self, now: u64) {
         self.world().now = now;
+    }
+
+    /// Sets the simulated memory pool and surge headroom of a machine.
+    pub fn set_machine_memory(&self, proxy: &str, memory_mb: u64, surge_headroom_mb: u64) {
+        let mut world = self.world();
+        let machine = world.machines.entry(proxy.to_string()).or_default();
+        machine.memory_mb = memory_mb;
+        machine.surge_headroom_mb = surge_headroom_mb;
+    }
+
+    /// Sets simulated per-site memory figures on a machine.
+    pub fn set_site_memory(&self, proxy: &str, host: &str, index_bytes: u64, body_bytes: u64, app_cache_bytes: u64) {
+        let mut world = self.world();
+        if let Some(site) = world.machines.entry(proxy.to_string()).or_default().sites.get_mut(host) {
+            site.memory_index_bytes = index_bytes;
+            site.memory_body_bytes = body_bytes;
+            site.app_cache_bytes = app_cache_bytes;
+        }
     }
 
     /// The next call fails with this error.
@@ -183,6 +216,10 @@ fn proxy_site(proxy: &str, health: Health, site: Option<&SiteState>, now: u64) -
         previews: site.previews.iter().copied().filter(|(_, until)| *until > now).collect(),
         bytes: site.bytes,
         changed: site.changed,
+        pinned: site.pinned,
+        memory_index_bytes: site.memory_index_bytes,
+        memory_body_bytes: site.memory_body_bytes,
+        app_cache_bytes: site.app_cache_bytes,
     }
 }
 
@@ -366,6 +403,62 @@ impl PagesBackend for FakePages {
         let host = site.host.clone();
         world.fan_out(&site.network, |machine, _| {
             machine.sites.remove(&host);
+            Ok(())
+        })
+    }
+
+    fn set_pinned(&self, plan: &PinPlan) -> Result<Delivery, PagesError> {
+        let mut world = self.world();
+        world.start(format!("pin {} {} on {}", plan.site.host, if plan.pinned { "on" } else { "off" }, plan.site.network))?;
+        let (host, pinned) = (plan.site.host.clone(), plan.pinned);
+        world.fan_out(&plan.site.network, |machine, now| {
+            let Some(target) = machine.sites.get(&host).cloned() else {
+                return Err(no_site(&host));
+            };
+            if pinned {
+                let budget = machine.memory_mb.saturating_sub(machine.surge_headroom_mb).saturating_mul(1024 * 1024);
+                let other_pinned: u64 = machine
+                    .sites
+                    .iter()
+                    .filter(|(name, s)| name.as_str() != host && s.pinned)
+                    .map(|(_, s)| s.memory_index_bytes.saturating_add(if s.memory_body_bytes > 0 { s.memory_body_bytes } else { s.bytes }))
+                    .sum();
+                let required = target.memory_index_bytes.saturating_add(if target.memory_body_bytes > 0 { target.memory_body_bytes } else { target.bytes });
+                if other_pinned.saturating_add(required) > budget {
+                    return Err(PagesError::Refused(Words::new("azworkspace-pages-backend-pin-budget")));
+                }
+            }
+            if let Some(site) = machine.sites.get_mut(&host) {
+                site.pinned = pinned;
+                if pinned && site.memory_body_bytes == 0 {
+                    site.memory_body_bytes = site.bytes;
+                }
+                site.changed = now;
+            }
+            Ok(())
+        })
+    }
+
+    fn set_memory(&self, plan: &MemoryPlan) -> Result<Delivery, PagesError> {
+        let mut world = self.world();
+        world.start(format!("memory {} {}MB headroom {}MB", plan.network, plan.memory_mb, plan.surge_headroom_mb))?;
+        let (memory_mb, surge_headroom_mb) = (plan.memory_mb, plan.surge_headroom_mb);
+        world.fan_out(&plan.network, |machine, _| {
+            if surge_headroom_mb >= memory_mb {
+                return Err(PagesError::Refused(Words::new("azworkspace-networks-headroom-too-large").arg("memory", memory_mb).arg("headroom", surge_headroom_mb)));
+            }
+            let budget = memory_mb.saturating_sub(surge_headroom_mb).saturating_mul(1024 * 1024);
+            let pinned_used: u64 = machine
+                .sites
+                .values()
+                .filter(|s| s.pinned)
+                .map(|s| s.memory_index_bytes.saturating_add(if s.memory_body_bytes > 0 { s.memory_body_bytes } else { s.bytes }))
+                .sum();
+            if pinned_used > budget {
+                return Err(PagesError::Refused(Words::new("azworkspace-pages-backend-pin-budget")));
+            }
+            machine.memory_mb = memory_mb;
+            machine.surge_headroom_mb = surge_headroom_mb;
             Ok(())
         })
     }

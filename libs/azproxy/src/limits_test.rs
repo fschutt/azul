@@ -265,3 +265,30 @@ fn connections_are_lowered_to_what_the_open_files_carry_and_the_sentence_names_t
     assert!(tiny.cap_by_open_files(10).is_some());
     assert_eq!(tiny.connections, 1, "at least one request is answered");
 }
+
+#[test]
+fn surge_headroom_applies_by_default_from_512_mib_and_never_takes_all_memory() {
+    let defaults = Limits::default();
+    assert_eq!(defaults.surge_headroom_mb, DEFAULT_SURGE_HEADROOM_MB);
+    assert_eq!(defaults.effective_headroom_bytes(), DEFAULT_SURGE_HEADROOM_MB * 1024 * 1024);
+    assert_eq!(defaults.pin_budget_bytes(), (defaults.memory_mb - DEFAULT_SURGE_HEADROOM_MB) * 1024 * 1024);
+    // Below 512 MiB, the default headroom yields 0 so small proxies remain valid.
+    let mut small = Limits::default();
+    small.set_all(&["memory-mb=64", "sites=4"]).unwrap();
+    assert_eq!(small.effective_headroom_bytes(), 0);
+    assert_eq!(small.pin_budget_bytes(), 64 * 1024 * 1024);
+    // Explicit headroom must be strictly less than memory-mb.
+    let mut bad = Limits::default();
+    let error = bad.set_all(&["memory-mb=512", "surge-headroom-mb=512"]).unwrap_err();
+    assert_eq!(error.exit, 64);
+    assert!(error.message.contains("surge-headroom-mb") && error.message.contains("memory-mb"), "{}", error.message);
+    let mut explicit_small = Limits::default();
+    let error = explicit_small.set_all(&["memory-mb=64", "surge-headroom-mb=64"]).unwrap_err();
+    assert_eq!(error.exit, 64);
+    assert!(error.message.contains("surge-headroom-mb"), "{}", error.message);
+    // Explicit smaller headroom works below 512 MiB.
+    let mut ok_small = Limits::default();
+    ok_small.set_all(&["memory-mb=64", "surge-headroom-mb=16"]).unwrap();
+    assert_eq!(ok_small.effective_headroom_bytes(), 16 * 1024 * 1024);
+    assert_eq!(ok_small.pin_budget_bytes(), 48 * 1024 * 1024);
+}

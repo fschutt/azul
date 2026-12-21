@@ -616,6 +616,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::CloseSheet => {
+            crate::ws_host_databases::closed(ws);
             ws.close_sheet();
             ws.drafts.server_role = None;
         }

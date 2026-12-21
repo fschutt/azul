@@ -118,7 +118,7 @@ impl Runner {
         };
         if let Some(existing) = site.versions.get(&plan.version) {
             if running(existing) || existing.state() == State::Draining {
-                if existing.plan.dir != plan.dir {
+                if existing.plan.dir != plan.dir || existing.plan.relay_socket != plan.relay_socket {
                     return Err(ApiError::new(409, format!("version {} of {} runs from {} and the call names {}: a version number names one set of files", plan.version, plan.site, existing.plan.dir.display(), plan.dir.display())));
                 }
                 if plan.mode == Mode::Live {
@@ -304,15 +304,21 @@ impl Runner {
                         .collect()
                 })
                 .unwrap_or_default();
-            list.insert(
-                name.clone(),
-                json!({
-                    "live": site.live,
-                    "versions": versions,
-                    "folders": folders,
-                    "gate": { "places": site.shared.gate.total(), "free": site.shared.gate.free(), "waiting": site.shared.gate.waiting() },
-                }),
-            );
+            let relay_socket = site
+                .live
+                .and_then(|number| site.versions.get(&number))
+                .and_then(|instance| instance.plan.relay_socket.as_ref())
+                .map(|path| path.display().to_string());
+            let mut site_json = json!({
+                "live": site.live,
+                "versions": versions,
+                "folders": folders,
+                "gate": { "places": site.shared.gate.total(), "free": site.shared.gate.free(), "waiting": site.shared.gate.waiting() },
+            });
+            if let Some(socket) = relay_socket {
+                site_json["relay_socket"] = json!(socket);
+            }
+            list.insert(name.clone(), site_json);
         }
         Ok(json!({
             "program": "azrun",

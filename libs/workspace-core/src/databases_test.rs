@@ -151,7 +151,14 @@ fn a_workspace_without_databases_saves_no_section_and_an_old_file_reads() {
 fn a_loaded_list_loses_repeats_passwords_and_what_is_over_the_cap() {
     let limits = Limits { databases: 2, ..Limits::default() };
     let mut ws = sample();
-    let entry = |id: &str, name: &str, address: &str| Database { id: id.to_string(), name: name.to_string(), engine: Engine::Postgres, address: address.to_string() };
+    let entry = |id: &str, name: &str, address: &str| Database {
+        id: id.to_string(),
+        name: name.to_string(),
+        engine: Engine::Postgres,
+        address: address.to_string(),
+        secret_name: None,
+        bindings: Vec::new(),
+    };
     ws.databases.list = vec![
         entry("db-0", "shop", "postgres://db.example.net/shop"),
         entry("db-0", "shop again", "postgres://db.example.net/shop2"),
@@ -165,4 +172,129 @@ fn a_loaded_list_loses_repeats_passwords_and_what_is_over_the_cap() {
     let kept: Vec<&str> = ws.databases.list.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(kept, ["shop", "notes"]);
     assert_eq!(ws.heal_databases(&limits), 0);
+}
+
+#[test]
+fn secret_names_aliases_and_hosts_are_validated() {
+    assert!(valid_secret_name("SHOP_DB_PASS"));
+    assert!(valid_secret_name("shop-db.pass1"));
+    assert!(!valid_secret_name(""));
+    assert!(!valid_secret_name("-flag"));
+    assert!(!valid_secret_name("has space"));
+    assert!(!valid_secret_name("a/b"));
+    assert!(!valid_secret_name(&"a".repeat(SECRET_NAME_MAX + 1)));
+
+    assert!(valid_alias("main"));
+    assert!(valid_alias("wp_ro-1"));
+    assert!(!valid_alias(""));
+    assert!(!valid_alias("-main"));
+    assert!(!valid_alias("a.b"));
+    assert!(!valid_alias(&"a".repeat(ALIAS_MAX + 1)));
+
+    assert!(valid_site_host("wp.azlin.io"));
+    assert!(valid_site_host("app-1.example.com"));
+    assert!(!valid_site_host(""));
+    assert!(!valid_site_host("localhost"));
+    assert!(!valid_site_host("-bad.example.com"));
+    assert!(!valid_site_host("bad-.example.com"));
+    assert!(!valid_site_host("https://wp.azlin.io"));
+}
+
+#[test]
+fn a_database_stores_only_a_secret_name_and_bindings_are_managed_and_cleaned_up() {
+    let limits = Limits::default();
+    let mut ws = sample();
+    let (owner, member) = people(&ws);
+    let added = ws
+        .add_database_with_secret(&ctx(&owner, &limits), "shop", "postgres://db.example.net/shop", Some("SHOP_DB_PASS"))
+        .expect("added");
+    assert_eq!(ws.database(&added.id).and_then(|d| d.secret_name.as_deref()), Some("SHOP_DB_PASS"));
+
+    assert_eq!(
+        key(ws.add_database_with_secret(&ctx(&owner, &limits), "bad", "postgres://db.example.net/bad", Some("--flag"))),
+        "azworkspace-databases-secret-name-invalid"
+    );
+    assert_eq!(key(ws.bind_site(&ctx(&member, &limits), &added.id, "wp.azlin.io", "main", DbAccess::ReadOnly)), "azworkspace-databases-not-allowed");
+    assert_eq!(key(ws.bind_site(&ctx(&owner, &limits), &added.id, "localhost", "main", DbAccess::ReadOnly)), "azworkspace-databases-bind-host-invalid");
+    assert_eq!(key(ws.bind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "-bad", DbAccess::ReadOnly)), "azworkspace-databases-alias-invalid");
+
+    let bound = ws.bind_site(&ctx(&owner, &limits), &added.id, "WP.Azlin.io", "main", DbAccess::ReadWrite).expect("bound");
+    assert_eq!(bound, SiteBinding { host: "wp.azlin.io".to_string(), alias: "main".to_string(), access: DbAccess::ReadWrite });
+    assert_eq!(key(ws.bind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "MAIN", DbAccess::ReadOnly)), "azworkspace-databases-bind-exists");
+
+    let second = ws.add_database(&ctx(&owner, &limits), "analytics", "libsql://an.example.net").expect("second");
+    assert_eq!(key(ws.bind_site(&ctx(&owner, &limits), &second.id, "wp.azlin.io", "main", DbAccess::ReadOnly)), "azworkspace-databases-bind-exists");
+
+    ws.set_database_secret_name(&ctx(&owner, &limits), &second.id, Some("AN_TOKEN")).expect("set");
+    assert_eq!(ws.database(&second.id).and_then(|d| d.secret_name.as_deref()), Some("AN_TOKEN"));
+
+    let saved = serde_json::to_value(&ws).expect("json");
+    let roundtrip: Workspace = serde_json::from_value(saved).expect("read");
+    assert_eq!(roundtrip.databases, ws.databases);
+
+    let removed_binding = ws.unbind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "main").expect("unbound");
+    assert_eq!(removed_binding.alias, "main");
+    assert!(ws.database(&added.id).is_some_and(|d| d.bindings.is_empty()));
+
+    ws.bind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "main", DbAccess::ReadOnly).expect("rebound");
+    let removed_db = ws.remove_database(&ctx(&owner, &limits), &added.id).expect("removed");
+    assert_eq!(removed_db.bindings.len(), 1);
+    assert!(ws.database(&added.id).is_none());
+}
+
+#[test]
+fn old_database_json_without_secret_name_or_bindings_reads_and_heal_cleans_bad_entries() {
+    let old = serde_json::json!({
+        "id": "db-0",
+        "name": "legacy",
+        "engine": "Postgres",
+        "address": "postgres://db.example.net/legacy"
+    });
+    let parsed: Database = serde_json::from_value(old).expect("old database");
+    assert_eq!(parsed.secret_name, None);
+    assert!(parsed.bindings.is_empty());
+    let serialized = serde_json::to_value(&parsed).expect("json");
+    assert!(serialized.get("secret_name").is_none());
+    assert!(serialized.get("bindings").is_none());
+
+    let limits = Limits::default();
+    let mut ws = sample();
+    ws.databases.list = vec![
+        Database {
+            id: "db-0".to_string(),
+            name: "shop".to_string(),
+            engine: Engine::Postgres,
+            address: "postgres://db.example.net/shop".to_string(),
+            secret_name: Some("--bad".to_string()),
+            bindings: vec![
+                SiteBinding { host: "wp.azlin.io".to_string(), alias: "main".to_string(), access: DbAccess::ReadOnly },
+                SiteBinding { host: "wp.azlin.io".to_string(), alias: "MAIN".to_string(), access: DbAccess::ReadWrite },
+                SiteBinding { host: "bad".to_string(), alias: "x".to_string(), access: DbAccess::ReadOnly },
+            ],
+        },
+        Database {
+            id: "db-1".to_string(),
+            name: "other".to_string(),
+            engine: Engine::MySql,
+            address: "mysql://db.example.net/other".to_string(),
+            secret_name: Some("VALID_KEY".to_string()),
+            bindings: vec![
+                SiteBinding { host: "wp.azlin.io".to_string(), alias: "main".to_string(), access: DbAccess::ReadOnly },
+            ],
+        },
+    ];
+    assert_eq!(ws.heal_databases(&limits), 0);
+    assert_eq!(ws.databases.list[0].secret_name, None);
+    assert_eq!(ws.databases.list[0].bindings.len(), 1);
+    assert_eq!(ws.databases.list[1].secret_name.as_deref(), Some("VALID_KEY"));
+    assert!(ws.databases.list[1].bindings.is_empty());
+}
+
+#[test]
+fn engine_and_access_cli_names_match_azproxy_contract() {
+    assert_eq!((Engine::Postgres.cli_name(), Engine::MySql.cli_name(), Engine::LibSql.cli_name()), ("postgres", "mysql", "libsql"));
+    assert_eq!((DbAccess::ReadOnly.cli_name(), DbAccess::ReadWrite.cli_name()), ("ro", "rw"));
+    assert_eq!(DbAccess::parse_cli("RO"), Some(DbAccess::ReadOnly));
+    assert_eq!(DbAccess::parse_cli("rw"), Some(DbAccess::ReadWrite));
+    assert_eq!(DbAccess::parse_cli("admin"), None);
 }

@@ -1,0 +1,533 @@
+use std::{
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use azul_crypto::vectors::encode_hex;
+use azworkspace_core::{
+    ssh::{HostKey, Output, SshTransport, Target},
+    words::Outcome as WordsOutcome,
+};
+
+use super::*;
+use crate::{
+    cache_trust::Signing,
+    scratch::Scratch,
+    update::{Outcome as UpdateOutcome, Program},
+};
+
+const FP: &str = "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU";
+const HOST_LINE: &str = "203.0.113.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKRXV5SCpECPszp/IH5lbzyilMVsbssgYt9YU48KgmmD";
+
+fn scratch(name: &str) -> Scratch {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/azci-install-tests")
+        .join(format!("{name}-{}-{}", std::process::id(), clock::now_ns()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    Scratch::new(dir)
+}
+
+fn elf_x86_64() -> Vec<u8> {
+    let mut bytes = vec![0u8; 64];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[18..20].copy_from_slice(&0x3eu16.to_le_bytes());
+    bytes.extend_from_slice(b"azci-x86_64-test-binary");
+    bytes
+}
+
+fn elf_aarch64() -> Vec<u8> {
+    let mut bytes = elf_x86_64();
+    bytes[18..20].copy_from_slice(&0xb7u16.to_le_bytes());
+    bytes
+}
+
+fn write_signed_binary(dir: &Path, name: &str, bytes: &[u8], signer: &Signing) -> (PathBuf, Program) {
+    let file = dir.join(name);
+    fs::write(&file, bytes).unwrap();
+    let program = Program::read(&file, &replicate::sha384_of).unwrap();
+    let text = update_record::text_of(&program);
+    let sig = cache_trust::seal_pool_list(signer.signing_keys(), text.as_bytes()).unwrap();
+    let (record_file, sig_file) = update_record::files_of(&file);
+    fs::write(record_file, text).unwrap();
+    fs::write(sig_file, sig).unwrap();
+    (file, program)
+}
+
+fn key_hex(signer: &Signing) -> String {
+    encode_hex(&signer.verify_keys().to_bytes())
+}
+
+fn host_key(fp: &str) -> HostKey {
+    HostKey { line: HOST_LINE.to_string(), algorithm: "ssh-ed25519".to_string(), fingerprint: fp.to_string() }
+}
+
+fn ok(stdout: impl Into<String>) -> Output {
+    Output { code: 0, stdout: stdout.into(), stderr: String::new(), truncated: false, kex: None }
+}
+
+fn fail(code: i32, stderr: impl Into<String>) -> Output {
+    Output { code, stdout: String::new(), stderr: stderr.into(), truncated: false, kex: None }
+}
+
+#[derive(Default)]
+struct State {
+    runs: Vec<String>,
+    copies: Vec<(PathBuf, String)>,
+    targets: Vec<Target>,
+    answers: VecDeque<WordsOutcome<Output>>,
+    copy_result: Option<WordsOutcome<()>>,
+    scan_result: Option<WordsOutcome<HostKey>>,
+}
+
+struct ScriptedSsh {
+    state: Arc<Mutex<State>>,
+}
+
+impl ScriptedSsh {
+    fn new(answers: Vec<WordsOutcome<Output>>) -> (ScriptedSsh, Arc<Mutex<State>>) {
+        let state = Arc::new(Mutex::new(State {
+            answers: answers.into(),
+            scan_result: Some(Ok(host_key(FP))),
+            ..State::default()
+        }));
+        (ScriptedSsh { state: Arc::clone(&state) }, state)
+    }
+
+    fn with_scan(scan: WordsOutcome<HostKey>) -> (ScriptedSsh, Arc<Mutex<State>>) {
+        let state = Arc::new(Mutex::new(State { scan_result: Some(scan), ..State::default() }));
+        (ScriptedSsh { state: Arc::clone(&state) }, state)
+    }
+}
+
+impl SshTransport for ScriptedSsh {
+    fn scan_host_key(&self, _host: &str, _port: u16) -> WordsOutcome<HostKey> {
+        self.state.lock().unwrap().scan_result.clone().unwrap_or_else(|| Ok(host_key(FP)))
+    }
+
+    fn run(&self, target: &Target, script: &str, _timeout: Duration) -> WordsOutcome<Output> {
+        let mut st = self.state.lock().unwrap();
+        st.targets.push(target.clone());
+        st.runs.push(script.to_string());
+        st.answers.pop_front().unwrap_or_else(|| panic!("unexpected ssh.run: {script}"))
+    }
+
+    fn copy_file(&self, target: &Target, local: &Path, remote: &str, _timeout: Duration) -> WordsOutcome<()> {
+        let mut st = self.state.lock().unwrap();
+        st.targets.push(target.clone());
+        st.copies.push((local.to_path_buf(), remote.to_string()));
+        st.copy_result.clone().unwrap_or(Ok(()))
+    }
+}
+
+#[test]
+fn host_key_mismatch_and_unconfirmed_stop_before_step_one() {
+    let dir = scratch("host-key-mismatch");
+    let store_root = dir.join("store");
+    let release = Signing::generate().unwrap();
+    let (bin, _) = write_signed_binary(&dir, "azci-x86_64-unknown-linux-musl", &elf_x86_64(), &release);
+    let (ssh, state) = ScriptedSsh::with_scan(Ok(host_key(FP)));
+    let args = InstallArgs {
+        ssh: "root@203.0.113.12".to_string(),
+        key: PathBuf::from("store:deploy-0011"),
+        name: Some("runner1".to_string()),
+        binary: Some(bin.clone()),
+        host_key: Some("SHA256:other".to_string()),
+        allow_classical_kex: false,
+        release_key: Some(key_hex(&release)),
+    };
+    let mut steps = Vec::new();
+    let err = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |e| {
+        if let Event::Step { step, .. } = e {
+            steps.push(*step);
+        }
+    })
+    .unwrap_err();
+    assert!(err.code.starts_with("host-key"), "{err:?}");
+    assert_eq!(err.exit, EXIT_DENIED);
+    assert!(steps.is_empty(), "{steps:?}");
+    assert!(state.lock().unwrap().runs.is_empty());
+
+    // ask returning false when host_key is None
+    let args_ask = InstallArgs { host_key: None, ..args.clone() };
+    let err = run_in_process(&ssh, &store_root, &args_ask, None, &mut |_| false, &mut |e| {
+        if let Event::Step { step, .. } = e {
+            steps.push(*step);
+        }
+    })
+    .unwrap_err();
+    assert_eq!(err.code, "host-key-unconfirmed");
+    assert!(steps.is_empty());
+
+    // pre-pinned different key in known_hosts also refuses before step 1
+    fs::create_dir_all(&store_root).unwrap();
+    ssh::pin(&store_root.join("known_hosts"), &host_key(FP)).unwrap();
+    let err = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |e| {
+        if let Event::Step { step, .. } = e {
+            steps.push(*step);
+        }
+    })
+    .unwrap_err();
+    assert_eq!(err.code, "host-key-mismatch");
+    assert!(steps.is_empty());
+}
+
+#[test]
+fn unreachable_server_returns_exit_75_before_step_one() {
+    let dir = scratch("unreachable");
+    let store_root = dir.join("store");
+    let (ssh, _) = ScriptedSsh::with_scan(Err(Words::new("azworkspace-ssh-unreachable").arg("host", "203.0.113.12")));
+    let args = InstallArgs {
+        ssh: "root@203.0.113.12".to_string(),
+        key: PathBuf::from("store:deploy-0011"),
+        host_key: Some(FP.to_string()),
+        ..InstallArgs::default()
+    };
+    let mut steps = Vec::new();
+    let err = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |e| {
+        if let Event::Step { step, .. } = e {
+            steps.push(*step);
+        }
+    })
+    .unwrap_err();
+    assert_eq!(err.exit, EXIT_TRY_LATER);
+    assert_eq!(err.code, "ssh-unreachable");
+    assert!(steps.is_empty());
+}
+
+#[test]
+fn store_key_validation_round_trip_and_cli_refusal() {
+    let node = Node {
+        name: "runner1".to_string(),
+        login: "root@203.0.113.12".to_string(),
+        port: 2222,
+        key: PathBuf::from("store:deploy-0011"),
+        control: None,
+        kex: Default::default(),
+    };
+    let text = node.to_text();
+    assert!(text.contains("key=store:deploy-0011\n"), "{text}");
+    assert_eq!(Node::parse("runner1", &text), Some(node.clone()));
+    assert_eq!(Node::parse("runner1", "login=root@203.0.113.12\nport=22\nkey=store:\n"), None);
+    assert_eq!(Node::parse("runner1", "login=root@203.0.113.12\nport=22\nkey=store:../bad\n"), None);
+
+    // CLI helpers refuse store: nodes cleanly.
+    assert!(node::forward(&node, &["status".to_string()]).unwrap_err().contains("key store"));
+    assert!(node::facts(&node).is_none());
+    assert!(node::health(&node).is_none());
+
+    let dir = scratch("bad-store-key");
+    let (ssh, _) = ScriptedSsh::with_scan(Ok(host_key(FP)));
+    let bad = InstallArgs {
+        ssh: "root@203.0.113.12".to_string(),
+        key: PathBuf::from("store:../escape"),
+        host_key: Some(FP.to_string()),
+        ..InstallArgs::default()
+    };
+    let err = run_in_process(&ssh, &dir.join("store"), &bad, None, &mut |_| true, &mut |_| {}).unwrap_err();
+    assert_eq!(err.exit, EXIT_USAGE);
+}
+
+#[test]
+fn wrong_release_signature_and_missing_key_are_refused() {
+    let dir = scratch("wrong-sig");
+    let store_root = dir.join("store");
+    let real = Signing::generate().unwrap();
+    let other = Signing::generate().unwrap();
+    let (bin, _) = write_signed_binary(&dir, "azci-x86_64-unknown-linux-musl", &elf_x86_64(), &other);
+    let (ssh, _) = ScriptedSsh::new(vec![Ok(ok("Linux x86_64\n"))]);
+    let args = InstallArgs {
+        ssh: "root@203.0.113.12".to_string(),
+        key: PathBuf::from("store:deploy-0011"),
+        binary: Some(bin),
+        host_key: Some(FP.to_string()),
+        release_key: Some(key_hex(&real)),
+        ..InstallArgs::default()
+    };
+    let err = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
+    assert_eq!(err.code, "release-record");
+    assert_eq!(err.exit, EXIT_REFUSED);
+}
+
+#[test]
+fn wrong_os_or_arch_is_refused() {
+    let dir = scratch("wrong-arch");
+    let store_root = dir.join("store");
+    let release = Signing::generate().unwrap();
+    let (bin, _) = write_signed_binary(&dir, "azci-aarch64-unknown-linux-musl", &elf_aarch64(), &release);
+
+    // Unsupported OS
+    let (ssh, _) = ScriptedSsh::new(vec![Ok(ok("FreeBSD x86_64\n"))]);
+    let args = InstallArgs {
+        ssh: "root@203.0.113.12".to_string(),
+        key: PathBuf::from("store:deploy-0011"),
+        binary: Some(bin.clone()),
+        host_key: Some(FP.to_string()),
+        release_key: Some(key_hex(&release)),
+        ..InstallArgs::default()
+    };
+    assert_eq!(run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err().code, "unsupported-machine");
+
+    // Wrong CPU binary
+    let (ssh, _) = ScriptedSsh::new(vec![Ok(ok("Linux x86_64\n"))]);
+    assert_eq!(run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err().code, "wrong-cpu");
+}
+
+#[test]
+fn happy_path_four_steps_wasmer_present_and_setup_fallback() {
+    let dir = scratch("happy");
+    let store_root = dir.join("store");
+    let release = Signing::generate().unwrap();
+    let (bin, _) = write_signed_binary(&dir, "azci-x86_64-unknown-linux-musl", &elf_x86_64(), &release);
+    let facts = "azci=0.1.0+g0123456789ab\ntarget=x86_64-unknown-linux-musl\nos=linux\narch=x86_64\nproto=3\nkvm=yes\n";
+    let (ssh, state) = ScriptedSsh::new(vec![
+        Ok(ok("Linux x86_64\n")),
+        Ok(ok("")), // mkdir stage
+        Ok(ok("AZ-STATE=changed\n")),
+        Ok(ok("yes\n")), // __has-wasmer
+        Ok(ok("hello from AzCI\n")), // smoke
+        Ok(ok(facts)), // __facts
+    ]);
+    let args = InstallArgs {
+        ssh: "root@203.0.113.12:2222".to_string(),
+        key: PathBuf::from("store:deploy-0011"),
+        name: Some("box1".to_string()),
+        binary: Some(bin.clone()),
+        host_key: Some(FP.to_string()),
+        allow_classical_kex: false,
+        release_key: Some(key_hex(&release)),
+    };
+    let mut steps = Vec::new();
+    let installed = run_in_process(&ssh, &store_root, &args, None, &mut |seen| seen.fingerprint == FP, &mut |e| {
+        if let Event::Step { step, .. } = e {
+            steps.push(*step);
+        }
+    })
+    .unwrap();
+    assert_eq!(steps, vec![1, 2, 3, 4]);
+    assert_eq!(installed.name, "box1");
+    assert_eq!(installed.login, "root@203.0.113.12");
+    assert_eq!(installed.ssh_port, 2222);
+    assert_eq!(installed.version, "azci 0.1.0+g0123456789ab");
+    assert!(installed.changed);
+    assert!(installed.join_error.is_some());
+
+    let st = state.lock().unwrap();
+    assert_eq!(st.copies.len(), 1);
+    assert_eq!(st.copies[0].0, bin);
+    assert!(st.copies[0].1.starts_with("/tmp/azlin-stage.azci-") && st.copies[0].1.ends_with("/azci"), "{:?}", st.copies[0].1);
+    assert!(!st.runs.iter().any(|r| r.contains("__setup")), "wasmer already present");
+    assert!(st.runs.iter().any(|r| r.contains("tar -C \"$SMOKE\"")), "smoke uses remote tar");
+    drop(st);
+
+    let saved = fs::read_to_string(store_root.join("nodes/box1")).unwrap();
+    let parsed = Node::parse("box1", &saved).unwrap();
+    assert_eq!(parsed.key, PathBuf::from("store:deploy-0011"));
+    assert_eq!(parsed.port, 2222);
+    assert!(store_root.join("known_hosts").is_file());
+    let seen = update::load_seen(&Store { root: store_root.clone() }).unwrap();
+    assert_eq!(seen.get("box1").unwrap().reported.azci, "0.1.0+g0123456789ab");
+
+    // Second run with Wasmer missing calls __setup.
+    let (ssh2, state2) = ScriptedSsh::new(vec![
+        Ok(ok("Linux x86_64\n")),
+        Ok(ok("")), // mkdir stage
+        Ok(ok("AZ-STATE=unchanged\n")),
+        Ok(ok("")), // __has-wasmer -> missing
+        Ok(ok("Wasmer ready\n")), // __setup
+        Ok(ok("hello from AzCI\n")), // smoke
+        Ok(ok(facts)), // __facts
+    ]);
+    let installed2 = run_in_process(&ssh2, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap();
+    assert!(!installed2.changed);
+    assert!(state2.lock().unwrap().runs.iter().any(|r| r.contains("__setup")));
+}
+
+#[test]
+fn tampered_local_wasmer_blob_is_not_staged() {
+    let dir = scratch("tampered-wasmer");
+    let store_root = dir.join("store");
+    let digest = pinned_wasmer_digest("x86_64-unknown-linux-gnu").expect("linux x86_64 pin in tools.json");
+    let blobs = store_root.join("tools/blobs");
+    fs::create_dir_all(&blobs).unwrap();
+    fs::write(blobs.join(digest.replace(':', "-")), b"tampered").unwrap();
+    assert!(local_pinned_wasmer(&store_root, "linux", "x86_64").is_none());
+}
+
+#[test]
+fn transport_fleet_covers_current_updated_busy_bad_sha_and_smoke_rollback() {
+    let dir = scratch("fleet");
+    let store_root = dir.join("store");
+    fs::create_dir_all(store_root.join("nodes")).unwrap();
+    let node_text = "login=root@203.0.113.12\nport=22\nkey=store:deploy-0011\n";
+    fs::write(store_root.join("nodes/box1"), node_text).unwrap();
+    let store = Store { root: store_root.clone() };
+    let known_hosts = store_root.join("known_hosts");
+    let release = Signing::generate().unwrap();
+    let (_, program) = write_signed_binary(&dir, "azci-x86_64-unknown-linux-musl", &elf_x86_64(), &release);
+    let facts = "azci=0.1.0+g000000000001\ntarget=x86_64-unknown-linux-musl\nos=linux\narch=x86_64\nproto=3\n";
+    let facts_after = "azci=0.1.0+g000000000002\ntarget=x86_64-unknown-linux-musl\ncpu=x86-64-v3\nos=linux\narch=x86_64\nproto=3\n";
+    let other_sha = "11".repeat(48);
+
+    let programs = |_os: &str, _arch: &str| Ok(program.clone());
+
+    // 1. Current
+    let (ssh, _) = ScriptedSsh::new(vec![
+        Ok(ok(facts)),
+        Ok(ok("0\n")),
+        Ok(ok(format!("{}  azci\n", program.sha384))),
+    ]);
+    let fleet = TransportFleet::new(&ssh, &store, known_hosts.clone());
+    assert!(matches!(update::update_node(&fleet, "box1", &programs, false), UpdateOutcome::Current(_)));
+
+    // 2. Updated
+    let (ssh, state) = ScriptedSsh::new(vec![
+        Ok(ok(facts)),
+        Ok(ok("0\n")),
+        Ok(ok(format!("{other_sha}  azci\n"))),
+        Ok(ok("")), // mkdir stage
+        Ok(ok(format!("{}  azci.new\n", program.sha384))),
+        Ok(ok("0\n")), // running again
+        Ok(ok("")), // store_check
+        Ok(ok("")), // swap
+        Ok(ok(format!("{}  azci\n", program.sha384))),
+        Ok(ok("hello from AzCI\n")), // smoke
+        Ok(ok(facts_after)),
+    ]);
+    let fleet = TransportFleet::new(&ssh, &store, known_hosts.clone());
+    assert!(matches!(update::update_node(&fleet, "box1", &programs, false), UpdateOutcome::Updated(_)));
+    assert_eq!(state.lock().unwrap().copies.len(), 1);
+
+    // 3. Busy
+    let (ssh, _) = ScriptedSsh::new(vec![Ok(ok(facts)), Ok(ok("2\n"))]);
+    let fleet = TransportFleet::new(&ssh, &store, known_hosts.clone());
+    assert!(matches!(update::update_node(&fleet, "box1", &programs, false), UpdateOutcome::Refused(_)));
+
+    // 4. Bad sha384
+    let (ssh, state) = ScriptedSsh::new(vec![
+        Ok(ok(facts)),
+        Ok(ok("0\n")),
+        Ok(ok(format!("{other_sha}  azci\n"))),
+        Ok(ok("")), // mkdir stage
+        Ok(ok(format!("{other_sha}  azci.new\n"))), // mismatch
+        Ok(ok("")), // discard
+    ]);
+    let fleet = TransportFleet::new(&ssh, &store, known_hosts.clone());
+    let outcome = update::update_node(&fleet, "box1", &programs, false);
+    assert!(matches!(outcome, UpdateOutcome::Failed(ref msg) if msg.contains("sha384")), "{outcome:?}");
+    assert!(state.lock().unwrap().runs.iter().any(|r| r.contains("rm -f")));
+
+    // 5. Smoke rollback
+    let (ssh, state) = ScriptedSsh::new(vec![
+        Ok(ok(facts)),
+        Ok(ok("0\n")),
+        Ok(ok(format!("{other_sha}  azci\n"))),
+        Ok(ok("")), // mkdir stage
+        Ok(ok(format!("{}  azci.new\n", program.sha384))),
+        Ok(ok("0\n")), // running again
+        Ok(ok("")), // store_check
+        Ok(ok("")), // swap
+        Ok(ok(format!("{}  azci\n", program.sha384))),
+        Ok(fail(1, "boom")), // smoke fails
+        Ok(ok("")), // restore
+    ]);
+    let fleet = TransportFleet::new(&ssh, &store, known_hosts);
+    let outcome = update::update_node(&fleet, "box1", &programs, false);
+    assert!(matches!(outcome, UpdateOutcome::Failed(ref msg) if msg.contains("old program is back")), "{outcome:?}");
+    assert!(state.lock().unwrap().runs.iter().any(|r| r.contains("mv -f azci.prev azci")));
+}
+
+#[test]
+fn list_machines_empty_creates_nothing_and_lists_ssh_fixtures() {
+    let dir = scratch("list");
+    let store_root = dir.join("missing-store");
+    let home = dir.join("missing-home");
+    let empty = list_machines(&store_root, &home);
+    assert!(empty.machines.is_empty());
+    assert!(empty.mesh_error.is_none());
+    assert!(!store_root.exists());
+    assert!(!home.exists());
+
+    fs::create_dir_all(store_root.join("nodes")).unwrap();
+    fs::write(store_root.join("nodes/vm"), "login=me@10.0.0.2\nport=5022\nkey=store:k1\n").unwrap();
+    fs::write(store_root.join("nodes/broken"), "port=1\n").unwrap();
+    let store = Store { root: store_root.clone() };
+    update::record(&store, &[("vm".to_string(), "azci=0.1.0+gabcdef012345\ntarget=x86_64-unknown-linux-musl\nproto=3\n".to_string())], clock::now_ms());
+    let listed = list_machines(&store_root, &home);
+    assert_eq!(listed.machines.len(), 2);
+    assert_eq!(listed.machines[0].name, "broken");
+    assert_eq!(listed.machines[0].online, Some(false));
+    assert_eq!(listed.machines[1].name, "vm");
+    assert_eq!(listed.machines[1].kind, MachineKind::Ssh);
+    assert_eq!(listed.machines[1].login, "me@10.0.0.2:5022");
+    assert_eq!(listed.machines[1].os, "linux");
+    assert_eq!(listed.machines[1].arch, "x86_64");
+    assert_eq!(listed.machines[1].version.as_deref(), Some("0.1.0+gabcdef012345"));
+    assert_eq!(listed.machines[1].online, None);
+    assert!(!home.exists(), "no mesh key or folder created when empty");
+}
+
+#[test]
+fn remove_machine_ssh_missing_and_invalid() {
+    let dir = scratch("remove-ssh");
+    let store_root = dir.join("store");
+    let home = dir.join("home");
+    fs::create_dir_all(store_root.join("nodes")).unwrap();
+    fs::create_dir_all(store_root.join("node-status")).unwrap();
+    fs::write(store_root.join("nodes/vm"), "login=me@10.0.0.2\nport=22\nkey=/k\n").unwrap();
+    fs::write(store_root.join("node-status/vm"), "1\tunreachable\n").unwrap();
+
+    assert!(matches!(remove_machine(&store_root, &home, "../vm"), Err(RemoveError::NotFound(_))));
+    assert!(matches!(remove_machine(&store_root, &home, "nobody"), Err(RemoveError::NotFound(_))));
+    assert_eq!(remove_machine(&store_root, &home, "vm"), Ok(RemoveOutcome::Ssh { name: "vm".to_string() }));
+    assert!(!store_root.join("nodes/vm").exists());
+    assert!(!store_root.join("node-status/vm").exists());
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
+    use crate::mesh::net::{devices, keys, util::Home};
+
+    let dir = scratch("remove-mesh");
+    let store_root = dir.join("store");
+    let home_dir = dir.join("home");
+    let home = Home::at(home_dir.clone());
+    fs::create_dir_all(store_root.join("nodes")).unwrap();
+
+    let founder = keys::Identity::generate().unwrap();
+    let worker = keys::Identity::generate().unwrap();
+    let owner = keys::create_owner(&home).unwrap();
+    let mut list = devices::List::new(&owner, &founder, "pc").named("office");
+    list.add(devices::Device::of(&worker, "worker", devices::ROLE_MEMBER)).unwrap();
+    devices::commit(&home, &owner, &list).unwrap();
+
+    // Ambiguous when name exists in both SSH and mesh.
+    fs::write(store_root.join("nodes/worker"), "login=me@10.0.0.2\nport=22\nkey=/k\n").unwrap();
+    assert!(matches!(remove_machine(&store_root, &home_dir, "worker"), Err(RemoveError::Ambiguous(_))));
+    assert!(store_root.join("nodes/worker").exists());
+    fs::remove_file(store_root.join("nodes/worker")).unwrap();
+
+    // Founder cannot be removed.
+    assert!(matches!(remove_machine(&store_root, &home_dir, "pc"), Err(RemoveError::Refused(_))));
+
+    // Missing owner key refuses cleanly.
+    let no_owner_dir = dir.join("no-owner");
+    let no_owner = Home::at(no_owner_dir.clone());
+    devices::commit(&no_owner, &owner, &list).unwrap();
+    assert!(matches!(remove_machine(&store_root, &no_owner_dir, "worker"), Err(RemoveError::Refused(_))));
+    assert!(!no_owner.key_file().exists(), "refusal must not create node.key");
+
+    // Mesh-only removal removes member and commits higher epoch without creating node.key.
+    let outcome = remove_machine(&store_root, &home_dir, "worker").unwrap();
+    assert_eq!(outcome, RemoveOutcome::Mesh { name: "worker".to_string(), epoch: 3, handed_to: Vec::new() });
+    let after = devices::load(&home).unwrap().unwrap();
+    assert_eq!(after.list.devices.len(), 1);
+    assert_eq!(after.list.epoch, 3);
+    assert!(!home.key_file().exists(), "no node.key created when only founder remains");
+}

@@ -526,3 +526,47 @@ fn a_record_that_was_applied_stays_replayed_when_it_is_old_and_the_one_that_was_
     assert_eq!((late.applied, late.refused, late.replayed), (0, 1, 0), "{:?}", late.lines);
     assert!(late.lines[0].contains("record-expired"), "{:?}", late.lines);
 }
+
+fn pin(bench: &Bench, seq: u64, host: &str, pinned: bool) -> Record {
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Pin { host: host.to_string(), pinned } }
+}
+
+fn make_versioned_site(bench: &Bench, host: &str, body_size: usize) {
+    let keys = crate::fixtures::keyset();
+    let body = vec![b'a'; body_size];
+    let (bytes, _) = crate::fixtures::container(&keys, crate::fixtures::SITE, 1, &[("index.html", &body)]);
+    let opened = crate::fixtures::open(bytes, &keys);
+    let site = bench.store.ensure_site(host).unwrap();
+    let name = crate::store::version_name(1, &opened.root());
+    crate::fixtures::decode(&opened, &site.versions_dir().join(&name)).unwrap();
+    site.set_current(&name).unwrap();
+}
+
+#[test]
+fn pin_records_update_pinned_list_clean_up_on_remove_and_enforce_budget() {
+    let bench = trusting();
+    make_versioned_site(&bench, "docs.example.org", 4096);
+    let on = apply(&bench.store, &bundle(&bench, &[pin(&bench, 1, "docs.example.org", true)]), NOW).unwrap();
+    assert_eq!((on.applied, on.refused, on.restart), (1, 0, false), "{:?}", on.lines);
+    assert!(crate::memory::PinnedList::load(&bench.store).unwrap().contains("docs.example.org"));
+    let off = apply(&bench.store, &bundle(&bench, &[pin(&bench, 2, "docs.example.org", false)]), NOW).unwrap();
+    assert_eq!(off.applied, 1, "{:?}", off.lines);
+    assert!(!crate::memory::PinnedList::load(&bench.store).unwrap().contains("docs.example.org"));
+    // Pin again, then remove the site: pinned.txt drops the host.
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[pin(&bench, 3, "docs.example.org", true)]), NOW).unwrap().applied, 1);
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[removal(&bench, 1, "docs.example.org")]), NOW).unwrap().applied, 1);
+    assert!(!crate::memory::PinnedList::load(&bench.store).unwrap().contains("docs.example.org"));
+    // Budget enforcement on pin and on lowering memory-mb below pinned usage.
+    make_versioned_site(&bench, "big.example.org", 600 * 1024);
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[settings(&bench, 1, &[("memory-mb", 16), ("surge-headroom-mb", 15)])]), NOW).unwrap().applied, 1);
+    let ok = apply(&bench.store, &bundle(&bench, &[pin(&bench, 1, "big.example.org", true)]), NOW).unwrap();
+    assert_eq!(ok.applied, 1, "{:?}", ok.lines);
+    make_versioned_site(&bench, "too-big.example.org", 600 * 1024);
+    let refused = apply(&bench.store, &bundle(&bench, &[pin(&bench, 1, "too-big.example.org", true)]), NOW).unwrap();
+    assert_eq!((refused.applied, refused.refused), (0, 1), "{:?}", refused.lines);
+    assert!(refused.lines[0].contains("pin-budget-exceeded") && refused.lines[0].contains("memory-mb=16") && refused.lines[0].contains("surge-headroom-mb=15"), "{:?}", refused.lines);
+    // Lowering pin budget below already pinned big.example.org is refused.
+    let shrink = apply(&bench.store, &bundle(&bench, &[settings(&bench, 2, &[("memory-mb", 16), ("surge-headroom-mb", 16)])]), NOW).unwrap();
+    assert_eq!((shrink.applied, shrink.refused), (0, 1), "{:?}", shrink.lines);
+    assert!(shrink.lines[0].contains("record-apply"), "{:?}", shrink.lines);
+}

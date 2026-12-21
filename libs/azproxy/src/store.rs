@@ -4,6 +4,7 @@
 //! ```text
 //! bridge.key                        the proxy's key (mode 0600), made by `azproxy keygen`
 //! connections.txt                   the connections that are open, as the listeners last counted them
+//! memory.txt                        live proxy-wide memory pool status, written every five seconds
 //! sites/<host>/                     one site: everything below is the folder of one site, named by its host
 //!   place.txt                       which link or object to follow (`follow` and `connect` write it)
 //!   drive.json                      how to sign in to the drive (mode 0600; `connect` writes it)
@@ -37,6 +38,8 @@ pub const CURRENT_HEADER: &str = "azproxy-current 1";
 pub const FLOOR_HEADER: &str = "azproxy-floor 1";
 /// The name of the file of the open connections in the folder of the proxy ([`Store::connections_file`]).
 pub const CONNECTIONS_FILE: &str = "connections.txt";
+/// The name of the file of the live memory status in the folder of the proxy ([`Store::memory_file`]).
+pub const MEMORY_FILE: &str = "memory.txt";
 /// The largest text file of the store that is read (the keys are capped by their own constant).
 pub const MAX_TEXT_BYTES: u64 = 64 * 1024;
 
@@ -147,6 +150,18 @@ impl Store {
         self.root.join("place.txt")
     }
 
+    /// The folder holding a site's SQL relay config, statement store, deny list, and audit log.
+    #[must_use]
+    pub fn relay_dir(&self) -> PathBuf {
+        self.root.join("relay")
+    }
+
+    /// The path of the site's relay Unix domain socket under `<proxy_root>/relay/<host>.sock`.
+    #[must_use]
+    pub fn relay_socket(&self, host: &str) -> PathBuf {
+        self.keys.join("relay").join(format!("{host}.sock"))
+    }
+
     #[must_use]
     pub fn drive_file(&self) -> PathBuf {
         self.root.join("drive.json")
@@ -237,6 +252,13 @@ impl Store {
     #[must_use]
     pub fn connections_file(&self) -> PathBuf {
         self.keys.join(CONNECTIONS_FILE)
+    }
+
+    /// Live memory pool status written beside `connections.txt` in the folder of the proxy (never under `state/`, because
+    /// [`crate::migrate`] treats `state/` there as a single-site v1 layout).
+    #[must_use]
+    pub fn memory_file(&self) -> PathBuf {
+        self.keys.join(MEMORY_FILE)
     }
 
     #[must_use]

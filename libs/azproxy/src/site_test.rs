@@ -465,3 +465,20 @@ fn two_files_with_other_bytes_have_other_tags_and_the_tag_is_the_one_the_answer_
     assert_eq!(tags.len(), 4, "{tags:?}");
     assert!(site.files().iter().all(|file| file.etag.len() == 22));
 }
+
+#[test]
+fn load_with_budget_and_without_bodies_preserve_the_index() {
+    let dir = TempDir::new("azproxy-site");
+    let big = vec![b'z'; 8 * 1024];
+    let files: [(&str, &[u8]); 2] = [("a.bin", &big), ("b.txt", b"hello")];
+    let (bytes, _) = container(&keyset(), SITE, 1, &files);
+    crate::fixtures::decode(&open(bytes, &keyset()), &dir.path().join("v")).unwrap();
+    let full = Site::load_with_budget(&dir.path().join("v"), 64 * 1024).unwrap();
+    assert_eq!(full.pinned_bytes(), (8 * 1024 + 5) as u64);
+    let partial = Site::load_with_budget(&dir.path().join("v"), 1024).unwrap();
+    assert_eq!(partial.pinned_bytes(), 5);
+    let stripped = full.without_bodies();
+    assert_eq!(stripped.pinned_bytes(), 0);
+    assert_eq!(stripped.files().len(), full.files().len());
+    assert_eq!(stripped.memory_bytes(), full.memory_bytes());
+}

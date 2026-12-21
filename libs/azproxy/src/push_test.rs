@@ -271,7 +271,7 @@ mod race {
         std::fs::write(setup.store.place_file(), Place { source: Source::Url(link), object: String::new(), publisher: Some(setup.keys.owner.publisher()) }.to_text()).unwrap();
         let shared = Shared::new(None);
         let transport = UreqTransport::new();
-        let runner = || Runner { store: &setup.store, limits: &setup.limits, opener: &NoOpener, transport: &transport, shared: &shared, keeper: None };
+        let runner = || Runner { store: &setup.store, limits: &setup.limits, opener: &NoOpener, transport: &transport, shared: &shared, keeper: None, memory: None };
         let rounds = 12u64;
         let stop = AtomicBool::new(false);
         let mut failed: Vec<String> = Vec::new();

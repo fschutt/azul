@@ -24,7 +24,7 @@ use crate::{
     limits::Limits,
     networks::{NetworkKind, NetworkSync},
     pages::{Page, PageMode, PageVersion},
-    pages_net::{version_label, version_number, DeployPlan, DeploySource, ModePlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
+    pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -148,6 +148,14 @@ pub struct ProxySite {
     pub bytes: u64,
     /// When it last changed (seconds since 1970).
     pub changed: u64,
+    /// Whether this host is pinned in memory on the machine.
+    pub pinned: bool,
+    /// Resident index bytes reported by the machine.
+    pub memory_index_bytes: u64,
+    /// Resident static body bytes reported by the machine.
+    pub memory_body_bytes: u64,
+    /// Resident dynamic app cache bytes reported by the machine.
+    pub app_cache_bytes: u64,
 }
 
 /// One site of a network, as every machine of the network holds it.
@@ -235,6 +243,26 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// [`PagesError::Unreachable`] when no machine took it.
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError>;
+
+    /// Pins or unpins a site in memory across the network.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::NotBuilt`] when the backend does not implement pinning yet;
+    /// [`PagesError::Refused`] when the pinned budget would be exceeded.
+    fn set_pinned(&self, _plan: &PinPlan) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// Updates `memory-mb` and `surge-headroom-mb` across a Pages network.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::NotBuilt`] when the backend does not implement memory settings yet;
+    /// [`PagesError::Refused`] when existing pinned sites exceed the new pinned budget.
+    fn set_memory(&self, _plan: &MemoryPlan) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
 }
 
 impl ProxySite {
@@ -249,6 +277,10 @@ impl ProxySite {
             rollout: self.rollout.map(|(version, percent)| (version_label(version), percent)),
             previews: u32::try_from(self.previews.len()).unwrap_or(u32::MAX),
             at,
+            pinned: self.pinned,
+            memory_index_bytes: self.memory_index_bytes,
+            memory_body_bytes: self.memory_body_bytes,
+            app_cache_bytes: self.app_cache_bytes,
         }
     }
 }
@@ -408,6 +440,10 @@ fn follow_machines(page: &mut Page, reports: &[ProxyReport], today: u32) -> bool
             Some(_) => {}
             None => changed |= page.rollout.take().is_some(),
         }
+    }
+    if heard.iter().all(|r| r.pinned == first.pinned) && page.pin_in_memory != first.pinned {
+        page.pin_in_memory = first.pinned;
+        changed = true;
     }
     changed
 }

@@ -48,9 +48,17 @@ pub struct Limits {
     /// that are kept ready), for all sites together. Each site has the same share of it (see [`Limits::site_memory_bytes`]), so
     /// the shares never add up to more than this.
     pub memory_mb: u64,
+    /// The memory in MiB kept free for traffic surges and unpinned sites; pinned sites share the rest of `memory_mb`
+    /// (see [`Limits::pin_budget_bytes`]).
+    pub surge_headroom_mb: u64,
     /// The caps of the container.
     pub sdt: SdtLimits,
 }
+
+/// The default surge headroom in MiB (applied when `memory_mb >= 512`, or when set explicitly to a value below `memory_mb`).
+pub const DEFAULT_SURGE_HEADROOM_MB: u64 = 256;
+/// The memory threshold in MiB above which [`DEFAULT_SURGE_HEADROOM_MB`] is reserved automatically.
+pub const SURGE_HEADROOM_MIN_MEMORY_MB: u64 = 512;
 
 /// The requests answered at the same moment by default. The value is a number to start from: a thread and a file for each, so a
 /// small server holds some thousands (the unit has [`UNIT_OPEN_FILES`] files), and an operator who sees 503s raises it.
@@ -61,7 +69,7 @@ pub const DEFAULT_PER_ADDRESS: usize = 4096;
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, per_address: DEFAULT_PER_ADDRESS, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, link_private: false, record_days: 30, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, per_address: DEFAULT_PER_ADDRESS, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, surge_headroom_mb: DEFAULT_SURGE_HEADROOM_MB, link_private: false, record_days: 30, sdt: SdtLimits::default() }
     }
 }
 
@@ -74,7 +82,7 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 17] = [
+pub static SETTINGS: [Setting; 18] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "requests answered at the same moment; one more gets a 503 that names this setting", least: 1, most: 4096 },
     Setting { name: "per-address", what: "requests answered at the same moment for one address (an IPv6 address counts by its /64); the default, the highest value, lets one address use every connection, because offices and mobile carriers share one address", least: 1, most: 4096 },
@@ -90,6 +98,7 @@ pub static SETTINGS: [Setting; 17] = [
     Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for; 0, the default, is the time the authority suggests or, when it names none, a third of the lifetime of the certificate", least: 0, most: 90 },
     Setting { name: "sites", what: "hosts one proxy serves, each its own site with its own follower, versions and certificate", least: 1, most: 256 },
     Setting { name: "memory-mb", what: "MiB held in memory for the pages of all hosts together (the table of the files and the bodies kept ready); each host has the same share", least: 16, most: 65_536 },
+    Setting { name: "surge-headroom-mb", what: "MiB kept free for traffic surges; pinned hosts share the rest of the memory pool (applied by default from 512 MiB up)", least: 0, most: 65_536 },
     Setting { name: "link-private", what: "1 follows a link whose host is on this computer or on a private network (a test bed), 0 refuses it when the name resolves", least: 0, most: 1 },
     Setting { name: "record-days", what: "days a signed record is valid after the owner issued it; an older one is refused and signed again", least: 1, most: 366 },
 ];
@@ -173,6 +182,7 @@ impl Limits {
             "key-bytes" => self.key_bytes = wide,
             "sites" => self.sites = wide,
             "memory-mb" => self.memory_mb = number,
+            "surge-headroom-mb" => self.surge_headroom_mb = number,
             "link-private" => self.link_private = number == 1,
             "record-days" => self.record_days = number,
             _ => self.renew_days = number,
@@ -240,11 +250,43 @@ impl Limits {
         })
     }
 
+    /// The total proxy memory pool in bytes (`memory-mb`).
+    #[must_use]
+    pub fn total_memory_bytes(&self) -> u64 {
+        self.memory_mb.saturating_mul(1024 * 1024)
+    }
+
+    /// The configured surge headroom in bytes (`surge-headroom-mb`).
+    #[must_use]
+    pub fn surge_headroom_bytes(&self) -> u64 {
+        self.surge_headroom_mb.saturating_mul(1024 * 1024)
+    }
+
+    /// The surge headroom actually reserved in bytes: the full `surge-headroom-mb` when `memory-mb >= 512`
+    /// or when set below `memory-mb`; `0` when `memory-mb < 512` and `surge-headroom-mb` is still the
+    /// built-in default so small proxies (e.g. `memory-mb=16`) keep working out of the box.
+    #[must_use]
+    pub fn effective_headroom_bytes(&self) -> u64 {
+        if self.memory_mb >= SURGE_HEADROOM_MIN_MEMORY_MB {
+            self.surge_headroom_bytes().min(self.total_memory_bytes())
+        } else if self.surge_headroom_mb < self.memory_mb {
+            self.surge_headroom_bytes()
+        } else {
+            0
+        }
+    }
+
+    /// The bytes available to pinned sites across the whole proxy (`total_memory_bytes - effective_headroom_bytes`).
+    #[must_use]
+    pub fn pin_budget_bytes(&self) -> u64 {
+        self.total_memory_bytes().saturating_sub(self.effective_headroom_bytes())
+    }
+
     /// The memory one site may hold, in bytes: the total divided by the most sites there can be, so that the shares
     /// of all sites together are never more than the total, whatever number of sites there are.
     #[must_use]
     pub fn site_memory_bytes(&self) -> u64 {
-        self.memory_mb.saturating_mul(1024 * 1024) / (self.sites.max(1) as u64)
+        self.total_memory_bytes() / (self.sites.max(1) as u64)
     }
 
     /// The bytes of bodies that one version of a site keeps ready in memory: half of the share of the site after its table, so
@@ -254,11 +296,12 @@ impl Limits {
         self.site_memory_bytes().saturating_sub(table_bytes.saturating_mul(2)) / 2
     }
 
-    /// Whether the settings agree with each other: a site must get at least [`MIN_SITE_MEMORY_BYTES`] of the memory.
+    /// Whether the settings agree with each other: a site must get at least [`MIN_SITE_MEMORY_BYTES`] of the memory,
+    /// and `surge-headroom-mb` must leave room below `memory-mb`.
     ///
     /// # Errors
     ///
-    /// A usage failure (64) that names `sites` and `memory-mb`.
+    /// A usage failure (64) that names `sites` and `memory-mb`, or `surge-headroom-mb` and `memory-mb`.
     pub fn check(&self) -> Result<(), Failure> {
         if self.site_memory_bytes() < MIN_SITE_MEMORY_BYTES {
             return Err(Failure::usage(format!(
@@ -268,12 +311,18 @@ impl Limits {
                 self.site_memory_bytes()
             )));
         }
+        if self.surge_headroom_mb >= self.memory_mb && (self.memory_mb >= SURGE_HEADROOM_MIN_MEMORY_MB || self.surge_headroom_mb != DEFAULT_SURGE_HEADROOM_MB) {
+            return Err(Failure::usage(format!(
+                "surge-headroom-mb={} leaves no room in memory-mb={}: lower surge-headroom-mb or raise memory-mb",
+                self.surge_headroom_mb, self.memory_mb
+            )));
+        }
         Ok(())
     }
 
     /// The value of every setting, in the order of [`SETTINGS`].
     #[must_use]
-    pub fn values(&self) -> [u64; 17] {
+    pub fn values(&self) -> [u64; 18] {
         [
             self.header_bytes as u64,
             self.connections as u64,
@@ -290,6 +339,7 @@ impl Limits {
             self.renew_days,
             self.sites as u64,
             self.memory_mb,
+            self.surge_headroom_mb,
             u64::from(self.link_private),
             self.record_days,
         ]

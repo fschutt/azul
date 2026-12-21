@@ -85,6 +85,7 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
         match effect {
             Effect::Save => next.save = true,
             Effect::Job(job) => next.jobs.push(*job),
+            Effect::OpenUrl(url) => next.open_urls.push(url),
             _ => {}
         }
     }
