@@ -102,19 +102,41 @@ impl Scope {
     }
 }
 
-/// The regular expression of `<Files name>`, with the signs `*` and `?` of a shell; every other sign is itself.
+/// The regular expression of `<Files name>`, with the signs `*`, `?` and `[...]` of a shell; every other sign is itself.
 fn glob_regex(glob: &str) -> String {
     let mut out = String::from("^");
-    for c in glob.chars() {
-        match c {
+    let chars: Vec<char> = glob.chars().collect();
+    let mut at = 0;
+    while at < chars.len() {
+        match chars[at] {
             '*' => out.push_str(".*"),
             '?' => out.push('.'),
+            // `[Tt]`, `[!0-9]`: a set of signs, when it has its end.
+            '[' => {
+                let first = at + 1 + usize::from(matches!(chars.get(at + 1), Some('!' | '^')));
+                let end = (first + 1..chars.len()).find(|&next| chars[next] == ']');
+                let Some(end) = end else {
+                    out.push_str("\\[");
+                    at += 1;
+                    continue;
+                };
+                out.push_str(if first > at + 1 { "[^" } else { "[" });
+                for c in &chars[first..end] {
+                    if matches!(c, '\\' | '[' | ']' | '^') {
+                        out.push('\\');
+                    }
+                    out.push(*c);
+                }
+                out.push(']');
+                at = end;
+            }
             c if c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii() => out.push(c),
             c => {
                 out.push('\\');
                 out.push(c);
             }
         }
+        at += 1;
     }
     out + "$"
 }
@@ -404,6 +426,10 @@ impl Rules {
                 "<ifmodule" if args.first().is_some_and(|word| ["!mod_rewrite", "!mod_headers", "!mod_alias", "!mod_expires"].iter().any(|module| word.to_ascii_lowercase().starts_with(module))) => {
                     stack.push(Container::Off);
                 }
+                "<ifmodule" if args.first().is_some_and(|word| word.to_ascii_lowercase().trim_end_matches('>') == "litespeed") => {
+                    self.drop(&place, "<IfModule LiteSpeed>: settings for the cache of another server");
+                    stack.push(Container::Off);
+                }
                 "<ifmodule" | "<ifdefine" | "<ifversion" => stack.push(Container::IfModule),
                 "</ifmodule>" | "</ifdefine>" | "</ifversion>" | "</files>" | "</filesmatch>" => {
                     if let Some(Container::Files { scope, .. }) = stack.pop() {
@@ -426,12 +452,12 @@ impl Rules {
                     _ => self.refuse(&place, "Order is not translated: write allow,deny or deny,allow"),
                 },
                 "addtype" | "addhandler" if args.first().is_some_and(|word| word.to_ascii_lowercase().contains("php")) => {
-                    if args.iter().skip(1).any(|ending| !["php", "phtml", "php3", "php4", "php5", "php7"].contains(&ending.trim_start_matches('.').to_ascii_lowercase().as_str())) {
+                    if args.iter().skip(1).any(|ending| !["php", "phtml", "pht", "php3", "php4", "php5", "php6", "php7", "php8"].contains(&ending.trim_start_matches('.').to_ascii_lowercase().as_str())) {
                         self.refuse(&place, format!("{first}: files that do not end in .php are run as PHP there, and their source would be sent here. Give them the ending .php"));
                     }
                 }
                 "rewriteengine" | "options" | "expiresactive" | "satisfy" | "fileetag" | "addtype" | "adddefaultcharset" | "addcharset" | "defaultlanguage"
-                | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" | "indexignore" => {
+                | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" | "indexignore" | "forcetype" | "limitrequestbody" | "cachelookup" => {
                     if !matches!(name.as_str(), "rewriteengine" | "expiresactive") {
                         self.drop(&place, format!("{first}: the proxy sets the types, the compression and the listing itself"));
                     }
@@ -555,7 +581,7 @@ impl Rules {
             self.refuse(place, "Header without a name is not translated");
             return;
         };
-        if action == "unset" || header.eq_ignore_ascii_case("ETag") || header.eq_ignore_ascii_case("Content-Encoding") || header.eq_ignore_ascii_case("Vary") || action == "append" && header.eq_ignore_ascii_case("Cache-Control") {
+        if action == "unset" || header.eq_ignore_ascii_case("ETag") || header.eq_ignore_ascii_case("Content-Encoding") || header.eq_ignore_ascii_case("Vary") || header.eq_ignore_ascii_case("Pragma") || header.eq_ignore_ascii_case("X-UA-Compatible") || action == "append" && header.eq_ignore_ascii_case("Cache-Control") {
             self.drop(place, format!("Header {action} {header}: the proxy sets it"));
             return;
         }
@@ -610,6 +636,21 @@ impl Rules {
             }
             return;
         }
+        // `RewriteCond %{REQUEST_URI} \.php$` and `RewriteRule .* - [F]`: the condition says it for the end of the path.
+        if let (true, [cond], true) = (forbids, conds, matches_all(pattern)) {
+            if let [tested, regex, rest @ ..] = &cond[..] {
+                let open = regex.starts_with('!') || regex.starts_with('^') || regex.contains("|^") || regex.contains("(^");
+                if tested == "%{REQUEST_URI}" && !open && regex.len() <= MAX_REGEX_BYTES && rest.iter().all(|flag| flag.eq_ignore_ascii_case("[NC]")) {
+                    self.forbid.push((dir.to_string(), if rest.is_empty() { regex.clone() } else { format!("(?i){regex}") }, false));
+                    return;
+                }
+            }
+        }
+        // `RewriteRule ^index\.php$ - [L]`: the path as it is, and no more rules. A file that is there is sent as it is anyway.
+        if target == "-" && conds.is_empty() && !flags.is_empty() && flags.iter().all(|flag| ["L", "LAST", "END", "NC", "QSA"].contains(&flag.as_str()) || flag.starts_with("S=")) {
+            self.drop(place, "the path stays as it is: a file is sent as it is anyway, and a missing one goes to the start page of the site");
+            return;
+        }
         if target == "-" && !forbids && !flags.is_empty() && flags.iter().all(|flag| ["E=", "T=", "ENV=", "TYPE="].iter().any(|start| flag.starts_with(start))) {
             self.drop(place, "a variable or a type for the old server; the Authorization header reaches PHP without it");
             return;
@@ -637,7 +678,7 @@ impl Rules {
             self.drop(place, "the Authorization header reaches PHP without this rule");
             return;
         }
-        if (cond_is("%{HTTPS}") || cond_is("%{SERVER_PORT}")) && target.starts_with("https://") {
+        if (cond_is("%{HTTPS}") || cond_is("%{SERVER_PORT}") || cond_is("%{HTTP:X-Forwarded-Proto}") || cond_is("%{REQUEST_SCHEME}")) && target.starts_with("https://") {
             self.drop(place, "the proxy sends plain HTTP to HTTPS itself");
             return;
         }

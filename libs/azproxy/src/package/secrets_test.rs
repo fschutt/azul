@@ -177,7 +177,8 @@ fn acks_name_a_path_a_line_or_a_commit() {
 #[test]
 fn a_word_of_the_program_is_listed_and_every_other_word_is_a_password() {
     let classes = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect::<Vec<_>>();
-    for line in ["'password' => 'hashed',", "'token' => 'X-CSRF-Token',", "'password' => 'new-password',", "{token: \"keyword.operator\", regex: 1}", "'TOKEN' => 'Tokens',"] {
+    assert_eq!(classes("web/ace.js", "{token: \"keyword.operator\", regex: 1}"), [Class::Listed]);
+    for line in ["'password' => 'hashed',", "'token' => 'X-CSRF-Token',", "'password' => 'new-password',", "'secret' => 'recaptcha-secret',", "'token' => 'WC_Payment_Token',", "'TOKEN' => 'Tokens',"] {
         assert_eq!(classes("app/Models/User.php", line), [Class::Listed], "{line}");
         assert_eq!(classes("config/database.php", line), [Class::Live], "a file of settings: {line}");
         assert_eq!(classes("notes.txt", line), [Class::Live], "no program code: {line}");
@@ -211,4 +212,72 @@ fn a_long_line_full_of_words_is_read_once() {
     let started = std::time::Instant::now();
     assert_eq!(scan_file("ace.js", line.as_bytes(), ScanLimits::default()).len(), 1);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
+fn passwords_in_every_usual_form() {
+    let easy = joined(&["Zq81", "Lm2pXr"]);
+    let hard = joined(&["aB3$k", "d9(xZ7m"]);
+    let live = |path: &str, text: &str| scan_file(path, text.as_bytes(), ScanLimits::default()).iter().any(|finding| finding.class == Class::Live);
+    for value in [&easy, &hard] {
+        for line in [
+            format!("define('DB_PASSWORD', '{value}');"),
+            format!("  'password' => '{value}',"),
+            format!("$db['default']['password'] = '{value}';"),
+            format!("$cfg['Servers'][1]['password'] = '{value}';"),
+            format!("$conf[ \"smtp_pass\" ] = '{value}';"),
+            format!("$db = new PDO('mysql:host=localhost;dbname=x', 'root', '{value}');"),
+            format!("$passwort = '{value}'; "),
+            format!("$db_pw = '{value}';"),
+            format!("GRANT ALL ON x.* TO y IDENTIFIED BY '{value}';"),
+        ] {
+            assert!(live("lib/open.php", &format!("<?php\n{line}\n")), "{line}");
+        }
+        assert!(live(".env", &format!("DB_PASSWORD={value}\n")) && live("x.sh", &format!("export DB_PASSWORD=\"{value}\"\n")));
+        assert!(live("lib/open.php", &format!("<?php\n$db = mysqli_connect(\n  'localhost',\n  'root',\n  '{value}',\n  'shop');\n")), "one argument a line");
+    }
+    assert!(live("settings.php", &format!("<?php\n$db_url = 'mysql://root:{easy}@localhost/shop';\n")) && live("app.yml", &format!("DATABASE_URL: mysql://root:{easy}@db.shop.test/shop\n")));
+    assert!(live(".npmrc", &format!("//registry.npmjs.org/:_authToken=npm_{}\n", body(36))));
+    assert!(live("cron.php", "<?php\ndefine('CRON_TOKEN', 'geheimerlauf');\n"), "a word that a person chose");
+    for harmless in [
+        "'password' => 'required|string|min:6|confirmed',",
+        "'password' => '$password',",
+        "$x['password'] == 'abcdef1';",
+        "$x['password'] = \"a$password\";",
+        "'password' => 'md5(password)',",
+        "DB_PASSWORD=${SECRET1}",
+        "$url = 'mysql://user:password@localhost/db';",
+        "$url = \"mysql://$user:$pass@$host/db\";",
+        "http://localhost:8080/a@b",
+        "$password = md5($a . 'x1');",
+    ] {
+        assert!(!live("lib/open.php", &format!("<?php\n{harmless}\n")), "{harmless}");
+    }
+}
+
+#[test]
+fn places_that_were_not_read() {
+    let token = joined(&["sk_", "live_", &body(24)]);
+    let value = body(9);
+    // The end of a program in one line, over the longest line that is read at once.
+    let long = format!("var a=\"{}\";var k=\"{token}\";", "z".repeat(1_100_000));
+    assert_eq!(scan_file("app.min.js", long.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.kind).collect::<Vec<_>>(), ["stripe-secret-key"]);
+    let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain(format!("DB_PASSWORD={value}\r\n").encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    assert_eq!(scan_file("passwords.txt", &wide, ScanLimits::default()).len(), 1);
+    let binary = [&b"SQLite format 3\0\0"[..], token.as_bytes(), b"\0"].concat();
+    assert_eq!(scan_file("store.db", &binary, ScanLimits::default()).len(), 1);
+    // A file in parts: a line on the border, and the numbers of the lines.
+    let text = format!("{}DB_PASSWORD={value}\n{}\n", "y\n".repeat(700), "x".repeat(3_000));
+    let found = scan_large("big.txt", text.as_bytes(), 1_000, ScanLimits::default()).unwrap();
+    assert_eq!(found, [Finding::new("big.txt", 701, "password", Class::Live)]);
+}
+
+#[test]
+fn a_translation_is_words() {
+    let classes = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect::<Vec<_>>();
+    for path in ["wp-content/languages/de_DE.l10n.php", "language/de/ucp.php", "a/lang/fr.php", "x.po"] {
+        assert_eq!(classes(path, "'Password'=>'Zugangswort',"), [Class::Listed], "{path}");
+        assert_eq!(classes(path, &format!("'Password'=>'{}',", body(9))), [Class::Live], "{path}");
+    }
+    assert_eq!(classes("language/config.php", "'password'=>'Zugangswort',"), [Class::Live], "settings in such a folder");
 }

@@ -573,10 +573,16 @@ pub fn is_env_file(path: &str) -> bool {
 }
 
 /// Endings of copies and dumps.
-static COPY_ENDINGS: [&str; 12] = ["~", ".bak", ".orig", ".save", ".swp", ".swo", ".old", ".sql", ".sql.gz", ".sql.zip", ".sql.bz2", ".sql.xz"];
+static COPY_ENDINGS: [&str; 15] = ["~", ".bak", ".orig", ".save", ".swp", ".swo", ".old", ".sql", ".dump", ".mysql", ".pgdump", "-db.gz", "-db.zip", ".htpasswd", ".wpress"];
+/// Files of a person and of tools: they hold how to sign in somewhere.
+static PRIVATE_FILES: [&str; 17] = [
+    ".npmrc", ".yarnrc", ".yarnrc.yml", ".netrc", "_netrc", ".pgpass", ".my.cnf", ".git-credentials", ".dockercfg", ".s3cfg", "auth.json", "sitemanager.xml", "recentservers.xml", "filezilla.xml", ".ds_store", "error_log", "php_errorlog",
+];
+/// Folders of version control, of keys, and of backups that WordPress plugins make.
+static PRIVATE_FOLDERS: [&str; 13] = [".git", ".svn", ".hg", ".bzr", "cvs", ".ssh", ".aws", ".gnupg", ".docker", "updraft", "ai1wm-backups", "backups-dup-lite", "wp-snapshots"];
 
 /// Whether a file never goes into the build, in no folder: a `.env` file, a copy of an editor or by hand (`wp-config.php.old`, `db.php~`), a
-/// dump of a database, what a version control keeps. No page needs one, and the proxy or the PHP server would send it with everything in
+/// dump of a database, what a version control keeps, how a person signs in elsewhere. No page needs one, and the proxy or the PHP server would send it with everything in
 /// it. A secret in one refuses the package as in any other file.
 #[must_use]
 pub fn stays_here(path: &str) -> bool {
@@ -586,7 +592,18 @@ pub fn stays_here(path: &str) -> bool {
     let copied_script = name.rfind(".php").map(|at| &name[at + 4..]).filter(|rest| rest.starts_with(['.', '_', '-'])).is_some_and(|rest| {
         rest.bytes().all(|byte| byte.is_ascii_digit() || b"._-".contains(&byte)) || ["old", "bak", "back", "copy", "kopie", "orig", "sav", "tmp", "temp", "alt", "off", "disabled"].iter().any(|word| rest.contains(word))
     });
-    is_env_file(&lower) || copied_script || name == ".htpasswd" || name == ".ds_store" || COPY_ENDINGS.iter().any(|end| name.ends_with(end)) || lower.split('/').any(|part| [".git", ".svn", ".hg", ".bzr", "cvs"].contains(&part))
+    // `dump.sql.tgz`, `export.sql.txt`; and archives that say they are a copy: `backup-2026.zip`, `site_backup.tar.gz`.
+    let packed = [".gz", ".tgz", ".zip", ".bz2", ".xz", ".7z", ".rar", ".tar"].iter().any(|end| name.ends_with(end));
+    let dump = name.contains(".sql.") || (packed && ["backup", "dump", "sicherung"].iter().any(|word| name.contains(word)));
+    let history = name.starts_with('.') && name.ends_with("_history");
+    is_env_file(&lower)
+        || copied_script
+        || dump
+        || history
+        || name.starts_with(".htpasswd")
+        || PRIVATE_FILES.contains(&name)
+        || COPY_ENDINGS.iter().any(|end| name.ends_with(end))
+        || lower.split('/').any(|part| PRIVATE_FOLDERS.contains(&part))
 }
 
 /// The `.env` files of the app folder itself (from the root) that refuse nothing, since no build has them, and whether any finding in them

@@ -110,7 +110,7 @@ pub fn is_php_path(path: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ending)| PHP_ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
 }
 
-static PHP_ENDINGS: [&str; 11] = ["php", "php3", "php4", "php5", "phtml", "inc", "module", "install", "theme", "profile", "engine"];
+static PHP_ENDINGS: [&str; 17] = ["php", "php3", "php4", "php5", "php6", "php7", "php8", "phtml", "pht", "phar", "phps", "inc", "module", "install", "theme", "profile", "engine"];
 
 /// Functions that PHP 8 removed, and what replaces them.
 static REMOVED: [(&str, &str); 14] = [
@@ -298,7 +298,7 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         found.app_root = dir;
     } else if tree.ending(".php", &["vendor/"]).next().is_some() {
         found.framework = Framework::RawPhp;
-        found.app_root = above.or_else(|| shallowest(tree, "index.php")).unwrap_or_default();
+        found.app_root = above.or_else(|| ["index.php", "index.html", "index.htm"].iter().filter_map(|page| shallowest(tree, page)).min_by_key(|dir| (dir.matches('/').count(), dir.len())).filter(|dir| !dir.is_empty() || !tree.has("index.php")).or_else(|| shallowest(tree, "index.php"))).unwrap_or_default();
     } else if let Some(dir) = shallowest(tree, "package.json") {
         let tool = json_of(tree, &under(&dir, "package.json")).map_or("npm", |package| {
             ["astro", "next", "@sveltejs/kit", "gatsby", "@remix-run/react", "@angular/core", "vite"]

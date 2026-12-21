@@ -33,7 +33,7 @@ fn request<'a>(repo: &'a Path, overlay: Option<&'a Path>, secret_ok: &'a [String
         history: true,
         private_dir: None,
         filter_repo: false,
-        fix_history: false,
+        allow: &[], fix_history: false,
     }
 }
 
@@ -241,5 +241,79 @@ fn a_scan_that_ends_at_its_cap_refuses_and_words_do_not_end_it() {
     let repo = fixture("pkg-many-secrets", &files);
     let marks: Vec<String> = many.iter().map(|(path, _)| path.clone()).collect();
     let outcome = prepare(&Request { scan, history: false, ..request(repo.path(), None, &marks, SqlMode::Text) }).unwrap();
-    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret-scan"], "all that was read is marked, and not all was read");
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), Vec::<&str>::new(), "what is marked does not count");
+    let outcome = prepare(&Request { scan, history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret-scan", "pkg-secret"], "not all was read");
+}
+
+#[test]
+fn how_a_person_signs_in_elsewhere_and_backups_are_in_no_build() {
+    let names = [
+        ".npmrc", ".netrc", ".bash_history", ".htpasswd-admin", "users.htpasswd", "auth.json", "sitemanager.xml", ".git-credentials", "dump.sql.tgz", "db.dump", "shop.mysql", "export.sql.txt", "backup.zip", "site_backup-2026.tar.gz", "error_log",
+        "wp-content/updraft/backup_2026-12-01-1200_Shop_a1-db.gz", ".ssh/known_hosts",
+    ];
+    let mut files = vec![("index.php", "<?php echo 1;"), ("img/a.png", "x"), ("img/logo.zip", "x")];
+    let paths: Vec<String> = names.iter().map(|name| format!("img/{name}")).collect();
+    files.extend(paths.iter().map(|path| (path.as_str(), "harmless\n")));
+    let repo = fixture("pkg-private-files", &files);
+    let outcome = prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals, []);
+    let left: Vec<&String> = paths.iter().filter(|path| outcome.build_dir.join("app").join(path).exists()).collect();
+    assert_eq!(left, Vec::<&String>::new());
+    assert!(outcome.build_dir.join("app/img/logo.zip").is_file(), "a download stays");
+    assert!(outcome.warnings.iter().any(|warning| warning.starts_with(&format!("{} files are not in the build", names.len()))), "{:?}", outcome.warnings);
+    let allow = ["/img/backup.zip".to_string()];
+    let outcome = prepare(&Request { history: false, allow: &allow, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert!(outcome.build_dir.join("app/img/backup.zip").is_file() && !outcome.build_dir.join("app/img/db.dump").exists());
+}
+
+#[test]
+fn a_key_with_a_form_of_its_own_is_one_in_a_package_too() {
+    let token = ["sk_", "live_", &"q7Lm2Zr9Tb4Wk8Hd3Np6".repeat(2)].concat();
+    let value = ["Zq81", "Lm2pXr"].concat();
+    let key = format!("<?php\n$k = '{token}';\n");
+    let password = format!("<?php\nreturn ['password' => '{value}'];\n");
+    let refused = |files: &[(&str, &str)]| {
+        let repo = fixture("pkg-vendor-key", files);
+        prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap().refusals.iter().any(|refusal| refusal.code == "pkg-secret")
+    };
+    let loader = ("vendor/autoload.php", "<?php\n");
+    let index = ("index.php", "<?php\n");
+    assert!(refused(&[index, loader, ("vendor/acme/shop/config.php", &key)]));
+    assert!(!refused(&[index, loader, ("vendor/acme/shop/test.php", &password)]), "the tests of a library");
+    assert!(refused(&[index, ("shop/vendor/pay.php", &password)]), "a folder that only has the name");
+}
+
+#[test]
+fn the_rules_of_the_overlay_count() {
+    let repo = fixture("pkg-overlay-rules", &[("index.php", "<?php"), ("up/a.txt", "x"), ("up/.htaccess", "Require all granted\n")]);
+    let overlay = fixture("pkg-overlay-rules-over", &[("up/.htaccess", "Deny from all\n"), ("new/.htaccess", "Deny from all\n")]);
+    let outcome = prepare(&Request { history: false, ..request(repo.path(), Some(overlay.path()), &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals, []);
+    assert!(outcome.rules.deny.contains(&"/up/*".to_string()) && outcome.rules.deny.contains(&"/new/*".to_string()), "{:?}", outcome.rules);
+}
+
+#[test]
+fn a_second_run_follows_the_site_until_a_person_changed_the_settings() {
+    let repo = fixture("pkg-second-run", &[("index.php", "<?php"), ("up/a.txt", "x"), ("img/a.png", "x")]);
+    let run = || prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    let settings = repo.path().join(".azproxy/sdt.toml");
+    run();
+    assert!(fs::read_to_string(&settings).unwrap().contains("prefix = \"/up/\""));
+    fs::write(repo.path().join("up/.htaccess"), "Deny from all\n").unwrap();
+    let outcome = run();
+    assert_eq!(outcome.refusals, []);
+    let text = fs::read_to_string(&settings).unwrap();
+    assert!(!text.contains("prefix = \"/up/\"") && text.contains("\"/up/*\"") && fs::read_to_string(outcome.build_dir.join("sdt.toml")).unwrap() == text, "nobody changed it, so it is written anew");
+    // Changed by hand, and older than the rules: named, with the line.
+    let old = text.replace(", \"/app/azrun-router.php\"", "").replace("[optimize]", "[[routes.static]]\nprefix = \"/up/\"\nfrom = \"tree\"\n\n[optimize]").replace("\"/up/*\"", "\"/other/*\"");
+    fs::write(&settings, &old).unwrap();
+    let outcome = run();
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-old-settings", "pkg-old-settings"]);
+    assert!(outcome.refusals[1].text.contains("/up/ by itself") && outcome.warnings.iter().any(|warning| warning.contains("deny does not have: /up/*")), "{:?}", outcome.warnings);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), old, "the file of the person stays");
+    // A change that opens nothing is kept without a word.
+    fs::write(&settings, text.replace("memory_mb = 768", "memory_mb = 900")).unwrap();
+    assert_eq!(run().refusals, []);
+    assert!(fs::read_to_string(&settings).unwrap().contains("memory_mb = 900"));
 }
