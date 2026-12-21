@@ -50,7 +50,7 @@ fn ring() -> (Arc<MemoryKeyring>, Keychain) {
 }
 
 /// A keyring that keeps its entries for the next run, as the one of a system does.
-struct OfTheSystem(Arc<MemoryKeyring>);
+pub(crate) struct OfTheSystem(pub(crate) Arc<MemoryKeyring>);
 
 impl KeyringStore for OfTheSystem {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
@@ -71,7 +71,7 @@ impl KeyringStore for OfTheSystem {
 }
 
 /// The note that the key of `file` is in the keyring was made two minutes ago.
-fn time_passes(file: &std::path::Path) {
+pub(crate) fn time_passes(file: &std::path::Path) {
     let before = std::time::SystemTime::now() - 2 * CONFIRM_AFTER;
     std::fs::File::options().write(true).open(reference_of(file)).unwrap().set_modified(before).unwrap();
 }

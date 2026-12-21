@@ -537,4 +537,4 @@ fn finish_move(what: &str, file: &Path, item: &str, protection: Protection, note
 
 #[cfg(test)]
 #[path = "keychain_test.rs"]
-mod tests;
+pub(crate) mod tests;
