@@ -108,6 +108,15 @@ fn a_job_with_a_password_in_it_is_refused() {
         &[
             "backup", "command", "--set", "shop", "--", "sh", "-c", "export MYSQL_PWD='SECRET'; mysqldump shop",
         ],
+        &[
+            "backup", "command", "--set", "shop", "--", "sh", "-c", "cd /srv && mysqldump --password=SECRET shop",
+        ],
+        &[
+            "backup", "command", "--set", "shop", "--", "docker", "exec", "db", "mysqldump", "-uroot", "-pSECRET", "shop",
+        ],
+        &[
+            "backup", "command", "--set", "shop", "--", "env", "REDISCLI_AUTH=SECRET", "redis-cli", "--rdb", "-",
+        ],
     ] {
         let out = w.run(
             &[&["hook", "print", "nightly", "--"][..], args].concat(),
@@ -131,6 +140,9 @@ fn a_job_with_a_password_in_it_is_refused() {
         &["env", "RESTIC_PASSWORD_FILE=/etc/restic.pw", "restic", "dump", "latest", "/"],
         &["sh", "-c", "PGPASSWORD=$(cat /etc/shop.pw) pg_dump shop"],
         &["docker", "exec", "-e", "LANG=C", "db", "pg_dump", "shop"],
+        &["sh", "-c", "mysqldump shop | pigz -p 4"],
+        &["env", "BORG_PASSPHRASE_FD=3", "PASSWORD_STORE_DIR=/x", "borg", "create"],
+        &["psql", "shop", "-c", "copy (select * from t where is_token=true) to stdout"],
     ] {
         let out = w.run(&[&["hook", "print", "nightly", "--", "backup", "command", "--set", "shop", "--"][..], right].concat(), b"");
         assert_eq!(out.code, 0, "{right:?}: {}", out.stderr);

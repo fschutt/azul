@@ -183,22 +183,39 @@ pub fn engine_of_tool(program: &str) -> &'static str {
     }
 }
 
-/// Whether a word of a command gives a variable a secret: `env PGPASSWORD=SECRET pg_dump`, also inside
-/// the script of `sh -c`. A value that is read when the job runs (`$(cat /etc/pw)`, `$PW`) and the name of
-/// a file are none.
-fn secret_in_a_variable(arg: &str) -> bool {
-    arg.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | '`' | '{'))
-        .filter_map(|word| word.split_once('='))
-        .any(|(name, value)| {
-            let name = name.trim_start_matches(['"', '\'']).to_ascii_uppercase();
-            let value = value.trim_start_matches(['"', '\'']);
-            let is_name = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-            let secret = ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].iter().any(|word| name.contains(word))
-                || name.ends_with("_PWD")
-                || name.ends_with("_PASS");
-            let names_a_file = ["_FILE", "_PATH", "_COMMAND"].iter().any(|end| name.ends_with(end));
-            is_name && secret && !names_a_file && !value.is_empty() && !value.starts_with(['$', '`'])
-        })
+/// Whether a word of a command gives a variable of the environment a secret: `env PGPASSWORD=SECRET
+/// pg_dump`. A value that is read when the job runs (`$(cat /etc/pw)`, `$PW`) and the name of a file are
+/// none.
+fn secret_in_a_variable(word: &str) -> bool {
+    let Some((name, value)) = word.trim_start_matches(QUOTES).split_once('=') else {
+        return false;
+    };
+    let value = value.trim_start_matches(QUOTES);
+    let is_name = !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    let names_a_place = ["_FILE", "_PATH", "_COMMAND", "_DIR", "_FD"].iter().any(|end| name.ends_with(end)) || value.starts_with(['/', '.']);
+    let secret = name == "PASS"
+        || ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].iter().any(|part| name.contains(part))
+        || ["_PWD", "_PASS", "_AUTH", "_KEY"].iter().any(|end| name.ends_with(end));
+    is_name && secret && !names_a_place && !value.is_empty() && !value.starts_with(['$', '`'])
+}
+
+/// What may stand around a word in the script of `sh -c`.
+static QUOTES: [char; 5] = ['"', '\'', '(', '`', '{'];
+
+/// The commands in the words of a command line, also those inside the script of `sh -c`, as words.
+fn commands_in(words: &[String]) -> Vec<Vec<String>> {
+    let mut all = vec![Vec::new()];
+    for word in words {
+        for (index, part) in word.split([';', '|', '&', '\n']).enumerate() {
+            if index > 0 {
+                all.push(Vec::new());
+            }
+            if let Some(last) = all.last_mut() {
+                last.extend(part.split_whitespace().map(str::to_string));
+            }
+        }
+    }
+    all
 }
 
 /// The words of `backup command` for a new job must not carry a password, also not for a variable.
@@ -207,20 +224,25 @@ fn secret_in_a_variable(arg: &str) -> bool {
 ///
 /// A usage failure (64).
 pub fn check_command(words: &[String]) -> Result<(), Failure> {
-    let (Some(program), extra) = (words.first(), words.get(1..).unwrap_or(&[])) else {
-        return Ok(());
-    };
-    if words.iter().any(|word| secret_in_a_variable(word)) {
-        return Err(password_refused());
+    check_extra(words.first().map_or("", |program| engine_of_tool(program)), words.get(1..).unwrap_or(&[]))?;
+    for command in commands_in(words) {
+        if command.iter().any(|word| secret_in_a_variable(word)) {
+            return Err(password_refused());
+        }
+        // The dump tool may stand behind another program: `docker exec db mysqldump -pSECRET`.
+        let tools = command.iter().enumerate().filter(|(_, word)| !engine_of_tool(word.trim_matches(QUOTES)).is_empty());
+        for (at, tool) in tools {
+            check_extra(engine_of_tool(tool.trim_matches(QUOTES)), command.get(at + 1..).unwrap_or(&[]))?;
+        }
     }
-    check_extra(engine_of_tool(program), extra)
+    Ok(())
 }
 
 fn password_refused() -> Failure {
     Failure::new(
         exit::USAGE,
         "password-on-command-line",
-        "a password is never put on a command line. Give it to azdrive backup db with --password-file, or let the command read it from a file".to_string(),
+        "a password is never put on a command line. Give it to azdrive backup db with --password-file, or put the command into a script that only its user can read".to_string(),
     )
 }
 
