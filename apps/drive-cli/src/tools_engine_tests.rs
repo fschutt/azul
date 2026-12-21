@@ -168,7 +168,7 @@ fn sqlite_is_a_copy_of_the_file_or_sql_text() {
     let p = plan(&o);
     assert_eq!(p.kind, "sql");
     assert!(p.output_file.is_none());
-    assert_eq!(p.spec.args, ["-readonly", "-bail", "/var/lib/app/app.db", ".dump"]);
+    assert_eq!(p.spec.args, ["-readonly", "-bail", "/var/lib/app/app.db", ".timeout 30000", ".dump"]);
 
     let mut host = options("sqlite");
     host.host = Some("db".to_string());

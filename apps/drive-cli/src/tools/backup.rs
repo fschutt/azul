@@ -100,6 +100,10 @@ struct Common {
     keep: KeepPolicy,
     pre: Option<String>,
     post: Option<String>,
+    /// The database, in words; `None` for a command.
+    source: Option<String>,
+    /// The set got its name from the database: another database may get the same name.
+    set_is_default: bool,
 }
 
 pub(super) fn folder_of(parsed: &Parsed) -> Result<String, Failure> {
@@ -123,6 +127,8 @@ fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Result<Common, F
         keep: keep_policy(cx.parsed)?,
         pre: cx.parsed.value("pre").map(str::to_string),
         post: cx.parsed.value("post").map(str::to_string),
+        source: None,
+        set_is_default: false,
     })
 }
 
@@ -268,6 +274,58 @@ impl Read for Source {
     }
 }
 
+/// How much of the end of a dump is looked at.
+const ENDING_BYTES: usize = 256;
+
+/// A dump that must end with a word: its end is an error when the word is not there, so the upload
+/// is broken off before an object is made.
+struct Whole<'a> {
+    inner: &'a mut Source,
+    ends_with: Option<&'static str>,
+    tail: Vec<u8>,
+    cut: bool,
+}
+
+impl Read for Whole<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        let Some(word) = self.ends_with else {
+            return Ok(n);
+        };
+        if n > 0 {
+            self.tail.extend_from_slice(buf.get(..n).unwrap_or(&[]));
+            let over = self.tail.len().saturating_sub(ENDING_BYTES);
+            self.tail.drain(..over);
+            return Ok(n);
+        }
+        // Nothing at all is said as an empty dump.
+        if buf.is_empty() || self.tail.is_empty() || self.tail.trim_ascii_end().ends_with(word.as_bytes()) {
+            return Ok(0);
+        }
+        self.cut = true;
+        Err(io::Error::new(io::ErrorKind::InvalidData, "the dump is not whole"))
+    }
+}
+
+fn not_whole(program: &str, why: &str) -> Failure {
+    Failure::new(
+        exit::TOOL_FAILED,
+        "dump-not-whole",
+        format!("{program} ended well, but its dump is not whole ({why}). The database is locked or damaged. Nothing was stored, and no older backup was removed"),
+    )
+}
+
+/// Asks the tool about the file it wrote, when it can be asked.
+fn check_written(cx: &Ctx<'_, '_>, spec: &ProcSpec) -> Result<(), Failure> {
+    let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&spec.program, &e))?;
+    let said = String::from_utf8_lossy(&captured.stdout).trim().to_string();
+    if captured.exit.success() && said == "ok" {
+        return Ok(());
+    }
+    let why = if said.is_empty() { captured.exit.describe() } else { said.chars().take(200).collect() };
+    Err(not_whole(&spec.program, &why))
+}
+
 /// What a run learned, for the status file when it fails half way.
 #[derive(Default)]
 struct Track {
@@ -323,6 +381,9 @@ fn pipeline(
             if !captured.exit.success() {
                 return Err(tool_failed(&program, &captured.exit));
             }
+            if let Some(check) = &plan.check {
+                check_written(cx, check)?;
+            }
             Source::File(fs::File::open(out).map_err(|e| Failure::io(&out.display().to_string(), &e))?)
         }
         None => {
@@ -330,19 +391,29 @@ fn pipeline(
             Source::Child(ChildReader::new(&program, child))
         }
     };
+    let mut whole = Whole {
+        inner: &mut source,
+        ends_with: plan.ends_with,
+        tail: Vec::new(),
+        cut: false,
+    };
     let result = put_stream(
         session.handle.drive(),
-        &mut source,
+        &mut whole,
         &key,
         Some(&public),
         &options,
         &mut *cx.parts.entropy,
         &Control::none(),
     );
+    let cut = whole.cut;
     if let Source::Child(child) = &source {
         if let Some(exit_info) = child.failure() {
             return Err(tool_failed(&program, exit_info));
         }
+    }
+    if cut {
+        return Err(not_whole(&program, "it does not end with COMMIT;"));
     }
     let report = result.map_err(|e| from_ops(&e, common.name))?;
     if report.bytes == 0 {
@@ -474,9 +545,15 @@ fn run_backup(
         engine: engine.to_string(),
         ..Track::default()
     };
-    let result = pipeline(cx, common, started, &mut track, build);
+    let before = status::source_in(&cx.settings.state_dir.join("status").join(format!("{}.json", common.set)));
+    let other = before.filter(|b| common.set_is_default && common.source.as_ref() != Some(b));
+    let result = match &other {
+        Some(other) => Err(shared_set(common, other)),
+        None => pipeline(cx, common, started, &mut track, build),
+    };
     let finished = cx.parts.clock.now();
-    let record = record_of(common, &track, started, finished, &result);
+    let mut record = record_of(common, &track, started, finished, &result);
+    record.source = other.or_else(|| common.source.clone());
     finish(cx, common, &record, base.as_deref());
     let outcome = result?;
     report_done(cx, common, &track, &record, &outcome)
@@ -570,6 +647,28 @@ pub(super) fn port_of(parsed: &Parsed) -> Result<Option<u16>, Failure> {
     }
 }
 
+/// Two databases with one file name would share a set, and the keep rules of one would remove the
+/// backups of the other.
+fn shared_set(common: &Common, other: &str) -> Failure {
+    Failure::usage(format!(
+        "{}: the set {} holds the backups of {other}. Nothing was stored. Give this database a set of its own with --set NAME",
+        common.name, common.set
+    ))
+}
+
+/// Where a database is, in words.
+fn source_of(cx: &Ctx<'_, '_>, engine: &str, database: Option<&str>) -> String {
+    let name = database.unwrap_or("every database");
+    if engine == "sqlite" {
+        return std::path::absolute(name).map_or_else(|_| name.to_string(), |p| p.display().to_string());
+    }
+    let host = cx.parsed.value("host").unwrap_or("this computer");
+    match cx.parsed.value("port") {
+        Some(port) => format!("{name} on {host} port {port}"),
+        None => format!("{name} on {host}"),
+    }
+}
+
 fn default_set(engine: &str, database: Option<&str>, all: bool) -> String {
     let part = if all {
         "all".to_string()
@@ -619,7 +718,9 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         .parsed
         .value("set")
         .map_or_else(|| default_set(engine, database.as_deref(), all), str::to_string);
-    let common = common(cx, "backup db", set)?;
+    let mut common = common(cx, "backup db", set)?;
+    common.source = Some(source_of(cx, engine, database.as_deref()));
+    common.set_is_default = cx.parsed.value("set").is_none();
     let method = match cx.parsed.value("method") {
         None | Some("backup") => Method::Backup,
         Some("dump") => Method::Dump,
@@ -695,6 +796,8 @@ pub fn command(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             secret_files: Vec::new(),
             output_file: None,
             probe: None,
+            ends_with: None,
+            check: None,
         })
     })
 }
@@ -913,3 +1016,7 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         Err(Failure::new(code, exit::REPORTED, ""))
     }
 }
+
+#[cfg(test)]
+#[path = "backup_test.rs"]
+mod backup_test;

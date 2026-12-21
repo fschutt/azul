@@ -325,15 +325,17 @@ fn a_dump_of_nothing_is_not_kept() {
 
 fn sqlite_tool(w: &World, content: &'static [u8]) {
     let effect: Effect = Arc::new(move |spec| {
-        let command = spec.args.iter().find(|a| a.starts_with(".backup '")).unwrap();
-        let path = command.trim_start_matches(".backup '").trim_end_matches('\'');
-        fs::write(path, content).unwrap();
+        // The second start asks whether the copy is whole.
+        if let Some(command) = spec.args.iter().find(|a| a.starts_with(".backup '")) {
+            let path = command.trim_start_matches(".backup '").trim_end_matches('\'');
+            fs::write(path, content).unwrap();
+        }
     });
     w.program(
         "sqlite3",
         Program {
             effect: Some(effect),
-            ..tool(b"", "3.45.1 2024-01-30")
+            ..tool(b"ok\n", "3.45.1 2024-01-30")
         },
     );
 }
