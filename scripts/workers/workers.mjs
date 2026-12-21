@@ -149,10 +149,19 @@ async function checkMeet({ send, say }) {
   expect(made.status === 201 && /^[a-z0-9]{26}$/.test(made.json?.room ?? ""), "a room is made", made);
   const { room } = made.json;
   const [ada, ben] = ["a", "b"].map((c) => c.repeat(64));
+  // The one request of the apps: it is held, and somebody who comes in ends it. Nothing on the way may keep the answer back.
+  const ask = (wait) => send("/sync", { method: "POST", body: { wait, front: true, rooms: [{ room }] }, timeout: 60_000 });
+  const now = await ask(0);
+  expect(now.status === 200 && now.json?.rooms?.length === 0, "an empty room is no news", now);
+  const asked = Date.now();
+  const waiting = ask(30).then((answer) => ({ answer, after: Date.now() - asked }));
+  await new Promise((done) => setTimeout(done, 1500));
   for (const [node_id, name] of [[ada, "Check A"], [ben, "Check B"]]) {
     const joined = await send(`/rooms/${room}/peers`, { method: "POST", body: { node_id, ticket: "endpointcheck", name } });
     expect(joined.status === 200, `${name} joins`, joined);
   }
+  const { answer: heard, after } = await waiting;
+  expect(heard.status === 200 && heard.json?.rooms?.[0]?.peers?.length > 0 && after < 10_000, `a held request is answered when somebody comes (after ${after} ms)`, heard);
   const listed = await send(`/rooms/${room}/peers?except=${ada}`);
   expect(listed.status === 200 && listed.json?.peers?.map((p) => p.name).join() === "Check B", "the one sees the other", listed);
   for (const node_id of [ada, ben]) {
@@ -164,7 +173,7 @@ async function checkMeet({ send, say }) {
   const page = await send(`/rooms/${room}`);
   expect(page.status === 200 && page.text.includes(`azlin://meet/${room}`), "the page of the room opens the app", page);
   expect(page.text.includes("mailto:"), "the page names the address for reports");
-  say("  a room was made, joined by two, read and left");
+  say(`  a room was made, joined by two, read and left. A held request heard of it after ${((after - 1500) / 1000).toFixed(1)} s`);
 }
 
 const SIGN_REDIRECT = "redirect_uri=https%3A%2F%2Fworkspace.azlin.io%2Fdomainconnect%2Fdone";
