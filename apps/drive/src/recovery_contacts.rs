@@ -51,7 +51,7 @@ use crate::{
     ids,
     jobs::Job,
     recovery::{drill_answer, kit_of, paper_buttons, DrillAnswer, Paper, Which},
-    recovery_health::{keep_held_share, state_mut, state_of, HeldShare, ShareKind, TrustedContact},
+    recovery_health::{answer_order, keep_held_share, state_mut, state_of, HeldShare, ShareKind, TrustedContact},
     save_settings, spawn,
     ui_dialogs::{button, buttons, label, line, typed_button},
     with_state, DriveState, Popup,
@@ -859,18 +859,21 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                 None => {
                     let mut row =
                         vec![button("kit-button-cancel", app, crate::ui_dialogs::on_cancel_popup)];
-                    for (index, held) in s.settings.recovery.held.iter().enumerate() {
-                        if held.sealed.is_empty() {
-                            continue;
-                        }
+                    for (index, newest) in answer_order(&s.settings.recovery.held) {
+                        let held = &s.settings.recovery.held[index];
+                        let day = held.received.map(azul_storage::time::iso8601);
+                        let day = day.as_deref().and_then(|day| day.get(..10)).unwrap_or("");
+                        let args = [
+                            ("label", Arg::from(held.label.as_str())),
+                            ("day", Arg::from(day)),
+                        ];
+                        let (kind, words) = if newest {
+                            (ButtonType::Primary, "azdrive-contacts-numbers-match")
+                        } else {
+                            (ButtonType::Default, "azdrive-contacts-numbers-match-older")
+                        };
                         row.push(
-                            Button::with_type(
-                                AzString::from(t_args(
-                                    "azdrive-contacts-numbers-match",
-                                    &[("label", Arg::from(held.label.as_str()))],
-                                )),
-                                ButtonType::Primary,
-                            )
+                            Button::with_type(AzString::from(t_args(words, &args)), kind)
                             .with_on_click(
                                 RefAny::new(HeldRef {
                                     app: app.clone(),
