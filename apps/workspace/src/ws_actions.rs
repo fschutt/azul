@@ -1120,7 +1120,7 @@ fn signed_out_by_time(ws: &mut Ws) -> bool {
     if away && ws.suspended() {
         return true;
     }
-    if ws.login.expire_if_due(&ws.dir, now()) {
+    if ws.login.expire_if_due(&ws.dir, now(), ws.started.elapsed()) {
         ws.lock();
         return true;
     }
