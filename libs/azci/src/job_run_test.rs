@@ -1075,7 +1075,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: test
-        run: cargo test 2>&1 | tee log
+        run: make check 2>&1 | tee log
       - name: after
         run: echo after
 ";
