@@ -43,7 +43,7 @@ pub struct Catalogue {
 /// The tools a program of a script comes from. The programs of one tool are the ones it
 /// installs: `coreutils` is `ls`, `sort`, `tee` and the rest.
 static PROVIDES: [(&str, &[&str]); 22] = [
-    ("bash", &["bash", "sh"]),
+    ("azci-bash", &["bash", "sh"]),
     (
         "coreutils",
         &[
@@ -158,6 +158,10 @@ impl Catalogue {
 
     /// The tool a program comes from, by its name or by what a tool installs.
     pub fn tool_of(&self, program: &str) -> Option<&Entry> {
+        // the shell of a job is the one of the base, whatever other shell the store has
+        if let Some(base) = matches!(program, "bash" | "sh").then(|| self.entries.get("azci-bash")).flatten() {
+            return Some(base);
+        }
         if let Some(entry) = self.entries.get(program) {
             return Some(entry);
         }
@@ -165,6 +169,7 @@ impl Catalogue {
             .iter()
             .find(|(_, programs)| programs.contains(&program))
             .and_then(|(tool, _)| self.entries.get(*tool))
+            .or_else(|| self.entries.get("bash").filter(|_| program == "sh"))
     }
 
     /// The name of the tool that stands for a program, built or not.
