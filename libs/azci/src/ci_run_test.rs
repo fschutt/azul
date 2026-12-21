@@ -1229,3 +1229,202 @@ fn a_job_with_a_multi_line_argument_is_blocked_and_the_reason_names_the_step_and
     let Fate::Block(why) = fate(&entries, "test_lib_e2e_build") else { panic!("{:?}", fate(&entries, "test_lib_e2e_build")) };
     assert!(why.contains("step 1") && why.contains("a multi-line argument of python3 is cut at the first line in the WASM lane"), "{why}");
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// several machines
+
+/// A machine for the tests: `script` says what becomes of the tries in turn, and the last word stays.
+struct Machine {
+    name: &'static str,
+    script: Rc<RefCell<Vec<&'static str>>>,
+    log: Rc<RefCell<Vec<String>>>,
+    open: bool,
+    takes: bool,
+    load: f64,
+}
+
+struct OneTry {
+    word: &'static str,
+    fault: Option<Fault>,
+}
+
+impl Running for OneTry {
+    fn poll(&mut self) -> Option<Done> {
+        // what a machine that is gone says is a pass here on purpose: a fault must win over every end
+        let end = match self.word {
+            "fails" => Final::Failed("step 1".to_string()),
+            _ => Final::Passed,
+        };
+        self.fault = match self.word {
+            "lost" => Some(Fault::Lost("no answer".to_string())),
+            "busy" => Some(Fault::TurnedAway("it runs 4 jobs already".to_string())),
+            _ => None,
+        };
+        Some(Done { job: Some(c(7)), ..Done::without_running(end) })
+    }
+
+    fn fault(&self) -> Option<Fault> {
+        self.fault.clone()
+    }
+}
+
+impl Launcher for Machine {
+    fn start(&mut self, entry: &Entry, _: &[String]) -> Result<Box<dyn Running>, String> {
+        self.log.borrow_mut().push(format!("{} on {}", entry.id, self.name));
+        let mut script = self.script.borrow_mut();
+        let word = if script.len() > 1 { script.remove(0) } else { script[0] };
+        Ok(Box::new(OneTry { word, fault: None }))
+    }
+
+    fn takes(&self, _: &Entry) -> Result<(), String> {
+        if self.takes { Ok(()) } else { Err("another version".to_string()) }
+    }
+
+    fn open(&mut self) -> Result<(), String> {
+        if self.open { Ok(()) } else { Err("it does not answer".to_string()) }
+    }
+
+    fn load(&self) -> f64 {
+        self.load
+    }
+}
+
+fn machine(name: &'static str, log: &Rc<RefCell<Vec<String>>>, script: &[&'static str]) -> Machine {
+    Machine { name, script: Rc::new(RefCell::new(script.to_vec())), log: log.clone(), open: true, takes: true, load: 0.0 }
+}
+
+fn spread_with(entries: &[Entry], machines: &mut [Machine], slots: usize, limits: Limits, memo: &Memo) -> Vec<Done> {
+    let mut nodes: Vec<Node> = machines.iter_mut().map(|m| Node { name: m.name.to_string(), slots, launcher: m }).collect();
+    let mut pauses = 0;
+    drive_patient(entries, &mut nodes, &|_, _| 0, memo, true, limits, &mut |_| {
+        pauses += 1;
+        assert!(pauses < 10_000, "the run does not end");
+        std::thread::sleep(Duration::from_millis(1));
+    })
+}
+
+fn quick() -> Limits {
+    Limits { patience: Duration::from_millis(40), rest: Duration::from_millis(5), at_once: usize::MAX }
+}
+
+#[test]
+fn a_job_whose_machine_is_lost_runs_once_more_elsewhere_and_the_second_result_counts() {
+    let log = Rc::default();
+    let memo = Memo::default();
+    let done = spread_with(&[printed("a", &[]), entry("b", &["a"])], &mut [machine("box", &log, &["lost"]), machine("pc", &log, &["passes"])], 1, quick(), &memo);
+    assert_eq!(*log.borrow(), ["a on box", "a on pc", "b on box", "b on pc"], "each job once more, on the other machine");
+    assert_eq!((done[0].end.clone(), done[0].node.as_str()), (Final::Passed, "pc"));
+    assert!(done[0].note.contains("second try: box: no answer"), "{}", done[0].note);
+    assert!(memo.recall("box", &printed("a", &[])).is_none(), "the machine that lost it has not passed it");
+}
+
+#[test]
+fn a_job_that_is_lost_twice_is_red_and_is_not_tried_again() {
+    let log = Rc::default();
+    let mut machines = [machine("box", &log, &["lost"]), machine("pc", &log, &["lost"]), machine("mac", &log, &["passes"])];
+    let done = spread_with(&[entry("a", &[])], &mut machines, 1, quick(), &Memo::default());
+    assert_eq!(log.borrow().len(), 2);
+    assert!(matches!(&done[0].end, Final::Failed(why) if why.contains("lost twice: box: no answer; pc: no answer")), "{:?}", done[0]);
+    assert_eq!(exit_code(&done), 1);
+}
+
+#[test]
+fn a_lost_job_with_no_other_machine_is_red_and_never_goes_back() {
+    let log = Rc::default();
+    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["lost", "passes"])], 4, quick(), &Memo::default());
+    assert_eq!(*log.borrow(), ["a on box"]);
+    assert!(matches!(&done[0].end, Final::Failed(why) if why.contains("no other machine takes it")), "{:?}", done[0]);
+    // the other machine is there and closed: the wait ends, and the run is red
+    let mut pc = machine("pc", &log, &["passes"]);
+    pc.open = false;
+    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["lost"]), pc], 1, quick(), &Memo::default());
+    assert_eq!(exit_code(&done), 1, "{:?}", done[0]);
+}
+
+#[test]
+fn a_job_that_fails_is_not_run_again() {
+    let log = Rc::default();
+    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["fails"]), machine("pc", &log, &["passes"])], 1, quick(), &Memo::default());
+    assert_eq!(log.borrow().len(), 1);
+    assert_eq!(done[0].end, Final::Failed("step 1".to_string()));
+}
+
+#[test]
+fn a_job_that_is_turned_away_goes_on_and_uses_no_try() {
+    let log = Rc::default();
+    let mut machines = [machine("box", &log, &["busy", "busy", "lost"]), machine("pc", &log, &["passes"])];
+    machines[1].load = 5.0;
+    let done = spread_with(&[entry("a", &[])], &mut machines, 1, quick(), &Memo::default());
+    assert_eq!(done[0].end, Final::Passed);
+    // a machine that never has room ends the job, and the run is not green
+    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["busy"])], 1, Limits { rest: Duration::ZERO, ..quick() }, &Memo::default());
+    assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("runs 4 jobs already")), "{:?}", done[0]);
+    assert_eq!(exit_code(&done), 3);
+}
+
+#[test]
+fn a_job_that_no_machine_takes_is_blocked_with_every_reason() {
+    let log = Rc::default();
+    let (mut a, mut b) = (machine("box", &log, &["passes"]), machine("pc", &log, &["passes"]));
+    (a.takes, b.takes) = (false, false);
+    let done = spread_with(&[entry("a", &[])], &mut [a, b], 1, quick(), &Memo::default());
+    assert_eq!(done[0].end, Final::Blocked("no machine takes it: box: another version; pc: another version".to_string()));
+    let mut shut = machine("box", &log, &["passes"]);
+    shut.open = false;
+    let done = spread_with(&[entry("a", &[])], &mut [shut], 1, quick(), &Memo::default());
+    assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("box: it does not answer")), "{:?}", done[0]);
+    assert!(log.borrow().is_empty());
+    assert_eq!(exit_code(&done), 3);
+}
+
+#[test]
+fn jobs_go_to_the_machine_with_the_most_room_and_the_longest_chain_goes_first() {
+    let log = Rc::default();
+    let mut machines = [machine("busy", &log, &["passes"]), machine("idle", &log, &["passes"])];
+    machines[0].load = 0.9;
+    let entries = [entry("lint", &[]), entry("build", &[]), entry("test", &["build"]), entry("pack", &["test"])];
+    let done = spread_with(&entries, &mut machines, 2, quick(), &Memo::default());
+    assert!(done.iter().all(|d| d.end == Final::Passed));
+    assert_eq!(log.borrow()[..2], ["build on idle", "lint on idle"], "two jobs wait behind build");
+    assert_eq!(chains(&entries), [0, 2, 1, 0]);
+    assert_eq!(chains(&[entry("a", &["b"]), entry("b", &["a"])]).len(), 2, "a ring ends");
+}
+
+#[test]
+fn the_jobs_at_one_time_are_counted_over_all_machines() {
+    let log = Rc::new(RefCell::new(Log::default()));
+    let (mut a, mut b) = (Fake { name: "a", log: log.clone(), ticks: 3, fail: vec![] }, Fake { name: "b", log: log.clone(), ticks: 3, fail: vec![] });
+    let entries: Vec<Entry> = ["v", "w", "x", "y", "z"].iter().map(|id| entry(id, &[])).collect();
+    let mut nodes = [Node { name: "a".to_string(), slots: 4, launcher: &mut a }, Node { name: "b".to_string(), slots: 4, launcher: &mut b }];
+    let done = drive_patient(&entries, &mut nodes, &|_, _| 0, &Memo::default(), true, Limits { at_once: 3, ..quick() }, &mut |_| {});
+    assert_eq!(log.borrow().most, 3);
+    assert!(done.iter().all(|d| d.end == Final::Passed));
+}
+
+#[test]
+fn an_exit_code_of_0_without_a_report_is_a_failure() {
+    for report in ["", "{}", "{\"result\":\"pas", "{\"result\":\"failed\",\"steps\":[]}"] {
+        assert!(matches!(outcome_of(Some(0), report).0, Final::Failed(why) if why.contains("ended with 0, but")), "{report}");
+    }
+    assert_eq!(exit_code(&[]), 3, "a run without a job is not green");
+}
+
+#[test]
+fn a_run_whose_process_was_killed_is_lost_and_a_broken_summary_is_no_pass() {
+    let store = store_in("lostrun");
+    let dir = store.root.join("ci").join(c(71).to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let held = crate::fsio::lock_file(&dir.join(LOCK)).unwrap().unwrap();
+    assert_eq!(run_state(&dir), RunState::Running);
+    drop(held);
+    // a child of another test may hold the open file for a moment
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(run_state(&dir), RunState::Lost);
+    assert!(!is_going(&store, c(71)));
+    assert_eq!(watch_run(&store, &[c(71).to_string()]).unwrap(), 1);
+    assert!(status_text(&store, Some(c(71))).unwrap().contains("lost"));
+    for (text, exit) in [("", 1), ("{\"jobs\":", 1), ("{}", 1), ("{\"exit\":3,\"jobs\":[]}", 3), ("{\"jobs\":[]}", 3), ("{\"jobs\":[{\"state\":\"blocked\"}]}", 3), ("{\"jobs\":[{\"id\":\"a\"}]}", 3)] {
+        fs::write(dir.join("run.json"), text).unwrap();
+        assert_eq!(watch_run(&store, &[c(71).to_string()]).unwrap(), exit, "{text:?}");
+    }
+}
