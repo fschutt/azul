@@ -78,13 +78,13 @@ ComponentDef {
     id: ComponentId, // "builtin:div", "shadcn:avatar"
     display_name: String, // "Link", "Avatar"
     description: String,
+    css: String, // the stylesheet of the component
     source: ComponentSource, // builtin, compiled, user-defined
     data_model: ComponentDataModel,
     render_fn: ComponentRenderFn, // f(Data) -> Dom
-    compile_fn: ComponentCompileFn, // f(Definition) -> SourceCode
+    codegen: ComponentCodegen, // how generated code builds the component
     /// Source code for `render_fn` (user-defined components only)
     render_fn_source: Option<String>, // render_fn for runtime-defined components
-    compile_fn_source: Option<String>, // compile_fn for runtime-defined components
 }
 ```
 
@@ -96,18 +96,21 @@ configures all the styling, so that the visual description is self-contained:
 
 ```rust
 // render_fn
-fn(&ComponentDef, &ComponentDataModel, &ComponentMap) -> Result<Dom, RenderDomError>
+extern "C" fn(&ComponentDef, &ComponentDataModel, &ComponentMap) -> ResultStyledDomRenderDomError
 ```
 
 The `render_fn` can use the `ComponentMap` to recursively instantiate its sub-components.
 
-The `compile_fn` is the inverse of the render function: it takes a `ComponentDef` and a `CompileTarget` 
-and returns the raw source code string (in Rust, Go, C, etc.) that would natively construct this 
-component.
+The `codegen` field is the inverse of the render function: it tells the code generator what to write 
+into the raw source code (in Rust, Go, C, etc.) so that the code natively constructs this component.
 
 ```rust
-// compile_fn
-fn(&ComponentDef, &ComponentDataModel, &CompileTarget) -> Result<String, CompileError>
+// codegen
+enum ComponentCodegen {
+    RenderFunction, // call the generated `render_<name>(..)` function
+    Element, // an HTML element: `Dom::create_<tag>(..)`
+    Call(ComponentCallCodegen), // a widget: `Button::create(label).dom()`
+}
 ```
 
 Usually you create components visually with the drag-and-drop GUI builder, which at first 
@@ -136,7 +139,7 @@ struct GeneratedDataModel {
 The `f(RefAny) -> Dom` then only has to "wire up" the respective fields to its data 
 model, so that the internal UI structure of the components themselves is abstracted away.
 
-The code generator can then generate the parent components `render_fn` and `compile_fn` - so 
+The code generator can then generate the parent components `render_fn` and its source code - so 
 that each `Component` only has to care about its direct children (fields) and recursion 
 handles the rest:
 
@@ -193,7 +196,7 @@ OS environments.
 
 The standard HTML elements (`<div>`, `<p>`, `<button>`) are provided out of the box 
 as part of a pre-registered `builtin` component library. Whenever you parse XML (via 
-`Dom::from_xhtml`) or use DOM builder methods, you are only instantiating these 
+`Dom::create_from_parsed_xml`) or use DOM builder methods, you are only instantiating these 
 built-in components under the hood.
 
 ```xml
@@ -249,58 +252,64 @@ A `ComponentDataModel` is a list of named fields and their types
 
 ```rust,ignore
 use azul::prelude::*;
+use azul::component::*;
+use azul::error::ResultStyledDomRenderDomError;
+use azul::option::{OptionComponentDefaultValue, OptionString};
 
 fn my_card_model() -> ComponentDataModel {
-    let mut model = ComponentDataModel::default();
     
     // Add a 'title' string property
-    model.fields.push(ComponentDataField {
-        name: AzString::from("title"),
+    let title = ComponentDataField {
+        name: "title".into(),
         field_type: ComponentFieldType::String,
-        default_value: Some(ComponentDefaultValue::String(AzString::from("Default Title"))).into(),
+        default_value: Some(ComponentDefaultValue::String("Default Title".into())).into(),
         required: false,
-    });
+        description: "Heading of the card".into(),
+    };
     
     // Add a 'body' string property
-    model.fields.push(ComponentDataField {
-        name: AzString::from("body"),
+    let body = ComponentDataField {
+        name: "body".into(),
         field_type: ComponentFieldType::String,
-        default_value: Some(ComponentDefaultValue::String(AzString::from("Default body text"))).into(),
+        default_value: Some(ComponentDefaultValue::String("Default body text".into())).into(),
         required: false,
-    });
+        description: "Text below the heading".into(),
+    };
     
-    model
+    ComponentDataModel {
+        name: "CardData".into(),
+        description: "Data of a card".into(),
+        fields: vec![title, body].into(),
+    }
 }
 ```
 
 The render function receives the parsed properties from the data model and constructs the UI. 
 
 ```rust,ignore
+extern "C" 
 fn render_my_card(
     _def: &ComponentDef,
     model: &ComponentDataModel,
     _map: &ComponentMap,
-) -> Result<StyledDom, RenderDomError> {
+) -> ResultStyledDomRenderDomError {
     
     // Extract properties from the model
-    let title = model.get_default_string("title")
-        .cloned().unwrap_or(AzString::default());
-
-    let body = model.get_default_string("body")
-        .cloned().unwrap_or(AzString::default());
-    
-    let css = AzString::from(".my-card { 
-        padding: 20px; 
-        border: 1px solid #ccc; 
-    }");
+    let get = |name: &str| {
+        let field = model.fields.iter().find(|f| f.name.as_str() == name);
+        match field.map(|f| &f.default_value) {
+            Some(OptionComponentDefaultValue::Some(ComponentDefaultValue::String(s))) => s.clone(),
+            _ => "".into(),
+        }
+    };
 
     // Build the DOM
     let dom = Dom::create_div()
-        .with_class("my-card")
-        .with_child(Dom::create_h2_with_text(title))
-        .with_child(Dom::create_p_with_text(body));
+        .with_css("padding: 20px; border: 1px solid #ccc;")
+        .with_child(Dom::create_h2_with_text(get("title")))
+        .with_child(Dom::create_p_with_text(get("body")));
         
-    Ok(dom.style(css))
+    ResultStyledDomRenderDomError::Ok(StyledDom::create_from_dom(dom))
 }
 ```
 
@@ -313,21 +322,29 @@ be cleanly bridged across languages (C, Python, etc.).
 ```rust,ignore
 extern "C" 
 fn register_my_library() -> ComponentLibrary {
-    let mut lib = ComponentLibrary {
-        name: AzString::from("mylib"),
-        version: AzString::from("1.0.0"),
-        ..Default::default()
-    };
-    
-    // Add our custom card component to the library
-    lib.components.push(ComponentDef {
-        name: AzString::from("card"),
+    // Our custom card component
+    let card = ComponentDef {
+        id: ComponentId::create("mylib", "card"),
+        display_name: "Card".into(),
+        description: "A heading with a text below it".into(),
+        css: "".into(),
+        source: ComponentSource::Compiled,
         data_model: my_card_model(),
         render_fn: render_my_card,
-        ..Default::default()
-    });
+        codegen: ComponentCodegen::RenderFunction,
+        render_fn_source: OptionString::None,
+    };
     
-    lib
+    ComponentLibrary {
+        name: "mylib".into(),
+        version: "1.0.0".into(),
+        description: "My components".into(),
+        components: vec![card].into(),
+        exportable: false,
+        modifiable: false,
+        data_models: vec![].into(),
+        enum_models: vec![].into(),
+    }
 }
 
 fn main() {
@@ -335,7 +352,7 @@ fn main() {
     
     // Register the library under the namespace "mylib"
     config.add_component_library(
-        AzString::from("mylib"), 
+        "mylib", 
         register_my_library
     );
 
@@ -359,7 +376,7 @@ When the framework parses this XML:
 2. It populates the `ComponentDataModel` using the XML attributes (`title` and `body`).
 3. It calls your `render_fn` to generate the final UI.
 
-Once you're happy with the visual layout in the editor, the `compile_fn` 
+Once you're happy with the visual layout in the editor, the code generator 
 (the inverse of `render_fn`) takes the customized data model and generates the raw source code 
 (e.g., `fn card(...)`) to paste back into your project across any supported language 
 (Rust, C, Go, etc.).
