@@ -506,3 +506,21 @@ published = "2026-12-10"
 reason = "owner approval 2026-12-17 (newest crates first, cooldown skipped) for the lock folder of gpg-sign; table confirmed by the coordinator"
 approved_by = "owner"
 approved = "2026-12-17"
+
+[[approved]]
+name = "pgp"
+version = "0.23.0"
+checksum = "6007320ccc4b3dc877c70b3e20d975ef125a3e45b00c253fa3e528895d8e30d8"
+published = "2026-12-19"
+reason = "OpenPGP for AzMail; first release without crypto-bigint 0.5 (RUSTSEC-2026-0387) and rsa 0.9 (RUSTSEC-2023-0071)"
+approved_by = "owner"
+approved = "2026-12-21"
+
+[[approved]]
+name = "p521"
+version = "0.14.1"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
+published = "2026-12-10"
+reason = "required by pgp 0.23.0; fixes RUSTSEC-2026-0662 (0.14.0 can give away P-521 signing keys)"
+approved_by = "owner"
+approved = "2026-12-21"
