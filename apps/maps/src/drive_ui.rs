@@ -206,7 +206,9 @@ extern "C" fn on_external_fix(mut app: RefAny, mut msg: RefAny, _info: CallbackI
     println!("AZMAPS_GPS {:.5},{:.5} {}", fix.fix.at.0, fix.fix.at.1, quality_text(&fix.fix));
     // While navigating the timer shows it; otherwise only where the location is shown.
     if s.drive.nav.is_none() && s.locating {
-        s.centre_on(fix.fix.at.0, fix.fix.at.1);
+        if s.follow {
+            s.centre_on(fix.fix.at.0, fix.fix.at.1);
+        }
         return Update::RefreshDom;
     }
     Update::DoNothing

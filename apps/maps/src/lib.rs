@@ -440,6 +440,9 @@ struct MapState {
     viewport: MapViewport,
     layer: MapTileLayer,
     locating: bool,
+    /// The map stays on the position while it is shown; moving the map by hand ends that, the
+    /// location key starts it again.
+    follow: bool,
     last_fix: Option<(f64, f64)>,
     /// The recent places (dropped pins), oldest first as the pins file
     /// keeps them; the search view shows them newest first.
@@ -574,7 +577,13 @@ impl MapState {
     }
 
     fn toggle_locate(&mut self) {
+        if self.locating && !self.follow {
+            // The map was moved away from the position: back to it, not off.
+            self.follow = true;
+            return;
+        }
         self.locating = !self.locating;
+        self.follow = true;
         if self.locating {
             self.locate_failed = false;
             self.location_denied = false;
@@ -593,6 +602,7 @@ impl MapState {
             dx / 2.0,
             dy / 2.0,
         );
+        self.follow = false;
         self.centre_on(lat, lon);
     }
 
@@ -985,7 +995,11 @@ fn coords(lat: f64, lon: f64) -> String {
         lat.abs(),
         if lat >= 0.0 { "N" } else { "S" },
         lon.abs(),
-        if lon >= 0.0 { "E" } else { "W" }
+        match (lon >= 0.0, azul_appkit::l10n::locale().starts_with("de")) {
+            (true, true) => "O",
+            (true, false) => "E",
+            (false, _) => "W",
+        }
     )
 }
 
@@ -1845,6 +1859,11 @@ extern "C" fn on_viewport_changed(mut data: RefAny, _info: CallbackInfo, vp: Map
     let Some(mut s) = data.downcast_mut::<MapState>() else {
         return Update::DoNothing;
     };
+    let (lat, lon) = (s.viewport.centre_lat_deg, s.viewport.centre_lon_deg);
+    if (vp.centre_lat_deg, vp.centre_lon_deg) != (lat, lon) {
+        // Looking around: the next fix does not pull the map back.
+        s.follow = false;
+    }
     s.viewport = vp;
     s.moved();
     if s.stats {
@@ -2382,18 +2401,15 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
 /// is rebuilt only for what shows: the compass when the heading turned by a
 /// degree, a new location fix.
 extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-    // About 3.4 s without a fix: the location is unavailable.
-    const LOCATE_TIMEOUT_TICKS: u32 = 34;
     let mag = info
         .callback_info
         .get_sensor_reading(SensorKind::Magnetometer)
         .into_option();
     let fix = info.callback_info.get_location_fix().into_option();
     // Asked and refused, or restricted by a policy: told on the screen (below), not only by the key's icon.
-    let location_refused = matches!(
-        info.callback_info.get_permission_status(Capability::Geolocation),
-        PermissionState::Denied | PermissionState::Restricted
-    );
+    let permission = info.callback_info.get_permission_status(Capability::Geolocation);
+    let location_asking = matches!(permission, PermissionState::Requested);
+    let location_refused = matches!(permission, PermissionState::Denied | PermissionState::Restricted);
     let mut changed = false;
     let mut moved_fix = false;
     let mut travel_changed = false;
@@ -2437,15 +2453,17 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
                     let here = (f.latitude_deg, f.longitude_deg);
                     if s.last_fix != Some(here) {
                         s.last_fix = Some(here);
-                        s.centre_on(here.0, here.1);
+                        if s.follow || s.drive.nav.is_some() {
+                            s.centre_on(here.0, here.1);
+                        }
                         changed = true;
                         moved_fix = true;
                     }
                     s.locate_ticks = 0;
                 }
-                None => {
-                    s.locate_ticks = s.locate_ticks.saturating_add(1);
-                    if s.locate_ticks > LOCATE_TIMEOUT_TICKS {
+                None => match location::locate_wait(s.locate_ticks, location_refused, location_asking) {
+                    location::LocateWait::Wait(ticks) => s.locate_ticks = ticks,
+                    location::LocateWait::GiveUp => {
                         s.locating = false;
                         s.locate_failed = true;
                         if location_refused {
@@ -2455,7 +2473,7 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
                         }
                         changed = true;
                     }
-                }
+                },
             }
         }
         // The notice that a link was copied goes after its ticks.
@@ -2750,6 +2768,7 @@ pub fn start() {
         },
         layer: tile_layer(tiles).with_theme(theme_of(style)),
         locating: false,
+        follow: true,
         last_fix: None,
         pins: Vec::new(),
         selected: None,

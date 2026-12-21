@@ -107,6 +107,32 @@ pub extern "C" fn location_worker(mut init: RefAny, mut sender: ThreadSender, mu
     )));
 }
 
+/// The ticks (100 ms) the platform's position may take: a receiver that starts cold, or a computer
+/// that looks for its Wi-Fi neighbours, needs seconds.
+pub const LOCATE_TIMEOUT_TICKS: u32 = 150;
+
+/// The wait for a first fix after `ticks`: a refusal ends it at once; the time the system's own
+/// question stands on the screen does not count.
+#[must_use]
+pub const fn locate_wait(ticks: u32, refused: bool, asking: bool) -> LocateWait {
+    if refused {
+        LocateWait::GiveUp
+    } else if asking {
+        LocateWait::Wait(ticks)
+    } else if ticks >= LOCATE_TIMEOUT_TICKS {
+        LocateWait::GiveUp
+    } else {
+        LocateWait::Wait(ticks + 1)
+    }
+}
+
+/// What [`locate_wait`] says: wait on (the ticks so far), or the location is unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocateWait {
+    Wait(u32),
+    GiveUp,
+}
+
 /// A receiver's fix as the navigation takes it, taken at `time_s` on its clock.
 #[must_use]
 pub fn fix_of_gnss(fix: &GnssFix, time_s: f64) -> Fix {
@@ -268,3 +294,7 @@ mod tests {
         assert_eq!(source_of(Some(" "), None), Source::Platform);
     }
 }
+
+#[cfg(test)]
+#[path = "locate_wait_test.rs"]
+mod locate_wait_test;
