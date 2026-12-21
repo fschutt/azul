@@ -338,6 +338,14 @@ async function run(world) {
   const freshText = await counted(world, TOOLS, "/tools.txt");
   assert.ok(freshText.body.toString().includes("newtool") && freshText.body.toString().includes(`(ETag ${fresh.answer.headers.get("etag")})`), "tools.txt of the new list");
   assert.ok((await counted(world, TOOLS, "/")).body.toString().includes("newtool"), "the page of the new list");
+  // a withdrawn tool keeps its row in the index; the page and tools.txt do not offer it, and the page says why
+  const [denied] = readJson("../tools-withdrawn.json").withdrawn;
+  await putTool(world, "gonetool", "1", "wasm32-wasix", { ...fx.packedObject, digest: denied.digest });
+  world.clock.now += 61_000;
+  assert.ok((await counted(world, TOOLS, "/v1/index.json")).body.toString().includes("gonetool"), "the index keeps the row of a withdrawn tool");
+  assert.ok(!(await counted(world, TOOLS, "/tools.txt")).body.toString().includes("gonetool"), "tools.txt leaves a withdrawn tool out");
+  const said = (await counted(world, TOOLS, "/")).body.toString();
+  assert.ok(said.includes(`gonetool 1: ${denied.reason}`) && !said.includes("gonetool  "), "the page names a withdrawn tool with the reason and not in the list");
   assert.equal((await counted(world, TOOLS, "/")).statements, 0);
   await world.sql([["DELETE FROM tools WHERE name = 'newtool'"]]);
   world.clock.now += 61_000;
