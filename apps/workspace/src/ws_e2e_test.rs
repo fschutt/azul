@@ -11,6 +11,7 @@ fn window() -> Ws {
 
 #[test]
 fn every_scene_of_the_list_can_be_shown_and_a_made_up_one_cannot() {
+    let _words = crate::l10n::in_english();
     for name in SCENES {
         let mut ws = window();
         assert_eq!(scene(&mut ws, name), Ok(()), "{name}");
