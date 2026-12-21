@@ -511,6 +511,12 @@ fn next_toast_token() -> AzString {
     crate::uuid::Uuid::short()
 }
 
+/// How long a message that leaves by itself after `ms` stays for this user: at least the time the system was told they need
+/// (Android's "time to take action", Windows's "show notifications for").
+fn time_on_screen(ms: u32, preferences: &azul_css::accessibility::AccessibilityPreferences) -> u32 {
+    preferences.action_timeout_ms.into_option().map_or(ms, |wanted| wanted.max(ms))
+}
+
 /// An auto-dismissing card mounted: its clock starts. One timer, first run
 /// after `ms` (and woken no sooner: the interval is the same span).
 extern "C" fn on_toast_mounted(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -525,6 +531,7 @@ extern "C" fn on_toast_mounted(mut data: RefAny, mut info: CallbackInfo) -> Upda
     else {
         return Update::DoNothing;
     };
+    let ms = time_on_screen(ms, &info.get_accessibility_preferences());
     let span = Duration::System(SystemTimeDiff::from_millis(u64::from(ms)));
     let timer = Timer::create(
         RefAny::new(ToastTimeout { state, card, token }),
@@ -1084,7 +1091,15 @@ impl Toast {
             .with_ids_and_classes(IdOrClassVec::from_const_slice(TOAST_MESSAGE_CLASS))
             .with_css_props(skin.message);
 
-        let mut children = alloc::vec![message];
+        let mut children: Vec<Dom> = crate::widgets::alert::kind_sign(match self.kind {
+            ToastKind::Info => crate::widgets::alert::AlertKind::Info,
+            ToastKind::Success => crate::widgets::alert::AlertKind::Success,
+            ToastKind::Warning => crate::widgets::alert::AlertKind::Warning,
+            ToastKind::Danger => crate::widgets::alert::AlertKind::Danger,
+        })
+        .into_iter()
+        .collect();
+        children.push(message);
         // One state for the "x", the action and the clock, so whichever
         // closes the toast first, the others find it closed.
         let state = RefAny::new(self.toast_state);
@@ -3128,6 +3143,17 @@ mod auto_dismiss_and_stack_tests {
             dom: DomId::ROOT_ID,
             node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(index))),
         }
+    }
+
+    #[test]
+    fn a_toast_stays_at_least_as_long_as_the_user_told_the_system() {
+        let wants = |ms: Option<u32>| azul_css::accessibility::AccessibilityPreferences {
+            action_timeout_ms: ms.into(),
+            ..Default::default()
+        };
+        assert_eq!(time_on_screen(3200, &wants(None)), 3200, "nothing said: the app's time");
+        assert_eq!(time_on_screen(3200, &wants(Some(30_000))), 30_000);
+        assert_eq!(time_on_screen(6000, &wants(Some(5000))), 6000, "never sooner than the app wants it gone");
     }
 
     /// A toast that leaves on its own starts its clock when it appears: its

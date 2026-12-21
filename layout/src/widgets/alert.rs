@@ -632,6 +632,28 @@ impl Alert {
     }
 }
 
+/// The sign of a message's kind, before its text: a success, a warning and an error differ by a shape as well as by their colour
+/// while the user has the system tell things apart without colour (`differentiate-without-color: active`). `None` for the plain
+/// notice, which is the one without a sign. Its ink is the message's; its name is a word of the engine (`engine_words`).
+pub(crate) fn kind_sign(kind: AlertKind) -> Option<Dom> {
+    use azul_core::a11y::{AccessibilityInfo, AccessibilityRole};
+    let (glyph, name) = match kind {
+        AlertKind::Info => return None,
+        AlertKind::Success => ("check_circle", "azul-kind-success"),
+        AlertKind::Warning => ("warning", "azul-kind-warning"),
+        AlertKind::Danger => ("error", "azul-kind-danger"),
+    };
+    Some(
+        Dom::create_icon(AzString::from_const_str(glyph))
+            .with_class(AzString::from_const_str("__azul-native-kind-sign"))
+            .with_css(
+                "display: none; flex-shrink: 0; font-size: 18px; margin-right: 8px; \
+                 @media (differentiate-without-color: active) { display: block; }",
+            )
+            .with_accessibility_info(AccessibilityInfo::named(AzString::tr(name), AccessibilityRole::Graphic)),
+    )
+}
+
 /// The alert's DOM in `look`: the banner, its message and (when dismissible)
 /// its close button, which carries the state.
 pub(crate) fn build(alert: Alert, look: &AlertLook) -> Dom {
@@ -660,7 +682,8 @@ pub(crate) fn build(alert: Alert, look: &AlertLook) -> Dom {
             .with_ids_and_classes(IdOrClassVec::from_const_slice(ALERT_MESSAGE_CLASS))
             .with_css_props(part(ALERT_MESSAGE_BASE, look.message.as_slice()));
 
-        let mut children = alloc::vec![message];
+        let mut children: Vec<Dom> = kind_sign(alert.kind).into_iter().collect();
+        children.push(message);
 
         if alert.dismissible {
             let close = crate::widgets::widget_p_with_text(AzString::from_const_str("\u{00D7}"))

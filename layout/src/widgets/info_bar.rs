@@ -306,6 +306,9 @@ pub(crate) fn build(bar: InfoBar, look: &InfoBarLook) -> Dom {
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(BAR_ICON_CLASS))
                 .with_css_props(part(INFO_BAR_FIXED_BASE, &look.icon)),
         );
+    } else if let Some(sign) = crate::widgets::alert::kind_sign(kind) {
+        // no glyph of the app's own: the kind's, for a user who does not tell the strips apart by their colour
+        children.push(sign);
     }
     children.push(
         crate::widgets::widget_p_with_text(text.clone())

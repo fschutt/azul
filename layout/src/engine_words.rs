@@ -100,6 +100,10 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-a11y-sorted-ascending", "Sorted ascending", "Aufsteigend sortiert"),
     ("azul-a11y-sorted-descending", "Sorted descending", "Absteigend sortiert"),
     ("azul-a11y-multiselectable", "Multiple selection", "Mehrfachauswahl"),
+    // the sign of a message's kind (an alert, a toast, a strip)
+    ("azul-kind-success", "Success", "Erfolg"),
+    ("azul-kind-warning", "Warning", "Warnung"),
+    ("azul-kind-danger", "Error", "Fehler"),
     // the place of an item in a long list that builds a window of its rows
     ("azul-a11y-position-in-set", "{position} of {total}", "{position} von {total}"),
 ];
