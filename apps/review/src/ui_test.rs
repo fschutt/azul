@@ -154,7 +154,7 @@ fn the_empty_page_explains_what_the_app_does_and_has_a_large_open_folder_button(
     let _words = crate::l10n::in_english();
     let page = sheet(&empty(""), &RefAny::new(0u8));
     let said = texts(&page);
-    assert!(said.iter().any(|t| t.contains("pages")), "a word about what AzReview shows: {said:?}");
+    assert!(said.iter().any(|t| t.contains("review")), "a word about what AzReview shows: {said:?}");
     assert!(said.iter().any(|t| t.contains("Open folder")), "the button says so: {said:?}");
     assert!(has_id(&page, "__azreview_open-folder-empty"));
 }

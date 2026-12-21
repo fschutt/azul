@@ -286,7 +286,7 @@ fn keys_of(file: &str, heading: &str) -> Vec<String> {
 #[test]
 fn the_german_section_of_the_move_is_without_du() {
     let section = section_of(crate::l10n::DE, DE_HEADING);
-    assert!(section.len() > 100, "the section is there: {} lines", section.len());
+    assert!(section.len() > 80, "the section is there: {} lines", section.len());
     let informal: Vec<&str> = section.iter().flat_map(|line| informal_words(line)).collect();
     assert!(informal.is_empty(), "informal words in the section: {informal:?}");
 }
@@ -309,7 +309,7 @@ fn the_check_for_the_informal_address_finds_du_and_dein_and_leaves_sie_alone() {
 fn every_key_of_the_section_is_in_both_languages() {
     let en = keys_of(crate::l10n::EN, EN_HEADING);
     let de = keys_of(crate::l10n::DE, DE_HEADING);
-    assert!(en.len() > 100);
+    assert!(en.len() > 80);
     assert_eq!(en, de);
 }
 

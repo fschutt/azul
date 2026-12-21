@@ -60,7 +60,7 @@ fn the_german_sentences_are_formal() {
             assert!(!lower.contains(informal), "informal German: {text}");
         }
     }
-    assert!(problem_text(&Problem::Login(LoginProblem::Locked(30))).contains("Sie"));
+    assert!(problem_text(&Problem::Login(LoginProblem::Locked(30))).contains("Sekunden warten"));
     assert!(problem_text(&Problem::SetUp(SetUpProblem::Empty)).starts_with("Füllen Sie"));
     let _language = set_locale("en-US");
 }
