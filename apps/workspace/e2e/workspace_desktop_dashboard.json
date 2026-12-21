@@ -105,7 +105,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "domain mailbox team page database"
+        "equals": "domain mailbox page database"
       },
       {
         "op": "azworkspace_state"
