@@ -31,9 +31,11 @@ pub struct Target {
     pub crate_name: String,
     /// App/bundle name used for the artifact, e.g. `AzWriter`.
     pub app_name: String,
-    /// `--package`, else `[package.metadata.bundle] identifier`, else
-    /// `com.azul.<crate>` (`com.azul.azwriter`).
+    /// The id in the crate's `app.toml` (an Azlin app), else `--package`, else
+    /// `[package.metadata.bundle] identifier`, else the default of the toolkit.
     pub bundle_id: String,
+    /// The crate has an `app.toml`: the build scripts take the names, the permissions and the icon from it.
+    pub has_app_toml: bool,
     pub manifest_dir: PathBuf,
     /// The cargo workspace the crate belongs to — what the build scripts run
     /// `cargo build` from and write `target/` into. Walks up for a manifest
@@ -96,22 +98,43 @@ impl Target {
         // `--package`, else the crate's `[package.metadata.bundle]
         // identifier` (the id the app sets as `AppConfig::app_id`), else one
         // derived from the crate name.
-        let bundle_id = opts
-            .package
-            .clone()
+        // An Azlin app has its id in its app.toml, and only there.
+        let manifest_dir = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let identity = crate::bundle::app_toml_identity(&manifest_dir)?;
+        if identity.is_some() && opts.package.is_some() {
+            anyhow::bail!(
+                "--package is for a crate without an app.toml: {} names the id",
+                manifest_dir.join("app.toml").display()
+            );
+        }
+        let has_app_toml = identity.is_some();
+        let bundle_id = identity
+            .map(|i| i.id)
+            .or_else(|| opts.package.clone())
             .or_else(|| crate::bundle::configured_identifier(&text))
             .unwrap_or_else(|| format!("com.azul.{}", crate_name.to_lowercase().replace('-', "_")));
 
-        let manifest_dir = manifest.parent().unwrap_or(Path::new(".")).to_path_buf();
         let workspace_root = find_workspace_root(&manifest_dir);
 
         Ok(Self {
             crate_name,
             app_name,
             bundle_id,
+            has_app_toml,
             manifest_dir,
             workspace_root,
         })
+    }
+}
+
+impl Target {
+    /// `AZ_APP_DIR` for the build scripts: the folder of the app's `app.toml`. Nothing for a crate without one.
+    fn app_dir_env(&self) -> Vec<(String, String)> {
+        if !self.has_app_toml {
+            return Vec::new();
+        }
+        let dir = std::fs::canonicalize(&self.manifest_dir).unwrap_or_else(|_| self.manifest_dir.clone());
+        vec![("AZ_APP_DIR".to_string(), dir.display().to_string())]
     }
 }
 
@@ -162,6 +185,18 @@ fn android_abi_of(triple: &str) -> &'static str {
     }
 }
 
+/// What `build-ios.sh` reads: bundle only, the name, the id and the workspace, and the folder of the `app.toml`.
+fn ios_env(target: &Target) -> Vec<(String, String)> {
+    let mut env = vec![
+        (settings::IOS_DRYRUN.into(), "1".into()),
+        ("APP_NAME".into(), target.app_name.clone()),
+        ("BUNDLE_ID".into(), target.bundle_id.clone()),
+        (settings::WORKSPACE_ROOT.into(), target.workspace_root.display().to_string()),
+    ];
+    env.extend(target.app_dir_env());
+    env
+}
+
 /// Build the deployable artifact. `assets` is the directory holding `scripts/`
 /// — the repo when we are running in one, else the materialized copy of the
 /// embedded assets.
@@ -204,6 +239,7 @@ pub fn build(
                 settings::WORKSPACE_ROOT.into(),
                 target.workspace_root.display().to_string(),
             ));
+            env.extend(target.app_dir_env());
             Cmd::new("bash")
                 .arg(
                     assets
@@ -253,22 +289,15 @@ pub fn build(
                 )
                 .arg(triple)
                 .arg(&target.crate_name)
-                .envs(vec![
-                    (settings::IOS_DRYRUN.into(), "1".into()),
-                    ("APP_NAME".into(), target.app_name.clone()),
-                    ("BUNDLE_ID".into(), target.bundle_id.clone()),
-                    (
-                        settings::WORKSPACE_ROOT.into(),
-                        target.workspace_root.display().to_string(),
-                    ),
-                ])
+                .envs(ios_env(target))
                 .cwd(&target.workspace_root)
                 .run()?;
             let app = target
                 .workspace_root
                 .join("target")
                 .join("ios-bundle")
-                .join(format!("{}-{triple}.app", target.app_name));
+                .join(triple)
+                .join(format!("{}.app", target.app_name));
             if !app.is_dir() {
                 anyhow::bail!("build reported success but {} is missing", app.display());
             }
