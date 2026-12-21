@@ -9,7 +9,7 @@
 //! sites, then the others one after the other. The first server that fails ends the run, and every server that the run had
 //! changed gets its old programs back, so that the network runs one build.
 //!
-//! [`roll_back`] starts the kept programs of a server again; what ran is kept in turn.
+//! [`roll_back`] starts the kept programs of a server again. What ran until then is not kept: an update brings it again.
 
 use std::{io::Write, path::PathBuf, time::Duration};
 
@@ -250,6 +250,11 @@ main() {{
   start
   if healthy; then
     echo 'AZ-RESULT=done'
+    # what was taken back is not kept: a second rollback never starts it, an update brings it again
+    if [ "$TASK" = back ]; then
+      if [ -n "$WANT_PROXY" ]; then $SUDO rm -f -- "$BIN.prev" "$UNIT.prev"; fi
+      if [ -n "$WANT_RUNNER" ]; then $SUDO rm -f -- "$RBIN.prev" "$RUNIT.prev"; fi
+    fi
   else
     echo "AZ-WHY=$WHY"
     for S in $SITES; do echo "AZ-SITE=$S $(code "$STAGE/before" "$S") $(code "$STAGE/after" "$S")"; done
@@ -417,7 +422,7 @@ fn settled(remote: &Remote<'_>, instance: &Instance, stage: &str) -> Option<Seen
     None
 }
 
-/// Starts the kept programs of the proxy `name` again. What ran is kept in turn, so a second call goes forward again.
+/// Starts the kept programs of the proxy `name` again. A second call has nothing to start.
 ///
 /// # Errors
 ///
