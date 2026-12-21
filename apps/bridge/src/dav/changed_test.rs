@@ -87,6 +87,77 @@ fn a_move_never_deletes_a_version_it_did_not_copy() {
     assert_eq!(inner.get("docs/a.txt").unwrap(), b"saved since");
 }
 
+/// `Overwrite: F` was answered by one look: a file another device put under the name while the copy was
+/// made was gone, and the client heard 201.
+#[test]
+fn a_copy_that_replaces_nothing_leaves_what_was_made_meanwhile() {
+    let free = |to: &'static str| [("Destination", to), ("Overwrite", "F")];
+    for method in ["COPY", "MOVE"] {
+        let (inner, dav) = changed("docs/new.txt", |d| {
+            d.put("docs/new.txt", b"theirs").unwrap();
+        });
+        let mut there = inner.keys();
+        there.push("docs/new.txt".to_string());
+        there.sort();
+        let answer = dav.respond(&head(method, "/docs/a.txt", &free("/docs/new.txt")), b"");
+        assert_eq!(answer.status, Status::PRECONDITION_FAILED, "{method}: {}", text(&answer));
+        assert_eq!(inner.get("docs/new.txt").unwrap(), b"theirs", "{method}");
+        assert_eq!(inner.keys(), there, "{method}: the source stays, and no copy is left beside the name");
+    }
+
+    // A folder of that name, made while the first file was copied.
+    let inner = drive();
+    let changing = ChangedAfterLook::new(inner.clone(), "docs/a.txt", |d| {
+        d.put("backup/a.txt", b"theirs").unwrap();
+    });
+    let dav = dav_over(Arc::new(changing.after_read()));
+    let answer = dav.respond(&head("COPY", "/docs/", &free("/backup/")), b"");
+    assert_eq!(answer.status, Status::PRECONDITION_FAILED, "{}", text(&answer));
+    assert_eq!(inner.get("backup/a.txt").unwrap(), b"theirs");
+    assert!(!inner.keys().iter().any(|key| key.contains("azul-new")), "{:?}", inner.keys());
+
+    // Nobody came between: the copy is there, whole.
+    let inner = drive();
+    let dav = dav_over(inner.clone());
+    for (from, to) in [("/docs/a.txt", "/docs/new.txt"), ("/docs/", "/backup/")] {
+        let answer = dav.respond(&head("COPY", from, &free(to)), b"");
+        assert_eq!(answer.status, Status::CREATED, "{to}: {}", text(&answer));
+    }
+    assert_eq!(inner.get("docs/new.txt").unwrap(), b"hello world");
+    assert_eq!(inner.get("backup/a.txt").unwrap(), b"hello world");
+    assert!(!inner.keys().iter().any(|key| key.contains("azul-new")), "{:?}", inner.keys());
+}
+
+/// A bridge that was killed before the copy went into place leaves it beside the name: the next one
+/// deletes it, whatever has the name by then.
+#[test]
+fn a_copy_that_was_cut_before_its_place_is_cleaned_up() {
+    for taken in [false, true] {
+        let inner = drive();
+        inner.put("docs/new.txt.azul-new-1000-4242-0", b"half").unwrap();
+        if taken {
+            inner.put("docs/new.txt", b"theirs").unwrap();
+        }
+        let intent = SwapIntent {
+            key: String::from("docs/a.txt"),
+            target: String::from("docs/new.txt"),
+            beside: String::from("docs/new.txt.azul-new-1000-4242-0"),
+            aside: String::from("docs/new.txt.azul-old-1000-4242-0"),
+            folder: false,
+            destination_is_folder: false,
+            moving: false,
+            onto_free: true,
+        };
+        let records = SwapRecords::in_memory();
+        records.put("1000-4242-0", &serde_json::to_vec(&intent).unwrap()).unwrap();
+        let dav = dav_keeping(inner.clone(), records.clone());
+        assert_eq!(dav.respond(&head("GET", "/docs/a.txt", &[]), b"").status, Status::OK);
+        assert!(!inner.keys().iter().any(|key| key.contains("azul-new")), "{:?}", inner.keys());
+        assert_eq!(inner.get("docs/new.txt").ok(), taken.then(|| b"theirs".to_vec()));
+        assert!(records.stamps().unwrap().is_empty());
+    }
+}
+
 /// `curl -C -` sends the rest of a file with `Content-Range`: it took the whole file's place.
 #[test]
 fn a_part_of_a_file_never_takes_the_files_place() {
