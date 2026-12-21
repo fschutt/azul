@@ -338,7 +338,7 @@ impl Web {
         }
         let plans = PagePlans::new(self);
         let mut seen: HashSet<&str> = HashSet::new();
-        self.entries().into_iter().flat_map(|entry| entry.pages).filter(|path| seen.insert(path)).map(|path| (path, plans.of(path))).filter(|(_, plan)| plan.render != Render::Never).collect()
+        self.entries().into_iter().flat_map(|entry| entry.pages).filter(|path| seen.insert(*path)).map(|path| (path, plans.of(path))).filter(|(_, plan)| plan.render != Render::Never).collect()
     }
 
     /// The entries whose `render` and `on_write` never count, because an entry before them covers every page they take and says something
