@@ -8,3 +8,109 @@
    int our_indirection_level;
    COMMAND * volatile current_command;
  
+--- a/shell.c
++++ b/shell.c
+@@ -369,6 +369,7 @@
+ )
+ #endif /* !NO_MAIN_ENV_ARG */
+ {
++  STACK_MARK;
+   register int i;
+   int code, old_errexit_flag;
+ #if defined (RESTRICTED_SHELL)
+@@ -1430,6 +1431,7 @@
+      char *command
+ )
+ {
++  STACK_MARK;
+   int code;
+ 
+   code = setjmp_nosigs (top_level);
+--- a/execute_cmd.c
++++ b/execute_cmd.c
+@@ -1332,6 +1332,7 @@
+      struct fd_bitmap *fds_to_close
+ )
+ {
++  STACK_MARK;
+   int rv, posix_time, old_flags, nullcmd, code;
+   time_t rs, us, ss;
+   int rsf, usf, ssf;
+@@ -1470,6 +1471,7 @@
+      struct fd_bitmap *fds_to_close
+ )
+ {
++  STACK_MARK;
+   volatile int user_subshell, user_coproc, invert;
+   int return_code, function_value, should_redir_stdin, ois, result;
+   volatile COMMAND *tcom;
+@@ -4996,6 +4998,7 @@
+      int subshell
+ )
+ {
++  STACK_MARK;
+   int return_val, result;
+   COMMAND *tc, *fc, *save_current;
+   char *debug_trap, *error_trap, *return_trap;
+@@ -5287,6 +5290,7 @@
+      int flags
+ )
+ {
++  STACK_MARK;
+   int result, r, funcvalue;
+ #if defined (JOB_CONTROL)
+   int jobs_hack;
+--- a/subst.c
++++ b/subst.c
+@@ -6151,6 +6151,7 @@
+      int open_for_read_in_child
+ )
+ {
++  STACK_MARK;
+   char *pathname;
+   int fd, result, rc, function_value;
+   pid_t old_pid, pid;
+@@ -6608,6 +6609,7 @@
+      int flags
+ )
+ {
++  STACK_MARK;
+   pid_t pid, old_pid, old_pipeline_pgrp, old_async_pid;
+   char *istring, *s;
+   int result, fildes[2], function_value, pflags, rc, tflag, fork_flags;
+--- a/builtins/evalstring.c
++++ b/builtins/evalstring.c
+@@ -290,6 +290,7 @@
+      int flags
+ )
+ {
++  STACK_MARK;
+   int code, lreset;
+   volatile int should_jump_to_top_level, last_result;
+   COMMAND *volatile command;
+@@ -559,6 +560,7 @@
+      char **endp
+ )
+ {
++  STACK_MARK;
+   int code, nc;
+   volatile int should_jump_to_top_level;
+   COMMAND *volatile command, *oglobal;
+@@ -723,6 +725,7 @@
+      int flags
+ )
+ {
++  STACK_MARK;
+   volatile int r, rflag, rcatch;
+   volatile int was_trap;
+ 
+--- a/builtins/wait.c
++++ b/builtins/wait.c
+@@ -51,6 +51,7 @@
+      WORD_LIST *list
+ )
+ {
++  STACK_MARK;
+   int status, code, opt, nflag;
+   volatile int wflags;
+   char *vname;
