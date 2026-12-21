@@ -75,14 +75,15 @@ fn a_denied_path_is_denied_in_every_spelling_an_app_understands() {
 fn a_long_path_is_judged_at_once_and_the_top_page_is_no_index_file() {
     let options = Options { mode: Mode::Author, program_version: PROGRAM.to_string() };
     let mut meta = sitemeta::parse(&authored(""), &options, &SdtLimits::default()).unwrap();
-    meta.routes.deny = (0..100).map(|n| if n % 2 == 0 { format!("/a.php/{n}") } else { format!("*.x{n}") }).chain(["/index.php".to_string()]).collect();
+    meta.routes.deny = (0..100).map(|n| if n % 2 == 0 { format!("/a.php/{n}") } else { format!("*.x{n}") }).chain(["/index.php", "/b/:id", "/:one/:two/last"].map(str::to_string)).collect();
     let rules = Rules::of(&meta);
     assert!(!rules.denies("/") && rules.denies("/index.php") && rules.denies("/index.php/x"));
     let started = std::time::Instant::now();
-    for path in ["/a.php".repeat(1_300), "/..".repeat(2_700), "/".repeat(8_000), "/.a".repeat(2_700)] {
+    for path in [format!("/b/x{}", "/.a".repeat(2_650)), "/a.php".repeat(1_300), "/..".repeat(2_700), "/".repeat(8_000), "/.a".repeat(2_700)] {
         assert!(!rules.denies(&path));
     }
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    // A debug build on a busy host: a quadratic walk over the path takes ten times as long.
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
 }
 
 #[test]

@@ -143,13 +143,11 @@ impl Pattern {
                         Segment::Param(_) => return None,
                     }
                 }
-                let tail: Vec<&str> = parts.collect();
                 if *rest {
-                    Some(Captures { star: Some(tail.join("/")), params })
-                } else if tail.is_empty() {
-                    Some(Captures { star: None, params })
+                    Some(Captures { star: Some(parts.collect::<Vec<_>>().join("/")), params })
                 } else {
-                    None
+                    // Only whether something is left matters: a rule is asked about many beginnings of one long path.
+                    parts.next().is_none().then_some(Captures { star: None, params })
                 }
             }
         }
