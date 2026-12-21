@@ -169,7 +169,7 @@
 //!   controls switch between the gallery and the speaker view.
 //! - `--panel <people|chat|statistics|closed>` (`AZMEET_PANEL`): what the side panel shows at
 //!   start (the scripts open the statistics, whose lines they read).
-//! - `AZ_BACKEND=headless` (the engine's, no switch): no audio device, camera or screen is
+//! - `AZ_BACKEND=headless` or `AZUL_HEADLESS=1` (the engine's, no switch): no audio device, camera or screen is
 //!   opened: the microphone is the tone (muted until switched on, unless `--test-tone`), received
 //!   audio is counted, not played, and the camera and the screen share are test patterns (off until
 //!   switched on, unless `--test-pattern`).
