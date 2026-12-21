@@ -233,6 +233,24 @@
     },
     {
       "name": "bash",
+      "version": "1.0.25",
+      "needed_by": "every run: step",
+      "get": "package",
+      "package": "wasmer/bash",
+      "url": "https://cdn.wasmer.io/webcimages/059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1.webc",
+      "sha256": "059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1",
+      "smoke": {
+        "entrypoint": "bash",
+        "args": [
+          "-c",
+          "echo ok $((6 * 7))"
+        ],
+        "expect": "ok 42"
+      },
+      "why": "The base of every azci up to 0.1.5, which pins this file: the row stays as it is for them. It hides a failure before the last command of a pipeline (pipefail and PIPESTATUS have no effect). A newer azci starts jobs from azci-bash."
+    },
+    {
+      "name": "azci-bash",
       "version": "1.0.26",
       "license": "GPL-3.0-or-later",
       "needed_by": "every run: step: the shell each guest job starts from (tool_use.rs BASE pins its digest). bash 5.1.16 of github.com/wasix-org/bash at commit fc8096485478055f4fcf31402004fdd8ff6b72b7, built by libs/azci-tools/bash-wasix/build.sh with the current wasix-libc and packed as wasmer/bash with the commands bash and sh. 1.0.25 (the package of the registry) and wasix-bash 1.0.25 hide a failure before the last command of a pipeline",
@@ -550,7 +568,7 @@
     {
       "name": "wasix-bash",
       "get": "no",
-      "why": "Withdrawn on 2026-12-21 (list 2026122103): it hides a failure before the last command of a pipeline (pipefail and PIPESTATUS have no effect). The row bash 1.0.26 is the same source with the fix."
+      "why": "Withdrawn on 2026-12-21 (list 2026122103): it hides a failure before the last command of a pipeline (pipefail and PIPESTATUS have no effect). The row azci-bash 1.0.26 is the same source with the fix."
     },
     {
       "name": "diff",

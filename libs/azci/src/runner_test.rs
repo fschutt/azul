@@ -131,7 +131,7 @@ fn a_package_of_the_registry_is_not_offline_and_a_file_is() {
 
 #[test]
 fn what_names_a_package_of_the_registry() {
-    for name in ["python/python", "wasmer/coreutils", "wasmer/bash@1.0.25", "python"] {
+    for name in ["python/python", "wasmer/coreutils", "wasmer/bash@1.0.26", "python"] {
         assert!(registry_name(name), "{name}");
     }
     for local in ["", "/abs/x.webc", "./x", "../x", "~/x", "x.webc", "dir/x.webc", "https://example.org/x.webc", "C:\\x"] {
@@ -176,28 +176,28 @@ fn pinned(tool: &str) -> Used {
 #[test]
 fn the_base_is_both_pinned_files_of_bash_and_coreutils_or_none() {
     let store = store("base");
-    for name in ["bash", "coreutils"] {
+    for name in ["azci-bash", "coreutils"] {
         // the test lays the blobs down itself: the files of the pins are not here
         let blob = tool_use::blob(&store, &pinned(name));
         fs::create_dir_all(blob.parent().unwrap()).unwrap();
         fs::write(&blob, format!("the file of {name}")).unwrap();
     }
     // a single program of that name, and a file of another digest, are not the base
-    let program = Used { package: false, ..pinned("bash") };
-    let other = Used { digest: format!("sha384:{}", "b".repeat(96)), ..pinned("bash") };
+    let program = Used { package: false, ..pinned("azci-bash") };
+    let other = Used { digest: format!("sha384:{}", "b".repeat(96)), ..pinned("azci-bash") };
     assert!(tool_use::is_base(&pinned("coreutils")));
     assert!(!tool_use::is_base(&program));
     assert!(!tool_use::is_base(&other));
     assert!(!tool_use::is_base(&tool("grep")));
 
-    let base = base_folder(&store, &[tool("grep"), pinned("coreutils"), pinned("bash")]).unwrap().unwrap();
+    let base = base_folder(&store, &[tool("grep"), pinned("coreutils"), pinned("azci-bash")]).unwrap().unwrap();
     // where Wasmer reads a registry: <package>/<version>.webc
-    assert_eq!(fs::read(base.folder.join("wasmer/bash/1.0.25.webc")).unwrap(), b"the file of bash");
+    assert_eq!(fs::read(base.folder.join("wasmer/bash/1.0.26.webc")).unwrap(), b"the file of azci-bash");
     assert_eq!(fs::read(base.folder.join("wasmer/coreutils/1.0.27.webc")).unwrap(), b"the file of coreutils");
     // the same folder the second time
-    assert_eq!(base_folder(&store, &[pinned("bash"), pinned("coreutils")]).unwrap(), Some(base));
+    assert_eq!(base_folder(&store, &[pinned("azci-bash"), pinned("coreutils")]).unwrap(), Some(base));
 
-    assert_eq!(base_folder(&store, &[pinned("bash"), tool("grep")]).unwrap(), None);
+    assert_eq!(base_folder(&store, &[pinned("azci-bash"), tool("grep")]).unwrap(), None);
     assert_eq!(base_folder(&store, &[pinned("coreutils")]).unwrap(), None);
     assert_eq!(base_folder(&store, &[program, pinned("coreutils")]).unwrap(), None);
     assert_eq!(base_folder(&store, &[other, pinned("coreutils")]).unwrap(), None);

@@ -4439,6 +4439,69 @@
     "GOTOOLCHAIN=local"
    ],
    "timeout": 600
+  },
+  {
+   "id": "bash-multiline-argument",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "programs": [],
+   "script": "env sh -c 'exit 3\nexit 0'",
+   "want": 3
+  },
+  {
+   "id": "bash-multiline-argument-whole",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "programs": [],
+   "script": "[ \"$(env printf '%s' 'a\nb' | wc -l)\" -eq 1 ]",
+   "want": 0
+  },
+  {
+   "id": "python-multiline-script",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "programs": [
+    "python3"
+   ],
+   "script": "python3 -c 'import sys\nsys.exit(3)'",
+   "want": 3
+  },
+  {
+   "id": "bash-deep-recursion",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "programs": [],
+   "script": "f(){ [ $1 = 0 ] || f $(( $1 - 1 )); }; f 1000",
+   "want": 0
+  },
+  {
+   "id": "bash-two-heredocs",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "programs": [],
+   "script": "read a <<X\n1\n2\nX\nread b <<X\nsecond\nX\n[ \"$a $b\" = '1 second' ]",
+   "want": 0,
+   "gap": "the second read gets the rest of the first here-document (engine: seek-pipe-espipe.patch and stdio-isatty.patch, not in the store engine of 15 December)"
   }
  ]
 }

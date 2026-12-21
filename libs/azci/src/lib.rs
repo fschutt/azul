@@ -336,6 +336,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             let secrets = Zeroizing::new(runner::read_stdin_start(run.secret_bytes)?);
             // the variables come over stdin as well: another account on this machine sees the command line in `ps`
             let mut spec = run.spec.clone();
+            spec.command = tool_use::received_command(&spec.command);
             spec.variables.extend(node::unpack_variables(&runner::read_stdin_start(run.var_bytes)?)?);
             // a native step runs the program of this node's list outside the engine
             if native_linux::is_step(&spec.command) {

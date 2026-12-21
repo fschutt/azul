@@ -43,10 +43,11 @@ fn a_file_is_kept_only_with_its_digest() {
 #[test]
 fn a_job_is_given_the_base_besides_what_it_names() {
     let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-    assert_eq!(base_besides(&[]), ["bash", "coreutils"]);
-    assert_eq!(base_besides(&names(&["grep"])), ["bash", "coreutils"]);
-    assert_eq!(base_besides(&names(&["coreutils", "grep"])), ["bash"]);
-    assert_eq!(base_besides(&names(&["bash", "coreutils"])), Vec::<String>::new());
+    let besides = |list: &[&str]| base_besides(&names(list)).iter().map(|base| base.tool).collect::<Vec<_>>();
+    assert_eq!(besides(&[]), ["azci-bash", "coreutils"]);
+    assert_eq!(besides(&["grep"]), ["azci-bash", "coreutils"]);
+    assert_eq!(besides(&["coreutils", "grep"]), ["azci-bash"]);
+    assert_eq!(besides(&["azci-bash", "coreutils"]), Vec::<&str>::new());
 }
 
 fn used(name: &str) -> Used {
@@ -84,4 +85,34 @@ fn the_pinned_base_of_a_handed_job_stands_on_its_pins() {
     let store = store("handed-base");
     let base: Vec<Used> = BASE.iter().map(|b| Used { name: b.tool.to_string(), digest: b.digest.to_string(), package: true }).collect();
     assert!(judge_handed(&store, &base).is_ok(), "no list and no network is asked for the base");
+}
+
+/// The digests of the shells that lose the failures of a pipeline: none of them may be the base again.
+const FAULTY: [&str; 2] = [
+    "sha384:c25464c931e6557a1ecbcdb755076eb230029260a0c19faf6933b39036ffdce16ce02f6bdf2d427b2676651f1237b55a",
+    "sha384:99f5314da4ec8bdb988aed2cf99ac61de284122e420ed41e6a8b439c6fb68bf5efe99b7e32858a4fea32775f4949a1a0",
+];
+
+#[test]
+fn the_base_is_no_shell_that_loses_a_failure_and_has_a_name_of_its_own() {
+    assert!(BASE.iter().all(|base| !FAULTY.contains(&base.digest)));
+    // an azci from before takes the highest version of the name `bash` in the store and refuses any file but its own pin
+    assert!(BASE.iter().all(|base| base.tool != "bash"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_shell_check_ends_a_job_on_a_faulty_shell_only() {
+    let run = |script: &str| std::process::Command::new("bash").args(["-c", script]).output().unwrap();
+    let good = run(&handed_command("exit 7"));
+    assert_eq!(good.status.code(), Some(7), "{good:?}");
+    assert!(good.stderr.is_empty(), "{good:?}");
+    // a shell without pipefail stands for the faulty one
+    let bad = run(&handed_command("echo ran; exit 0").replace("set -o pipefail; ", ""));
+    assert_eq!(bad.status.code(), Some(125), "{bad:?}");
+    assert!(bad.stdout.is_empty() && String::from_utf8_lossy(&bad.stderr).contains("Update azci on it"), "{bad:?}");
+    // the check leaves the options of the shell as they were
+    assert_eq!(run(&handed_command("false | true")).status.code(), Some(0));
+    assert_eq!(handed_command("@linux make"), "@linux make");
+    assert_eq!((received_command(&handed_command("make test")).as_str(), received_command("make test").as_str()), ("make test", "make test"));
 }
