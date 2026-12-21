@@ -76,7 +76,9 @@ pub use checkout::{
     Settles,
     TierClosed, TierOffer, TierPriceWire, TiersAnswer, CASH_HANDOVER_FACTOR, HANDOVER_KEPT_DAYS,
 };
-pub use claim::ClaimRefusal;
+pub use claim::{
+    claim_context, ClaimRefusal, CLAIM_CONTEXT_V2, CLAIM_KEM_FIELD, CLAIM_KEY_FIELD,
+};
 pub use error::{AzlinError, RATE_LIMITED};
 pub use hello::{
     client_too_old, AppName, ClientHello, ClientMinimum, ClientTooOld, SemVer, CLIENT_HEADER,
@@ -118,6 +120,7 @@ pub const FIXTURES: &[(&str, &str)] = &[
     ("checkout_answers.json", include_str!("../fixtures/checkout_answers.json")),
     ("checkout_refusals.json", include_str!("../fixtures/checkout_refusals.json")),
     ("claim_refusals.json", include_str!("../fixtures/claim_refusals.json")),
+    ("purchase.json", include_str!("../fixtures/purchase.json")),
     ("tiers_answer.json", include_str!("../fixtures/tiers_answer.json")),
     ("azlin_errors.json", include_str!("../fixtures/azlin_errors.json")),
     ("client_hello.json", include_str!("../fixtures/client_hello.json")),
