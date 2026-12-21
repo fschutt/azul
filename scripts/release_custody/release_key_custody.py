@@ -10,6 +10,9 @@ checksum (4, SHA-256 over the 86 bytes before it). Every field but the share is 
 taken over the part, never over the secret. As text it is 144 characters of base32 in Crockford's alphabet: 9 lines of 16
 characters and 4 check characters. The check of a line covers the lines above it too, so a line of another part is refused.
 
+Joining two parts x1, y1 and x2, y2 by hand: secret byte = y1 * x2/(x1+x2) + y2 * x1/(x1+x2) in GF(256), where + is XOR. The secret
+is the Ed25519 seed (32 bytes), then the ML-DSA-87 seed (32 bytes).
+
 The secret and the parts stay in the memory of this process. Python cannot promise to erase every copy in memory; the
 process is short, writes no core dump, and macOS encrypts its swap. A program receives them on its standard input, never in its
 arguments or its environment. azlin_sign reads its key from a file only: for that one call the key is in a file without a name
