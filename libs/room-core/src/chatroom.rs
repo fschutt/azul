@@ -22,6 +22,7 @@ use azul_appkit::phrase::{Phrase, Text};
 use zeroize::Zeroizing;
 
 use crate::crypto::{self, Identity, Invite, RoomKey};
+use crate::delivery::{Delivery, Way};
 #[cfg(test)]
 use crate::crypto::Plain;
 use crate::entry::{Entry, Kind};
@@ -470,6 +471,10 @@ pub(crate) struct WireMessage {
 /// Worker numbers from 1).
 const UNNUMBERED: u64 = 0;
 
+/// The `sync_every_ms` of a room that the one request for all rooms reads ([`crate::watch`]): it reads itself only when it must, before
+/// it makes a key, or when that request's answer could not be read.
+pub const WATCHED: u64 = u64::MAX;
+
 /// Kind byte of a chat record between peers (`ARCHITECTURE.md`, "Chat over the peers").
 pub const KIND_CHAT: u8 = 8;
 /// Version byte of a chat record between peers.
@@ -711,6 +716,12 @@ pub struct ChatRoom {
     /// get that one record, readable by the members of that moment. Sealed again when handed on
     /// later, a message would open for whoever was let in meanwhile.
     sealed: BTreeMap<String, ChatRecord>,
+    /// Which members have the records of the outbox: the service gets only what somebody lacks.
+    delivery: Delivery,
+    /// Up to which number of the service this device has the messages on its own disk ([`ChatRoom::mark_stored`]).
+    stored_seq: u64,
+    /// The next read is the room's own, whatever the one request for all rooms says.
+    read_alone: bool,
     /// The record of the message post in flight: kept in `sealed` once the service takes it. A
     /// post that fails is sealed again for its retry, for the members as listed then.
     posting: Option<ChatRecord>,
@@ -793,6 +804,9 @@ impl ChatRoom {
             peer_out: VecDeque::new(),
             sealed: BTreeMap::new(),
             posting: None,
+            delivery: Delivery::default(),
+            stored_seq: 0,
+            read_alone: false,
             read_ts: 0,
             admit_queue: VecDeque::new(),
             rotate: false,
@@ -887,8 +901,8 @@ impl ChatRoom {
         self.peers_only
     }
 
-    /// Whether `message` is this device's and still on its way: to the service while it carries
-    /// messages, else to the peers (sealed for them once a key for the members is held).
+    /// Whether `message` is this device's and still on its way: not confirmed by every member and not on the service (which carries it
+    /// for a member who is not connected); once the peers alone carry messages: not handed to the peers (sealed for them once a key for the members is held).
     #[must_use]
     pub fn is_sending(&self, message: &RoomMessage) -> bool {
         message.mine && self.on_its_way().iter().any(|o| o.id == message.id)
@@ -1295,6 +1309,63 @@ impl ChatRoom {
         }
     }
 
+    // ---- who has a record ----
+
+    /// The members that are connected now. An app that says so hands its records out itself ([`ChatRoom::peer_records`]) and passes on
+    /// what comes back ([`ChatRoom::confirm`]): the service then gets a record only for a member who is not connected or does not
+    /// confirm it in time. An app that never says it posts every record.
+    pub fn set_linked(&mut self, devices: BTreeSet<String>) {
+        self.delivery.set_linked(devices);
+    }
+
+    /// Member `device` has these records (its [`ChatGot`], or its list when it connected). True when one of them has arrived everywhere.
+    pub fn confirm(&mut self, me: &Identity, device: &str, ids: &[String], now_ms: u64) -> bool {
+        self.delivery.got(device, ids);
+        self.settle_delivered(me, now_ms).0
+    }
+
+    /// The app has written everything it was given of this room to its disk. The service deletes a message once every member's device has
+    /// said so ([`ChatRoom::stored`]): an app that keeps nothing must never call this.
+    pub fn mark_stored(&mut self) {
+        // A record that waits for its key was not given to the app yet.
+        let waits = self.waiting.iter().map(|(m, _)| m.seq).filter(|seq| *seq != UNNUMBERED).min();
+        let up_to = waits.map_or(self.cursor, |seq| self.cursor.min(seq.saturating_sub(1)));
+        self.stored_seq = self.stored_seq.max(up_to);
+    }
+
+    /// Up to which number of the service this device has the messages on its own disk.
+    #[must_use]
+    pub fn stored(&self) -> u64 {
+        self.stored_seq
+    }
+
+    /// Whether record `id` was opened here: then it can be confirmed to its author.
+    #[must_use]
+    pub fn holds(&self, id: &str) -> bool {
+        self.seen.contains(id)
+    }
+
+    /// Takes the records every member has out of the outbox (true: there were some), and finds the oldest one the service must keep.
+    fn settle_delivered(&mut self, me: &Identity, now_ms: u64) -> (bool, Option<usize>) {
+        let mut arrived = Vec::new();
+        let mut for_the_service = None;
+        for (at, out) in self.outbox.iter().enumerate() {
+            let handed_out = !self.peer_out.iter().any(|o| o.id == out.id);
+            let others = self.members.keys().map(String::as_str).filter(|device| *device != me.device());
+            match self.delivery.way(&out.id, others, handed_out, now_ms) {
+                Way::Done => arrived.push(out.id.clone()),
+                Way::Service if for_the_service.is_none() => for_the_service = Some(at - arrived.len()),
+                _ => {}
+            }
+        }
+        for id in &arrived {
+            self.outbox.retain(|o| &o.id != id);
+            self.delivery.forget(id);
+            self.release_sealed(id);
+        }
+        (!arrived.is_empty(), for_the_service)
+    }
+
     // ---- the requests ----
 
     /// The next request to send, if any: one at a time; a sync when the last one is
@@ -1378,8 +1449,8 @@ impl ChatRoom {
                 return Some(Work::Call(self.sync_call(me)));
             }
         }
-        if !self.outbox.is_empty() {
-            if let Some(call) = self.message_call(me) {
+        if let Some(at) = self.settle_delivered(me, now_ms).1 {
+            if let Some(call) = self.message_call(me, at) {
                 return Some(Work::Call(call));
             }
         }
@@ -1388,9 +1459,11 @@ impl ChatRoom {
 
     fn sync_if_due(&self, me: &Identity, now_ms: u64, every: u64) -> Option<Call> {
         let due = self.more
-            || self
-                .last_sync
-                .is_none_or(|at| now_ms.saturating_sub(at) >= every);
+            || self.read_alone
+            || every != WATCHED
+                && self
+                    .last_sync
+                    .is_none_or(|at| now_ms.saturating_sub(at) >= every);
         due.then(|| self.sync_call(me))
     }
 
@@ -1605,8 +1678,8 @@ impl ChatRoom {
         })
     }
 
-    fn message_call(&mut self, me: &Identity) -> Option<Call> {
-        let out = self.outbox.front()?;
+    fn message_call(&mut self, me: &Identity, at: usize) -> Option<Call> {
+        let out = self.outbox.get(at)?;
         let record = self.record_of(me, out)?;
         let body = json!({
             "id": record.id,
@@ -1624,6 +1697,7 @@ impl ChatRoom {
             // The service would answer 413: the message is not sent, as it is not after that answer.
             let id = record.id;
             self.outbox.retain(|o| o.id != id);
+            self.delivery.forget(&id);
             self.release_sealed(&id);
             self.messages.retain(|m| m.id != id);
             let _refused = self.within_limit(call, self.limits.message_body_bytes);
@@ -1726,9 +1800,8 @@ impl ChatRoom {
                 match status {
                     200 | 201 => {
                         let seq = serde_json::from_str::<Posted>(body).ok().map(|p| p.seq);
-                        if self.outbox.front().is_some_and(|o| &o.id == id) {
-                            self.outbox.pop_front();
-                        }
+                        self.outbox.retain(|o| &o.id != id);
+                        self.delivery.forget(id);
                         // Taken: a peer that has not got it yet gets this same record.
                         if let Some(record) = posted {
                             self.sealed.insert(id.clone(), record);
@@ -1745,6 +1818,7 @@ impl ChatRoom {
                     }
                     413 => {
                         self.outbox.retain(|o| &o.id != id);
+                        self.delivery.forget(id);
                         self.release_sealed(id);
                         self.messages.retain(|m| &m.id != id);
                         changes.problem = Some(match error.limit {
@@ -1835,7 +1909,7 @@ impl ChatRoom {
             (200, Some(answer)) => match serde_json::from_value::<SyncAnswer>(answer) {
                 Ok(answer) => self.apply_sync(me, answer, now_ms, &mut changes),
                 // Read alone next, which says what is wrong with it.
-                Err(_) => self.last_sync = None,
+                Err(_) => self.read_alone = true,
             },
             // Nothing new: a record that waits for its key has waited for one more read.
             (200, None) if !self.waiting.is_empty() => {
@@ -1930,6 +2004,7 @@ impl ChatRoom {
         self.failures = 0;
         self.set_clock(answer.now, now_ms);
         self.last_sync = Some(now_ms);
+        self.read_alone = false;
         if !self.take_room(&answer.room, changes) {
             return;
         }
