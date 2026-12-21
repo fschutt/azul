@@ -192,6 +192,7 @@ fn a_new_team_has_a_first_channel_and_a_channel_and_a_voice_channel_join_it() {
 fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
     use azul_room_core::entry::place;
 
+    let _words = crate::l10n::in_english();
     let mut app = sample_app();
     let make = |app: &mut ChatApp, kind: NewKind, name: &str| {
         app.reading = Reading::New(NewForm { name: name.to_string(), ..NewForm::of(kind) });
