@@ -57,7 +57,7 @@ impl Source for Fake {
 }
 
 fn node_named(name: &str, login: &str) -> Node {
-    Node { name: name.to_string(), login: login.to_string(), port: 22, key: PathBuf::from("key"), control: None, kex: Default::default() }
+    Node { name: name.to_string(), login: login.to_string(), port: 22, key: PathBuf::from("key"), control: None, pins: None, kex: Default::default() }
 }
 
 fn estimate(position: usize, slots: u32, eta_min: Option<f64>) -> Estimate {
