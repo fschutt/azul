@@ -265,6 +265,12 @@ def provenance(t):
     elif "crate" in t or "program" in t or "wasix_program" in t:  # our own crate, built from this checkout
         if os.environ.get("AZCI_REPO_COMMIT"):
             commit = os.environ["AZCI_REPO_COMMIT"].strip()
+            if not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise RuntimeError(f"AZCI_REPO_COMMIT is not a commit (40 hex digits): {commit[:60]!r}")
+            if (REPO / ".git").exists():
+                head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+                if head != commit:
+                    raise RuntimeError(f"AZCI_REPO_COMMIT is {commit} and this checkout is at {head}")
             branch = os.environ.get("AZCI_REPO_BRANCH", "HEAD").strip() or "HEAD"
         else:
             git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()

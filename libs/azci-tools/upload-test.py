@@ -412,4 +412,51 @@ code, said = base_run({"repo": "x", "ref": "y", "commit": None, "overlay": {"rep
 check(code != 0 and "an overlay the same three" in said, "an overlay without ref and commit is refused")
 code, said = base_run({"repo": "x", "ref": "y", "commit": None, "mirror": "z"})
 check(code != 0 and "needs repo, ref and commit" in said, "another key in the base is still refused")
+# added: files of this repository that ingest.sh put into a package (ruby)
+own = "libs/azci-tools/ruby/azci-cwd.rb"
+good_added = {"file": own, "sha384": hashlib.sha384((HERE.parent.parent / own).read_bytes()).hexdigest(), "to": "usr/local/lib/azci-cwd.rb", "why": "one line"}
+def added_run(entries):
+    t = {**tool, "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": [], "added": entries}}
+    (pub_dir / "ingest.json").write_text(json.dumps({"tools": [t]}))
+    return result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
+code, said = added_run([good_added])
+check(code == 0, "a tool with an added file of this repository is listed")
+code, said = added_run([{**good_added, "sha384": "ab" * 48}])
+check(code != 0 and "is not the file that was added" in said, "an added file with another sha384 is refused")
+code, said = added_run([])
+check(code != 0 and "non-empty list" in said, "an empty list of added files is refused")
+
+# put(): a retry with fewer parts takes the parts of the upload that stopped away
+sys.path.insert(0, str(HERE))
+import upload as up
+put_store = WORK / "put.sqlite"
+put_store.unlink(missing_ok=True)
+put_db = up.Local(str(put_store))
+up.migrate(put_db)
+up.put(put_db, "azc1:sha384:aa", b"a" * (2 * up.CHUNK + 10))
+check(up.put(put_db, "azc1:sha384:aa", b"b" * (up.CHUNK + 5)) == 2, "a second upload with fewer parts succeeds")
+
+# a tool that the signed list of the store names keeps its bytes
+sl_store = WORK / "signed.sqlite"
+sl_store.unlink(missing_ok=True)
+rk_store, rk_env = sl_store, {"AZCI_SQLITE": str(sl_store), "AZCI_POLICY": str(identity)}
+rk_upload([("t", "1", rk_tool_one)], [])
+def put_list(serial, digest_of):
+    text = f"azlin-tools-list 1\nserial {serial}\ntool t 1 wasm32-wasix sha384:{hashlib.sha384(digest_of).hexdigest()} -\n".encode()
+    digest = "sha384:" + hashlib.sha384(text).hexdigest()
+    db = sqlite3.connect(sl_store)
+    db.execute("INSERT INTO tools (name, version, target, digest, size, chunks, file, source, smoke, provenance, env, encoding, stored_size)"
+               " VALUES ('azlin-tools-list', ?, 'list', ?, ?, 1, 'l', '', '', '{}', NULL, 'identity', ?)", (str(serial), digest, len(text), len(text)))
+    db.execute("INSERT INTO chunks VALUES (?, 0, ?)", (digest, text))
+    db.commit()
+    db.close()
+put_list(9, rk_tool_two)
+put_list(10, rk_tool_one)  # the newest by number, not by text
+(RK / "files" / "t-1.wasm").write_bytes(rk_tool_two)
+(RK / "ingest.json").write_text(json.dumps({"tools": [{**tool, "name": "t", "version": "1", "file": "files/t-1.wasm", "sha256": hashlib.sha256(rk_tool_two).hexdigest()}]}))
+run("--dry-run", "--list", str(RK / "list.json"), str(RK), env={"AZCI_POLICY": str(identity)})
+code, said = result("--list", str(RK / "list.json"), str(RK), env=rk_env)
+check(code != 0 and "names other bytes for: t 1" in said and len(rk_chunks(rk_tool_one)) > 0 and rk_chunks(rk_tool_two) == [], "other bytes for a signed tool are refused and nothing is sent")
+said = rk_upload([("t", "1", rk_tool_one), ("t", "2", rk_tool_two)], [])
+check("have t 1" in said and "sent t 2" in said, "the same bytes and a new version go through")
 print("upload-test: all passed")
