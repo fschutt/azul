@@ -10,6 +10,8 @@ pub struct Param {
     pub by_ref: bool,
     pub variadic: bool,
     pub optional: bool,
+    /// The token of the variable.
+    pub at: usize,
     /// The last token of the parameter.
     pub last: usize,
 }
@@ -196,7 +198,7 @@ fn params_of(tokens: &[Token], pair: &[Option<usize>], open: usize, close: usize
             Tok::Op("&") if fresh => by_ref = true,
             Tok::Op("...") if fresh => variadic = true,
             Tok::Var(name) if fresh => {
-                out.push(Param { name: name.clone(), by_ref, variadic, optional: false, last: at });
+                out.push(Param { name: name.clone(), by_ref, variadic, optional: false, at, last: at });
                 fresh = false;
             }
             Tok::Op("=") => {

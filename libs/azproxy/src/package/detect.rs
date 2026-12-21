@@ -23,7 +23,7 @@ pub enum Framework {
     WordPress,
     Laravel { version: Option<String> },
     Symfony,
-    /// `old`: version 7, whose code is `.inc`, `.module` and `.tpl.php` files.
+    /// `old`: version 5 to 7, whose code is `.inc`, `.module` and `.tpl.php` files.
     Drupal { version: Option<String>, old: bool },
     Joomla { version: Option<String> },
     PhpBb { version: Option<String> },

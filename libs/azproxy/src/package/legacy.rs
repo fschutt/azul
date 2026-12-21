@@ -14,6 +14,7 @@
 //! | `function __autoload($c)` | registered with `spl_autoload_register` |
 //! | `a ? b : c ? d : e` | `(a ? b : c) ? d : e`, as PHP 7 read it |
 //! | `A::f()` with `function f()` that uses no `$this` | `static function f()` |
+//! | `function f($a, $a)` | the first one gets another name: the last one counted |
 //! | a method with fewer or stricter parameters than the one it replaces | the missing ones, with a default |
 //!
 //! With `--lenient`, `count`, `strlen`, `in_array`, `array_key_exists` and `implode` with an argument that is not surely of the right
@@ -127,8 +128,18 @@ pub struct Facts {
 fn uses_this(source: &[u8], tokens: &[Token], inner: &[(usize, usize)], body: Option<(usize, usize)>) -> bool {
     let Some((from, to)) = body else { return true };
     let this = |at: usize| var(tokens, at) == Some("this") || word(tokens, at, "parent") || matches!(&tokens[at].tok, Tok::Str(None)) && find(&source[tokens[at].start..tokens[at].end], b"$this");
-    let code = |name: &str| (from..to).any(|at| word(tokens, at, name) && op(tokens, at + 1, "("));
-    (from..to).any(this) || code("compact") || code("extract") || code("get_defined_vars") || code("eval") || inner.iter().any(|&(start, end)| start > tokens[from].start && end < tokens[to].end && find(&source[start..end], b"$this"))
+    let code = |name: &str| (from..to).any(|at| word(tokens, at, name) && is_call(tokens, at));
+    // `compact('a', 'b')` reads the variables it names; one that is not written out may be `this`.
+    let packs = |at: usize| {
+        word(tokens, at, "compact") && is_call(tokens, at) && {
+            let mut next = at + 2;
+            while matches!(tokens.get(next).map(|token| &token.tok), Some(Tok::Str(Some(name))) if name != "this") && op(tokens, next + 1, ",") {
+                next += 2;
+            }
+            !(matches!(tokens.get(next).map(|token| &token.tok), Some(Tok::Str(Some(name))) if name != "this") && op(tokens, next + 1, ")"))
+        }
+    };
+    (from..to).any(|at| this(at) || packs(at)) || code("get_defined_vars") || code("eval") || inner.iter().any(|&(start, end)| start > tokens[from].start && end < tokens[to].end && find(&source[start..end], b"$this"))
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> bool {
@@ -587,6 +598,15 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
 
 /// The rewrites of declarations: old constructors, methods that are called without an object, signatures that do not fit.
 fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits<'_>) {
+    for function in &shape.functions {
+        let mut last: HashMap<&str, usize> = HashMap::new();
+        for (index, param) in function.params.iter().enumerate() {
+            last.insert(param.name.as_str(), index);
+        }
+        for (index, param) in function.params.iter().enumerate().filter(|(index, param)| last.get(param.name.as_str()) != Some(index)) {
+            edits.push("function f($a, $a)", tokens[param.at].start, tokens[param.at].end, format!("$azSame{index}"));
+        }
+    }
     if shape.namespaced {
         return;
     }

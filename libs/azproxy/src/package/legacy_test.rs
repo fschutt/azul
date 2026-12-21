@@ -75,6 +75,13 @@ fn a_method_that_uses_no_object_becomes_static_when_it_is_called_so() {
     assert_eq!(out[0].as_deref().unwrap(), class.replace("function a", "static function a").replace("function e", "static function e"));
     let out = built(&[class, "<?php class U extends T { function a($x) {} } T::a(1);"], false);
     assert_eq!(out[0], None, "a class below has the method without static");
+    for body in ["extract($x); return $y;", "return compact('a', 'b');", "return Set::extract($x);", "return self::compact($x);"] {
+        let class = format!("<?php class S {{ function f($x) {{ {body} }} }}");
+        assert_eq!(built(&[&class, "<?php S::f(1);"], false)[0].as_deref().unwrap(), class.replace("function f", "static function f"));
+    }
+    for body in ["return compact('a', 'this');", "return compact($x);", "return isset($this);", "eval($x);"] {
+        assert_eq!(built(&[&format!("<?php class S {{ function f($x) {{ {body} }} }}"), "<?php S::f(1);"], false)[0], None, "{body}");
+    }
     let own = "<?php class V { function a() { return self::b(); } function b() { return 1; } }";
     assert_eq!(built(&[own, "<?php $v = new V; $v->a();"], false)[0], None, "a call from a method with its object");
     let out = built(&["<?php interface I { function a(); }", "<?php class T implements I { function a() {} }", "<?php T::a();"], false);
@@ -90,6 +97,11 @@ fn a_method_takes_what_the_class_above_takes() {
     // Classes with a namespace, and a parent that is there twice, once as the method needs it.
     let out = built(&["<?php namespace N; class A { function m($a) {} }", "<?php namespace N; class B extends A { function m() {} }", "<?php class P { function m() {} }", "<?php class P { function m($a) {} }", "<?php class Q extends P { function m() {} }"], false);
     assert!(out.iter().all(Option::is_none), "{out:?}");
+}
+
+#[test]
+fn of_two_parameters_with_one_name_the_last_one_keeps_it() {
+    assert_eq!(one("function f(&$a, $b, &$a = 1, $a) { return $a; }"), "function f(&$azSame0, $b, &$azSame2 = 1, $a) { return $a; }");
 }
 
 #[test]
