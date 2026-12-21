@@ -174,6 +174,43 @@ fn a_machine_that_is_behind_is_named_and_a_new_send_brings_it_up() {
     assert!(matches!(ws.workspace.page_agreement(found), Agreement::All { count: 2 }), "the machines say the same now");
 }
 
+/// Row 19 of the review: a removed page is offline, and one that a server still serves keeps its row.
+#[test]
+fn a_page_leaves_the_list_only_when_every_server_took_it_down() {
+    let (mut ws, machines) = world();
+    let company = page(&ws, "Company site");
+    let remove = |ws: &mut Ws| {
+        ws.sheet = Sheet::Pages(PageSheet::Remove { id: company.clone() });
+        press(ws, deploy(DeployAct::TakeOffline(company.clone())));
+    };
+    machines.set_health("pages-vm-2", Health::Down);
+    remove(&mut ws);
+    assert_eq!(notice_key(&ws), Some("azworkspace-pages-delivery-missed"));
+    assert!(ws.workspace.page(&company).is_some() && matches!(ws.sheet, Sheet::Pages(PageSheet::Remove { .. })));
+    machines.set_health("pages-vm-2", Health::Up);
+    remove(&mut ws);
+    assert_eq!((notice_key(&ws), ws.sheet == Sheet::None), (Some("azworkspace-pages-done-remove"), true));
+    assert!(ws.workspace.page(&company).is_none());
+    assert!(machines.calls().iter().filter(|call| call.starts_with("remove www.example.org on ")).count() == 2, "{:?}", machines.calls());
+}
+
+/// The password of the database stays on the servers when only the page goes: the database goes first.
+#[test]
+fn a_page_with_a_database_says_which_one_to_disconnect() {
+    use azworkspace_core::databases::{DbAccess, DbTls};
+    let (mut ws, machines) = world_all_up();
+    let company = page(&ws, "Company site");
+    let owner = ws.workspace.people.first().map(|p| p.address()).unwrap_or_default();
+    let limits = Limits::default();
+    let c = PagesCtx { actor: &owner, today: day_of(SAMPLE_SECONDS), limits: &limits };
+    let db = ws.workspace.put_database(&c, None, "Blog", "mysql://blog@db.example.net/blog", DbTls::System).expect("a database");
+    let site = ws.workspace.site_on("www.example.org").expect("the servers");
+    ws.workspace.bind_site(&c, &db, &site, DbAccess::ReadWrite, Vec::new()).expect("bound");
+    press(&mut ws, deploy(DeployAct::TakeOffline(company.clone())));
+    assert_eq!((notice_key(&ws), ws.notice.as_ref().and_then(|w| w.get("name"))), (Some("azworkspace-pages-remove-database"), Some("Blog")));
+    assert!(ws.workspace.page(&company).is_some() && !machines.calls().iter().any(|call| call.starts_with("remove")));
+}
+
 #[test]
 fn the_visitors_go_back_to_the_version_before() {
     let (mut ws, _machines) = world();

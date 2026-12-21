@@ -188,9 +188,13 @@ fn versions(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &s
 
 fn remove(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
     let name = page_name(model, id);
-    let mut rows = vec![heading(&t_args("azworkspace-pages-remove-title", &[("name", Arg::from(name.as_str()))])), plain(&t("azworkspace-pages-remove-lead"))];
+    // a page that servers hold goes offline first
+    let served = crate::ws_deploy::on_servers(model, id);
+    let words = t(if served { "azworkspace-pages-remove-offline" } else { "azworkspace-pages-remove-lead" });
+    let mut rows = vec![heading(&t_args("azworkspace-pages-remove-title", &[("name", Arg::from(name.as_str()))])), plain(&words)];
     rows.extend(said_words(f.notice));
-    let go = remove_button(app, "workspace-page-remove-go", act(PagesAct::RemovePage(id.to_string())));
+    let press = if served { Act::Deploy(crate::ws_deploy::DeployAct::TakeOffline(id.to_string())) } else { act(PagesAct::RemovePage(id.to_string())) };
+    let go = remove_button(app, "workspace-page-remove-go", press);
     rows.push(foot(app, None, go));
     rows
 }

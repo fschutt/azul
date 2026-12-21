@@ -26,6 +26,14 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { busy, job } => work(ws, busy, WsJob::Pages(Box::new(job)), out),
         Out::Page(id) => ws.sheet = Sheet::Pages(PageSheet::Page { id }),
+        Out::Removed(id) => {
+            if matches!(&ws.sheet, Sheet::Pages(PageSheet::Remove { id: open } | PageSheet::Page { id: open }) if *open == id) {
+                let said = ws.notice.take();
+                ws.close_sheet();
+                ws.notice = said;
+            }
+            crate::ws_host_pages::forget_share(ws, &id, out);
+        }
     }
 }
 

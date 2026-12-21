@@ -91,6 +91,8 @@ pub(crate) enum DeployAct {
     EndPreviews(String),
     /// Sends the current state of the page to the machines again (for one that is behind).
     Resend(String),
+    /// Takes the page off its servers, and out of the list when all of them took it.
+    TakeOffline(String),
     /// Looks at what the machines hold now.
     Look,
     /// Pins or unpins a Proxy page in memory on its proxies.
@@ -240,6 +242,7 @@ enum Call {
     Sync { syncs: Vec<NetworkSync> },
     Pin { page: Id, plans: Vec<PinPlan>, pinned: bool },
     Memory { plan: MemoryPlan },
+    Remove { page: Id, sites: Vec<SitePlan> },
     Look,
 }
 
@@ -255,6 +258,7 @@ pub(crate) enum What {
     Sync,
     Pin,
     Memory,
+    Remove,
     Look,
 }
 
@@ -417,6 +421,14 @@ pub(crate) fn run(job: Job) -> Answer {
             }
             answer
         }
+        Call::Remove { page, sites } => {
+            let answer = Answer::new(What::Remove, Some(page), at);
+            // a network that does not answer leaves the others their turn: what can go offline goes
+            for site in &sites {
+                got.take(backend.remove_site(site));
+            }
+            answer
+        }
         Call::Sync { syncs } => {
             let answer = Answer::new(What::Sync, None, at);
             let mut go = true;
@@ -468,6 +480,8 @@ pub(crate) enum Out {
     Job { busy: &'static str, job: Job },
     /// The page is shown (a phone's sheet of a page), after a sheet of the calls was left.
     Page(String),
+    /// The page left its servers and the list: its question closes, and the key store forgets its share link.
+    Removed(String),
 }
 
 /// What the screen asks of its host.
@@ -646,6 +660,22 @@ fn plan_revoke(model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
     let sites = model.plan_page_sites(&c, page)?;
     Ok((Call::Revoke { page: page.to_string(), sites }, page_networks(model, page)))
+}
+
+/// Whether servers may hold the page: it has an address and a network with a machine.
+pub(crate) fn on_servers(model: &Workspace, page: &str) -> bool {
+    model.page(page).is_some_and(|found| found.mode == PageMode::Proxy && !found.address.is_empty() && model.networks_of_page(found).iter().any(|n| !n.members.is_empty()))
+}
+
+/// The page leaves its servers. The password of a database would stay on them, so the website lets go of it first.
+fn plan_remove(model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let sites = model.plan_page_sites(&c, page)?;
+    let host = model.page(page).map(|found| found.address.clone()).unwrap_or_default();
+    if let Some(db) = model.databases.list.iter().find(|db| db.bindings.iter().any(|b| b.host.eq_ignore_ascii_case(&host))) {
+        return Err(Words::new("azworkspace-pages-remove-database").arg("host", host).arg("name", &db.name));
+    }
+    Ok((Call::Remove { page: page.to_string(), sites }, page_networks(model, page)))
 }
 
 /// The state the machines should hold, said again: the rollout that runs, else the live version for everybody.
@@ -836,6 +866,10 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
             let planned = plan_resend(model, f, &page);
             start(f, planned, "azworkspace-busy-pages-rollout", &mut cmds);
         }
+        DeployAct::TakeOffline(page) => {
+            let planned = plan_remove(model, f, &page);
+            start(f, planned, "azworkspace-busy-pages-remove", &mut cmds);
+        }
         DeployAct::Look => match look_job(model, f.backends) {
             Some(job) => {
                 st.looked_at = f.now;
@@ -871,6 +905,7 @@ fn done_words(answer: &Answer) -> Option<Words> {
         What::Resend => Some(Words::new("azworkspace-pages-done-resend")),
         What::Pin => Some(Words::new(if answer.pinned == Some(true) { "azworkspace-pages-done-pin" } else { "azworkspace-pages-done-unpin" })),
         What::Memory => Some(Words::new("azworkspace-pages-done-memory")),
+        What::Remove => Some(Words::new("azworkspace-pages-done-remove")),
         What::Preview | What::Sync | What::Look => None,
     }
 }
@@ -931,6 +966,16 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
         }
         if let Some(staged) = answer.mode {
             let _noted = model.note_page_mode(page, staged);
+        }
+    }
+    // a page that a server still serves stays in the list: the row is the way to take it down
+    if let (What::Remove, Some(page), Ok(delivery)) = (answer.what, &answer.page, &answer.result) {
+        if delivery.complete() {
+            let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+            match model.remove_page(&c, page) {
+                Ok(()) => cmds.extend([Cmd::Out(Out::Removed(page.clone())), Cmd::Save]),
+                Err(words) => cmds.push(Cmd::Notice(Some(words))),
+            }
         }
     }
     if answer.result.is_ok() {

@@ -42,6 +42,11 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     }
 }
 
+/// The key store forgets the part of the share link of a page that is gone.
+pub(crate) fn forget_share(ws: &mut Ws, page: &str, out: &mut Vec<Effect>) {
+    carry_out(ws, Out::KeepShare { page: page.to_string(), part: None }, out);
+}
+
 /// The page the window shows: the one chosen if it is still a page, else the first.
 pub(crate) fn open_page(ws: &Ws) -> Option<String> {
     ws_pages::open_page(&ws.pages_ui, &ws.workspace)

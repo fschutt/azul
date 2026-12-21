@@ -4035,3 +4035,7 @@ azworkspace-ask-database = { $host } kann { $name } nicht mehr nutzen, und die S
 azworkspace-ask-database-go = Trennen
 azworkspace-busy-databases-give = Datenbank wird getestet
 azworkspace-busy-databases-take = Datenbank wird entfernt
+azworkspace-pages-remove-offline = Nimmt die Seite von ihren Servern und aus der Liste. Die Datei bleibt, wo sie ist.
+azworkspace-pages-remove-database = { $host } nutzt die Datenbank { $name }. Trennen Sie diese zuerst.
+azworkspace-pages-done-remove = Die Seite ist offline.
+azworkspace-busy-pages-remove = Seite geht offline
