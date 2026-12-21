@@ -90,12 +90,17 @@ impl Device {
     }
 }
 
+/// What azci calls the machine it runs on: a member with such a name would be taken for it (its jobs, its secrets).
+pub static OWN_WORDS: [&str; 2] = ["here", "local"];
+
 /// A name that is safe to print and to use in a file name: letters, digits, `-`, `_` and `.`, at most 48 characters.
 pub fn clean_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).take(MAX_NAME_BYTES).collect();
     let cleaned = cleaned.trim_matches(|c: char| c == '-' || c == '.').to_string();
     if cleaned.is_empty() {
         "machine".to_string()
+    } else if OWN_WORDS.contains(&cleaned.as_str()) {
+        format!("{cleaned}-machine")
     } else {
         cleaned
     }

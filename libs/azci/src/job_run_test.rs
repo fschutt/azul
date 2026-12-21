@@ -1171,3 +1171,49 @@ fn the_log_of_a_native_step_that_failed_is_a_job_of_the_store_and_a_step_that_pa
     let mut plain = NativeExec::new(work.to_path_buf());
     assert_eq!(plain.run("exit 4", 60).unwrap().log, None);
 }
+
+#[cfg(unix)]
+#[test]
+fn an_artifact_is_given_below_the_work_folder_and_never_through_a_link() {
+    let (work, art, outside) = (scratch("give-work"), scratch("give-art"), scratch("give-outside"));
+    fs::create_dir_all(art.join("app/sub")).unwrap();
+    fs::write(art.join("app/sub/authorized_keys"), "theirs").unwrap();
+    fs::write(outside.join("authorized_keys"), "mine").unwrap();
+    let options = Options { assume: vec![("build".to_string(), art.to_path_buf())], ..Options::default() };
+    let app = Some("app".to_string());
+    let (state, said) = download(&options, &[], &work, &app, &None, ".", false);
+    assert_eq!(state, StepState::Assumed, "{said}");
+    assert_eq!(fs::read_to_string(work.join("sub/authorized_keys")).unwrap(), "theirs");
+    // a step left links: one in the place of the folder the artifact goes to, one in the place of a folder inside it
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("s")).unwrap();
+    fs::remove_dir_all(work.join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("sub")).unwrap();
+    for path in ["s", "."] {
+        let (state, said) = download(&options, &[], &work, &app, &None, path, false);
+        assert_eq!(state, StepState::NotRun, "{path}: {said}");
+    }
+    assert_eq!(fs::read_to_string(outside.join("authorized_keys")).unwrap(), "mine");
+    assert!(!outside.join("sub").exists());
+    // an artifact that holds a link is given to nobody
+    std::os::unix::fs::symlink("../../..", art.join("app/up")).unwrap();
+    let (state, said) = download(&options, &[], &work, &app, &None, "fresh", false);
+    assert!(state == StepState::NotRun && said.contains("up is a link"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_an_uploaded_folder_becomes_the_file_it_points_at_or_is_refused() {
+    let (work, into, outside) = (scratch("deref-work"), scratch("deref-into"), scratch("deref-outside"));
+    fs::create_dir_all(work.join("out")).unwrap();
+    fs::write(work.join("real.txt"), "real").unwrap();
+    std::os::unix::fs::symlink("../real.txt", work.join("out/link.txt")).unwrap();
+    let (state, said) = collect(&into, &work, "good", &["out".to_string()]);
+    assert_eq!(state, StepState::Collected, "{said}");
+    assert!(fs::symlink_metadata(into.join("good/link.txt")).unwrap().is_file());
+    assert_eq!(fs::read_to_string(into.join("good/link.txt")).unwrap(), "real");
+    fs::write(outside.join("secret"), "x").unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap().join("secret"), work.join("out/leak")).unwrap();
+    let (state, said) = collect(&into, &work, "bad", &["out".to_string()]);
+    assert!(state == StepState::NotRun && said.contains("leads out of the job's folder"), "{said}");
+    assert!(!into.join("bad/leak").exists());
+}

@@ -99,7 +99,6 @@ pub fn place_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
 /// [`place_below`] does. A file is written to a name of its own and renamed into place, so a reader never sees half of it.
 #[cfg(unix)]
 pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
-    use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
     let failed = |e: std::io::Error| format!("{}: {e}", root.join(rel).display());
     let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
@@ -117,6 +116,18 @@ pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
         }
         Ok(())
     } else {
+        let mut input = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
+        stream_below(root, rel, &mut input, meta.permissions().mode() & 0o777)
+    }
+}
+
+/// Writes what `input` gives to the file `rel` below the folder `root` through open folders. A link in the place of the file is replaced.
+#[cfg(unix)]
+pub fn stream_below(root: &Path, rel: &str, input: &mut dyn std::io::Read, mode: u32) -> Result<(), String> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::fs::PermissionsExt;
+    let failed = |e: std::io::Error| format!("{}: {e}", root.join(rel).display());
+    {
         let (held, last, _) = walk(root, rel, false)?;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let temp = std::ffi::CString::new(format!(".azci-copy-{}-{nanos}", std::process::id())).expect("a name without a zero byte");
@@ -127,7 +138,7 @@ pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
         }
         // SAFETY: `raw` is a new descriptor that nothing else owns.
         let mut out = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
-        let written = std::fs::File::open(from).and_then(|mut input| std::io::copy(&mut input, &mut out)).and_then(|_| out.set_permissions(std::fs::Permissions::from_mode(meta.permissions().mode() & 0o777)));
+        let written = std::io::copy(input, &mut out).and_then(|_| out.set_permissions(std::fs::Permissions::from_mode(mode)));
         drop(out);
         let result = match written {
             // SAFETY: the same folder and names as above.
@@ -166,6 +177,37 @@ pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     std::fs::copy(from, &target).map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+/// Writes what `input` gives to the file `rel` below the folder `root` (a platform without `openat`: the folders are checked by name).
+#[cfg(not(unix))]
+pub fn stream_below(root: &Path, rel: &str, input: &mut dyn std::io::Read, _mode: u32) -> Result<(), String> {
+    crate::cache_step::real_folders_below(root, rel)?;
+    let target = root.join(rel);
+    let failed = |e: std::io::Error| format!("{}: {e}", target.display());
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    let mut out = std::fs::File::create(&target).map_err(failed)?;
+    std::io::copy(input, &mut out).map(|_| ()).map_err(failed)
+}
+
+/// `path` below `folder` as one plain path: `.` and doubled slashes go. For the calls above, which take plain names only.
+pub fn joined(folder: &str, path: &str) -> String {
+    folder.split('/').chain(path.split('/')).filter(|part| !part.is_empty() && *part != ".").collect::<Vec<_>>().join("/")
+}
+
+/// The first link on the way from `root` to `rel` (the path itself or a folder before it), when there is one. A step can leave a link
+/// that names any place of this machine: whatever the host reads below a work folder is read after this look, while no guest runs.
+pub fn link_on_the_way(root: &Path, rel: &str) -> Option<PathBuf> {
+    let mut at = root.to_path_buf();
+    for part in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        at.push(part);
+        if std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Some(at);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

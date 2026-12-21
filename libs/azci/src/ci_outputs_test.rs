@@ -144,15 +144,57 @@ fn a_place_that_cannot_be_written_is_reported_for_every_file() {
 #[test]
 fn a_list_from_elsewhere_cannot_name_a_path_outside() {
     let store = store_in("paths");
-    let place = store.root.join("place").join(run_code().to_string());
-    fs::create_dir_all(&place).unwrap();
-    for (folder, name, file) in [("../x", "a", "f"), ("j", "../a", "f"), ("j", "a", "../../f"), ("j", "a", "/f")] {
-        let list = json!({"v": 1, "run": run_code().to_string(), "jobs": [{"id": "j", "folder": folder, "log": null, "artifacts": [{"name": name, "files": [{"p": file, "s": 1, "h": "sha384:0"}]}]}]});
-        fs::write(place.join(LIST), list.to_string()).unwrap();
-        let from = store.root.join("place").display().to_string();
-        assert_eq!(fetch(&store, &["--from", &from, "--to", &store.root.join("got").display().to_string()]).unwrap(), 1, "{folder} {name} {file}");
+    let run = run_code().to_string();
+    let place = store.root.join("place");
+    let (there, got) = (place.join(&run), store.root.join("below/got"));
+    fs::create_dir_all(&there).unwrap();
+    let digest = {
+        let file = store.root.join("bytes");
+        fs::write(&file, "x").unwrap();
+        sha384_of(&file).unwrap()
+    };
+    // each file is where the list says, with the right digest: only the look at the path can refuse it
+    for (folder, name, path, stray) in [
+        ("../x", "a", "f".to_string(), "below/x/a/f"),
+        ("j", "../a", "f".to_string(), "below/got/a/f"),
+        ("j", "a", "../../../f".to_string(), "below/f"),
+        ("j", "a", "fine".to_string(), "below/got/j/a/fine"),
+    ] {
+        let source = there.join(folder).join(name).join(&path);
+        fs::create_dir_all(there.join(folder).join(name)).unwrap();
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "x").unwrap();
+        assert!(source.is_file());
+        let list = json!({"v": 1, "run": run, "jobs": [{"id": "j", "folder": folder, "log": null, "artifacts": [{"name": name, "files": [{"p": path, "s": 1, "h": digest}]}]}]});
+        fs::write(there.join(LIST), list.to_string()).unwrap();
+        let code = fetch(&store, &["--from", &place.display().to_string(), "--to", &got.display().to_string()]).unwrap();
+        if path == "fine" {
+            assert_eq!(code, 0, "the same list with plain names is taken");
+            assert!(store.root.join(stray).is_file());
+        } else {
+            assert_eq!(code, 1, "{folder} {name} {path}");
+            assert!(!store.root.join(stray).exists(), "{stray} was written");
+        }
     }
-    assert!(!store.root.join("got").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_goes_on_keeps_the_artifacts_of_the_run_it_took_them_from() {
+    let store = store_in("inuse");
+    let dir = |n: u64| store.root.join("ci").join(Code::from_value(n).unwrap().to_string());
+    for n in 1..=2 {
+        fs::create_dir_all(dir(n).join("art/a/x")).unwrap();
+        fs::write(dir(n).join("art/a/x/f"), "x").unwrap();
+        fs::write(dir(n).join("run.json"), "{\"jobs\":[]}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    fs::create_dir_all(dir(3).join("art")).unwrap();
+    std::os::unix::fs::symlink(dir(1).join("art/a"), dir(3).join("art/a")).unwrap();
+    assert_eq!(sweep(&store, 14, 0, now_ms()), Kept::default(), "run 3 goes on and uses run 1, run 2 is the newest that ended");
+    fs::write(dir(3).join("run.json"), "{\"jobs\":[]}").unwrap();
+    assert_eq!(sweep(&store, 14, 0, now_ms()).count, 1, "nothing uses run 1 any more");
+    assert!(!dir(1).join("art").exists() && dir(2).join("art").exists());
 }
 
 #[test]

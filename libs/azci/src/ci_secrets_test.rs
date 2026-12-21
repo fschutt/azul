@@ -60,3 +60,16 @@ fn the_shell_fills_the_value_whatever_is_in_it() {
     let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {word}")).env("API", secret).output().unwrap();
     assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("x{secret}y"));
 }
+
+#[test]
+fn a_step_gets_the_secrets_its_env_reads_and_no_other() {
+    let mut flow = flow();
+    mark(&mut flow, &["API".to_string(), "DEPLOY".to_string()]);
+    let values = &job(&flow, "deploy").steps[0].env_open;
+    let names = marked_in(values.values().map(String::as_str));
+    assert_eq!(names.iter().collect::<Vec<_>>(), ["API"]);
+    let pack = b"API\0one\0DEPLOY\0two\0";
+    assert_eq!(&only(pack, &names).unwrap()[..], b"API\0one\0");
+    assert!(only(pack, &BTreeSet::new()).unwrap().is_empty());
+    assert_eq!(marked_in(["plain", "a\u{1}X\u{2}b\u{1}Y\u{2}"].into_iter()).len(), 2);
+}

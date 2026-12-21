@@ -115,3 +115,33 @@ fn a_copy_through_a_link_in_the_way_is_refused_and_a_link_at_the_end_is_replaced
     assert_eq!(fs::read(&target).unwrap(), b"kept");
     assert_eq!(fs::read(root.join("gen/out.txt")).unwrap(), b"data");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_stream_is_written_below_the_folder_and_never_through_a_link() {
+    let base = folder("stream");
+    let (root, outside) = (base.join("root"), base.join("outside"));
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("s.sh"), "theirs").unwrap();
+    stream_below(&root, ".job/s.sh", &mut "one".as_bytes(), 0o644).unwrap();
+    assert_eq!(fs::read(root.join(".job/s.sh")).unwrap(), b"one");
+    // a link in the place of the file is replaced, a link in the place of a folder is refused
+    fs::remove_file(root.join(".job/s.sh")).unwrap();
+    std::os::unix::fs::symlink(outside.join("s.sh"), root.join(".job/s.sh")).unwrap();
+    stream_below(&root, ".job/s.sh", &mut "two".as_bytes(), 0o644).unwrap();
+    assert_eq!(fs::read(root.join(".job/s.sh")).unwrap(), b"two");
+    fs::remove_dir_all(root.join(".job")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join(".job")).unwrap();
+    assert!(stream_below(&root, ".job/s.sh", &mut "three".as_bytes(), 0o644).is_err());
+    assert_eq!(fs::read(outside.join("s.sh")).unwrap(), b"theirs");
+    assert_eq!(link_on_the_way(&root, "./.job/s.sh"), Some(root.join(".job")));
+    assert_eq!(link_on_the_way(&root, "none/s.sh"), None);
+}
+
+#[test]
+fn two_paths_are_joined_to_a_plain_one() {
+    assert_eq!(joined(".", "a/b"), "a/b");
+    assert_eq!(joined("./got/", "app"), "got/app");
+    assert_eq!(joined("", "."), "");
+}

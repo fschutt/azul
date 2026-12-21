@@ -85,6 +85,13 @@ impl Watch {
         Watch { folder: store.root.clone(), stop_below, looked: Instant::now() }
     }
 
+    /// The same for a process that knows its job folder and not the store: the default settings.
+    #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+    pub fn over(folder: &Path) -> Watch {
+        let stop_below = look(folder).map_or(0, |disk| keep_free(&Settings::default(), disk) / STOP_PART);
+        Watch { folder: folder.to_path_buf(), stop_below, looked: Instant::now() }
+    }
+
     #[cfg(test)]
     pub fn with(folder: &Path, stop_below: u64) -> Watch {
         Watch { folder: folder.to_path_buf(), stop_below, looked: Instant::now().checked_sub(LOOK_EVERY).unwrap_or_else(Instant::now) }

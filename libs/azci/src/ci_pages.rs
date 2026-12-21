@@ -107,8 +107,10 @@ pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], target: &Target
             Err(format!("the pages were not deployed: it needs {need}, which {}", end(need).map_or("is not in this run", Final::past)))
         } else if !deploy.wanted {
             Err("the pages were not deployed: whether its `if:` is true is not known here".to_string())
+        } else if !crate::ci_ask::is_folder_name(&deploy.artifact) {
+            Err(format!("the pages were not deployed: {:?} is no name of an artifact", deploy.artifact))
         } else {
-            let folders: Vec<_> = entries.iter().zip(done.iter()).filter(|(_, d)| d.art.is_some()).map(|(e, _)| art_of(dir, &e.id).join(&deploy.artifact)).filter(|folder| folder.is_dir()).collect();
+            let folders: Vec<_> = entries.iter().zip(done.iter()).filter(|(_, d)| d.art.is_some()).map(|(e, _)| art_of(dir, &e.id).join(&deploy.artifact)).filter(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())).collect();
             match folders.as_slice() {
                 [folder] => run(&target.arguments(folder)).map_err(|why| format!("the pages were not deployed: {why}")),
                 [] => Err(format!("the pages were not deployed: no job of the run made the artifact {}", deploy.artifact)),

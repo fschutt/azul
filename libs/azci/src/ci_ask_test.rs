@@ -147,3 +147,26 @@ fn a_list_of_files_never_leaves_something_out_in_silence() {
     assert!(rows_of(&dir, 1).unwrap_err().contains("more than 1 files"));
     assert!(rows_of(&dir.join("missing"), 1).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_the_answer_or_of_the_artifacts_is_refused() {
+    let (dir, _) = arrived("linked");
+    fs::rename(dir.join("art"), dir.join("beside")).unwrap();
+    std::os::unix::fs::symlink("beside", dir.join("art")).unwrap();
+    assert!(judge("q", "passed", Some(0), &dir).unwrap_err().contains("is a link"));
+    let (dir, _) = arrived("linkedanswer");
+    fs::rename(dir.join(RESULT), dir.join("beside")).unwrap();
+    std::os::unix::fs::symlink("beside", dir.join(RESULT)).unwrap();
+    assert!(judge("q", "passed", Some(0), &dir).unwrap_err().contains("is a link"));
+}
+
+#[test]
+fn a_plain_path_stays_below_its_folder() {
+    assert!(is_plain("a/b.txt") && is_plain("a b/.c") && is_folder_name("app"));
+    for bad in ["", "/a", "a//b", "a/", "./a", "a/../b", "..", "a\0b"] {
+        assert!(!is_plain(bad), "{bad:?}");
+    }
+    assert!(!is_folder_name("a/b"));
+    assert_eq!(is_plain("C:\\x") || is_plain("a\\..\\b"), !cfg!(windows), "a backslash is a separator on Windows only");
+}

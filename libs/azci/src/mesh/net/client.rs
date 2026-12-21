@@ -802,7 +802,20 @@ fn outcome_of(done: &Value, files: usize, written: Vec<String>) -> Outcome {
 /// The files that the box says the job wrote, taken into the folder `out` (when there is one): the paths and how many.
 async fn take_outputs(conn: &Connection, store: &BlobStore, done: &Value, out: Option<&Path>, log: &mut (dyn Write + Send)) -> Result<(Vec<String>, usize), String> {
     let Some(dir) = out else { return Ok((Vec::new(), 0)) };
-    let list = done.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let list = match done.get("outputs_file") {
+        None => done.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default(),
+        Some(file) => {
+            let (id, size) = (text(file, "h")?.to_string(), file.get("s").and_then(Value::as_u64).ok_or("the list of the job's files has no size")?);
+            if !blobs::valid_id(&id) || size > MAX_OUTPUT_LIST {
+                return Err(format!("the list of the job's files is {} MiB; the most is {} MiB", size >> 20, MAX_OUTPUT_LIST >> 20));
+            }
+            blobs::fetch(conn, store, &[blobs::Want { id: id.clone(), size }], &mut |_done: u64, _total: u64| {}).await?;
+            let bytes = store.read(&id, MAX_OUTPUT_LIST as usize)?;
+            let _ = fs::remove_file(store.path(&id));
+            let list: Value = serde_json::from_slice(&bytes).map_err(|e| format!("the list of the job's files: {e}"))?;
+            list.get("files").and_then(Value::as_array).cloned().ok_or("the list of the job's files has no files")?
+        }
+    };
     if list.len() > MAX_OUTPUT_FILES {
         let _ = writeln!(log, "[mesh] the job wrote {} files; at most {MAX_OUTPUT_FILES} come back, none were taken", list.len());
         return Ok((Vec::new(), 0));
@@ -913,11 +926,16 @@ pub async fn attach(
     now: u64,
 ) -> Result<Outcome, Follow> {
     let (mut send, mut recv) = ask_job(conn, identity, target, "attach", job, offset, now).await?;
+    let mut taken = offset;
     // the stream stays open until the files are here: the box serves them until it hears no more
     let done = loop {
         match recv_frame(&mut recv).await {
             Err(why) => return Err(Follow::Broken(format!("the connection to the box broke: {why}"))),
             Ok(Frame::Log(bytes)) => {
+                taken = taken.saturating_add(bytes.len() as u64);
+                if taken > MAX_LOG_BYTES {
+                    return Err(Follow::Refused(format!("the log of the job is over {} MiB", MAX_LOG_BYTES >> 20)));
+                }
                 log.write_all(&bytes).map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?;
                 let _ = log.flush();
             }

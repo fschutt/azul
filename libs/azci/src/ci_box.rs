@@ -40,6 +40,8 @@ use crate::{
 pub const VERB: &str = "__ci-job";
 /// The variable that makes `azci job` print the output of its steps on its error output, which is the log of the job here.
 pub const STEP_LOG: &str = "AZCI_STEP_LOG";
+/// The variable that names the machine and the repository a job came from, for `azci job`: its caches are apart from those of this machine.
+pub const SENDER: &str = "AZCI_CI_SENDER";
 /// A job that its sender has not asked for in this long is stopped: the sender gave it up and may run it elsewhere.
 pub const LEASE: Duration = Duration::from_secs(15 * 60);
 /// The longest a job runs. The listener stops a job at six hours without an answer; this comes first and gives one.
@@ -47,6 +49,8 @@ const MOST_SECONDS: u64 = 6 * 3600 - 180;
 /// The most workflow jobs a machine runs at once for others.
 pub const MOST_SLOTS: usize = 8;
 const LOOK: Duration = Duration::from_millis(200);
+/// The most bytes of the log of one job. The machine that sent it takes a little more, so this stop is the one with a reason.
+pub const MOST_LOG_BYTES: u64 = 1 << 30;
 /// The note of `heard` is written at most this often.
 const HEARD_EVERY_MS: u64 = 5_000;
 
@@ -121,6 +125,24 @@ fn git_inside(root: &Path) -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
+/// The first link below `root`.
+fn link_inside(root: &Path) -> Result<Option<PathBuf>, String> {
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
+            let kind = entry.file_type().map_err(|e| format!("{}: {e}", folder.display()))?;
+            if kind.is_symlink() {
+                return Ok(Some(entry.path()));
+            }
+            if kind.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Makes the checkout a git folder whose index names every file: a job copies the files that git knows. The settings of the user of this
 /// machine are left out, and no content goes into the git folder.
 fn make_checkout(src: &Path) -> Result<(), String> {
@@ -144,7 +166,8 @@ fn make_checkout(src: &Path) -> Result<(), String> {
 
 /// Makes the folder of the job from the files that `fill` writes and starts the process that watches it. `secrets` are the packed
 /// secrets of the job: they go to that process over its standard input and are in no file.
-pub fn start(store: &Store, spec: &Spec, secrets: &[u8], fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Job, String> {
+/// `sender` is the id of the machine that signed the job.
+pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Job, String> {
     let ask = Ask::parse(&spec.command)?;
     if Command::new("git").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
         return Err("this machine has no git, which a workflow job needs".to_string());
@@ -156,12 +179,18 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], fill: &mut dyn FnMut(&P
         let io = |e: std::io::Error| e.to_string();
         crate::private::write(&mark(&job, "ci"), ci_ask::digest_of(&spec.command)).map_err(io)?;
         heard(&job);
+        let repo = ask.variables.iter().find(|(name, _)| name == "GITHUB_REPOSITORY").map_or("", |(_, repo)| repo.as_str());
+        crate::private::write(&mark(&job, "sender"), format!("{sender} {repo}")).map_err(io)?;
         let (src, given) = (job.work().join("src"), job.work().join("given"));
         fs::create_dir_all(&src).map_err(io)?;
         fill(&src)?;
         let brought = src.join(ci_ask::GIVEN);
         if fs::symlink_metadata(&brought).is_ok_and(|m| m.is_dir()) {
             fs::rename(&brought, &given).map_err(io)?;
+            // the folder lies elsewhere now, so a link in it points elsewhere too; an artifact never holds one
+            if let Some(link) = link_inside(&given)? {
+                return Err(format!("the artifacts that came with the job hold the link {}", link.strip_prefix(&given).unwrap_or(&link).display()));
+            }
         }
         if let Some(path) = git_inside(&src)? {
             return Err(format!("the files of the job hold {}: a git folder is not taken from another machine", path.strip_prefix(&src).unwrap_or(&path).display()));
@@ -262,6 +291,7 @@ fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Du
         .envs(crate::nodehome::pairs())
         .env("AZCI_CI_CODE_FILE", mark(job, "inner"))
         .env(STEP_LOG, "stderr")
+        .env(SENDER, fs::read_to_string(mark(job, "sender")).map_err(|e| format!("who sent the job: {e}"))?)
         .current_dir(job.work().join("src"))
         .stdin(if secrets.is_empty() { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::from(printed))
@@ -270,7 +300,8 @@ fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Du
     std::os::unix::process::CommandExt::process_group(&mut inner, 0);
     let mut child = inner.spawn().map_err(|e| format!("starting azci job: {e}"))?;
     let pid = child.id();
-    let _ = crate::private::write(&mark(job, "inner.pid"), pid.to_string());
+    // with the time it started: after a restart of the machine the number belongs to another process
+    let _ = crate::private::write(&mark(job, "inner.pid"), format!("{pid} {}", crate::system::started(pid).unwrap_or_default()));
     if let Some(mut stdin) = child.stdin.take() {
         // a pack is small enough for the pipe or is read at once: `azci job` reads it before anything else
         stdin.write_all(secrets).map_err(|e| format!("giving the job its secrets: {e}"))?;
@@ -288,6 +319,8 @@ fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Du
             Some((format!("the machine that sent the job has not asked for it for {} s: the job was stopped", silent / 1000), true))
         } else if began.elapsed().as_secs() > MOST_SECONDS {
             Some((format!("the job ran over {} hours and was stopped", MOST_SECONDS.div_ceil(3600)), false))
+        } else if job.log_bytes() > MOST_LOG_BYTES {
+            Some((format!("the log is over {} MiB: the job was stopped", MOST_LOG_BYTES >> 20), false))
         } else {
             disk.full().map(|why| (why, false))
         };
@@ -343,7 +376,9 @@ pub fn reap(store: &Store, job: &Job) {
     if !is_one(job) || done.exists() || crate::private::write(&done, "").is_err() {
         return;
     }
-    if let Some(pid) = fs::read_to_string(mark(job, "inner.pid")).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+    let noted = fs::read_to_string(mark(job, "inner.pid")).unwrap_or_default();
+    let (pid, since) = noted.split_once(' ').unwrap_or((noted.as_str(), ""));
+    if let Some(pid) = pid.parse::<u32>().ok().filter(|pid| !since.is_empty() && crate::system::started(*pid).as_deref() == Some(since)) {
         if let Some(code) = fs::read_to_string(mark(job, "inner")).ok().and_then(|t| Code::parse(t.trim())) {
             let _ = ci_run::stop_workspace(store, code);
         }

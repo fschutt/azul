@@ -69,6 +69,35 @@ fn a_full_drive_that_may_evict_loses_its_oldest_azci_file_and_status_says_so() {
 }
 
 #[test]
+fn a_file_that_can_never_fit_and_a_file_of_the_same_run_remove_nothing() {
+    let store = store_in("spare");
+    let (place, held) = drive(&store, 2);
+    let run = crate::job::Code::from_value(5).unwrap();
+    for name in ["r/old", &format!("{run}/build.log")] {
+        put(&store, &place, name, &file(&store, "log"), 3).unwrap();
+    }
+    // larger than everything azci has there
+    assert!(put(&store, &place, "r/huge", &file(&store, "x"), 1000).unwrap_err().contains("is full"));
+    assert!(held.join("ci/r/old").exists());
+    // the older file of another run goes, then nothing but files of this run is left
+    put(&store, &place, &format!("{run}/test.log"), &file(&store, "log"), 3).unwrap();
+    assert!(!held.join("ci/r/old").exists());
+    assert!(put(&store, &place, &format!("{run}/pack.log"), &file(&store, "log"), 3).is_err());
+    assert!(held.join(format!("ci/{run}/build.log")).exists() && held.join(format!("ci/{run}/test.log")).exists());
+}
+
+#[test]
+fn a_drive_that_does_not_take_files_of_this_size_is_not_full() {
+    let store = store_in("toolarge");
+    let exe = store.root.join("azdrive");
+    write_exe(&exe, "#!/bin/sh\necho 'azdrive: put: the drive does not take an object this large (code file-too-large)' >&2\nexit 11\n").unwrap();
+    let place = Folder::Drive { program: vec![exe.display().to_string()], folder: "ci".to_string() };
+    assert!(matches!(place.put_sealed("a", &file(&store, "x")), Err(PutError::Other(_))));
+    assert!(put(&store, &place, "a", &file(&store, "x"), 1).is_err());
+    assert_eq!(full_line(&store), None);
+}
+
+#[test]
 fn a_full_drive_that_must_keep_its_files_refuses_the_new_one() {
     let store = store_in("fail");
     fs::write(settings::file(&store), "[storage]\nwhen_full = \"fail\"\n").unwrap();

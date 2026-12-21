@@ -3,7 +3,8 @@
 //!
 //! - `[storage] keep_days = N` removes azci's files from the places N days after they were put there. Without it they stay.
 //! - A full place: with `[storage] when_full = "evict"` (the default) the oldest files that azci put there go and the file is tried
-//!   again; with `"fail"` the file stays on this machine. Either way `azci status` says so until a file fits again.
+//!   again, unless it is larger than all of them together; the files of the run that is being sent stay. With `"fail"` the file stays on
+//!   this machine. Either way `azci status` says so until a file fits again.
 //!
 //! ```text
 //! <store>/kept-places       one line for each file: <ms> <bytes> <TAB> <place> <TAB> <name>
@@ -93,10 +94,16 @@ pub fn put(store: &Store, place: &Folder, name: &str, file: &Path, bytes: u64) -
             Ok(()) => break,
             Err(PutError::Other(why)) => return Err(why),
             Err(PutError::Full(why)) => {
-                let mut mine: Vec<Note> = read(store).into_iter().filter(|note| note.place == place.name() && note.name != name).collect();
+                // the files of one run have its code as their first folder: what was just sent does not go for what comes next
+                let same_run = |other: &str| name.split_once('/').is_some_and(|(run, _)| crate::job::Code::parse(run).is_some() && other.split_once('/').is_some_and(|(of, _)| of == run));
+                let mut mine: Vec<Note> = read(store).into_iter().filter(|note| note.place == place.name() && note.name != name && !same_run(&note.name)).collect();
                 mine.sort_by_key(|note| note.at);
+                let all: u64 = mine.iter().map(|note| note.bytes).sum();
+                if all < bytes {
+                    mine.clear();
+                }
                 // a tenth of what is there each time, at least the size of the file
-                let want = (mine.iter().map(|note| note.bytes).sum::<u64>() / 10).max(bytes);
+                let want = (all / 10).max(bytes);
                 let mut room = 0;
                 let oldest: Vec<Note> = mine
                     .into_iter()

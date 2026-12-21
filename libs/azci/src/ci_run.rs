@@ -1663,7 +1663,7 @@ impl Mesh {
         }
         for member in &fleet.members {
             if let Err(why) = member.fits().and_then(|()| member.open()) {
-                eprintln!("AzCI: {}: {why}", member.name);
+                eprintln!("AzCI: {}", plain(&format!("{}: {why}", member.name)));
             }
         }
         Ok(Mesh { fleet: Some(fleet) })

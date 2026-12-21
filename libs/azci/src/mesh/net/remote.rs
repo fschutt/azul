@@ -266,14 +266,26 @@ async fn attach_once(setup: &Setup, job: &Job, bound: &Bound, target: &Target, b
     let work = job.work();
     let attaching = client::attach(&conn, &setup.identity, &target.id, blob_store, code, offset, Some(&work), &mut log, now_s());
     tokio::pin!(attaching);
-    let mut cancelled = false;
+    let mut cancelled: Option<Instant> = None;
+    let queued = job.queued_ms().unwrap_or_else(now_ms);
+    let mut disk = crate::disk_guard::Watch::over(&job.dir);
     let outcome = loop {
         tokio::select! {
             outcome = &mut attaching => break outcome,
             () = tokio::time::sleep(Duration::from_millis(200)) => {
-                if !cancelled && job.cancel_requested() {
-                    cancelled = true;
-                    let _ = client::cancel_job(&conn, &setup.identity, &target.id, code, now_s()).await;
+                if cancelled.is_none() && job.cancel_requested() {
+                    cancelled = Some(Instant::now());
+                    let _ = tokio::time::timeout(CANCEL_WAIT, client::cancel_job(&conn, &setup.identity, &target.id, code, now_s())).await;
+                }
+                // what the other machine does or says is not waited for without an end
+                if cancelled.is_some_and(|at| at.elapsed() > CANCEL_WAIT) {
+                    break Err(Follow::Refused("the machine did not end the job after the cancel".to_string()));
+                }
+                if now_ms().saturating_sub(queued) > MAX_FOLLOW_S * 1000 {
+                    break Err(Follow::Refused(format!("no end after {} hours", MAX_FOLLOW_S / 3600)));
+                }
+                if let Some(why) = disk.full() {
+                    break Err(Follow::Refused(why));
                 }
             }
         }

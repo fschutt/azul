@@ -155,7 +155,9 @@ impl Ask {
 
 /// A path below a folder: no root, no `..`, no empty part.
 pub fn is_plain(path: &str) -> bool {
-    !path.is_empty() && !path.contains('\0') && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+    // on Windows a backslash is a separator too, and a colon names a drive or a stream
+    let foreign = cfg!(windows) && path.contains(['\\', ':']);
+    !foreign && !path.is_empty() && !path.contains('\0') && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 /// One part of a path.
@@ -297,6 +299,12 @@ pub fn report_passes(report: &Value) -> Result<(), String> {
 /// `exit` are what the other machine says of the job. An error is a job without a usable answer.
 pub fn judge(ask: &str, status: &str, exit: Option<i32>, folder: &Path) -> Result<Answer, String> {
     let file = folder.join(RESULT);
+    let art = folder.join(ART);
+    for (path, what) in [(&file, "answer"), (&art, "folder of the artifacts")] {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(format!("the {what} is a link"));
+        }
+    }
     let text = crate::fsio::read_text_capped_as(&file, "the answer", MOST_RESULT_BYTES).map_err(|why| format!("no answer came back ({why})"))?;
     let answer = Answer::parse(&text)?;
     if answer.ask != ask {
@@ -305,7 +313,6 @@ pub fn judge(ask: &str, status: &str, exit: Option<i32>, folder: &Path) -> Resul
     if (status == "passed") != (answer.exit == Some(0)) || (status == "passed" && exit != Some(0)) {
         return Err(format!("the machine says {status} and the answer says exit {}", answer.exit.map_or("none".to_string(), |e| e.to_string())));
     }
-    let art = folder.join(ART);
     // an artifact with no file in it has no folder in the transfer
     for name in &answer.artifacts {
         if !is_folder_name(name) {

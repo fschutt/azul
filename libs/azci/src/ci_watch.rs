@@ -775,8 +775,11 @@ impl RealRuns {
 }
 
 /// The words of `azci` that start the run of one commit: the form `azci run ci:EVENT` with the commit and the code of the run.
+///
+/// The commits of a pull request run on this machine only: its person accepted the accounts, the other machines of the network did not.
 fn run_arguments(word: &str, sha: &str, run: &str) -> Vec<String> {
-    ["run", word, "--ref", sha, "--run", run].iter().map(|a| (*a).to_string()).collect()
+    let here: &[&str] = if word == "ci:pr" { &["--node", "here"] } else { &[] };
+    ["run", word, "--ref", sha, "--run", run].iter().chain(here).map(|a| (*a).to_string()).collect()
 }
 
 /// The line that says what `azci uninstall --watcher` found: a service that it took away, or none that was there.

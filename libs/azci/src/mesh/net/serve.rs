@@ -1130,9 +1130,10 @@ impl Server {
         let blob_store = self.blobs.clone();
         let exec = self.exec.clone();
         let spec_for_exec = spec.clone();
+        let sender = device.id.clone();
         let started = tokio::task::spawn_blocking(move || {
             let mut fill = |work: &Path| blobs::materialize(&manifest, &blob_store, work);
-            exec.start_with(&spec_for_exec, &secrets, &mut fill)
+            exec.start_with(&spec_for_exec, &secrets, &sender, &mut fill)
         })
         .await
         .map_err(s)?;
@@ -1242,16 +1243,27 @@ impl Server {
                 (Vec::new(), Vec::new())
             }
         };
+        // a list that is too long for one message goes as a file of its own, by its hash
+        let listed = (entries.len() > MAX_LISTED_OUTPUTS)
+            .then(|| -> Result<(String, u64), String> {
+                let bytes = serde_json::to_vec(&json!({"v": 1, "files": entries})).map_err(s)?;
+                Ok((self.blobs.put(&bytes)?, bytes.len() as u64))
+            })
+            .transpose()?;
         if let Ok(mut served) = session.served.lock() {
             for (id, path) in paths {
                 served.insert(id, path);
             }
+            if let Some((id, _)) = &listed {
+                served.insert(id.clone(), self.blobs.path(id));
+            }
         }
-        send_json(
-            send,
-            &json!({"t": "done", "status": finished.status, "exit": finished.exit, "outputs": entries, "seconds": finished.seconds}),
-        )
-        .await?;
+        let mut done = json!({"t": "done", "status": finished.status, "exit": finished.exit, "outputs": [], "seconds": finished.seconds});
+        match listed {
+            Some((id, size)) => done["outputs_file"] = json!({"h": id, "s": size}),
+            None => done["outputs"] = json!(entries),
+        }
+        send_json(send, &done).await?;
         // the submitter fetches the files, then says so; the files are served on other streams of this connection
         if matches!(tokio::time::timeout(Duration::from_secs(1800), recv_json(recv)).await, Ok(Ok(_))) {
             running.fetched();

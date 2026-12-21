@@ -352,7 +352,8 @@ impl Folder {
                 let out = azdrive(program, &["put", &from, &on_drive(folder, name)]).map_err(PutError::Other)?;
                 match out.status.code() {
                     Some(0) => Ok(()),
-                    Some(DRIVE_FULL) => Err(PutError::Full(complaint(&out))),
+                    // the same code says that the drive does not take a file of this size: a file less would not help then
+                    Some(DRIVE_FULL) if complaint(&out).contains("is full") || complaint(&out).contains("storage-full") => Err(PutError::Full(complaint(&out))),
                     _ => Err(PutError::Other(complaint(&out))),
                 }
             }

@@ -111,3 +111,16 @@ fn a_deploy_that_did_not_happen_is_a_failure() {
 fn a_run_without_a_deploy_says_so_before_it_starts() {
     assert!(check(&[entry("site", &[], None)]).unwrap_err().contains("no job of this run deploys pages"));
 }
+
+#[test]
+fn a_workflow_cannot_name_a_folder_of_this_machine_as_its_pages() {
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-pages-outside-{}", std::process::id())));
+    fs::create_dir_all(dir.join("art/site/ok")).unwrap();
+    fs::create_dir_all(dir.join("private")).unwrap();
+    for artifact in ["../../private".to_string(), dir.join("private").display().to_string(), "..".to_string(), String::new()] {
+        let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: artifact.clone(), wanted: true }))];
+        let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Skipped("publishes".to_string()))];
+        publish(&dir, &entries, &mut done, &Target::parse("home", None).unwrap(), &|args| panic!("deployed {args:?}"));
+        assert!(matches!(&done[1].end, Final::Failed(why) if why.contains("no name of an artifact")), "{artifact:?}: {:?}", done[1].end);
+    }
+}

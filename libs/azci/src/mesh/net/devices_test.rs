@@ -97,6 +97,7 @@ fn names_are_made_safe() {
     assert_eq!(clean_name("My Mac (2)"), "My-Mac--2");
     assert_eq!(clean_name("../../etc"), "etc");
     assert_eq!(clean_name("..."), "machine");
+    assert_eq!((clean_name("here"), clean_name("-local-")), ("here-machine".to_string(), "local-machine".to_string()), "azci's words for the machine it runs on");
     assert_eq!(clean_name(&"a".repeat(200)).len(), 48);
 }
 

@@ -1147,7 +1147,8 @@ impl Executor for SecretExecutor {
         self.shell.start(spec, fill)
     }
 
-    fn start_with(&self, spec: &Spec, secrets: &[u8], fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+    fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        assert!(!sender.is_empty(), "the box says who sent the job");
         *self.got.lock().unwrap() = secrets.to_vec();
         self.shell.start(spec, fill)
     }

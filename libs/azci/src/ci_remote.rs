@@ -90,6 +90,9 @@ impl Member {
 
     /// Whether the machine can take jobs of this azci at all. A machine that never answered may.
     pub fn fits(&self) -> Result<(), String> {
+        if matches!(self.name.as_str(), "here" | "local") {
+            return Err("its name is the word for this machine: it has to join under another name".to_string());
+        }
         let facts = self.now();
         if facts.seen.is_none() {
             return Ok(());

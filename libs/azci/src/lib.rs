@@ -649,6 +649,9 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     github::add(&mut run.spec.variables, &checkout);
     run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
+    if node == Some("local") && !run.wanted.names.is_empty() {
+        return Err("a member called local is taken for this machine: it gets no secret until it joins under another name".to_string());
+    }
     let secrets = secrets_of(&run.wanted, node.unwrap_or("local"))?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
     let job = match node {

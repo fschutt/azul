@@ -55,8 +55,9 @@ pub trait Running: Send {
 pub trait Executor: Send + Sync {
     /// Makes the job's folder, lets `fill` put the files in it and starts the command. Blocks while it does.
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String>;
-    /// [`start`](Executor::start) with the packed secrets of the job. A runner that cannot keep them out of its files refuses.
-    fn start_with(&self, spec: &Spec, secrets: &[u8], fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+    /// [`start`](Executor::start) with the packed secrets of the job and the id of the machine that sent it. A runner that cannot keep them out of its files refuses.
+    fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        let _ = sender;
         if secrets.is_empty() { self.start(spec, fill) } else { Err("this machine takes no job with secrets".to_string()) }
     }
     /// The job with this code, running or ended, or `None` when this machine has no such job.
@@ -70,13 +71,13 @@ pub struct RunnerExecutor {
 
 impl Executor for RunnerExecutor {
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
-        self.start_with(spec, &[], fill)
+        self.start_with(spec, &[], "", fill)
     }
 
-    fn start_with(&self, spec: &Spec, secrets: &[u8], fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+    fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
         runner::find_wasmer(&self.store).map_err(|why| format!("this machine cannot run jobs: {why}"))?;
         if ci_ask::is_ask(&spec.command) {
-            let job = ci_box::start(&self.store, spec, secrets, fill)?;
+            let job = ci_box::start(&self.store, spec, secrets, sender, fill)?;
             return Ok(Box::new(RunnerRunning { store: self.store.clone(), job }));
         }
         let mut spec = spec.clone();

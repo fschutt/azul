@@ -50,6 +50,8 @@ SCOPE is --repo R, --env E or --runner R; without one, the organization.";
 
 /// The secrets of a job, by name.
 pub type Values = BTreeMap<String, Zeroizing<String>>;
+/// The same as one piece of bytes ([`pack`]).
+pub type Packed = Zeroizing<Vec<u8>>;
 
 fn say_usage() -> String {
     format!("usage:\n{USAGE}")

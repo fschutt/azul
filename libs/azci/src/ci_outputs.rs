@@ -140,7 +140,9 @@ pub fn write_list(dir: &Path, run: Code, event: &str, entries: &[Entry], done: &
             Value::Null
         };
         let mut artifacts = Vec::new();
-        if let Some(art) = done.art.as_ref().and_then(|art| art.canonicalize().ok()) {
+        if let Some(art) = &done.art {
+            // the artifacts of an unchanged job lie in the folder of an older run: gone files are said, not left out
+            let art = art.canonicalize().map_err(|e| format!("the artifacts of {} are gone: {e}", entry.id))?;
             for name in ci_ask::artifacts_in(&art) {
                 let rows = ci_ask::rows_of(&art.join(&name), usize::MAX)?;
                 artifacts.push(json!({"name": name, "files": rows.iter().map(row_json).collect::<Vec<_>>()}));
@@ -455,7 +457,7 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path) -> Result<
         crate::say(&json!({"v": 1, "ok": missing.is_empty(), "run": run.to_string(), "files": count, "to": to.name(), "missing": missing}).to_string());
     } else {
         crate::say(&format!("{count} files of run {run} are in {}", to.name()));
-        missing.iter().for_each(|line| eprintln!("AzCI: {line}"));
+        missing.iter().for_each(|line| eprintln!("AzCI: {}", crate::terminal::plain(line)));
     }
     Ok(u8::from(!missing.is_empty()))
 }
@@ -534,11 +536,13 @@ pub fn sweep(store: &Store, days: u64, most: u64, at: u64) -> Kept {
         })
         .collect();
     runs.sort_by(|a, b| b.0.cmp(&a.0));
+    // a run that goes on uses the artifacts of older runs whose jobs were unchanged
+    let used = used_by_going(store);
     let mut held: u64 = runs.iter().map(|(_, _, bytes)| bytes).sum();
     let mut gone = Kept::default();
     for (ended, dir, bytes) in runs.iter().skip(1).rev() {
         let old = at.saturating_sub(*ended) > days.saturating_mul(86_400_000);
-        if !old && held <= most {
+        if (!old && held <= most) || dir.canonicalize().is_ok_and(|dir| used.contains(&dir)) {
             continue;
         }
         let removed = PARTS.iter().all(|part| {
@@ -557,6 +561,19 @@ pub fn sweep(store: &Store, days: u64, most: u64, at: u64) -> Kept {
         }
     }
     gone
+}
+
+/// The folders of the runs whose artifacts a run that goes on takes for its unchanged jobs.
+fn used_by_going(store: &Store) -> std::collections::BTreeSet<PathBuf> {
+    fs::read_dir(store.root.join("ci"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().and_then(Code::parse).is_some() && crate::ci_run::run_state(&e.path()) == crate::ci_run::RunState::Running)
+        .flat_map(|e| fs::read_dir(e.path().join("art")).into_iter().flatten().flatten())
+        // <run>/art/<job>
+        .filter_map(|job| fs::read_link(job.path()).ok()?.canonicalize().ok()?.parent()?.parent().map(Path::to_path_buf))
+        .collect()
 }
 
 /// The sizes of the files below a folder. A link is not followed: the artifacts of an unchanged job belong to the run that made them.

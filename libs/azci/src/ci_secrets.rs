@@ -137,6 +137,28 @@ pub fn mark(workflow: &mut Workflow, names: &[String]) {
     }
 }
 
+/// The names of the marked secrets in the values of an `env:`.
+pub fn marked_in<'a>(values: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for value in values {
+        let mut rest = value;
+        while let Some((name, behind)) = rest.split_once(OPEN).and_then(|(_, after)| after.split_once(CLOSE)) {
+            names.insert(name.to_string());
+            rest = behind;
+        }
+    }
+    names
+}
+
+/// The secrets of `pack` that `names` lists, packed again.
+pub fn only(pack: &[u8], names: &BTreeSet<String>) -> Result<Zeroizing<Vec<u8>>, String> {
+    if names.is_empty() {
+        return Ok(Zeroizing::new(Vec::new()));
+    }
+    let some: Values = secrets::unpack(pack)?.into_iter().filter(|(name, _)| names.contains(name)).collect();
+    Ok(Zeroizing::new(secrets::pack(&some)))
+}
+
 /// A value of `env:` as a word of the shell: quoted, and a marked secret as the variable that holds it.
 pub fn shell_value(value: &str) -> String {
     let mut out = String::new();

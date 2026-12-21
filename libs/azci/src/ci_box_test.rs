@@ -42,7 +42,7 @@ fn fill(work: &Path) -> Result<(), String> {
 /// that name and ends; the test calls the watch itself.
 fn made(store: &Store) -> Job {
     let spec = Spec { command: ask().to_command(), ..Spec::default() };
-    start(store, &spec, &[], &mut |work| fill(work)).unwrap()
+    start(store, &spec, &[], "sender-id", &mut |work| fill(work)).unwrap()
 }
 
 /// `azci job` for the tests: a script that knows its artifact folder as `$ART`.
@@ -99,7 +99,7 @@ fn a_tree_with_a_git_folder_or_without_its_workflow_is_refused() {
     let store = store_in("gitdir");
     let spec = Spec { command: ask().to_command(), ..Spec::default() };
     for name in ["sub/.git/config", "sub/.GIT"] {
-        let why = start(&store, &spec, &[], &mut |work| {
+        let why = start(&store, &spec, &[], "sender-id", &mut |work| {
             fill(work)?;
             let file = work.join(name);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -108,7 +108,7 @@ fn a_tree_with_a_git_folder_or_without_its_workflow_is_refused() {
         .unwrap_err();
         assert!(why.contains("git folder"), "{why}");
     }
-    let why = start(&store, &spec, &[], &mut |_| Ok(())).unwrap_err();
+    let why = start(&store, &spec, &[], "sender-id", &mut |_| Ok(())).unwrap_err();
     assert!(why.contains("have no .github/workflows/ci.yml"), "{why}");
 }
 
@@ -192,5 +192,42 @@ fn the_secrets_reach_azci_job_over_its_input_and_are_in_no_file() {
                 assert!(!bytes.windows(9).any(|w| w == b"hush-hush"), "{} holds the secret", entry.path().display());
             }
         }
+    }
+}
+
+#[test]
+fn artifacts_that_come_with_a_link_are_refused_and_the_job_does_not_start() {
+    let store = store_in("givenlink");
+    let spec = Spec { command: ask().to_command(), ..Spec::default() };
+    // a link that stays inside the tree it was sent in points out of the folder it is moved to
+    let why = start(&store, &spec, &[], "sender-id", &mut |work| {
+        fill(work)?;
+        std::os::unix::fs::symlink("../../..", work.join(".azci-given/0/up")).map_err(|e| e.to_string())
+    })
+    .unwrap_err();
+    assert!(why.contains("hold the link 0/up"), "{why}");
+}
+
+#[test]
+fn azci_job_is_told_which_machine_sent_the_job() {
+    let (_store, job, _) = run("sender", &format!("echo \"from [$AZCI_CI_SENDER]\" >&2; {GOOD}"));
+    assert!(job.log_tail(9).contains("from [sender-id ]"), "{}", job.log_tail(9));
+}
+
+#[test]
+fn a_process_number_of_an_earlier_start_is_not_killed() {
+    let store = store_in("oldpid");
+    let job = made(&store);
+    let mut other = std::os::unix::process::CommandExt::process_group(&mut Command::new("sleep"), 0).arg("30").spawn().unwrap();
+    crate::private::write(&mark(&job, "inner.pid"), format!("{} 1-another-start", other.id())).unwrap();
+    reap(&store, &job);
+    assert!(other.try_wait().unwrap().is_none(), "the process with the same number goes on");
+    fs::remove_file(mark(&job, "reaped")).unwrap();
+    crate::private::write(&mark(&job, "inner.pid"), format!("{} {}", other.id(), crate::system::started(other.id()).unwrap())).unwrap();
+    reap(&store, &job);
+    let began = Instant::now();
+    while other.try_wait().unwrap().is_none() {
+        assert!(began.elapsed() < Duration::from_secs(10), "the process of the job is stopped");
+        thread::sleep(Duration::from_millis(20));
     }
 }
