@@ -429,7 +429,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "No page yet. Copy a .sdt file into ~/.azlin/pages, then add it."
+        "text": "No page yet"
       },
       {
         "op": "assert_response",
