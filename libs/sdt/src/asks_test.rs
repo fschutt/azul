@@ -122,3 +122,18 @@ fn the_text_form_reads_back_and_nothing_else_does() {
     let many: Vec<Ask> = (0..=MAX_ASKS).map(|n| Ask::new(Group::Host, &[&n.to_string()], None)).collect();
     assert_eq!(Asks::from_list(many).unwrap_err().code, "sdt-asks-many");
 }
+
+#[test]
+fn the_wanted_sign_in_is_an_ask_and_a_word_that_is_no_mode_is_refused() {
+    let words = |more: &str| asks(more).of_group(Group::SignIn).map(|ask| ask.word(0).to_string()).collect::<Vec<_>>();
+    assert!(words("").is_empty());
+    for mode in crate::sitemeta_visitors::SIGN_IN {
+        assert_eq!(words(&format!("\n[visitors]\nsign_in = \"{mode}\"\n")), [mode]);
+    }
+    let open = asks("\n[visitors]\nsign_in = \"anonymous\"\n");
+    assert_eq!(open.new_over(&asks("\n[visitors]\nsign_in = \"team\"\n")).len(), 1, "from the team to everybody asks again");
+    for bad in ["\n[visitors]\nsign_in = \"nobody\"\n", "\n[visitors]\n", "\n[visitors]\nsign_in = \"team\"\nmore = 1\n"] {
+        let text = format!("format = 2\n\n[site]\nname = \"Shop\"\nhosts = [\"shop.example.org\"]\nkind = \"static\"\n{bad}");
+        assert!(sitemeta::parse(&text, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &Limits::default()).is_err(), "{bad}");
+    }
+}

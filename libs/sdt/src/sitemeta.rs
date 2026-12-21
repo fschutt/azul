@@ -14,6 +14,7 @@ use crate::{
     proxy::valid_host,
     rd::{problem, Known, Rd},
     sitemeta_run::{self as run, AppCache, Health, LimitRule, Relay, Run, APP_CACHE_KEYS, HEALTH_KEYS, LIMIT_KEYS, RELAY_KEYS, RUN_KEYS},
+    sitemeta_visitors::{self as visitors, VISITORS_KEYS},
     tomlite::{self, Table, Value},
     zip::Variant,
 };
@@ -228,6 +229,8 @@ pub struct SiteMeta {
     pub health: Option<Health>,
     pub app_cache: Option<AppCache>,
     pub relay: Option<Relay>,
+    /// The sign-in the page asks for (`[visitors] sign_in`): a wish that the admin reads, never a setting.
+    pub sign_in: Option<String>,
     pub deploy: Deploy,
     pub client: Option<Declared>,
     pub generated: Option<Generated>,
@@ -241,7 +244,7 @@ pub struct Options {
     pub program_version: String,
 }
 
-static ROOT_KEYS: [(&str, &str); 20] = [
+static ROOT_KEYS: [(&str, &str); 21] = [
     ("format", "format = 2"),
     ("min_azproxy", "min_azproxy = \"0.2.0\""),
     ("site", "[site]"),
@@ -258,6 +261,7 @@ static ROOT_KEYS: [(&str, &str); 20] = [
     ("health", "[health]"),
     ("app_cache", "[app_cache]"),
     ("relay", "[relay]"),
+    ("visitors", "[visitors]"),
     ("deploy", "[deploy]"),
     ("client", "[client.app]"),
     ("build", "[build] (written by azproxy package)"),
@@ -845,6 +849,7 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
     let health = root.table_opt("health", &HEALTH_KEYS)?.map(|rd| run::parse_health(&rd)).transpose()?;
     let app_cache = root.table_opt("app_cache", &APP_CACHE_KEYS)?.map(|rd| run::parse_app_cache(&rd)).transpose()?;
     let relay = root.table_opt("relay", &RELAY_KEYS)?.map(|rd| run::parse_relay(&rd)).transpose()?;
+    let sign_in = root.table_opt("visitors", &VISITORS_KEYS)?.map(|rd| visitors::parse(&rd)).transpose()?;
     let deploy = parse_deploy(&root)?;
     let client = parse_client(&root)?;
     let generated = match (options.mode, table.get("files")) {
@@ -852,7 +857,7 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
         (Mode::Built, _) => return Err(problem("sdt-toml-missing", "", 0, "the table [files] is missing: a .sdt file lists the digest of every entry")),
         (Mode::Author, _) => None,
     };
-    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, deploy, client, generated };
+    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, sign_in, deploy, client, generated };
     check_kind(&meta, &root)?;
     Ok(meta)
 }

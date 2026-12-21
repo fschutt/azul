@@ -206,7 +206,16 @@ pub(crate) fn ask_words(ask: &Ask) -> String {
         (Group::Exposed, "secret-file") => t_args("azworkspace-asks-secret-file", &[("path", Arg::from(b))]),
         (Group::Exposed, _) => t_args("azworkspace-asks-read-by", &[("host", Arg::from(host(b)))]),
         (Group::Statement, _) => if c.is_empty() { ask.word(4).to_string() } else { c.to_string() },
-        (Group::Host | Group::Secret | Group::SignIn, _) => a.to_string(),
+        (Group::SignIn, mode) => match mode {
+            "anonymous" => t("azworkspace-asks-sign-in-anonymous"),
+            "idp" => t("azworkspace-asks-sign-in-idp"),
+            "passkeys" => t("azworkspace-asks-sign-in-passkeys"),
+            "team" => t("azworkspace-asks-sign-in-team"),
+            "keys" => t("azworkspace-asks-sign-in-keys"),
+            "users" => t("azworkspace-asks-sign-in-users"),
+            other => other.to_string(),
+        },
+        (Group::Host | Group::Secret, _) => a.to_string(),
     }
 }
 

@@ -100,6 +100,7 @@ The tables of `sdt.toml`:
 - `[optimize]`: `variants` (`["br", "gzip"]`) and `hashed_names` (`"detect"`, `"off"` or a list of patterns).
 - `[deploy]`: `percent`, `preview`, `first` (`"live"` or `"staged"`).
 - `[client]`, `[client.app]`, `[[client.runtimes]]`: a page that runs in the browser (kind `client-run`).
+- `[visitors]`: `sign_in`, the sign-in the page asks for: `anonymous`, `idp`, `passkeys`, `team`, `keys` or `users`. The admin reads it in [Send a page for approval](/pages/proxy/docs/approval); who may visit is set in AzWorkspace.
 - `[run]`, `[health]`, `[app_cache]`: an app that the app runner starts (kind `wasix`), see [Sites that run an app](/pages/proxy/docs/app-sites).
 
 A page that sets `requires = ["cross-origin-isolation"]` gets the headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every answer.

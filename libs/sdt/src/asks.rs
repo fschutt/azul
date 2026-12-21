@@ -313,6 +313,9 @@ pub fn of_meta(meta: &SiteMeta) -> Vec<Ask> {
         }
         list.push(Ask::new(Group::Secret, &[&relay.secret_name], None));
     }
+    if let Some(mode) = &meta.sign_in {
+        list.push(Ask::new(Group::SignIn, &[mode], None));
+    }
     of_policy(&meta.headers, &mut list);
     for redirect in &meta.redirects {
         if let Some(host) = other_host(&redirect.to) {

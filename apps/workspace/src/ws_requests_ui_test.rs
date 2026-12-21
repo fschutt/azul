@@ -10,6 +10,10 @@ fn every_ask_has_words_and_any_host_is_said() {
     assert!(words(Group::Outgoing, &["script", "cdn.example.org"], None).contains("cdn.example.org"));
     assert_eq!(words(Group::Statement, &["main", "read", "", "", "0a1b"], None), "0a1b");
     assert!(words(Group::Exposed, &["secret-file", "/.env.example"], None).contains("/.env.example"));
+    for mode in azlin_sdt::sitemeta_visitors::SIGN_IN {
+        let said = words(Group::SignIn, &[mode], None);
+        assert!(said != mode && !said.starts_with("azworkspace-"), "{mode} has words: {said}");
+    }
     for group in Group::ALL {
         assert_ne!(t(group_words(group)), group_words(group), "{group:?} has words");
     }
