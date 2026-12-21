@@ -283,5 +283,5 @@ fn a_replica_that_cannot_say_what_it_applied_is_watched_for_the_whole_time() {
     let begun = Instant::now();
     let done = switch(&servers, &topology, "db2", true).unwrap();
     assert!(begun.elapsed() >= quick().wait - quick().step);
-    assert!(done.notes.iter().any(|note| note.contains("db2 has no GTIDs")), "{:?}", done.notes);
+    assert!(done.notes.iter().any(|note| note.contains("db2 tells no GTIDs")), "{:?}", done.notes);
 }

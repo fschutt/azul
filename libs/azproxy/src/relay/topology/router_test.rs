@@ -162,13 +162,15 @@ fn a_source_of_before_does_not_stop_a_quiet_site() {
 #[test]
 fn an_old_primary_that_comes_back_does_not_stop_the_proxies_that_know_the_switch() {
     let (servers, mut topology) = followers(2);
+    servers[0].advance(1);
+    servers[1].at();
+    servers[1].follows.store(false, SeqCst);
+    servers[1].read_only.store(false, SeqCst);
+    servers[1].advance(10);
     let router = begun(&servers, &topology);
     // For this proxy db2 was the primary before, and db1 is it now.
     topology.nodes[1].former = 3;
     let knows = begun(&servers, &topology);
-    servers[1].follows.store(false, SeqCst);
-    servers[1].read_only.store(false, SeqCst);
-    servers[1].advance(10);
     let quiet = |router: &Router| {
         for _ in 0..3 {
             servers[0].advance(1);
