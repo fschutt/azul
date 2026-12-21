@@ -70,7 +70,8 @@ pub struct DumpPlan {
     pub probe: Option<ProcSpec>,
     /// What a whole dump of the tool ends with, for a tool that ends well after a dump it broke off.
     pub ends_with: Option<&'static str>,
-    /// Asked about the file the tool wrote before it is uploaded: a whole one answers `ok`.
+    /// Asked about the file the tool wrote: a whole one answers `ok` ([`super::backup`] says what
+    /// becomes of another).
     pub check: Option<ProcSpec>,
 }
 
@@ -136,10 +137,35 @@ pub(super) fn plain_name(what: &str, value: &str) -> Result<(), Failure> {
 /// Whether `arg` is the short flag that carries a password for the tool of `engine`: `-pSECRET` of
 /// mysqldump, `-p SECRET` of mongodump, `-a SECRET` of redis-cli (`-P` and pg_dump's `-p` are ports).
 fn short_password(engine: &str, arg: &str) -> bool {
-    match engine {
-        "mysql" | "mariadb" | "mongodb" => arg.starts_with("-p"),
-        "redis" => arg.starts_with("-a") || arg == "--pass",
-        _ => false,
+    // The short flags of the tool that take the rest of the word, or the next word, as their value.
+    let with_value = match engine {
+        "mysql" | "mariadb" => "hPuSTrw#",
+        "mongodb" => "hudcqoj",
+        "redis" => return arg == "-a" || arg == "--pass",
+        _ => return false,
+    };
+    let Some(letters) = arg.strip_prefix('-').filter(|rest| !rest.starts_with('-')) else {
+        return false;
+    };
+    // Several flags may share one dash: `-vpSECRET`.
+    letters.chars().take_while(|c| !with_value.contains(*c)).any(|c| c == 'p')
+}
+
+/// Whether `arg` is `--password` or a beginning of it that mysql's tools take for it (`--passw=SECRET`).
+fn long_password(lower: &str) -> bool {
+    let name = lower.split('=').next().unwrap_or(lower);
+    lower.starts_with("--password") || (name.len() >= 4 && "--password".starts_with(name))
+}
+
+/// The engine whose dump tool `program` is: `backup command` may start one, too.
+#[must_use]
+pub fn engine_of_tool(program: &str) -> &'static str {
+    match Path::new(program).file_stem().and_then(|s| s.to_str()).unwrap_or("") {
+        "mysqldump" | "mariadb-dump" | "mysql" | "mariadb" | "mysqlpump" => "mysql",
+        "mongodump" | "mongoexport" => "mongodb",
+        "redis-cli" => "redis",
+        "pg_dump" | "pg_dumpall" | "pg_basebackup" | "psql" => "postgres",
+        _ => "",
     }
 }
 
@@ -151,14 +177,19 @@ fn short_password(engine: &str, arg: &str) -> bool {
 pub fn check_extra(engine: &str, extra: &[String]) -> Result<(), Failure> {
     for arg in extra {
         let lower = arg.to_ascii_lowercase();
+        // In `redis://NAME@host` the name is a password.
         let uri_with_password = lower
             .split_once("://")
-            .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or("").split_once('@').is_some_and(|(auth, _)| auth.contains(':')));
-        if lower.starts_with("--password") || lower.starts_with("--pass=") || lower == "-w" || uri_with_password || short_password(engine, arg) {
+            .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or("").rsplit_once('@').is_some_and(|(auth, _)| engine == "redis" || auth.contains(':')));
+        // libpq takes `--dbname="host=db1 password=SECRET"`.
+        let in_words = engine == "postgres" && lower.contains("password=");
+        // pg_dump's -W asks for one, and nobody answers a job.
+        let asks = engine == "postgres" && arg == "-W";
+        if long_password(&lower) || asks || uri_with_password || in_words || short_password(engine, arg) {
             return Err(Failure::new(
                 exit::USAGE,
                 "password-on-command-line",
-                "a password is never put on a command line. Give it with --password-file".to_string(),
+                "a password is never put on a command line. Give it to azdrive backup db with --password-file".to_string(),
             ));
         }
         if arg.chars().any(char::is_control) {
@@ -340,7 +371,7 @@ fn sqlite(o: &DbOptions) -> Result<DumpPlan, Failure> {
             args.extend(o.extra.iter().cloned());
             let mut plan = base_plan("sqlite", "sqlite", "sqlite3", args);
             // `.backup` copies the pages as they are, the damaged ones too, and ends with 0.
-            plan.check = Some(ProcSpec::new("sqlite3", &["-readonly", &text, "PRAGMA quick_check"]));
+            plan.check = Some(ProcSpec::new("sqlite3", &["-readonly", "-list", "-noheader", &text, "PRAGMA quick_check"]));
             plan.output_file = Some(out);
             Ok(plan)
         }

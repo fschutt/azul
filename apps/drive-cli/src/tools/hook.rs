@@ -20,13 +20,13 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    config, engines,
+    args, config, engines,
     exit::{self, Failure},
     perm,
     platform::Os,
     proc::ProcSpec,
     schedule::{self, Schedule},
-    snippets, timefmt,
+    snippets, spec, timefmt,
     units::{self, Change, Scope, UnitInput},
     Ctx,
 };
@@ -521,7 +521,7 @@ fn read_crontab(cx: &Ctx<'_, '_>) -> Result<String, Failure> {
             Failure::new(
                 exit::CANNOT_CREATE,
                 "crontab-unreadable",
-                "the crontab is longer than 64 KiB or is not UTF-8 text, so it is left as it is. Add the line of azdrive hook print to it with crontab -e",
+                "the crontab is longer than 64 KiB or is not UTF-8 text, so it is left as it is. Edit it with crontab -e; azdrive hook print shows the lines of a job",
             )
         });
     }
@@ -785,9 +785,9 @@ fn is_file_flag(arg: &str) -> Option<(&str, Option<&str>)> {
 }
 
 /// The arguments after `--` of an install: a backup command, with absolute paths for files.
-fn check_job_args(args: &[String]) -> Result<(), Failure> {
-    let ok = args.first().map(String::as_str) == Some("backup")
-        && matches!(args.get(1).map(String::as_str), Some("db" | "command" | "prune" | "verify"));
+fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
+    let ok = words_of_job.first().map(String::as_str) == Some("backup")
+        && matches!(words_of_job.get(1).map(String::as_str), Some("db" | "command" | "prune" | "verify"));
     if !ok {
         return Err(Failure::usage(
             "the job after -- starts with backup db, backup command, backup prune or backup verify, for example: -- backup db postgres shop --keep-daily 7",
@@ -802,7 +802,7 @@ fn check_job_args(args: &[String]) -> Result<(), Failure> {
             )))
         }
     };
-    let mut words = args.iter();
+    let mut words = words_of_job.iter();
     while let Some(arg) = words.next() {
         if arg == "--" {
             break;
@@ -817,19 +817,28 @@ fn check_job_args(args: &[String]) -> Result<(), Failure> {
             None => {}
         }
     }
-    if args.get(1).map(String::as_str) == Some("db")
-        && args.get(2).map(String::as_str) == Some("sqlite")
-        && args.get(3).is_some_and(|p| !p.starts_with('-') && !Path::new(p).is_absolute())
-    {
+    // The job file is readable by everyone, so a password is refused here and not first when it runs. Read
+    // as the run will read it: a flag may stand before the engine.
+    let what = words_of_job.get(1).map(String::as_str);
+    let command = match what {
+        Some("db") => spec::find("backup db"),
+        Some("command") => spec::find("backup command"),
+        _ => None,
+    };
+    let Some(command) = command else {
+        return Ok(());
+    };
+    let parsed = args::parse(command, words_of_job.get(2..).unwrap_or(&[]))?;
+    if what == Some("command") {
+        let program = parsed.rest.first().map_or("", |p| engines::engine_of_tool(p));
+        return engines::check_extra(program, parsed.rest.get(1..).unwrap_or(&[]));
+    }
+    let engine = parsed.positionals.first().and_then(|word| engines::engine_of(word)).unwrap_or("");
+    let database = parsed.positionals.get(1);
+    if engine == "sqlite" && database.is_some_and(|p| !Path::new(p).is_absolute()) {
         return Err(Failure::usage("the job runs from another folder than this one, so the sqlite file takes an absolute path"));
     }
-    // The job file is readable by everyone, so a password is refused here and not first when it runs.
-    if args.get(1).map(String::as_str) == Some("db") {
-        let engine = args.get(2).and_then(|word| engines::engine_of(word)).unwrap_or("");
-        if let Some(at) = args.iter().position(|a| a == "--") {
-            engines::check_extra(engine, args.get(at + 1..).unwrap_or(&[]))?;
-        }
-    }
+    engines::check_extra(engine, &parsed.rest)?;
     Ok(())
 }
 
