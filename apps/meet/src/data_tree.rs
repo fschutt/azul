@@ -433,6 +433,7 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
         None => (Vec::new(), None, false),
     };
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
+        changed |= read_what_shows(&mut s, info.callback_info.get_current_window_state().window_focused);
         alerts::post(&mut s, &mut info.callback_info);
         // the link's timer looks at the transcript; a call shown without a link (a scenario's) has none
         if s.endpoint.is_none() {
@@ -575,14 +576,7 @@ pub(crate) fn apply_chat_changes(
             s.notice = problem.clone();
         }
     }
-    // What is on screen is read.
-    let on_screen = s.open_room.as_deref() == Some(id)
-        || (call_room_id(s).as_deref() == Some(id) && s.panel == SidePanel::Chat);
-    if on_screen {
-        if let Some(chat) = s.chats.get_mut(id) {
-            chat.mark_read();
-        }
-    }
+    read_what_shows(s, info.get_current_window_state().window_focused);
     if !changes.arrived.is_empty() || changes.history.is_some() || changes.shown {
         s.unsaved.chats.insert(id.to_string());
     }
@@ -603,6 +597,20 @@ pub(crate) fn apply_chat_changes(
         Update::DoNothing
     };
     (update, follow_up)
+}
+
+/// The room whose chat is on the screen is read while the window is in use; behind another window its messages stay unread (and are
+/// announced, `alerts`) until it is used again. True when messages were unread.
+pub(crate) fn read_what_shows(s: &mut MeetState, focused: bool) -> bool {
+    let room = s.open_room.clone().or_else(|| call_room_id(s).filter(|_| s.panel == SidePanel::Chat));
+    let Some(id) = room.filter(|_| focused) else {
+        return false;
+    };
+    let read = s.chats.get_mut(&id).is_some_and(chatroom::ChatRoom::mark_read);
+    if read {
+        remember_room(s, &id);
+    }
+    read
 }
 
 /// A knock was let in: the waiting room that asked enters its meeting now, with the link the

@@ -1649,6 +1649,23 @@
     "op": "take_screenshot"
    },
    {
+    "op": "azmeet_stage",
+    "knock": "Cleo"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_cards"
+   },
+   {
     "op": "click",
     "selector": "#__azmeet_people_button"
    },
@@ -1679,6 +1696,27 @@
    {
     "op": "assert_exists",
     "selector": "#__azmeet_pin_anna"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_knocks"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_cards"
+   },
+   {
+    "op": "azmeet_stage",
+    "knock": ""
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
    },
    {
     "op": "print",
@@ -3058,7 +3096,7 @@
    },
    {
     "op": "key_down",
-    "key": "q",
+    "key": "l",
     "modifiers": {
      "shift": true,
      "ctrl": true,
@@ -3068,7 +3106,7 @@
    },
    {
     "op": "key_up",
-    "key": "q",
+    "key": "l",
     "modifiers": {
      "shift": false,
      "ctrl": false,

@@ -185,9 +185,10 @@ fn own_size(area: Rect, phone: bool) -> (f32, f32) {
     }
 }
 
-/// The places of the filmstrip along a line of `len`, each `each` long: how many fit.
+/// The places of the filmstrip along a line of `len`, each `each` long: how many fit. A hair more counts as fitting: `each` was
+/// made to fit exactly, and rounding must not cost the last place.
 fn places(len: f32, each: f32) -> usize {
-    (((len + GAP) / (each + GAP)).floor()).max(1.0) as usize
+    ((len + GAP) / (each + GAP) + 0.001).floor().max(1.0) as usize
 }
 
 /// The filmstrip's boxes and the stage's: the strip is a column of 16:9 tiles at the right of a wide area, a row under a tall one.

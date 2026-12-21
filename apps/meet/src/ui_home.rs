@@ -349,7 +349,8 @@ extern "C" fn on_open_room(data: RefAny, _info: CallbackInfo) -> Update {
 /// and Join.
 #[must_use]
 pub(crate) fn lobby(view: &CallView, data: &RefAny, actions: &Actions, window: &Window) -> Dom {
-    let phone = window.phone;
+    // the picture and the column beside it need this much; a narrower window has them one under the other, as a phone
+    let phone = window.phone || window.w < 64.0 + 280.0 + 56.0 + 340.0;
     let words = view.room_title.clone().unwrap_or_default();
     let head = head(window, vec![back(data, ids::WAITING_BACK, actions.waiting_back), title(&words)], vec![gear(data, actions)]);
     // the picture leaves room for the switches of the devices under it and for the column beside it
@@ -371,7 +372,7 @@ pub(crate) fn lobby(view: &CallView, data: &RefAny, actions: &Actions, window: &
             .as_str(),
         )
         .with_child(preview(view, data, actions, picture))
-        .with_child(join(view, data, actions, phone));
+        .with_child(join(view, data, actions, phone, window.phone));
     let page = sheet(view, data, actions, head, body).with_id(ids::WAITING).with_css(parts::CALL_FACE);
     if view.call.popup.is_some() {
         // a click anywhere shuts the open list
@@ -514,8 +515,9 @@ fn chips(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
         .with_child(chip(ids::CAM_MENU, "videocam", name(&s.cameras, s.camera_choice), "azmeet-camera", Popup::Camera, call_ui::on_camera_menu, ui_call::camera_menu))
 }
 
-/// Who is in the meeting, the name others see, Join, and the meeting's code and link.
-fn join(view: &CallView, data: &RefAny, actions: &Actions, phone: bool) -> Dom {
+/// Who is in the meeting, the name others see, Join, and the meeting's code and link; `under`: it stands under the picture, not
+/// beside it; `share`: a phone's "Share link".
+fn join(view: &CallView, data: &RefAny, actions: &Actions, under: bool, share: bool) -> Dom {
     let waiting = view.waiting.as_ref();
     let created = waiting.is_some_and(|w| w.created);
     let knock = waiting.and_then(|w| w.knock);
@@ -524,7 +526,7 @@ fn join(view: &CallView, data: &RefAny, actions: &Actions, phone: bool) -> Dom {
         .with_css(
             format!(
                 "display: flex; flex-direction: column; align-items: stretch; flex-shrink: 0; {} gap: 14px; min-width: 0px;",
-                if phone { "width: 100%;" } else { "width: 340px;" }
+                if under { "width: 100%; max-width: 420px;" } else { "width: 340px;" }
             )
             .as_str(),
         )
@@ -554,7 +556,7 @@ fn join(view: &CallView, data: &RefAny, actions: &Actions, phone: bool) -> Dom {
             column.add_child(ui::text(&t("azmeet-local-meeting"), &format!("{SECONDARY} {center}")).with_id(ids::LOCAL_MEETING));
             column.add_child(pill(&PAGE_GROUND, ids::SERVICE_RETRY, None, &t("azmeet-retry"), false, "", data, actions.preview_retry));
         }
-        column.add_child(facts(w, data, actions, phone));
+        column.add_child(facts(w, data, actions, share));
     }
     column
 }

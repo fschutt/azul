@@ -295,7 +295,7 @@ azmeet-direct-decline = Decline
 azmeet-direct-in-call = Direct call · safety words: { $words }
 azmeet-direct-ended = The direct call ended.
 
-## The frame: the sidebar, the location, the ribbon, the Preview, the sheets
+## The pages
 
 azmeet-sidebar-rooms = Rooms
 azmeet-waiting-room = Waiting room

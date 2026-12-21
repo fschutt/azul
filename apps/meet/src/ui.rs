@@ -571,7 +571,7 @@ pub(crate) struct Actions {
     pub direct_cancel: ButtonOnClickCallbackType,
     pub direct_accept: ButtonOnClickCallbackType,
     pub direct_decline: ButtonOnClickCallbackType,
-    /// The transcript: the call bar's and the Preview's button, the answers to the room's question, the setting "Let others
+    /// The transcript: the button of the bar and of the tools, the answers to the room's question, the setting "Let others
     /// transcribe my voice", and the room view's "Write notes".
     pub transcribe: ButtonOnClickCallbackType,
     pub transcribe_allow: ButtonOnClickCallbackType,
@@ -830,6 +830,7 @@ pub(crate) fn chat(g: &Ground, view: &CallView, data: &RefAny, actions: &Actions
     let mut messages = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 4px 18px 12px 18px;")
         .with_id(ids::CHAT_MESSAGES);
+    let newest = view.chat.len().saturating_sub(1);
     if !view.chat_note.is_empty() {
         messages = messages.with_child(text(&view.chat_note, &format!("{} margin-bottom: 6px;", g.note())));
     }
@@ -837,8 +838,17 @@ pub(crate) fn chat(g: &Ground, view: &CallView, data: &RefAny, actions: &Actions
         messages = messages.with_child(text(&t("azmeet-no-messages"), &g.note()));
     }
     let mut before: Option<&ChatLine> = None;
-    for line in &view.chat {
+    for (i, line) in view.chat.iter().enumerate() {
         let mut row = Dom::create_div().with_css("display: flex; flex-direction: column; flex-shrink: 0; padding-top: 4px; min-width: 0px;");
+        // a line keeps its node while others follow it: the newest one is mounted once, when it comes
+        row = row.with_key(AzString::from(format!("azmeet_chat_line_{i}_{}", line.at).as_str()));
+        if i == newest {
+            row = row.with_callback(
+                EventFilter::Component(ComponentEventFilter::AfterMount),
+                data.clone(),
+                crate::controls::on_newest_line,
+            );
+        }
         if begins_group(before, line) {
             let who = match (line.mine, line.sending) {
                 (true, true) => t("azmeet-you-sending"),
