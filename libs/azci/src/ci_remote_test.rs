@@ -33,7 +33,7 @@ fn arrived(store: &Store) -> AwayRun {
     fs::write(work.join(ci_ask::RESULT), answer.to_text()).unwrap();
     end(&job, Status::Passed, Some(0));
     let art = store.root.join("run/art/build");
-    AwayRun { store: store.clone(), job, ask: "q".to_string(), art, fault: None, revivals: 0 }
+    AwayRun { store: store.clone(), job, ask: "q".to_string(), art, fault: None, revivals: 0, silent_since: None }
 }
 
 fn end(job: &Job, status: Status, exit: Option<i32>) {
@@ -137,7 +137,8 @@ fn a_job_that_was_turned_away_goes_elsewhere_and_one_that_runs_has_no_end() {
     assert!(run.poll().is_none());
     note_fault(&run.job, &Fault::TurnedAway("the box runs 4 jobs already".to_string()));
     end(&run.job, Status::Failed, Some(127));
-    assert!(run.poll().is_some());
+    assert!(run.poll().is_some_and(|done| done.job.is_none()));
+    assert!(!run.job.dir.exists(), "it is no failed job of this machine");
     assert_eq!(run.fault(), Some(Fault::TurnedAway("the box runs 4 jobs already".to_string())));
 }
 

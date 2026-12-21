@@ -117,7 +117,7 @@ fn spawn(store: &Store, job: &Job, secrets: &[u8]) -> Result<(), String> {
 }
 
 /// Whether an end of the job was written into its folder (by its follower, when the box said how the job ended).
-fn ended(job: &Job) -> bool {
+pub fn ended(job: &Job) -> bool {
     let written = fs::read_to_string(job.dir.join("state")).ok().and_then(|text| State::parse(&text));
     written.is_some_and(|state| state.status.is_final())
 }

@@ -32,8 +32,8 @@ pub const MAX_PATH_BYTES: usize = 1024;
 pub const LOG_CHUNK: usize = 32 << 10;
 /// Members in one list: the founder and the machines that joined.
 pub const MAX_DEVICES: usize = 16;
-/// Connections at once.
-pub const MAX_CONNECTIONS: usize = 16;
+/// Connections at once from members: a workflow run holds one for each of its jobs here and one to ask how the machine is.
+pub const MAX_CONNECTIONS: usize = 48;
 /// Streams at once on one connection.
 pub const MAX_STREAMS: usize = 64;
 /// Jobs at once on a box.

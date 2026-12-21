@@ -164,6 +164,12 @@ pub fn engine_mark() -> String {
     format!("azci {} wasmer {} {}", env!("CARGO_PKG_VERSION"), crate::runtime::WASMER_VERSION, crate::engine::Choice::in_effect().name())
 }
 
+/// The digests of bash and coreutils, which every job runs from. A pass that was judged by another bash is no pass of this one: a build of
+/// it lost the exit code of a pipeline.
+fn base_mark() -> String {
+    crate::tool_use::BASE.iter().map(|base| base.digest).collect::<Vec<_>>().join(" ")
+}
+
 /// The print of every job that has one, in the order of `entries`. A job has none when it is not cacheable, when it does not run,
 /// or when a job it needs has none.
 pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str) -> Vec<Option<String>> {
@@ -192,7 +198,8 @@ pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str) -> Vec<
             }
             let workflow = workflow_name(&entry.file, root);
             let text = format!(
-                "azci-ci-print 1\nengine {engine}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
+                "azci-ci-print 2\nengine {engine}\nbase {}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
+                base_mark(),
                 tree.digest_for(&workflow, &entry.reads),
                 entry.key,
                 entry.id,

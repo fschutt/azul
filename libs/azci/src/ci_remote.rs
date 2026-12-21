@@ -38,6 +38,8 @@ use crate::{
 const FRESH: Duration = Duration::from_secs(20);
 /// How often the process that follows a job is started again when it was killed.
 const MOST_REVIVALS: u32 = 3;
+/// A job has to look lost for this long: after this machine slept, the process that follows it needs a moment to say that it is there.
+const LOOKS_LOST: Duration = Duration::from_secs(5);
 /// The most artifacts of one need, as `ci_ask` reads them.
 const MOST_ARTIFACTS: usize = 256;
 
@@ -338,7 +340,7 @@ impl Launcher for Away {
             .and_then(|()| crate::fsio::write_whole(&self.dir.join(format!("{}.code", slug(&entry.id))), job.code.to_string()))
             .map_err(|why| runner::failed(&job, why))?;
         remote::launch(&self.store, &job, &secrets)?;
-        Ok(Box::new(AwayRun { store: self.store.clone(), job, ask: ci_ask::digest_of(&command), art: art_of(&self.dir, &entry.id), fault: None, revivals: 0 }))
+        Ok(Box::new(AwayRun { store: self.store.clone(), job, ask: ci_ask::digest_of(&command), art: art_of(&self.dir, &entry.id), fault: None, revivals: 0, silent_since: None }))
     }
 }
 
@@ -352,6 +354,7 @@ pub struct AwayRun {
     pub art: PathBuf,
     pub fault: Option<Fault>,
     pub revivals: u32,
+    pub silent_since: Option<Instant>,
 }
 
 impl AwayRun {
@@ -405,6 +408,7 @@ impl Running for AwayRun {
     fn poll(&mut self) -> Option<Done> {
         let state = self.job.state();
         if !state.status.is_final() {
+            self.silent_since = None;
             return None;
         }
         if let Some(fault) = fault_of(&self.job) {
@@ -412,14 +416,19 @@ impl Running for AwayRun {
                 Fault::Lost(why) => self.lost(&state, why),
                 turned => {
                     self.fault = Some(turned);
-                    Some(self.blank(&state))
+                    // it never was a job over there: its folder would only fill the list of the failed jobs
+                    let _ = fs::remove_dir_all(&self.job.dir);
+                    Some(Done { job: None, ..self.blank(&state) })
                 }
             };
         }
         match state.status {
+            // the state is only read as lost (nobody wrote it): wait a moment
+            Status::Lost if !remote::ended(&self.job) && self.silent_since.get_or_insert_with(Instant::now).elapsed() < LOOKS_LOST => None,
             // the process that follows the job was killed: the job itself goes on over there
             Status::Lost if self.revivals < MOST_REVIVALS && remote::needs_follower(&self.job) => {
                 self.revivals += 1;
+                self.silent_since = None;
                 remote::revive(&self.store, &self.job);
                 None
             }
