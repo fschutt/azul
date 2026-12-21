@@ -61,7 +61,7 @@ fn leaky_repo(what: &str) -> (azul_storage::testing::TempDir, String, String, St
 }
 
 fn findings_of(repo: &Path) -> (Vec<Finding>, Values) {
-    let history = scan_history(repo, ScanLimits::default()).unwrap();
+    let history = scan_history(repo, ScanLimits::default(), &|_| false).unwrap();
     let mut all = scan_file("README.md", &std::fs::read(repo.join("README.md")).unwrap(), ScanLimits::default());
     all.extend(history.findings);
     all.retain(|finding| finding.class == Class::Live);

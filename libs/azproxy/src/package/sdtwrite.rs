@@ -1,5 +1,6 @@
 //! The files the packager writes for the app runner (DESIGN 2.5, server mode): `sdt.toml` of the kind `wasix`, the PHP settings
-//! file `azrun.ini`, and the router `azrun-router.php` that does what the `.htaccess` rewrites did, for the PHP built-in server.
+//! file `azrun.ini`, and the router `azrun-router.php` that does what the `.htaccess` files did, for the PHP built-in server: the rules
+//! of the site as data, and `compat/azrun-route.php`, which reads them.
 //!
 //! The browser mode (`kind = "client-php"`, the relay and the service worker) needs the new tables of DESIGN 2.5 in `sitemeta`;
 //! until they are there, the server mode is what the packager writes, and the modes of DESIGN 3A go to `.azproxy/relay/mode.toml`.
@@ -11,7 +12,7 @@ use crate::sqlgate::allowlist::toml_string;
 use super::{
     compat::php_string,
     detect::Detection,
-    htaccess::{ttl_text, Rules},
+    htaccess::{ttl_text, Effect, Rules},
 };
 
 /// The PHP of the tools store, as the template `php` pins it (one place for the pin).
@@ -38,8 +39,8 @@ pub struct Spec<'a> {
     pub statics: Vec<String>,
     /// A path that answers 200 when the app runs.
     pub health: String,
-    /// Whether the router is written (the `.htaccess` rules need it and the framework has none).
-    pub router: bool,
+    /// `[package] allow`: files with names that look like keys, and are none.
+    pub allow: Vec<String>,
     /// The site has its database settings: its installer is closed.
     pub set_up: bool,
 }
@@ -81,8 +82,9 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     }
     let baseline: Vec<String> = browser_check::server_baseline().iter().map(|name| (*name).to_string()).collect();
     text.push_str(&format!(
-        "[package]\n# The folder of the app; it is mounted at /app in the app runner.\nroot = \"app\"\nexclude = {}\n# A bar for browsers without these features; browser_check = false turns it off.\nbrowser_baseline = {}\n\n",
+        "[package]\n# The folder of the app; it is mounted at /app in the app runner.\nroot = \"app\"\nexclude = {}\n{}# A bar for browsers without these features; browser_check = false turns it off.\nbrowser_baseline = {}\n\n",
         list(&exclude),
+        if spec.allow.is_empty() { String::new() } else { format!("# Files of the release and public certificates: their names look like keys, and they are none.\nallow = {}\n", list(&spec.allow)) },
         list(&baseline)
     ));
     let mut deny: Vec<String> = ["/azrun.ini", "/azrun-*", "/.ht*", "/_ht*", "/.env*", "/.git*"].iter().map(|item| (*item).to_string()).collect();
@@ -140,11 +142,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     text.push_str(&runtime_line());
     let mut command: Vec<String> = ["php", "-c", "/app/azrun.ini", "-S", "127.0.0.1:${PORT}", "-t"].iter().map(|item| (*item).to_string()).collect();
     command.push(docroot.clone());
-    if let Some(router) = &detection.router {
-        command.push(format!("/app/{router}"));
-    } else if spec.router {
-        command.push(format!("{docroot}/azrun-router.php"));
-    }
+    command.push(format!("{docroot}/{ROUTER_NAME}"));
     text.push_str(&format!("\ncommand = {}\nport = \"auto\"\nworkdir = {}\nnetwork = \"loopback\"\n", list(&command), toml_string(&docroot)));
     let secrets = own(platform.map_or(&["DB_PASSWORD"], |platform| platform.secrets));
     text.push_str(&format!("# The names of the secrets the app reads with getenv(). Set each on the proxy: azproxy set --site HOST --secret NAME\nsecrets = {}\n", list(&secrets)));
@@ -228,104 +226,55 @@ ob_start(static function (string $azHtml): string {{
     )
 }
 
-/// Whether the rules need the router.
-#[must_use]
-pub fn needs_router(rules: &Rules) -> bool {
-    !rules.pages.is_empty() || !rules.fronts.is_empty() || rules.hidden || !rules.quiet.is_empty()
-}
+/// The router in the served folder, and the file in the app folder that it reads.
+pub const ROUTER_NAME: &str = "azrun-router.php";
+pub const ROUTE_LIBRARY_NAME: &str = "azrun-route.php";
+pub static ROUTE_LIBRARY: &str = include_str!("../../compat/azrun-route.php");
 
-/// The router for the PHP built-in server: the page map and the front controllers of `.htaccess`. `None` when there are none.
+/// The router for the PHP built-in server: the rules of the site as data. `routes` are the ones of the `sdt.toml` that is packed, so the
+/// router and the proxy refuse the same paths.
 #[must_use]
-pub fn router_php(rules: &Rules, scripts: &[&str]) -> Option<String> {
-    if !needs_router(rules) {
-        return None;
-    }
-    let pages: Vec<String> = rules.pages.iter().map(|(path, script)| format!("    {} => {},", php_string(path), php_string(script))).collect();
+pub fn router_php(rules: &Rules, deny: &[String], preview_only: &[String], scripts: &[&str], docroot: &str) -> String {
+    let texts = |items: &[String]| items.iter().map(|item| php_string(item)).collect::<Vec<_>>().join(", ");
+    let or_null = |text: Option<&str>| text.map_or_else(|| "null".to_string(), php_string);
     let mut fronts = rules.fronts.clone();
     fronts.sort_by_key(|front| std::cmp::Reverse(front.dir.len()));
-    let quiet: Vec<String> = rules.quiet.iter().map(|dir| php_string(dir)).collect();
-    let scripts: Vec<String> = scripts.iter().map(|script| php_string(script)).collect();
-    let fronts: Vec<String> = fronts
-        .iter()
-        .map(|front| format!("    [{}, {}, {}],", php_string(&front.dir), php_string(&front.script), front.param.as_deref().map_or_else(|| "null".to_string(), php_string)))
-        .collect();
-    Some(format!(
+    // Apache reads the folders from the top down; the rows of one file stay in their order.
+    let mut access = rules.access.clone();
+    access.sort_by_key(|row| row.dir.matches('/').count());
+    let word = |effect: Effect| match effect {
+        Effect::Deny => "deny",
+        Effect::Allow => "allow",
+        Effect::NoScripts => "noscripts",
+    };
+    let lines = |items: Vec<String>| items.iter().map(|item| format!("\n        {item},")).collect::<String>();
+    let up = "/..".repeat(docroot.split('/').filter(|part| !part.is_empty()).count());
+    format!(
         "<?php
-// Written by azproxy package from the .htaccess rules of the site. The PHP built-in server asks this script first:
-// a path of the page map runs its script, a file that is there is served, any other path goes to the front controller.
-// A hidden file is never served, and with a list of scripts no other script is run by its path.
-$azPath = rawurldecode((string) (parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/'));
-$azScripts = [{}];
-$azQuiet = [{}];
-$azPages = [
-{}
+// Written by azproxy package from the .htaccess files and the framework of the site. {ROUTE_LIBRARY_NAME} reads these rules.
+$azSite = [
+    'deny' => [{}],
+    'preview' => [{}],
+    'scripts' => [{}],
+    'access' => [{}
+    ],
+    'forbid' => [{}
+    ],
+    'pages' => [{}
+    ],
+    'fronts' => [{}
+    ],
 ];
-$azFronts = [
-{}
-];
-if (preg_match('#/\\.(?!well-known(/|$))#', $azPath)) {{
-    http_response_code(404);
-    return true;
-}}
-// `/index.php/news/1`: the script, and the rest of the path for it.
-$azRest = '';
-if (preg_match('#^(/.*?\\.php)(/.*)$#s', $azPath, $azMatch) && is_file($_SERVER['DOCUMENT_ROOT'] . $azMatch[1])) {{
-    [, $azPath, $azRest] = $azMatch;
-}}
-$azScript = $azPages[$azPath] ?? $azPages[rtrim($azPath, '/')] ?? null;
-$azIndex = rtrim($azPath, '/') . '/index.php';
-if ($azScripts !== [] && $azPath !== '/' && !in_array($azIndex, $azScripts, true) && is_file($_SERVER['DOCUMENT_ROOT'] . $azIndex)) {{
-    http_response_code(403);
-    return true;
-}}
-if ($azScript === null && preg_match('/\\.(php\\d?|phtml|inc)$/i', $azPath) && is_file($_SERVER['DOCUMENT_ROOT'] . $azPath)) {{
-    if ($azScripts !== [] && !in_array($azPath, $azScripts, true)) {{
-        http_response_code(403);
-        return true;
-    }}
-    foreach ($azQuiet as $azDir) {{
-        if (strncmp($azPath, $azDir, strlen($azDir)) === 0) {{
-            http_response_code(403);
-            return true;
-        }}
-    }}
-    if ($azRest !== '') {{
-        $azScript = $azPath;
-        $_SERVER['PATH_INFO'] = $azRest;
-    }}
-}}
-if ($azScript === null) {{
-    if ($azPath !== '/' && file_exists($_SERVER['DOCUMENT_ROOT'] . $azPath)) {{
-        unset($azPath, $azPages, $azFronts, $azDir, $azFront, $azParam, $azScripts, $azQuiet, $azRest, $azMatch, $azIndex, $azScript);
-        return false;
-    }}
-    foreach ($azFronts as [$azDir, $azFront, $azParam]) {{
-        if (strncmp($azPath, $azDir, strlen($azDir)) === 0 || $azPath . '/' === $azDir) {{
-            $azScript = $azFront;
-            if ($azParam !== null) {{
-                $_GET[$azParam] = $_REQUEST[$azParam] = ltrim((string) substr($azPath, strlen($azDir)), '/');
-            }}
-            break;
-        }}
-    }}
-}}
-if ($azScript === null) {{
-    unset($azPath, $azPages, $azFronts, $azDir, $azFront, $azParam, $azScripts, $azQuiet, $azRest, $azMatch, $azIndex, $azScript);
-    return false;
-}}
-$_SERVER['SCRIPT_NAME'] = $azScript;
-$_SERVER['PHP_SELF'] = $azScript . $azRest;
-$_SERVER['SCRIPT_FILENAME'] = $_SERVER['DOCUMENT_ROOT'] . $azScript;
-chdir(dirname($_SERVER['SCRIPT_FILENAME']));
-unset($azPath, $azPages, $azFronts, $azDir, $azFront, $azParam, $azScripts, $azQuiet, $azRest, $azMatch, $azIndex, $azScript);
-require $_SERVER['SCRIPT_FILENAME'];
-return true;
+return require __DIR__ . '{up}/{ROUTE_LIBRARY_NAME}';
 ",
-        scripts.join(", "),
-        quiet.join(", "),
-        pages.join("\n"),
-        fronts.join("\n")
-    ))
+        texts(deny),
+        texts(preview_only),
+        scripts.iter().map(|script| php_string(script)).collect::<Vec<_>>().join(", "),
+        lines(access.iter().map(|row| format!("[{}, {}, '{}']", php_string(&row.dir), or_null(row.files.as_deref()), word(row.effect))).collect()),
+        lines(rules.forbid.iter().map(|(dir, regex)| format!("[{}, {}]", php_string(dir), php_string(regex))).collect()),
+        lines(rules.pages.iter().map(|(path, script)| format!("{} => {}", php_string(path), php_string(script))).collect()),
+        lines(fronts.iter().map(|front| format!("[{}, {}, {}]", php_string(&front.dir), php_string(&front.script), or_null(front.param.as_deref()))).collect()),
+    )
 }
 
 /// The `[relay]` table appended to `build/sdt.toml` when packaging a site that uses the SQL relay.
