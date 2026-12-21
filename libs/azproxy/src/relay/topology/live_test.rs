@@ -293,6 +293,33 @@ fn an_old_primary_with_leftovers_is_not_taken_back() {
     assert_eq!(number(&direct("r2", "SELECT @@global.read_only")), 0, "r2 takes writes again");
 }
 
+/// With several threads that apply, a replica says "has read all relay log" while writes are left. The primary is dead, so they are nowhere else.
+#[test]
+#[ignore = "needs the MariaDB servers of the test bed"]
+fn what_a_replica_with_several_threads_received_is_not_lost() {
+    for sql in ["STOP ALL SLAVES", "SET GLOBAL slave_parallel_threads = 4", "START ALL SLAVES"] {
+        direct("r2", sql);
+    }
+    direct("p1", "INSERT INTO shop.visits (who, n) VALUES ('held', 0)");
+    thread::sleep(Duration::from_secs(1));
+    // A long reader on r2 holds the row for eight seconds, so the threads that apply have to wait. It changes nothing.
+    let hold = thread::spawn(|| connect_as("boss")(&node("r2", Role::Replica, "shop"), Use::Switch).unwrap().execute("UPDATE shop.visits SET n = n WHERE who = 'held' AND SLEEP(8) = 0", &[], 1).map(|_| ()));
+    thread::sleep(Duration::from_millis(700));
+    direct("p1", "UPDATE shop.visits SET n = 1 WHERE who = 'held'");
+    for n in 0..5 {
+        direct("p1", &format!("INSERT INTO shop.visits (who, n) VALUES ('late', {n})"));
+    }
+    thread::sleep(Duration::from_millis(700));
+    kill("p1");
+    let late = || number(&direct("r2", "SELECT COUNT(*) FROM shop.visits WHERE who = 'late'"));
+    assert_eq!(late(), 0, "nothing is applied yet, or this test shows nothing");
+    let begun = Instant::now();
+    let done = switch(&replicas("shop"), "r2", true).unwrap();
+    println!("switched after {:.1} s, {} of 5 writes are on r2: {:?}", begun.elapsed().as_secs_f32(), late(), done.notes);
+    hold.join().unwrap().unwrap();
+    assert_eq!((late(), number(&direct("r2", "SELECT n FROM shop.visits WHERE who = 'held'"))), (5, 1));
+}
+
 #[test]
 #[ignore = "needs the Galera cluster of the test bed"]
 fn a_cluster_goes_on_when_one_server_is_killed() {
