@@ -9289,6 +9289,9 @@ impl MacOSWindow {
         self.common.app.startup().mark_once("frame:first_render_begin");
         self.sync_window_backdrop();
 
+        // The first frame after a resume shows what the app made of the resume.
+        let _ = self.hear_session_changes();
+
         // Timers run exclusively in `tickTimers:` to avoid double invocation per frame.
 
         // Poll background threads and apply writeback callbacks (`invoke_thread_callbacks` applies changes).

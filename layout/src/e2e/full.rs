@@ -3900,6 +3900,21 @@ pub enum DebugEvent {
     SimulateLifecycle {
         event: String,
     },
+    /// `{ "op": "suspend", "ms": 6000 }` - the app was suspended (the screen locked, the machine
+    /// asleep) for that long and is back: its `SessionChange` callbacks hear `Suspended`, then
+    /// `Resumed`, and `CallbackInfo::get_suspended_ms` answers `ms`. The clock of the scenario does
+    /// not move, as a timer's does not in a sleep. `{ "op": "suspend", "begin": true }` locks the
+    /// screen and leaves it locked, `{ "op": "suspend", "end": true }` unlocks it: the length is the
+    /// time the scenario spent between the two. Told by the dll's event pass before the next
+    /// `wait_frame` completes; the in-crate runner has none.
+    Suspend {
+        #[serde(default)]
+        ms: Option<u64>,
+        #[serde(default)]
+        begin: bool,
+        #[serde(default)]
+        end: bool,
+    },
 
     // `<webview>` (`azul_core::webview`, `managers::webview`). The headless
     // backend and the in-crate runner have no browser: the scenario plays
@@ -22734,6 +22749,37 @@ fn serve_debug_event(
                 }
             }
         },
+
+        DebugEvent::Suspend { ms, begin, end } => {
+            use azul_core::events::SessionChange;
+
+            let session = &callback_info.get_layout_window().app_services.session;
+            let played = match (*ms, *begin, *end) {
+                (Some(ms), false, false) => {
+                    session.play_suspension(ms);
+                    true
+                }
+                (None, true, false) => {
+                    session.push(SessionChange::Locked);
+                    true
+                }
+                (None, false, true) => {
+                    session.push(SessionChange::Unlocked);
+                    true
+                }
+                _ => false,
+            };
+            if played {
+                // Wake the loop: the event pass tells the app, not this op.
+                needs_update = true;
+                send_ok(request, None, None);
+            } else {
+                send_err(
+                    request,
+                    "suspend: one of \"ms\": N, \"begin\": true, \"end\": true".to_string(),
+                );
+            }
+        }
 
         DebugEvent::SimulateLifecycle { event } => match lifecycle_event_from_op(event) {
             Err(e) => send_err(request, format!("simulate_lifecycle: {e}")),

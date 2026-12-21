@@ -25,6 +25,16 @@ pub fn raise<W: PlatformWindow + ?Sized>(window: &mut W, event: LifecycleEvent) 
     deliver(window)
 }
 
+/// A phone's app left the screen (`holds`) or is back on it: a suspension like a lock or a sleep is on
+/// a desktop. The app hears it now, before the system stops the process or shows it again.
+pub fn background<W: PlatformWindow + ?Sized>(window: &mut W, holds: bool) -> ProcessEventResult {
+    let Some(session) = window.get_layout_window().map(|lw| lw.app_services.session.clone()) else {
+        return ProcessEventResult::DoNothing;
+    };
+    session.suspend(azul_layout::managers::suspend::SuspendCause::Background, holds);
+    window.hear_session_changes()
+}
+
 /// Queue `event` from a non-window thread and wake the loop for the next [`deliver`] pass.
 /// Drops the event if no app has registered services yet.
 pub fn queue(event: LifecycleEvent) {

@@ -4003,6 +4003,9 @@ unsafe extern "system" fn window_proc(
             // `InvalidateRect` triggered during render/layout stays pending for the next `WM_PAINT`.
             let def_result = (window.win32.user32.DefWindowProcW)(hwnd, msg, wparam, lparam);
 
+            // The first frame after a resume shows what the app made of the resume.
+            let _ = window.hear_session_changes();
+
             // Coalesce pending `WM_SIZE` events into one incremental relayout of the existing
             // `StyledDom` at the latest size unless a full regeneration supersedes it.
             if window.common.take_resize_relayout() && !window.common.regeneration_pending() {
@@ -5853,6 +5856,7 @@ unsafe extern "system" fn window_proc(
                 wparam as usize,
                 &window.common.undo_manager.services().session,
             );
+            crate::desktop::loop_waker::wake();
             if msg == crate::desktop::extra::session::windows::WM_POWERBROADCAST {
                 1
             } else {

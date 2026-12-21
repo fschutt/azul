@@ -571,6 +571,10 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // it (apps/writer/e2e/, apps/paint/e2e/).
     ("simulate_lifecycle",        Some("delivered by the dll's event pass; the in-crate runner has none, \
                                         so the app's handler never runs - red on arrival")),
+    // DENY: a lock or a sleep that is over (`SessionChange::Resumed`), logged into the app's session log. Only the
+    // dll's event pass tells the app; hand-written AZ_E2E scenarios use it.
+    ("suspend",                   Some("delivered by the dll's event pass; the in-crate runner has none, \
+                                        so the app's callback never runs - red on arrival")),
     ("key_up",                    None),
     ("text_input",                None),
     // A user's paste with the content handed in (no OS clipboard): the

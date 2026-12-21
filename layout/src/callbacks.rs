@@ -7312,6 +7312,23 @@ impl CallbackInfo {
             .into()
     }
 
+    /// Returns how long the app has been suspended (screen locked or off, machine asleep, app in the background), in milliseconds.
+    ///
+    /// On `SessionChange::Resumed` and after it, this is the length of the suspension that ended last; while the app is suspended, the time since it began; `0` before the first.
+    ///
+    /// # Returns
+    ///
+    /// The duration in milliseconds.
+    #[must_use]
+    pub fn get_suspended_ms(&self) -> u64 {
+        let window = self.get_layout_window();
+        let ended = window.device_event_manager.last_suspended_ms();
+        if window.device_event_manager.last_session() == Some(azul_core::events::SessionChange::Resumed) {
+            return ended;
+        }
+        window.app_services.session.suspended_for_ms().unwrap_or(ended)
+    }
+
     /// Returns unbounded raw pointer motion deltas in device units since the previous frame while pointer lock is active, or `None`.
     ///
     /// # Returns

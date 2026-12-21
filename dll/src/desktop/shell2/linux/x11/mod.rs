@@ -5667,6 +5667,9 @@ impl X11Window {
     }
 
     pub fn render_and_present(&mut self) -> Result<(), WindowError> {
+        // The first frame after a resume shows what the app made of the resume.
+        let _ = self.hear_session_changes();
+
         // Read redraw intent without retiring it yet (retired only after an actual present) and start timing.
         let present_started = std::time::Instant::now();
         let want_redraw = self.needs_redraw.pending();

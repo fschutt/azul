@@ -142,10 +142,17 @@ impl AppEvents {
 /// app's headless stub, which is the only window such an app has.
 pub(crate) fn deliver_to<W: PlatformWindow>(window: &mut W) -> ProcessEventResult {
     let events = AppEvents::collect();
+    let heard = window.hear_session_changes();
     if events.is_empty() {
-        return ProcessEventResult::DoNothing;
+        return heard;
     }
-    events.invoke(window)
+    events.invoke(window).max(heard)
+}
+
+/// One turn of the loop tells `window` what happened to the app's session (a lock, a sleep, a
+/// resume). Every window hears it for itself, so this is no [`AppEvents`] of one target.
+fn hear_session<W: PlatformWindow>(window: &mut W) -> bool {
+    window.hear_session_changes() != ProcessEventResult::DoNothing
 }
 
 /// Describe one window for [`pick_app_target`]. Menus and tooltips are
@@ -194,6 +201,15 @@ pub(crate) fn deliver_to_macos_windows() {
     use crate::desktop::shell2::macos::registry;
 
     let events = AppEvents::collect();
+    for wptr in registry::get_all_window_ptrs() {
+        // Safe: as below. A callback may close a window of the list: the registry says who is left.
+        if !wptr.is_null() && registry::get_all_window_ptrs().contains(&wptr) {
+            let window = unsafe { &mut *wptr };
+            if hear_session(window) {
+                window.request_redraw();
+            }
+        }
+    }
     if events.is_empty() {
         return;
     }
@@ -222,6 +238,16 @@ pub(crate) fn deliver_to_win32_windows() {
     use crate::desktop::shell2::windows::registry;
 
     let events = AppEvents::collect();
+    for handle in registry::get_all_window_handles() {
+        // Asked by handle each time: a callback may close a window of the list.
+        if let Some(wptr) = registry::get_window(handle) {
+            // Safe: as below.
+            let window = unsafe { &mut *wptr };
+            if hear_session(window) {
+                window.request_redraw();
+            }
+        }
+    }
     if events.is_empty() {
         return;
     }
@@ -253,6 +279,24 @@ pub(crate) fn deliver_to_linux_windows() {
     use crate::desktop::shell2::linux::{registry, LinuxWindow};
 
     let events = AppEvents::collect();
+    for id in registry::get_all_window_ids() {
+        // Asked by id each time: a callback may close a window of the list.
+        // Safe: as below.
+        match unsafe { registry::get_window(id).map(|p| &mut *p) } {
+            Some(LinuxWindow::X11(w)) => {
+                if hear_session(w) {
+                    w.request_redraw();
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Some(LinuxWindow::Wayland(w)) => {
+                if hear_session(w) {
+                    w.request_redraw();
+                }
+            }
+            None => {}
+        }
+    }
     let activation_token = crate::desktop::notifications::take_activation_token();
     if events.is_empty() && activation_token.is_none() {
         return;

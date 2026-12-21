@@ -678,7 +678,8 @@ pub struct MediaControlEventData {
 /// System session state change (screen lock/unlock or sleep/wake transition).
 ///
 /// Delivered as a `SessionChange` event at the root and read via
-/// `CallbackInfo::get_session_change` (for example to lock a vault on `Locked` or `WillSleep`).
+/// `CallbackInfo::get_session_change` (for example to lock a vault on `Locked` or `WillSleep`, or
+/// to sign out on `Resumed` after a longer absence).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SessionChange {
@@ -690,6 +691,13 @@ pub enum SessionChange {
     WillSleep,
     /// The machine woke from sleep.
     Woke,
+    /// The app is out of the user's hands: the screen locked or went dark, the machine is about to
+    /// sleep, or a phone's app went to the background. Comes once, whatever follows until `Resumed`.
+    /// A window that lost the focus or is minimised is not suspended.
+    Suspended,
+    /// The app is back, before its first frame is drawn: `CallbackInfo::get_suspended_ms` says how
+    /// long it was suspended.
+    Resumed,
 }
 
 azul_css::impl_option!(

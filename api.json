@@ -31916,6 +31916,25 @@
                                 },
                                 "fn_body": "object.get_session_change()"
                             },
+                            "get_suspended_ms": {
+                                "doc": [
+                                    "Returns how long the app has been suspended (screen locked or off, machine asleep, app in the background), in milliseconds.",
+                                    "",
+                                    "On `SessionChange::Resumed` and after it, this is the length of the suspension that ended last; while the app is suspended, the time since it began; `0` before the first."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The duration in milliseconds."
+                                    ]
+                                },
+                                "fn_body": "object.get_suspended_ms()"
+                            },
                             "keyring_delete_in": {
                                 "doc": [
                                     "`keyring_delete` in `namespace`."
@@ -60853,7 +60872,8 @@
                             "System session state change (screen lock/unlock or sleep/wake transition).",
                             "",
                             "Delivered as a `SessionChange` event at the root and read via",
-                            "`CallbackInfo::get_session_change` (for example to lock a vault on `Locked` or `WillSleep`)."
+                            "`CallbackInfo::get_session_change` (for example to lock a vault on `Locked` or `WillSleep`, or",
+                            "to sign out on `Resumed` after a longer absence)."
                         ],
                         "external": "azul_core::events::SessionChange",
                         "derive": [
@@ -60886,6 +60906,19 @@
                                 "Woke": {
                                     "doc": [
                                         "The machine woke from sleep."
+                                    ]
+                                },
+                                "Suspended": {
+                                    "doc": [
+                                        "The app is out of the user's hands: the screen locked or went dark, the machine is about to",
+                                        "sleep, or a phone's app went to the background. Comes once, whatever follows until `Resumed`.",
+                                        "A window that lost the focus or is minimised is not suspended."
+                                    ]
+                                },
+                                "Resumed": {
+                                    "doc": [
+                                        "The app is back, before its first frame is drawn: `CallbackInfo::get_suspended_ms` says how",
+                                        "long it was suspended."
                                     ]
                                 }
                             }

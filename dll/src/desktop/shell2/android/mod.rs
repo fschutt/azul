@@ -975,6 +975,9 @@ pub fn android_main(app: AndroidApp) {
             apply_ui_events(&mut window, ui_events);
         }
 
+        // The first frame after a resume shows what the app made of the resume.
+        let _ = window.hear_session_changes();
+
         // Check relayout-only before regeneration so incremental relayouts/edits are not overwritten by layout_callback.
         let relayout_only = window.common.take_relayout_only();
         if relayout_only {
@@ -2120,7 +2123,9 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                                 .last_frame
                                 .as_ref()
                                 .map(|pixmap| (pixmap.width(), pixmap.height()));
+                            // Not when the app asked for another page while the surface was away.
                             if window.draws_on_cpu()
+                                && !window.common.regeneration_pending()
                                 && crate::desktop::shell2::android_core::present::retained_frame_fits(retained, surface_px)
                             {
                                 let _ = render_frame(window);
@@ -2278,6 +2283,16 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 // (the app writes what a person would lose here).
                 let tell = window.app_phase.on_pause();
                 tell_app(window, tell);
+            }
+            MainEvent::Stop => {
+                // Out of sight. (`Pause` alone is a dialog of the system over the app: the biometric sheet, a permission.)
+                let result = crate::desktop::lifecycle::background(window, true);
+                follow_ui_result(window, result);
+            }
+            MainEvent::Start => {
+                // Before the surface comes back, and with it the picture from before.
+                let result = crate::desktop::lifecycle::background(window, false);
+                follow_ui_result(window, result);
             }
             MainEvent::Resume { .. } => {
                 // Settings is another activity: whatever the user changed there is read now.

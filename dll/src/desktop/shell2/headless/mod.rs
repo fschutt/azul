@@ -471,12 +471,15 @@ impl HeadlessWindow {
             self.service_frame(azul_core::events::ProcessEventResult::ShouldReRenderCurrentWindow);
         }
 
+        // What happened to the app's session comes before the input that follows it.
+        let heard = self.hear_session_changes();
+
         // Phase 1: process injected events
-        let mut events_need_redraw = false;
+        let mut events_need_redraw = heard != azul_core::events::ProcessEventResult::DoNothing;
         // The strongest ProcessEventResult of this drain — decides whether
         // the frame below may rebuild the DOM or must keep it (see
         // service_frame).
-        let mut events_result = azul_core::events::ProcessEventResult::DoNothing;
+        let mut events_result = heard;
         while let Some(event) = self.poll_event() {
             match event {
                 HeadlessEvent::Close => {
@@ -1443,6 +1446,8 @@ impl HeadlessWindow {
     /// before full `regenerate_layout()` so runtime CSS patches survive.
     fn service_frame(&mut self, tier: azul_core::events::ProcessEventResult) {
         use azul_core::events::ProcessEventResult as R;
+
+        let tier = tier.max(self.hear_session_changes());
 
         // Map regenerate-tier results to a DOM rebuild request; run incremental restyle layout
         // immediately and mark relayout-only so the frame pass paints without re-laying out.
@@ -12687,6 +12692,10 @@ mod tests {
     // The window's tooltip opens once, stays while the pointer moves inside its element and goes when
     // it has left (`tests/a_tooltip_stays_while_the_pointer_is_on_its_element.rs`).
     mod a_tooltip_stays_while_the_pointer_is_on_its_element;
+
+    // A lock or a sleep is told before the first frame after it
+    // (`tests/an_app_hears_of_a_suspension_before_its_next_frame.rs`).
+    mod an_app_hears_of_a_suspension_before_its_next_frame;
 
     // An idle page asks for no frame in ten seconds, a page with a caret only for its blinks
     // (`tests/an_idle_page_asks_for_no_frame_and_a_caret_only_for_its_blinks.rs`).

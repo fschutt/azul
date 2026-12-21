@@ -15,12 +15,15 @@
 //! double-fire.
 
 use alloc::vec::Vec;
+use std::time::Duration;
 
 use azul_core::{
     dom::DomNodeId,
     events::{EventData, EventProvider, EventSource, EventType, SessionChange, SyntheticEvent},
     task::Instant,
 };
+
+use super::suspend::{whole_ms, Moment, SuspendCause, SuspendWatch};
 
 /// What kind of thing was plugged or unplugged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,15 +62,21 @@ pub struct DeviceEventManager {
     /// callback per report would swamp an app that only wants to know how far
     /// the pointer moved this frame.
     pending_raw_motion: Option<PendingRawMotion>,
-    /// Session changes (the screen locked, the machine sleeps) awaiting
-    /// emission, oldest first: a lock then an unlock in one batch are two
-    /// things the app must do.
-    pending_session: Vec<SessionChange>,
+    /// The session change (the screen locked, the machine sleeps) this pass
+    /// tells of. One per pass: `CallbackInfo::get_session_change` answers ONE
+    /// change, and a lock then an unlock are two things the app must do.
+    pending_session: Option<SessionChange>,
     /// The session change delivered last, which
     /// `CallbackInfo::get_session_change` answers.
     last_session: Option<SessionChange>,
+    /// How long the suspension that ended last was, in ms: the length a
+    /// `SessionChange::Resumed` came with.
+    last_suspended_ms: u64,
+    /// A pass that tells of a session change runs: a frame made inside of it asks for no other
+    /// ([`Self::set_telling_session`]).
+    telling_session: bool,
     /// How far into the app's session log this window has read
-    /// ([`Self::read_session_log`]).
+    /// ([`Self::read_next_session_change`]).
     session_seen: u64,
 }
 
@@ -152,7 +161,7 @@ impl DeviceEventManager {
     /// Whether anything is queued (lets a backend skip the drain entirely).
     #[must_use]
     pub const fn has_pending(&self) -> bool {
-        !self.pending.is_empty() || !self.pending_session.is_empty()
+        !self.pending.is_empty() || self.pending_session.is_some()
     }
 
     /// Drain the queue.
@@ -160,10 +169,10 @@ impl DeviceEventManager {
         core::mem::take(&mut self.pending)
     }
 
-    /// Record that the session changed (the platform backends push into the
-    /// app's [`SessionLog`]; the pass moves those here).
+    /// Tell of a session change with the events of this pass (the platform backends push into the
+    /// app's [`SessionLog`]; [`Self::read_next_session_change`] moves those here).
     pub fn note_session(&mut self, change: SessionChange) {
-        self.pending_session.push(change);
+        self.pending_session = Some(change);
         self.last_session = Some(change);
     }
 
@@ -173,20 +182,48 @@ impl DeviceEventManager {
         self.last_session
     }
 
-    /// Drain the session changes emitted this pass.
-    pub fn take_pending_session(&mut self) -> Vec<SessionChange> {
-        core::mem::take(&mut self.pending_session)
+    /// How long the suspension this window heard the end of last was, in ms.
+    #[must_use]
+    pub const fn last_suspended_ms(&self) -> u64 {
+        self.last_suspended_ms
     }
 
-    /// Take the session changes `log` (the app's) holds since this window
-    /// last read it, for this pass's events. Every window reads the log for
-    /// itself: a lock is the application's, not one window's.
-    pub fn read_session_log(&mut self, log: &SessionLog) {
-        let (changes, position) = log.changes_after(self.session_seen);
-        self.session_seen = position;
-        for change in changes {
-            self.note_session(change);
+    /// Whether a pass that tells of a session change runs now.
+    #[must_use]
+    pub const fn is_telling_session(&self) -> bool {
+        self.telling_session
+    }
+
+    /// The shell's word for [`Self::is_telling_session`].
+    pub const fn set_telling_session(&mut self, telling: bool) {
+        self.telling_session = telling;
+    }
+
+    /// Take the session change this pass told of.
+    pub fn take_pending_session(&mut self) -> Option<SessionChange> {
+        self.pending_session.take()
+    }
+
+    /// Whether `log` holds a session change this window has not read.
+    #[must_use]
+    pub fn session_change_is_waiting(&self, log: &SessionLog) -> bool {
+        log.position() > self.session_seen
+    }
+
+    /// Take the NEXT session change `log` (the app's) holds since this window
+    /// last read it, for this pass's events; `false` when there is none.
+    /// Every window reads the log for itself: a lock is the application's,
+    /// not one window's.
+    pub fn read_next_session_change(&mut self, log: &SessionLog) -> bool {
+        let Some((position, entry)) = log.next_after(self.session_seen) else {
+            return false;
+        };
+        self.session_seen = position + 1;
+        if let Some(ms) = entry.suspended_ms {
+            self.last_suspended_ms = ms;
         }
+        self.note_session(entry.change);
+        true
     }
 }
 
@@ -196,18 +233,57 @@ const SESSION_LOG_LEN: usize = 32;
 
 /// The session changes of one app, as the platform's observers report them
 /// from their own threads (a workspace notification, a D-Bus signal, a
-/// window message): the position of the next one, and the last few with
-/// their positions. Every window of the app reads it for itself
-/// ([`DeviceEventManager::read_session_log`]); a clone is another handle on
-/// the SAME log.
+/// window message): the last few with their positions, and the suspension
+/// they add up to. Every window of the app reads it for itself
+/// ([`DeviceEventManager::read_next_session_change`]); a clone is another
+/// handle on the SAME log.
 #[derive(Debug, Clone, Default)]
 pub struct SessionLog {
     entries: alloc::sync::Arc<std::sync::Mutex<SessionEntries>>,
 }
 
-/// What a [`SessionLog`] keeps behind its lock: the position of the next change, and the last few
-/// changes, each with its position.
-type SessionEntries = (u64, Vec<(u64, SessionChange)>);
+/// One change of a [`SessionLog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionEntry {
+    /// What happened.
+    pub change: SessionChange,
+    /// The length of the suspension that ended, for `SessionChange::Resumed`.
+    pub suspended_ms: Option<u64>,
+}
+
+/// What a [`SessionLog`] keeps behind its lock.
+#[derive(Debug, Default)]
+struct SessionEntries {
+    /// The position the next change takes.
+    next: u64,
+    /// The last few changes, each with its position, oldest first.
+    kept: Vec<(u64, SessionEntry)>,
+    /// What keeps the app from its user now.
+    watch: SuspendWatch,
+}
+
+impl SessionEntries {
+    fn add(&mut self, change: SessionChange, suspended_ms: Option<u64>) {
+        let position = self.next;
+        self.next += 1;
+        self.kept.push((position, SessionEntry { change, suspended_ms }));
+        if self.kept.len() > SESSION_LOG_LEN {
+            self.kept.remove(0);
+        }
+    }
+
+    fn begin(&mut self, cause: SuspendCause, now: Moment) {
+        if self.watch.begin(cause, now) {
+            self.add(SessionChange::Suspended, None);
+        }
+    }
+
+    fn resumed(&mut self, after: Option<Duration>) {
+        if let Some(after) = after {
+            self.add(SessionChange::Resumed, Some(whole_ms(after)));
+        }
+    }
+}
 
 impl SessionLog {
     /// A new, empty log of its own, shared with nobody.
@@ -216,37 +292,113 @@ impl SessionLog {
         Self::default()
     }
 
-    /// Log one session change for every window's next pass.
+    fn with<R>(&self, f: impl FnOnce(&mut SessionEntries) -> R) -> R {
+        f(&mut self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// Log one session change for every window's next pass. A lock and a sleep begin a
+    /// suspension and their counterparts end it: `Suspended` and `Resumed` follow by themselves.
     pub fn push(&self, change: SessionChange) {
-        if let Ok(mut log) = self.entries.lock() {
-            let position = log.0;
-            log.0 += 1;
-            log.1.push((position, change));
-            if log.1.len() > SESSION_LOG_LEN {
-                log.1.remove(0);
+        self.push_at(change, Moment::now());
+    }
+
+    /// [`Self::push`] at a moment of the caller's clocks.
+    pub fn push_at(&self, change: SessionChange, now: Moment) {
+        self.with(|log| {
+            log.add(change, None);
+            match change {
+                SessionChange::Locked => log.begin(SuspendCause::Lock, now),
+                SessionChange::WillSleep => log.begin(SuspendCause::Sleep, now),
+                SessionChange::Unlocked => {
+                    let after = log.watch.end(SuspendCause::Lock, now);
+                    log.resumed(after);
+                }
+                SessionChange::Woke => {
+                    let after = log.watch.end(SuspendCause::Sleep, now);
+                    log.resumed(after);
+                }
+                // Said by the log itself, never by a platform.
+                SessionChange::Suspended | SessionChange::Resumed => {}
             }
-        }
+        });
+    }
+
+    /// A cause that has no session change of its own (the displays, a phone's background) began
+    /// (`holds`) or ended.
+    pub fn suspend(&self, cause: SuspendCause, holds: bool) {
+        self.suspend_at(cause, holds, Moment::now());
+    }
+
+    /// [`Self::suspend`] at a moment of the caller's clocks.
+    pub fn suspend_at(&self, cause: SuspendCause, holds: bool, now: Moment) {
+        self.with(|log| {
+            if holds {
+                log.begin(cause, now);
+            } else {
+                let after = log.watch.end(cause, now);
+                log.resumed(after);
+            }
+        });
+    }
+
+    /// Compare the clocks: a sleep nobody announced is logged as `Resumed`
+    /// ([`SuspendWatch::look`]).
+    pub fn look_at_the_clocks(&self) {
+        self.look_at(Moment::now());
+    }
+
+    /// [`Self::look_at_the_clocks`] at a moment of the caller's clocks.
+    pub fn look_at(&self, now: Moment) {
+        self.with(|log| {
+            let after = log.watch.look(now);
+            log.resumed(after);
+        });
+    }
+
+    /// The user pressed a key or a button in the app: a suspension whose end the platform did not
+    /// say is over. The press that locks the screen is not one: it counts from a second on.
+    pub fn user_is_here(&self) {
+        self.user_is_here_at(Moment::now());
+    }
+
+    /// [`Self::user_is_here`] at a moment of the caller's clocks.
+    pub fn user_is_here_at(&self, now: Moment) {
+        self.with(|log| {
+            if log.watch.lasting(now).is_some_and(|d| d >= Duration::from_secs(1)) {
+                let after = log.watch.user_is_here(now);
+                log.resumed(after);
+            }
+        });
+    }
+
+    /// Log a whole suspension of `ms` milliseconds that is over: what a scenario plays
+    /// (the debug op `suspend`).
+    pub fn play_suspension(&self, ms: u64) {
+        self.with(|log| {
+            log.add(SessionChange::Suspended, None);
+            log.add(SessionChange::Resumed, Some(ms));
+        });
+    }
+
+    /// How long the app has been suspended by now, in ms; `None` while it is not.
+    #[must_use]
+    pub fn suspended_for_ms(&self) -> Option<u64> {
+        self.with(|log| log.watch.lasting(Moment::now()).map(whole_ms))
     }
 
     /// The position the next session change will take.
     #[must_use]
     pub fn position(&self) -> u64 {
-        self.entries.lock().map_or(0, |log| log.0)
+        self.with(|log| log.next)
     }
 
-    /// The session changes at or after `seen`, oldest first, and the position
-    /// after the last.
+    /// The first session change at or after `seen`, with its position.
     #[must_use]
-    pub fn changes_after(&self, seen: u64) -> (Vec<SessionChange>, u64) {
-        self.entries.lock().map_or((Vec::new(), seen), |log| {
-            let changes = log
-                .1
-                .iter()
-                .filter(|(position, _)| *position >= seen)
-                .map(|(_, change)| *change)
-                .collect();
-            (changes, log.0)
-        })
+    pub fn next_after(&self, seen: u64) -> Option<(u64, SessionEntry)> {
+        self.with(|log| log.kept.iter().find(|(position, _)| *position >= seen).copied())
     }
 }
 
@@ -354,66 +506,6 @@ mod monitor_hotplug_tests {
     }
 }
 
-/// The session's changes reach the app as `SessionChange` events at the root,
-/// one per change, and the last one stays readable.
 #[cfg(test)]
-mod session_tests {
-    use azul_core::events::{EventProvider, EventType, SessionChange};
-
-    use super::DeviceEventManager;
-
-    #[test]
-    fn a_lock_and_a_sleep_are_two_session_events() {
-        let mut m = DeviceEventManager::new();
-        m.note_session(SessionChange::Locked);
-        m.note_session(SessionChange::WillSleep);
-        let ts = azul_core::task::Instant::Tick(azul_core::task::SystemTick::new(0));
-        let kinds: Vec<EventType> = m
-            .get_pending_events(ts)
-            .iter()
-            .map(|e| e.event_type)
-            .collect();
-        assert_eq!(kinds, vec![EventType::SessionChange, EventType::SessionChange]);
-        assert_eq!(m.last_session(), Some(SessionChange::WillSleep));
-        assert_eq!(m.take_pending_session().len(), 2);
-        assert_eq!(m.last_session(), Some(SessionChange::WillSleep), "still readable");
-    }
-
-    /// The log is the app's: two windows each hear a change once, in
-    /// arrival order, and a window made later hears only what came after.
-    #[test]
-    fn every_window_hears_each_session_change_once() {
-        let log = super::SessionLog::new();
-        let mut first = DeviceEventManager::new();
-        let mut second = DeviceEventManager::new();
-        first.use_session_log(&log);
-        second.use_session_log(&log);
-        log.push(SessionChange::Locked);
-        log.push(SessionChange::Unlocked);
-        for m in [&mut first, &mut second] {
-            m.read_session_log(&log);
-            let seen = m.take_pending_session();
-            assert_eq!(seen, vec![SessionChange::Locked, SessionChange::Unlocked]);
-            m.read_session_log(&log);
-            assert!(m.take_pending_session().is_empty(), "heard once");
-        }
-        let mut late = DeviceEventManager::new();
-        late.use_session_log(&log);
-        late.read_session_log(&log);
-        assert!(late.take_pending_session().is_empty(), "nothing from before");
-    }
-
-    /// Another app's windows never hear this app's session changes.
-    #[test]
-    fn a_log_is_one_apps_own() {
-        let ours = super::SessionLog::new();
-        let theirs = super::SessionLog::new();
-        let mut window = DeviceEventManager::new();
-        window.use_session_log(&theirs);
-        ours.push(SessionChange::WillSleep);
-        window.read_session_log(&theirs);
-        assert!(window.take_pending_session().is_empty());
-        assert_eq!(ours.clone().position(), 1, "a clone is the same log");
-    }
-}
-
+#[path = "session_log_test.rs"]
+mod session_log_test;

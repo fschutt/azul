@@ -1,11 +1,12 @@
 //! Platform session state observer (screen lock/unlock, sleep/wake), forwarding events into
 //! `azul_layout::managers::device_events::SessionLog` for delivery as `SessionChange` at window roots.
 //!
-//! - macOS: `NSWorkspace` sleep/wake/session notifications and `com.apple.screenIsLocked` / `Unlocked`.
+//! - macOS: `NSWorkspace` sleep/wake/screen/session notifications and `com.apple.screenIsLocked` / `Unlocked`.
 //! - Windows: `WM_POWERBROADCAST` and `WM_WTSSESSION_CHANGE` (registered once via `windows::register_window`).
-//! - Linux: logind `PrepareForSleep` and session `Lock` / `Unlock` D-Bus signals.
+//! - Linux: logind `PrepareForSleep`, the session's `Lock` / `Unlock` signals and its `LockedHint`.
 //!
-//! Other platforms do not emit `SessionChange` events.
+//! The phones report their background through `desktop::lifecycle::background`. What no platform
+//! announces, the clocks tell (`SessionLog::look_at_the_clocks`).
 
 use azul_core::events::SessionChange;
 use azul_layout::managers::device_events::SessionLog;
@@ -25,16 +26,62 @@ pub fn ensure_started(log: &SessionLog) {
     let _ = log;
 }
 
+/// Report `change` and wake the event loop, which tells the app: nothing else may move in a window
+/// behind a lock screen.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn report(log: &SessionLog, change: SessionChange) {
+    log.push(change);
+    crate::desktop::loop_waker::wake();
+}
+
 #[cfg(target_os = "macos")]
 mod apple {
     use azul_core::events::SessionChange;
-    use azul_layout::managers::device_events::SessionLog;
+    use azul_layout::managers::{device_events::SessionLog, suspend::SuspendCause};
     use block2::RcBlock;
     use objc2::{
-        msg_send,
+        define_class, msg_send,
+        rc::Retained,
         runtime::{AnyClass, AnyObject},
+        sel, AllocAnyThread, DefinedClass,
     };
-    use objc2_foundation::NSString;
+    use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+
+    define_class!(
+        /// Hears the lock screen. An object with a selector, not a block: only that call takes a
+        /// suspension behaviour, and `AppKit` holds the distributed notifications of an app that is
+        /// not the active one back until it is again - a lock behind another app's window was
+        /// heard after the unlock.
+        #[unsafe(super(NSObject))]
+        #[name = "AzulLockScreenObserver"]
+        #[ivars = SessionLog]
+        struct LockScreenObserver;
+
+        unsafe impl NSObjectProtocol for LockScreenObserver {}
+
+        impl LockScreenObserver {
+            #[unsafe(method(screenIsLocked:))]
+            fn screen_is_locked(&self, _note: *mut AnyObject) {
+                super::report(self.ivars(), SessionChange::Locked);
+            }
+
+            #[unsafe(method(screenIsUnlocked:))]
+            fn screen_is_unlocked(&self, _note: *mut AnyObject) {
+                super::report(self.ivars(), SessionChange::Unlocked);
+            }
+        }
+    );
+
+    impl LockScreenObserver {
+        fn create(log: &SessionLog) -> Retained<Self> {
+            let this = Self::alloc().set_ivars(log.clone());
+            // SAFETY: `init` of `NSObject`.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// `NSNotificationSuspensionBehaviorDeliverImmediately`.
+    const DELIVER_IMMEDIATELY: usize = 4;
 
     pub(super) fn start(log: &SessionLog) {
         // SAFETY: AppKit's notification names are process-lifetime constants,
@@ -44,31 +91,38 @@ mod apple {
             let workspace_center = workspace.notificationCenter();
             let center: *const AnyObject =
                 (&*workspace_center as *const objc2_foundation::NSNotificationCenter).cast();
-            observe(
-                center,
-                objc2_app_kit::NSWorkspaceWillSleepNotification,
-                SessionChange::WillSleep,
-                log,
-            );
-            observe(
-                center,
-                objc2_app_kit::NSWorkspaceDidWakeNotification,
-                SessionChange::Woke,
-                log,
-            );
-            // Fast user switching: the session is switched away from and back.
-            observe(
-                center,
-                objc2_app_kit::NSWorkspaceSessionDidResignActiveNotification,
-                SessionChange::Locked,
-                log,
-            );
-            observe(
-                center,
-                objc2_app_kit::NSWorkspaceSessionDidBecomeActiveNotification,
-                SessionChange::Unlocked,
-                log,
-            );
+            for (name, change) in [
+                (
+                    objc2_app_kit::NSWorkspaceWillSleepNotification,
+                    SessionChange::WillSleep,
+                ),
+                (
+                    objc2_app_kit::NSWorkspaceDidWakeNotification,
+                    SessionChange::Woke,
+                ),
+                // Fast user switching: the session is switched away from and back.
+                (
+                    objc2_app_kit::NSWorkspaceSessionDidResignActiveNotification,
+                    SessionChange::Locked,
+                ),
+                (
+                    objc2_app_kit::NSWorkspaceSessionDidBecomeActiveNotification,
+                    SessionChange::Unlocked,
+                ),
+            ] {
+                let log = log.clone();
+                observe(center, name, move || super::report(&log, change));
+            }
+            for (name, off) in [
+                (objc2_app_kit::NSWorkspaceScreensDidSleepNotification, true),
+                (objc2_app_kit::NSWorkspaceScreensDidWakeNotification, false),
+            ] {
+                let log = log.clone();
+                observe(center, name, move || {
+                    log.suspend(SuspendCause::ScreensOff, off);
+                    crate::desktop::loop_waker::wake();
+                });
+            }
             let Some(distributed) = std::ffi::CString::new("NSDistributedNotificationCenter")
                 .ok()
                 .as_deref()
@@ -82,26 +136,35 @@ mod apple {
             }
             let locked = NSString::from_str("com.apple.screenIsLocked");
             let unlocked = NSString::from_str("com.apple.screenIsUnlocked");
-            observe(distributed, &locked, SessionChange::Locked, log);
-            observe(distributed, &unlocked, SessionChange::Unlocked, log);
+            let observer = LockScreenObserver::create(log);
+            for (name, selector) in [
+                (&*locked, sel!(screenIsLocked:)),
+                (&*unlocked, sel!(screenIsUnlocked:)),
+            ] {
+                let nil: *mut AnyObject = core::ptr::null_mut();
+                let _: () = msg_send![
+                    distributed,
+                    addObserver: &*observer,
+                    selector: selector,
+                    name: name,
+                    object: nil,
+                    suspensionBehavior: DELIVER_IMMEDIATELY
+                ];
+            }
+            // The center does not keep its observers: this one stays for the process.
+            core::mem::forget(observer);
         }
     }
 
-    /// Report `change` into `log` on every `name` notification of `center`.
+    /// Run `tell` on every `name` notification of `center`.
     ///
     /// # Safety
     /// `center` is a live notification center or null.
-    unsafe fn observe(
-        center: *const AnyObject,
-        name: &NSString,
-        change: SessionChange,
-        log: &SessionLog,
-    ) {
+    unsafe fn observe(center: *const AnyObject, name: &NSString, tell: impl Fn() + 'static) {
         if center.is_null() {
             return;
         }
-        let log = log.clone();
-        let handler = RcBlock::new(move |_note: *mut AnyObject| log.push(change));
+        let handler = RcBlock::new(move |_note: *mut AnyObject| tell());
         let nil: *mut AnyObject = core::ptr::null_mut();
         let _: *mut AnyObject = unsafe {
             msg_send![
@@ -126,52 +189,94 @@ mod linux {
     const LOGIND: &str = "org.freedesktop.login1";
     /// logind's manager: `PrepareForSleep`.
     const MANAGER: (&str, &str) = ("/org/freedesktop/login1", "org.freedesktop.login1.Manager");
-    /// The caller's own session: `Lock`, `Unlock`.
-    const SESSION: (&str, &str) = (
-        "/org/freedesktop/login1/session/auto",
-        "org.freedesktop.login1.Session",
-    );
+    /// The caller's own session under logind's fixed name. Calls and properties work on it, signals
+    /// do not: they come from the session's own path ([`own_session`]).
+    const SESSION_AUTO: &str = "/org/freedesktop/login1/session/auto";
+    /// A session: `Lock`, `Unlock`, `LockedHint`.
+    const SESSION: &str = "org.freedesktop.login1.Session";
 
     pub(super) fn start(log: &SessionLog) {
         // `PrepareForSleep(true)` before the machine sleeps, `(false)` after it woke.
-        spawn(MANAGER, "PrepareForSleep", log, |message| {
-            message.body().deserialize::<bool>().ok().map(|going| {
-                if going {
-                    SessionChange::WillSleep
-                } else {
-                    SessionChange::Woke
+        spawn("PrepareForSleep", log, |conn, log| {
+            let proxy = zbus::blocking::Proxy::new(conn, LOGIND, MANAGER.0, MANAGER.1)?;
+            for message in proxy.receive_signal("PrepareForSleep")? {
+                if let Ok(going) = message.body().deserialize::<bool>() {
+                    super::report(
+                        log,
+                        if going {
+                            SessionChange::WillSleep
+                        } else {
+                            SessionChange::Woke
+                        },
+                    );
                 }
-            })
+            }
+            Ok(())
         });
-        spawn(SESSION, "Lock", log, |_| Some(SessionChange::Locked));
-        spawn(SESSION, "Unlock", log, |_| Some(SessionChange::Unlocked));
+        for (signal, change) in [
+            ("Lock", SessionChange::Locked),
+            ("Unlock", SessionChange::Unlocked),
+        ] {
+            spawn(signal, log, move |conn, log| {
+                let path = own_session(conn)?;
+                let proxy = zbus::blocking::Proxy::new(conn, LOGIND, path, SESSION)?;
+                for _ in proxy.receive_signal(signal)? {
+                    super::report(log, change);
+                }
+                Ok(())
+            });
+        }
+        // `Lock` asks a lock screen to come up; what the lock screen did, however it was asked, is
+        // the hint it sets on the session (GNOME, KDE and swaylock's kind do).
+        spawn("LockedHint", log, |conn, log| {
+            let path = own_session(conn)?;
+            let proxy = zbus::blocking::Proxy::new(conn, LOGIND, path, SESSION)?;
+            let mut was = proxy.get_property::<bool>("LockedHint").unwrap_or(false);
+            for changed in proxy.receive_property_changed::<bool>("LockedHint") {
+                let Ok(is) = changed.get() else {
+                    continue;
+                };
+                if is != was {
+                    was = is;
+                    super::report(
+                        log,
+                        if is {
+                            SessionChange::Locked
+                        } else {
+                            SessionChange::Unlocked
+                        },
+                    );
+                }
+            }
+            Ok(())
+        });
     }
 
-    /// Watch `signal` of logind's object `(path, interface)` on a thread of
-    /// its own (the iterator blocks), reporting what `change` reads off each into `log`.
+    /// The object path of the caller's session, from the id the fixed name answers with.
+    fn own_session(
+        conn: &zbus::blocking::Connection,
+    ) -> zbus::Result<zbus::zvariant::OwnedObjectPath> {
+        let id: String =
+            zbus::blocking::Proxy::new(conn, LOGIND, SESSION_AUTO, SESSION)?.get_property("Id")?;
+        zbus::blocking::Proxy::new(conn, LOGIND, MANAGER.0, MANAGER.1)?.call("GetSession", &(id,))
+    }
+
+    /// Watch one signal on a thread of its own (the iterators block). A system without logind has
+    /// nothing to say: the thread ends.
     fn spawn(
-        (path, interface): (&'static str, &'static str),
-        signal: &'static str,
+        name: &'static str,
         log: &SessionLog,
-        change: fn(&zbus::Message) -> Option<SessionChange>,
+        watch: impl FnOnce(&zbus::blocking::Connection, &SessionLog) -> zbus::Result<()>
+            + Send
+            + 'static,
     ) {
         let log = log.clone();
         let _ = std::thread::Builder::new()
-            .name(format!("azul-session-{signal}"))
+            .name(format!("azul-session-{name}"))
             .spawn(move || {
-                let Ok(conn) = zbus::blocking::Connection::system() else {
-                    return;
-                };
-                let Ok(proxy) = zbus::blocking::Proxy::new(&conn, LOGIND, path, interface) else {
-                    return;
-                };
-                let Ok(signals) = proxy.receive_signal(signal) else {
-                    return;
-                };
-                for message in signals {
-                    if let Some(change) = change(&message) {
-                        log.push(change);
-                    }
+                let ended = zbus::blocking::Connection::system().and_then(|conn| watch(&conn, &log));
+                if let Err(why) = ended {
+                    crate::plog_debug!("[session] {name}: {why}");
                 }
             });
     }

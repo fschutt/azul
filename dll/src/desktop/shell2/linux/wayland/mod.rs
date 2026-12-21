@@ -6489,6 +6489,9 @@ impl WaylandWindow {
     /// sending a full WebRender transaction) or the lightweight path (scroll, GPU
     /// values, and image callbacks only), then presents and arms a frame callback.
     pub fn generate_frame_if_needed(&mut self) {
+        // The first frame after a resume shows what the app made of the resume.
+        let _ = self.hear_session_changes();
+
         // Treat queued out-of-band VirtualView re-renders (e.g., async tile writebacks) as pending frame work.
         let vview_pending = self
             .common

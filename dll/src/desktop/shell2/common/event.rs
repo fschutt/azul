@@ -3675,6 +3675,41 @@ pub trait PlatformWindow {
 
     // Frame Regeneration
 
+    /// Whether the app has a session change (a lock, a sleep, a resume) this window has not told
+    /// its DOM yet.
+    fn session_change_is_waiting(&self) -> bool {
+        self.get_layout_window().is_some_and(|lw| {
+            super::capability_pump::completions_can_be_heard(lw)
+                && lw
+                    .device_event_manager
+                    .session_change_is_waiting(&lw.app_services.session)
+        })
+    }
+
+    /// Tells the DOM what happened to the app's session since the last look, a sleep only the
+    /// clocks know of included. Every shell calls it on every turn of its loop and FIRST in every
+    /// frame: the first frame after a resume is made after the app's `SessionChange::Resumed`
+    /// callbacks ran, and shows what they made of the page.
+    fn hear_session_changes(&mut self) -> ProcessEventResult {
+        let telling = self.get_layout_window().is_none_or(|lw| {
+            lw.app_services.session.look_at_the_clocks();
+            lw.device_event_manager.is_telling_session()
+        });
+        if telling || !self.session_change_is_waiting() {
+            return ProcessEventResult::DoNothing;
+        }
+        self.snapshot_window_state_baseline("session_change");
+        let result = self.process_window_events(0);
+        if result != ProcessEventResult::DoNothing {
+            self.get_common_mut()
+                .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+        }
+        if result == ProcessEventResult::ShouldRegenerateDomAllWindows {
+            self.request_regeneration_all_windows();
+        }
+        result
+    }
+
     /// Arms the ~16 ms caret/selection tween timer whenever a display-list build starts a tween
     /// (the timer self-terminates on completion).
     fn arm_caret_tween_timer_if_needed(&mut self) {
@@ -9967,6 +10002,20 @@ pub trait PlatformWindow {
 
         let mut result = self.process_window_events_inner(depth).max(restored);
 
+        // A session change (a lock, a resume) is one event with one answer of
+        // `CallbackInfo::get_session_change`: the next ones have a pass each, after this one's
+        // input is spent. The log keeps a few, so the loop ends.
+        if depth == 0 {
+            while self.session_change_is_waiting() {
+                let spent = self.get_current_window_state().clone();
+                self.set_previous_window_state(spent);
+                result = result.max(self.process_window_events_inner(depth));
+            }
+            if let Some(lw) = self.get_layout_window_mut() {
+                lw.device_event_manager.set_telling_session(false);
+            }
+        }
+
         // Replay keys forwarded by the parent while this popup held keyboard ownership, each as a standalone pass.
         if depth == 0 {
             let forwarded =
@@ -10035,11 +10084,8 @@ pub trait PlatformWindow {
                     lw.media_session_manager.push_request(request);
                 }
             }
-            // Read process-wide session changes (screen lock/sleep) into `device_event_manager`.
-            if let Some(lw) = self.get_layout_window_mut() {
+            if let Some(lw) = self.get_layout_window() {
                 crate::desktop::extra::session::ensure_started(&lw.app_services.session);
-                lw.device_event_manager
-                    .read_session_log(&lw.app_services.session);
             }
             // Drain system audio interruption/focus changes into `media_session_manager`.
             if let Some(lw) = self.get_layout_window_mut() {
@@ -10188,6 +10234,20 @@ pub trait PlatformWindow {
         if gesture {
             if let Some(layout_window) = self.get_layout_window_mut() {
                 layout_window.permission_manager.note_gesture();
+                // Who presses a key here is back from the lock screen, said or not.
+                layout_window.app_services.session.user_is_here();
+            }
+        }
+        // The next session change of the app, told with this pass's events.
+        if depth == 0 {
+            if let Some(lw) = self.get_layout_window_mut() {
+                lw.app_services.session.look_at_the_clocks();
+                if super::capability_pump::completions_can_be_heard(lw) {
+                    let told = lw
+                        .device_event_manager
+                        .read_next_session_change(&lw.app_services.session);
+                    lw.device_event_manager.set_telling_session(told);
+                }
             }
         }
 

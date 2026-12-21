@@ -252,6 +252,8 @@ pub mod size_class;
 #[cfg(feature = "look")]
 pub mod secret_clipboard;
 #[cfg(feature = "azul")]
+pub mod suspend;
+#[cfg(feature = "azul")]
 pub mod typeface;
 #[cfg(feature = "azul")]
 pub mod ui;

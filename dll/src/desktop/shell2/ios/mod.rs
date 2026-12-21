@@ -1331,6 +1331,9 @@ extern "C" fn display_tick(_this: &Object, _cmd: Sel, _link: *mut Object) {
         if window.process_timers_and_threads() {
             window.needs_rerender = true;
         }
+        // The first frame after a resume shows what the app made of the resume.
+        let heard = window.hear_session_changes();
+        window.apply_event_result(heard);
         // The windows under the one on screen keep their timers and threads.
         window.pump_suspended_views();
         // Sync `WindowFlags::system_bars` with the view controller when changed.
@@ -1818,6 +1821,8 @@ extern "C" fn app_did_enter_background(_this: &Object, _cmd: Sel, _app: *mut Obj
         }
         // Dispatch `LifecycleEvent::Paused` synchronously before iOS suspends the process.
         raise_lifecycle(window, azul_core::lifecycle::LifecycleEvent::Paused);
+        let result = crate::desktop::lifecycle::background(window, true);
+        window.apply_event_result(result);
     }
 }
 
@@ -1836,6 +1841,8 @@ extern "C" fn app_will_enter_foreground(_this: &Object, _cmd: Sel, _app: *mut Ob
     // The counterpart of `Paused`: only a return from the background (a cold start does not pass here).
     if let Some(window) = unsafe { azul_ios_window() } {
         raise_lifecycle(window, azul_core::lifecycle::LifecycleEvent::Resumed);
+        let result = crate::desktop::lifecycle::background(window, false);
+        window.apply_event_result(result);
     }
 }
 

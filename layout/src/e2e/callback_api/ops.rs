@@ -1563,6 +1563,12 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_session_change"}`
     GetSessionChange,
+    /// Returns how long the app has been suspended (screen locked or off, machine asleep, app in the background), in milliseconds.
+    ///
+    /// On `SessionChange::Resumed` and after it, this is the length of the suspension that ended last; while the app is suspended, the time since it began; `0` before the first.
+    ///
+    /// JSON: `{"op": "get_suspended_ms"}`
+    GetSuspendedMs,
     /// Returns unbounded raw pointer motion deltas in device units since the previous frame while pointer lock is active, or `None`.
     ///
     /// JSON: `{"op": "get_raw_mouse_motion"}`
@@ -2571,6 +2577,7 @@ impl CallbackApiOp {
             Self::GetSystemAudioChange => "get_system_audio_change",
             Self::IsSystemAudioActive => "is_system_audio_active",
             Self::GetSessionChange => "get_session_change",
+            Self::GetSuspendedMs => "get_suspended_ms",
             Self::GetRawMouseMotion => "get_raw_mouse_motion",
             Self::GetValidityState => "get_validity_state",
             Self::GetValidityStateOf { .. } => "get_validity_state_of",
@@ -4151,6 +4158,10 @@ pub(crate) fn dispatch(
             let out = info.get_session_change();
             Ok(match out.into_option() { Some(v) => (&Out(&v)).api_json(), None => serde_json::Value::Null })
         }
+        CallbackApiOp::GetSuspendedMs => {
+            let out = info.get_suspended_ms();
+            Ok((&Out(&out)).api_json())
+        }
         CallbackApiOp::GetRawMouseMotion => {
             let out = info.get_raw_mouse_motion();
             Ok(match out.into_option() { Some(v) => (&Out(&v)).api_json(), None => serde_json::Value::Null })
@@ -5185,6 +5196,7 @@ pub const OP_NAMES: &[&str] = &[
     "get_system_audio_change",
     "is_system_audio_active",
     "get_session_change",
+    "get_suspended_ms",
     "get_raw_mouse_motion",
     "get_validity_state",
     "get_validity_state_of",

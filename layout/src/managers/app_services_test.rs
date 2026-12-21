@@ -85,11 +85,12 @@ fn a_window_hears_the_session_changes_after_it_joined_only() {
     let mut late = window();
     late.join_app(&services);
     services.session.push(SessionChange::Unlocked);
-    late.device_event_manager
-        .read_session_log(&late.app_services.session);
+    assert!(late
+        .device_event_manager
+        .read_next_session_change(&late.app_services.session));
     assert_eq!(
         late.device_event_manager.take_pending_session(),
-        vec![SessionChange::Unlocked]
+        Some(SessionChange::Unlocked)
     );
 }
 
