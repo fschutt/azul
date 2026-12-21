@@ -137,9 +137,11 @@ const DRUPAL_FILES: Writable = Writable { path: "sites/default/files", in_app: f
 const DRUPAL_PRIVATE: Writable = Writable { path: "sites/default/private", in_app: false, name: "private", quota_mb: 1024, moved: true };
 
 /// Drupal 7: `includes/`, `modules/` and `themes/` hold `.inc`, `.module` and `.tpl.php` files that are PHP.
-pub static DRUPAL_7: Platform = Platform {
+pub static DRUPAL_7: Platform = DRUPAL_7_ROW;
+
+const DRUPAL_7_ROW: Platform = Platform {
     id: "drupal7",
-    marks: &["includes/bootstrap.inc", "modules/system/system.module", "index.php"],
+    marks: &["includes/bootstrap.inc", "modules/system/system.module", "includes/database/database.inc", "index.php"],
     version: Some(("includes/bootstrap.inc", &["define('VERSION', '"])),
     docroots: &["", "docroot", "web"],
     settings: &[Settings {
@@ -173,6 +175,24 @@ pub static DRUPAL_7: Platform = Platform {
         "themes/seven/", "themes/stark/", "profiles/minimal/", "profiles/standard/", "profiles/testing/", ".gitlab-ci/", ".gitlab-ci.yml", "sites/default/default.settings.php",
     ],
     ..NOTHING
+};
+
+/// Drupal 5 and 6: the files of version 7, with the version and the database settings in other places.
+pub static DRUPAL_6: Platform = Platform {
+    id: "drupal6",
+    marks: &["includes/bootstrap.inc", "modules/system/system.module", "includes/database.inc", "index.php"],
+    version: Some(("modules/system/system.module", &["define('VERSION', '"])),
+    settings: &[Settings {
+        path: "sites/default/settings.php",
+        in_app: false,
+        written: Some(
+            "<?php\n// Written by azproxy package: the database of the site, from the environment.\n$db_url = 'mysqli://' . rawurlencode(getenv('DB_USER')) . ':' . rawurlencode(getenv('DB_PASSWORD')) . '@' . getenv('DB_HOST') . ':' . getenv('DB_PORT') . '/' . rawurlencode(getenv('DB_NAME'));\n$db_prefix = '';\n$update_free_access = FALSE;\n",
+        ),
+        tail: Some("// Added by azproxy package: the app folder is read only.\n$conf['file_directory_temp'] = '/tmp';\n"),
+    }],
+    writable: &[DRUPAL_FILES],
+    secrets: &["DB_PASSWORD"],
+    ..DRUPAL_7_ROW
 };
 
 /// Drupal 8 and later (11 is the current one of this row's test).
@@ -358,14 +378,14 @@ pub static SYMFONY: Platform = Platform {
 };
 
 /// The rows that are recognised by their files; Laravel and Symfony are recognised by `composer.json`.
-pub static BY_MARKS: [&Platform; 4] = [&DRUPAL_7, &DRUPAL, &JOOMLA, &PHPBB];
+pub static BY_MARKS: [&Platform; 5] = [&DRUPAL_7, &DRUPAL_6, &DRUPAL, &JOOMLA, &PHPBB];
 
 impl Framework {
     /// The row of the framework. WordPress has its own template and wiring.
     #[must_use]
     pub fn platform(&self) -> Option<&'static Platform> {
         match self {
-            Framework::Drupal { old: true, .. } => Some(&DRUPAL_7),
+            Framework::Drupal { old: true, version } => Some(if version.as_deref().is_some_and(|version| version.starts_with(['5', '6'])) { &DRUPAL_6 } else { &DRUPAL_7 }),
             Framework::Drupal { old: false, .. } => Some(&DRUPAL),
             Framework::Joomla { .. } => Some(&JOOMLA),
             Framework::PhpBb { .. } => Some(&PHPBB),
@@ -422,7 +442,7 @@ pub fn by_marks(tree: &Tree) -> Option<(Framework, String, String)> {
         let served = folder_of(tree, platform)?;
         let version = version_in(tree, &served, platform);
         let framework = match platform.id {
-            "drupal7" => Framework::Drupal { version, old: true },
+            "drupal7" | "drupal6" => Framework::Drupal { version, old: true },
             "drupal" => Framework::Drupal { version, old: false },
             "joomla" => Framework::Joomla { version },
             _ => Framework::PhpBb { version },

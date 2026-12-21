@@ -47,6 +47,10 @@ pub struct Lexed {
     pub short_tags: Vec<usize>,
     /// The lexer stopped at the cap of tokens.
     pub capped: bool,
+    /// The code inside strings (`{$row['x']}`, without the braces), by its byte span; only from [`lex_full`].
+    pub inner: Vec<(usize, usize)>,
+    /// The places of `#[` that start a comment of old code (PHP 8 reads an attribute there); only from [`lex_full`].
+    pub old_comments: Vec<usize>,
 }
 
 /// The most tokens of one file.
@@ -59,10 +63,34 @@ static OPS: [&str; 30] = [
 /// Reads a file. `short_tags`: whether `<?` opens PHP (the setting `short_open_tag`).
 #[must_use]
 pub fn lex(bytes: &[u8], short_tags: bool) -> Lexed {
-    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags };
+    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags, full: false, round: 0 };
     lexer.run();
     lexer.out
 }
+
+/// [`lex`] for the rewrites of old code: every operator is a token (the scans above it need only some of them), and the code
+/// inside strings is listed.
+#[must_use]
+pub fn lex_full(bytes: &[u8], short_tags: bool) -> Lexed {
+    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags, full: true, round: 0 };
+    lexer.run();
+    lexer.out
+}
+
+/// The tokens of a piece of code without its open tag (a span of [`Lexed::inner`]), from the start of `bytes`.
+#[must_use]
+pub fn lex_code(bytes: &[u8]) -> Lexed {
+    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags: false, full: true, round: 0 };
+    lexer.php();
+    lexer.out
+}
+
+/// The operators that only [`lex_full`] gives, the longest first; it looks here before [`OPS`].
+static MORE_OPS: [&str; 41] = [
+    "?->", "...", "===", "!==", "<=>", "**=", "<<=", ">>=", "??=", "->", "::", "=>", "==", "!=", "<>", "<=", ">=", "&&", "||", "??", "++", "--", "+=", "-=", "*=", "/=", ".=", "%=", "&=", "|=", "^=", "<<", ">>", "**", "+", "-", "*", "/",
+    "%", "&", "|",
+];
+static ONE_BYTE_OPS: [&str; 8] = ["^", "~", "!", "<", ">", "@", ":", "$"];
 
 struct Lexer<'a> {
     bytes: &'a [u8],
@@ -70,6 +98,9 @@ struct Lexer<'a> {
     line: usize,
     out: Lexed,
     short_tags: bool,
+    full: bool,
+    /// How many round brackets are open.
+    round: usize,
 }
 
 fn is_ident_start(byte: u8) -> bool {
@@ -152,6 +183,18 @@ impl<'a> Lexer<'a> {
                     self.advance(2);
                     return self.push(Tok::Close, start, line);
                 }
+                b'#' if self.full && self.peek(1) == Some(b'[') => {
+                    if is_attribute(self.bytes, self.at, self.round > 0) {
+                        // Its brackets and words are code; the sign is a token, so that its `[` is no offset of what stands before.
+                        self.advance(1);
+                        if !self.push(Tok::Op("#"), start, line) {
+                            return false;
+                        }
+                    } else {
+                        self.out.old_comments.push(self.at);
+                        self.line_comment();
+                    }
+                }
                 b'#' => self.line_comment(),
                 b'/' if self.peek(1) == Some(b'/') => self.line_comment(),
                 b'/' if self.peek(1) == Some(b'*') => {
@@ -196,7 +239,9 @@ impl<'a> Lexer<'a> {
                         self.advance(1);
                     }
                     let name = String::from_utf8_lossy(&self.bytes[start..self.at]).into_owned();
-                    if !self.push(Tok::Ident(name), start, line) {
+                    // What comes after this word is data of the script and no PHP.
+                    let ends = self.full && name.eq_ignore_ascii_case("__halt_compiler");
+                    if !self.push(Tok::Ident(name), start, line) || ends {
                         return false;
                     }
                 }
@@ -210,11 +255,18 @@ impl<'a> Lexer<'a> {
                 }
                 _ => {
                     let rest = self.rest();
-                    let op = OPS.iter().find(|op| rest.starts_with(op.as_bytes())).copied();
+                    let more = MORE_OPS.iter().filter(|_| self.full);
+                    let last = ONE_BYTE_OPS.iter().filter(|_| self.full);
+                    let op = more.chain(OPS.iter()).chain(last).find(|op| rest.starts_with(op.as_bytes())).copied();
                     match op {
                         Some(op) => {
                             self.advance(op.len());
                             let op = if op == "?->" { "->" } else { op };
+                            match op {
+                                "(" => self.round += 1,
+                                ")" => self.round = self.round.saturating_sub(1),
+                                _ => {}
+                            }
                             if !self.push(Tok::Op(op), start, line) {
                                 return false;
                             }
@@ -276,6 +328,16 @@ impl<'a> Lexer<'a> {
                 self.advance(1 + used);
                 continue;
             }
+            if byte == b'{' && self.peek(1) == Some(b'$') {
+                if let Some(end) = curly_end(self.bytes, self.at) {
+                    interpolated = true;
+                    if self.full {
+                        self.out.inner.push((self.at + 1, end));
+                    }
+                    self.advance(end + 1 - self.at);
+                    continue;
+                }
+            }
             if byte == b'$' && self.peek(1).is_some_and(|next| is_ident_start(next) || next == b'{') || (byte == b'{' && self.peek(1) == Some(b'$')) {
                 interpolated = true;
             }
@@ -309,6 +371,7 @@ impl<'a> Lexer<'a> {
         }
         self.advance(1);
         let nowdoc = quote == Some(b'\'');
+        let body_start = self.at;
         let mut lines: Vec<&[u8]> = Vec::new();
         loop {
             if self.at >= bytes.len() || name.is_empty() {
@@ -325,12 +388,123 @@ impl<'a> Lexer<'a> {
             lines.push(line);
             self.advance(end - self.at + 1);
         }
+        if self.full && !nowdoc {
+            let mut at = body_start;
+            while at + 1 < self.at {
+                match (bytes[at], bytes[at + 1]) {
+                    (b'\\', _) => at += 2,
+                    (b'{', b'$') => match curly_end(&bytes[..self.at], at) {
+                        Some(end) => {
+                            self.out.inner.push((at + 1, end));
+                            at = end + 1;
+                        }
+                        None => at += 1,
+                    },
+                    _ => at += 1,
+                }
+            }
+        }
         let body = lines.join(&b'\n');
         if !nowdoc && body.windows(2).any(|pair| (pair[0] == b'$' && (is_ident_start(pair[1]) || pair[1] == b'{')) || pair == b"{$") {
             return None;
         }
         Some(String::from_utf8_lossy(&body).into_owned())
     }
+}
+
+/// Whether `#[` at `at` starts an attribute of PHP 8: a name, brackets that close, and a declaration (or one more attribute) after them.
+/// Else it is a comment of old code, `#[2005-01-01] changed`.
+/// `in_list`: round brackets are open, so it may be before a parameter.
+fn is_attribute(bytes: &[u8], at: usize, in_list: bool) -> bool {
+    let after = |mut cursor: usize| {
+        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+            cursor += 1;
+        }
+        cursor
+    };
+    let mut first = after(at + 2);
+    if bytes.get(first..).is_some_and(|rest| rest.starts_with(b"/*")) {
+        let Some(end) = bytes[first..].windows(2).position(|pair| pair == b"*/") else { return false };
+        first = after(first + end + 2);
+    }
+    if !bytes.get(first).is_some_and(|&byte| is_ident_start(byte) || byte == b'\\') {
+        return false;
+    }
+    let last = bytes.len().min(at + MAX_INNER_BYTES);
+    let mut depth = 0usize;
+    let mut cursor = at + 1;
+    while cursor < last {
+        match bytes[cursor] {
+            quote @ (b'\'' | b'"') => {
+                cursor += 1;
+                while cursor < last && bytes[cursor] != quote {
+                    cursor += if bytes[cursor] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        cursor += 1;
+    }
+    let mut next = after(cursor + 1);
+    // Comments may stand between the attribute and the declaration.
+    for _ in 0..16 {
+        let rest = &bytes[next.min(bytes.len())..];
+        let end = if rest.starts_with(b"/*") {
+            rest.windows(2).position(|pair| pair == b"*/").map(|end| end + 2)
+        } else if rest.starts_with(b"//") || (rest.starts_with(b"#") && !rest.starts_with(b"#[")) {
+            rest.iter().position(|&byte| byte == b'\n')
+        } else {
+            break;
+        };
+        let Some(end) = end else { return false };
+        next = after(next + end);
+    }
+    let rest = &bytes[next.min(bytes.len())..];
+    let word: Vec<u8> = rest.iter().take(16).take_while(|&&byte| is_ident_byte(byte)).map(u8::to_ascii_lowercase).collect();
+    static DECLARES: [&[u8]; 15] = [b"class", b"function", b"fn", b"abstract", b"final", b"public", b"protected", b"private", b"static", b"readonly", b"enum", b"interface", b"trait", b"const", b"case"];
+    // Before a parameter comes its type or its variable; the name of a class starts with a capital letter there, a word of a comment seldom.
+    let before_parameter = in_list && (bytes[first] == b'\\' || bytes[first].is_ascii_uppercase()) && (rest.starts_with(b"$") || rest.starts_with(b"?") || rest.starts_with(b"&") || rest.starts_with(b"\\") || rest.starts_with(b"...") || !word.is_empty());
+    cursor < last && (DECLARES.contains(&word.as_slice()) || rest.starts_with(b"#[") || before_parameter)
+}
+
+/// The longest code inside a string that is read.
+const MAX_INNER_BYTES: usize = 64 * 1024;
+
+/// The place of the `}` of the `{$...}` that starts at `at`: quotes and braces inside it belong to it.
+fn curly_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if !bytes.get(at + 2).is_some_and(|&byte| is_ident_start(byte) || byte == b'{' || byte == b'$') {
+        return None;
+    }
+    let last = bytes.len().min(at + MAX_INNER_BYTES);
+    let mut depth = 0usize;
+    let mut cursor = at;
+    while cursor < last {
+        match bytes[cursor] {
+            quote @ (b'\'' | b'"') => {
+                cursor += 1;
+                while cursor < last && bytes[cursor] != quote {
+                    cursor += if bytes[cursor] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(cursor);
+                }
+            }
+            _ => {}
+        }
+        cursor += 1;
+    }
+    None
 }
 
 /// The bytes of the escape `\next...` of a double-quoted string, and how many bytes after the backslash it used.
