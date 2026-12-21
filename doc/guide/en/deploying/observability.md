@@ -46,7 +46,7 @@ The default tier is `off`. Linking the feature in collects nothing.
 
 ```toml
 [dependencies]
-azul = { version = "$VERSION", features = ["telemetry"] }
+azul = { version = "$VERSION", registry = "azul", features = ["telemetry"] }
 ```
 
 The app's identity comes from the `UpdateSettings` block that the updater
@@ -59,7 +59,9 @@ app_config.updates.app_name = "myapp".into();
 app_config.updates.current_version = env!("CARGO_PKG_VERSION").into();
 // Where SysDialogType::ReportProblem and manual crash reports are mailed.
 // Unset, the report dialog saves to disk instead.
-app_config.report_problem = Some("support@myapp.example".into()).into();
+app_config.report_problem = Some(azul::image::EmailAddress {
+    address: "support@myapp.example".into(),
+}).into();
 let app = App::create(RefAny::new(data), app_config);
 ```
 
