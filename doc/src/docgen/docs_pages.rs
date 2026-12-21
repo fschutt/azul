@@ -150,8 +150,8 @@ fn with_twins(html: &str, twins: &[(String, String)], current: &str) -> Result<S
             format!("<a href=\"/{path}\" lang=\"{code}\" hreflang=\"{code}\" translate=\"no\"{aria}>{text}</a>")
         })
         .collect();
-    let head = html.find("</head>").ok_or("the page has no </head>")?;
-    let footer = html.rfind("</footer>").ok_or("the page has no </footer>")?;
+    let head = html.find("</head>").ok_or("no end of the head")?;
+    let footer = html.rfind("</footer>").ok_or("no end of the footer")?;
     let line = html[..footer].rfind("</p>").map_or(footer, |at| at + "</p>".len());
     if head > line {
         return Err("the footer stands before the end of the head".to_string());
