@@ -5,16 +5,19 @@
     release_sign.py cert CERT.pem              the certificate's SHA-256, the line people compare (apksigner verify --print-certs shows it)
     release_sign.py sign CERT.pem IN.apk OUT.apk [IN2.apk OUT2.apk ...]
 
-Android takes an update only when it is signed with the key of the installed app: a lost key means a new app for everybody. After
-`create`, make the backup the key policy asks for.
+Android takes an update only from the signer of the installed app, and it compares the CERTIFICATE: a lost key, or a certificate made
+again from the same key, means a new app for everybody. After `create`, make the backup the key policy asks for, commit CERT.pem (it is
+public) and write its SHA-256 into scripts/android/release_cert.sha256: from then on `sign` takes no other certificate. A lost CERT.pem
+is taken out of a published APK, never made again.
 
 The secret never stands in a file, an argument or an environment variable: it goes from openssl through a pipe into the keychain item
 "azlin-android-signing-key" (account "azlin-release") and back the same way. The item trusts no program, so macOS asks the owner each
-time a key is read. `sign` writes APK Signature Scheme v2, which every Android this project supports (API 24 and later) checks; the
+time the key is read, as long as he clicks Allow: Always Allow opens the key to every program of his account. `sign` writes APK Signature Scheme v2, which every Android this project supports (API 24 and later) checks; the
 signature of a debug build is taken off first. RSA, because Google Play takes no other kind of upload key; a later key can take over
 through the scheme's rotation (v3).
 """
 import base64
+import binascii
 import hashlib
 import os
 import pathlib
@@ -24,6 +27,9 @@ import sys
 
 ACCOUNT, ITEM = "azlin-release", "azlin-android-signing-key"
 OPENSSL = "/usr/bin/openssl"
+SECURITY = "/usr/bin/security"      # by its full path: the first `security` of a PATH would be handed the key
+NOT_FOUND = 44      # errSecItemNotFound, -25300, as an exit code
+PIN = pathlib.Path(__file__).resolve().parent / "release_cert.sha256"
 DAYS = 365 * 30
 MAX_APK = 1 << 31          # a larger file is no APK of ours
 V2_ID = 0x7109871A
@@ -55,39 +61,64 @@ def run(args, data=b"", secret=None):
     return done.stdout
 
 
-def keychain():
-    """The keychain a test names, else none: `security` takes the login keychain."""
-    path = os.environ.get("AZ_TEST_KEYCHAIN")
-    return [path] if path else []
-
-
 def stored():
-    return subprocess.run(["security", "find-generic-password", "-a", ACCOUNT, "-s", ITEM, *keychain()],
-                          capture_output=True, check=False).returncode == 0
+    """Whether the keychain has the item. Asks for nothing: only the secret itself is behind the question. "Not there" is one exit code
+    of `security`; every other one means that nobody knows, and nothing may be made or deleted on that."""
+    done = subprocess.run([SECURITY, "find-generic-password", "-a", ACCOUNT, "-s", ITEM], capture_output=True, check=False)
+    if done.returncode not in (0, NOT_FOUND):
+        raise SignError(f"the keychain does not say whether it has {ITEM}: {done.stderr.decode(errors='replace').strip()[:200]}")
+    return done.returncode == 0
 
 
 def load_key():
-    der = run(["security", "find-generic-password", "-a", ACCOUNT, "-s", ITEM, "-w", *keychain()])
-    return b"-----BEGIN PRIVATE KEY-----\n" + base64.encodebytes(base64.b64decode(der.strip(), validate=True)) + b"-----END PRIVATE KEY-----\n"
+    print("macOS asks for the key now: click Allow, never Always Allow", file=sys.stderr, flush=True)
+    text = run([SECURITY, "find-generic-password", "-a", ACCOUNT, "-s", ITEM, "-w"])
+    try:
+        der = base64.b64decode(text.strip(), validate=True)
+    except binascii.Error:
+        raise SignError(f"the keychain item {ITEM} holds no key") from None
+    return b"-----BEGIN PRIVATE KEY-----\n" + base64.encodebytes(der) + b"-----END PRIVATE KEY-----\n"
+
+
+def check_stored_key(cert_path):
+    """The key the keychain gives back is the one of the certificate."""
+    if public_key_of(load_key()) != certificate(cert_path)[1]:
+        raise SignError(f"{cert_path} is not the certificate of the key in the keychain")
 
 
 def create(cert_path):
+    """The certificate is on the disk before the key is in the keychain: whatever stops this, there is never a key without one. Run
+    again after a refused question, it only does the check that is left."""
+    path = pathlib.Path(cert_path)
     if stored():
-        raise SignError(f"the keychain has the item {ITEM} already: a second key would lock every installed app out of updates")
-    if pathlib.Path(cert_path).exists():
-        raise SignError(f"{cert_path} exists")
+        if path.exists():
+            check_stored_key(cert_path)
+            return "the key was in the keychain already"
+        raise SignError(f"the keychain has {ITEM} already, but {cert_path} is missing: put the certificate back (from the repo, the backup or "
+                        "a published APK). A new one, or a second key, would lock every installed app out of updates")
+    if path.exists():
+        raise SignError(f"{cert_path} exists, but the keychain has no key: name another file")
     pem = run([OPENSSL, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:4096"])
     cert = run([OPENSSL, "req", "-new", "-x509", "-sha512", "-days", str(DAYS), "-subj", "/CN=Azlin", "-key", "KEY"], secret=pem)
     der = b"".join(line for line in pem.splitlines() if not line.startswith(b"-----"))
     # `security -i` reads the command from its input, so the secret is no argument; it takes lines of up to 4,000 characters
-    trust = "-A" if keychain() else '-T ""'      # a test's own keychain asks nobody
-    line = f'add-generic-password -a {ACCOUNT} -s {ITEM} {trust} -w {der.decode()} {" ".join(keychain())}\n'.encode()
+    line = f'add-generic-password -a {ACCOUNT} -s {ITEM} -T "" -w {der.decode()}\n'.encode()
     if len(line) > 4000:
         raise SignError("the key does not fit into one keychain command")
-    run(["security", "-i"], data=line)
-    if public_key_of(load_key()) != public_key_of(pem):
-        raise SignError("the keychain gave back another key than the one it was given")
-    pathlib.Path(cert_path).write_bytes(cert)
+    with open(path, "xb") as f:          # an existing file is never written over
+        f.write(cert)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        run([SECURITY, "-i"], data=line)
+        if not stored():
+            raise SignError("the keychain did not take the key")
+    except SignError:
+        if not stored():
+            path.unlink()                # nothing was made: the next run starts afresh
+        raise
+    check_stored_key(cert_path)
+    return "the key is in the keychain"
 
 
 def public_key_of(pem):
@@ -163,14 +194,15 @@ def signed(apk, cert, public, sign):
 
 def main(argv):
     if len(argv) == 2 and argv[0] == "create":
-        create(argv[1])
-        print(f"the key is in the keychain ({ITEM}), the certificate in {argv[1]}")
+        print(f"{create(argv[1])} ({ITEM}), the certificate in {argv[1]}: commit it, and its SHA-256 as {PIN.name}")
         argv = ["cert", argv[1]]
     if len(argv) == 2 and argv[0] == "cert":
         print("SHA-256 " + hashlib.sha256(certificate(argv[1])[0]).hexdigest())
         return 0
     if len(argv) >= 4 and len(argv) % 2 == 0 and argv[0] == "sign":
         cert, public = certificate(argv[1])
+        if PIN.exists() and PIN.read_text(encoding="ascii").split()[:1] != [hashlib.sha256(cert).hexdigest()]:
+            raise SignError(f"{argv[1]} is not the certificate {PIN.name} names: installed apps would refuse the update")
         key = load_key()
         if public_key_of(key) != public:
             raise SignError(f"{argv[1]} is not the certificate of the key in the keychain")
@@ -181,7 +213,7 @@ def main(argv):
             out = signed(apk, cert, public, lambda data: run([OPENSSL, "dgst", "-sha512", "-sign", "KEY"], data=data, secret=key))
             pathlib.Path(target + ".part").write_bytes(out)
             os.replace(target + ".part", target)
-            print(f"signed  {target}")
+            print(f"signed  {target}, made from {os.path.basename(source)} with SHA-256 {hashlib.sha256(apk).hexdigest()}")
         return 0
     print(__doc__, file=sys.stderr)
     return 2

@@ -1,4 +1,7 @@
-"""Tests of scripts/android/release_sign.py: the signing block of a small APK, with a key made for the test (no keychain)."""
+"""Tests of scripts/android/release_sign.py: the signing block of a small APK, and the way of the key. No keychain: the key is made for
+the test, and a small program stands in for `security`."""
+import contextlib
+import hashlib
 import io
 import pathlib
 import struct
@@ -71,6 +74,113 @@ class Signing(unittest.TestCase):
         for bad in (b"", b"PK\x05\x06", whole[:-30], whole + b"x", apk(("META-INF/CERT.RSA",))):
             with self.assertRaises(rs.SignError):
                 rs.sections(bad)
+
+
+# What `security` does with the three commands the script gives it. Files in its folder make it fail: `deny` (the owner says no to the
+# question), `full` (the item cannot be added), `locked` (it cannot say what it has). `calls` is what stood in its arguments.
+STAND_IN = """#!{python} -I
+import pathlib, shlex, sys
+here = pathlib.Path(__file__).parent
+item, args = here / "item", sys.argv[1:]
+with open(here / "calls", "a") as f:
+    f.write(repr(args) + chr(10))
+if args == ["-i"]:
+    if (here / "full").exists():
+        sys.exit(1)
+    line = shlex.split(sys.stdin.readline())
+    assert line[0] == "add-generic-password" and line[line.index("-T") + 1] == ""
+    if item.exists():
+        sys.exit(45)
+    item.write_text(line[line.index("-w") + 1])
+elif (here / "locked").exists():
+    sys.exit(36)
+elif not item.exists():
+    sys.exit(44)
+elif "-w" in args:
+    if (here / "deny").exists():
+        sys.exit(128)
+    print(item.read_text())
+"""
+
+
+class Key(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.d = pathlib.Path(folder.name)
+        program = self.d / "security"
+        program.write_text(STAND_IN.replace("{python}", sys.executable))
+        program.chmod(0o700)
+        self.cert = self.d / "cert.pem"
+        for name, value in (("OPENSSL", "openssl"), ("SECURITY", str(program)), ("PIN", self.d / "release_cert.sha256")):
+            self.addCleanup(setattr, rs, name, getattr(rs, name))
+            setattr(rs, name, value)
+
+    def run_it(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = rs.main([str(a) for a in args])
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def test_a_key_is_made_once_and_signs(self):
+        said = self.run_it("create", self.cert)
+        secret = (self.d / "item").read_text().strip()
+        source, target = self.d / "in.apk", self.d / "out.apk"
+        source.write_bytes(apk())
+        said += self.run_it("sign", self.cert, source, target)
+        self.assertEqual(rs.sections(target.read_bytes())[:2], rs.sections(source.read_bytes())[:2])
+        self.assertIn(rs.MAGIC, target.read_bytes())
+        for text in (said, (self.d / "calls").read_text(), self.cert.read_text()):
+            self.assertNotIn(secret[40:80], text)
+        self.assertIn("never Always Allow", said)
+        self.assertIn("already", self.run_it("create", self.cert))
+        self.assertEqual((self.d / "item").read_text().strip(), secret)
+
+    def test_a_refused_question_leaves_a_certificate_and_the_next_run_finishes(self):
+        (self.d / "deny").touch()
+        with self.assertRaises(rs.SignError):
+            self.run_it("create", self.cert)
+        self.assertTrue(self.cert.exists() and (self.d / "item").exists())
+        (self.d / "deny").unlink()
+        self.assertIn("already", self.run_it("create", self.cert))
+
+    def test_a_key_that_was_not_taken_leaves_nothing(self):
+        (self.d / "full").touch()
+        with self.assertRaises(rs.SignError):
+            self.run_it("create", self.cert)
+        self.assertFalse(self.cert.exists() or (self.d / "item").exists())
+        (self.d / "full").unlink()
+        self.run_it("create", self.cert)
+
+    def test_a_keychain_that_cannot_answer_stops_everything(self):
+        (self.d / "locked").touch()
+        with self.assertRaises(rs.SignError):
+            self.run_it("create", self.cert)
+        self.assertFalse(self.cert.exists() or (self.d / "item").exists())
+
+    def test_a_folder_that_is_not_there_stops_before_the_key_is_stored(self):
+        with self.assertRaises(OSError):
+            self.run_it("create", self.d / "nowhere" / "cert.pem")
+        self.assertFalse((self.d / "item").exists())
+
+    def test_a_lost_certificate_is_not_made_again(self):
+        self.run_it("create", self.cert)
+        self.cert.unlink()
+        with self.assertRaisesRegex(rs.SignError, "put the certificate back"):
+            self.run_it("create", self.cert)
+        self.assertFalse(self.cert.exists())
+
+    def test_another_certificate_of_the_same_key_is_refused_once_the_first_is_named(self):
+        self.run_it("create", self.cert)
+        rs.PIN.write_text(hashlib.sha256(rs.certificate(self.cert)[0]).hexdigest() + "\n", encoding="ascii")
+        source, other = self.d / "in.apk", self.d / "other.pem"
+        source.write_bytes(apk())
+        other.write_bytes(rs.run(["openssl", "req", "-new", "-x509", "-days", "9", "-subj", "/CN=Azlin", "-key", "KEY"], secret=rs.load_key()))
+        self.run_it("sign", self.cert, source, self.d / "out.apk")
+        with self.assertRaisesRegex(rs.SignError, "refuse the update"):
+            self.run_it("sign", other, source, self.d / "other.apk")
+        self.assertFalse((self.d / "other.apk").exists())
 
 
 if __name__ == "__main__":
