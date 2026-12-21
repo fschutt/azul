@@ -42,7 +42,7 @@ Both handle UTF-8 BOM stripping, `<?xml?>` / `<!DOCTYPE>`, void elements (`<br>`
 `Xml::from_str` consumes a string and returns an `Xml` whose `root` is the document's child list. The parser tolerates multiple root nodes so you can paste a fragment without an enclosing element.
 
 ```rust,no_run
-use azul::xml::{Xml, XmlNodeChild};
+use azul::{dom::XmlNodeChild, xml::Xml};
 
 let src = r#"
     <article id="p1" class="post">
@@ -55,7 +55,7 @@ let doc = Xml::from_str(src.into()).into_result().unwrap();
 assert_eq!(doc.root.as_ref().len(), 1);
 match &doc.root.as_ref()[0] {
     XmlNodeChild::Element(node) => {
-        assert_eq!(node.node_type.as_str(), "article");
+        assert_eq!(node.node_type.inner.as_str(), "article");
         assert_eq!(node.children.as_ref().len(), 2); // <h1>, <p>
     }
     _ => unreachable!(),
@@ -65,12 +65,12 @@ match &doc.root.as_ref()[0] {
 `XmlNode` carries the tag name (`node_type`), an attribute map (`StringPairVec`), and an ordered list of `XmlNodeChild`. A child is either another `Element` or a `Text` leaf. The parser decodes the standard XML entities (`&lt;`, `&gt;`, `&amp;`, `&apos;`, `&quot;`, `&nbsp;`, plus numeric and hex character references) on the way in. You read decoded UTF-8 strings.
 
 ```rust,no_run
-use azul::xml::{Xml, XmlNodeChild};
+use azul::{dom::XmlNodeChild, xml::Xml};
 
 let xml = "<a href=\"/foo?x=1&amp;y=2\">link</a>";
 let doc = Xml::from_str(xml.into()).into_result().unwrap();
 if let XmlNodeChild::Element(a) = &doc.root.as_ref()[0] {
-    let href = a.attributes.as_ref().iter()
+    let href = a.attributes.inner.as_ref().iter()
         .find(|p| p.key.as_str() == "href")
         .map(|p| p.value.as_str())
         .unwrap();
@@ -106,7 +106,7 @@ The tokenizer is strict XML, but the tree-builder layer adds enough HTML5 lenien
 Parse errors carry line and column positions. The top-level enum is `XmlError`. It wraps tokenizer errors, structural errors (`MalformedHierarchy`, `UnexpectedCloseTag`, `NoRootNode`), and a few resource-limit variants (`NodesLimitReached`, `AttributesLimitReached`).
 
 ```rust,no_run
-use azul::xml::{Xml, XmlError};
+use azul::{error::XmlError, xml::Xml};
 
 let bad = "<a><b></a>"; // mismatched close
 match Xml::from_str(bad.into()).into_result() {
