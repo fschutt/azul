@@ -58,6 +58,8 @@ and you publish a manifest at that URL:
     "signature": "untrusted comment: …\nRUThI3d5…\ntrusted comment: …\n…\n",
     "signing_key_statement": "azul-signing-key-v1|pubkey=RWThI3d5…|expires=1818627834|generation=1",
     "signing_key_statement_sig": "untrusted comment: …\n…\n",
+    "release_statement": "azul-release-v1|app=myapp|version=2.0.0|platform=linux-x86_64|sha256=49dba348…|released=1787054400|min_generation=1",
+    "release_statement_sig": "untrusted comment: …\n…\n",
     "release_date": "2026-08-18T12:00:00Z",
     "slow": { "10": "…", "50": "…" }
   }
@@ -117,17 +119,19 @@ The updater then maps a release onto a `ReleaseInfo`:
   provides one, and otherwise from a sibling `myapp.bin.sha256` or
   `SHA256SUMS` asset, matched by filename.
 * The **signature chain** rides as sibling assets:
-  `myapp.bin.minisig`, `signing-key-statement.txt` and
-  `signing-key-statement.txt.minisig`. Upload the files
-  `scripts/sign-release.sh` produced alongside the artifact and the chain
-  verifies exactly as it does from a manifest.
+  `myapp.bin.minisig`, `signing-key-statement.txt`,
+  `signing-key-statement.txt.minisig`, `myapp.bin.release-statement.txt` and
+  `myapp.bin.release-statement.txt.minisig`. Upload the files
+  `scripts/sign-release.sh release --sidecars DIR` wrote alongside the artifact
+  and the chain verifies exactly as it does from a manifest.
 
 Draft and pre-release entries are skipped. An unauthenticated client makes
 one or two API calls per check, well inside GitHub's rate limit for a
 per-user application.
 
 A GitHub release with no signature assets is *unsigned*: fine if your app
-does not pin a `root_public_key`, and a hard refusal if it does. That is the
+sets `updates.allow_unsigned = true` and pins no `root_public_key`, and a hard
+refusal otherwise. That is the
 intended behaviour — an app that has been told to require signatures should
 not quietly accept a release that has none.
 
@@ -197,20 +201,27 @@ can. That is the whole point: an attacker who controls your download server
 and your manifest still cannot make a client install anything, because they
 cannot produce a statement the root key signed.
 
-Leaving `root_public_key` empty disables the chain and leaves only the
+Leaving `root_public_key` empty turns updates off, unless you also set
+`updates.allow_unsigned = true`. That disables the chain and leaves only the
 `digest` pin, which protects against corruption and a swapped file but not
 against someone who can rewrite the manifest.
 
 ## Signing a release
 
 ```bash
-# First run: mint the two key pairs, then STOP so you can put the root
-# secret key somewhere safe before it has ever signed anything.
-scripts/sign-release.sh --keys ./release-keys
+# Once: mint the root key pair on an offline machine, then the signing key
+# pair on the build machine. The keys folder must be ignored by git.
+scripts/sign-release.sh init-root --keys ./release-keys
+scripts/sign-release.sh init-signing --keys ./release-keys
+
+# About once a year, offline: the root key signs the statement that names
+# the signing key (carry signing.pub over; bring root.pub and the two statement files back).
+scripts/sign-release.sh statement --keys ./release-keys --generation 1
 
 # Then, per release:
-scripts/sign-release.sh \
+scripts/sign-release.sh release \
     --keys ./release-keys \
+    --app myapp \
     --artifact ./target/release/myapp \
     --version 2.0.0 \
     --url https://downloads.example.com/myapp-2.0.0.bin \
@@ -245,7 +256,7 @@ The same check runs standalone:
 
 ```bash
 cargo run -p azul-layout --features updater --example verify_update_manifest -- \
-    manifest.json ./myapp-2.0.0.bin RWQ…rootpubkey
+    manifest.json ./myapp-2.0.0.bin RWQ…rootpubkey --app myapp
 ```
 
 It prints the resolved signing key, the generation, when the statement
@@ -263,7 +274,8 @@ cargo run -p azul-layout --features updater --example verify_update_manifest -- 
 
 Serve the manifest and the artifact from a directory and point a drill at
 them. This exercises exactly what a client does — check, changelog fetch,
-resumable download, digest, signature chain:
+resumable download, digest, signature chain. The drill is the app
+`telemetry-demo`, so sign its release with `--app telemetry-demo`:
 
 ```bash
 cd release-dir && python3 -m http.server 8731 &
@@ -278,8 +290,10 @@ cargo run -p azul-layout --features updater,telemetry \
 ```text
 update: install=UserWritable effective_mode=SelfUpdate
 update: 1.0.0 -> 2.0.0 available (manual mode)
-update: staged AND VERIFIED …/staging/myapp-2.0.0.bin (4096 bytes, cached=false)
-        — signature chain OK, key generation now 1
+update: [dialog] user consents to install
+update: downloaded and verified …/staging/myapp-2.0.0.bin (4096 bytes this call,
+        …, signature chain OK)
+update: APPLIED - …/installed-app.bin is now 4096 bytes (was 18: the old binary)
 ```
 
 The same drill takes a GitHub repository, which is the quickest way to see
@@ -293,7 +307,9 @@ cargo run -p azul-layout --features updater,telemetry \
 
 ```text
 update: 0.1.0 -> 15.2.0 available (manual mode)
-update: downloaded …/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz (2265718 bytes)
+update: [dialog] user consents to install
+update: downloaded and verified …/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz
+        (2265718 bytes this call, …, UNSIGNED, digest only)
 ```
 
 Then break it on purpose, which is the half worth running:
