@@ -1219,6 +1219,17 @@ fn content_row(s: &DriveState, app: &RefAny, entry: &Entry) -> Dom {
     interactive(s, app, entry, row)
 }
 
+/// "3 items" in the window's language: a folder's Size cell.
+fn items_text(count: usize) -> String {
+    t_args(
+        "azdrive-status-items",
+        &[
+            ("count", Arg::from(count)),
+            ("n", Arg::from(azul_appkit::l10n::grouped(count as u64))),
+        ],
+    )
+}
+
 /// What the Size column says: a file's size once its stat is in, a folder's item count once it
 /// is counted (one `read_dir`, no stat per item), else nothing yet.
 pub(crate) fn size_text(s: &DriveState, entry: &Entry) -> String {
@@ -1226,7 +1237,7 @@ pub(crate) fn size_text(s: &DriveState, entry: &Entry) -> String {
         return s
             .counts
             .get(&entry.key)
-            .map(|n| browse::counted(*n, "item", "items"))
+            .map(|n| items_text(*n))
             .unwrap_or_default();
     }
     model::cell_text(entry, Column::Size, s.settings.show_extensions, s.outside.now())
@@ -2089,3 +2100,7 @@ extern "C" fn on_grid_event(
         }
     })
 }
+
+#[cfg(test)]
+#[path = "ui_view_test.rs"]
+mod ui_view_test;
