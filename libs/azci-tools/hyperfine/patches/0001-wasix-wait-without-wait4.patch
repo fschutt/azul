@@ -1,3 +1,17 @@
+diff --git a/src/benchmark/executor.rs b/src/benchmark/executor.rs
+index 23d239b..f988b3c 100644
+--- a/src/benchmark/executor.rs
++++ b/src/benchmark/executor.rs
+@@ -369,6 +369,9 @@ impl Executor for MockExecutor {
+             ExitStatus::from_raw(0)
+         };
+ 
++        #[cfg(not(any(unix, windows)))]
++        let exit_status = ExitStatus::default();
++
+         Ok(Measurement {
+             time_wall_clock: Self::extract_time(command.get_command_line()),
+             time_cpu: Time::zero(),
 diff --git a/src/timer/unix_timer.rs b/src/timer/unix_timer.rs
 index 63591ee..6dc39f0 100644
 --- a/src/timer/unix_timer.rs

@@ -3151,46 +3151,11 @@
       "patches": [
         {
           "file": "libs/azci-tools/hyperfine/patches/0001-wasix-wait-without-wait4.patch",
-          "sha384": "edc70090f7581b0d52af0e8aa08115f831fd8cdb58f3cee98d264acf8c27adf0253cd578fc9e6640faa3ad107b22ad27",
+          "sha384": "0a2129d6a59c03134b7b774fb2e03fd0e02375ebf2c8a61b8541dcc2f38374b7f396ac338b60e3981e7941acc7ee6bb8",
           "upstream": "",
-          "why": "hyperfine waits for its child with libc::wait4 and reads the resource usage from it; wasix-libc has no wait4, and the unix timer imports std::os::unix::process::ExitStatusExt. On wasi the timer waits with Child::wait and reports no CPU times and no peak memory (wall-clock time and exit codes are measured)."
+          "why": "hyperfine waits for its child with libc::wait4 and reads the resource usage from it; wasix-libc has no wait4, and the unix timer imports std::os::unix::process::ExitStatusExt, and the dry-run executor builds its exit status with it. On wasi the timer waits with Child::wait and reports no CPU times and no peak memory (wall-clock time and exit codes are measured)."
         }
       ]
-    },
-    {
-      "name": "wasix-just",
-      "version": "1.59.0",
-      "license": {
-        "spdx": "CC0-1.0",
-        "files": "the licence files of the tag",
-        "sha256": {
-          "LICENSE": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
-        }
-      },
-      "needed_by": "repositories whose CI steps are justfile recipes: just in the engine runs them (1.60.0 is too young for the cooldown)",
-      "get": "build",
-      "base": {
-        "repo": "https://github.com/casey/just",
-        "ref": "1.59.0",
-        "commit": "2638e9c0941edb1f409da7426fa7842887656973"
-      },
-      "cargo": {
-        "args": [
-          "--bin",
-          "just"
-        ],
-        "bin": "just",
-        "rustflags": [
-          "-C",
-          "link-arg=-lc"
-        ]
-      },
-      "smoke": {
-        "args": [
-          "--version"
-        ],
-        "expect": "just 1.59.0"
-      }
     },
     {
       "name": "wasix-tokei",
