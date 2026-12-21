@@ -1,0 +1,1547 @@
+[
+ {
+  "name": "azworkspace_desktop_caret",
+  "description": "The fields of the workspace while a person types: the caret stands behind the last character in the server's address of the first setup, in a domain and in a key that shows bullets, also while the page is laid out again. The animations are on, as on a screen.",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "set_system_animations",
+    "on": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "azworkspace_scene",
+    "name": "onboarding-5"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "selector": "#workspace-server-host"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "vps1.eu"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 400,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 0
+   },
+   {
+    "op": "text_input",
+    "text": "v"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 1,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "p"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 2,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 3,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "1"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 4,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "."
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 5,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "e"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "u"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 7,
+    "moved": "right"
+   },
+   {
+    "op": "print",
+    "text": "SHOT The host of a server, the caret behind it"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Left"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Left"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "left"
+   },
+   {
+    "op": "key_down",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 7,
+    "moved": "right"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "left"
+   },
+   {
+    "op": "click",
+    "selector": "#workspace-server-name"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "Mail 1"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 400,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 0
+   },
+   {
+    "op": "text_input",
+    "text": "M"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 1,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "a"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 2,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "i"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 3,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "l"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 4,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 5,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "1"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "right"
+   },
+   {
+    "op": "key_down",
+    "key": "Left"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Left"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 5,
+    "moved": "left"
+   },
+   {
+    "op": "key_down",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "right"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 5,
+    "moved": "left"
+   },
+   {
+    "op": "azworkspace_scene",
+    "name": "empty-domains"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "selector": "#workspace-domain-input"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "azul.rs"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 400,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 0
+   },
+   {
+    "op": "text_input",
+    "text": "a"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 1,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "z"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 2,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "u"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 3,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "l"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 4,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "."
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 5,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "r"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 7,
+    "moved": "right"
+   },
+   {
+    "op": "print",
+    "text": "SHOT A domain, the caret behind it"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Left"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Left"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "left"
+   },
+   {
+    "op": "key_down",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 7,
+    "moved": "right"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "left"
+   },
+   {
+    "op": "azworkspace_scene",
+    "name": "names-cloudflare"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "selector": "#workspace-cf-token"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "aB3dX"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 400,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "a",
+    "modifiers": {
+     "primary": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 0
+   },
+   {
+    "op": "text_input",
+    "text": "a"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 3,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "B"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 6,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "3"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 9,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "d"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 12,
+    "moved": "right"
+   },
+   {
+    "op": "text_input",
+    "text": "X"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "relayout"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 15,
+    "moved": "right"
+   },
+   {
+    "op": "print",
+    "text": "SHOT A key as bullets, the caret behind the last"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Left"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Left"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 12,
+    "moved": "left"
+   },
+   {
+    "op": "key_down",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "End"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 15,
+    "moved": "right"
+   },
+   {
+    "op": "key_down",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_up",
+    "key": "Backspace"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 180
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_caret",
+    "byte": 12,
+    "moved": "left"
+   }
+  ]
+ }
+]

@@ -24984,7 +24984,7 @@ impl LayoutWindow {
     }
 
     /// Inline layout + absolute CONTENT-box origin of `block`.
-    fn block_inline_geometry(
+    pub(crate) fn block_inline_geometry(
         &self,
         block: TextBlock,
     ) -> Option<(Arc<UnifiedLayout>, LogicalPosition)> {

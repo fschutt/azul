@@ -251,7 +251,6 @@ fn the_kept_list_has_the_caret_where_the_text_has_it() {
     });
     azul_core::task::reset_test_clock();
     assert!((painted - target).abs() > 0.5, "premise: the caret is on its way");
-    if let Some(kept) = kept {
-        assert!((kept - target).abs() < 0.5, "kept at {kept}, the text has it at {target}");
-    }
+    let kept = kept.expect("the solver keeps the list of the window's DOM");
+    assert!((kept - target).abs() < 0.5, "kept at {kept}, the text has it at {target}");
 }

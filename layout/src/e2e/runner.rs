@@ -8847,6 +8847,12 @@ mod accessible_name_target_tests;
 #[path = "screenshot_name_tests.rs"]
 mod screenshot_name_tests;
 
+// ==== The caret of a text field ====
+// `assert_caret`: what it holds and what it refuses.
+#[cfg(test)]
+#[path = "assert_caret_tests.rs"]
+mod assert_caret_tests;
+
 // ==== The on-screen keyboard over the debug server ====
 // `set_keyboard_inset` and `assert_above_keyboard`: the focused field is scrolled above a keyboard the scenario puts up. A child of
 // this module: the tests read the scroll offset the finished `Runner` holds.

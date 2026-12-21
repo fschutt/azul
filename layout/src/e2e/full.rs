@@ -8760,7 +8760,7 @@ impl AssertionResult {
 /// | `assert_app_state`   | `path`, `expected`                           |
 /// | `assert_scroll`      | `selector`, `x?`, `y?`, `tolerance?`         |
 /// | `assert_above_keyboard` | `selector?` (the focused node), `tolerance?` |
-/// | `assert_caret`       | `byte?`, `moved?` (`right`, `left`, `up`, `down`, `same`), `tolerance?` (1.0) |
+/// | `assert_caret`       | `byte?`, `moved?` (`right`, `left`, `up`, `down`, `same`), `at_end?`, `tolerance?` (1.0) |
 /// | `assert_screenshot`  | `reference`, `threshold?`, `max_diff_ratio?`, `save_actual?` |
 /// | `assert_file`        | `path` (`data:<path>`), `contains?`, `min_bytes?`, `absent?` |
 /// | `assert_state_machines_idle` | `damage?`                            |
@@ -10223,11 +10223,71 @@ fn eval_assert_above_keyboard(
     }
 }
 
+/// The failure of `assert_caret`'s `at_end`: a character of the caret's own text that ends behind the
+/// caret, or none at all on its line. From the characters as they are laid out and painted, not from the
+/// function that places the caret. A character, not a glyph: the dots of an "\u{e4}" can be a glyph of
+/// their own, whose pen stands at the end of the letter.
+#[cfg(feature = "std")]
+fn character_at_or_behind_the_caret(
+    window: &azul_layout::window::LayoutWindow,
+    dom_id: azul_core::dom::DomId,
+    painted: &azul_core::geom::LogicalRect,
+    tolerance: f32,
+) -> Option<AssertionResult> {
+    use azul_layout::solver3::display_list::DisplayListItem;
+
+    let block = window.text_edit_manager.get_editing_block()?;
+    let result = window.layout_results.get(&dom_id)?;
+    let line = painted.origin.y..painted.origin.y + painted.size.height;
+    // The pens of the caret's block: a field also holds arrows and a clear button.
+    let last_pen = result
+        .display_list
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayListItem::Text { glyphs, source_node_index: Some(source), .. }
+                if result.layout_tree.text_block_at(dom_id, *source) == Some(block) =>
+            {
+                Some(glyphs)
+            }
+            _ => None,
+        })
+        .flat_map(|glyphs| glyphs.iter().map(|glyph| glyph.point))
+        .filter(|pen| line.contains(&pen.y))
+        .map(|pen| pen.x)
+        .reduce(f32::max);
+    let Some(last_pen) = last_pen else {
+        return Some(AssertionResult::fail("assert_caret: no character is painted on its line"));
+    };
+    let last_end = window.block_inline_geometry(block).and_then(|(layout, origin)| {
+        layout
+            .items
+            .iter()
+            .filter_map(|item| item.item.as_cluster().map(|cluster| (item, cluster)))
+            .filter(|(item, _)| {
+                let top = origin.y + item.position.y;
+                line.contains(&(top + item.item.bounds().height / 2.0))
+            })
+            .map(|(item, cluster)| origin.x + item.position.x + cluster.advance)
+            .reduce(f32::max)
+    });
+    let last_end = last_end.unwrap_or(f32::MAX);
+    if last_pen <= painted.origin.x + tolerance && (last_end - painted.origin.x).abs() <= tolerance {
+        return None;
+    }
+    Some(AssertionResult::fail_with(
+        "assert_caret: the caret does not stand at the end of the last character of its line",
+        format!("the caret at x {last_end:.1}, the last glyph from x {last_pen:.1} on"),
+        format!("the caret at x {:.1}", painted.origin.x),
+    ))
+}
+
 /// `assert_caret`: the caret of the editing session is PAINTED where the text says it stands, is at
 /// rest (no glide in flight) and is inside the focused field.
 ///
 /// `byte`: the caret's place in the text of its block, in UTF-8 bytes. `moved`: which way the painted
-/// caret went since the last `assert_caret` of the scenario. `tolerance` in px (1.0).
+/// caret went since the last `assert_caret` of the scenario. `at_end`: it stands at the end of the last
+/// character of its line ([`character_at_or_behind_the_caret`]). `tolerance` in px (1.0).
 #[cfg(feature = "std")]
 fn eval_assert_caret(
     params: &serde_json::Value,
@@ -10235,7 +10295,7 @@ fn eval_assert_caret(
 ) -> AssertionResult {
     use azul_layout::solver3::display_list::DisplayListItem;
 
-    if let Some(bad) = reject_unknown_params("assert_caret", params, &["byte", "moved", "tolerance"]) {
+    if let Some(bad) = reject_unknown_params("assert_caret", params, &["byte", "moved", "at_end", "tolerance"]) {
         return bad;
     }
     #[allow(clippy::cast_possible_truncation)] // a tolerance in px
@@ -10243,22 +10303,39 @@ fn eval_assert_caret(
         .get("tolerance")
         .and_then(serde_json::Value::as_f64)
         .unwrap_or(1.0) as f32;
+    let wanted_byte = match params.get("byte").map(serde_json::Value::as_u64) {
+        Some(None) => return AssertionResult::fail("assert_caret: 'byte' is a whole number from 0"),
+        Some(byte) => byte,
+        None => None,
+    };
+    let at_end = match params.get("at_end").map(serde_json::Value::as_bool) {
+        Some(None) => return AssertionResult::fail("assert_caret: 'at_end' is true or false"),
+        Some(at_end) => at_end == Some(true),
+        None => false,
+    };
     let window = callback_info.get_layout_window();
-    let (Some(expected), Some(dom_id)) = (
-        window.get_focused_cursor_rect(),
-        window.text_edit_manager.get_editing_dom_id(),
-    ) else {
+    let Some(dom_id) = window.text_edit_manager.get_editing_dom_id() else {
         return AssertionResult::fail("assert_caret: nothing is being edited (focus a field first)");
     };
-    let painted = window.layout_results.get(&dom_id).and_then(|result| {
-        result.display_list.items.iter().rev().find_map(|item| match item {
-            DisplayListItem::CursorRect { bounds, .. } => Some(bounds.0),
-            _ => None,
-        })
+    let Some(expected) = window.get_focused_cursor_rect() else {
+        return AssertionResult::fail("assert_caret: the text has no place for its caret");
+    };
+    let items = window
+        .layout_results
+        .get(&dom_id)
+        .map_or(&[][..], |result| result.display_list.items.as_slice());
+    let painted = items.iter().rev().find_map(|item| match item {
+        DisplayListItem::CursorRect { bounds, color } => Some((bounds.0, color.a)),
+        _ => None,
     });
-    let Some(painted) = painted else {
+    let Some((painted, alpha)) = painted else {
         return AssertionResult::fail("assert_caret: no caret is painted");
     };
+    if alpha == 0 && window.text_edit_manager.should_draw_cursor() {
+        return AssertionResult::fail(
+            "assert_caret: the caret is painted see-through while the blink shows it",
+        );
+    }
     let before = scratch(callback_info)
         .last_caret
         .replace((painted.origin.x, painted.origin.y));
@@ -10284,7 +10361,7 @@ fn eval_assert_caret(
         );
     }
     let byte = window.focused_caret_byte_offset();
-    if let Some(wanted) = params.get("byte").and_then(serde_json::Value::as_u64) {
+    if let Some(wanted) = wanted_byte {
         if byte.map(|b| b as u64) != Some(wanted) {
             return AssertionResult::fail_with(
                 "assert_caret: the caret stands at another place in the text",
@@ -10316,6 +10393,11 @@ fn eval_assert_caret(
                 format!("moved {way}"),
                 format!("dx {dx:.1}, dy {dy:.1}"),
             );
+        }
+    }
+    if at_end {
+        if let Some(wrong) = character_at_or_behind_the_caret(window, dom_id, &painted, tolerance) {
+            return wrong;
         }
     }
     // What the user sees: the caret inside the field, not scrolled out of it.
@@ -10799,6 +10881,12 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       `selector` (else the focused node), with the scroll offsets over it, is not below the \
       keyboard's top edge, within `tolerance` px (default 0.5). Fails while no keyboard is up: \
       put one up with `set_keyboard_inset` first"),
+    ("assert_caret", "byte?, moved?, at_end?, tolerance?",
+     "the caret of the field that is edited is painted where the text has it (within `tolerance` px, \
+      default 1), is at rest and inside the field. `byte` (a whole number) is its place in the text \
+      of its block in UTF-8 bytes; `moved` (`right`, `left`, `up`, `down` or `same`) the way it went \
+      since the last `assert_caret`; with `at_end` true it stands at the end of the last character \
+      of its line (left-to-right text), as the characters are laid out and painted. Fails while nothing is edited"),
     ("assert_shared", "title?, file?, files?, mime?, text?, open_with?, count?",
      "what `CallbackInfo::share` handed the system (headless recording, no sheet is shown): \
       every given param must hold for one recorded share. `title` the sheet's title, `file` a \
