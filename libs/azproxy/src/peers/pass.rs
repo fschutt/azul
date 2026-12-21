@@ -245,7 +245,8 @@ fn refusal_of(reply: &str) -> Option<Refused> {
     Some(Refused { status, text: words.to_string(), retry_after: retry.parse().ok(), again: again == "1" })
 }
 
-/// One try to have `peer` run the request. The answer goes to `writer` as it comes. The second value of an error says that the link had
+/// One try to have `peer` run the request, which [`Peer::sent`] has counted: it is counted off here ([`Peer::ended`]), and by the caller for
+/// [`Stopped::NoLink`] and [`Stopped::Broken`]. The answer goes to `writer` as it comes. The second value of an error says that the link had
 /// waited in the pool and may have ended with the server that was there before: a new one is worth a try.
 #[allow(clippy::too_many_arguments)]
 fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: Option<u64>, request: &Request, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, bool)> {
@@ -253,6 +254,7 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: O
     let offer = framing != Framing::None || !is_safe(&request.method);
     let text = question(app, version, request, visit, offer);
     if text.len() > MOST_QUESTION {
+        peer.ended(app, None);
         return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true }), false));
     }
     let mut lease = peer.lease(hub.key(), fresh).map_err(|error| (Stopped::NoLink(error.to_string()), false))?;
@@ -267,9 +269,12 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: O
         let reply = lease.channel().and_then(|channel| channel.receive(Instant::now() + GO_TIME)).map_err(|_| (Stopped::Broken { ran: false }, reused))?;
         let word = String::from_utf8_lossy(&reply.1).to_string();
         if let Some(refused) = refusal_of(&word) {
-            if let Ok((Kind::End, load)) = lease.channel().and_then(|channel| channel.receive(Instant::now() + GO_TIME)) {
-                peer.ended(app, std::str::from_utf8(&load).ok());
-                lease.done();
+            match lease.channel().and_then(|channel| channel.receive(Instant::now() + GO_TIME)) {
+                Ok((Kind::End, load)) => {
+                    peer.ended(app, std::str::from_utf8(&load).ok());
+                    lease.done();
+                }
+                _ => peer.ended(app, None),
             }
             return Err((Stopped::Refused(refused), false));
         }
@@ -307,15 +312,16 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: O
             Ok(_) | Err(_) => break false,
         }
     };
+    // Nothing reached the visitor yet, so a request that only reads can be asked again.
+    let nothing_came = !whole && refused.is_none() && bytes == 0 && !visitor_gone;
     if whole {
         lease.done();
-    } else {
+    } else if !nothing_came {
         peer.ended(app, None);
     }
     match refused {
         Some(refused) => Err((Stopped::Refused(refused), false)),
-        // Nothing reached the visitor yet, so a request that only reads can be asked again.
-        None if !whole && bytes == 0 && !visitor_gone => Err((Stopped::Broken { ran: true }, false)),
+        None if nothing_came => Err((Stopped::Broken { ran: true }, false)),
         None => Ok(Relayed { status: status.unwrap_or(200), bytes, refused: false, body_read: true, whole }),
     }
 }
