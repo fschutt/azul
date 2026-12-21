@@ -1,6 +1,6 @@
 --- a/eval.c
 +++ b/eval.c
-@@ -58,6 +58,16 @@
+@@ -58,6 +58,18 @@
  {
    int our_indirection_level;
    COMMAND * volatile current_command;
@@ -11,24 +11,51 @@
 +     bytes, which did happen: the next longjmp () (a `return') ended the
 +     shell with 79.  Bytes that never change prevent that. */
 +  volatile char same[64];
++  int fill;
 +
-+  memset ((char *)same, 's', sizeof (same));
++  for (fill = 0; fill < sizeof (same); fill++)
++    same[fill] = 's';
 +#endif
  
    USE_VAR(current_command);
  
+@@ -189,6 +201,10 @@
+ 	EOF_Reached = EOF;
+     }
+   indirection_level--;
++#if defined (__wasm__)
++  if (same[0] != 's')	/* read here, so the bytes live to the end */
++    return (EXECUTION_FAILURE);
++#endif
+   return (last_command_exit_value);
+ }
+ 
 --- a/shell.c
 +++ b/shell.c
-@@ -1431,7 +1431,12 @@
+@@ -1431,6 +1431,13 @@
  )
  {
    int code;
 +#if defined (__wasm__)
 +  volatile char same[64];	/* as in reader_loop (), eval.c */
- 
-+  memset ((char *)same, 's', sizeof (same));
-+#endif
++  int fill;
 +
++  for (fill = 0; fill < sizeof (same); fill++)
++    same[fill] = 's';
++#endif
+ 
    code = setjmp_nosigs (top_level);
  
-   if (code != NOT_JUMPED)
+@@ -1453,7 +1460,12 @@
+ 	  command_error ("run_one_command", CMDERR_BADJUMP, code, 0);
+ 	}
+     }
++#if defined (__wasm__)
++   code = parse_and_execute (savestring (command), "-c", SEVAL_NOHIST|SEVAL_RESETLINE);
++   return (same[0] == 's' ? code : EXECUTION_FAILURE);
++#else
+    return (parse_and_execute (savestring (command), "-c", SEVAL_NOHIST|SEVAL_RESETLINE));
++#endif
+ }
+ #endif /* ONESHOT */
+ 
