@@ -179,9 +179,9 @@ fn an_archive_the_disk_does_not_give_is_not_written_over() {
     assert_eq!((found.key, found.loaded, found.damaged), (own, None, None));
 }
 
-/// A clip as the archive writes it: other chunks before the sound, a sound that is cut short, no sound at all.
+/// A clip that was begun and never heard anything.
 #[test]
-fn a_clip_in_an_archive_that_was_cut_does_not_take_the_strokes_with_it() {
+fn an_empty_clip_comes_back_beside_the_strokes() {
     let root = scratch_folder("session-io-clip", &[]);
     let data = scratch_folder("session-io-clip-data", &[]);
     let mut s = app(&root, &data);
