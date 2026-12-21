@@ -11,7 +11,7 @@ export CXXFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
 CC=wasixcc CXX=wasix++ AR=wasixar RANLIB=wasixranlib ./configure --host=wasm32-wasmer-wasi --build="$(sh build-aux/config.guess)" \
   --prefix=/re2c --disable-docs --disable-lexers --disable-libs > configure.log 2>&1 \
   || { tail -n 30 configure.log >&2; echo "re2c-wasix: configure failed" >&2; exit 3; }
-make -k -j"${AZCI_JOBS:-2}" re2c > make.log 2>&1 || true
+make -k -j"${AZCI_JOBS:-2}" > make.log 2>&1 || true
 mkdir -p "$AZCI_STAGE/bin"
 if [ -f re2c ] && [ "$(head -c 4 re2c | od -An -tx1 | tr -d ' \n')" = 0061736d ]; then
   cp re2c "$AZCI_STAGE/bin/re2c"; chmod 0755 "$AZCI_STAGE/bin/re2c"

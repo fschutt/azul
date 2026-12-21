@@ -7,7 +7,7 @@ export WASIXCC_WASM_EXCEPTIONS=no
 export WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
 CC=wasixcc AR=wasixar RANLIB=wasixranlib ./configure --host=wasm32-wasmer-wasi --build="$(sh config/config.guess 2>/dev/null || echo x86_64-pc-linux-gnu)" \
-  --prefix=/nasm > configure.log 2>&1 \
+  --prefix=/nasm CPPFLAGS=-DPATHSTYLE=1 > configure.log 2>&1 \
   || { tail -n 30 configure.log >&2; echo "nasm-wasix: configure failed" >&2; exit 3; }
 make -k -j"${AZCI_JOBS:-2}" nasm ndisasm > make.log 2>&1 || true
 mkdir -p "$AZCI_STAGE/bin"; miss=""
