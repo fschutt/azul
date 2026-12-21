@@ -9,8 +9,9 @@
 //! `CallbackInfo::post_notification` queues requests; [`dispatch_queued_requests`] and
 //! [`pump_notifications`] submit on the main thread, drain OS callbacks into live
 //! handlers or `AppConfig::notification_handler` via [`invoke_deliveries`], and defer via
-//! [`defer_deliveries`] when no window exists. `deliver_at` uses native scheduling on Apple
-//! and WinRT toast, and `ScheduledNotifications` + the deadline wakeup thread elsewhere.
+//! [`defer_deliveries`] when no window exists. `deliver_at` uses native scheduling on Apple,
+//! WinRT toast and Android (`AlarmManager`), and `ScheduledNotifications` + the deadline wakeup
+//! thread elsewhere.
 //! Unavailable backends report their reason via `PlatformCapability::notifications()` and
 //! convert posts into `Failed` events.
 
@@ -42,6 +43,31 @@ pub(super) fn queue_notification_event(event: NotificationEvent) -> bool {
 pub(super) fn push_async_result(capability: Capability, state: PermissionState) {
     if let Some(services) = process_app::services() {
         services.permission.push((capability, state));
+    }
+}
+
+/// How well the system keeps the delivery time of a notification while the app is closed
+/// (Android; the other systems' answer follows from their backend).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsAlarms {
+    /// Not at all: the process holds it.
+    None,
+    /// It may be some minutes late.
+    Inexact,
+    /// To the minute.
+    Exact,
+}
+
+/// Android's `AlarmManager` as this APK may use it; [`OsAlarms::None`] on every other system.
+#[must_use]
+pub fn os_alarms() -> OsAlarms {
+    #[cfg(all(target_os = "android", feature = "jni"))]
+    {
+        android::alarms()
+    }
+    #[cfg(not(all(target_os = "android", feature = "jni")))]
+    {
+        OsAlarms::None
     }
 }
 
@@ -235,7 +261,7 @@ impl Backend {
             #[cfg(target_os = "windows")]
             Backend::Windows(n) => n.can_schedule(),
             #[cfg(all(target_os = "android", feature = "jni"))]
-            Backend::Android(_) => false,
+            Backend::Android(n) => n.can_schedule(),
             #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
             Backend::Linux(_) => false,
         }

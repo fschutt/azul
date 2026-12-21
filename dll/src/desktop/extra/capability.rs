@@ -8,6 +8,8 @@
 
 use azul_css::AzString;
 
+use crate::desktop::notifications::OsAlarms;
+
 /// Result of a platform capability probe reporting availability, backing backend, and a human-readable reason when unavailable (or a note when device presence is confirmed).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -25,12 +27,25 @@ pub struct PlatformCapability {
 
 /// Derives [`PlatformCapability::scheduled_notifications`] for `os` from its notification capability.
 ///
-/// Only `UNUserNotificationCenter` (macOS, iOS) and WinRT toasts (Windows, excluding the
-/// `Shell_NotifyIconW` balloon fallback) persist delivery times across app exit; other backends
-/// deliver scheduled notifications only while the process stays running.
-fn scheduling_of(os: &str, notifications: PlatformCapability) -> PlatformCapability {
+/// `UNUserNotificationCenter` (macOS, iOS), WinRT toasts (Windows, excluding the
+/// `Shell_NotifyIconW` balloon fallback) and Android's `AlarmManager` (`alarms`) persist delivery
+/// times across app exit; other backends deliver scheduled notifications only while the process
+/// stays running.
+fn scheduling_of(os: &str, notifications: PlatformCapability, alarms: OsAlarms) -> PlatformCapability {
     if !notifications.available {
         return notifications;
+    }
+    match alarms {
+        OsAlarms::None => {}
+        OsAlarms::Exact => return cap(true, "AlarmManager (AzulAlarms.java)", ""),
+        OsAlarms::Inexact => {
+            return cap(
+                true,
+                "AlarmManager (AzulAlarms.java)",
+                "some minutes late at worst: exact alarms are not allowed for this app \
+                 (Settings > Apps > Alarms & reminders)",
+            )
+        }
     }
     let schedules = match os {
         "macos" | "ios" => true,
@@ -48,6 +63,62 @@ fn scheduling_of(os: &str, notifications: PlatformCapability) -> PlatformCapabil
             notifications.backend.as_str()
         )),
         backend: notifications.backend,
+    }
+}
+
+/// [`PlatformCapability::screen_capture`] on `os`, one row per backend of `extra/screencap`;
+/// `have_sck`: this Mac has `ScreenCaptureKit`.
+fn screen_capture_of(os: &str, have_sck: impl Fn() -> bool) -> PlatformCapability {
+    match os {
+        "linux" => cap(
+            true,
+            "xdg-desktop-portal + PipeWire",
+            "the portal permission dialog is shown at open()",
+        ),
+        "macos" if have_sck() => cap(
+            true,
+            "ScreenCaptureKit",
+            "needs the Screen-Recording TCC grant (System Settings → Privacy & Security)",
+        ),
+        "macos" => cap(
+            false,
+            "ScreenCaptureKit",
+            "needs macOS 12.3+ (framework not present)",
+        ),
+        "windows" => cap(
+            true,
+            "DXGI Desktop Duplication",
+            "the display is confirmed at open()",
+        ),
+        "ios" | "android" => cap(
+            false,
+            "ReplayKit / MediaProjection",
+            "not yet implemented (stub)",
+        ),
+        _ => cap(false, "none", "no screen-capture backend on this target"),
+    }
+}
+
+/// [`PlatformCapability::gamepad`] on `os`, one row per backend of `extra/gamepad`.
+fn gamepad_of(os: &str) -> PlatformCapability {
+    match os {
+        "linux" | "macos" | "windows" => cap(
+            true,
+            "gilrs",
+            "a controller is detected when polled (none may be connected)",
+        ),
+        "ios" => cap(
+            true,
+            "GCController",
+            "a controller is detected when one is connected (none may be)",
+        ),
+        // AzulGamepad.java + extra/gamepad/android.rs: buttons, sticks, triggers.
+        "android" => cap(
+            true,
+            "InputDevice (JNI)",
+            "a controller is detected when one is connected (none may be)",
+        ),
+        _ => cap(false, "none", "no gamepad backend on this target"),
     }
 }
 
@@ -228,40 +299,9 @@ impl PlatformCapability {
     ///
     /// A new `PlatformCapability` instance initialized via `screen_capture` (for example `PlatformCapability::screen_capture(...)`).
     pub fn screen_capture() -> PlatformCapability {
-        if cfg!(target_os = "linux") {
-            cap(
-                true,
-                "xdg-desktop-portal + PipeWire",
-                "the portal permission dialog is shown at open()",
-            )
-        } else if cfg!(target_os = "macos") {
-            let have_sck =
-                std::path::Path::new("/System/Library/Frameworks/ScreenCaptureKit.framework")
-                    .exists();
-            if have_sck {
-                cap(
-                    true,
-                    "ScreenCaptureKit",
-                    "needs the Screen-Recording TCC grant (System Settings → Privacy & Security)",
-                )
-            } else {
-                cap(
-                    false,
-                    "ScreenCaptureKit",
-                    "needs macOS 12.3+ (framework not present)",
-                )
-            }
-        } else if cfg!(target_os = "windows") {
-            cap(false, "DXGI duplication", "not yet implemented (stub)")
-        } else if cfg!(any(target_os = "ios", target_os = "android")) {
-            cap(
-                false,
-                "ReplayKit / MediaProjection",
-                "not yet implemented (stub)",
-            )
-        } else {
-            cap(false, "none", "no screen-capture backend on this target")
-        }
+        screen_capture_of(std::env::consts::OS, || {
+            std::path::Path::new("/System/Library/Frameworks/ScreenCaptureKit.framework").exists()
+        })
     }
 
     /// Checks whether microphone input is available and reports the active backend.
@@ -370,29 +410,7 @@ impl PlatformCapability {
     ///
     /// A new `PlatformCapability` instance initialized via `gamepad` (for example `PlatformCapability::gamepad(...)`).
     pub fn gamepad() -> PlatformCapability {
-        if cfg!(any(
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "windows"
-        )) {
-            cap(
-                true,
-                "gilrs",
-                "a controller is detected when polled (none may be connected)",
-            )
-        } else if cfg!(target_os = "ios") {
-            // GCController backend is an unimplemented stub; report unavailable until implemented.
-            cap(false, "GCController", "backend not implemented yet")
-        } else if cfg!(target_os = "android") {
-            // AzulGamepad.java + extra/gamepad/android.rs ship (InputDevice listener, buttons, sticks, triggers).
-            cap(
-                true,
-                "InputDevice (JNI)",
-                "a controller is detected when one is connected (none may be)",
-            )
-        } else {
-            cap(false, "none", "no gamepad backend on this target")
-        }
+        gamepad_of(std::env::consts::OS)
     }
 
     /// Checks whether geolocation is available on this platform (geoclue D-Bus on Linux,
@@ -509,7 +527,11 @@ impl PlatformCapability {
     ///
     /// A new `PlatformCapability` instance initialized via `scheduled_notifications` (for example `PlatformCapability::scheduled_notifications(...)`).
     pub fn scheduled_notifications() -> PlatformCapability {
-        scheduling_of(std::env::consts::OS, Self::notifications())
+        scheduling_of(
+            std::env::consts::OS,
+            Self::notifications(),
+            crate::desktop::notifications::os_alarms(),
+        )
     }
 
     /// Checks whether hardware video codec support is available and reports the active backend.
@@ -556,49 +578,5 @@ impl PlatformCapability {
 }
 
 #[cfg(test)]
-mod scheduling_tests {
-    use azul_css::AzString;
-
-    use super::{scheduling_of, PlatformCapability};
-
-    fn notifications(available: bool, backend: &str) -> PlatformCapability {
-        PlatformCapability {
-            available,
-            backend: AzString::from(backend.to_string()),
-            reason: AzString::from(if available { "" } else { "no server" }.to_string()),
-        }
-    }
-
-    /// Verifies `scheduled_notifications` is true only for backends that persist delivery times
-    /// across process exit (`UNUserNotificationCenter` and WinRT toast), not process-local timers.
-    #[test]
-    fn scheduled_notifications_capability_says_whether_the_backend_can_schedule() {
-        let can =
-            |os: &str, backend: &str| scheduling_of(os, notifications(true, backend)).available;
-        assert!(can("macos", "UNUserNotificationCenter"));
-        assert!(can("ios", "UNUserNotificationCenter"));
-        assert!(can("windows", "WinRT toast (AppUserModelID azul.app)"));
-        assert!(!can("windows", "Shell_NotifyIconW balloon (NIF_INFO)"));
-        assert!(!can("linux", "org.freedesktop.Notifications (D-Bus)"));
-        assert!(!can(
-            "linux",
-            "org.freedesktop.portal.Notification (Flatpak)"
-        ));
-        assert!(!can(
-            "android",
-            "NotificationManager (AzulNotifications.java)"
-        ));
-
-        // Held, not scheduled: the reason says so.
-        let held = scheduling_of(
-            "linux",
-            notifications(true, "org.freedesktop.Notifications (D-Bus)"),
-        );
-        assert!(held.reason.as_str().contains("while"), "{:?}", held.reason);
-
-        // No notifications at all: no scheduling, for the same reason.
-        let none = scheduling_of("macos", notifications(false, "UNUserNotificationCenter"));
-        assert!(!none.available);
-        assert_eq!(none.reason.as_str(), "no server");
-    }
-}
+#[path = "capability_test.rs"]
+mod capability_test;

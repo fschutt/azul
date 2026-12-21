@@ -18,6 +18,8 @@
 //     library loaded) is kept in SharedPreferences and forwarded at the next
 //     start.
 //
+// A notification with a delivery time is AzulAlarms.java's until it is due.
+//
 // Every intent carries the notification id, the action ("default" = the
 // body, "azul.dismiss" = the delete intent, otherwise the button's id) and the
 // app's payload - the constants match `wire::ANDROID_*` on the Rust side.
@@ -144,14 +146,16 @@ public final class AzulNotifications {
         return icon != 0 ? icon : android.R.drawable.ic_dialog_info;
     }
 
-    private static PendingIntent activityIntent(Activity activity, int requestCode, String tag,
-                                                String action, String payload, int flags) {
-        Intent intent = new Intent(activity, activity.getClass());
+    private static PendingIntent activityIntent(Context context, String activity, int requestCode,
+                                                String tag, String action, String payload,
+                                                int flags) {
+        Intent intent = new Intent();
+        intent.setClassName(context, activity);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         intent.putExtra(EXTRA_ID, tag);
         intent.putExtra(EXTRA_ACTION, action);
         intent.putExtra(EXTRA_PAYLOAD, payload);
-        return PendingIntent.getActivity(activity, requestCode, intent, flags);
+        return PendingIntent.getActivity(context, requestCode, intent, flags);
     }
 
     private static PendingIntent dismissIntent(Context context, int requestCode, String tag,
@@ -174,38 +178,47 @@ public final class AzulNotifications {
                               String title, String body, String[] actionIds,
                               String[] actionLabels, String payload, boolean silent,
                               int pendingIntentFlags) {
+        return show(activity, activity.getClass().getName(), channelName, tag, requestCode, title,
+                body, actionIds, actionLabels, payload, silent, pendingIntentFlags);
+    }
+
+    /** `post` from any context: `activity` is the class a tap opens (AzulAlarms has none open). */
+    static String show(Context context, String activity, String channelName, String tag,
+                       int requestCode, String title, String body, String[] actionIds,
+                       String[] actionLabels, String payload, boolean silent,
+                       int pendingIntentFlags) {
         try {
-            NotificationManager nm = manager(activity);
+            NotificationManager nm = manager(context);
             if (nm == null) {
                 return "the NotificationManager service is unavailable";
             }
-            if (!areEnabled(activity)) {
+            if (!areEnabled(context)) {
                 return "notifications are turned off for this app (Settings > Apps > "
                         + "Notifications), or POST_NOTIFICATIONS was not granted";
             }
             Notification.Builder builder;
             if (Build.VERSION.SDK_INT >= 26) {
-                builder = new Notification.Builder(activity, ensureChannel(nm, channelName, silent));
+                builder = new Notification.Builder(context, ensureChannel(nm, channelName, silent));
             } else {
-                builder = new Notification.Builder(activity);
+                builder = new Notification.Builder(context);
                 builder.setDefaults(silent ? 0
                         : (Notification.DEFAULT_SOUND | Notification.DEFAULT_LIGHTS));
             }
-            builder.setSmallIcon(smallIcon(activity));
+            builder.setSmallIcon(smallIcon(context));
             builder.setContentTitle(title);
             if (body != null && !body.isEmpty()) {
                 builder.setContentText(body);
             }
             builder.setAutoCancel(true);
             builder.setContentIntent(
-                    activityIntent(activity, requestCode, tag, ACTION_DEFAULT, payload,
+                    activityIntent(context, activity, requestCode, tag, ACTION_DEFAULT, payload,
                             pendingIntentFlags));
             builder.setDeleteIntent(
-                    dismissIntent(activity, requestCode + 15, tag, payload, pendingIntentFlags));
+                    dismissIntent(context, requestCode + 15, tag, payload, pendingIntentFlags));
             if (actionIds != null && actionLabels != null) {
                 int n = Math.min(Math.min(actionIds.length, actionLabels.length), 3);
                 for (int i = 0; i < n; i++) {
-                    PendingIntent pi = activityIntent(activity, requestCode + 1 + i, tag,
+                    PendingIntent pi = activityIntent(context, activity, requestCode + 1 + i, tag,
                             actionIds[i], payload, pendingIntentFlags);
                     builder.addAction(
                             new Notification.Action.Builder((Icon) null, actionLabels[i], pi)
@@ -220,8 +233,9 @@ public final class AzulNotifications {
         }
     }
 
-    /** Take the notification posted under `tag` away. */
+    /** Take the notification posted or scheduled under `tag` away. */
     public static void cancel(Activity activity, String tag) {
+        AzulAlarms.cancel(activity, tag);
         try {
             NotificationManager nm = manager(activity);
             if (nm != null) {
