@@ -40,7 +40,6 @@ pub mod jobs;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
-mod orientation;
 pub mod raster;
 pub mod state;
 pub mod storage;

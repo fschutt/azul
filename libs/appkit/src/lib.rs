@@ -155,6 +155,7 @@ pub mod migrate;
 pub mod notice_rules;
 pub mod oauth_clients;
 pub mod options;
+pub mod orientation;
 pub mod qr;
 pub mod rail_budget_rules;
 pub mod settings;
@@ -228,6 +229,8 @@ pub mod office;
 pub mod office_password;
 #[cfg(feature = "azul")]
 pub mod office_password_ui;
+#[cfg(feature = "azul")]
+pub mod picture;
 #[cfg(feature = "look")]
 pub mod pieces;
 #[cfg(feature = "azul")]
