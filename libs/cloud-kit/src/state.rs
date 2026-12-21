@@ -28,13 +28,13 @@ use std::{
     time::Duration,
 };
 
-use azul_storage::{footprint::Allow, keyring::KeyringStore};
+use azul_storage::footprint::Allow;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     error::{CloudError, CloudResult, Context},
     lock::{HeldLock, LockDir},
-    sealing::Sealing,
+    sealing::{Keyrings, Sealing},
     secrets::FileSecrets,
 };
 
@@ -136,10 +136,10 @@ impl StateDir {
         })
     }
 
-    /// This folder with its secrets file sealed by a key in `keyring` ([`crate::sealing`]).
+    /// This folder with its secrets file sealed by a key in `keyrings` ([`crate::sealing`]).
     #[must_use]
-    pub fn sealed_with(mut self, keyring: Arc<dyn KeyringStore>) -> StateDir {
-        self.sealing = Some(Arc::new(Sealing::new(keyring, &self.root)));
+    pub fn sealed_with(mut self, keyrings: Keyrings) -> StateDir {
+        self.sealing = Some(Arc::new(Sealing::new(keyrings, &self.root)));
         self
     }
 

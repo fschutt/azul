@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use azul_storage::{
     keyring::{GatedKeyring, KeyringError, KeyringGate, MemoryKeyring},
     testing::TempDir,
@@ -31,9 +33,14 @@ impl KeyringStore for OfTheSystem {
     }
 }
 
+/// The folder of `dir` with `ring` as the keyring that asks and as the quiet one.
+fn with(dir: &TempDir, ring: Arc<dyn KeyringStore>) -> StateDir {
+    StateDir::open(dir.path()).unwrap().sealed_with(Keyrings { asking: ring.clone(), quiet: ring })
+}
+
 /// A new run of the bridge on the state folder of `dir`.
 fn run(dir: &TempDir, ring: &Arc<MemoryKeyring>) -> StateDir {
-    StateDir::open(dir.path()).unwrap().sealed_with(Arc::new(OfTheSystem(ring.clone())))
+    with(dir, Arc::new(OfTheSystem(ring.clone())))
 }
 
 fn on_disk(dir: &TempDir) -> String {
@@ -102,7 +109,7 @@ fn a_keyring_that_loses_the_key_after_the_first_run_costs_no_session() {
     }
     // a keyring that says itself that it keeps nothing gets no key at all
     let other = TempDir::new("azcloud-sealing-memory");
-    let state = StateDir::open(other.path()).unwrap().sealed_with(Arc::new(MemoryKeyring::new()));
+    let state = with(&other, Arc::new(MemoryKeyring::new()));
     state.secrets().set(&token, "dt_f.0.sesame").unwrap();
     assert!(!other.path().join(KEY_FILE).exists());
 }
@@ -113,7 +120,7 @@ fn a_keyring_that_loses_the_key_after_the_first_run_costs_no_session() {
 fn a_locked_keyring_costs_no_new_token() {
     let (dir, ring, token) = sealed_folder();
     let gate = KeyringGate::closed();
-    let locked = || StateDir::open(dir.path()).unwrap().sealed_with(Arc::new(GatedKeyring::new(OfTheSystem(ring.clone()), gate.clone())));
+    let locked = || with(&dir, Arc::new(GatedKeyring::new(OfTheSystem(ring.clone()), gate.clone())));
     let state = locked();
     let why = state.secrets().get(&token).unwrap_err().to_string();
     assert!(!why.contains("sesame"), "{why}");
@@ -127,16 +134,16 @@ fn a_locked_keyring_costs_no_new_token() {
 }
 
 /// A keyring that counts the questions and refuses each of them, as a person does who says no to the dialog.
-struct Refusing(std::sync::atomic::AtomicUsize);
+struct Refusing(AtomicUsize);
 
 impl KeyringStore for Refusing {
     fn get(&self, _key: &str) -> Result<Option<String>, KeyringError> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
         Err(KeyringError::Denied)
     }
 
     fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
         Err(KeyringError::Denied)
     }
 
@@ -149,22 +156,31 @@ impl KeyringStore for Refusing {
     }
 }
 
-/// The person says no: one question for the whole run, however many entries there are and however often the session changes. It holds for
-/// a folder without a key and for one that has a key.
+/// The person says no: one question for the whole run, however often the session is read and changes. The quiet keyring is asked from then
+/// on, so that the bridge goes on by itself when the keyring is open again. It holds for a folder without a key and for one that has a key.
 #[test]
 fn a_keyring_that_refuses_is_asked_once_in_a_run() {
-    let (sealed, _, token) = sealed_folder();
+    let (sealed, ring, token) = sealed_folder();
     let fresh = TempDir::new("azcloud-sealing-refused");
-    for dir in [&fresh, &sealed] {
-        let ring = Arc::new(Refusing(std::sync::atomic::AtomicUsize::new(0)));
-        let state = StateDir::open(dir.path()).unwrap().sealed_with(ring.clone());
+    for (dir, quiet) in [(&fresh, Arc::new(MemoryKeyring::new())), (&sealed, ring)] {
+        let asking = Arc::new(Refusing(AtomicUsize::new(0)));
+        let gate = KeyringGate::closed();
+        let state = StateDir::open(dir.path()).unwrap().sealed_with(Keyrings {
+            asking: asking.clone(),
+            quiet: Arc::new(GatedKeyring::new(OfTheSystem(quiet), gate.clone())),
+        });
+        let _ = state.secrets().get(&token);
         for round in 0..4 {
             state.secrets().set(&drive_token_entry("d_2"), "dt_g.0.sesame").unwrap();
             state.secrets().set(&token, &format!("dt_f.{round}.sesame")).unwrap();
             state.secrets().seal_what_is_plain().unwrap();
         }
         assert_eq!(state.secrets().get(&token).unwrap().as_deref(), Some("dt_f.3.sesame"));
-        assert_eq!(ring.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        gate.open("the person opened the keyring");
+        state.secrets().seal_what_is_plain().unwrap();
+        assert_eq!(on_disk(dir).contains("sesame"), std::ptr::eq(dir, &fresh), "a folder that had its key seals in the same run");
+        assert_eq!(state.secrets().get(&token).unwrap().as_deref(), Some("dt_f.3.sesame"));
+        assert_eq!(asking.0.load(Ordering::SeqCst), 1);
     }
 }
 
@@ -219,7 +235,7 @@ fn a_sealed_entry_without_its_key_is_an_error_and_stays() {
 fn a_computer_without_a_keyring_keeps_the_file_as_before() {
     let dir = TempDir::new("azcloud-sealing-none");
     let token = drive_token_entry("d_1");
-    let state = StateDir::open(dir.path()).unwrap().sealed_with(Arc::new(key_file::NoKeyring));
+    let state = with(&dir, Arc::new(key_file::NoKeyring));
     state.secrets().set(&token, "dt_f.0.sesame").unwrap();
     assert_eq!(state.secrets().get(&token).unwrap().as_deref(), Some("dt_f.0.sesame"));
     assert!(!dir.path().join(KEY_FILE).exists());

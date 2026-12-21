@@ -9,8 +9,8 @@
 //! is sealed with a key that no other run has seen: a keyring that lost the key when the power went, or that lives in the memory
 //! of a debug build, does not cost the session.
 //!
-//! A keyring that refused once is not asked again for sealing in the same run: the bridge keeps a new session every few minutes, and
-//! each question could be a dialog.
+//! The key is asked for with [`Keyrings::asking`], which may show a dialog, until it refuses once. From then on the run asks with
+//! [`Keyrings::quiet`]: the bridge reads and keeps its session every few minutes, and each question could be a dialog.
 
 use std::{
     path::PathBuf,
@@ -48,17 +48,26 @@ const MAX_SEALED_BYTES: usize = 64 << 10;
 
 type Key = Zeroizing<[u8; KEY_BYTES]>;
 
+/// The two ways to the same entries of the system's keyring.
+#[derive(Clone)]
+pub struct Keyrings {
+    /// May show the dialog of the system.
+    pub asking: Arc<dyn KeyringStore>,
+    /// Never shows one: it refuses where the system would have to ask.
+    pub quiet: Arc<dyn KeyringStore>,
+}
+
 /// What this run knows of the key.
 #[derive(Default)]
 struct Known {
     key: Option<Arc<Key>>,
-    /// The keyring did not give or take the key when an entry was to be sealed.
+    /// The asking keyring did not give or take the key: the quiet one is asked from now on.
     refused: bool,
 }
 
 /// The key of one state folder, read once.
 pub struct Sealing {
-    keyring: Arc<dyn KeyringStore>,
+    keyrings: Keyrings,
     path: PathBuf,
     /// When this run began to use the folder.
     since: SystemTime,
@@ -95,15 +104,19 @@ fn bound(header: &[u8], name: &str) -> Vec<u8> {
 }
 
 impl Sealing {
-    /// The key of the state folder `root`, whose entry is in `keyring`. Nothing is asked here.
+    /// The key of the state folder `root`, whose entry is in `keyrings`. Nothing is asked here.
     #[must_use]
-    pub fn new(keyring: Arc<dyn KeyringStore>, root: &std::path::Path) -> Sealing {
+    pub fn new(keyrings: Keyrings, root: &std::path::Path) -> Sealing {
         Sealing {
-            keyring,
+            keyrings,
             path: root.join(KEY_FILE),
             since: SystemTime::now(),
             known: Mutex::default(),
         }
+    }
+
+    fn keyring(&self, known: &Known) -> &dyn KeyringStore {
+        if known.refused { self.keyrings.quiet.as_ref() } else { self.keyrings.asking.as_ref() }
     }
 
     /// The key, from the keyring the first time.
@@ -111,7 +124,9 @@ impl Sealing {
         if let Some(key) = &known.key {
             return Ok(key.clone());
         }
-        let loaded = key_file::load(self.keyring.as_ref(), &self.path, &name_of).map_err(|e| CloudError::failed(e.to_string()))?;
+        let loaded = key_file::load(self.keyring(known), &self.path, &name_of);
+        known.refused |= loaded.is_err();
+        let loaded = loaded.map_err(|e| CloudError::failed(e.to_string()))?;
         let Some(loaded) = loaded else { fail!("{} is missing: it names the key of the secrets file", self.path.display()) };
         let key = key_of(loaded.text.expose()).ok_or_else(|| CloudError::failed("the key of the secrets file is damaged"))?;
         let key = Arc::new(key);
@@ -125,7 +140,7 @@ impl Sealing {
         if known.key.is_some() {
             return known.key.clone();
         }
-        if known.refused || self.keyring.protection() != Protection::Os {
+        if self.keyring(known).protection() != Protection::Os {
             return None;
         }
         match key_file::peek(&self.path) {
@@ -133,21 +148,16 @@ impl Sealing {
                 let made = std::fs::metadata(&self.path).and_then(|meta| meta.modified()).ok()?;
                 // a file's time is a little behind the clock, and a power cut takes back what was written last
                 let by_an_earlier_run = made.checked_add(key_file::CONFIRM_AFTER).is_some_and(|sure| sure <= self.since);
-                if !by_an_earlier_run {
-                    return None;
-                }
-                let key = self.key(known).ok();
-                known.refused = key.is_none();
-                key
+                by_an_earlier_run.then(|| self.key(known).ok()).flatten()
             }
             Ok(None) => {
-                known.refused = !self.make();
+                known.refused |= !self.make(known);
                 None
             }
             // A run that was cut off left the key in the clear. It has sealed nothing, and the keyring takes it now.
             Ok(Some(Peek::Key)) => {
-                let kept = key_file::load(self.keyring.as_ref(), &self.path, &name_of).ok().flatten().map(|loaded| loaded.kept);
-                known.refused = !matches!(kept, Some(Kept::Keyring | Kept::File(Reason::Moving)));
+                let kept = key_file::load(self.keyring(known), &self.path, &name_of).ok().flatten().map(|loaded| loaded.kept);
+                known.refused |= !matches!(kept, Some(Kept::Keyring | Kept::File(Reason::Moving)));
                 None
             }
             Err(_) => None,
@@ -155,9 +165,10 @@ impl Sealing {
     }
 
     /// Makes the key, for the runs after this one; whether the keyring has it. One that does not answer or does not take it leaves no trace.
-    fn make(&self) -> bool {
+    fn make(&self, known: &Known) -> bool {
+        let keyring = self.keyring(known);
         // asked first, so that a computer without a keyring gets no key file
-        if self.keyring.get("azcloud/secrets-file").is_err() {
+        if keyring.get("azcloud/secrets-file").is_err() {
             return false;
         }
         let mut key: Key = Zeroizing::new([0u8; KEY_BYTES]);
@@ -165,7 +176,7 @@ impl Sealing {
             return false;
         }
         let text = SecretText::new(format!("{HEADER}\nkey={}\n", encode_hex(key.as_slice())));
-        match key_file::create(self.keyring.as_ref(), &self.path, &text, &name_of) {
+        match key_file::create(keyring, &self.path, &text, &name_of) {
             Ok(Kept::Keyring) => true,
             Ok(Kept::File(_)) => {
                 // the keyring went away between the two calls: the key has sealed nothing, so nothing is lost with it
