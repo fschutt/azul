@@ -11,6 +11,7 @@ use azul_core::{
     styled_dom::StyledDom,
     window::CursorPosition,
 };
+use azul_css::dynamic_selector::DarkLightMode;
 use rust_fontconfig::FcFontCache;
 
 use super::*;
@@ -569,12 +570,7 @@ fn the_look_is_the_themes_and_never_yellow() {
     let look = |theme: UiTheme, dark: bool| {
         let (mut lw, mut state) = window();
         lw.app_theme = AzString::from(theme.name());
-        state.mode = if dark {
-            azul_css::system::DarkLightMode::Dark
-        } else {
-            azul_css::system::DarkLightMode::Light
-        }
-        .into();
+        state.mode = if dark { DarkLightMode::Dark } else { DarkLightMode::Light };
         lw.tooltip_look(&state, &SystemStyle::default())
     };
     let luma = |color: ColorU| {

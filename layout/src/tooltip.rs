@@ -26,7 +26,6 @@ use azul_core::{
     events::{EventType, SyntheticEvent},
     geom::{LogicalPosition, LogicalRect},
     id::NodeId,
-    styled_dom::NodeHierarchyItemId,
     task::{Duration, Instant, OptionDuration, OptionInstant, SystemTimeDiff},
 };
 use azul_css::{
@@ -1053,7 +1052,7 @@ fn skin_of_the_window(_context: &DynamicSelectorContext) -> Vec<CssPropertyWithC
 pub(crate) fn root_node(node: usize) -> DomNodeId {
     DomNodeId {
         dom: DomId::ROOT_ID,
-        node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(node))),
+        node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(node))),
     }
 }
 
