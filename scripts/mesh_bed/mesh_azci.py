@@ -30,12 +30,31 @@ def azci(node, args, timeout=300):
     return code, out + err
 
 
+def own_port(node):
+    """The port that a machine tells the others when it joins comes from its settings, not from `__serve --port`. Without this line the bed
+    would tell 7477, and its machines would knock at the azci-listener of the server, which is somebody's live service."""
+    code, out = azci(node, f"set port {UDP}", 30)
+    assert code == 0 and str(UDP) in out, out[-300:]
+
+
+def only_the_bed(node):
+    """No machine of the bed knows another port than the one of the bed. Raises, and stops the listeners, when one does."""
+    known = on(node, ENV + "cat ~/azci-mesh/hints.json 2>/dev/null")[1]
+    wrong = [a for a in re.findall(r'"([0-9.]+:[0-9]+)"', known) if not a.endswith(f":{UDP}")]
+    if wrong:
+        for n in NODES:
+            on(n, f"systemctl --user stop {UNIT}")
+        raise RuntimeError(f"{node} knows {wrong}: not a port of the bed; everything stopped")
+
+
 def put(node, binary):
     code, _, err = sh(["bash", "-c", "cat '" + os.path.join(BED, "bin", binary) + "' | " + " ".join(f"'{a}'" for a in ssh_args(node)) + " 'mkdir -p ~/mesh-bed/home/.local/bin; cat > ~/mesh-bed/home/.local/bin/azci.new; chmod 755 ~/mesh-bed/home/.local/bin/azci.new; mv ~/mesh-bed/home/.local/bin/azci.new ~/mesh-bed/home/.local/bin/azci'"])
     assert code == 0, err
+    own_port(node)
 
 
 def listener(node, skew=None):
+    only_the_bed(node)
     must(node, f"systemctl --user stop {UNIT} 2>/dev/null; true")
     clock = f"-E LD_PRELOAD=$HOME/mesh-bed/skew.so -E SKEW_SECONDS={skew} " if skew else ""
     must(node, f"systemd-run --user --quiet --collect --unit={UNIT} -p RuntimeMaxSec=12h -p StandardOutput=append:$HOME/mesh-bed/azci.log -p StandardError=append:$HOME/mesh-bed/azci.log {clock}-E HOME=$HOME/mesh-bed/home -E AZCI_SERVICE=off -E AZCI_HOME=$HOME/mesh-bed/home/azci -E AZCI_MESH_HOME=$HOME/mesh-bed/home/azci-mesh $HOME/mesh-bed/home/.local/bin/azci __serve --port {UDP}")
@@ -83,13 +102,19 @@ def join(node, through, accept=True, wrong=False):
             said.append(f"wrong code: exit {c}: {out.strip().splitlines()[0][:150] if out.strip() else ''}")
         verb = f"accept {node} {code}" if accept is True else f"ask {node} {code}" if accept == "ask" else f"refuse {node}"
         c, out = azci(through, "node " + verb, 60)
+        if "usage" in out and "CODE" not in out:  # an azci of before 21 December takes no code
+            c, out = azci(through, "node " + " ".join(verb.split()[:2]), 60)
         said.append(f"{verb.split()[0]}: exit {c}: {out.strip().splitlines()[0][:150] if out.strip() else ''}")
     if accept == "ask":
         founder = next(m["name"] for m in me["network"]["machine_list"] if m.get("role") == "founder")
         until(lambda: f'"{node}"' in azci(founder, "node requests", 60)[1], 30, 0.5)
         c, out = azci(founder, f"node accept {node} {code}", 60)
+        if "usage" in out and "CODE" not in out:
+            c, out = azci(founder, f"node accept {node}", 60)
         said.append(f"accept on {founder}: exit {c}")
     until(lambda: "EXIT" in on(node, ENV + "cat ~/join.log")[1], 60)
+    for n in NODES:
+        only_the_bed(n)
     text = on(node, ENV + "cat ~/join.log")[1]
     return round(time.monotonic() - t0, 1), "; ".join(said) + " | " + " / ".join(l.strip() for l in text.splitlines()[-4:])[:400]
 
@@ -120,9 +145,15 @@ def fresh(binaries=None):
 
 
 def run(node, on_node, command, extra="", timeout=300):
+    """A job of `node` on `on_node`: azci run gives its code at once, wait gives its end. (exit code of the end, its log, seconds)"""
     t0 = time.monotonic()
     code, out = azci(node, f"run --node {on_node} {extra} -- '{command}'", timeout)
-    return code, out, round(time.monotonic() - t0, 1)
+    found = codes(out)
+    if code != 0 or not found:
+        return code or 99, out, round(time.monotonic() - t0, 1)
+    end, said = azci(node, f"wait {found[-1]}", timeout)
+    took = round(time.monotonic() - t0, 1)
+    return end, azci(node, f"logs {found[-1]}", 60)[1] + "\n" + said, took
 
 
 def codes(text):
@@ -150,9 +181,11 @@ def t_join(rows):
     rows.add("a machine joins through a member that did not make the network", "a uniform node accepts it", f"{took} s; {said[:400]}", "NOTE")
     when = until(lambda: len({members(n) for n in NODES}) == 1 and len(members("n1")[1]) == 3, 60, 1)
     rows.add("all three hold one list", "n1 n2 n3 with one epoch", f"after {when} s: " + ", ".join(f"{n} {members(n)}" for n in NODES), when is not None)
+    time.sleep(10)
     for n in NODES:
         code, out = azci(n, "mesh ls")
-        rows.add(f"{n} sees the others", "two online", " / ".join(l.strip()[:60] for l in out.splitlines()[1:4]), out.count(" online ") == 2)
+        say(n + " mesh ls:\n" + out)
+        rows.add(f"{n} sees the others, 10 s after the last one joined", "two online", " / ".join(re.sub(" +", " ", l.strip())[:150] for l in out.splitlines()[1:4]), out.count(" online ") == 2)
     code, out = azci("n3", "node discover", 30)
     rows.add("machines find each other without an address", "on one local network (mDNS); these three share none", f"join by --at ID@IP:PORT or --ssh; `azci join bed --lan` is for a local network", "NOTE")
 
@@ -161,7 +194,6 @@ def t_jobs(rows):
     fresh()
     for a, b in (("n3", "n1"), ("n1", "n2"), ("n2", "n3")):
         code, out, took = run(a, b, "cat input.txt; echo made > out.txt; echo from-$(cat input.txt)")
-        got = codes(out)
         file = on(a, ENV + f"cat ~/azci/jobs/*/work/out.txt | tail -1")[1].strip()
         rows.add(f"a job of {a} on {b}: its files go, the log, the exit code and the files come", "exit 0, the log, out.txt", f"exit {code} in {took} s; log {'came' if 'from-tracked' in out else 'missing: ' + out.strip()[-300:]}; out.txt {file!r}", code == 0 and "from-tracked" in out and file == "made")
     code, out, took = run("n3", "n1", "echo no; exit 7")
