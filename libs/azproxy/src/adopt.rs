@@ -41,6 +41,7 @@ use azlin_sdt::{
 };
 
 use crate::{
+    approval::{self, Approval},
     limits::Limits,
     plan::{Mode, Plan},
     site::{decode, index_memory, Live, Site, ETAG_BYTES},
@@ -186,7 +187,9 @@ impl Adopter<'_> {
     fn compare(&self, file: &SdtFile, live: Option<&Live>, seen: &Seen) -> Result<Option<Outcome>, Failure> {
         let Some(generated) = file.meta.generated.as_ref() else { return Ok(None) };
         // A version that a signed record of the owner names (a rollout, a preview) is wanted: the rule is for files nobody named.
-        let named = Plan::load(self.store)?.names(&file.build_id);
+        // So is the build that the owner approved by a record: its publisher may have made the site id and the number on another computer.
+        let approved = self.approval()?.is_some_and(|approval| approval.build.root == file.build_id);
+        let named = approved || Plan::load(self.store)?.names(&file.build_id);
         let same = live.is_some_and(|live| generated.version == live.version && file.build_id == live.root);
         if let Some(end) = generated.valid_until.filter(|end| self.now >= *end && !same) {
             return self.refuse(seen, format!("the file was valid until {} and that is over: the owner signs it again, with a later end (sdt-expired)", crate::http::http_date(end))).map(Some);
@@ -200,7 +203,7 @@ impl Adopter<'_> {
             }
             return Ok(None);
         };
-        if unhex::<16>(&generated.site_id) != Some(live.site_id) {
+        if unhex::<16>(&generated.site_id) != Some(live.site_id) && !approved {
             return self.refuse(seen, format!("the file at {} is another site than the one that is live (its site id differs); this site follows one page", self.what)).map(Some);
         }
         match generated.version.cmp(&live.version) {
@@ -217,6 +220,21 @@ impl Adopter<'_> {
             std::cmp::Ordering::Equal if self.limits.refuse_older && !named => self.refuse(seen, format!("the file is version {} like the live one but holds other content: a version number is used once (the setting refuse-older is on)", live.version)).map(Some),
             _ => Ok(None),
         }
+    }
+
+    /// The approval of this site, when an admin approves its versions ([`crate::approval`]).
+    fn approval(&self) -> Result<Option<Approval>, Failure> {
+        match self.store.site_name() {
+            Some(host) => approval::load(&Store::new(self.store.proxy_root()), &host),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the approval of this site lets `file` on it; the inner error is the sentence that says why not.
+    fn approved(&self, proxy: &Store, file: &SdtFile, source: &FileSource) -> Result<Result<(), String>, Failure> {
+        let (Some(approval), Some(host)) = (self.approval()?, self.store.site_name()) else { return Ok(Ok(())) };
+        let named = Plan::load(self.store)?.names(&file.build_id);
+        approval.admits(proxy, &host, file, source, named)
     }
 
     /// The version that `state/current` names now, by its identity. A version whose head cannot be read is none: the floor then
@@ -242,10 +260,10 @@ impl Adopter<'_> {
         if first_form(part) {
             return self.refuse(seen, format!("the file at {} is of the form that the first version of azproxy made (sealed to a proxy): write it again with azproxy package OLD.sdt NEW.sdt --site HOST (sdt-old-form)", self.what));
         }
-        let pinned = match self.publisher {
-            Some(key) => Some(key),
-            None => load_publisher(self.store)?,
-        };
+        let approval = self.approval()?;
+        let saved = load_publisher(self.store)?;
+        // The owner's approval names the publisher; else the place file does, else the first version did.
+        let pinned = approval.as_ref().map(|approval| approval.build.publisher).or(self.publisher).or(saved);
         let options = OpenOptions { limits: self.limits.sdt.clone(), program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: pinned };
         let file = match sdtfile::open(&source, &options) {
             Ok(file) => file,
@@ -265,12 +283,15 @@ impl Adopter<'_> {
         if let Some(early) = self.compare(&file, current, seen)? {
             return Ok(early);
         }
+        let host = self.store.site_name();
+        let proxy = Store::new(self.store.proxy_root());
+        if let Err(why) = self.approved(&proxy, &file, &source)? {
+            return self.refuse(seen, why);
+        }
         let memory = index_memory(generated.files.iter().filter_map(|(name, _)| name.strip_prefix("files")).map(|path| (path.len(), azlin_sdt::path::content_type(path).len(), ETAG_BYTES)));
         let rows = generated.files.iter().filter(|(name, _)| name.starts_with("files/")).count();
-        let proxy = Store::new(self.store.proxy_root());
         // A damaged list pins nothing, and it is no reason to refuse a page; `azproxy serve` says so in its log.
         let pinned_list = crate::memory::PinnedList::load(&proxy).unwrap_or_default();
-        let host = self.store.site_name();
         let is_pinned = host.as_deref().is_some_and(|h| pinned_list.contains(h));
         let body_budget = if is_pinned {
             let other_pinned = crate::memory::other_pinned_bytes(&proxy, &pinned_list, host.as_deref());
@@ -316,12 +337,25 @@ impl Adopter<'_> {
             let _ = fs::remove_dir_all(&partial);
             return Ok(done);
         }
+        // The approval is asked again under the lock: it may have been replaced or taken back while the file was decoded.
+        let approval = self.approval()?;
+        if approval.as_ref().is_some_and(|approval| approval.build.publisher != file.sig.publisher) {
+            let _ = fs::remove_dir_all(&partial);
+            return self.refuse(seen, "the approval of this site changed while the file was read, and it names another publisher (sdt-needs-approval)".to_string());
+        }
+        if let Err(why) = self.approved(&proxy, &file, &source)? {
+            let _ = fs::remove_dir_all(&partial);
+            return self.refuse(seen, why);
+        }
         let site = put_in_place(&partial, &target, &self.limits, body_budget)?;
         // The signed file stays beside its version: a peer of the network that was off asks for it (`crate::catchup`) and checks it as
         // a push is checked.
         crate::catchup::keep_signed(part, &target);
-        if pinned.is_none() {
+        if pinned.is_none() || (approval.is_some() && saved != Some(file.sig.publisher)) {
             save_publisher(self.store, &file.sig.publisher)?;
+        }
+        if let Some(host) = host.as_deref().filter(|_| approval.is_some()) {
+            approval::note_taken(&proxy, host, &file, &source)?;
         }
         if self.stage {
             Plan::update(self.store, |plan| {
@@ -333,7 +367,8 @@ impl Adopter<'_> {
         if !staged {
             self.store.set_current(&name)?;
             // The floor moves with a version that went live; a version that the owner named by a record, older than the floor, takes it back.
-            self.store.note_floor(generated.version, Plan::load(self.store)?.names(&file.build_id))?;
+            let exact = Plan::load(self.store)?.names(&file.build_id) || approval.as_ref().is_some_and(|approval| approval.build.root == file.build_id);
+            self.store.note_floor(generated.version, exact)?;
         }
         self.remember(seen)?;
         self.store.prune(self.limits.versions_kept, &name);

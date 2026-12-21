@@ -28,6 +28,7 @@ pub mod acme_site;
 pub mod adopt;
 pub mod app;
 pub mod appcache;
+pub mod approval;
 pub mod args;
 pub mod bring;
 pub mod builds;

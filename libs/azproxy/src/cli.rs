@@ -1914,10 +1914,11 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
+        ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, pin or pinned. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site pin HOST on|off, or site pinned. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin or pinned. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site approve HOST FILE.sdt, site pin HOST on|off, or site pinned. Try: azproxy help site")),
     }
 }
 
@@ -2284,6 +2285,31 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         next_line(out, &format!("azproxy site list{}", scope_words(parsed)))?;
     }
     Ok(status)
+}
+
+/// `site approve HOST FILE.sdt` and `site approve HOST off`: which build an admin lets on a site ([`crate::approval`]).
+fn site_approve(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host, what] = rest else {
+        return Err(Failure::usage("site approve: say the host and the file: site approve HOST FILE.sdt (or off). Try: azproxy help site"));
+    };
+    let host = host_of_site("site approve", host)?;
+    let build = if *what == "off" {
+        if parsed.has("later") {
+            return Err(Failure::usage("site approve: --later goes with a file"));
+        }
+        None
+    } else {
+        let Subject::File(file) = look_at(what, &Limits::default())? else {
+            return Err(Failure::usage("site approve: give the .sdt file of the build, not a folder"));
+        };
+        if !file.meta.site.hosts.iter().any(|named| named == host) {
+            return Err(Failure::new(exit::REFUSED, "other-host", format!("site approve: {what} is a page of {}, not of {host}", file.meta.site.hosts.join(", "))));
+        }
+        Some(records::ApprovedBuild { publisher: file.sig.publisher, root: file.build_id, later: parsed.has("later") })
+    };
+    let home = home_of(env)?;
+    let aims = aims_of("site approve", parsed, &home)?;
+    send_records_all(parsed, env, &aims, &home, &[Body::Approval { host: host.to_string(), build }], false, out, err)
 }
 
 fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
