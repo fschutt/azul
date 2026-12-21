@@ -182,9 +182,10 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             !String::from_utf8_lossy(&out).trim().is_empty()
         }
     };
-    if let Target::Path(path) = &plan.target {
-        no_leftovers(path)?;
-    }
+    let empty_logs = match &plan.target {
+        Target::Path(path) => leftovers(path)?,
+        Target::Database { .. } => Vec::new(),
+    };
     if there {
         if confirm.is_none() {
             return Err(exists_error(&plan, &target));
@@ -206,6 +207,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             let mut part = perm::PartFile::create(path, 0o600, there)?;
             let got = get_stream(drive, &key, part.writer(), Some(&secret), false, &[], &Control::none())
                 .map_err(|e| from_ops(&e, "restore db"))?;
+            remove_empty(&empty_logs)?;
             part.commit()?;
             got
         }
@@ -221,6 +223,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             } else {
                 format!("The {} may be half restored", word_of(&plan, &target))
             };
+            remove_empty(&empty_logs)?;
             feed(cx, drive, &key, &secret, spec, &left)?
         }
         (Target::Database { .. }, Sink::File) => {
@@ -258,23 +261,52 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     Ok(())
 }
 
-/// A log beside a sqlite file belongs to the database that was there. sqlite plays it into whatever
-/// file has the name now: the restored one would be the old one again, and say it is whole.
-fn no_leftovers(target: &std::path::Path) -> Result<(), Failure> {
-    for ending in ["-wal", "-shm", "-journal"] {
+/// The logs that lie beside a sqlite file and hold nothing: they go with the old database (our own
+/// backup of a database nobody has open leaves such). A log with something in it belongs to the database
+/// that was there. sqlite plays it into whatever file has the name now: the restored one would be the old
+/// one again, and say it is whole.
+fn leftovers(target: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Failure> {
+    let beside = |ending: &str| {
         let mut name = target.as_os_str().to_os_string();
         name.push(ending);
-        let beside = std::path::PathBuf::from(name);
-        if fs::symlink_metadata(&beside).is_ok() {
-            return Err(Failure::new(
-                exit::CANNOT_CREATE,
-                "database-in-use",
-                format!(
-                    "{} is there: the database {} is open, or its program was killed. Nothing was restored. Stop the program, move the file away, then run the same command again",
-                    beside.display(),
-                    target.display()
-                ),
-            ));
+        std::path::PathBuf::from(name)
+    };
+    let mut empty = Vec::new();
+    for ending in ["-wal", "-journal"] {
+        let log = beside(ending);
+        match fs::symlink_metadata(&log) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => empty.push(log),
+            Ok(_) => {
+                return Err(Failure::new(
+                    exit::CANNOT_CREATE,
+                    "database-in-use",
+                    format!(
+                        "{} is there: the database {} is open, or its program was killed. Nothing was restored. Stop the program, move the file away, then run the same command again",
+                        log.display(),
+                        target.display()
+                    ),
+                ));
+            }
+            Err(_) => {}
+        }
+    }
+    // The index of the log: without a log it says nothing.
+    let index = beside("-shm");
+    if fs::symlink_metadata(&index).is_ok_and(|meta| meta.is_file()) {
+        empty.push(index);
+    }
+    Ok(empty)
+}
+
+/// Right before the restored file takes the name: a program that still has the old one open goes on
+/// writing into the file it has, and never into one the restored database reads.
+fn remove_empty(logs: &[std::path::PathBuf]) -> Result<(), Failure> {
+    for log in logs {
+        match fs::remove_file(log) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Failure::io(&log.display().to_string(), &e));
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -341,10 +373,10 @@ fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result
     if plan.engine != "sqlite" || cx.parts.runner.find("sqlite3").is_none() {
         return Ok(None);
     }
-    let spec = ProcSpec::new("sqlite3", &["-readonly", "-list", "-noheader", target, "PRAGMA integrity_check"]);
+    let spec = ProcSpec::new("sqlite3", &["-list", "-noheader", target, "PRAGMA integrity_check"]);
     let captured = cx.parts.runner.capture(&spec).map_err(|e| tool_missing("sqlite3", &e))?;
     let said = String::from_utf8_lossy(&captured.stdout).trim().to_string();
-    if captured.exit.success() && said == "ok" {
+    if captured.exit.success() && (said == "ok" || engines::only_rows_break_rules(&said)) {
         return Ok(Some(said));
     }
     Err(Failure::new(
