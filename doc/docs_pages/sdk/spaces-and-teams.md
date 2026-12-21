@@ -2,7 +2,7 @@
 
 ## What it is
 
-A space is a named store of files with its own keys and quota. Make one space per customer, per project, or per device group. Several devices join one account with an invite code.
+A space is a named store of files with its own keys and quota. Make one space per customer, per project, or per device group. Several devices and members join one account with invite codes.
 
 ## How it works
 
@@ -10,7 +10,9 @@ A space name is one word. `create_space` makes the space, or opens it when it ex
 
 To add a device, the first device calls `invite` and shows the code. The new device calls `join` with the service and the code. The new device then holds its own device key.
 
-Members, groups, roles (reader, writer, admin), audit, and retention of a space are managed in [AzWorkspace](/apps/workspace). Removing a member blocks future access and writes with new keys.
+To add a person, an owner calls `invite_member` with a name and passes the code on. A manager of a space then gives the member a role with `grant`: `Viewer` reads, `Editor` reads and writes, `Manager` also manages members, `Uploader` adds files and reads none.
+
+`revoke` ends a role and gives the space a new key: what is written afterwards stays closed to the removed member. Groups, single sign-on, and retention are managed in [AzWorkspace](/apps/workspace).
 
 ## Set up
 
@@ -43,14 +45,22 @@ On the new device, pass that code to `SyncClient.join(service, join_code)`; it r
 
 - List spaces: `AzSyncClient_listSpaces(client)`.
 - Give each customer their own space, so a customer's files, keys, and quota stay apart.
-- Give each server its own login, so one lost server can be revoked alone ([Keys and encryption](/sdk/docs/keys-and-encryption)).
-- Limit what a part of your program can touch with `StorageDrive.scoped(prefix, read_only)`: a read-only scope refuses every write.
+- Join each server as its own member, so one lost server can be removed alone with `remove_member` ([Keys and encryption](/sdk/docs/keys-and-encryption)).
+- Give a backup or scan station the role `Uploader`: it holds no key that opens your files.
+- Read who changed what with `open_log("audit")`.
+- Limit what a part of your program can touch with `StorageSpace.members() -> list StorageSpaceMember or SyncError
+StorageSpace.grant(principal: string, role: StorageSpaceRole) -> nothing or SyncError
+StorageSpace.revoke(principal: string) -> nothing or SyncError
+StorageSpace.open_log(name: string) -> StorageLog or SyncError
+StorageDrive.scoped(prefix, read_only)`: a read-only scope refuses every write.
 
 ## Reference
 
 ```
 SyncClient.join(service: string, join_code: string) -> SyncClient or SyncError
 SyncClient.invite() -> string or SyncError
+SyncClient.invite_member(name: string) -> string or SyncError
+SyncClient.remove_member(name: string) -> nothing or SyncError
 SyncClient.create_space(name: string) -> StorageSpace or SyncError
 SyncClient.open_space(name: string) -> StorageSpace or SyncError
 SyncClient.list_spaces() -> strings or SyncError
@@ -58,13 +68,13 @@ StorageDrive.scoped(prefix: string, read_only: bool) -> StorageDrive
 StorageDrive.space(name: string) -> StorageSpace or SyncError
 ```
 
-Sharing a file by link: `StorageSpace.create_link(path, access)` returns a `StorageLink` (id, url, access, expires); `links` lists them and `revoke_link(id)` ends one. `access` is `ReadOnly` or `ReadWrite`. The key is in the part of the URL after `#`.
+Sharing a file by link: `StorageSpace.create_link(path, access)` returns a `StorageLink` (id, url, access, expires); `links` lists them and `revoke_link(id)` ends one. `access` is `ReadOnly` or `ReadWrite`. The key is in the part of the URL after `#`. `create_link_with` adds options: a password, named people, an end date, a download limit ([Sharing](/sdk/docs#sharing)).
 
 ## Limits
 
 - A space name is at most 255 bytes and has no slash, and is not `.` or `..`. A name that fails returns `InvalidName`.
-- `invite`, `create_link`, and `links` return `Unsupported` on a service or space that has no account behind it, such as a local test folder.
-- A join code that is not a code returns `InvalidConfig`.
+- `versions`, links, logs, and roles return `Unsupported` on a space opened with `StorageDrive.space`, which is a plain folder of a drive.
+- A join code works once, for 7 days. A used or expired code returns `Denied`; a text that is not a code returns `InvalidConfig`.
 
 ## Works with
 

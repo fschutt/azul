@@ -8,11 +8,8 @@ The input of the pre-deploy truth check. One line each: page | section | what co
 - /pages/proxy/docs | A database for a page (Bursts, Cache) | `sqlgate` burst queue and result cache are wired into the server-side `azproxy` SQL relay; client-side PHP-wasm runtime caching awaits a PHP-wasm runtime.
 - /pages/proxy/docs | A database for a page (audit log) | relay hash-chained audit log, Verify, and JSON/CSV export are built in `azproxy::relay`, `workspace-core`, and AzWorkspace.
 - /pages/proxy/docs | Who may visit | the screen in AzWorkspace (open the page, Who may visit); the modes, `azl.signIn()`, the tokens and the site's own users are built in `azproxy::visitor` and set with `azproxy access`. The relay reads the token when its route `/_azl/sql` has landed (lane R).
-- /sdk/docs | Spaces and devices (roles) | `grant`, `revoke` and `open_log` (Unsupported in v1, not in api.txt); roles manager/editor/viewer/uploader; SSO and group sync; new keys on member removal.
-- /sdk/docs | Versions | `versions`, `restore_version`, `restore_as_of` answer Unsupported in v1.
-- /sdk/docs | Sharing | `create_link`, `links`, `revoke_link` answer Unsupported in v1; the link options (audience, password, expiry and limits, rights, watermark, notify, open log) in AzDrive/AzWorkspace; libs/linkkit and libs/linkpass are placeholders.
-- /sdk/docs | Spaces and devices | `invite`, `lockdown`, `lockdown_cancel` answer Unsupported on the folder backend; `SyncClient.connect` to a host name answers Unsupported.
-- /storage/docs | Git remote | `git remote add NAME azlin::drive://ID` and `git fetch` of an added remote are not tested; only `git clone azlin::` is.
+- /sdk/docs | Spaces and devices | single sign-on, groups, quotas and retention of a space in AzWorkspace; a group or an application as the principal of `grant`.
+- /sdk/docs | Quick start, Login and storage | `SyncClient.connect` and `join` with a host name answer Unsupported (the folder service is built): so spaces, roles, versions, links and logs exist on a folder only.
 - /workspace/docs | Servers (Programs) | Automatic mesh join after `azci install --ssh` from AzWorkspace (buffered `SshTransport::run` cannot run interactive `azci join`, so install completes as an SSH node and returns `join_error`).
 - /workspace/docs | Servers (networks) | signing and handing out the server list from AzWorkspace in a real run.
 - /workspace/docs | Runners (machines) | Remote push-update of mesh-only members: updates are pull-only (`azci update --apply`), so `MeshBackend::update` returns `Refused` for mesh-only members (SSH node updates, listing, and SSH/mesh removal are real).

@@ -26,6 +26,9 @@
 
 enum SyncErrorKind InvalidName NotFound InvalidRange Denied Locked KeyRefused Service Transport Io Protocol Unsupported InvalidConfig Conflict Corrupt Cancelled LimitExceeded SignInAgain Other
 enum StorageLinkAccess ReadOnly ReadWrite
+enum StorageLinkAudience Anyone SignedIn SpaceMembers People Approval
+enum StorageLinkNotify Never FirstOpen EveryOpen
+enum StorageSpaceRole Viewer Editor Manager Uploader
 enum SyncMode TwoWay UploadOnly
 enum SyncFolderState Idle Syncing Paused Stopped NeedsAttention
 enum SyncResolution KeepMine TakeTheirs KeepBoth
@@ -66,6 +69,40 @@ class StorageLink
   field url string
   field access StorageLinkAccess
   field expires i64?
+  field created_by string
+  field downloads u64
+  field waiting strings
+
+class StorageLinkOptions
+  field access StorageLinkAccess
+  field audience StorageLinkAudience
+  field people strings
+  field password string?
+  field not_before i64?
+  field expires i64?
+  field expires_after_open_seconds u64
+  field idle_seconds u64
+  field one_time bool
+  field max_downloads u32
+  field max_bytes u64
+  field max_devices u16
+  field preview_only bool
+  field allow_reshare bool
+  field watermark bool
+  field notify StorageLinkNotify
+  field open_log bool
+  field title string?
+  field message string?
+
+class StorageSpaceMember
+  field name string
+  field role StorageSpaceRole
+
+class StorageLogLine
+  field number u64
+  field time i64
+  field member string
+  field text string
 
 class StorageAccountInfo
   field drive_id string
@@ -177,6 +214,23 @@ class SyncFolder
   method fetch(path: string) -> string!
   method verify() -> StorageVerifyReport!
 
+class StorageLog
+  method append(line: string) -> unit!
+  method read(from: u64, count: u32) -> list StorageLogLine!
+
+class StorageSharedLink
+  static open(url: string, password: string?, agree_to_log: bool) -> StorageSharedLink!
+  method title() -> string
+  method message() -> string
+  method watermark() -> string
+  method preview_only() -> bool
+  method allow_reshare() -> bool
+  method takes_files() -> bool
+  method files() -> list StorageObjectInfo
+  method get(name: string) -> StorageBytes!
+  method get_file(name: string, local_path: string) -> StorageGetReport!
+  method put_file(local_path: string, name: string) -> unit!
+
 class StorageSpace
   method name() -> string
   method put_file(local_path: string, path: string) -> StorageObjectInfo!
@@ -197,8 +251,14 @@ class StorageSpace
   method restore_version(path: string, version_id: string) -> StorageObjectInfo!
   method restore_as_of(path: string, time: i64) -> StorageObjectInfo!
   method create_link(path: string, access: StorageLinkAccess) -> StorageLink!
+  method create_link_with(path: string, options: StorageLinkOptions) -> StorageLink!
   method links() -> list StorageLink!
   method revoke_link(id: string) -> unit!
+  method approve_link(id: string, member: string) -> unit!
+  method members() -> list StorageSpaceMember!
+  method grant(principal: string, role: StorageSpaceRole) -> unit!
+  method revoke(principal: string) -> unit!
+  method open_log(name: string) -> StorageLog!
   method add_sync_folder(local_path: string, path: string, mode: SyncMode) -> SyncFolder!
   method add_sync_folder_with(local_path: string, path: string, mode: SyncMode, config: StorageSyncConfig) -> SyncFolder!
   method estimate(local_path: string, path: string, mode: SyncMode) -> StorageSyncReport!
@@ -215,6 +275,11 @@ class SyncClient
   method create_space(name: string) -> StorageSpace!
   method list_spaces() -> strings!
   method invite() -> string!
+  method invite_member(name: string) -> string!
+  method remove_member(name: string) -> unit!
   method info() -> StorageAccountInfo!
+  method create_recovery_code(old_code: string?) -> string!
   method lockdown() -> unit!
   method lockdown_cancel(recovery_code: string) -> unit!
+  method open_link(url: string, password: string?, agree_to_log: bool) -> StorageSharedLink!
+  method ask_for_link(url: string) -> unit!

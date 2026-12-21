@@ -351,6 +351,8 @@ fn the_calls_of_the_api_are_calls_of_the_facade_crate() {
         ("SyncClient", &["client.rs"]),
         ("StorageDrive", &["drive.rs"]),
         ("StorageSpace", &["space.rs"]),
+        ("StorageLog", &["space.rs"]),
+        ("StorageSharedLink", &["link.rs"]),
         ("SyncFolder", &["folder.rs"]),
         ("StorageCancel", &["cancel.rs"]),
     ];

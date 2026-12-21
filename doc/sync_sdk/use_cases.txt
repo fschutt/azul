@@ -28,7 +28,7 @@
 const service = "storage.azlin.io"
 const demo_login = "demo-0000-0000"
 
-# Every use case has a program in every language, and every program runs against the SDK. A call that answers Unsupported in version 1 (grant, open_log, versions, links) is not in any use case.
+# Every use case has a program in every language, and every program runs against the SDK. A call that needs a second device or member (join, grant, open_link) is not in any use case.
 usecase sync-folder
 title Sync folders across devices
 let client = SyncClient.connect(service, demo_login)

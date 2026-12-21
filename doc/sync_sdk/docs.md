@@ -48,7 +48,9 @@ folder.start()
 
 ## Login and storage
 
-The SDK shares authentication with AzDrive and the `azlin` CLI: a profile (cluster endpoint and account), per-device keys (system keychain, or file/secret store on servers), and a paper recovery code.
+An account consists of members, each with one or more devices. Every device has its own keys in the system keyring. A server without a keyring names a key file with the `AZLIN_KEY_FILE` variable. A paper recovery code cancels a lockdown.
+
+The first `connect` to an empty service makes the account, with `login` as the name of its first member. Every further device joins with a code.
 
 Both hosted Azlin storage and self-hosted clusters expose the same API, selected by profile. Examples use `storage.azlin.io` with sample credentials.
 
@@ -56,21 +58,35 @@ Both hosted Azlin storage and self-hosted clusters expose the same API, selected
 
 Data encrypts on-device before upload, with no unencrypted upload path. Encryption keys stay on member devices, so servers store only unreadable chunks.
 
-Provision each server with its own device credentials. If a host is compromised, calling `lockdown()` immediately revokes access for all other devices (files already downloaded locally remain on disk).
+Join each server as a device of its own. If a host is compromised, `lockdown()` refuses all other devices and gives every space a new key (files already downloaded locally remain on disk).
 
 ## Spaces and devices
 
 A space is a named encrypted store with its own keys. One account can hold multiple spaces.
 
-- `create_space(name)`: Create a space or open an existing one. Names must be a single path segment (`<= 255` bytes, no `/`, `\`, `.`, or `..`).
+- `create_space(name)`: Create a space or open an existing one. Owners of the account create spaces. Names must be a single path segment (`<= 255` bytes, no `/`, `\`, `.`, or `..`).
 - `open_space(name)`: Open an existing space, failing with `SyncErrorKind.NotFound` if absent.
 - `list_spaces()`: Return the names of accessible spaces.
-- `invite()`: Generate a single-use secret join code for provisioning another device.
+- `invite()`: Generate a single-use secret join code, valid for 7 days, for another device of this member.
+- `invite_member(name)`: Generate a join code for a new member of the account. The member sees a space once it has a role there.
 - `SyncClient.join(service, join_code)`: Enroll a new device using a join code.
-- `lockdown()`: Revoke all other devices until lifted via `lockdown_cancel(recovery_code)`.
+- `remove_member(name)`: Remove a member and its devices from the account, with new keys for every space it could read.
+- `create_recovery_code(old_code)`: Create the recovery code, shown once. Replacing it takes the old code.
+- `lockdown()`: Refuse all other devices until lifted via `lockdown_cancel(recovery_code)`. The account needs a recovery code first.
 - `info()`: Return account metadata including `locked_down` status.
 
-Each space maintains separate members, groups, quotas, audit logs, and retention policies managed in AzWorkspace. Members hold one of four roles: `manager`, `editor`, `viewer`, or `uploader`. `grant` assigns a role to a user, group, or application; `revoke` removes access and rotates space encryption keys so removed members cannot read future writes. Single sign-on and group sync integrate through AzWorkspace, and `open_log` reads the space audit log.
+Each space has its own members, with one of four roles:
+
+- `Manager`: read, write, and manage members.
+- `Editor`: read and write.
+- `Viewer`: read.
+- `Uploader`: add files without reading any. Uploads are sealed to the space and appear on the next access by a manager or editor.
+
+`grant(principal, role)` assigns a role to a member and `members()` lists them. `revoke(principal)` ends the role, ends the links the member made, and gives the space a new encryption key, so the member cannot read future writes. Files the member already had stay readable to it.
+
+`open_log(name)` opens an append-only log: `append(line)` adds a line of up to 64 KiB, `read(from, count)` returns numbered lines in one order for every device. The log named `audit` lists who changed members, keys, and links.
+
+Single sign-on, groups, quotas, and retention policies are managed in AzWorkspace.
 
 ## Sync folders
 
@@ -125,9 +141,9 @@ A folder enters `SyncFolderState.NeedsAttention` whenever unresolved conflicts, 
 
 File modifications retain historical versions according to plan retention so individual files or folders can be restored.
 
-- `versions(path)`: List `StorageFileVersion` records for a path, newest first, with `version_id`.
+- `versions(path)`: List `StorageFileVersion` records for a file, newest first, with `version_id`. Deletes are listed too, and a deleted file can be restored.
 - `restore_version(path, version_id)`: Restore a specific `version_id` as the current version.
-- `restore_as_of(path, time)`: Restore a file or folder to its state at Unix timestamp `time`.
+- `restore_as_of(path, time)`: Restore a file, or a folder ending in `/`, to its state at Unix timestamp `time`. Files added to the folder since are removed.
 
 Restores create a new revision, leaving the superseded version in history.
 
@@ -135,19 +151,29 @@ Restores create a new revision, leaving the superseded version in history.
 
 Share links place the decryption key in the URL fragment after `#` so servers never see it.
 
-- `create_link(path, access)`: Create a link for a file or folder with `StorageLinkAccess.ReadOnly` or `StorageLinkAccess.ReadWrite`, returning link ID, URL, access mode, and expiry.
-- `links()`: List active links in the space.
+- `create_link(path, access)`: Create a link for a file or folder with `StorageLinkAccess.ReadOnly` or `StorageLinkAccess.ReadWrite` (visitors add files, or a new version of a single file). A folder link holds the files present at creation.
+- `create_link_with(path, options)`: Create a link with `StorageLinkOptions`.
+- `links()`: List active links in the space with URL, downloads, and waiting members.
 - `revoke_link(id)`: Revoke a share link immediately.
+- `StorageSharedLink.open(url, password, agree_to_log)`: Open a link without an account, then `files()`, `get(name)`, `get_file(name, local_path)`, or `put_file(local_path, name)`.
+- `SyncClient.open_link(url, password, agree_to_log)`: Open a link as a member.
 
-Additional link policies configured in AzDrive or AzWorkspace include:
+Options enforced by keys:
 
-- Audience restrictions: public, authenticated users, space members, named groups, named individuals, or explicit approval required.
-- Optional link password verified without revealing it to the server.
-- Expiration controls: start/end window, TTL from first open, inactivity timeout, single-use limit, max downloads, max bytes, and max distinct devices.
-- Permission toggles for preview-only vs download, upload, edit, comment, resharing, and watermarking.
-- Access notifications to the owner and an open audit log.
+- `password`: verified without revealing it to the server, with 5 wrong attempts per hour.
+- `audience` `People` (named members) and `Approval` (members approved with `approve_link` after `ask_for_link`): the URL alone opens nothing.
+- `title` and `message`: readable to visitors only.
 
-Each policy states whether it is enforced cryptographically by keys, by the server, or by the client viewer.
+Options enforced by the service:
+
+- `audience` `SignedIn` and `SpaceMembers`.
+- `not_before`, `expires`, `expires_after_open_seconds`, and `idle_seconds`.
+- `one_time`, `max_downloads`, `max_bytes`, and `max_devices`.
+- `notify` and `open_log`: record openings in the `audit` log, with the visitor's name for signed-in audiences.
+
+Options followed by the visitor's program:
+
+- `preview_only`, `allow_reshare`, and `watermark`.
 
 ## API
 

@@ -59,7 +59,7 @@ from snippet_toolchains import (  # noqa: E402
 # The use case with the program the page shows in full, and the output it must print.
 REAL = "sync_folder"
 EXPECTED = ("sent 2 files", "received 2 files, 11 bytes")
-# The spaces the use cases open: the folder that stands in for the service holds one folder each.
+# The spaces the use cases open. The seeder makes them in the folder that stands in for the service.
 SPACES = sorted(set(re.findall(r'open_space\("([^"]+)"\)', read(os.path.join(HERE, "use_cases.txt")))))
 # The files the service has before a use case runs: `<space>/<path>` and the text.
 SERVICE_FILES = {
@@ -97,10 +97,73 @@ PAGE_NOTES = "/home/user/Notes"
 PAGE_PHONE = "/home/user/Phone"
 
 
+# Makes the spaces and the files a use case needs, through the library itself: the service folder holds
+# nothing but ciphertext, so files cannot be laid into it. Arguments: the service, then `space=<name>` or
+# `file=<space>/<path>=<text file>`.
+SEEDER = r'''
+#include "azul.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(int argc, char** argv) {
+    if (argc < 2) return 2;
+    AzResultSyncClientSyncError client_r = AzSyncClient_connect(AZ_STR(argv[1]), AZ_STR("demo-0000-0000"));
+    const AzSyncClient* client;
+    AZ_LET_OK(AzResultSyncClientSyncError, &client_r, client, return 3);
+    for (int i = 2; i < argc; i++) {
+        char* text = strchr(argv[i], '=') + 1;
+        char* local = strchr(text, '=');
+        char* path = NULL;
+        if (local) {
+            *local++ = 0;
+            path = strchr(text, '/');
+            *path++ = 0;
+        }
+        AzResultStorageSpaceSyncError space_r = AzSyncClient_createSpace(client, AZ_STR(text));
+        const AzStorageSpace* space;
+        AZ_LET_OK(AzResultStorageSpaceSyncError, &space_r, space, return 4);
+        if (path) {
+            AzResultStorageObjectInfoSyncError stored_r = AzStorageSpace_putFile(space, AZ_STR(local), AZ_STR(path));
+            const AzStorageObjectInfo* stored;
+            AZ_LET_OK(AzResultStorageObjectInfoSyncError, &stored_r, stored, return 5);
+            AzResultStorageObjectInfoSyncError_delete(&stored_r);
+        }
+        AzResultStorageSpaceSyncError_delete(&space_r);
+    }
+    AzResultSyncClientSyncError_delete(&client_r);
+    return 0;
+}
+'''
+
+
 class Ctx(snippet_toolchains.Ctx):
     def __init__(self, snippets, codegen, work, lib, pyext):
         super().__init__(snippets, codegen, work, lib)
         self.pyext = os.path.abspath(pyext) if pyext else None
+        self.seeder = None
+        # A runner has no keyring: the keys of the runs go into a file of the work directory.
+        os.environ["AZLIN_KEY_FILE"] = os.path.join(self.work, "keys.json")
+
+    def seed(self, service, base):
+        """Fills the service folder of one run."""
+        if not self.lib:
+            return
+        if self.seeder is None:
+            source = os.path.join(self.work, "seed", "seed.c")
+            write(source, SEEDER)
+            exe = os.path.join(self.work, "seed", "seed")
+            run([c_compiler(), "-std=c11", "-Wno-unused-function", "-I", self.codegen, source, "-o", exe,
+                 "-L", self.lib, "-lazul", "-lpthread", "-lm", "-ldl", "-Wl,-rpath," + self.lib], check=True)
+            self.seeder = exe
+        args = [f"space={space}" for space in SPACES]
+        for n, (key, text) in enumerate(SERVICE_FILES.items()):
+            local = os.path.join(base, "seed", str(n))
+            write(local, text)
+            args.append(f"file={key}={local}")
+        p = run([self.seeder, "folder:" + service] + args, env=lib_env(self))
+        if p.returncode != 0:
+            raise Failed(f"the service of a run could not be filled (exit {p.returncode}):\n{tail(p.stdout + p.stderr, 10)}")
 
 
 def fresh_dirs(ctx, name):
@@ -114,10 +177,7 @@ def fresh_dirs(ctx, name):
         os.makedirs(d, exist_ok=True)
     write(os.path.join(notes, "a.txt"), "hello")
     write(os.path.join(notes, "b.txt"), "world!")
-    for space in SPACES:
-        os.makedirs(os.path.join(service, space), exist_ok=True)
-    for key, text in SERVICE_FILES.items():
-        write(os.path.join(service, key), text)
+    ctx.seed(service, base)
     uploads = os.path.join(base, "uploads")
     os.makedirs(uploads, exist_ok=True)
     write(os.path.join(uploads, "index.html"), "<p>hi</p>")
