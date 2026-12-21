@@ -278,3 +278,36 @@ fn the_journal_is_private_to_its_owner() {
         & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+/// Another account of Stalwart: the messages of the old one are forgotten, also after a rotation and a
+/// restart. The same account again, or the first line about it in an older journal, changes nothing.
+#[test]
+fn another_account_forgets_the_messages_and_the_same_one_does_not() {
+    let dir = TestDir::new("j-account");
+    let mut j = Journal::open(dir.path()).unwrap();
+    let account = |id: &str| Event::new(5, M, Step::Account).value(id);
+    // a journal from before the line existed
+    j.append(&Event::new(1, M, Step::Baseline).value("s0")).unwrap();
+    j.append(&ev(Step::Sealing, "e1").hash("11111111").object("n1")).unwrap();
+    j.append(&Event::new(50, M, Step::Verified).email("e1")).unwrap();
+    j.append(&Event::new(1, "other", Step::Seen).email("e1")).unwrap();
+    j.append(&account("a1")).unwrap();
+    j.append(&account("a1")).unwrap();
+    assert_eq!(j.item(M, "e1").unwrap().step, Step::Verified);
+    assert!(j.rotate_if_over(0, 5000).unwrap());
+    assert_eq!(j.mailbox(M).account.as_deref(), Some("a1"), "the rotation keeps the account");
+    assert_eq!(j.item(M, "e1").unwrap().step, Step::Verified);
+
+    j.append(&account("a2")).unwrap();
+    let mut again = Journal::open(dir.path()).unwrap();
+    for j in [&j, &again] {
+        assert!(j.item(M, "e1").is_none() && j.by_object("n1").is_none());
+        assert_eq!(j.counts(M), Counts::default());
+        let state = j.mailbox(M);
+        assert_eq!((state.account.as_deref(), state.baseline_state, state.cursor), (Some("a2"), None, None));
+        assert!(j.item("other", "e1").is_some(), "the other mailboxes keep theirs");
+    }
+    // the id is free for a message of the new account
+    again.append(&ev(Step::Seen, "e1")).unwrap();
+    assert_eq!(again.item(M, "e1").unwrap().step, Step::Seen);
+}

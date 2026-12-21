@@ -122,6 +122,9 @@ pub struct Destroyed {
 
 /// One logged-in account.
 pub trait Jmap {
+    /// The id Stalwart gives the account. A mailbox that was deleted and made again is another account.
+    fn account(&self) -> String;
+
     /// The folders `inbox` and `junk` of the account.
     ///
     /// # Errors
@@ -378,6 +381,10 @@ impl HttpJmap {
 }
 
 impl Jmap for HttpJmap {
+    fn account(&self) -> String {
+        self.account_id.clone()
+    }
+
     fn folders(&mut self) -> Result<Folders, JmapError> {
         let answer = self.call(
             "Mailbox/get",
