@@ -115,3 +115,24 @@ fn only_the_id_of_the_network_joins_it() {
         assert!(!answered_with_the_id(answer, "a1b2c3"), "{answer}");
     }
 }
+
+#[test]
+fn a_member_that_was_removed_is_removed_also_when_the_others_cannot_be_reached() {
+    let home = home_in("network-remove", "home");
+    let mut list = client::my_list(&home).unwrap().list;
+    for name in ["mac", "box"] {
+        list.add(devices::Device::of(&Identity::generate().unwrap(), name, devices::ROLE_MEMBER)).unwrap();
+    }
+    let before = devices::commit(&home, &keys::load_owner(&home).unwrap().unwrap(), &list).unwrap().list.epoch;
+    let keep = scratch("network-remove-store");
+    let store = Store { root: keep.to_path_buf() };
+    std::fs::create_dir_all(&store.root).unwrap();
+    std::fs::write(settings::file(&store), "[mesh]\nrelay = \"https://[\"\n").unwrap();
+    let removed = remove_member(&store, &home, "mac").unwrap();
+    assert_eq!((removed.name.as_str(), removed.epoch), ("mac", before + 1));
+    assert_eq!(removed.handed_to.len(), 1);
+    let (name, outcome) = &removed.handed_to[0];
+    assert_eq!(name, "box");
+    assert!(outcome.as_ref().unwrap_err().contains("relay"), "{outcome:?}");
+    assert!(client::my_list(&home).unwrap().list.devices.iter().all(|d| d.name != "mac"));
+}
