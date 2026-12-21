@@ -19,7 +19,7 @@ set -euo pipefail
 RELEASE="${AZ_IOS_RELEASE:-0.2.0}"
 ID_PREFIX=io.azlin.side
 problems=0
-say() { echo "$1: $2"; }
+note() { echo "$1: $2"; }
 missing() { problems=1; echo "MISSING $1: $2"; }
 
 xcode_version() { xcodebuild -version 2>/dev/null | sed -n 's/^Xcode //p' || true; }
@@ -47,18 +47,18 @@ PY
 check() {
   local v; v="$(xcode_version)"
   case "$v" in
-    26.*|16.4*) say xcode "$v" ;;
+    26.*|16.4*) note xcode "$v" ;;
     "") missing xcode "install Xcode 26.3 (macOS 15.6 or later) from https://developer.apple.com/download/all/, then: sudo xcode-select -s /Applications/Xcode.app" ;;
     *) missing xcode "$v is here, 26.3 is the one to use" ;;
   esac
-  [ -n "$v" ] || { say disk "$(df -h / | awk 'NR==2 {print $4}') free; Xcode wants about 12 GB to install (2.3 GB download, unpacked, moved) and about 5 GB afterwards"; return; }
+  [ -n "$v" ] || { note disk "$(df -h / | awk 'NR==2 {print $4}') free; Xcode wants about 12 GB to install (2.3 GB download, unpacked, moved) and about 5 GB afterwards"; return; }
   local found; found="$(identity)"
   CERT="${found%% *}"
   [ -z "$found" ] || TEAM="$(team "${found#* }")"
-  if [ -n "$TEAM" ]; then say certificate "${found#* }, team $TEAM"
+  if [ -n "$TEAM" ]; then note certificate "${found#* }, team $TEAM"
   else missing certificate "Xcode > Settings > Accounts: add your Apple account, Manage Certificates > + > Apple Development"; fi
   DEVICE="$(device)"
-  if [ -n "$DEVICE" ]; then say iphone "$DEVICE"
+  if [ -n "$DEVICE" ]; then note iphone "$DEVICE"
   else missing iphone "connect it by cable, unlock it, tap Trust, switch Developer Mode on (Settings > Privacy & Security)"; fi
 }
 
