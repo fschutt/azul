@@ -321,7 +321,7 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
   request with a 308 to the same address on HTTPS for a host that the certificate names, and 421 for any other host.
 * Every HTTPS answer says `Strict-Transport-Security: max-age=15552000`.
 * A certificate comes from a certificate authority, and the servers renew it by themselves (the next section), or it is a file
-  that you have: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`. The pair is checked on this computer
+  that you have: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`, or `--network NAME` for every server of a network. The pair is checked on this computer
   and again on the server, with the server's clock: the key must sign and the certificate's public key must check the
   signature, the certificate must be valid now and name a host, and the sizes must be inside the caps. A pair that does
   not load is never written. It is kept in `sites/HOST/tls/bundle.pem` of the state folder, mode 0600.

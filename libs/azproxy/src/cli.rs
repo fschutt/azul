@@ -778,7 +778,7 @@ fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
 }
 
 /// The flags that only mean something with `--acme`.
-static ACME_ONLY_FLAGS: [&str; 14] = ["name", "staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "dns-01", "token", "network"];
+static ACME_ONLY_FLAGS: [&str; 13] = ["name", "staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "dns-01", "token"];
 
 /// Where a certificate goes.
 enum CertTarget<'a> {
@@ -985,10 +985,20 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     let site = cert_host(parsed)?;
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
+    if [parsed.has("proxy"), parsed.has("network"), parsed.has("root")].iter().filter(|given| **given).count() > 1 {
+        return Err(Failure::usage("cert: give --proxy, --network or --root, only one of them"));
+    }
+    // One certificate for every server of the network: a visitor meets any of them under the same name.
+    if let Some(network) = parsed.value("network") {
+        let net = networks::members_of(&home_of(env)?, network)?;
+        let bytes = bundle_of(parsed, &limits)?;
+        let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now, site)?;
+        return Ok(networks::for_each(&net, "proxies have the certificate", out, err, &mut |name, out, err| cert_proxy(name, site, &bytes, &loaded, env, out, err)));
+    }
     let bytes = bundle_of(parsed, &limits)?;
     match (parsed.value("proxy"), parsed.value("root")) {
-        (Some(_), Some(_)) => Err(Failure::usage("cert: give --proxy or --root, not both")),
-        (None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
+        (Some(_), Some(_)) => Err(Failure::usage("cert: give --proxy, --network or --root, only one of them")),
+        (None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer), --network NAME (every server of a network) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
             let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
             // A site is only made for a certificate that names it.

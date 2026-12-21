@@ -757,13 +757,28 @@ mod cert_acme {
         let dir = TempDir::new("azproxy-cli");
         let env = env(&dir);
         let root = dir.path().join("lib");
-        for flag in ["--name b.test", "--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--dns-01 cloudflare", "--token -", "--network main"] {
+        for flag in ["--name b.test", "--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--dns-01 cloudflare", "--token -"] {
             let (code, out, err) = go(&env, &format!("cert --root {} --cert /nonexistent --key /nonexistent {flag}", root.display()));
             let name = flag.split(' ').next().unwrap();
             assert_eq!(code, 64, "{flag}: {err}");
             assert!(out.is_empty() && err.contains(&format!("cert: {name} goes with --acme")) && err.lines().count() == 1, "{flag}: {out:?} {err:?}");
         }
         assert!(!root.exists() && !dir.path().join("home").exists(), "nothing was made");
+    }
+
+    #[test]
+    fn a_certificate_file_goes_to_one_server_to_a_network_or_to_a_folder_and_to_one_of_them_only() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        for line in ["--proxy web --network main", "--network main --root /x", "--proxy web --root /x"] {
+            let (code, out, err) = go(&env, &format!("cert --cert /nonexistent --key /nonexistent {line}"));
+            assert_eq!(code, 64, "{line}: {err}");
+            assert!(out.is_empty() && err.contains("--proxy, --network or --root, only one of them"), "{line}: {err}");
+        }
+        // A network that is not there is refused before the files with the key are read.
+        let (code, out, err) = go(&env, "cert --cert /nonexistent --key /nonexistent --network main");
+        assert_ne!(code, 0);
+        assert!(out.is_empty() && err.contains("main") && !err.contains("/nonexistent"), "{err}");
     }
 
     #[test]

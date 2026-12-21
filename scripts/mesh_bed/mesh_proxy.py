@@ -79,9 +79,11 @@ def deploy(host, version, *where, extra="", home=None):
 
 
 def cert_all(host, crt, key):
-    """The certificate on every server: `cert --network` is for ACME only, so a file goes to one after the other."""
-    for n in NODES:
-        az("cert", "--proxy", n, "--site", host, "--cert", crt, "--key", key)
+    """The certificate on every server: one command, or one server after the other with an azproxy that cannot do that yet."""
+    code, _ = az("cert", "--network", "bed", "--site", host, "--cert", crt, "--key", key, may_fail=True)
+    if code != 0:
+        for n in NODES:
+            az("cert", "--proxy", n, "--site", host, "--cert", crt, "--key", key)
 
 
 def tls():
