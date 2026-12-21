@@ -39,6 +39,7 @@ A `Timer` runs on the UI thread on a configured schedule, registered and removed
 
 ```rust,no_run
 use azul::prelude::*;
+use azul::time::{Duration, SystemTimeDiff};
 
 extern "C" 
 fn tick(_: RefAny, _: TimerCallbackInfo) -> TimerCallbackReturn {
@@ -133,6 +134,7 @@ Without a timeout, timers repeat until returning `TerminateTimer::Terminate` or 
 
 ```rust,no_run
 use azul::prelude::*;
+use azul::time::{Duration, SystemTimeDiff};
 
 extern "C" 
 fn tick(_: RefAny, _: TimerCallbackInfo) -> TimerCallbackReturn {
@@ -183,7 +185,7 @@ let id = TimerId::unique();
 `Instant` and `Duration` have `System` (`std::time`) and `Tick` variants. Keep both operands in the same variant (`frame_start` uses the runtime's time source).
 
 ```rust,ignore
-use azul::task::{Duration, SystemTimeDiff};
+use azul::time::{Duration, SystemTimeDiff};
 
 Duration::System(SystemTimeDiff::from_millis(16))    // 60 fps tick
 Duration::System(SystemTimeDiff::from_millis(500))   // 0.5 s
@@ -206,6 +208,7 @@ When animating pixels in a GL texture or image buffer without changing DOM struc
 
 ```rust,no_run
 use azul::prelude::*;
+use azul::time::{Duration, SystemTimeDiff};
 
 extern "C" 
 fn run_once(_: RefAny, _: TimerCallbackInfo) -> TimerCallbackReturn {
@@ -232,11 +235,12 @@ extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 ```rust,no_run
 use azul::prelude::*;
+use azul::time::{Duration, SystemTimeDiff};
 
 struct State { running: bool }
 
 extern "C" 
-fn frame(data: RefAny, _: TimerCallbackInfo) -> TimerCallbackReturn {
+fn frame(mut data: RefAny, _: TimerCallbackInfo) -> TimerCallbackReturn {
     let state = data.downcast_ref::<State>().unwrap();
     if !state.running {
         TimerCallbackReturn::terminate_unchanged()
@@ -271,7 +275,7 @@ use azul::prelude::*;
 struct State { spinner_timer: Option<TimerId> }
 
 extern "C" 
-fn on_cancel(data: RefAny, mut info: CallbackInfo) -> Update {
+fn on_cancel(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let mut state = data.downcast_mut::<State>().unwrap();
     if let Some(id) = state.spinner_timer.take() {
         info.remove_timer(id);
