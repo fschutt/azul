@@ -50,6 +50,9 @@ azlin-workspace-testbeds = { path = "../../libs/workspace-testbeds" }
 # so the Cloudflare token of the DNS proof is handed over in memory and never stands in the arguments of a program. Default
 # features (`install`, the part that reaches a server over ssh); not `keyring`, which links libazul a second way.
 azlin-azproxy = { path = "../../libs/azproxy" }
+# The runners screen: the requests to join the AzCI mesh, in the folder the serving machine of this computer keeps (no azci program
+# is started).
+azlin-mesh-requests = { path = "../../libs/mesh-requests" }
 
 # The Android entry (`azul_android_init` in src/lib.rs): the library is loaded by the activity and its constructor starts the app.
 [target.'cfg(target_os = "android")'.dependencies]
