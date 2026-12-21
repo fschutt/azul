@@ -502,15 +502,17 @@ fn a_cloned_server_and_its_original_keep_their_backups() {
         }
         let link = one.path("link.json").display().to_string();
         two.set("AZDRIVE_LINK", &link);
+        let mut made = Vec::new();
         for at in (1..5).map(|n| NOW + n * DAY) {
             // The clone starts later and is done first.
             let clone = night(&mut two, at + 5, &how);
             let original = night(&mut one, at, &how);
             assert_eq!((clone.code, original.code), (0, 0), "{}{}", clone.stderr, original.stderr);
+            made.push([latest(&two, &set), latest(&one, &set)]);
         }
-        let days: Vec<u64> = vec![NOW + 3 * DAY, NOW + 4 * DAY];
-        assert!(days.iter().all(|at| there(&one, &set, *at)), "the original's last two: {:?}", names(&one, &format!("backups/{set}"), ".azb"));
-        assert!(days.iter().all(|at| there(&one, &set, *at + 5)), "and the clone's: {:?}", names(&one, &format!("backups/{set}"), ".azb"));
+        for [clone, original] in &made[2..] {
+            assert!(original.exists() && clone.exists(), "the last two nights of both: {:?}", names(&one, &format!("backups/{set}"), ".azb"));
+        }
         assert_eq!(stored(&one, &set), 4);
     }
 }
