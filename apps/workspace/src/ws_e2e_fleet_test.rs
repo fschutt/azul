@@ -1,0 +1,171 @@
+//! The scenes, and the walk of a new owner: from a workspace with nothing in it to a server, a page and a database, with the
+//! buttons and the typed texts only. No draft is set from outside, so a form that needs one the person never typed fails here.
+
+use std::path::PathBuf;
+
+use azworkspace_core::limits::Limits;
+
+use super::*;
+use crate::{
+    ws::{Field, Services},
+    ws_guide::Step as Guide,
+};
+
+fn empty() -> Ws {
+    Ws::with(PathBuf::from("/nonexistent"), Workspace::default(), Limits::default(), Services::sample(), None)
+}
+
+fn type_in(ws: &mut Ws, field: Field, text: &str) {
+    ws.keep_draft(&field, text);
+}
+
+/// The question about the host key is answered with yes.
+fn confirm(ws: &mut Ws) {
+    assert!(matches!(ws.sheet, Sheet::HostKey { changed: false, .. }), "the key of the server is shown: {:?}", ws.sheet);
+    press(ws, Act::ConfirmHostKey);
+}
+
+#[test]
+fn every_scene_is_in_the_list_and_has_its_sheet() {
+    for name in SCENES {
+        assert!(crate::ws_e2e::SCENES.contains(&name), "{name}");
+        scene(&mut empty(), name);
+    }
+    let mut ws = empty();
+    scene(&mut ws, "file-pushed");
+    assert!(matches!(ws.sheet, Sheet::File(_)) && ws.file_ui.steps.len() == 2);
+    scene(&mut ws, "fleet-failed");
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-fleet-stopped"));
+}
+
+#[test]
+fn a_new_owner_adds_a_server_from_the_guide_with_nothing_filled_in() {
+    let mut ws = empty();
+    press(&mut ws, Act::Start(Guide::Runner));
+    assert_eq!(ws.sheet, Sheet::AddServer);
+    press(&mut ws, Act::SubmitServer);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-server-needs-key"));
+    press(&mut ws, Act::MakeKey);
+    assert!(ws.pending_key.is_some() && ws.sheet == Sheet::AddServer && ws.notice.is_none());
+    type_in(&mut ws, Field::ServerName, "vps1");
+    type_in(&mut ws, Field::ServerHost, "203.0.113.7");
+    press(&mut ws, Act::SubmitServer);
+    confirm(&mut ws);
+    let server = ws.workspace.servers[0].clone();
+    assert!(server.host_key.is_some() && (server.port, server.user.as_str()) == (22, "root"));
+}
+
+#[test]
+fn a_question_that_was_left_comes_back_with_check_now() {
+    let mut ws = empty();
+    press(&mut ws, Act::Start(Guide::Runner));
+    press(&mut ws, Act::MakeKey);
+    type_in(&mut ws, Field::ServerHost, "203.0.113.7");
+    press(&mut ws, Act::SubmitServer);
+    press(&mut ws, Act::CloseSheet);
+    let id = ws.workspace.servers[0].id.clone();
+    assert!(ws.workspace.servers[0].host_key.is_none());
+    press(&mut ws, Act::CheckServer(id));
+    confirm(&mut ws);
+    assert!(ws.workspace.servers[0].host_key.is_some());
+}
+
+#[test]
+fn the_first_setup_goes_from_its_first_page_to_the_look_at_the_server() {
+    let mut ws = empty();
+    press(&mut ws, Act::Resume);
+    let page = |ws: &Ws| ws.workspace.onboarding.page;
+    use azworkspace_core::admin_model::{Goal, Page};
+    press(&mut ws, Act::Next);
+    press(&mut ws, Act::Choose(Goal::Mail));
+    press(&mut ws, Act::Next);
+    press(&mut ws, Act::SkipStorage);
+    // the web address has scenes of its own; the person may come from the rail
+    ws.workspace.onboarding.page = Page::Server;
+    type_in(&mut ws, Field::ServerHost, "203.0.113.7");
+    press(&mut ws, Act::Next);
+    assert_eq!((page(&ws), ws.notice.is_none()), (Page::Key, true), "the port and the user of most servers need not be typed");
+    press(&mut ws, Act::MakeKey);
+    assert_eq!(ws.sheet, Sheet::None, "no second form over the page");
+    press(&mut ws, Act::Next);
+    assert_eq!(page(&ws), Page::Fingerprint);
+    confirm(&mut ws);
+    assert_eq!(page(&ws), Page::HostCheck);
+}
+
+#[test]
+fn a_wrong_address_in_the_setup_is_corrected_with_back() {
+    let mut ws = empty();
+    use azworkspace_core::admin_model::Page;
+    press(&mut ws, Act::Resume);
+    ws.workspace.onboarding.page = Page::Server;
+    type_in(&mut ws, Field::ServerHost, "203.0.113.99");
+    press(&mut ws, Act::Next);
+    press(&mut ws, Act::MakeKey);
+    press(&mut ws, Act::Next);
+    let first = ws.workspace.onboarding.server.clone().unwrap();
+    press(&mut ws, Act::Back);
+    press(&mut ws, Act::Back);
+    type_in(&mut ws, Field::ServerHost, "203.0.113.7");
+    press(&mut ws, Act::Next);
+    press(&mut ws, Act::Next);
+    let second = ws.workspace.onboarding.server.clone().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(ws.workspace.servers.iter().map(|s| s.host.as_str()).collect::<Vec<_>>(), ["203.0.113.7"]);
+    assert!(ws.workspace.servers[0].key.is_some(), "the key that was made is kept");
+}
+
+#[test]
+fn a_new_owner_may_open_every_start_of_the_guide() {
+    for step in crate::ws_guide::STEPS {
+        let mut ws = empty();
+        press(&mut ws, Act::Start(step));
+        assert!(ws.notice.is_none(), "{step:?}: {:?}", ws.notice);
+    }
+    let ws = empty();
+    let pre = crate::ws_host::Pre::of(&ws);
+    let f = crate::ws_host::facts!(ws, pre, true);
+    assert!(f.may_manage_servers(&ws.workspace));
+}
+
+#[test]
+fn a_person_without_a_mailbox_role_is_no_owner() {
+    let mut ws = empty();
+    let limits = Limits::default();
+    ws.workspace.add_domain("example.org", &limits).unwrap();
+    ws.workspace.add_person("Ben", "ben", "example.org", azworkspace_core::admin_model::Role::Owner, &limits).unwrap();
+    // now there is an owner by name: somebody who is not in the list may nothing
+    assert_eq!(ws.workspace.acting_role("eve@example.org"), None);
+    assert_eq!(ws.workspace.acting_role(""), None);
+    assert_eq!(ws.workspace.acting_role("ben@example.org"), Some(azworkspace_core::admin_model::Role::Owner));
+}
+
+#[test]
+fn sign_out_leaves_no_secret_behind_and_stops_what_follows() {
+    let mut ws = empty();
+    type_in(&mut ws, Field::KeyText, "a private key");
+    type_in(&mut ws, Field::CfToken, "a token");
+    type_in(&mut ws, Field::VmToken, "a token");
+    ws.connect_ui.token = Some(azworkspace_core::stalwart_plan::Secret::new("t"));
+    ws.sheet = Sheet::Password { address: "a@example.org".to_string(), password: "p".to_string() };
+    let flow = ws.connect_ui.flow;
+    ws.lock();
+    assert_eq!((ws.sheet, ws.pending_key.is_none(), ws.connect_ui.token.is_none()), (Sheet::None, true, true));
+    assert!(ws.drafts.key_text.is_empty() && ws.drafts.cf_token.is_empty() && ws.drafts.vm_token.is_empty());
+    assert!(ws.connect_ui.flow > flow, "an answer of the flow of before goes nowhere");
+    assert!(!ws.services.gate.is_open());
+}
+
+#[test]
+fn one_save_at_a_time_and_none_over_a_newer_file() {
+    let mut ws = empty();
+    assert!(ws.take_save().is_some());
+    assert!(ws.take_save().is_none(), "one runs");
+    let next = crate::ws_jobs::apply(&mut ws, crate::ws_jobs::WsResult::Saved(Ok(())));
+    assert!(next.save, "the change since then is saved now");
+    assert!(ws.take_save().is_some());
+    let next = crate::ws_jobs::apply(&mut ws, crate::ws_jobs::WsResult::Saved(Ok(())));
+    assert!(!next.save);
+    ws.unreadable = Some(Words::new("azworkspace-model-newer"));
+    assert!(ws.take_save().is_none());
+}

@@ -651,7 +651,6 @@ The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen page
 13. Step 13 of 13, You are set up
 14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
 
-
 ## workspace_desktop_upgrade_card
 
 The Upgrade card on the Versions tab of a server on a desktop window (1280 x 800, flora): under the card of the mail program, the card names the new version, says that Azlin makes a copy first and that every step is shown before it starts, and has Upgrade. Where an upgrade was begun and may not be finished, a yellow line and Look at the server take its place.
@@ -1236,3 +1235,69 @@ The advanced part of the Databases page on the phone's layout (Pixel 8, 412 x 91
 4. The question before a replica becomes the primary
 5. Two shards, one of them with a replica
 6. The servers in dark mode
+
+## workspace_desktop_fleet
+
+Updates of the servers on a desktop window (1280 x 800, flora): a folder of the azproxy command line is imported, both servers of its network are out of date, Update all brings one server and then the other to the newest signed release, Roll back takes them back, a failure leaves the version of before on both, and a release that needs a newer AzWorkspace says so.
+
+1. Updates, Servers: no server yet, and the import of an azproxy folder
+2. The folder is imported: its keys are in the keyring, and the files can go
+3. Both servers of the network mesh are out of date
+4. Update all was pressed: both servers run the newest release
+5. Roll back: the question
+6. The programs of before run again
+7. An update runs: the first server is checked before the second follows
+8. The update failed on the second server, and both run the version of before
+9. The release needs a newer AzWorkspace, which comes first
+
+## workspace_desktop_page_file
+
+Open .sdt file on a desktop window (1280 x 800, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.
+
+1. A .sdt file opened from where it lies: what it is, what it needs, where it goes
+2. Push was pressed: the page is live on both servers
+3. The file changed on the disk: the page says there is a new version
+
+## workspace_desktop_from_nothing
+
+The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Every step is a press or a typed text.
+
+1. A new account: nothing is set up, and the guide has every first step
+2. Add a server: a key was made
+3. The code of the server, to compare
+4. The server is in the list
+5. The same new owner may add a page
+6. And a database
+
+## workspace_phone_fleet
+
+Updates of the servers on the phone's layout (Pixel 8, 412 x 915, flora): a folder of the azproxy command line is imported, both servers of its network are out of date, Update all brings one server and then the other to the newest signed release, Roll back takes them back, a failure leaves the version of before on both, and a release that needs a newer AzWorkspace says so.
+
+1. Updates, Servers: no server yet, and the import of an azproxy folder
+2. The folder is imported: its keys are in the keyring, and the files can go
+3. Both servers of the network mesh are out of date
+4. Update all was pressed: both servers run the newest release
+5. Roll back: the question
+6. The programs of before run again
+7. An update runs: the first server is checked before the second follows
+8. The update failed on the second server, and both run the version of before
+9. The release needs a newer AzWorkspace, which comes first
+
+## workspace_phone_page_file
+
+Open .sdt file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.
+
+1. A .sdt file opened from where it lies: what it is, what it needs, where it goes
+2. Push was pressed: the page is live on both servers
+3. The file changed on the disk: the page says there is a new version
+
+## workspace_phone_from_nothing
+
+The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Every step is a press or a typed text.
+
+1. A new account: nothing is set up, and the guide has every first step
+2. Add a server: a key was made
+3. The code of the server, to compare
+4. The server is in the list
+5. The same new owner may add a page
+6. And a database
