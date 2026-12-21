@@ -274,6 +274,10 @@ fn main() {
                     code = 2;
                 }
             }
+            SendStatus::Undelivered(delivery) => {
+                println!("{prefix} failed {}", delivery.text());
+                code = 1;
+            }
             SendStatus::Failed { reason } => {
                 println!("{prefix} failed {reason}");
                 code = 1;
