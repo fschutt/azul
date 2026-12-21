@@ -191,6 +191,9 @@ fn secrets_of(root: &Path, host: &str, names: &[String], hub: Option<&Hub>) -> R
     Ok(out)
 }
 
+/// How the line starts that says that `state/app.txt` could not be written.
+static STATE_UNWRITTEN: &str = "app: the state could not be written: ";
+
 /// How long a version that the runner gave up (its state is `failed`) is left alone before it is announced again. The runner itself has
 /// tried five starts by then; what was in the way (a full disk, a database that was down) may be gone.
 const FAILED_AGAIN_SECONDS: u64 = 300;
@@ -383,7 +386,10 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
     };
     let starting = match result {
         Ok(done) => {
-            last.clear();
+            // A state that still cannot be written was said; everything else is over.
+            if written.is_ok() || !last.starts_with(STATE_UNWRITTEN) {
+                last.clear();
+            }
             for line in done.lines {
                 log(&line);
             }
@@ -402,8 +408,8 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
     };
     if let (Err(why), true) = (&written, last.is_empty()) {
         // A disk that is full is no reason to stop the app; the state is written again at the next look.
-        log(&format!("app: the state could not be written: {why}"));
-        last.clone_from(why);
+        *last = format!("{STATE_UNWRITTEN}{why}");
+        log(last);
     }
     for note in shared.app_cache.take_notes() {
         log(&note);

@@ -494,7 +494,7 @@ pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_co
             format!("if ! $SUDO test -d \"$ROOT\"; then\n  $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT\"\nfi\n"),
             // Only the owner, and the group of what root made: the folders on the way to the versions, and the versions of a site with an
             // app, are in the group of the runner, and a `chown -R USER:GROUP` here would take the files away from an app that runs.
-            format!("$SUDO chown -R -h {user} \"$ROOT\"\n$SUDO find \"$ROOT\" -group root -exec chown -h :{user} {{}} +\n"),
+            format!("$SUDO chown -R -h {user} \"$ROOT\"\n$SUDO find \"$ROOT\" -group root -execdir chown -h :{user} {{}} +\n"),
             "systemctl",
         ),
         Mode::User => (String::new(), "install -d -m 0700 \"$ROOT\"\ninstall -d -m 0755 \"$(dirname \"$BIN\")\" \"$(dirname \"$UNIT\")\"\n".to_string(), String::new(), "systemctl --user"),

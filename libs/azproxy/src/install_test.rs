@@ -348,7 +348,7 @@ fn the_scripts_of_an_instance_use_its_own_names_and_none_of_the_first_proxy() {
         "--shell /usr/sbin/nologin azproxy-two\n",
         "install -d -m 0700 -o azproxy-two -g azproxy-two \"$ROOT\"\n",
         "chown -R -h azproxy-two \"$ROOT\"\n",
-        "find \"$ROOT\" -group root -exec chown -h :azproxy-two {} +\n",
+        "find \"$ROOT\" -group root -execdir chown -h :azproxy-two {} +\n",
         "print-unit --root \"$ROOT\" --instance two > \"$STAGE/unit\"\n",
         "systemctl enable azproxy-two.service",
         "systemctl start azproxy-two.service",

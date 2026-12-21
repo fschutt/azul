@@ -648,3 +648,28 @@ fn two_hosts_of_one_publisher_share_the_app_of_the_first() {
     sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
     assert!(fake.seen().iter().any(|line| line.contains("/v1/version") && line.contains("\"site\":\"a.example\"")), "{:?}", fake.seen());
 }
+
+#[test]
+fn a_state_that_cannot_be_written_is_said_once_and_again_after_it_worked() {
+    let dir = TempDir::new("app-full");
+    let socket = dir.path().join("r").join("azrun.sock");
+    fs::create_dir_all(dir.path().join("r")).unwrap();
+    let fake = fake_runner(&socket);
+    let (store, shared) = (store_of(&dir), Shared::new(Some(version(&dir, 1))));
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
+    let (mut last, mut said) = (String::new(), Vec::new());
+    // A folder in the place of the file: it cannot be written, as on a disk that is full.
+    fs::create_dir_all(store.app_state_file().join("x")).unwrap();
+    for now in 0..5 {
+        sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
+    }
+    let count = |said: &[String]| said.iter().filter(|line| line.contains("could not be written")).count();
+    assert_eq!(count(&said), 1, "{said:?}");
+    fs::remove_dir_all(store.app_state_file()).unwrap();
+    sync(&store, &shared, 6, &mut last, &mut |line| said.push(line.to_string()));
+    assert!(last.is_empty(), "{last}");
+    fs::remove_file(store.app_state_file()).unwrap();
+    fs::create_dir_all(store.app_state_file().join("x")).unwrap();
+    sync(&store, &shared, 7, &mut last, &mut |line| said.push(line.to_string()));
+    assert_eq!(count(&said), 2, "{said:?}");
+}
