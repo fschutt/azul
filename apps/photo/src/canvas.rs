@@ -4,7 +4,7 @@
 
 use azul::{
     callbacks::{RenderImageCallbackInfo, UpdateImageType},
-    dom::{DomId, NodeId, RenderImageCallback, VirtualKeyCode},
+    dom::{DomId, DomNodeId, FocusTarget, NodeId, RenderImageCallback, VirtualKeyCode},
     image::{ImageRef, RawImageFormat},
     prelude::*,
     time::SystemTimeDiff,
@@ -188,6 +188,15 @@ extern "C" fn on_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let e = app.s.pointer_down(x, y, pressure, mods(&info));
+    if app.s.text.is_some() {
+        // The next text of the Text tool: its field is there already (the first one's takes the
+        // focus as it appears).
+        let dom = DomId { inner: 0 };
+        let node = info.get_node_id_by_id_attribute(dom, ids::TEXT_FIELD);
+        if node.into_raw() != 0 {
+            info.set_focus(FocusTarget::Id(DomNodeId { dom, node }));
+        }
+    }
     after_pointer(app, &app_ref, &mut info, e)
 }
 
@@ -380,6 +389,14 @@ pub fn shortcut(key: VirtualKeyCode, m: Mods, current: Tool) -> Option<Command> 
     }
 }
 
+/// Whether a text field answers Cmd / Ctrl and `key` itself: select all, copy, cut, paste, undo,
+/// redo.
+#[must_use]
+pub const fn is_field_key(key: VirtualKeyCode) -> bool {
+    use VirtualKeyCode as K;
+    matches!(key, K::A | K::C | K::X | K::V | K::Z | K::Y)
+}
+
 /// The window's keyboard shortcuts.
 pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let keyboard = info.get_current_keyboard_state();
@@ -403,6 +420,30 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let app = &mut *guard;
+    // Plain keys belong to a text field being typed into (a size, an
+    // opacity), not to the tools; so do its own Cmd / Ctrl keys.
+    let focused = info.get_focused_node().into_option();
+    let unfocused = focused.is_none();
+    let typing = focused.is_some_and(|node| info.get_node_cursor_position(node).into_option().is_some());
+    // A question or a sheet has the keys: Enter is a sheet's OK button (a
+    // focused button is pressed by Enter itself), nothing reaches the image.
+    if app.leaving.is_some() || app.closing {
+        return Update::DoNothing;
+    }
+    if let Some(sheet) = app.sheet {
+        let command = match key {
+            VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter if typing || unfocused => {
+                commands::sheet_ok(sheet)
+            }
+            VirtualKeyCode::Escape => Some(Command::Escape),
+            _ => None,
+        };
+        let Some(command) = command else {
+            return Update::DoNothing;
+        };
+        info.prevent_default();
+        return commands::run(app, &app_ref, &mut info, command);
+    }
     if app.screen != AppScreen::Editor && !m.cmd {
         return Update::DoNothing;
     }
@@ -419,13 +460,7 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             return commands::run(app, &app_ref, &mut info, command);
         }
     }
-    // Plain keys belong to a text field being typed into (a size, an
-    // opacity), not to the tools.
-    let typing = info
-        .get_focused_node()
-        .into_option()
-        .is_some_and(|node| info.get_node_cursor_position(node).into_option().is_some());
-    if typing && !m.cmd {
+    if typing && (!m.cmd || is_field_key(key)) {
         return Update::DoNothing;
     }
     let Some(command) = shortcut(key, m, app.s.tool) else {
@@ -434,3 +469,7 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     info.prevent_default();
     commands::run(app, &app_ref, &mut info, command)
 }
+
+#[cfg(test)]
+#[path = "canvas_test.rs"]
+mod canvas_test;

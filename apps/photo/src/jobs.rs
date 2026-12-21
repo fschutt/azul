@@ -93,7 +93,7 @@ pub fn run(job: Job) -> Outcome {
             let name = path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Untitled".to_string());
+                .unwrap_or_default();
             let result = std::fs::read(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))
                 .and_then(|bytes| codec::decode(&bytes));

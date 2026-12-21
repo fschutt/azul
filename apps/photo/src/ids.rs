@@ -42,6 +42,8 @@ pub const START_OPEN: AzString = AzString::from_const_str("__azphoto_start-open"
 pub const START_NEW: AzString = AzString::from_const_str("__azphoto_start-new");
 pub const START_SAMPLE: AzString = AzString::from_const_str("__azphoto_start-sample");
 pub const SHEET: AzString = AzString::from_const_str("__azphoto_sheet");
+/// "Save changes?" before another document is opened.
+pub const LEAVE_QUESTION: AzString = AzString::from_const_str("__azphoto_leave-question");
 pub const SHEET_OK: AzString = AzString::from_const_str("__azphoto_sheet-ok");
 pub const SHEET_CANCEL: AzString = AzString::from_const_str("__azphoto_sheet-cancel");
 pub const TEXT_FAMILY: AzString = AzString::from_const_str("__azphoto_text-family");

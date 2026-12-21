@@ -1,5 +1,6 @@
 //! Image files through azul's codecs: decode any format azul reads (PNG,
 //! JPEG, WebP, GIF, BMP, TIFF, ...) into straight RGBA8, encode PNG and JPEG.
+//! An error is a key of the words (`l10n::t_label` says it): a worker has no language.
 
 use azul::{
     error::{ResultRawImageDecodeImageError, ResultU8VecEncodeImageError},
@@ -7,13 +8,22 @@ use azul::{
     vec::U8VecRef,
 };
 
-/// Decode an image file to (`width`, `height`, straight RGBA8 rows).
+use crate::orientation;
+
+/// What is said of a file that is no picture azul reads.
+const UNREADABLE: &str = "azphoto-image-unreadable";
+/// What is said when the encoder refuses a picture.
+const NOT_WRITTEN: &str = "azphoto-image-not-written";
+
+/// Decode an image file to (`width`, `height`, straight RGBA8 rows), upright: a phone's JPEG is
+/// turned the way its EXIF tag says.
 pub fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     match RawImage::decode_image_bytes_any(U8VecRef::from(bytes)) {
         ResultRawImageDecodeImageError::Ok(image) => {
-            to_rgba8(&image).ok_or_else(|| "the image's pixel format is not supported".to_string())
+            let (w, h, rgba) = to_rgba8(&image).ok_or_else(|| UNREADABLE.to_string())?;
+            Ok(orientation::upright(w, h, rgba, orientation::of(bytes)))
         }
-        ResultRawImageDecodeImageError::Err(e) => Err(format!("the image could not be read ({e:?})")),
+        ResultRawImageDecodeImageError::Err(_) => Err(UNREADABLE.to_string()),
     }
 }
 
@@ -113,7 +123,7 @@ fn raw_rgba(w: u32, h: u32, rgba: Vec<u8>) -> RawImage {
 fn encoded(result: ResultU8VecEncodeImageError) -> Result<Vec<u8>, String> {
     match result {
         ResultU8VecEncodeImageError::Ok(bytes) => Ok(bytes.as_ref().to_vec()),
-        ResultU8VecEncodeImageError::Err(e) => Err(format!("the image could not be written ({e:?})")),
+        ResultU8VecEncodeImageError::Err(_) => Err(NOT_WRITTEN.to_string()),
     }
 }
 

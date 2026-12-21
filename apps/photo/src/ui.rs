@@ -12,7 +12,7 @@ use azul::{
         StandardDialogOnEventCallbackType, TextInputOnTextInputCallbackType,
     },
     css::DarkLightMode,
-    dom::{AccessibilityInfo, AccessibilityRole, VirtualKeyCode, VirtualKeyCodeCombo},
+    dom::{AccessibilityInfo, AccessibilityRole, AttributeType, VirtualKeyCode, VirtualKeyCodeCombo},
     menu::{Menu, MenuItem, StringMenuItem},
     option::OptionVirtualKeyCodeCombo,
     prelude::*,
@@ -20,12 +20,12 @@ use azul::{
     str::String as AzString,
     vec::StringVec,
     widgets::{
-        AboutDialog, ButtonType, Dialog, DropDown, Segmented, Slider, StatusBar, StatusBarSegment, TextInput, Titlebar,
+        AboutDialog, ButtonType, Dialog, DropDown, MessageBox, MessageBoxKind, Modal, Segmented, Slider, StatusBar, StatusBarSegment, TextInput, Titlebar,
     },
 };
 
 use azul_appkit::{
-    l10n::{label, t_args, Arg},
+    l10n::{label, labels, t, t_args, Arg},
     pieces::Clickable,
     ui as kit,
 };
@@ -496,6 +496,7 @@ fn options_bar(app: &RefAny, a: &PhotoApp, p: &Palette) -> Dom {
                             .with_on_text_input(field(app, Field::Text), commands::on_text as TextInputOnTextInputCallbackType)
                             .dom()
                             .with_id(ids::TEXT_FIELD)
+                            .with_attribute(AttributeType::Autofocus)
                             .with_css("width: 220px; margin-right: 8px;"),
                     );
                     bar.add_child(
@@ -997,7 +998,8 @@ fn status_bar(a: &PhotoApp) -> Dom {
 // ==== Start screen ====
 
 fn start_screen(app: &RefAny, a: &PhotoApp, p: &Palette) -> Dom {
-    let mut recent = column("margin-top: 16px; min-width: 360px;").with_id(ids::RECENT);
+    let mut recent =
+        column("margin-top: 16px; min-width: 360px; max-height: 45%; overflow-y: auto;").with_id(ids::RECENT);
     if a.recent.is_empty() {
         recent.add_child(
             ShellEmptyState::create(AzString::from(label("azphoto-no-saved-documents-yet")))
@@ -1007,9 +1009,9 @@ fn start_screen(app: &RefAny, a: &PhotoApp, p: &Palette) -> Dom {
         );
     } else {
         recent.add_child(text("azphoto-recent", &format!("font-size: 11px; font-weight: bold; color: {}; margin-bottom: 4px;", p.muted)));
-        for (i, d) in a.recent.iter().enumerate().take(12) {
+        for (i, d) in a.recent.iter().enumerate() {
             recent.add_child(
-                row("margin-bottom: 2px;")
+                row("margin-bottom: 2px; flex-shrink: 0;")
                     .with_child(button(app, &d.name, Command::OpenRecent(d.uuid.clone())).with_id(ids::numbered(ids::RECENT_PREFIX, i)))
                     .with_child(text(&format!("{} x {} px", d.width, d.height), &format!("font-size: 12px; color: {}; margin-left: 8px;", p.muted))),
             );
@@ -1064,6 +1066,11 @@ fn sheet_frame(app: &RefAny, _p: &Palette, title: &str, body: Dom, ok: Option<(&
 fn sheet_dom(app: &RefAny, a: &PhotoApp, p: &Palette, sheet: Sheet) -> Dom {
     let f = &a.form;
     let hint = |t: &str| text(t, &format!("font-size: 12px; color: {}; margin-top: 6px;", p.muted));
+    // A size over the limit: OK leaves the sheet open and says why.
+    let too_large = |body: Dom, w: f32, h: f32| match commands::size_from_form(w, h) {
+        Some(_) => body,
+        None => body.with_child(hint("azphoto-too-many-pixels")),
+    };
     match sheet {
         Sheet::NewImage => {
             let mb = f64::from(f.new_width.max(1.0)) * f64::from(f.new_height.max(1.0)) * 4.0 / (1024.0 * 1024.0);
@@ -1074,7 +1081,8 @@ fn sheet_dom(app: &RefAny, a: &PhotoApp, p: &Palette, sheet: Sheet) -> Dom {
                         .with_child(number(app, "azphoto-height", f.new_height, Field::NewHeight, p)),
                 )
                 .with_child(row("margin-top: 8px;").with_child(check(app, "azphoto-transparent-background", f.new_transparent, Field::NewTransparent, p)))
-                .with_child(hint(&t_args("azphoto-mib-per-layer", &[("mb", Arg::from(format!("{mb:.1}")))])));
+                .with_child(hint(&t_args("azphoto-mib-per-layer", &[("mb", Arg::from(azul_appkit::l10n::decimal(&format!("{mb:.1}"))))])));
+            let body = too_large(body, f.new_width, f.new_height);
             sheet_frame(app, p, "azphoto-new-image-title", body, Some(("azphoto-create", Command::NewImageCreate)))
         }
         Sheet::Export => {
@@ -1093,7 +1101,14 @@ fn sheet_dom(app: &RefAny, a: &PhotoApp, p: &Palette, sheet: Sheet) -> Dom {
                 "azphoto-export-into",
                 &[(
                     "path",
-                    Arg::from(crate::storage::export_key(&a.s.uuid, &commands::file_name(&a.s.name, a.export_format.extension()))),
+                    Arg::from(
+                        azul_appkit::data::local_path(
+                            &a.data_root,
+                            &crate::storage::export_key(&a.s.uuid, &commands::file_name(&a.s.name, a.export_format.extension())),
+                        )
+                        .display()
+                        .to_string(),
+                    ),
                 )],
             )));
             sheet_frame(app, p, "azphoto-export-title", body, Some(("azphoto-export-title", Command::ExportApply)))
@@ -1105,7 +1120,9 @@ fn sheet_dom(app: &RefAny, a: &PhotoApp, p: &Palette, sheet: Sheet) -> Dom {
                         .with_child(number(app, "azphoto-width", f.size_width, Field::SizeWidth, p))
                         .with_child(number(app, "azphoto-height", f.size_height, Field::SizeHeight, p)),
                 )
+                .with_child(row("margin-top: 8px;").with_child(check(app, "azphoto-keep-proportions", f.size_linked, Field::SizeLinked, p)))
                 .with_child(hint("azphoto-every-layer-resampled-bilinear"));
+            let body = too_large(body, f.size_width, f.size_height);
             sheet_frame(app, p, "azphoto-image-size-title", body, Some(("azphoto-resize", Command::ImageSizeApply)))
         }
         Sheet::CanvasSize => {
@@ -1116,6 +1133,7 @@ fn sheet_dom(app: &RefAny, a: &PhotoApp, p: &Palette, sheet: Sheet) -> Dom {
                         .with_child(number(app, "azphoto-height", f.canvas_height, Field::CanvasHeight, p)),
                 )
                 .with_child(hint("azphoto-image-stays-centred-new"));
+            let body = too_large(body, f.canvas_width, f.canvas_height);
             sheet_frame(app, p, "azphoto-canvas-size-title", body, Some(("azphoto-resize", Command::CanvasSizeApply)))
         }
         Sheet::GaussianBlur => {
@@ -1178,6 +1196,25 @@ fn sheet_dom(app: &RefAny, a: &PhotoApp, p: &Palette, sheet: Sheet) -> Dom {
 
 // ==== The window ====
 
+/// "Save changes?" before another document takes the place of this one (open while
+/// [`PhotoApp::leaving`]).
+fn leave_question(app: &RefAny, a: &PhotoApp) -> Dom {
+    let question = MessageBox::create(
+        MessageBoxKind::Question,
+        AzString::from(t_args("kit-close-question", &[("document", Arg::from(&a.s.name))])),
+        AzString::from(t("kit-close-text")),
+    )
+    .with_buttons(labels(&["kit-close-save", "kit-close-discard", "kit-button-cancel"]), 0)
+    .with_on_event(app.clone(), commands::on_leave_answer)
+    .dom()
+    .with_id(ids::LEAVE_QUESTION);
+    Modal::create(question)
+        .with_title(AzString::from(crate::ABOUT.name))
+        .with_open(true)
+        .with_on_close(app.clone(), commands::on_leave_dismissed)
+        .dom()
+}
+
 fn title_row(a: &PhotoApp) -> Dom {
     let title = match a.screen {
         AppScreen::Start => "AzPhoto".to_string(),
@@ -1236,12 +1273,15 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if let Some(sheet) = a.sheet.filter(|_| !kit::settings_open(&a.kit)) {
         area.add_child(sheet_dom(&app_ref, a, p, sheet));
     }
+    if a.leaving.is_some() {
+        area.add_child(leave_question(&app_ref, a));
+    }
     let content = column("flex-grow: 1; min-height: 0px;")
         .with_child(title_row(a))
         .with_child(area);
     // "Save changes?" before the window closes over unsaved work.
     let root = kit::close_guard(content, &a.s.name)
-        .with_dirty(a.s.modified && a.screen == AppScreen::Editor)
+        .with_dirty(a.unsaved())
         .with_asking(a.closing)
         .with_on_event(app_ref.clone(), commands::on_close_guard as CloseGuardOnEventCallbackType)
         .dom()

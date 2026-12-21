@@ -21,7 +21,8 @@ use azul::{
     prelude::*,
     widgets::{
         CheckBoxState, ColorInputState, DialogState, NumberInputState, OnTextInputReturn, SegmentedState,
-        CloseGuardEvent, CloseGuardEventKind, SliderState, StandardDialogEvent, TextInputState, TextInputValid,
+        CloseGuardEvent, CloseGuardEventKind, ModalState, SliderState, StandardDialogEvent, StandardDialogEventKind,
+        TextInputState, TextInputValid,
     },
 };
 
@@ -178,7 +179,6 @@ pub extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event
             say("AZPHOTO_CLOSE_ASKED");
         }
         CloseGuardEventKind::Save => {
-            let _ = a.s.commit_text();
             a.close_after_save = true;
             return run(a, &handle, &mut info, Command::Save);
         }
@@ -208,9 +208,118 @@ pub extern "C" fn on_command(mut data: RefAny, mut info: CallbackInfo) -> Update
     run(&mut guard, &app_ref, &mut info, command)
 }
 
-/// Run one command.
-#[allow(clippy::too_many_lines)]
+/// Whether `command` puts another document (or none) in the place of the open one.
+#[must_use]
+pub const fn leaves_document(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Open
+            | Command::OpenSample
+            | Command::OpenRecent(_)
+            | Command::NewImageCreate
+            | Command::CloseDocument
+    )
+}
+
+/// Whether `command` means something on the start page, where no document is shown.
+#[must_use]
+pub const fn works_on_start(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Open
+            | Command::OpenSample
+            | Command::OpenRecent(_)
+            | Command::NewImageCreate
+            | Command::Escape
+            | Command::Mode(_)
+            | Command::Theme(_)
+            | Command::Settings
+            | Command::Sheet(Sheet::NewImage | Sheet::About)
+            | Command::CloseSheet
+    )
+}
+
+/// What Enter does in a sheet: its OK button.
+#[must_use]
+pub fn sheet_ok(sheet: Sheet) -> Option<Command> {
+    Some(match sheet {
+        Sheet::NewImage => Command::NewImageCreate,
+        Sheet::Export => Command::ExportApply,
+        Sheet::ImageSize => Command::ImageSizeApply,
+        Sheet::CanvasSize => Command::CanvasSizeApply,
+        Sheet::GaussianBlur => Command::BlurApply,
+        Sheet::Sharpen => Command::SharpenApply,
+        Sheet::Rotate => Command::RotateLayerApply,
+        Sheet::Feather => Command::FeatherApply,
+        Sheet::About => return None,
+    })
+}
+
+/// The most pixels an image made or resized here has: 1 GiB for a layer of them.
+pub const MAX_PIXELS: u64 = 1 << 28;
+
+/// The size typed into a sheet in whole pixels; `None` for more than [`MAX_PIXELS`].
+#[must_use]
+pub fn size_from_form(width: f32, height: f32) -> Option<(u32, u32)> {
+    let side = |v: f32| if v.is_nan() { 1 } else { v.round().clamp(1.0, 30000.0) as u32 };
+    let (w, h) = (side(width), side(height));
+    (u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((w, h))
+}
+
+/// The other side of an image of `from` x `other` pixels whose first side becomes `to`.
+#[must_use]
+pub fn in_proportion(to: f32, from: u32, other: u32) -> f32 {
+    (to * other as f32 / from.max(1) as f32).round().max(1.0)
+}
+
+/// Run one command. One that takes the open document away asks first when it has unsaved changes.
 pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, command: Command) -> Update {
+    if app.screen == AppScreen::Start && !works_on_start(&command) {
+        return Update::DoNothing;
+    }
+    if app.s.modified && leaves_document(&command) {
+        app.sheet = None;
+        app.leaving = Some(command);
+        return Update::RefreshDom;
+    }
+    run_now(app, app_ref, info, command)
+}
+
+/// The answer to "Save changes?" before another document takes the place of this one: Save (then
+/// the command, once written), Don't Save, Cancel.
+pub extern "C" fn on_leave_answer(mut data: RefAny, mut info: CallbackInfo, event: StandardDialogEvent) -> Update {
+    let handle = data.clone();
+    let Some(mut guard) = data.downcast_mut::<PhotoApp>() else {
+        return Update::DoNothing;
+    };
+    let a = &mut *guard;
+    let Some(command) = a.leaving.take() else {
+        return Update::DoNothing;
+    };
+    match (event.kind, event.index) {
+        (StandardDialogEventKind::Button, 0) => {
+            a.leave_after_save = Some(command);
+            let _ = run_now(a, &handle, &mut info, Command::Save);
+        }
+        (StandardDialogEventKind::Button, 1) => {
+            let _ = run_now(a, &handle, &mut info, command);
+        }
+        _ => {}
+    }
+    Update::RefreshDom
+}
+
+/// The question was closed (Escape, its close button): Cancel.
+pub extern "C" fn on_leave_dismissed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+    if let Some(mut a) = data.downcast_mut::<PhotoApp>() {
+        a.leaving = None;
+    }
+    Update::RefreshDom
+}
+
+/// Run one command now.
+#[allow(clippy::too_many_lines)]
+fn run_now(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, command: Command) -> Update {
     let e: Effects = match command {
         Command::Open => {
             let _ = FileDialog::open_file(
@@ -234,7 +343,7 @@ pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
         }
         Command::OpenSample => {
             match sample_document() {
-                Ok(doc) => app.open_document(doc, "Sample", &new_uuid(), &azul_appkit::l10n::t("azphoto-history-open")),
+                Ok(doc) => app.open_document(doc, &azul_appkit::l10n::t("azphoto-sample-name"), &new_uuid(), &azul_appkit::l10n::t("azphoto-history-open")),
                 Err(e) => app.status(e),
             }
             return Update::RefreshDom;
@@ -249,6 +358,16 @@ pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
             return Update::RefreshDom;
         }
         Command::Save => {
+            let e = app.s.commit_text();
+            let _ = canvas::push_effects(app, info, e);
+            // One save at a time: two would write and tidy the same folder. What changes while
+            // it runs is unsaved again.
+            if app.saving {
+                app.save_again = true;
+                return Update::RefreshDom;
+            }
+            app.saving = true;
+            app.s.modified = false;
             app.busy += 1;
             app.status(azul_appkit::l10n::t_args("azphoto-saving", &[("name", azul_appkit::l10n::Arg::from(&app.s.name))]));
             jobs::spawn(info, app_ref, Job::Save {
@@ -262,6 +381,7 @@ pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
         Command::CloseDocument => {
             app.screen = AppScreen::Start;
             app.sheet = None;
+            app.s.modified = false;
             app.busy += 1;
             jobs::spawn(info, app_ref, Job::List {
                 drive: app.drive.clone(),
@@ -269,8 +389,10 @@ pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
             return Update::RefreshDom;
         }
         Command::NewImageCreate => {
-            let w = app.form.new_width.round().clamp(1.0, 30000.0) as u32;
-            let h = app.form.new_height.round().clamp(1.0, 30000.0) as u32;
+            let Some((w, h)) = size_from_form(app.form.new_width, app.form.new_height) else {
+                app.sheet = Some(Sheet::NewImage);
+                return Update::RefreshDom;
+            };
             let doc = if app.form.new_transparent {
                 let mut d = Document::new(w, h);
                 let id = d.mint_id();
@@ -278,7 +400,7 @@ pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
                 d.layers.push(Layer::raster(id, &name, crate::raster::TileGrid::new(w, h)));
                 d
             } else {
-                Document::with_background(w, h, [255, 255, 255, 255])
+                crate::white_document(w, h)
             };
             let untitled = azul_appkit::l10n::t("azphoto-untitled");
             app.open_document(doc, &untitled, &new_uuid(), &azul_appkit::l10n::t("azphoto-history-new"));
@@ -326,9 +448,10 @@ pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
             }
         }
         Command::ImageSizeApply => {
+            let Some((w, h)) = size_from_form(app.form.size_width, app.form.size_height) else {
+                return Update::RefreshDom;
+            };
             app.sheet = None;
-            let w = app.form.size_width.round().clamp(1.0, 30000.0) as u32;
-            let h = app.form.size_height.round().clamp(1.0, 30000.0) as u32;
             let e = app.s.apply(Op::ResizeImage {
                 width: w,
                 height: h,
@@ -337,10 +460,11 @@ pub fn run(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
             e.merge(app.s.fit())
         }
         Command::CanvasSizeApply => {
+            let Some((w, h)) = size_from_form(app.form.canvas_width, app.form.canvas_height) else {
+                return Update::RefreshDom;
+            };
             app.sheet = None;
             let (ow, oh) = app.s.engine.size();
-            let w = app.form.canvas_width.round().clamp(1.0, 30000.0) as u32;
-            let h = app.form.canvas_height.round().clamp(1.0, 30000.0) as u32;
             let e = app.s.apply(Op::ResizeCanvas {
                 width: w,
                 height: h,
@@ -662,6 +786,8 @@ pub enum Field {
     NewTransparent,
     SizeWidth,
     SizeHeight,
+    /// Image size: the other side follows (the proportions stay).
+    SizeLinked,
     CanvasWidth,
     CanvasHeight,
     BlurSigma,
@@ -923,8 +1049,23 @@ fn set_field(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, f: F
         Field::NewWidth => app.form.new_width = num,
         Field::NewHeight => app.form.new_height = num,
         Field::NewTransparent => app.form.new_transparent = flag,
-        Field::SizeWidth => app.form.size_width = num,
-        Field::SizeHeight => app.form.size_height = num,
+        Field::SizeWidth => {
+            app.form.size_width = num;
+            if app.form.size_linked {
+                let (w, h) = app.s.engine.size();
+                app.form.size_height = in_proportion(num, w, h);
+                rebuild = true;
+            }
+        }
+        Field::SizeHeight => {
+            app.form.size_height = num;
+            if app.form.size_linked {
+                let (w, h) = app.s.engine.size();
+                app.form.size_width = in_proportion(num, h, w);
+                rebuild = true;
+            }
+        }
+        Field::SizeLinked => app.form.size_linked = flag,
         Field::CanvasWidth => app.form.canvas_width = num,
         Field::CanvasHeight => app.form.canvas_height = num,
         Field::BlurSigma => app.form.blur_sigma = num,
@@ -996,3 +1137,7 @@ pub fn selection_label(app: &PhotoApp) -> Option<String> {
         ],
     ))
 }
+
+#[cfg(test)]
+#[path = "commands_test.rs"]
+mod commands_test;

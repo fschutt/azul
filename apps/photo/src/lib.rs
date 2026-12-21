@@ -40,6 +40,7 @@ pub mod jobs;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
+mod orientation;
 pub mod raster;
 pub mod state;
 pub mod storage;
@@ -54,7 +55,7 @@ use std::{
 use azul::{image::ImageRef, prelude::*};
 use azul_appkit::{
     about::AboutInfo,
-    l10n::{t, t_args, Arg},
+    l10n::{t, t_args, t_label, Arg},
     shortcuts::Shortcut,
     ui as kit,
 };
@@ -137,6 +138,8 @@ pub struct Form {
     pub new_transparent: bool,
     pub size_width: f32,
     pub size_height: f32,
+    /// Image size keeps the proportions: the other side follows.
+    pub size_linked: bool,
     pub canvas_width: f32,
     pub canvas_height: f32,
     pub blur_sigma: f32,
@@ -154,6 +157,7 @@ impl Default for Form {
             new_transparent: false,
             size_width: 0.0,
             size_height: 0.0,
+            size_linked: true,
             canvas_width: 0.0,
             canvas_height: 0.0,
             blur_sigma: 4.0,
@@ -197,6 +201,14 @@ pub struct PhotoApp {
     pub closing: bool,
     /// The window closes once the save in progress is written.
     pub close_after_save: bool,
+    /// A save is being written.
+    pub saving: bool,
+    /// Saved again while one was being written: the next one starts when it ends.
+    pub save_again: bool,
+    /// The command waiting for the answer to "Save changes?" (it takes the document away).
+    pub leaving: Option<commands::Command>,
+    /// The command that runs once the save in progress is written.
+    pub leave_after_save: Option<commands::Command>,
 }
 
 /// Print one line for scripts.
@@ -215,10 +227,10 @@ pub fn new_uuid() -> String {
 /// adjustment.
 pub fn sample_document() -> Result<Document, String> {
     let (w, h, rgba) = codec::decode(SAMPLE_JPEG)?;
-    let mut e = TileEngine::new(Document::from_rgba(w, h, rgba, "Photo"));
+    let mut e = TileEngine::new(Document::from_rgba(w, h, rgba, &t("azphoto-sample-photo")));
     let err = |e: raster::EngineError| e.to_string();
     e.apply(Op::NewLayer {
-        name: "Light leak".into(),
+        name: t("azphoto-sample-leak"),
     })
     .map_err(err)?;
     let leak = e.active_layer().ok_or("no layer")?;
@@ -239,6 +251,12 @@ pub fn sample_document() -> Result<Document, String> {
 }
 
 impl PhotoApp {
+    /// Closing now would lose something: changes, or a save still being written.
+    #[must_use]
+    pub const fn unsaved(&self) -> bool {
+        self.s.modified || self.saving
+    }
+
     /// Show `doc` in the editor.
     pub fn open_document(&mut self, doc: Document, name: &str, uuid: &str, label: &str) {
         let _ = self.s.replace_document(doc, name, uuid, label);
@@ -330,18 +348,21 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                 let doc = photo_document(w, h, rgba);
                 a.open_document(doc, &name, &new_uuid(), &t("azphoto-history-open"));
             }
-            Err(e) => a.status(e),
+            Err(e) => a.status(t_label(&e)),
         },
         Outcome::Saved { uuid, result } => match result {
-            Ok(saved) if a.close_after_save => {
-                // "Save" in the close guard's question: written, now close.
-                a.close_after_save = false;
-                a.s.modified = false;
-                say(&format!("AZPHOTO_SAVED {uuid} {}", saved.tiles));
-                info.close_window();
-            }
             Ok(saved) => {
-                a.s.modified = false;
+                a.saving = false;
+                if std::mem::take(&mut a.save_again) && a.s.uuid == uuid {
+                    say(&format!("AZPHOTO_SAVED {uuid} {}", saved.tiles));
+                    return commands::run(a, &handle, &mut info, commands::Command::Save);
+                }
+                if std::mem::take(&mut a.close_after_save) {
+                    // "Save" in the close guard's question: written, now close.
+                    say(&format!("AZPHOTO_SAVED {uuid} {}", saved.tiles));
+                    info.close_window();
+                    return Update::RefreshDom;
+                }
                 a.status(t_args(
                     "azphoto-saved",
                     &[
@@ -355,15 +376,24 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                 jobs::spawn(&mut info, &handle, Job::List {
                     drive: a.drive.clone(),
                 });
+                if let Some(command) = a.leave_after_save.take() {
+                    let _ = commands::run(a, &handle, &mut info, command);
+                }
             }
             Err(e) => {
+                a.saving = false;
+                a.save_again = false;
                 a.close_after_save = false;
-                a.status(t_args("azphoto-save-failed", &[("why", Arg::from(e.to_string()))]));
+                a.leave_after_save = None;
+                if a.s.uuid == uuid && a.screen == AppScreen::Editor {
+                    a.s.modified = true;
+                }
+                a.status(t_args("azphoto-save-failed", &[("why", Arg::from(t_label(&e)))]));
             }
         },
         Outcome::Loaded { uuid, result } => match result {
             Ok((name, doc)) => a.open_document(doc, &name, &uuid, &t("azphoto-history-open")),
-            Err(e) => a.status(t_args("azphoto-open-failed", &[("why", Arg::from(e.to_string()))])),
+            Err(e) => a.status(t_args("azphoto-open-failed", &[("why", Arg::from(t_label(&e)))])),
         },
         Outcome::Listed(result) => match result {
             Ok(list) => a.recent = list,
@@ -371,13 +401,14 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
         },
         Outcome::Exported { key, result } => match result {
             Ok(bytes) => {
+                let path = azul_appkit::data::local_path(&a.data_root, &key).display().to_string();
                 a.status(t_args(
                     "azphoto-exported",
-                    &[("path", Arg::from(&key)), ("size", Arg::from(azul::file::DiskSpace::format_bytes(bytes).to_string()))],
+                    &[("path", Arg::from(&path)), ("size", Arg::from(azul::file::DiskSpace::format_bytes(bytes).to_string()))],
                 ));
                 say(&format!("AZPHOTO_EXPORTED {bytes} {key}"));
             }
-            Err(e) => a.status(t_args("azphoto-export-failed", &[("why", Arg::from(e.to_string()))])),
+            Err(e) => a.status(t_args("azphoto-export-failed", &[("why", Arg::from(t_label(&e)))])),
         },
     }
     Update::RefreshDom
@@ -407,8 +438,17 @@ fn photo_document(w: u32, h: u32, rgba: Vec<u8>) -> Document {
 fn untitled_document() -> (String, Document) {
     (
         t("azphoto-untitled"),
-        Document::with_background(1920, 1080, [255, 255, 255, 255]),
+        white_document(1920, 1080),
     )
+}
+
+/// A white image: one layer, named in the language of the thread.
+pub(crate) fn white_document(w: u32, h: u32) -> Document {
+    let mut doc = Document::with_background(w, h, [255, 255, 255, 255]);
+    if let Some(layer) = doc.layers.first_mut() {
+        layer.name = t("azphoto-background");
+    }
+    doc
 }
 
 /// The window is up: the `--shot` timer, then the saved documents for the
@@ -474,7 +514,7 @@ pub fn start() {
     let mut status = String::new();
     let opened: Option<(String, Document)> = if args.sample {
         match sample_document() {
-            Ok(doc) => Some(("Sample".to_string(), doc)),
+            Ok(doc) => Some((t("azphoto-sample-name"), doc)),
             Err(e) => {
                 status = t_args("azphoto-sample-failed", &[("why", Arg::from(e.to_string()))]);
                 None
@@ -484,7 +524,7 @@ pub fn start() {
         match open_now(path) {
             Ok(opened) => Some(opened),
             Err(e) => {
-                status = e;
+                status = t_label(&e);
                 None
             }
         }
@@ -523,6 +563,10 @@ pub fn start() {
         kit: kit_ref.clone(),
         closing: false,
         close_after_save: false,
+        saving: false,
+        save_again: false,
+        leaving: None,
+        leave_after_save: None,
     };
     eprintln!("[azphoto] data folder {}", data_root.display());
     app.announce();
