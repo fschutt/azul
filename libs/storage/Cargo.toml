@@ -105,8 +105,8 @@ azlin-compress = { path = "../compress", optional = true }
 # The key of a recovery code is the password-hash role of `azlin-crypto` (Argon2id).
 # The OS random source: file keys, nonces, object ids, salts.
 getrandom = { version = "0.2", optional = true }
-# Wiping keys and plaintext buffers.
-zeroize = { version = "1.8", features = ["alloc"], optional = true }
+# Wiping keys and plaintext buffers (`secret`, `key_file`, and the feature `encryption`).
+zeroize = { version = "1.8", features = ["alloc"] }
 # The drive's policy file, `.azlin/policy.toml` in the drive index (src/meta/policy.rs);
 # toml 0.9 is in Cargo.lock already (azul-doc).
 toml = { version = "1.2", optional = true }
@@ -170,7 +170,6 @@ sealed-stream = ["dep:azlin-drop"]
 encryption = [
     "dep:azlin-compress",
     "dep:getrandom",
-    "dep:zeroize",
     "dep:toml",
     "dep:azlin-drop",
 ]
