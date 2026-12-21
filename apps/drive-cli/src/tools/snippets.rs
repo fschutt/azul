@@ -17,6 +17,9 @@ pub struct SnippetInput<'a> {
     pub image: &'a str,
     /// The Kubernetes Secret that holds the login files.
     pub secret_name: &'a str,
+    /// The id of the job ([`super::server::VARIABLE`]): the container keeps no state folder, so nothing
+    /// else tells its backups from those of another one.
+    pub server: Option<&'a str>,
 }
 
 /// Where the login is inside the container.
@@ -77,6 +80,15 @@ fn shell_line(args: &[String]) -> String {
         .join(" ")
 }
 
+fn server_note(input: &SnippetInput<'_>) -> String {
+    input.server.map_or_else(String::new, |_| {
+        format!(
+            "# {} is the id of this job. The keep rules remove the backups with this id only. Keep it when you change the job, and give every\n# copy of the job an id of its own.\n",
+            super::server::VARIABLE
+        )
+    })
+}
+
 fn image_note() -> &'static str {
     "# The image holds azdrive and the dump tool of your database, for example: FROM postgres:16, then COPY azdrive /usr/local/bin/.\n"
 }
@@ -107,6 +119,7 @@ pub fn kubernetes_cronjob(input: &SnippetInput<'_>) -> Result<String, Failure> {
         "# The Secret {name} holds link.json, recipient.pub and credentials.json. link.json names the credentials by the path inside the\n# container: \"credentials_file\": \"{CONFIG_DIR}/credentials.json\". Make the Secret with:\n#   kubectl create secret generic {name} --from-file=link.json --from-file=recipient.pub --from-file=credentials.json\n# A backup with --password-file {CONFIG_DIR}/db.pw needs that file in the Secret too (--from-file=db.pw).\n",
         name = input.secret_name
     ));
+    out.push_str(&server_note(input));
     out.push_str(&format!("# The schedule is {}, in the time zone of the cluster's controller (usually UTC).\n", input.schedule.describe()));
     out.push_str("apiVersion: batch/v1\nkind: CronJob\nmetadata:\n");
     out.push_str(&format!("  name: azdrive-{}\n", input.job));
@@ -124,6 +137,9 @@ pub fn kubernetes_cronjob(input: &SnippetInput<'_>) -> Result<String, Failure> {
     out.push_str("              env:\n");
     out.push_str(&format!("                - {{ name: AZDRIVE_CONFIG_DIR, value: {} }}\n", yaml(CONFIG_DIR)));
     out.push_str(&format!("                - {{ name: AZDRIVE_STATE_DIR, value: {} }}\n", yaml(STATE_DIR)));
+    if let Some(id) = input.server {
+        out.push_str(&format!("                - {{ name: {}, value: {} }}\n", super::server::VARIABLE, yaml(id)));
+    }
     out.push_str("              volumeMounts:\n");
     out.push_str(&format!("                - {{ name: login, mountPath: {}, readOnly: true }}\n", yaml(CONFIG_DIR)));
     out.push_str(&format!("                - {{ name: state, mountPath: {} }}\n", yaml(STATE_DIR)));
@@ -153,12 +169,16 @@ pub fn compose_sidecar(input: &SnippetInput<'_>) -> Result<String, Failure> {
         input.schedule.describe()
     ));
     out.push_str("# ./azdrive holds link.json, recipient.pub and credentials.json, mode 0400 or 0600. link.json names the credentials as\n# \"credentials_file\": \"/etc/azdrive/credentials.json\", the path inside the container.\n");
+    out.push_str(&server_note(input));
     out.push_str("services:\n");
     out.push_str(&format!("  azdrive-{}:\n", input.job));
     out.push_str(&format!("    image: {}\n", yaml(input.image)));
     out.push_str("    restart: unless-stopped\n");
     out.push_str("    environment:\n");
     out.push_str(&format!("      AZDRIVE_CONFIG_DIR: {}\n      AZDRIVE_STATE_DIR: {}\n", yaml(CONFIG_DIR), yaml(STATE_DIR)));
+    if let Some(id) = input.server {
+        out.push_str(&format!("      {}: {}\n", super::server::VARIABLE, yaml(id)));
+    }
     out.push_str("    volumes:\n");
     out.push_str(&format!("      - {}\n", yaml(&format!("./azdrive:{CONFIG_DIR}:ro"))));
     out.push_str("    entrypoint: [\"sh\", \"-c\"]\n");
@@ -179,8 +199,12 @@ pub fn docker_run(input: &SnippetInput<'_>) -> Result<String, Failure> {
     out.push_str(image_note());
     out.push_str("# /etc/azdrive on the host holds link.json, recipient.pub and credentials.json. link.json names the credentials as\n# \"credentials_file\": \"/etc/azdrive/credentials.json\", the path inside the container.\n");
     out.push_str("# Add --network host when the database listens on the host.\n");
+    out.push_str(&server_note(input));
     out.push_str("docker run --rm \\\n");
     out.push_str(&format!("  -e AZDRIVE_CONFIG_DIR={CONFIG_DIR} -e AZDRIVE_STATE_DIR={STATE_DIR} \\\n"));
+    if let Some(id) = input.server {
+        out.push_str(&format!("  -e {}={} \\\n", super::server::VARIABLE, shell(id)));
+    }
     out.push_str(&format!("  -v /etc/azdrive:{CONFIG_DIR}:ro \\\n"));
     out.push_str(&format!("  {} \\\n", shell(input.image)));
     out.push_str(&format!("  {}\n", shell_line(input.args)));

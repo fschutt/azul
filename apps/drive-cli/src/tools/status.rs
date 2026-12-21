@@ -115,6 +115,17 @@ pub fn source_in(path: &Path, place: &str) -> Option<String> {
     of_place(path, place)?.get("source").and_then(Value::as_str).map(str::to_string)
 }
 
+/// Whether the status file at `path` tells of a good backup of `source` at `place`. A file of an older
+/// version names neither: the set is this computer's all the same.
+#[must_use]
+pub fn kept_here(path: &Path, place: &str, source: &str) -> bool {
+    let Some(value) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
+        return false;
+    };
+    let same = |name: &str, wanted: &str| value.get(name).and_then(Value::as_str).is_none_or(|text| text == wanted);
+    value.get("last_success").is_some_and(Value::is_u64) && same("place", place) && same("source", source)
+}
+
 /// When this computer's last run of the set at `place` began.
 #[must_use]
 pub fn last_run_in(path: &Path, place: &str) -> Option<u64> {

@@ -63,6 +63,7 @@ pub mod reference;
 pub mod restore;
 pub mod restore_plan;
 pub mod schedule;
+pub mod server;
 pub mod session;
 pub mod snippets;
 pub mod spec;

@@ -6,10 +6,19 @@
 //! first four bytes are the stream magic `AZBK`. A prune looks at both, so a file somebody else put
 //! in the same folder is never removed, even if its name looks right.
 //!
+//! Who made a backup is sealed inside it, and a server that holds only the public key cannot open
+//! its own. So a server leaves a record beside each backup, in the open: `<UTC stamp>.<kind>.<mark>.by`.
+//! The mark is a hash and names nobody. The record is written after its backup: a backup without a
+//! record belongs to nobody, and so does one with the records of two servers. A run removes the
+//! backups of its own mark only ([`Whose`]), and each server's backups are counted apart, so the
+//! newest of one server never takes the place of another's.
+//!
 //! The keep rules are restic's. Newest first: `last` keeps the newest N objects; `daily` keeps the
 //! newest object of each of the last N days that have one; `weekly` (ISO weeks), `monthly` and
 //! `yearly` likewise. An object any rule keeps stays. The newest object always stays. A policy
 //! with no rule is refused: it would remove everything.
+
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
@@ -92,6 +101,41 @@ pub fn parse_name(key: &str) -> Option<BackupName> {
     })
 }
 
+/// The extension of the record that says whose a backup is.
+pub static RECORD_EXTENSION: &str = "by";
+/// The digits of a server's mark.
+pub const MARK_CHARS: usize = 16;
+
+/// Whether `text` is a mark: 16 lowercase hexadecimal digits.
+#[must_use]
+pub fn is_mark(text: &str) -> bool {
+    text.len() == MARK_CHARS && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The key of the record beside the backup at `key`: `<set>/<stamp>.<kind>.<mark>.by`. `None` when
+/// `key` is not named like a backup or `mark` is not one.
+#[must_use]
+pub fn record_key(key: &str, mark: &str) -> Option<String> {
+    parse_name(key)?;
+    let stem = key.strip_suffix(&format!(".{EXTENSION}"))?;
+    is_mark(mark).then(|| format!("{stem}.{mark}.{RECORD_EXTENSION}"))
+}
+
+/// The backup a record is of and the mark in it. The list of the packs of a folder backup
+/// (`<stamp>.dir.<mark>.<whole|part>.refs`) is such a record too.
+#[must_use]
+pub fn parse_record(key: &str) -> Option<(String, String)> {
+    let (set, file) = key.rsplit_once('/')?;
+    let parts: Vec<&str> = file.split('.').collect();
+    let (stamp, kind, mark) = match parts.as_slice() {
+        [stamp, kind, mark, end] if *end == RECORD_EXTENSION => (stamp, kind, mark),
+        [stamp, kind, mark, _, "refs"] => (stamp, kind, mark),
+        _ => return None,
+    };
+    let backup = format!("{set}/{stamp}.{kind}.{EXTENSION}");
+    (parse_name(&backup).is_some() && is_mark(mark)).then(|| (backup, (*mark).to_string()))
+}
+
 /// How many of each kind to keep. A rule of 0 is off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeepPolicy {
@@ -115,6 +159,8 @@ impl KeepPolicy {
 pub struct Candidate {
     pub key: String,
     pub created: u64,
+    /// The mark of the server that made it; `None` when no record says it, or two say it differently.
+    pub by: Option<String>,
 }
 
 /// What the plan says about one backup.
@@ -206,7 +252,8 @@ pub fn plan_prune(items: &[Candidate], policy: &KeepPolicy) -> Result<Vec<Decisi
         .collect())
 }
 
-/// The backups in the folder `set`, by name only (the magic is not read).
+/// The backups in the folder `set`, by name only (the magic is not read), each with the mark of the
+/// server that made it when exactly one record says so.
 ///
 /// # Errors
 ///
@@ -215,7 +262,15 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
     let folder = format!("{}/", set.trim_end_matches('/'));
     check_key(&folder)?;
     let mut found = Vec::new();
+    let mut marks: HashMap<String, Option<String>> = HashMap::new();
     for info in ops::list_all(drive, &folder)? {
+        if let Some((backup, mark)) = parse_record(&info.key) {
+            marks
+                .entry(backup)
+                .and_modify(|one| *one = one.take().filter(|m| *m == mark))
+                .or_insert(Some(mark));
+            continue;
+        }
         let Some(name) = parse_name(&info.key) else {
             continue;
         };
@@ -223,8 +278,12 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
             found.push(Candidate {
                 key: info.key,
                 created: name.created,
+                by: None,
             });
         }
+    }
+    for item in &mut found {
+        item.by = marks.remove(&item.key).flatten();
     }
     Ok(found)
 }
@@ -253,12 +312,39 @@ pub struct PruneReport {
     pub pruned: Vec<Decision>,
     /// Keys the plan wanted to remove and that were left because they are not ours.
     pub skipped_not_ours: Vec<String>,
+    /// The backups the rules did not look at: another server's, another kind, or nobody's.
+    pub left_alone: Vec<String>,
     /// Keys the drive refused to remove.
     pub failed: Vec<Failure>,
 }
 
-/// Removes the backups of `set` that no rule of `policy` keeps. Only objects that are named like a
-/// backup and start with the stream magic are removed. With `dry_run` nothing is removed.
+/// Whose backups a prune looks at. The rest is left as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose<'a> {
+    /// The backups of one server and of one kind: what the keep rules of a run may remove.
+    Run { mark: &'a str, kind: &'a str },
+    /// The backups of one server.
+    Server(&'a str),
+    /// Every backup, also one without a record: only when the user asks for it.
+    Everyone,
+}
+
+impl Whose<'_> {
+    fn holds(self, item: &Candidate, kind: &str) -> bool {
+        match self {
+            Whose::Run { mark, kind: own } => item.by.as_deref() == Some(mark) && kind == own,
+            Whose::Server(mark) => item.by.as_deref() == Some(mark),
+            Whose::Everyone => true,
+        }
+    }
+}
+
+/// The backups in groups that the rules are applied to one by one: a server's backups of one kind.
+type Groups = BTreeMap<(Option<String>, String), Vec<Candidate>>;
+
+/// Removes the backups of `set` that `whose` holds and no rule of `policy` keeps. The rules count the
+/// backups of each server and of each kind apart. Only objects that are named like a backup and start
+/// with the stream magic are removed, then their record. With `dry_run` nothing is removed.
 ///
 /// # Errors
 ///
@@ -268,22 +354,43 @@ pub fn prune(
     drive: &dyn Drive,
     set: &str,
     policy: &KeepPolicy,
+    whose: Whose<'_>,
     dry_run: bool,
     control: &Control<'_>,
 ) -> Result<PruneReport, OpsError> {
-    let candidates = list_backups(drive, set)?;
-    let decisions = plan_prune(&candidates, policy)?;
-    let (kept, doomed): (Vec<Decision>, Vec<Decision>) = decisions.into_iter().partition(|d| d.keep);
+    let mut groups = Groups::new();
+    let mut left_alone = Vec::new();
+    for item in list_backups(drive, set)? {
+        let kind = parse_name(&item.key).map(|n| n.kind).unwrap_or_default();
+        if whose.holds(&item, &kind) {
+            groups.entry((item.by.clone(), kind)).or_default().push(item);
+        } else {
+            left_alone.push(item.key);
+        }
+    }
+    let (mut kept, mut doomed) = (Vec::new(), Vec::new());
+    // The rules are checked also when there is nothing to remove.
+    plan_prune(&[], policy)?;
+    for ((by, _), group) in &groups {
+        for decision in plan_prune(group, policy)? {
+            if decision.keep {
+                kept.push(decision);
+            } else {
+                doomed.push((decision, by.as_deref()));
+            }
+        }
+    }
     let mut report = PruneReport {
         set: set.trim_end_matches('/').to_string(),
         dry_run,
         kept,
         pruned: Vec::new(),
         skipped_not_ours: Vec::new(),
+        left_alone,
         failed: Vec::new(),
     };
     control.set_total(doomed.len() as u64);
-    for (done, decision) in doomed.into_iter().enumerate() {
+    for (done, (decision, by)) in doomed.into_iter().enumerate() {
         control.stopped()?;
         if !is_ours(drive, &decision.key)? {
             report.skipped_not_ours.push(decision.key);
@@ -294,7 +401,13 @@ pub fn prune(
             continue;
         }
         match drive.delete(&decision.key) {
-            Ok(()) => report.pruned.push(decision),
+            Ok(()) => {
+                // A record that stays says something about a backup that is gone: that harms nothing.
+                if let Some(record) = by.and_then(|mark| record_key(&decision.key, mark)) {
+                    let _ = drive.delete(&record);
+                }
+                report.pruned.push(decision);
+            }
             Err(error) => report.failed.push(Failure {
                 path: decision.key,
                 message: error.to_string(),

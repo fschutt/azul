@@ -108,7 +108,7 @@ bed_postgres() {
   (cd / && sudo -u postgres psql -qc "drop database if exists shop_copy" -c "drop database if exists shop" -c "drop role if exists azd" >/dev/null 2>&1)
   (cd / && sudo -u postgres psql -qc "create role azd login password 'azd-pg-secret' createdb" -c "create database shop owner azd" >/dev/null)
   PGPASSWORD=azd-pg-secret psql -q -h 127.0.0.1 -U azd -d shop -c "create table orders(id int primary key, note text); insert into orders select g, 'row ' || g from generate_series(1,5000) g;" >/dev/null
-  check "postgres: backup db postgres with a password file" az backup db postgres shop --host 127.0.0.1 --user azd --password-file "$pw"
+  check "postgres: backup db postgres with a password file" az backup db postgres shop --set postgres-shop --host 127.0.0.1 --user azd --password-file "$pw"
   verify_set postgres-shop
   check "postgres: restore db into a new database" az restore db postgres postgres-shop --to shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
   equal "postgres: the new database holds the same rows" 5000 "$(PGPASSWORD=azd-pg-secret psql -tA -h 127.0.0.1 -U azd -d shop_copy -c 'select count(*) from orders')"
@@ -129,7 +129,7 @@ bed_mysql() {
   local pw="$WORK/mysql.pw"; printf 'azd-my-secret\n' >"$pw"; chmod 600 "$pw"
   mysql_admin -e "drop database if exists shop; drop database if exists shop_copy; drop user if exists 'azd'@'%'; create database shop; create user 'azd'@'%' identified by 'azd-my-secret'; grant all on shop.* to 'azd'@'%'; grant all on shop_copy.* to 'azd'@'%'; grant process, show_routine on *.* to 'azd'@'%';" >/dev/null 2>&1
   mysql_admin -e "set session cte_max_recursion_depth=10000; create table shop.orders(id int primary key, note text); insert into shop.orders with recursive s(n) as (select 1 union all select n+1 from s where n<5000) select n, concat('row ', n) from s;" >/dev/null 2>&1
-  check "mysql: backup db mysql with a password file" az backup db mysql shop --host 127.0.0.1 --user azd --password-file "$pw"
+  check "mysql: backup db mysql with a password file" az backup db mysql shop --set mysql-shop --host 127.0.0.1 --user azd --password-file "$pw"
   verify_set mysql-shop
   check "mysql: restore db into a new database" az restore db mysql mysql-shop --to shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
   equal "mysql: the new database holds the same rows" 5000 "$(mysql_admin -N -e 'select count(*) from shop_copy.orders')"
@@ -144,7 +144,7 @@ bed_redis() {
   for _ in $(seq 1 30); do redis-cli -h 127.0.0.1 ping >/dev/null 2>&1 && break; sleep 1; done
   check "redis: the server answers" redis-cli -h 127.0.0.1 ping
   redis-cli -h 127.0.0.1 set testbed-key testbed-value >/dev/null
-  check "redis: backup db redis (redis-cli --rdb)" az backup db redis --host 127.0.0.1
+  check "redis: backup db redis (redis-cli --rdb)" az backup db redis --set redis-server --host 127.0.0.1
   verify_set redis-server
   check "redis: restore db into a new file" az restore db redis redis-server --to "$WORK/restored/dump.rdb" --secret-file "$SECRET"
   equal "redis: the file is a redis dump" REDIS "$(head -c 5 "$WORK/restored/dump.rdb")"
@@ -218,7 +218,7 @@ bed_mariadb() {
   check "mariadb: the server answers" docker exec azd-maria mariadb-admin -uroot -pazd-maria-secret -h127.0.0.1 ping
   docker exec azd-maria mariadb -uroot -pazd-maria-secret -h127.0.0.1 shop -e "create table orders(id int primary key, note text); insert into orders select seq, concat('row ', seq) from seq_1_to_5000;" >/dev/null 2>&1
   inside() { docker exec -e AZDRIVE_CONFIG_DIR="$WORK/config" -e AZDRIVE_STATE_DIR="$WORK/state-maria" azd-maria azdrive "$@"; }
-  check "mariadb: backup db mariadb with a password file (mariadb-dump)" inside backup db mariadb shop --host 127.0.0.1 --user root --password-file "$WORK/maria.pw"
+  check "mariadb: backup db mariadb with a password file (mariadb-dump)" inside backup db mariadb shop --set mariadb-shop --host 127.0.0.1 --user root --password-file "$WORK/maria.pw"
   check "mariadb: backup verify opens every chunk" inside backup verify mariadb-shop --secret-file "$SECRET"
   if inside backup verify mariadb-shop --secret-file "$SECRET" --json | grep -q 'mariadb-dump'; then pass "mariadb: the dump tool was mariadb-dump"; else fail "mariadb: the dump tool was not mariadb-dump"; fi
   check "mariadb: restore db into a new database" inside restore db mariadb mariadb-shop --to shop_copy --host 127.0.0.1 --user root --password-file "$WORK/maria.pw" --secret-file "$SECRET"
@@ -239,7 +239,7 @@ bed_mongodb() {
   for _ in $(seq 1 60); do docker exec azd-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' 2>/dev/null | grep -q 1 && break; sleep 1; done
   check "mongodb: the server answers" bash -c "docker exec azd-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' | grep -q 1"
   docker exec azd-mongo mongosh --quiet --eval 'db.getSiblingDB("shop").orders.insertMany(Array.from({length:5000},(_, i)=>({_id:i, note:"row "+i})))' >/dev/null 2>&1
-  check "mongodb: backup db mongodb (mongodump --archive)" az backup db mongodb shop --host 127.0.0.1
+  check "mongodb: backup db mongodb (mongodump --archive)" az backup db mongodb shop --set mongodb-shop --host 127.0.0.1
   verify_set mongodb-shop
   note "mongodb: restore db is not in this version; the backup is read with get and given to mongorestore"
   local key; key="$(az backup list mongodb-shop --json | head -1 | sed 's/.*"key":"\([^"]*\)".*/\1/')"
@@ -289,7 +289,7 @@ bed_sample() {
   cd "$WORK" || return 0
   show az whoami
   show az backup detect
-  show az backup db postgres shop --host 127.0.0.1 --user azd --password-file "$pw" --keep-last 7
+  show az backup db postgres shop --set postgres-shop --host 127.0.0.1 --user azd --password-file "$pw" --keep-last 7
   show az backup list postgres-shop
   show az backup verify postgres-shop --secret-file "$SECRET"
   show az restore db postgres postgres-shop --to shop_sample --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"

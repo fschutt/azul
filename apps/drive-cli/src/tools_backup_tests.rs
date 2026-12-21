@@ -73,8 +73,8 @@ fn files_under(root: &Path) -> Vec<String> {
                 walk(&path, root, out);
             } else {
                 let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-                // The drive's own files are not backups.
-                if !name.starts_with(".azlin/") {
+                // The drive's own files are not backups, and the records beside them have tests of their own.
+                if !name.starts_with(".azlin/") && !name.ends_with(".by") {
                     out.push(name);
                 }
             }
@@ -112,7 +112,7 @@ fn work_dirs_left(w: &World) -> usize {
 fn a_postgres_dump_is_sealed_named_and_noted() {
     let mut w = world("backup-pg");
     let data = dump();
-    let out = w.run(&["backup", "db", "postgres", "shop", "--user", "shop"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--user", "shop"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.is_empty(), "the answer is on stderr");
     assert!(out.stderr.contains("backup db postgres-shop: backups/postgres-shop/20261209T100000Z.pgdump.azb"), "{}", out.stderr);
@@ -158,7 +158,7 @@ fn a_postgres_dump_is_sealed_named_and_noted() {
 #[test]
 fn json_and_quiet() {
     let mut w = world("backup-json");
-    let out = w.run(&["backup", "db", "postgres", "shop", "--json"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--json"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.is_empty(), "{}", out.stderr);
     let v = out.json();
@@ -175,7 +175,7 @@ fn json_and_quiet() {
     assert_eq!(v["pruned"], Value::Null);
 
     let mut w = world("backup-quiet");
-    let out = w.run(&["backup", "db", "postgres", "shop", "--quiet"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--quiet"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{}", out.stderr);
 }
@@ -184,7 +184,7 @@ fn json_and_quiet() {
 fn the_backup_host_needs_no_secret_key() {
     let mut w = world("backup-public-only");
     w.parts.vars.remove("AZDRIVE_SECRET_FILE");
-    let out = w.run(&["backup", "db", "postgres", "shop"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop"], b"");
     assert_eq!(out.code, 0, "a host with the public key makes backups: {}", out.stderr);
 
     let verify = w.run(&["backup", "verify", "postgres-shop"], b"");
@@ -199,7 +199,7 @@ fn the_backup_host_needs_no_secret_key() {
 fn without_a_public_key_nothing_is_made() {
     let mut w = world("backup-no-recipient");
     w.parts.vars.remove("AZDRIVE_RECIPIENT");
-    let out = w.run(&["backup", "db", "postgres", "shop"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop"], b"");
     assert_eq!(out.code, 78, "{}", out.stderr);
     assert!(w.starts().is_empty(), "the dump tool is not started when nothing could seal it");
     assert!(files_under(&w.bucket).is_empty());
@@ -225,7 +225,7 @@ fn a_password_is_a_private_file_and_is_gone_afterwards() {
     );
     let pw = w.write("db.pw", b"s3cret-pw\n");
     perm_600(&pw);
-    let out = w.run(&["backup", "db", "postgres", "shop", "--user", "shop", "--password-file", &text_of(&pw), "--json"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--user", "shop", "--password-file", &text_of(&pw), "--json"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
 
     let seen = seen.lock().unwrap();
@@ -252,7 +252,7 @@ fn perm_600(path: &Path) {
 fn a_password_file_others_can_read_is_refused() {
     let mut w = world("backup-password-open");
     let pw = w.write("open.pw", b"s3cret-pw\n");
-    let out = w.run(&["backup", "db", "postgres", "shop", "--password-file", &text_of(&pw)], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--password-file", &text_of(&pw)], b"");
     assert_eq!(out.code, 78, "{}", out.stderr);
     assert!(out.stderr.contains("chmod 600"), "{}", out.stderr);
     assert!(!out.stderr.contains("s3cret-pw"));
@@ -261,7 +261,7 @@ fn a_password_file_others_can_read_is_refused() {
 
     perm_600(&pw);
     fs::write(&pw, b"two\nlines\n").unwrap();
-    let out = w.run(&["backup", "db", "postgres", "shop", "--password-file", &text_of(&pw)], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--password-file", &text_of(&pw)], b"");
     assert_eq!(out.code, 78, "{}", out.stderr);
     assert!(out.stderr.contains("one line"), "{}", out.stderr);
     assert!(!out.stderr.contains("lines"), "the content of the file is never shown: {}", out.stderr);
@@ -270,12 +270,12 @@ fn a_password_file_others_can_read_is_refused() {
 #[test]
 fn a_password_after_the_double_dash_is_refused_before_anything_starts() {
     let mut w = world("backup-password-arg");
-    let out = w.run(&["backup", "db", "postgres", "shop", "--", "--password=abc"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--", "--password=abc"], b"");
     assert_eq!(out.code, 64, "{}", out.stderr);
     assert!(out.stderr.contains("never put on a command line"), "{}", out.stderr);
     assert!(!out.stderr.contains("abc"));
     assert!(w.starts().is_empty());
-    let json = w.run(&["backup", "db", "postgres", "shop", "--json", "--", "--password=abc"], b"");
+    let json = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--json", "--", "--password=abc"], b"");
     assert_eq!(json.code, 64);
     assert_eq!(json.json()["code"], "password-on-command-line");
 }
@@ -284,7 +284,7 @@ fn a_password_after_the_double_dash_is_refused_before_anything_starts() {
 fn a_tool_that_fails_leaves_no_object() {
     let mut w = world("backup-tool-fails");
     w.program("pg_dump", failing(1, b"-- half a dump\n", "pg_dump: error: connection to server at \"db\" failed"));
-    let out = w.run(&["backup", "db", "postgres", "shop"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop"], b"");
     assert_eq!(out.code, 10, "{}", out.stderr);
     assert!(
         out.stderr.contains("pg_dump ended with status 1: pg_dump: error: connection to server at \"db\" failed"),
@@ -305,7 +305,7 @@ fn a_tool_that_fails_leaves_no_object() {
 fn a_tool_that_is_not_installed_is_a_refusal_that_says_what_to_do() {
     let mut w = world("backup-tool-missing");
     w.runner.table.lock().unwrap().clear();
-    let out = w.run(&["backup", "db", "postgres", "shop"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop"], b"");
     assert_eq!(out.code, 2, "{}", out.stderr);
     assert!(out.stderr.contains("pg_dump is not installed or not on PATH"), "{}", out.stderr);
     assert!(files_under(&w.bucket).is_empty());
@@ -316,7 +316,7 @@ fn a_tool_that_is_not_installed_is_a_refusal_that_says_what_to_do() {
 fn a_dump_of_nothing_is_not_kept() {
     let mut w = world("backup-empty");
     w.program("pg_dump", tool(b"", "pg_dump 16"));
-    let out = w.run(&["backup", "db", "postgres", "shop"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop"], b"");
     assert_eq!(out.code, 10, "{}", out.stderr);
     assert!(out.stderr.contains("printed nothing"), "{}", out.stderr);
     assert!(files_under(&w.bucket).is_empty(), "{:?}", files_under(&w.bucket));
@@ -363,10 +363,10 @@ fn sqlite_as_sql_text_streams_from_the_tool() {
     let mut w = world("backup-sqlite-dump");
     w.program("sqlite3", tool(b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n", "3.45.1"));
     let db = w.write("app.db", b"x");
-    let out = w.run(&["backup", "db", "sqlite", &text_of(&db), "--method", "dump"], b"");
+    let out = w.run(&["backup", "db", "sqlite", &text_of(&db), "--method", "dump", "--set", "sqlite-app"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     let key = object("sqlite-app", NOW, "sql");
-    assert_eq!(files_under(&w.bucket), std::slice::from_ref(&key), "the set is named after the engine and the file");
+    assert_eq!(files_under(&w.bucket), std::slice::from_ref(&key));
     assert_eq!(w.run(&["get", &key, "-"], b"").stdout, b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n");
     assert_eq!(w.starts()[0].args.last().unwrap(), ".dump");
 
@@ -385,11 +385,11 @@ fn the_other_engines_start_their_own_tools() {
     });
     w.program("redis-cli", Program { effect: Some(rdb), ..tool(b"", "redis-cli 7.2.4") });
 
-    let mysql = w.run(&["backup", "db", "mysql", "--all", "--host", "db.internal"], b"");
+    let mysql = w.run(&["backup", "db", "mysql", "--all", "--host", "db.internal", "--set", "mysql-all"], b"");
     assert_eq!(mysql.code, 0, "{}", mysql.stderr);
-    let mongo = w.run(&["backup", "db", "mongodb", "shop"], b"");
+    let mongo = w.run(&["backup", "db", "mongodb", "shop", "--set", "mongodb-shop"], b"");
     assert_eq!(mongo.code, 0, "{}", mongo.stderr);
-    let redis = w.run(&["backup", "db", "redis"], b"");
+    let redis = w.run(&["backup", "db", "redis", "--set", "redis-server"], b"");
     assert_eq!(redis.code, 0, "{}", redis.stderr);
     assert_eq!(
         files_under(&w.bucket),
@@ -452,7 +452,6 @@ fn the_arguments_are_checked_before_anything_starts() {
         (&["backup", "db", "postgres", "-rf"], "unknown flag -rf"),
         (&["backup", "db", "postgres", "shop", "--folder", "/"], "--folder"),
         (&["backup", "prune", "x"], "at least one rule"),
-        (&["backup", "list"], "name the set"),
         (&["backup", "verify"], "name the set"),
         (&["backup", "run"], "name the set"),
         (&["backup"], "unknown command"),
@@ -685,13 +684,13 @@ fn the_monitoring_service_is_pinged_at_start_and_end_and_the_url_never_shows() {
     let mut w = world("backup-ping");
     let base = "https://hc.example/9f1c-secret-uuid";
     w.set("AZDRIVE_PING_URL", base);
-    let ok = w.run(&["backup", "db", "postgres", "shop", "--json"], b"");
+    let ok = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop", "--json"], b"");
     assert_eq!(ok.code, 0, "{}", ok.stderr);
     assert_eq!(w.pings(), [(format!("{base}/start"), String::new()), (base.to_string(), String::new())]);
 
     w.clock.advance(30);
     w.program("pg_dump", failing(1, b"x", "pg_dump: error: no route to host"));
-    let bad = w.run(&["backup", "db", "postgres", "shop"], b"");
+    let bad = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop"], b"");
     assert_eq!(bad.code, 10);
     let pings = w.pings();
     assert_eq!(pings[2].0, format!("{base}/start"));
@@ -705,7 +704,7 @@ fn a_ping_that_does_not_go_through_never_fails_a_backup() {
     let base = "https://hc.example/9f1c-secret-uuid";
     w.set("AZDRIVE_PING_URL", base);
     *w.pinger.fail.lock().unwrap() = true;
-    let out = w.run(&["backup", "db", "postgres", "shop"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("warning: the ping did not go through"), "{}", out.stderr);
     assert!(!out.stderr.contains("secret-uuid"), "the URL is a secret: {}", out.stderr);
@@ -716,7 +715,7 @@ fn a_ping_that_does_not_go_through_never_fails_a_backup() {
 fn a_ping_url_that_is_not_https_is_not_used() {
     let mut w = world("backup-ping-http");
     w.set("AZDRIVE_PING_URL", "http://hc.example/plain");
-    let out = w.run(&["backup", "db", "postgres", "shop"], b"");
+    let out = w.run(&["backup", "db", "postgres", "shop", "--set", "postgres-shop"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("is not an https URL"), "{}", out.stderr);
     assert!(!out.stderr.contains("hc.example"));

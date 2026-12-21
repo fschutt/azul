@@ -26,6 +26,7 @@ use super::{
     platform::Os,
     proc::ProcSpec,
     schedule::{self, Schedule},
+    server,
     snippets, spec, timefmt,
     units::{self, Change, Scope, UnitInput},
     Ctx,
@@ -952,10 +953,22 @@ fn print_snippet(cx: &mut Ctx<'_, '_>, kind: &str, job: &str) -> Result<(), Fail
     }
     if cx.parsed.rest.is_empty() {
         return Err(Failure::usage(format!(
-            "--{kind} needs the backup after --, for example: azdrive hook print {job} --{kind} -- backup db postgres shop"
+            "--{kind} needs the backup after --, for example: azdrive hook print {job} --{kind} -- backup db postgres shop --set shop"
         )));
     }
     check_job_args(&cx.parsed.rest)?;
+    let args = &cx.parsed.rest;
+    let word = args.get(1).map(String::as_str);
+    let named = args.iter().take_while(|a| *a != "--").any(|a| a == "--set" || a.starts_with("--set="));
+    if word == Some("db") && !named {
+        return Err(Failure::usage(format!(
+            "--{kind}: the container keeps nothing between two runs, so name the set of its backups: --set NAME"
+        )));
+    }
+    let server = match server::given_id(cx.settings)? {
+        None if matches!(word, Some("db" | "command")) => Some(server::new_id(&mut *cx.parts.entropy)?),
+        given => given,
+    };
     let schedule = schedule::parse(cx.parsed.value("every"), cx.parsed.value("at"), cx.parsed.value("on"))?;
     let input = snippets::SnippetInput {
         job,
@@ -963,6 +976,7 @@ fn print_snippet(cx: &mut Ctx<'_, '_>, kind: &str, job: &str) -> Result<(), Fail
         schedule: &schedule,
         image: cx.parsed.value("image").unwrap_or("azdrive:latest"),
         secret_name: cx.parsed.value("secret-name").unwrap_or("azdrive-login"),
+        server: server.as_deref(),
     };
     let text = match kind {
         "kubernetes-cronjob" => snippets::kubernetes_cronjob(&input)?,

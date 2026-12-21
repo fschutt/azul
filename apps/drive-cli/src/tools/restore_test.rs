@@ -26,7 +26,7 @@ fn nothing_is_restored_beside_the_log_of_the_database_that_was_there() {
         },
     );
     assert_eq!(
-        w.run(&["backup", "db", "sqlite", "/srv/app.db"], b"").code,
+        w.run(&["backup", "db", "sqlite", "/srv/app.db", "--set", "sqlite-app"], b"").code,
         0
     );
 

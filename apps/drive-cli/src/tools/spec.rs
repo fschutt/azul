@@ -41,7 +41,7 @@ macro_rules! backup_flags {
                 long: "set",
                 short: None,
                 value: Some("NAME"),
-                help: "the name of the backup set (letters, digits, . _ -); default: the engine and the database",
+                help: "the name of the backup set (letters, digits, . _ -); default: this server, the engine and the database",
             },
             FlagSpec {
                 long: "folder",
@@ -357,10 +357,13 @@ made opens them on another computer.\n\n\
 A password stays off the command line: give a file with --password-file (mode 0600), or use \
 what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path \
 of the file.\n\n\
-When --set is left out, the backups of the postgres database shop go into the set postgres-shop. A \
-second database that would get the same set on this computer (another host, another folder) is \
-refused with code 64: give it a --set of its own. When another computer writes into the same set, the keep rules wait and the command ends with code \
-1, so both keep their backups: give each computer a --set of its own. When sqlite3 finds damage in \
+When --set is left out, the set has the name of this server, the engine and the database: \
+web1-3f9a2c-postgres-shop. The digits are of an id that this server draws once and keeps in its state \
+folder. A server that has its backups in the older set postgres-shop goes on there. A second database \
+that would get the same set on this computer (another host, another folder) is refused with code 64: \
+give it a --set of its own. A container that loses its state folder after each run needs --set NAME.\n\n\
+The --keep rules count and remove the backups that this server made, also in a set that several \
+servers share. Every other backup stays. When sqlite3 finds damage in \
 a sqlite file, the \
 copy is stored, every older backup is kept, and the command ends with code 1.",
         flags: backup_flags![
@@ -427,25 +430,29 @@ of its arguments.",
     },
     CommandSpec {
         name: "backup list",
-        summary: "list the backups of a set",
-        usage: "backup list <set> [--folder DIR]",
+        summary: "list the sets, or the backups of a set",
+        usage: "backup list [<set>] [--folder DIR]",
         details: "Lists the backups of a set, newest first, with their size and time. Only the names \
-of backups are shown.",
+of backups are shown. With the set left out it lists the names of all sets.",
         flags: &[FlagSpec {
             long: "folder",
             short: None,
             value: Some("DIR"),
             help: "the remote folder of all backups; default backups",
         }],
-        examples: &["azdrive backup list postgres-shop", "azdrive backup list app --json"],
+        examples: &["azdrive backup list", "azdrive backup list app --json"],
     },
     CommandSpec {
         name: "backup prune",
         summary: "remove old backups of a set by the keep rules",
-        usage: "backup prune <set> [--keep-daily N ...] [--dry-run] [--folder DIR]",
+        usage: "backup prune <set> [--keep-daily N ...] [--all-servers] [--dry-run] [--folder DIR]",
         details: "Keeps the newest backups by the rules and removes the rest. At least one --keep \
 rule is needed. The newest backup always stays. Only objects that are named like a backup and start \
 with the backup magic are removed. A file that somebody else put in the folder stays.\n\n\
+The rules hold for the backups that this server made. With --all-servers they hold for every backup of \
+the set, for those of each server and of each kind by itself: use it on the owner's computer, for \
+servers that may only write. Backups of older versions lack the name of their server. They count as \
+those of one more server, and --all-servers is the way to remove them.\n\n\
 With --dry-run the command says what it would remove and leaves every object in place.",
         flags: &[
             FlagSpec {
@@ -479,6 +486,12 @@ With --dry-run the command says what it would remove and leaves every object in 
                 help: "keep the newest backup of each of the last N years",
             },
             FlagSpec {
+                long: "all-servers",
+                short: None,
+                value: None,
+                help: "the backups of every server, those of each by itself",
+            },
+            FlagSpec {
                 long: "dry-run",
                 short: None,
                 value: None,
@@ -491,7 +504,7 @@ With --dry-run the command says what it would remove and leaves every object in 
                 help: "the remote folder of all backups; default backups",
             },
         ],
-        examples: &["azdrive backup prune postgres-shop --keep-daily 7 --keep-monthly 12 --dry-run"],
+        examples: &["azdrive backup prune app --keep-daily 7 --keep-monthly 12 --all-servers --dry-run"],
     },
     CommandSpec {
         name: "backup verify",
@@ -517,7 +530,7 @@ as it was.",
                 help: "the remote folder of all backups; default backups",
             },
         ],
-        examples: &["azdrive backup verify postgres-shop --secret-file backups.key"],
+        examples: &["azdrive backup verify web1-3f9a2c-postgres-shop --secret-file backups.key"],
     },
     CommandSpec {
         name: "restore db",
@@ -595,7 +608,7 @@ the database named by --to are applied. For mongodb, read the backup with azdriv
             },
         ],
         examples: &[
-            "azdrive restore db postgres postgres-shop --to shop_restored --secret-file backups.key",
+            "azdrive restore db postgres web1-3f9a2c-postgres-shop --to shop_restored --secret-file backups.key",
             "azdrive restore db sqlite backups/app/20261209T031500Z.sqlite.azb --to /var/lib/app/app.db --secret-file backups.key",
             "azdrive restore db mysql mysql-shop --to shop --overwrite-confirm shop --secret-file backups.key",
         ],
@@ -629,7 +642,7 @@ per line, starting with backup db or backup command, for example the lines backu
 shop. A line that starts with # is a comment. Only the owner may write the file, because it \
 says what runs. This is what the scheduler entries of azdrive hook run.",
         flags: &[],
-        examples: &["azdrive backup run postgres-shop"],
+        examples: &["azdrive backup run nightly"],
     },
     CommandSpec {
         name: "hook install",
@@ -755,7 +768,7 @@ time of day use --kubernetes-cronjob, or cron on the host with --docker-run.",
         ],
         examples: &[
             "azdrive hook print nightly --scheduler cron -- backup db sqlite /var/lib/app/app.db",
-            "azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db",
+            "azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db --set shop",
             "azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop --host db",
         ],
     },
@@ -989,6 +1002,7 @@ pub static ENVIRONMENT: &[(&str, &str)] = &[
     ("AZDRIVE_CONFIG", "the config file to read (AZDRIVE_KEY=value lines, mode 0600 if it holds a URL)"),
     ("AZDRIVE_CONFIG_DIR", "the folder of the login files; default ~/.config/azdrive, or /etc/azdrive with --system"),
     ("AZDRIVE_STATE_DIR", "where unfinished uploads and job records are kept; default ~/.local/state/azdrive"),
+    ("AZDRIVE_SERVER", "the id of this server, 8 to 64 letters, digits, . _ -: the keep rules remove the backups with this id. Default: a random id that stays in AZDRIVE_STATE_DIR; a container that loses its state folder after each run needs one here"),
     ("AZDRIVE_LINK", "the link file: where the drive is and how to sign in"),
     ("AZDRIVE_RECIPIENT", "the public key file to seal to"),
     ("AZDRIVE_SECRET_FILE", "the secret key file that opens sealed objects (for get and restore)"),
