@@ -605,6 +605,12 @@ def check_files(app, data, other, deadline, procs):
 SETTINGS_CATEGORIES = ("Audio & Video", "Meetings", "Recording")
 
 
+def named(app, name):
+    """Whether a control of the window is named `name`, as a screen reader says it (a round button shows an icon and no word)."""
+    answer = app.op("get_node_layout", accessible_name=name)
+    return isinstance(answer, dict) and answer.get("status") != "error"
+
+
 def waiting_room(app, width, height, deadline, procs, here="Ada is in this meeting"):
     """`app` (started with `--join <link> --waiting-room`) stops in the meeting's waiting room:
     its preview is laid out, it says who is in the meeting already (`here`: the meeting server's
@@ -632,14 +638,13 @@ def waiting_room(app, width, height, deadline, procs, here="Ada is in this meeti
     # The test tone and the test pattern start on: each switch says what a click does, and says
     # the opposite after one.
     for short, on, off in (("mic", "Mute", "Unmute"), ("cam", "Stop video", "Start video")):
-        if on not in app.texts():
-            raise Failure("%s's %s switch does not say %r: %s" % (app.tag, short, on, app.texts()))
+        until("%s's %s switch saying %r" % (app.tag, short, on), lambda on=on: named(app, on), deadline, procs)
         app.click(selector="#" + app.id(short))
         until("%s's %s switch saying %r" % (app.tag, short, off),
-              lambda off=off: off in app.texts(), deadline, procs)
+              lambda off=off: named(app, off), deadline, procs)
         app.click(selector="#" + app.id(short))
         until("%s's %s switch saying %r again" % (app.tag, short, on),
-              lambda on=on: on in app.texts(), deadline, procs)
+              lambda on=on: named(app, on), deadline, procs)
         log("%s's waiting room: %s %r -> %r -> %r" % (app.tag, short, on, off, on))
     # The gear at the top right: azul-appkit's settings page, AzMeet's categories first.
     app.click(selector="#" + app.id("settings"))
@@ -1253,6 +1258,8 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
 
     # 6. Ben leaves the room: the next message is under key 3 for the two who stay.
     ben.click(selector="#__azmeet_room_leave")
+    until("Ben asked whether he leaves for good", lambda: ben.has("#__azmeet_room_leave_now"), deadline, procs)
+    ben.click(selector="#__azmeet_room_leave_now")
     until("Ben's AZMEET_LEFT_ROOM", lambda: room in ben.printed("AZMEET_LEFT_ROOM"), deadline, procs)
     wait_member(ada, room, "left", ben_name, deadline, procs)
     wait_member(cleo, room, "left", ben_name, deadline, procs)
@@ -1343,7 +1350,9 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
 
     # 9. A meeting with times: Ada's "Schedule"; Cleo joins its link from the start screen.
     ada.op("azmeet_open_room", room="none", live=True)
-    until("Ada's start screen", lambda: ada.has("#__azmeet_schedule_start"), deadline, procs)
+    until("Ada's start screen", lambda: ada.has("#__azmeet_scheduling"), deadline, procs)
+    ada.click(selector="#__azmeet_scheduling")
+    until("the form of a meeting at a set time", lambda: ada.has("#__azmeet_schedule_start"), deadline, procs)
     # Two hours from now, this computer's time (the offset of that hour, summer time or not); the
     # minutes field starts at 60 (typing into it would add to that).
     local = (datetime.datetime.now() + datetime.timedelta(hours=2)).replace(second=0, microsecond=0)

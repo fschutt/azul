@@ -1524,6 +1524,226 @@
   ]
  },
  {
+  "name": "azmeet_call_phone_a_tap_brings_the_faded_controls_back_and_does_nothing_else",
+  "description": "The controls are faded: a tap where the red button stands does not end the call.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 411,
+    "height": 860
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "phone"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 1,
+    "cameras": [
+     "Anna"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "idle": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 600,
+    "real": true
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_scrim"
+   },
+   {
+    "op": "print",
+    "text": "picture: phone: the controls are faded"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_leave"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_call"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_scrim"
+   },
+   {
+    "op": "print",
+    "text": "picture: phone: the controls are back"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_leave"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_call"
+   }
+  ]
+ },
+ {
   "name": "azmeet_call_phone_small_phone",
   "description": "The smallest phone.",
   "only_on": [

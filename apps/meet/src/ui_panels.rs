@@ -16,7 +16,8 @@ use crate::{
 };
 
 /// A column that scrolls.
-const SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 4px 16px 16px 16px;";
+const SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 4px 16px 16px 16px; \
+                      scrollbar-color: #5c6167 #1f2226; -azul-scrollbar-button: #1f2226;";
 
 /// The panel that is open, in its box: a card beside the tiles, a sheet (`sheet`) over a small window.
 #[must_use]
@@ -81,11 +82,13 @@ fn person_row(view: &CallView, person: &PersonView, data: &RefAny) -> Dom {
     if !person.me && person.presence != Some(crate::nav::Presence::Here) {
         column.add_child(ui::text(&person.status, &STAGE_GROUND.note()));
     }
-    if let Some(code) = person.code.as_ref().filter(|_| view.call.codes) {
+    let code = person.code.as_ref().filter(|_| view.call.codes);
+    if let Some(code) = code {
         column.add_child(crate::code_blocks::labelled(&STAGE_GROUND, code));
     }
+    let room = if code.is_some() { "padding: 8px 0px;" } else { "" };
     let mut row = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 52px; flex-shrink: 0;")
+        .with_css(format!("display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 52px; flex-shrink: 0; {room}").as_str())
         .with_child(face(&person.name, 36.0))
         .with_child(column);
     let sign = |icon: &str, name: &str, css: &str| {

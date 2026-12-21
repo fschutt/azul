@@ -91,10 +91,12 @@ pub(crate) struct CallUi {
     /// Where the person wants this side's own tile: in the corner, in the grid; and where it was at the last layout.
     pub corner: Option<bool>,
     pub floats: bool,
-    /// The controls are faded.
+    /// The controls are faded: they take no click, the next one only brings them back.
     pub idle: bool,
-    /// When the pointer moved last over the call; `None` until it did.
+    /// When the pointer moved last over the call, or a key was pressed after it had; `None` until it moved.
     moved_at: Option<u64>,
+    /// A computer's pointer rests on the rows of the controls, or the Tab key goes through them: they stay.
+    on_controls: bool,
     /// The people panel shows the safety codes.
     pub codes: bool,
     /// The start page's form for a meeting at a set time is open.
@@ -102,14 +104,18 @@ pub(crate) struct CallUi {
     /// The room page's facts (people, codes, link) stand at its side; `None`: as the window's form has it.
     pub facts: Option<bool>,
     pub fullscreen: bool,
+    /// The window as it was before the whole screen.
+    frame_before: Option<WindowFrame>,
     /// The safety words of a direct call: in its details, once the line that says them is closed.
     pub words: String,
     /// The displays to choose from while the menu of them is open: the native id, the name.
     pub displays: Vec<(u32, String)>,
-    /// The devices that asked to join and were told no here: they are not shown again.
+    /// The knocks put aside here ([`knock_key`]) until the call is left or the device asks again.
     pub refused: BTreeSet<String>,
-    /// "Leave room" was pressed once: it asks.
-    pub leaving: bool,
+    /// The room "Leave room" was pressed in once: it asks there.
+    pub leaving: Option<String>,
+    /// The chat was opened: its newest line comes into view (`chat_end`).
+    pub to_newest: bool,
     spoke_at: Option<u64>,
     /// What the window showed at the last tick: who speaks, the minute, how many captions.
     seen: (Vec<u64>, u64, usize),
@@ -127,7 +133,9 @@ impl CallUi {
         self.hidden.clear();
         self.idle = false;
         self.moved_at = None;
+        self.on_controls = false;
         self.spoke_at = None;
+        self.refused.clear();
         self.displays.clear();
         self.words.clear();
         self.staged = Staged::default();
@@ -153,16 +161,48 @@ impl CallUi {
         std::mem::take(&mut self.idle)
     }
 
-    /// Fades the controls when the pointer rested [`IDLE_MS`] and nothing is open; true when that changed.
+    /// The pointer moved to `y` in a window of the height `h`; true when that brings the controls back. A finger (a phone's, or one
+    /// with its press: `pressed`) brings them back with its tap alone (`on_wake`): the press must not land on a button nobody saw.
+    fn moved(&mut self, now: u64, phone: bool, pressed: bool, y: f32, h: f32) -> bool {
+        if self.idle && (phone || pressed) {
+            return false;
+        }
+        self.on_controls = !phone && (y < crate::ui_call::TOP || y > h - crate::ui_call::BOTTOM);
+        self.wake(now)
+    }
+
+    /// A key was pressed; true when that brings the controls back. `tab`: the focus goes from control to control, so they stay until
+    /// the pointer moves again: Enter must not press one nobody sees. Keys alone never start the fading.
+    pub(crate) fn key(&mut self, now: u64, tab: bool) -> bool {
+        self.on_controls |= tab;
+        if self.moved_at.is_none() {
+            return false;
+        }
+        self.wake(now)
+    }
+
+    /// Fades the controls when the pointer rested [`IDLE_MS`] beside them and nothing is open; true when that changed.
     fn rest(&mut self, now: u64, busy: bool) -> bool {
-        let idle = !busy && self.popup.is_none() && self.moved_at.is_some_and(|at| now.saturating_sub(at) >= IDLE_MS);
+        let rested = self.moved_at.is_some_and(|at| now.saturating_sub(at) >= IDLE_MS);
+        let idle = !busy && !self.on_controls && self.popup.is_none() && rested;
         idle != std::mem::replace(&mut self.idle, idle)
     }
 
     /// The controls as a scenario wants them: faded as after a rest, or there.
     pub(crate) fn stage_idle(&mut self, idle: bool) {
         self.idle = idle;
+        self.on_controls = false;
         self.moved_at = idle.then_some(0);
+    }
+
+    /// The frame a click on "Full screen" gives the window that has `now`: the whole screen, or what it had before it (a maximized
+    /// window is maximized again).
+    fn next_frame(&mut self, now: WindowFrame) -> WindowFrame {
+        if now == WindowFrame::Fullscreen {
+            return self.frame_before.take().unwrap_or(WindowFrame::Normal);
+        }
+        self.frame_before = Some(now);
+        WindowFrame::Fullscreen
     }
 
     /// Lets go of the reactions that had their time; true when one went.
@@ -171,6 +211,11 @@ impl CallUi {
         self.reactions.retain(|r| now.saturating_sub(r.at) < REACTION_MS);
         before != self.reactions.len()
     }
+}
+
+/// What tells a knock at `room` apart: a device that asks again makes a new record.
+pub(crate) fn knock_key(room: &str, knock: &chatroom::Member) -> String {
+    format!("{room} {} {}", knock.device, knock.ts)
 }
 
 /// Whether this side speaks: the microphone is on and gave more than a whisper a moment ago.
@@ -204,6 +249,11 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
         let phone = ui_frame::phone_now(s.form, s.window_width);
         let busy = phone && s.panel != SidePanel::Closed;
         changed |= s.call.rest(now, busy);
+    }
+    // a knock that is gone (let in, or its device stopped asking) is forgotten
+    if !s.call.refused.is_empty() {
+        let standing: BTreeSet<String> = s.chats.iter().flat_map(|(id, chat)| chat.knocks().map(move |k| knock_key(id, k))).collect();
+        s.call.refused.retain(|key| standing.contains(key));
     }
     let seen = (speaking, minute, s.transcription.captions().len());
     if seen != s.call.seen {
@@ -311,15 +361,17 @@ pub(crate) extern "C" fn on_display(mut data: RefAny, info: CallbackInfo) -> Upd
     screen_toggle(app, info)
 }
 
-/// "Dismiss" beside a device that asks to join: it is not shown again on this device (another member can still admit it).
+/// "Dismiss" beside a device that asks to join: this knock is put aside on this device (another member can still admit it).
 pub(crate) extern "C" fn on_refuse(data: RefAny, _info: CallbackInfo) -> Update {
     let Some((mut app, key)) = row_click(data) else {
         return Update::DoNothing;
     };
     with(&mut app, |s| {
-        if let Some((_, device)) = key.split_once(' ') {
-            s.call.refused.insert(device.to_string());
-        }
+        let knock = key.split_once(' ').and_then(|(room, device)| {
+            let chat = s.chats.get(room)?;
+            chat.knocks().find(|k| k.device == device).map(|k| knock_key(room, k))
+        });
+        s.call.refused.extend(knock);
     })
 }
 
@@ -330,7 +382,7 @@ pub(crate) extern "C" fn on_shut_notice(mut data: RefAny, _info: CallbackInfo) -
 
 /// "Leave room" asks first; this opens and shuts the question.
 pub(crate) extern "C" fn on_leaving(mut data: RefAny, _info: CallbackInfo) -> Update {
-    with(&mut data, |s| s.call.leaving = !s.call.leaving)
+    with(&mut data, |s| s.call.leaving = if s.call.leaving == s.open_room { None } else { s.open_room.clone() })
 }
 
 /// A click beside the menu shuts it.
@@ -403,35 +455,57 @@ pub(crate) extern "C" fn on_call_settings(mut data: RefAny, info: CallbackInfo) 
 /// The whole screen for the call, or the window again.
 pub(crate) extern "C" fn on_fullscreen(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let mut window = info.get_current_window_state();
-    let full = window.flags.frame != WindowFrame::Fullscreen;
-    window.flags.frame = if full { WindowFrame::Fullscreen } else { WindowFrame::Normal };
-    info.modify_window_state(window);
-    with(&mut data, |s| {
+    let now = window.flags.frame;
+    let full = now != WindowFrame::Fullscreen;
+    let update = with(&mut data, |s| {
         s.call.fullscreen = full;
         s.call.popup = None;
-    })
+        window.flags.frame = s.call.next_frame(now);
+    });
+    info.modify_window_state(window);
+    update
 }
 
 /// The window again, when the call that is left had the whole screen.
 pub(crate) fn leave_fullscreen(s: &mut MeetState, info: &mut CallbackInfo) {
     if std::mem::take(&mut s.call.fullscreen) {
         let mut window = info.get_current_window_state();
-        window.flags.frame = WindowFrame::Normal;
+        window.flags.frame = s.call.next_frame(WindowFrame::Fullscreen);
         info.modify_window_state(window);
     }
 }
 
 /// The pointer moves over the call: the controls come back.
-pub(crate) extern "C" fn on_move(mut data: RefAny, _info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_move(mut data: RefAny, info: CallbackInfo) -> Update {
     let Some(mut s) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
     let now = now_ms(&s);
-    if s.call.wake(now) {
+    let phone = ui_frame::phone_now(s.form, s.window_width);
+    let pressed = info.get_current_mouse_state().left_down;
+    let y = info.get_cursor_position().into_option().map_or(0.0, |at| at.y);
+    let h = info.get_current_window_state().size.dimensions.height;
+    if s.call.moved(now, phone, pressed, y, h) {
         Update::RefreshDom
     } else {
         Update::DoNothing
     }
+}
+
+/// The pointer left the window: it rests on no control.
+pub(crate) extern "C" fn on_move_out(mut data: RefAny, _info: CallbackInfo) -> Update {
+    if let Some(mut s) = data.downcast_mut::<MeetState>() {
+        s.call.on_controls = false;
+    }
+    Update::DoNothing
+}
+
+/// A tap while the controls are faded: it brings them back and does nothing else.
+pub(crate) extern "C" fn on_wake(mut data: RefAny, _info: CallbackInfo) -> Update {
+    with(&mut data, |s| {
+        let now = now_ms(s);
+        s.call.wake(now);
+    })
 }
 
 /// The start page's form for a meeting at a set time.

@@ -768,7 +768,7 @@ struct MeetState {
     /// The line under the tabs: said in the language of the layout pass that shows it, so a language
     /// changed while it stands (or set before the window had one) shows in its words.
     notice: Text,
-    /// The state of the search and command bar (row 3 of the Home tab).
+    /// The state of the search and command bar.
     bar: azul_appkit::command_bar::BarState,
     /// Commands the bar ran, waiting for the timer that runs them (`commands.rs`).
     queued_commands: Vec<commands::Queued>,
@@ -1357,7 +1357,7 @@ fn member_rows(s: &MeetState, chat: &chatroom::ChatRoom) -> Vec<ui::MemberRow> {
 fn knock_rows(s: &MeetState, chat: &chatroom::ChatRoom) -> Vec<ui::MemberRow> {
     let me = s.identity.as_ref().map(|i| i.device().to_string()).unwrap_or_default();
     chat.knocks()
-        .filter(|k| k.device != me && !s.call.refused.contains(&k.device))
+        .filter(|k| k.device != me && !s.call.refused.contains(&call_ui::knock_key(&chat.room, k)))
         .map(|k| ui::MemberRow {
             room: chat.room.clone(),
             device: k.device.clone(),
@@ -1883,7 +1883,7 @@ fn stage_view(s: &MeetState) -> ui::StageView {
         words: s.call.words.clone(),
         displays: s.call.displays.clone(),
         share_display: s.share_display,
-        leaving: s.call.leaving,
+        leaving: s.call.leaving.is_some() && s.call.leaving == s.open_room,
         scheduling: s.call.scheduling,
         facts: s.call.facts.unwrap_or(!ui_frame::phone_now(s.form, s.window_width)),
     }

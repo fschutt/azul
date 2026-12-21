@@ -866,11 +866,12 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     let s = &mut *guard;
+    s.call.popup = None;
     let meeting = data_tree::meeting_name(s);
     if s.reading_history.contains(&meeting) {
         // The lines of the earlier visit are on their way: the new ones follow them, so the button waits a moment.
         eprintln!("[azmeet] {}: the transcript of the earlier visit is being read; try again in a moment", s.name);
-        return Update::DoNothing;
+        return Update::RefreshDom;
     }
     s.transcription.toggle(&meeting, data_tree::wall_ms());
     eprintln!(

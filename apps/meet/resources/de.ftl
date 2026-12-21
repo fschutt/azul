@@ -295,7 +295,7 @@ azmeet-direct-decline = Ablehnen
 azmeet-direct-in-call = Direktanruf · Sicherheitswörter: { $words }
 azmeet-direct-ended = Der Direktanruf ist beendet.
 
-## Der Rahmen: die Seitenleiste, der Ort, das Menüband, die Vorschau, die Blätter
+## Die Seiten
 
 azmeet-sidebar-rooms = Räume
 azmeet-waiting-room = Wartezimmer
@@ -385,7 +385,7 @@ azmeet-codes-hide = Sicherheitscodes ausblenden
 azmeet-screen-coming = Der Bildschirm erscheint gleich.
 azmeet-share-which = Bildschirm freigeben
 azmeet-display = Bildschirm { $number }
-azmeet-dismiss = Ablehnen
+azmeet-dismiss = Ausblenden
 azmeet-asks-to-join = { $name } möchte teilnehmen
 azmeet-leave-room-ask = Diesen Raum endgültig verlassen?
 azmeet-notifications = Benachrichtigungen

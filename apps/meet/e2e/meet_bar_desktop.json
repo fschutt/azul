@@ -1,7 +1,7 @@
 [
  {
   "name": "azmeet_bar_desktop_ctrl_f_a_slash_lists_the_commands_and_a_command_runs_the_button",
-  "description": "The search and command bar of the Home tab: Ctrl or Cmd + F brings the Home tab forward and gives the bar the keyboard, a leading slash lists the commands, /direct call opens the direct call page, and /join without a link says what to type.",
+  "description": "The search and command bar: Ctrl or Cmd + F gives it the keyboard, a leading slash lists the commands, /direct call opens the direct call page, and /join without a link says what to type.",
   "only_on": [
    "linux",
    "macos",
@@ -101,7 +101,7 @@
    },
    {
     "op": "print",
-    "text": "picture: Ctrl or Cmd + F: the Home tab comes forward and the bar takes the keyboard"
+    "text": "picture: Ctrl or Cmd + F: the bar takes the keyboard"
    },
    {
     "op": "take_screenshot"

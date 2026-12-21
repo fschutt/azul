@@ -615,6 +615,14 @@
    },
    {
     "op": "assert_exists",
+    "selector": "#__azmeet_room_leave"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_room_leave_now"
+   },
+   {
+    "op": "assert_exists",
     "selector": "#__azmeet_knocks"
    },
    {
@@ -623,6 +631,103 @@
    },
    {
     "op": "take_screenshot"
+   },
+   {
+    "op": "resize",
+    "width": 640,
+    "height": 720
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_back"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_new"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 800,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_preview"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_join_now"
+   },
+   {
+    "op": "print",
+    "text": "picture: the lobby in a narrow window"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
    }
   ]
  },
