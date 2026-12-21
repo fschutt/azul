@@ -4608,6 +4608,135 @@
         ],
         "expect": "psql (PostgreSQL) 18.7"
       }
+    },
+    {
+      "name": "wasix-ruby",
+      "version": "3.4.13",
+      "license": {
+        "spdx": "(Ruby OR BSD-2-Clause) AND Apache-2.0 AND MIT AND Zlib",
+        "files": "COPYING and BSDL of the release; the tree holds the licences of OpenSSL, libyaml and zlib",
+        "sha256": {
+          "COPYING": "967586d538a28955ec2541910cf63c5ac345fcdea94bfb1f1705a1f6eb36bcbb",
+          "BSDL": "36a9a6e7347214bbba599a412617204e65bff065dcbe5c46f5cb454c80de9eb0"
+        }
+      },
+      "needed_by": "ruby, gem install and bundle steps of CI jobs: Ruby 3.4.13 with sockets, OpenSSL, threads and child processes, built by libs/azci-tools/ruby-wasix/build.sh into a tree that the package mounts at /ruby (the row ruby is a wasip1 build without sockets and processes). Kernel#fork raises, and a gem with C code cannot be built",
+      "get": "build",
+      "source": {
+        "url": "https://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.13.tar.gz",
+        "sha256": "d0d3bf3dd8c224a3c3b7ecd816a0f1b2cbcf4f87b5afcbdbe91d3fef177f351a"
+      },
+      "deps": [
+        {
+          "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+          "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+        },
+        {
+          "url": "https://github.com/yaml/libyaml/releases/download/0.2.7/yaml-0.2.7.tar.gz",
+          "sha256": "0c39256b8be0fc689f5c7bfdea1bc9f3fb1fd648468fd3cc6fd375e09ffb6f13"
+        },
+        {
+          "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+          "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+        }
+      ],
+      "patches": [
+        {
+          "file": "libs/azci-tools/ruby-wasix/patches/0001-wasix-pthread-sjlj.patch",
+          "sha384": "5fa742d46ed166aac4977d062f10d80b0fd7bf89887ec4aad2f50d43e836be3f8032171f1f7a622b631b54d3b2c780ac",
+          "upstream": "",
+          "why": "Ruby takes every wasm32 target for plain WASI without threads and brings an Asyncify setjmp of its own: WASIX has threads and setjmp"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/ruby-wasix/build.sh\" libs",
+        "bash \"$AZCI_TOOLS_DIR/ruby-wasix/build.sh\" configure",
+        "bash \"$AZCI_TOOLS_DIR/ruby-wasix/build.sh\" make",
+        "bash \"$AZCI_TOOLS_DIR/ruby-wasix/build.sh\" install"
+      ],
+      "build_timeout": 7200,
+      "wasixcc_pin": "azlin7",
+      "tree": {
+        "top": "ruby"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/ruby\"",
+        "version = \"3.4.13\"",
+        "description = \"Ruby 3.4.13 as WebAssembly (WASIX), built from the release of ruby-lang.org with wasixcc 0.4.7, with OpenSSL 3.5.10, libyaml 0.2.7 and zlib 1.4\"",
+        "",
+        "[fs]",
+        "\"/ruby\" = \"ruby\"",
+        "",
+        "[[module]]",
+        "name = \"ruby\"",
+        "source = \"ruby/bin/ruby\"",
+        "",
+        "[[command]]",
+        "name = \"ruby\"",
+        "module = \"ruby\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"gem\"",
+        "module = \"ruby\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/ruby/bin/gem\"]",
+        "",
+        "[[command]]",
+        "name = \"bundle\"",
+        "module = \"ruby\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/ruby/bin/bundle\"]",
+        "",
+        "[[command]]",
+        "name = \"rake\"",
+        "module = \"ruby\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/ruby/bin/rake\"]",
+        "",
+        "[[command]]",
+        "name = \"irb\"",
+        "module = \"ruby\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/ruby/bin/irb\"]",
+        "",
+        "[[command]]",
+        "name = \"erb\"",
+        "module = \"ruby\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/ruby/bin/erb\"]"
+      ],
+      "commands": [
+        "ruby",
+        "gem",
+        "bundle",
+        "rake",
+        "irb",
+        "erb"
+      ],
+      "smoke": {
+        "entrypoint": "ruby",
+        "args": [
+          "-rsocket",
+          "-ropenssl",
+          "-rpsych",
+          "-rzlib",
+          "-e",
+          "t = Thread.new { 6 * 7 }; f = Fiber.new { Fiber.yield 1; 2 }; GC.start; puts \"#{RUBY_VERSION} #{t.value} #{f.resume}#{f.resume} #{YAML.load('a: [1, 2]')}\""
+        ],
+        "expect": "3.4.13 42 12 {\"a\" => [1, 2]}"
+      }
     }
   ]
 }

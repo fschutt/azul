@@ -1,0 +1,153 @@
+Ruby 3.4.13 for WASIX with threads, sockets and child processes. Every change is behind RUBY_WASIX, which ruby-wasix/build.sh defines.
+- eval_intern.h, vm.c, main.c, vm_core.h, gc.c, cont.c: Ruby's own Asyncify setjmp, stack scan and fibers are for plain WASI. WASIX has
+  setjmp over wasm exceptions, and wasm-opt --spill-pointers puts the values that the collector looks for onto the C stack.
+- cont.c: no guard page between fiber stacks. - thread_pthread.c: WASIX tells no stack bounds.
+
+diff --git a/cont.c b/cont.c
+index 9e458e0..726826c 100644
+--- a/cont.c
++++ b/cont.c
+@@ -552,6 +552,8 @@ fiber_pool_expand(struct fiber_pool * fiber_pool, size_t count)
+             VirtualFree(allocation->base, 0, MEM_RELEASE);
+             rb_raise(rb_eFiberError, "can't set a guard page: %s", ERRNOMSG);
+         }
++#elif defined(RUBY_WASIX)
++        (void)page; /* the memory of a wasm program has no protection: no guard page */
+ #else
+         if (mprotect(page, RB_PAGE_SIZE, PROT_NONE) < 0) {
+             munmap(allocation->base, count*stride);
+@@ -1509,7 +1511,7 @@ cont_restore_thread(rb_context_t *cont)
+             rb_raise(rb_eRuntimeError, "can't call across trace_func");
+         }
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(RUBY_WASIX)
+         if (th->ec->tag != sec->tag) {
+             /* find the lowest common ancestor tag of the current EC and the saved EC */
+ 
+diff --git a/eval_intern.h b/eval_intern.h
+index 9a55112..086cdfc 100644
+--- a/eval_intern.h
++++ b/eval_intern.h
+@@ -33,7 +33,7 @@ pass_passed_block_handler(rb_execution_context_t *ec)
+ #endif
+ 
+ #include <stdio.h>
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(RUBY_WASIX)
+ # include "wasm/setjmp.h"
+ #else
+ # include <setjmp.h>
+diff --git a/gc.c b/gc.c
+index 8bbff94..b38559a 100644
+--- a/gc.c
++++ b/gc.c
+@@ -19,7 +19,7 @@
+ # include "ruby/ruby.h"
+ #endif
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(RUBY_WASIX)
+ # include "wasm/setjmp.h"
+ # include "wasm/machine.h"
+ #else
+@@ -2477,7 +2477,7 @@ rb_gc_location(VALUE value)
+     return gc_location_internal(rb_gc_get_objspace(), value);
+ }
+ 
+-#if defined(__wasm__)
++#if defined(__wasm__) && !defined(RUBY_WASIX)
+ 
+ 
+ static VALUE *rb_stack_range_tmp[2];
+diff --git a/main.c b/main.c
+index bf714a4..9dd1d90 100644
+--- a/main.c
++++ b/main.c
+@@ -43,7 +43,7 @@ rb_main(int argc, char **argv)
+     return ruby_run_node(ruby_options(argc, argv));
+ }
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(RUBY_WASIX)
+ int rb_wasm_rt_start(int (main)(int argc, char **argv), int argc, char **argv);
+ #define rb_main(argc, argv) rb_wasm_rt_start(rb_main, argc, argv)
+ #endif
+diff --git a/thread_pthread.c b/thread_pthread.c
+index 676ca5a..b9494bf 100644
+--- a/thread_pthread.c
++++ b/thread_pthread.c
+@@ -1959,6 +1959,13 @@ native_thread_init_main_thread_stack(void *addr)
+         }
+     }
+ #endif
++#ifdef RUBY_WASIX
++    if (!native_main_thread.stack_start) {
++        native_main_thread.stack_start = (VALUE *)addr;
++        native_main_thread.stack_maxsize = RUBY_WASIX_MAIN_STACK - space_size(RUBY_WASIX_MAIN_STACK);
++    }
++    return;
++#endif
+ #ifdef STACK_END_ADDRESS
+     native_main_thread.stack_start = STACK_END_ADDRESS;
+ #else
+@@ -2041,6 +2048,15 @@ native_thread_init_stack(rb_thread_t *th, void *local_in_parent_frame)
+         native_thread_init_main_thread_stack(local_in_parent_frame);
+     }
+ 
++#ifdef RUBY_WASIX
++    /* WASIX tells no stack bounds: the start is the frame that called, the size is the one that was asked for */
++    if (!pthread_equal(curr, native_main_thread.id)) {
++        th->ec->machine.stack_start = local_in_parent_frame;
++        th->ec->machine.stack_maxsize = th->vm->default_params.thread_machine_stack_size - space_size(th->vm->default_params.thread_machine_stack_size);
++        return 0;
++    }
++#endif
++
+     if (pthread_equal(curr, native_main_thread.id)) {
+         th->ec->machine.stack_start = native_main_thread.stack_start;
+         th->ec->machine.stack_maxsize = native_main_thread.stack_maxsize;
+diff --git a/vm.c b/vm.c
+index 446acd5..ec24d7b 100644
+--- a/vm.c
++++ b/vm.c
+@@ -2562,7 +2562,7 @@ static inline VALUE
+ vm_exec_loop(rb_execution_context_t *ec, enum ruby_tag_type state, struct rb_vm_tag *tag, VALUE result);
+ 
+ // for non-Emscripten Wasm build, use vm_exec with optimized setjmp for runtime performance
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(RUBY_WASIX)
+ 
+ struct rb_vm_exec_context {
+     rb_execution_context_t *const ec;
+@@ -2599,7 +2599,7 @@ vm_exec(rb_execution_context_t *ec)
+ 
+     _tag.retval = Qnil;
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(RUBY_WASIX)
+     struct rb_vm_exec_context ctx = {
+         .ec = ec,
+         .tag = &_tag,
+diff --git a/vm_core.h b/vm_core.h
+index 078479a..7f80a3b 100644
+--- a/vm_core.h
++++ b/vm_core.h
+@@ -102,7 +102,7 @@ extern int ruby_assert_critical_section_entered;
+ #define RUBY_ASSERT_CRITICAL_SECTION_LEAVE()
+ #endif
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(RUBY_WASIX)
+ # include "wasm/setjmp.h"
+ #else
+ # include <setjmp.h>
+@@ -943,7 +943,7 @@ typedef void *rb_jmpbuf_t[5];
+   `RB_VM_TAG_JMPBUF_GET` transforms a `rb_vm_tag_jmpbuf_t` into a
+   `rb_jmpbuf_t` to be passed to `rb_setjmp/rb_longjmp`.
+ */
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(RUBY_WASIX)
+ /*
+   WebAssembly target with Asyncify-based SJLJ needs
+   to capture the execution context by unwind/rewind-ing
