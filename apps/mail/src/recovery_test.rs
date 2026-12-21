@@ -61,3 +61,19 @@ fn a_window_looks_every_few_seconds() {
     assert!(!due(start, start + Duration::from_secs(9)));
     assert!(due(start, start + RECOVERY_EVERY));
 }
+
+#[test]
+fn the_copy_of_an_azmail_that_still_runs_is_left_alone() {
+    let dir = TempDir::new("recovery-running");
+    let root = dir.folder();
+    let store_root = account::account_dir(&root, account::LOCAL_ID);
+    let running = claim(&root, "run-1");
+    assert!(running.is_some());
+    let copy = Recovery::create(&root, account::LOCAL_ID, "run-1", 1);
+    copy.write(b"Subject: Plan\r\n\r\nHi\r\n").unwrap();
+    assert_eq!(restore(&root, account::LOCAL_ID, &store_root, 1_790_757_720), 0, "its window is open");
+    // It crashed: the system let go of the lock.
+    drop(running);
+    assert_eq!(restore(&root, account::LOCAL_ID, &store_root, 1_790_757_720), 1);
+    assert_eq!(restore(&root, account::LOCAL_ID, &store_root, 1_790_757_720), 0);
+}

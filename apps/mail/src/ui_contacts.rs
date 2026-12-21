@@ -10,7 +10,7 @@ use azcontacts_core::{
     store as files,
 };
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
+    callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType, WriteBackCallbackType},
     dom::AttributeType,
     prelude::*,
     shells::ShellEmptyState,

@@ -7,6 +7,7 @@
 //! left: [`restore`] files it in Drafts.
 
 use std::{
+    fs::{File, TryLockError},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -80,6 +81,43 @@ impl Recovery {
     }
 }
 
+/// The folder in the AzMail folder with one locked file for each AzMail that runs.
+const RUNNING_DIR: &str = "running";
+
+/// Says that this run is alive for as long as the file is held: another AzMail started meanwhile leaves
+/// its copies alone. `None` where the file cannot be made or locked: the copies are then taken for a
+/// crash's, a draft twice and never one lost.
+pub(crate) fn claim(root: &DriveFolder, run: &str) -> Option<File> {
+    let folder = root.path().join(RUNNING_DIR);
+    std::fs::create_dir_all(&folder).ok()?;
+    let file = File::create(folder.join(run)).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+/// Whether the AzMail of the run `run` still runs. The file of one that ended goes.
+fn is_running(root: &DriveFolder, run: &str) -> bool {
+    let path = root.path().join(RUNNING_DIR).join(run);
+    let Ok(file) = File::open(&path) else {
+        return false;
+    };
+    match file.try_lock() {
+        Err(TryLockError::WouldBlock) => true,
+        Ok(()) | Err(TryLockError::Error(_)) => {
+            drop(file);
+            // collapse-ok: an empty file that stays is asked about again at the next start.
+            let _ = std::fs::remove_file(&path);
+            false
+        }
+    }
+}
+
+/// The run that wrote the copy `key`.
+fn run_of(key: &str) -> Option<&str> {
+    let name = key.rsplit('/').next()?.strip_suffix(".eml")?;
+    name.rsplit_once('-').map(|(run, _)| run)
+}
+
 /// Whether a message window looks at its message now: `last` is when it looked before.
 #[must_use]
 pub(crate) fn due(last: Instant, now: Instant) -> bool {
@@ -88,12 +126,12 @@ pub(crate) fn due(last: Instant, now: Instant) -> bool {
 
 /// Files the copies a crash left in the account's folder as drafts under `store_root` (its mail
 /// folder), and returns how many. A copy goes only after its draft is filed; one that cannot be read or
-/// filed stays for the next start.
+/// filed stays for the next start, and so does one of another AzMail that runs.
 pub(crate) fn restore(root: &DriveFolder, account_id: &str, store_root: &DriveFolder, now: i64) -> usize {
     let copies = MailStore::new(account::account_dir(root, account_id));
     let mut restored = 0;
     for key in copies.keys(RECOVERY_DIR) {
-        if !key.ends_with(".eml") {
+        if !key.ends_with(".eml") || run_of(&key).is_some_and(|run| is_running(root, run)) {
             continue;
         }
         let filed = copies
