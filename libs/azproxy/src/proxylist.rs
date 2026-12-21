@@ -416,6 +416,13 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, network: &str) -> String {
     format!("{}{PATH_PREFIX}{network}", peer_base(address, port))
 }
 
+/// How a server asks its peers: at the addresses that the owner signed, also when they are of a private network (servers of one provider
+/// often share one). The guard of public links (`link-private`) is for addresses that a stranger may have written.
+#[must_use]
+pub fn peer_transport() -> azdrive_cli::transport::UreqTransport {
+    azdrive_cli::transport::UreqTransport::for_links(true)
+}
+
 /// Asks the peers of the lists a server holds for newer ones.
 pub struct ListPuller<'a> {
     pub store: &'a Store,

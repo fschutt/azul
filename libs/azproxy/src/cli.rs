@@ -2552,6 +2552,11 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
         say(out, &json_text(&value))?;
     } else {
         let mut extra = mesh.map_or_else(String::new, |mesh| mesh.lines());
+        for proxy in listing.proxies.iter().filter(|_| network.is_some()) {
+            if let Some(seen) = &proxy.peers {
+                extra.push_str(&crate::peers::lines(&proxy.proxy, seen));
+            }
+        }
         if let Some((_, Some(line))) = &dns {
             extra.push_str(line);
         }

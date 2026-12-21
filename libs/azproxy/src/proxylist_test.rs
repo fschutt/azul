@@ -208,3 +208,30 @@ fn a_peer_that_offers_a_higher_list_that_is_not_signed_is_named_and_refused() {
     assert!(lines[0].contains("a offered serial 9, refused"), "{lines:?}");
     assert_eq!(held(b.root(), "main").unwrap().unwrap().serial, 1);
 }
+
+/// Over real sockets: the address that the owner signed is one of this computer, as one of a private network would be, and the guard of
+/// public links would refuse it without a word.
+#[test]
+fn a_list_travels_to_a_server_at_a_private_address() {
+    use crate::server::{Mode, Server};
+    let dir = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b) = (server(&dir, "a", &public), server(&dir, "b", &public));
+    let clock: Clock = std::sync::Arc::new(|| NOW);
+    let mode = Mode::Redirect { https_port: 443, certificates: std::sync::Arc::default(), acme: None, lists: Some(std::sync::Arc::new(a.root().to_path_buf())) };
+    let listener = Server::bind_mode("127.0.0.1", 0, mode, std::sync::Arc::default(), Limits::default(), clock).unwrap();
+    let (port, stop) = (listener.addr().port(), listener.stop_handle());
+    let running = std::thread::spawn(move || listener.run());
+    let members = |serial| {
+        let one = |name: &str, store: &Store, port: u16| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec!["127.0.0.1".parse().unwrap()], place: None, port: Some(port) };
+        list(serial, vec![one("a", &a, port), one("b", &b, 9)])
+    };
+    accept(&a, &sign(&members(2), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    accept(&b, &sign(&members(1), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    let limits = Limits::default();
+    let guarded = azdrive_cli::transport::UreqTransport::for_links(false);
+    assert!(ListPuller { store: &b, limits: &limits, transport: &guarded }.look(NOW).is_empty(), "what a server used to ask with");
+    assert_eq!(ListPuller { store: &b, limits: &limits, transport: &peer_transport() }.look(NOW), ["proxy list of main: serial 2 taken (it held 1) from a"]);
+    stop.stop();
+    running.join().unwrap();
+}

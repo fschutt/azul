@@ -32,7 +32,7 @@ fn site(host: &str) -> SiteInfo {
 }
 
 fn listing(names: &[&str], hosts: &[&str]) -> Listing {
-    Listing { proxies: names.iter().map(|name| ProxySites { proxy: (*name).to_string(), address: format!("{name}.example.org"), sites: Ok(hosts.iter().map(|host| site(host)).collect()), memory: None }).collect() }
+    Listing { proxies: names.iter().map(|name| ProxySites { proxy: (*name).to_string(), address: format!("{name}.example.org"), sites: Ok(hosts.iter().map(|host| site(host)).collect()), memory: None, peers: None }).collect() }
 }
 
 fn bind(home: &Home, host: &str, network: &str, folder: &std::path::Path) {
@@ -302,7 +302,7 @@ fn row(certificate: Option<(&str, bool)>) -> SiteInfo {
 
 /// What the servers `servers` answered for the site of `row`: each with its row, or without one when the server does not have the site.
 fn round_of(servers: Vec<(&str, Option<SiteInfo>)>) -> CertificateRound {
-    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()), memory: None }).collect();
+    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()), memory: None, peers: None }).collect();
     Listing { proxies }.certificate_round("pages.example.org")
 }
 
@@ -357,8 +357,8 @@ fn a_server_without_a_certificate_makes_the_deploy_order_even_when_another_serve
     assert_eq!(two_lack, CertificateRound { words: None, lacking: vec!["web1".to_string(), "web2".to_string()] });
     // A server that could not be asked is not counted as one that has none.
     let proxies = vec![
-        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]), memory: None },
-        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()), memory: None },
+        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]), memory: None, peers: None },
+        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()), memory: None, peers: None },
     ];
     let asked = Listing { proxies }.certificate_round("pages.example.org");
     assert_eq!(certificate_step(Some(&asked), &points, "web2.example.org"), CertificateStep::InPlace("certificate 60 days".to_string()));

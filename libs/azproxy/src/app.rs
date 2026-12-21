@@ -38,6 +38,7 @@ use crate::{
     appcache::{self, Look},
     config::DEFAULT_ROOT,
     http,
+    peers::{hub::Hub, pass, secrets::Missing},
     rollout::{self, Chosen, Visit},
     server::{Mode, Shared, Wire},
     service_state::{ServiceState, Word},
@@ -73,6 +74,8 @@ pub fn missing_runner(root: &Path) -> Option<String> {
     let socket = socket_for(root);
     match fs::metadata(&socket) {
         Ok(_) => None,
+        // The other servers of its network run the app for it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::hub::has_others(&Store::new(root)) => None,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let group = names_of(root).map_or_else(|| "azrun".to_string(), |names| names.user());
             Some(format!("the app runner is there, and this user cannot reach its socket at {}: add the user of the proxy to the group {group} (azproxy install --runner does it), then try again (sdt-kind-wasix)", socket.display()))
@@ -135,14 +138,14 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
 }
 
 /// External DB credentials/URLs are never auto-generated; they must be configured via `azproxy set --site HOST --secret NAME`.
-fn is_external_db_secret(name: &str) -> bool {
+pub(crate) fn is_external_db_secret(name: &str) -> bool {
     matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
 }
 
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
 /// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
 /// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
-fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, String)>, String> {
+fn secrets_of(root: &Path, host: &str, names: &[String], hub: Option<&Hub>) -> Result<Vec<(String, String)>, String> {
     let folder = root.join("secrets").join(host);
     perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
     perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
@@ -164,11 +167,25 @@ fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, 
         if is_external_db_secret(name) {
             return Err(format!("the secret {name} is not set for {host}: set it with `azproxy set --site {host} --secret {name}`"));
         }
+        // The other servers of the network run this app with the secret they have: a second one would log every visitor out at each change of
+        // the server.
+        if let Some(hub) = hub.filter(|hub| !hub.peers().is_empty()) {
+            match hub.missing_secret(host) {
+                Missing::Fetched => {
+                    let value = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+                    out.push((name.clone(), value.trim().to_string()));
+                    continue;
+                }
+                Missing::Wait => return Err(format!("the app of {host} waits for its secrets from another server of the network")),
+                Missing::Make => {}
+            }
+        }
         // A file that is not there, or that a look that was cut short left empty: a new value is written whole under a temporary name and
         // renamed in place, so no look sees half of it.
         let fresh = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?;
         perm::write_file(&file, fresh.as_bytes(), 0o600, true).map_err(|failure| failure.message)?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", file.display()))?;
+        crate::peers::secrets::mark_made(root, host, name, &fresh);
         out.push((name.clone(), fresh));
     }
     Ok(out)
@@ -253,7 +270,7 @@ impl Done {
     }
 }
 
-fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
+fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)], hub: Option<&Arc<Hub>>) -> Result<Done, String> {
     let mut done = Done::new();
     let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(done) };
     let (running, live) = known(link, &host)?;
@@ -290,7 +307,7 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
         }
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-        let secrets = secrets_of(store.proxy_root(), &host, &names)?;
+        let secrets = secrets_of(store.proxy_root(), &host, &names, hub.map(Arc::as_ref))?;
         let relay_socket = {
             let candidate = store.relay_socket(&host);
             candidate.exists().then_some(candidate)
@@ -342,11 +359,12 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         // The app of another site of the same publisher answers for this one: nothing is started twice.
         let elsewhere = name.is_some() && name != host_of(site);
         shared.set_app_name(name);
-        if elsewhere {
+        let no_runner = fs::metadata(socket_for(store.proxy_root())).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if elsewhere || (no_runner && crate::peers::hub::has_others(store)) {
             list.clear();
         }
     }
-    let result = if list.is_empty() { release(store, shared) } else { pass(store, &Link::new(socket_for(store.proxy_root())), &list) };
+    let result = if list.is_empty() { release(store, shared) } else { pass(store, &Link::new(socket_for(store.proxy_root())), &list, shared.hub()) };
     let state = match &result {
         Ok(_) if list.is_empty() => None,
         Ok(Done { failed: Some((version, why)), .. }) => Some(ServiceState::new(now, Word::Failed, *version, why)),
@@ -485,6 +503,16 @@ pub struct Claim {
     request: raw::Request,
     /// The same request as a `GET`, in the form the rollout and the files of the version read it.
     probe: http::Request,
+    /// The other servers of the network, when there are any.
+    hub: Option<Arc<Hub>>,
+}
+
+/// Has the app answer a request: on this server, or on another one of its network ([`crate::peers::pass`]).
+fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, request: &raw::Request, reader: &mut R, writer: &mut dyn Write, passed: &Passed<'_>) -> bridge::Relayed {
+    match hub.filter(|hub| !hub.peers().is_empty()) {
+        Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, root: site.root, request, visit: passed }, reader, writer),
+        None => bridge::relay(&Link::new(socket.to_path_buf()), request, reader, writer, passed),
+    }
 }
 
 /// Whether the request in `head` is for the app of a site: the site is the one the host (or, over TLS, the name of the handshake) names,
@@ -525,7 +553,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
         return None;
     }
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
-    Some(Claim { shared, socket, request, probe })
+    Some(Claim { shared, socket, request, probe, hub: sites.hub().cloned() })
 }
 
 /// Whether `probe` goes to the app of `live`: no path that is denied or redirected, and for a `GET` or `HEAD` (`file_method`) no file that
@@ -641,14 +669,17 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let cell = RefCell::new(&mut *wire);
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = WireWriter { wire: &cell };
-    let link = Link::new(claim.socket.clone());
     let cap = kept.as_ref().map_or(0, |(rule, _)| usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX));
     let mut keep = appcache::Keep::new(Some(&mut writer as &mut dyn Write), cap);
-    let relayed = bridge::relay(&link, &claim.request, &mut reader, &mut keep, &passed);
+    let purges = claim.shared.app_cache.purges();
+    let relayed = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, &mut reader, &mut keep, &passed);
     if let Some((rule, key)) = &kept {
         if relayed.status == 200 && !relayed.refused && !keep.over {
             let copy = std::mem::take(&mut keep.copy);
             claim.shared.app_cache.store(rule, key, copy, now);
+            if claim.shared.app_cache.purges() != purges {
+                claim.shared.app_cache.purge();
+            }
         } else {
             claim.shared.app_cache.release(key);
         }
@@ -660,22 +691,27 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
 /// Asks the app for a new page of `key` in a thread of its own, with the request of this visitor and no body, and keeps the answer when it
 /// may be kept. At most one runs for a key at a time ([`Look::Stale`] says which request starts it).
 #[allow(clippy::too_many_arguments)]
-fn refresh_in_background(claim: &Claim, site: &Site, host: &str, rule: azlin_sdt::sitemeta_run::AppCache, key: appcache::Key, address: Option<IpAddr>, secure: bool, live: Option<u64>, now: u64) {
+fn refresh_in_background(claim: &Claim, site: &Arc<Site>, host: &str, rule: azlin_sdt::sitemeta_run::AppCache, key: appcache::Key, address: Option<IpAddr>, secure: bool, live: Option<u64>, now: u64) {
     let shared = Arc::clone(&claim.shared);
     let request = claim.request.clone();
     let socket = claim.socket.clone();
+    let (hub, site) = (claim.hub.clone(), Arc::clone(site));
     let host = host.to_string();
     let version = (live != Some(site.version)).then_some(site.version);
-    let wait = wait_of(site);
-    let added = kept_headers(site, secure);
+    let wait = wait_of(&site);
+    let added = kept_headers(&site, secure);
     let kept_key = key.clone();
     let spawned = std::thread::Builder::new().name("app-cache-refresh".to_string()).spawn(move || {
         let passed = Passed { site: &host, version, peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), https: secure, body_cap: 0, wait, add_headers: &added, error_page: None };
         let cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
         let mut keep = appcache::Keep::new(None, cap);
-        let relayed = bridge::relay(&Link::new(socket), &request, &mut io::empty(), &mut keep, &passed);
+        let purges = shared.app_cache.purges();
+        let relayed = run_app(hub.as_ref(), &socket, &site, &request, &mut io::empty(), &mut keep, &passed);
         if relayed.status == 200 && !relayed.refused && !keep.over {
             shared.app_cache.store(&rule, &key, keep.copy, now);
+            if shared.app_cache.purges() != purges {
+                shared.app_cache.purge();
+            }
         } else {
             shared.app_cache.release(&key);
         }

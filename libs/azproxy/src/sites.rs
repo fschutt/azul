@@ -16,12 +16,12 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock, RwLockReadGuard},
+    sync::{Arc, OnceLock, RwLock, RwLockReadGuard},
 };
 
 use azdrive_cli::tools::exit::{self, Failure};
 
-use crate::{limits::Limits, memory::MemoryPool, server::Shared, store::Store};
+use crate::{limits::Limits, memory::MemoryPool, peers::hub::Hub, server::Shared, store::Store};
 
 /// The table of the sites that run, by host.
 #[derive(Debug, Default)]
@@ -31,6 +31,8 @@ pub struct Sites {
     runner: Option<PathBuf>,
     /// Proxy-wide memory accounting and LRU eviction pool.
     memory: Arc<MemoryPool>,
+    /// The other servers of the networks of this proxy, once `azproxy serve` has started them.
+    hub: OnceLock<Arc<Hub>>,
 }
 
 /// What the plain listener does with a request.
@@ -53,13 +55,23 @@ impl Sites {
     /// The sites of a proxy whose app runner listens on `socket`.
     #[must_use]
     pub fn with_runner(socket: PathBuf) -> Sites {
-        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket), memory: Arc::default() }
+        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket), memory: Arc::default(), hub: OnceLock::new() }
     }
 
     /// The sites of a proxy with an explicit runner socket and shared memory pool.
     #[must_use]
     pub fn with_memory(socket: PathBuf, memory: Arc<MemoryPool>) -> Sites {
-        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket), memory }
+        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket), memory, hub: OnceLock::new() }
+    }
+
+    /// Hands the other servers in; the first call counts.
+    pub fn set_hub(&self, hub: Arc<Hub>) {
+        let _ = self.hub.set(hub);
+    }
+
+    #[must_use]
+    pub fn hub(&self) -> Option<&Arc<Hub>> {
+        self.hub.get()
     }
 
     /// The proxy-wide memory accounting pool.

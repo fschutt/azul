@@ -164,22 +164,22 @@ fn a_secret_is_made_once_under_the_folder_of_the_proxy_and_kept_for_the_owner_al
     let dir = TempDir::new("app");
     let store = store_of(&dir);
     let names = vec!["WP_SECRET".to_string(), "OTHER".to_string()];
-    let first = secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap();
+    let first = secrets_of(store.proxy_root(), "blog.example.org", &names, None).unwrap();
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|(_, value)| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())), "{first:?}");
     assert_ne!(first[0].1, first[1].1);
-    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap(), first, "the next look reads the same values");
+    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names, None).unwrap(), first, "the next look reads the same values");
     let folder = proxy_of(&dir).root().join("secrets").join("blog.example.org");
     assert!(!store.root().join("secrets").exists(), "the secrets are in the folder of the proxy and not in the folder of the site");
     assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(folder.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(folder.join("WP_SECRET")).unwrap().permissions().mode() & 0o777, 0o600);
     fs::write(folder.join("OTHER"), "set-by-the-owner\n").unwrap();
-    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap()[1].1, "set-by-the-owner");
+    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names, None).unwrap()[1].1, "set-by-the-owner");
     let mut left: Vec<String> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
     left.sort();
     assert_eq!(left, vec!["OTHER".to_string(), "WP_SECRET".to_string()], "no temporary file is left");
-    assert!(secrets_of(store.proxy_root(), "blog.example.org", &["../x".to_string()]).unwrap_err().contains("no name of a file"));
+    assert!(secrets_of(store.proxy_root(), "blog.example.org", &["../x".to_string()], None).unwrap_err().contains("no name of a file"));
 }
 
 #[test]
@@ -192,13 +192,13 @@ fn an_empty_secret_file_counts_as_missing_and_is_replaced_whole_with_mode_0600()
     fs::set_permissions(folder.join("WP_SECRET"), fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(folder.join("BLANK"), "  \n").unwrap();
     let names = vec!["WP_SECRET".to_string(), "BLANK".to_string()];
-    let made = secrets_of(&root, "blog.example.org", &names).unwrap();
+    let made = secrets_of(&root, "blog.example.org", &names, None).unwrap();
     assert!(made.iter().all(|(_, value)| value.len() == 64), "{made:?}");
     for name in &names {
         assert_eq!(fs::metadata(folder.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
         assert_eq!(fs::read_to_string(folder.join(name)).unwrap().len(), 64, "{name}");
     }
-    assert_eq!(secrets_of(&root, "blog.example.org", &names).unwrap(), made);
+    assert_eq!(secrets_of(&root, "blog.example.org", &names, None).unwrap(), made);
 }
 
 #[test]

@@ -155,6 +155,8 @@ struct Inner {
     notes: Vec<String>,
     /// Optional proxy-wide memory budget hook and the host name it accounts under.
     budget: Option<(String, Arc<dyn Budget>)>,
+    /// How often the pages were dropped by a change ([`Cache::purge`]).
+    purges: u64,
 }
 
 /// The most notes of the warm fetches that wait for the log; more are dropped.
@@ -349,6 +351,7 @@ impl Cache {
         let (count, freed, hook) = {
             let mut inner = self.lock();
             let (count, freed) = inner.clear();
+            inner.purges = inner.purges.wrapping_add(1);
             let hook = (freed > 0).then(|| inner.budget.clone()).flatten();
             (count, freed, hook)
         };
@@ -356,6 +359,13 @@ impl Cache {
             budget.release(&host, freed as u64);
         }
         count
+    }
+
+    /// A number that is another one after each [`Cache::purge`]. An answer that the app began before a change and that is stored after it
+    /// is of the time before: who stores one compares the number from before the request, and drops the pages when it is another.
+    #[must_use]
+    pub fn purges(&self) -> u64 {
+        self.lock().purges
     }
 
     /// How many pages and bytes are kept.

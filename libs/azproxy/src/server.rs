@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
     thread,
     time::{Duration, Instant},
@@ -37,6 +37,7 @@ use crate::{
     acme_site::{self, Challenge, Responder},
     http,
     limits::Limits,
+    peers::hub::Hub,
     proxy_protocol::{self, Trusted},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
@@ -63,6 +64,10 @@ pub struct Shared {
     pinned: AtomicBool,
     /// The name the runner knows the app of the site by, once the loop of the site has checked it ([`crate::app::name_for`]).
     app_name: RwLock<Option<String>>,
+    /// The other servers, for the loop of the site.
+    hub: OnceLock<Arc<Hub>>,
+    /// Goes up when the loop of the site is to look at once.
+    nudges: AtomicU64,
 }
 
 impl Shared {
@@ -76,6 +81,8 @@ impl Shared {
             last_hit: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
+            hub: OnceLock::new(),
+            nudges: AtomicU64::new(0),
         }
     }
 
@@ -93,6 +100,26 @@ impl Shared {
     /// Sets whether this site is pinned in memory.
     pub fn set_pinned(&self, pinned: bool) {
         self.pinned.store(pinned, Ordering::Relaxed);
+    }
+
+    /// Hands the other servers of the network in; the first call counts.
+    pub fn set_hub(&self, hub: Arc<Hub>) {
+        let _ = self.hub.set(hub);
+    }
+
+    #[must_use]
+    pub fn hub(&self) -> Option<&Arc<Hub>> {
+        self.hub.get()
+    }
+
+    /// Has the loop of the site look at once.
+    pub fn nudge(&self) {
+        self.nudges.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn nudges(&self) -> u64 {
+        self.nudges.load(Ordering::Relaxed)
     }
 
     /// The name the runner knows the app of the site by; `None` until the loop of the site has looked, or when the site may run no app.
@@ -773,6 +800,13 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
             if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), now) {
                 crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now);
                 wire.finish();
+                return;
+            }
+        }
+        // Another server of a network asks for a link: from here on the connection is one.
+        if let (Ok(head), Mode::Redirect { .. }, Some(hub)) = (&head, mode, sites.hub()) {
+            if let Some(network) = http::parse(head).ok().and_then(|request| crate::peers::answer::wanted(&request, head)) {
+                crate::peers::answer::serve(hub, &network, wire, rest, limits);
                 return;
             }
         }

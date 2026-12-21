@@ -379,6 +379,11 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
 pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
     let mut started = start_with(store, config, limits, clock, log, true)?;
     let memory_pool = Arc::clone(started.fleet.sites.memory());
+    match crate::peers::hub::Hub::new(store, &started.fleet.sites, clock) {
+        Ok(hub) => started.fleet.sites.set_hub(Arc::new(hub)),
+        // A proxy with no key yet is in no network.
+        Err(failure) => log(&format!("network: not started: {}", failure.message)),
+    }
     let (tx, rx) = mpsc::channel::<String>();
     let restart = Arc::new(AtomicBool::new(false));
     let control_stop = Arc::new(AtomicBool::new(false));
@@ -397,11 +402,20 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         scope.spawn({
             let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
             move || {
-                ListPuller { store, limits, transport }.run(clock, &flag, &mut |line| {
+                ListPuller { store, limits, transport: &crate::proxylist::peer_transport() }.run(clock, &flag, &mut |line| {
                     let _ = tx.send(format!("list: {line}"));
                 });
             }
         });
+        // The other servers of the networks: how they stand, and the apps they run for this one.
+        if let Some(hub) = started.fleet.sites.hub().cloned() {
+            let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
+            scope.spawn(move || {
+                hub.run(&flag, &mut |line| {
+                    let _ = tx.send(format!("network: {line}"));
+                });
+            });
+        }
         // The certificates that are kept by ACME: one thread for the proxy, whatever the number of sites.
         if config.https.is_some() {
             scope.spawn({
@@ -422,6 +436,9 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         let mut telemetry = Trouble::new("the files for azproxy status");
         loop {
             for run in pending.drain(..) {
+                if let Some(hub) = started.fleet.sites.hub() {
+                    run.shared.set_hub(Arc::clone(hub));
+                }
                 let flag = Arc::new(AtomicBool::new(false));
                 flags.insert(run.host.clone(), Arc::clone(&flag));
                 let tx = tx.clone();

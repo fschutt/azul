@@ -76,6 +76,7 @@ pub mod package;
 pub mod packager;
 pub mod pages;
 pub mod plan;
+pub mod peers;
 pub mod place;
 pub mod service_state;
 pub mod serving;
