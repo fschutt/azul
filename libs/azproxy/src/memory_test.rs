@@ -190,3 +190,56 @@ fn app_cache_budget_reserve_evicts_and_does_not_deadlock() {
     assert_eq!(snap.checked, 42);
     assert_eq!(snap.sites.len(), 1);
 }
+
+#[test]
+fn a_small_pinned_site_takes_only_what_it_holds_and_an_app_page_never_takes_the_files_of_a_site() {
+    let dir = TempDir::new("azproxy-evict-little");
+    let proxy = proxy_store(&dir);
+    let sites: Vec<Arc<Shared>> = (0..4).map(|n| Arc::new(Shared::new(Some(make_site_with_body(&proxy, &format!("s{n}.test"), 1, 40_000).1)))).collect();
+    let pool = Arc::new(MemoryPool::from_bytes(200_000, 20_000));
+    for (n, shared) in sites.iter().enumerate() {
+        pool.register(&format!("s{n}.test"), false, shared);
+    }
+    let limits = Limits { memory_mb: 1, surge_headroom_mb: 0, sites: 1, ..Limits::default() };
+    let budget = pool.budget_for_site("pin.test", true, (1_000, 5_000), &limits);
+    assert!(budget >= 5_000);
+    assert_eq!(pool.evictions(), 0, "160 of 200 KB are used and the site needs 6");
+    // There is no room for a page of 100 KB, and no file of a site goes for it.
+    assert!(!pool.reserve("s0.test", 100_000));
+    assert!(sites.iter().all(|shared| shared.get().unwrap().pinned_bytes() == 40_000));
+}
+
+#[test]
+fn a_site_that_was_removed_gets_no_account_from_a_late_request() {
+    let pool = MemoryPool::from_bytes(100_000, 0);
+    assert!(!pool.reserve("gone.test", 10));
+    pool.touch("gone.test", 5);
+    assert_eq!((pool.used_bytes(), pool.snapshot(1).sites.len()), (0, 0));
+}
+
+#[test]
+fn the_versions_of_a_rollout_give_their_bodies_back_together() {
+    let dir = TempDir::new("azproxy-evict-share");
+    let proxy = proxy_store(&dir);
+    let live = Arc::new(make_site_with_body(&proxy, "a.test", 1, 3_000).1);
+    let next = Arc::new(make_site_with_body(&proxy, "a.test", 2, 4_000).1);
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&live));
+    shared.set_picture(crate::rollout::Picture { split: Some(crate::rollout::Split { new: next, old: live, percent: 10 }), ..crate::rollout::Picture::default() });
+    assert_eq!(shared.memory_usage().1, 7_000, "the live version is one of the two and counts once");
+    assert_eq!(shared.unpin_bodies(), 7_000);
+    assert_eq!(shared.memory_usage().1, 0);
+    let split = shared.picture().split.clone().unwrap();
+    assert_eq!((split.old.pinned_bytes(), split.new.pinned_bytes(), split.old.files().len()), (0, 0, 1));
+}
+
+#[test]
+fn a_pinned_site_keeps_the_bodies_of_one_version() {
+    let dir = TempDir::new("azproxy-pinned-one");
+    let proxy = proxy_store(&dir);
+    let shared = Shared::new(Some(make_site_with_body(&proxy, "a.test", 1, 3_000).1));
+    shared.set_pinned(true);
+    shared.set(make_site_with_body(&proxy, "a.test", 2, 4_000).1);
+    assert_eq!(shared.memory_usage().1, 4_000);
+    assert_eq!(shared.older(shared.get().as_deref()).len(), 1, "the version before is there still, from the disk");
+}

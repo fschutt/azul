@@ -1,0 +1,152 @@
+//! How the app and the SQL relay of a site stand, as two small text files in `state/` (`app.txt`, `relay.txt`): the loop of the site
+//! writes them, `azproxy status` and `site list` read them. A file is written only when what it says changes, so `since` is the moment
+//! the service came into the state it is in.
+
+use std::path::Path;
+
+use azdrive_cli::tools::{exit::Failure, perm};
+use serde_json::{json, Value};
+
+use crate::{store::Store, strict::Lines};
+
+pub const HEADER: &str = "azproxy-service 1";
+/// The most characters of a note.
+const MOST_NOTE: usize = 500;
+
+/// The state of one service of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Word {
+    /// It answers.
+    Ready,
+    /// It was started and does not answer yet.
+    Starting,
+    /// It does not answer; the note says why, and the proxy tries again by itself.
+    Failed,
+}
+
+impl Word {
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Word::Ready => "ready",
+            Word::Starting => "starting",
+            Word::Failed => "failed",
+        }
+    }
+
+    fn from_text(text: &str) -> Option<Word> {
+        [Word::Ready, Word::Starting, Word::Failed].into_iter().find(|word| word.text() == text)
+    }
+}
+
+/// What is known about one service of a site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceState {
+    /// When it came into this state, seconds since 1970.
+    pub since: u64,
+    pub word: Word,
+    /// The version of the site it belongs to; 0 for a service that has none.
+    pub version: u64,
+    /// One sentence without a secret.
+    pub note: String,
+}
+
+impl ServiceState {
+    #[must_use]
+    pub fn new(since: u64, word: Word, version: u64, note: &str) -> ServiceState {
+        let clean: String = note.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MOST_NOTE).collect();
+        ServiceState { since, word, version, note: clean.trim().to_string() }
+    }
+
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        format!("{HEADER}\nsince {}\nstate {}\nversion {}\nnote {}\n", self.since, self.word.text(), self.version, if self.note.is_empty() { "-" } else { &self.note })
+    }
+
+    /// # Errors
+    ///
+    /// A config failure (78) for a file that is not one of these.
+    pub fn parse(text: &str) -> Result<ServiceState, Failure> {
+        let mut lines = Lines::new("the state of a service", text, HEADER)?;
+        let bad = || Failure::config("file-line", "the state of a service has a value that is not what its line holds");
+        let since = lines.line("since")?.parse().map_err(|_| bad())?;
+        let word = Word::from_text(lines.line("state")?).ok_or_else(bad)?;
+        let version = lines.line("version")?.parse().map_err(|_| bad())?;
+        let note = match lines.line("note")? {
+            "-" => String::new(),
+            note => note.to_string(),
+        };
+        lines.end()?;
+        Ok(ServiceState { since, word, version, note })
+    }
+
+    /// The file `path`; `None` when there is none or it is damaged (the next look writes it again).
+    #[must_use]
+    pub fn load(path: &Path) -> Option<ServiceState> {
+        ServiceState::parse(&Store::read_text(path).ok()?).ok()
+    }
+
+    /// Writes the file when it says something else; the old `since` stays while the state is the same.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn note_in(&self, path: &Path) -> Result<(), Failure> {
+        let have = ServiceState::load(path);
+        if have.as_ref().is_some_and(|have| have.word == self.word && have.version == self.version && have.note == self.note) {
+            return Ok(());
+        }
+        let since = have.filter(|have| have.word == self.word && have.version == self.version).map_or(self.since, |have| have.since);
+        perm::write_file(path, ServiceState { since, ..self.clone() }.to_text().as_bytes(), 0o600, true)
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({ "state": self.word.text(), "since": self.since, "version": self.version, "note": self.note })
+    }
+
+    /// Reads what [`ServiceState::to_json`] wrote.
+    #[must_use]
+    pub fn from_json(value: &Value) -> Option<ServiceState> {
+        Some(ServiceState::new(value.get("since")?.as_u64()?, Word::from_text(value.get("state")?.as_str()?)?, value.get("version").and_then(Value::as_u64).unwrap_or(0), value.get("note").and_then(Value::as_str).unwrap_or("")))
+    }
+}
+
+/// The services of a site; `None` for one that the site does not have.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Services {
+    /// The app of a site of the kind wasix.
+    pub app: Option<ServiceState>,
+    /// The SQL relay.
+    pub relay: Option<ServiceState>,
+}
+
+impl Services {
+    #[must_use]
+    pub fn load(store: &Store) -> Services {
+        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()) }
+    }
+
+    /// Each service that failed, as a sentence for the problem of the site.
+    #[must_use]
+    pub fn problems(&self) -> Vec<String> {
+        let say = |name: &str, state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| format!("{name}: {}", state.note));
+        say("the app does not answer", &self.app).into_iter().chain(say("the SQL relay does not answer", &self.relay)).collect()
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json) })
+    }
+
+    /// Reads what [`Services::to_json`] wrote; nothing from a proxy of an earlier version.
+    #[must_use]
+    pub fn from_json(value: Option<&Value>) -> Services {
+        let one = |name: &str| value.and_then(|value| value.get(name)).and_then(ServiceState::from_json);
+        Services { app: one("app"), relay: one("relay") }
+    }
+}
+
+#[cfg(test)]
+#[path = "service_state_test.rs"]
+mod tests;

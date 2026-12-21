@@ -101,3 +101,12 @@ fn the_prepend_file_puts_the_check_into_html_only_and_runs_the_old_prepend_after
     assert!(!prepend_php(tag, None).contains("require"));
     assert_eq!(text.matches('{').count(), text.matches('}').count());
 }
+
+#[test]
+fn a_file_with_a_relay_asks_for_the_first_azproxy_that_reads_it() {
+    let old = "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"a\"\n";
+    assert_eq!(for_relay(old), old.replace("0.2.0", RELAY_SINCE));
+    let newer = old.replace("0.2.0", "0.10.0");
+    assert_eq!(for_relay(&newer), newer, "0.10 is above 0.3");
+    assert!(for_relay("format = 2\n[site]\n").starts_with(&format!("min_azproxy = \"{RELAY_SINCE}\"\nformat = 2\n")));
+}

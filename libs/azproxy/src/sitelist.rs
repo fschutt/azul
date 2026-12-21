@@ -151,6 +151,8 @@ pub struct SiteInfo {
     pub memory_body_bytes: u64,
     /// Resident dynamic app cache bytes (live telemetry from `memory.txt`).
     pub app_cache_bytes: u64,
+    /// How the app and the SQL relay of the site stand.
+    pub services: crate::service_state::Services,
 }
 
 /// Live proxy-wide memory accounting reported alongside a proxy's site listing.
@@ -294,6 +296,8 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
             (idx, if pinned { bodies } else { 0 }, 0)
         }
     };
+    let services = crate::service_state::Services::load(store);
+    problems.extend(services.problems());
     SiteInfo {
         host: host.to_string(),
         mode: match plan.mode {
@@ -315,6 +319,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         memory_index_bytes,
         memory_body_bytes,
         app_cache_bytes,
+        services,
     }
 }
 
@@ -357,6 +362,7 @@ impl SiteInfo {
             "memory_index_bytes": self.memory_index_bytes,
             "memory_body_bytes": self.memory_body_bytes,
             "app_cache_bytes": self.app_cache_bytes,
+            "services": self.services.to_json(),
         })
     }
 
@@ -388,6 +394,7 @@ impl SiteInfo {
             memory_index_bytes: value.get("memory_index_bytes").and_then(Value::as_u64).unwrap_or(0),
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
+            services: crate::service_state::Services::from_json(value.get("services")),
         })
     }
 

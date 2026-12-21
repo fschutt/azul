@@ -213,7 +213,7 @@ fn the_folders_of_the_sites_are_looked_at_again_and_a_site_that_comes_or_goes_is
     proxy.ensure_site("a.test").unwrap();
     let clock: Clock = Arc::new(|| 5);
     let mut log = Vec::new();
-    let mut fleet = Fleet::new(&proxy, &local(0), &Limits::default(), &clock, false);
+    let mut fleet = Fleet::new(&proxy, &local(0), &Limits::default(), &clock, false, &mut |_| {});
     let (added, gone) = fleet.scan(&mut |line| log.push(line.to_string()));
     assert_eq!((added.len(), gone.len()), (1, 0));
     assert_eq!(fleet.sites.hosts(), ["a.test"]);
@@ -239,7 +239,7 @@ fn the_most_sites_is_the_setting_and_the_ones_over_it_are_said_once_and_started_
     let limits = Limits { sites: 2, ..Limits::default() };
     let clock: Clock = Arc::new(|| 5);
     let mut log = Vec::new();
-    let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock, false);
+    let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock, false, &mut |_| {});
     fleet.scan(&mut |line| log.push(line.to_string()));
     fleet.scan(&mut |line| log.push(line.to_string()));
     assert_eq!(fleet.sites.hosts(), ["a.test", "b.test"]);
@@ -415,7 +415,7 @@ mod https {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         certs::import(&store, &certs::join_bundle(&pki.chain_pem, &pki.key_pem), &Limits::default(), Policy::Hybrid, NOW).unwrap();
         let clock: Clock = Arc::new(|| NOW);
-        let mut fleet = Fleet::new(&proxy, &https_config(), &Limits::default(), &clock, false);
+        let mut fleet = Fleet::new(&proxy, &https_config(), &Limits::default(), &clock, false, &mut |_| {});
         fleet.scan(&mut |_| {});
         assert_eq!(fleet.certificates.as_ref().unwrap().hosts(), ["example.test"]);
         std::fs::remove_dir_all(store.root()).unwrap();
@@ -465,4 +465,30 @@ mod https {
         let clock: Clock = Arc::new(|| NOW);
         assert_eq!(start(&store, &config, &Limits::default(), &clock, &mut |_| {}).err().unwrap().code, "plain-http-public");
     }
+}
+
+#[test]
+fn a_disk_that_stays_full_is_said_once_and_once_more_when_it_is_over() {
+    let mut trouble = Trouble::new("the files");
+    assert_eq!(trouble.note(Ok(())), None);
+    let lines: Vec<String> = (0..100).filter_map(|_| trouble.note(Err("no space left".to_string()))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("no space left"));
+    assert_eq!(trouble.note(Ok(())).as_deref(), Some("the files are written again"));
+    assert_eq!(trouble.note(Ok(())), None);
+}
+
+#[test]
+fn a_damaged_list_of_pinned_sites_is_said_at_the_start() {
+    let dir = TempDir::new("azproxy-pinned");
+    let store = Store::new(dir.path().join("proxy"));
+    store.ensure().unwrap();
+    std::fs::create_dir_all(store.root().join("control")).unwrap();
+    std::fs::write(crate::memory::pinned_file(&store), "not a list\n").unwrap();
+    let mut said = Vec::new();
+    let clock: Clock = Arc::new(|| 1);
+    let config = Config::default();
+    let fleet = Fleet::new(&store, &config, &Limits::default(), &clock, true, &mut |line| said.push(line.to_string()));
+    assert!(fleet.pinned.is_empty());
+    assert!(said.len() == 1 && said[0].contains("pinned.txt is damaged"), "{said:?}");
 }

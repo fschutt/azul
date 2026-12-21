@@ -47,6 +47,31 @@ fn the_files_of_a_version_become_a_tree_of_hard_links_in_the_order_of_the_table(
 }
 
 #[test]
+fn a_tree_that_lost_its_modes_is_healed_when_it_is_asked_for_again() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new("tree-heal");
+    let dir = scratch.path();
+    std::fs::create_dir_all(dir.join("f")).unwrap();
+    std::fs::write(dir.join("sdt.toml"), "meta").unwrap();
+    std::fs::write(dir.join("f/0"), "x").unwrap();
+    let names = vec!["files/a/index.php".to_string()];
+    // The group of the test itself: a user may give a file only to a group it is in.
+    let group = std::fs::metadata(dir).unwrap().gid();
+    materialize(dir, &names, Some(group)).unwrap();
+    assert_eq!(heal_shares(dir, group).unwrap(), 0, "nothing to do for a tree that is as it was made");
+    let all = [("sdt.toml", 0o640), ("tree", 0o750), ("tree/a", 0o750), ("tree/a/index.php", 0o640), (".", 0o750)];
+    for (name, _) in all {
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::os::unix::fs::symlink("/etc", dir.join("tree/link")).unwrap();
+    assert_eq!(materialize(dir, &names, Some(group)).unwrap(), 1);
+    for (name, mode) in all {
+        let meta = std::fs::metadata(dir.join(name)).unwrap();
+        assert_eq!((meta.permissions().mode() & 0o777, meta.gid()), (mode, group), "{name}");
+    }
+}
+
+#[test]
 fn a_name_that_is_no_plain_path_or_a_file_that_is_missing_is_refused_and_leaves_no_tree() {
     let scratch = Scratch::new("tree-bad");
     let dir = scratch.path();

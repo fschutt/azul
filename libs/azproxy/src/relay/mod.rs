@@ -1,68 +1,74 @@
-//! Per-site SQL relay: allowlist enforcement, token claim binding, result cache, burst queue,
-//! backend execution (libSQL Hrana v2, pure-std MySQL v10, or mock), row cap & secret-column
-//! stripping, hash-chained audit logging, `/_azl/sql` HTTP handler, and Unix domain socket server.
+//! The SQL relay of a site. It stands between the site and its database and holds the password of the database; nobody else does.
 //!
-//! No `unsafe`, no `tokio`, no `ring`, and no raw SQL or secret values in errors/logs/audit.
+//! Two ways lead to it, and they share nothing but the database:
+//!
+//! - The app of the site (its own server code, for example WordPress in the runner) speaks the MySQL protocol to [`front`]: each of its
+//!   connections has one connection to the database, so transactions, `SET` and `FOUND_ROWS()` mean what they mean without a relay.
+//! - A visitor's browser posts the handle of an approved statement to `/_azl/sql` ([`Relay::handle_http`]). It never sends SQL text. The
+//!   statement runs with the values bound, on a session of its own kind that the database itself keeps read only, under limits for each
+//!   visitor and each address, and with an entry in the audit log ([`audit`]).
+//!
+//! No `unsafe`, no `tokio`, no `ring`, and no raw SQL or secret values in errors, logs or the audit log.
 
 pub mod audit;
 pub mod backend;
+pub mod command;
 pub mod libsql;
 pub mod mysql;
+#[cfg(feature = "install")]
+pub mod remote;
 pub mod store;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    fs,
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
-    path::Path,
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Condvar, Mutex, PoisonError, RwLock,
-    },
-    thread,
+    collections::{BTreeMap, HashMap, HashSet},
+    net::IpAddr,
+    sync::{Arc, Condvar, Mutex, PoisonError, RwLock},
     time::{Duration, Instant},
 };
 
 use serde_json::{json, Value as Json};
 
 use crate::sqlgate::{
-    allowlist::{statement_id, Allowlist, Arg, Denied, Kind},
+    allowlist::{Allowlist, Arg, Denied, Kind, Rule},
     burst::{self, Admit, Lane},
-    classify::{self, Classifier, Subject},
-    normalize::{normalize, Dialect, Limits as NormLimits, Value as SqlValue},
+    normalize::{Dialect, Limits as NormLimits, Value as SqlValue},
     resultcache::{self, Tables},
 };
 
 use self::{
     audit::{AuditEvent, AuditLog, Decision},
-    backend::{BackendConfig, BindValue, DbPool, QueryResult, RelayError, SqlBackend},
+    backend::{BackendConfig, BindValue, DbPool, ExecCtx, QueryResult, RelayError, SqlBackend},
     libsql::LibSqlBackend,
-    mysql::MySqlBackend,
-    store::{RelayConfig, RelayMode, WritePolicy},
+    mysql::{Dialer, MySqlBackend, SessionRules},
+    store::{BrowserAccess, RelayConfig, WritePolicy},
 };
 
-/// Maximum JSON request body accepted by `/_azl/sql` and the Unix socket server (256 KiB).
+/// The most bytes of the body of a request to `/_azl/sql`.
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
-/// Maximum HTTP header block accepted on the Unix socket server (32 KiB).
-const MAX_HEADER_BYTES: usize = 32 * 1024;
-/// Maximum concurrent Unix socket worker threads.
-const MAX_UNIX_CONNS: usize = 64;
-/// Default socket read/write timeout.
-const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The window of the rate limits.
+const WINDOW_MS: u64 = 10_000;
+/// The most visitors, and the most addresses, whose requests are counted one by one; the ones beyond share one count.
+const MAX_COUNTED: usize = 16_384;
+/// One address may ask this many times what one visitor may: several people sit behind one address.
+const ADDRESS_FACTOR: u64 = 5;
+/// The most different lines that wait to be summed up in the audit log.
+const MAX_TALLY: usize = 1_000;
+/// How long requests of one kind are summed up before they become one entry.
+const TALLY_MS: u64 = 60_000;
 
-/// Pre-verified visitor identity and claims bound to one request.
+/// Who asks, as the caller has verified it. The relay itself trusts nothing that a request says about its sender.
 #[derive(Clone, Debug, Default)]
 pub struct VisitorClaims {
-    /// Opaque visitor token (hashed via `resultcache::scope_of` before use in caches/limiters).
+    /// The token of the visitor, verified; empty for a visitor who has none. It names whose limits and whose cached answers these are.
     pub token: Vec<u8>,
+    /// Whether the visitor signed in. A token alone does not say so: a visitor who is not signed in has one too.
+    pub signed_in: bool,
     /// Verified claim values available to `Rule::Set` and `Rule::Check`.
     pub claims: BTreeMap<String, SqlValue>,
-    /// Optional claim flag/name for `WritePolicy::Claim`.
+    /// The token says that this visitor may write ([`WritePolicy::Claim`]).
     pub can_write: bool,
+    /// The address of the visitor, for the limits.
+    pub address: Option<IpAddr>,
 }
 
 impl VisitorClaims {
@@ -81,11 +87,11 @@ impl VisitorClaims {
     }
 }
 
-/// Decoded JSON request to `/_azl/sql` or the Unix relay socket.
+/// Decoded JSON request to `/_azl/sql`.
 #[derive(Clone, Debug, Default)]
 pub struct RelayRequest {
-    pub handle: Option<String>,
-    pub sql: Option<String>,
+    /// The handle of an approved statement.
+    pub handle: String,
     pub args: Vec<BindValue>,
     pub alias: Option<String>,
 }
@@ -102,22 +108,14 @@ impl RelayRequest {
         }
         let val: Json = serde_json::from_slice(bytes).map_err(|_| RelayError::BadRequest("request body is not valid JSON".to_string()))?;
         let obj = val.as_object().ok_or_else(|| RelayError::BadRequest("request body must be a JSON object".to_string()))?;
+        // A visitor names an approved statement; SQL text has no way in.
+        if obj.contains_key("sql") {
+            return Err(RelayError::Denied { code: "AZ_DENIED_TEXT", message: "SQL text is not taken here: send the handle of an approved statement".to_string() });
+        }
         let handle = match obj.get("handle") {
-            None | Some(Json::Null) => None,
-            Some(Json::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
-            Some(_) => return Err(RelayError::BadRequest("handle must be a non-empty string".to_string())),
+            Some(Json::String(s)) if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric()) => s.clone(),
+            _ => return Err(RelayError::BadRequest("the request needs \"handle\", the handle of an approved statement".to_string())),
         };
-        let sql = match obj.get("sql") {
-            None | Some(Json::Null) => None,
-            Some(Json::String(s)) if !s.trim().is_empty() => Some(s.clone()),
-            Some(_) => return Err(RelayError::BadRequest("sql must be a non-empty string".to_string())),
-        };
-        if handle.is_none() && sql.is_none() {
-            return Err(RelayError::BadRequest("request must include handle or sql".to_string()));
-        }
-        if handle.is_some() && sql.is_some() {
-            return Err(RelayError::BadRequest("request must include handle or sql, not both".to_string()));
-        }
         let mut args = Vec::new();
         if let Some(raw_args) = obj.get("args") {
             let arr = raw_args.as_array().ok_or_else(|| RelayError::BadRequest("args must be a JSON array".to_string()))?;
@@ -133,7 +131,7 @@ impl RelayRequest {
             Some(Json::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
             Some(_) => return Err(RelayError::BadRequest("alias must be a non-empty string".to_string())),
         };
-        Ok(RelayRequest { handle, sql, args, alias })
+        Ok(RelayRequest { handle, args, alias })
     }
 }
 
@@ -161,8 +159,9 @@ impl RelayHttpResponse {
     fn from_error(err: &RelayError) -> RelayHttpResponse {
         let body = json!({
             "error": err.code(),
-            "message": err.to_string(),
+            "message": err.visitor_text(),
         });
+        // An expired or unknown token is a 401 where it is read (before the relay); here a refusal is a 403.
         RelayHttpResponse::json(err.http_status(), &body, err.retry_after_s())
     }
 }
@@ -173,51 +172,100 @@ struct GateState {
     expired: HashMap<u64, u64>,
 }
 
-struct RateState {
-    /// Per-token-scope timestamps (ms since relay start) in the 10-second sliding window.
-    windows: HashMap<Vec<u8>, VecDeque<u64>>,
-    /// Per-token-scope active in-flight counts.
-    active: HashMap<Vec<u8>, usize>,
-    /// Per-token-scope first-seen timestamp (ms) for session lifetime enforcement.
-    sessions: HashMap<Vec<u8>, u64>,
+/// The requests of one visitor or one address in the window that runs now.
+#[derive(Clone, Copy, Debug, Default)]
+struct Count {
+    since_ms: u64,
+    asked: u64,
+    active: usize,
 }
 
-impl RateState {
-    fn new() -> RateState {
-        RateState { windows: HashMap::new(), active: HashMap::new(), sessions: HashMap::new() }
+/// Counts by key, at most [`MAX_COUNTED`] of them. When it is full, the ones whose window is over go (looked for once in a window, not at
+/// each request); a key that still finds no room shares the count of all such keys, so a flood of new keys is limited too.
+#[derive(Default)]
+struct Counts {
+    map: HashMap<Vec<u8>, Count>,
+    cleaned_ms: u64,
+}
+
+impl Counts {
+    /// The key under which `key` is counted, after its request was counted; `None` when it is over a limit.
+    fn enter(&mut self, key: &[u8], now_ms: u64, most_asked: u64, most_active: usize) -> Option<Vec<u8>> {
+        if self.map.len() >= MAX_COUNTED && !self.map.contains_key(key) && now_ms.saturating_sub(self.cleaned_ms) >= WINDOW_MS {
+            self.cleaned_ms = now_ms;
+            self.map.retain(|_, count| count.active > 0 || now_ms.saturating_sub(count.since_ms) < WINDOW_MS);
+        }
+        let key = if self.map.len() >= MAX_COUNTED && !self.map.contains_key(key) { Vec::new() } else { key.to_vec() };
+        let count = self.map.entry(key.clone()).or_default();
+        if now_ms.saturating_sub(count.since_ms) >= WINDOW_MS {
+            *count = Count { since_ms: now_ms, asked: 0, active: count.active };
+        }
+        if count.asked >= most_asked || count.active >= most_active {
+            return None;
+        }
+        count.asked += 1;
+        count.active += 1;
+        Some(key)
     }
+
+    fn leave(&mut self, key: &[u8]) {
+        if let Some(count) = self.map.get_mut(key) {
+            count.active = count.active.saturating_sub(1);
+        }
+    }
+}
+
+#[derive(Default)]
+struct RateState {
+    visitors: Counts,
+    addresses: Counts,
+}
+
+/// The requests that wait to become one entry of the audit log: statement, kind, decision and reason, with their count and their rows.
+#[derive(Default)]
+struct Tally {
+    lines: BTreeMap<(String, &'static str, &'static str, &'static str), (u64, u64)>,
+    since_ms: u64,
+}
+
+/// What a relay counted since it was started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RelayCounts {
+    pub answered: u64,
+    pub refused: u64,
+    pub failed: u64,
 }
 
 /// Active per-site SQL relay instance.
 pub struct Relay {
     config: RelayConfig,
-    allow_unlisted_text: bool,
     allowlist: RwLock<Allowlist>,
-    disabled: RwLock<HashSet<String>>,
-    classifier: Mutex<Classifier>,
+    /// The handles that the live versions of the site carry in their signed packages; `None` when none of them carries a list.
+    offered: RwLock<Option<HashSet<String>>>,
     backend: Arc<dyn SqlBackend>,
     gate: Mutex<GateState>,
     gate_wake: Condvar,
     cache: Mutex<resultcache::Cache>,
     rate: Mutex<RateState>,
     audit: Option<Arc<AuditLog>>,
+    tally: Mutex<Tally>,
+    counts: Mutex<RelayCounts>,
     start: Instant,
     wall_clock: Box<dyn Fn() -> u64 + Send + Sync>,
 }
 
 struct ActiveGuard<'a> {
     rate: &'a Mutex<RateState>,
-    scope: Vec<u8>,
+    visitor: Vec<u8>,
+    address: Option<Vec<u8>>,
 }
 
 impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
-        let mut st = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = st.active.get_mut(&self.scope) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                st.active.remove(&self.scope);
-            }
+        let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
+        rate.visitors.leave(&self.visitor);
+        if let Some(address) = &self.address {
+            rate.addresses.leave(address);
         }
     }
 }
@@ -255,41 +303,57 @@ impl Drop for TicketGuard<'_> {
     }
 }
 
-/// Builds a pooled [`SqlBackend`] from a parsed [`BackendConfig`].
+/// Builds the pool of a configuration, for `check` and for a database that everybody may read and write.
 ///
 /// # Errors
 ///
-/// Returns [`RelayError::BadConfig`] for `BackendConfig::Mock` without a supplied backend, or connection errors on first use.
+/// As [`build_pool_with`].
 pub fn build_pool(cfg: &BackendConfig, pool_max: usize) -> Result<Arc<DbPool>, RelayError> {
-    let kind = cfg.kind();
-    let cfg_cloned = cfg.clone();
-    let timeout = match &cfg_cloned {
-        BackendConfig::LibSql { timeout, .. } | BackendConfig::MySql { timeout, .. } => *timeout,
+    build_pool_with(cfg, pool_max, SessionRules { read_only: false, row_limit: backend::HARD_ROW_CAP })
+}
+
+/// Builds the pool of a configuration, whose sessions are set by `rules`.
+///
+/// # Errors
+///
+/// Returns [`RelayError::BadConfig`] for `BackendConfig::Mock`, or for TLS settings that cannot be used; a connection is made on first use.
+pub fn build_pool_with(cfg: &BackendConfig, pool_max: usize, rules: SessionRules) -> Result<Arc<DbPool>, RelayError> {
+    let (timeout, factory): (Duration, backend::BackendFactory) = match cfg {
+        BackendConfig::LibSql { url, auth_token, allow_private, timeout } => {
+            let (url, token, private, timeout) = (url.clone(), auth_token.clone(), *allow_private, *timeout);
+            (timeout, Box::new(move || Ok(Box::new(LibSqlBackend::connect(&url, token.clone(), private, timeout)?) as Box<dyn SqlBackend>)))
+        }
+        BackendConfig::MySql { timeout, .. } => {
+            let dialer = Dialer::of(cfg)?;
+            (*timeout, Box::new(move || Ok(Box::new(MySqlBackend::open(&dialer, rules)?) as Box<dyn SqlBackend>)))
+        }
         BackendConfig::Mock => return Err(RelayError::BadConfig("mock backend requires Relay::new with an explicit SqlBackend".to_string())),
     };
-    let factory: backend::BackendFactory = Box::new(move || match &cfg_cloned {
-        BackendConfig::LibSql { url, auth_token, allow_private, timeout } => {
-            let client = LibSqlBackend::connect(url, auth_token.clone(), *allow_private, *timeout)?;
-            Ok(Box::new(client) as Box<dyn SqlBackend>)
-        }
-        BackendConfig::MySql { host, port, user, password, database, tls, timeout } => {
-            let client = MySqlBackend::connect(host, *port, user, password.clone(), database.as_deref(), tls, *timeout)?;
-            Ok(Box::new(client) as Box<dyn SqlBackend>)
-        }
-        BackendConfig::Mock => Err(RelayError::BadConfig("mock backend cannot be pooled by factory".to_string())),
-    });
-    Ok(Arc::new(DbPool::new(kind, pool_max, timeout, factory)))
+    Ok(Arc::new(DbPool::new(cfg.kind(), pool_max, timeout, factory)))
+}
+
+/// How the sessions of the visitors are set: read only unless the owner lets approved statements write.
+#[must_use]
+pub fn visitor_rules(config: &RelayConfig) -> SessionRules {
+    SessionRules { read_only: config.browser != BrowserAccess::Write || config.who_may_write == WritePolicy::ReadOnly, row_limit: config.row_cap }
+}
+
+/// What [`Relay::resolve`] made of a request: the approved statement and the values it runs with.
+struct Resolved {
+    id: String,
+    handle: String,
+    sql: String,
+    args: Vec<BindValue>,
+    kind: Kind,
+    tables: Tables,
+    /// A value of the token is bound in it, so its answer is for this visitor alone.
+    personal: bool,
 }
 
 impl Relay {
     /// Creates a new [`Relay`] with an explicit backend, allowlist, and optional audit log.
     #[must_use]
-    pub fn new(
-        config: RelayConfig,
-        allowlist: Allowlist,
-        backend: Arc<dyn SqlBackend>,
-        audit: Option<Arc<AuditLog>>,
-    ) -> Relay {
+    pub fn new(config: RelayConfig, allowlist: Allowlist, backend: Arc<dyn SqlBackend>, audit: Option<Arc<AuditLog>>) -> Relay {
         let gate_settings = burst::Settings {
             max_running: config.max_running,
             max_queued_reads: config.max_read_queue,
@@ -307,27 +371,19 @@ impl Relay {
         };
         Relay {
             config,
-            allow_unlisted_text: false,
             allowlist: RwLock::new(allowlist),
-            disabled: RwLock::new(HashSet::new()),
-            classifier: Mutex::new(Classifier::new(classify::Mode::Quick, classify::Limits::default())),
+            offered: RwLock::new(None),
             backend,
             gate: Mutex::new(GateState { gate: burst::Gate::new(gate_settings), ready: HashSet::new(), expired: HashMap::new() }),
             gate_wake: Condvar::new(),
             cache: Mutex::new(resultcache::Cache::new(cache_settings)),
-            rate: Mutex::new(RateState::new()),
+            rate: Mutex::new(RateState::default()),
             audit,
+            tally: Mutex::new(Tally::default()),
+            counts: Mutex::new(RelayCounts::default()),
             start: Instant::now(),
             wall_clock: Box::new(crate::clock::now),
         }
-    }
-
-    /// Enables pass-through text mode for unmodified apps (e.g. WordPress) while still enforcing
-    /// normalizer checks, classifier hard-deny rules, disabled deny-list, limits, row cap, and audit.
-    #[must_use]
-    pub fn with_unlisted_text(mut self, allow: bool) -> Relay {
-        self.allow_unlisted_text = allow;
-        self
     }
 
     /// Sets a custom wall clock (seconds since 1970) for deterministic audit tests.
@@ -343,10 +399,16 @@ impl Relay {
         &self.config
     }
 
-    /// Adds a statement ID to the runtime deny-list immediately (takes effect for all subsequent queries).
-    pub fn disable_statement(&self, id: &str) {
-        self.disabled.write().unwrap_or_else(PoisonError::into_inner).insert(id.to_string());
-        self.allowlist.write().unwrap_or_else(PoisonError::into_inner).disable(id);
+    /// Puts another list of approved statements in place (one was approved, or disabled); the next request reads it.
+    pub fn set_allowlist(&self, list: Allowlist) {
+        *self.allowlist.write().unwrap_or_else(PoisonError::into_inner) = list;
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    /// Names the handles that the versions of the site which visitors can be shown carry in their signed packages. A statement that no
+    /// version carries is refused; `None` (no version carries a list) leaves every approved statement.
+    pub fn set_offered(&self, handles: Option<HashSet<String>>) {
+        *self.offered.write().unwrap_or_else(PoisonError::into_inner) = handles;
     }
 
     /// Checks backend connectivity.
@@ -370,89 +432,129 @@ impl Relay {
         self.gate.lock().unwrap_or_else(PoisonError::into_inner).gate.counts
     }
 
+    /// The requests since the start, by how they ended.
+    #[must_use]
+    pub fn counts(&self) -> RelayCounts {
+        *self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn now_ms(&self) -> u64 {
-        self.start.elapsed().as_millis() as u64
+        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    fn record_audit(&self, stmt: &str, kind: &str, decision: Decision, reason: &str, rows: u64) {
-        if let Some(log) = &self.audit {
-            let ts = (self.wall_clock)();
-            let _ = log.append(
-                &AuditEvent {
-                    site: self.config.site.clone(),
-                    alias: self.config.alias.clone(),
-                    stmt: stmt.to_string(),
-                    kind: kind.to_string(),
-                    decision,
-                    reason: reason.to_string(),
-                    rows,
-                },
-                ts,
-            );
-        }
+    /// The app of the site wrote through its own way: what visitors were answered from the tables of `sql` is dropped.
+    pub fn app_wrote(&self, sql: &str) {
+        let tables = resultcache::tables_of(sql);
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner).write(&tables);
     }
 
-    fn check_limits_and_session(&self, scope: &[u8], now_ms: u64) -> Result<ActiveGuard<'_>, RelayError> {
-        let mut st = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
-        // Session lifetime check (only enforced for non-empty visitor tokens).
-        if scope != resultcache::scope_of(&[]) {
-            let life_ms = self.config.session_life_s.saturating_mul(1_000);
-            let started = *st.sessions.entry(scope.to_vec()).or_insert(now_ms);
-            if now_ms.saturating_sub(started) >= life_ms {
-                return Err(RelayError::Denied {
-                    code: "AZ_SESSION_EXPIRED",
-                    message: "visitor token session lifetime exceeded".to_string(),
-                });
+    /// Notes how a request ended. A write that ran becomes an entry at once; everything else is summed up for a minute, so that whoever
+    /// can reach the relay cannot push the older entries out by asking a lot.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the disk, for a write.
+    pub(crate) fn note(&self, stmt: &str, kind: &'static str, decision: Decision, reason: &'static str, rows: u64) -> Result<(), String> {
+        {
+            let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+            match decision {
+                Decision::Allow => counts.answered += 1,
+                Decision::Deny | Decision::Busy => counts.refused += 1,
+                Decision::Error => counts.failed += 1,
             }
         }
-        // Concurrency per token.
-        let active_now = st.active.get(scope).copied().unwrap_or(0);
-        if active_now >= self.config.conns_per_token {
-            return Err(RelayError::RateLimited { retry_after_s: 1 });
+        let Some(log) = &self.audit else { return Ok(()) };
+        if kind == "write" && decision == Decision::Allow {
+            return log.append(&self.event(stmt, kind, decision, reason, (1, rows)), (self.wall_clock)()).map(|_| ());
         }
-        // Statements per 10-second sliding window.
-        let window_ms = 10_000u64;
-        let deque = st.windows.entry(scope.to_vec()).or_default();
-        while deque.front().is_some_and(|ts| now_ms.saturating_sub(*ts) >= window_ms) {
-            deque.pop_front();
+        let full = {
+            let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
+            let key = (stmt.to_string(), kind, decision.word(), reason);
+            if tally.lines.len() < MAX_TALLY || tally.lines.contains_key(&key) {
+                let line = tally.lines.entry(key).or_default();
+                line.0 += 1;
+                line.1 = line.1.saturating_add(rows);
+            } else {
+                // Too many different ones: the statement is left out, the reason stays.
+                tally.lines.entry(("-".to_string(), kind, decision.word(), reason)).or_default().0 += 1;
+            }
+            self.now_ms().saturating_sub(tally.since_ms) >= TALLY_MS
+        };
+        if full {
+            self.flush_audit();
         }
-        if deque.len() as u64 >= self.config.stmts_per_10s {
-            return Err(RelayError::RateLimited { retry_after_s: 1 });
-        }
-        deque.push_back(now_ms);
-        *st.active.entry(scope.to_vec()).or_insert(0) += 1;
-        // Keep maps bounded so anonymous/churning tokens cannot exhaust memory.
-        if st.windows.len() > 8_192 {
-            st.windows.retain(|_, q| q.back().is_some_and(|ts| now_ms.saturating_sub(*ts) < window_ms));
-        }
-        if st.sessions.len() > 16_384 {
-            let life_ms = self.config.session_life_s.saturating_mul(1_000);
-            st.sessions.retain(|_, ts| now_ms.saturating_sub(*ts) < life_ms);
-        }
-        Ok(ActiveGuard { rate: &self.rate, scope: scope.to_vec() })
+        Ok(())
     }
 
-    fn check_write_policy(&self, kind: Kind, visitor: &VisitorClaims) -> Result<(), RelayError> {
+    fn event(&self, stmt: &str, kind: &str, decision: Decision, reason: &str, (count, rows): (u64, u64)) -> AuditEvent {
+        AuditEvent { site: self.config.site.clone(), alias: self.config.alias.clone(), stmt: stmt.to_string(), kind: kind.to_string(), decision, reason: reason.to_string(), count, rows }
+    }
+
+    /// Writes what was summed up, and brings the log to the disk. The loop of the site calls it every few seconds once a minute is full,
+    /// and the end of the relay does.
+    pub fn flush_audit(&self) {
+        let Some(log) = &self.audit else { return };
+        let lines = {
+            let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
+            tally.since_ms = self.now_ms();
+            std::mem::take(&mut tally.lines)
+        };
+        for ((stmt, kind, decision, reason), sums) in lines {
+            let decision = Decision::from_word(decision).unwrap_or(Decision::Error);
+            // A failure is counted by the log and stands in the status.
+            let _ = log.append(&self.event(&stmt, kind, decision, reason, sums), (self.wall_clock)());
+        }
+        let _ = log.flush();
+    }
+
+    /// Whether the audit log takes no entries now, and how many were lost.
+    #[must_use]
+    pub fn audit_trouble(&self) -> Option<u64> {
+        self.audit.as_ref().filter(|log| log.is_down()).map(|log| log.failures())
+    }
+
+    fn check_limits(&self, scope: &[u8], address: Option<IpAddr>, now_ms: u64) -> Result<ActiveGuard<'_>, RelayError> {
+        let over = RelayError::RateLimited { retry_after_s: WINDOW_MS / 1000 };
+        let (asked, active) = (self.config.stmts_per_10s, self.config.conns_per_token);
+        let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
+        let address = match address {
+            Some(ip) => {
+                let key = crate::server::address_text(ip).into_bytes();
+                Some(rate.addresses.enter(&key, now_ms, asked.saturating_mul(ADDRESS_FACTOR), active.saturating_mul(ADDRESS_FACTOR as usize)).ok_or_else(|| over.clone())?)
+            }
+            None => None,
+        };
+        let Some(visitor) = rate.visitors.enter(scope, now_ms, asked, active) else {
+            if let Some(address) = &address {
+                rate.addresses.leave(address);
+            }
+            return Err(over);
+        };
+        Ok(ActiveGuard { rate: &self.rate, visitor, address })
+    }
+
+    fn check_write(&self, kind: Kind, visitor: &VisitorClaims) -> Result<(), RelayError> {
         if kind != Kind::Write {
             return Ok(());
         }
-        match self.config.who_may_write {
-            WritePolicy::Any => Ok(()),
-            WritePolicy::ReadOnly => Err(RelayError::Denied {
-                code: "AZ_DENIED_WRITE",
-                message: "relay is configured read-only".to_string(),
-            }),
-            WritePolicy::Authenticated if !visitor.token.is_empty() => Ok(()),
-            WritePolicy::Authenticated => Err(RelayError::Denied {
-                code: "AZ_DENIED_WRITE",
-                message: "writes require a visitor token".to_string(),
-            }),
-            WritePolicy::Claim if visitor.can_write || visitor.claim(&self.config.write_claim).is_some() => Ok(()),
-            WritePolicy::Claim => Err(RelayError::Denied {
-                code: "AZ_DENIED_WRITE",
-                message: "visitor token lacks write permission".to_string(),
-            }),
+        let refuse = |message: &str| Err(RelayError::Denied { code: "AZ_DENIED_WRITE", message: message.to_string() });
+        if self.config.browser != BrowserAccess::Write {
+            return refuse("visitors do not write to this database");
         }
+        match self.config.who_may_write {
+            WritePolicy::ReadOnly => return refuse("this database is read only"),
+            WritePolicy::Authenticated if !visitor.signed_in => return refuse("sign in to write"),
+            WritePolicy::Claim if !(visitor.signed_in && (visitor.can_write || visitor.claim(&self.config.write_claim).is_some())) => return refuse("this visitor may not write"),
+            _ => {}
+        }
+        if self.audit.as_ref().is_some_and(|log| log.is_down()) {
+            // Nobody writes while no entry can say so. One entry is tried, so that this ends by itself when the disk has room again.
+            self.flush_audit();
+            if let Some(log) = self.audit.as_ref().filter(|log| log.append(&self.event("audit", "audit", Decision::Allow, "AZ_AUDIT_BACK", (1, 0)), (self.wall_clock)()).is_err()) {
+                return Err(RelayError::Denied { code: "AZ_AUDIT_DOWN", message: format!("the audit log cannot be written ({} entries lost): nobody writes until it can", log.failures()) });
+            }
+        }
+        Ok(())
     }
 
     fn acquire_gate(&self, lane: Lane) -> Result<TicketGuard<'_>, RelayError> {
@@ -488,317 +590,144 @@ impl Relay {
         }
     }
 
-    /// Executes one relay request through the full security, caching, burst-gating, and audit pipeline.
+    /// Runs one request of a visitor: limits, the approved statement, the values of the token, the rule of writing, the cache, the queue,
+    /// the database, the cut of rows and secret columns, the audit log.
     ///
     /// # Errors
     ///
-    /// Returns a redacted [`RelayError`] with appropriate HTTP status and `Retry-After`.
+    /// Returns a [`RelayError`] with its HTTP status and `Retry-After`; a visitor is shown [`RelayError::visitor_text`].
     pub fn execute(&self, req: &RelayRequest, visitor: &VisitorClaims) -> Result<(QueryResult, bool), RelayError> {
-        if let Some(alias) = &req.alias {
-            if alias != &self.config.alias {
-                return Err(RelayError::BadRequest(format!("unknown relay alias {alias:?}")));
+        let mut told = (String::from("-"), "unknown");
+        let result = self.run(req, visitor, &mut told);
+        let (stmt, kind) = told;
+        let noted = match &result {
+            Ok((rows, cached)) => self.note(&stmt, kind, Decision::Allow, if *cached { "AZ_OK_CACHE" } else { "AZ_OK" }, rows.rows.len() as u64 + rows.affected),
+            Err(error) => {
+                let decision = match error {
+                    RelayError::Busy { .. } | RelayError::RateLimited { .. } => Decision::Busy,
+                    RelayError::Denied { .. } | RelayError::BadRequest(_) => Decision::Deny,
+                    _ => Decision::Error,
+                };
+                self.note(&stmt, kind, decision, error.code(), 0)
             }
+        };
+        // The write is done and its entry is missing: the log counts it, and the next write is refused (`check_write`).
+        let _ = noted;
+        result
+    }
+
+    fn run(&self, req: &RelayRequest, visitor: &VisitorClaims, told: &mut (String, &'static str)) -> Result<(QueryResult, bool), RelayError> {
+        if self.config.browser == BrowserAccess::Off {
+            return Err(RelayError::Denied { code: "AZ_DENIED_BROWSER", message: "this site takes no statements of visitors".to_string() });
+        }
+        if req.alias.as_ref().is_some_and(|alias| *alias != self.config.alias) {
+            return Err(RelayError::BadRequest("this site has no database of that name".to_string()));
         }
         let scope = visitor.scope_key();
-        let now_ms = self.now_ms();
-        let _active_guard = match self.check_limits_and_session(&scope, now_ms) {
-            Ok(g) => g,
-            Err(err) => {
-                let dec = if matches!(err, RelayError::RateLimited { .. } | RelayError::Busy { .. }) { Decision::Busy } else { Decision::Deny };
-                let stmt_ref = req.handle.as_deref().unwrap_or("text");
-                self.record_audit(stmt_ref, "unknown", dec, err.code(), 0);
-                return Err(err);
-            }
-        };
-
-        // Step 1: Allowlist check (handle or text) + runtime disabled check + claim bind resolution.
-        let (stmt_audit_id, exec_sql, exec_args, kind, tables) = self.resolve_statement(req, visitor).inspect_err(|err| {
-            let stmt_ref = req.handle.as_deref().unwrap_or("text");
-            self.record_audit(stmt_ref, "unknown", Decision::Deny, err.code(), 0);
-        })?;
-
-        // Step 2: Runtime deny-list check (handles both handle-mode and unlisted text-mode IDs).
-        if self.disabled.read().unwrap_or_else(PoisonError::into_inner).contains(&stmt_audit_id) {
-            let err = RelayError::Denied { code: "AZ_DENIED_DISABLED", message: "statement is disabled".to_string() };
-            self.record_audit(&stmt_audit_id, kind.word(), Decision::Deny, err.code(), 0);
-            return Err(err);
-        }
-
-        // Step 3: Write policy check.
-        if let Err(err) = self.check_write_policy(kind, visitor) {
-            self.record_audit(&stmt_audit_id, kind.word(), Decision::Deny, err.code(), 0);
-            return Err(err);
-        }
-
-        // Session settings (e.g. SET NAMES utf8mb4) are answered directly without hitting the database.
-        if kind == Kind::Session {
-            self.record_audit(&stmt_audit_id, kind.word(), Decision::Allow, "AZ_OK_SESSION", 0);
+        let _active = self.check_limits(&scope, visitor.address, self.now_ms())?;
+        let stmt = self.resolve(req, visitor)?;
+        *told = (stmt.id.clone(), stmt.kind.word());
+        self.check_write(stmt.kind, visitor)?;
+        if stmt.kind == Kind::Session {
+            // A setting of a driver: every statement runs on a session that is set already.
             return Ok((QueryResult::empty_ok(0, None), false));
         }
-
-        // Step 4: Result cache lookup for reads (scoped by visitor token digest).
-        let cache_key = if kind == Kind::Read {
-            let encoded_scope = scope.as_slice();
-            let arg_bufs: Vec<Vec<u8>> = exec_args.iter().map(BindValue::cache_bytes).collect();
-            let mut slices: Vec<&[u8]> = Vec::with_capacity(arg_bufs.len() + 1);
-            slices.push(encoded_scope);
-            for b in &arg_bufs {
-                slices.push(b.as_slice());
-            }
-            resultcache::key_of(&stmt_audit_id, &slices)
-        } else {
-            None
-        };
-        if let Some(key) = &cache_key {
+        // An answer that holds no value of the token is the same for every visitor.
+        let owner = if stmt.personal { scope.as_slice() } else { b"".as_slice() };
+        let key = (stmt.kind == Kind::Read).then(|| {
+            let values: Vec<Vec<u8>> = stmt.args.iter().map(BindValue::cache_bytes).collect();
+            let parts: Vec<&[u8]> = std::iter::once(owner).chain(values.iter().map(Vec::as_slice)).collect();
+            resultcache::key_of(&stmt.id, &parts)
+        }).flatten();
+        let mark = {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if let resultcache::Lookup::Hit(bytes) = cache.get(key, self.now_ms()) {
-                if let Ok(json_val) = serde_json::from_slice::<Json>(bytes) {
-                    if let Ok(result) = QueryResult::from_json(&json_val) {
-                        let rows = result.rows.len() as u64;
-                        self.record_audit(&stmt_audit_id, kind.word(), Decision::Allow, "AZ_OK_CACHE", rows);
-                        return Ok((result, true));
-                    }
+            if let Some(resultcache::Lookup::Hit(bytes)) = key.as_ref().map(|key| cache.get(key, self.now_ms())) {
+                if let Some(result) = serde_json::from_slice::<Json>(bytes).ok().and_then(|value| QueryResult::from_json(&value).ok()) {
+                    return Ok((result, true));
                 }
             }
+            if stmt.kind == Kind::Write {
+                cache.write(&stmt.tables);
+            }
+            cache.mark(&stmt.tables)
+        };
+        let _place = self.acquire_gate(if stmt.kind == Kind::Write { Lane::Write } else { Lane::Read })?;
+        let ctx = ExecCtx { kind: stmt.kind, handle: Some(&stmt.handle), scope: &scope, claims: &visitor.claims };
+        let result = self.backend.execute_in(&ctx, &stmt.sql, &stmt.args, self.config.row_cap);
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if stmt.kind == Kind::Write {
+            // Again after it ran, and also when it failed: a write that timed out may be done.
+            cache.write(&stmt.tables);
         }
-
-        // Step 5: Burst gate admission (write-first FIFO, 503 + Retry-After on overflow/deadline).
-        let lane = match kind {
-            Kind::Read | Kind::Session => Lane::Read,
-            Kind::Write => Lane::Write,
-        };
-        let _ticket = match self.acquire_gate(lane) {
-            Ok(t) => t,
-            Err(err) => {
-                self.record_audit(&stmt_audit_id, kind.word(), Decision::Busy, err.code(), 0);
-                return Err(err);
-            }
-        };
-
-        // Step 6: Execute against backend with structured parameterized args.
-        let mut result = match self.backend.execute(&exec_sql, &exec_args, self.config.row_cap) {
-            Ok(r) => r,
-            Err(err) => {
-                let dec = if matches!(err, RelayError::Busy { .. }) { Decision::Busy } else { Decision::Error };
-                self.record_audit(&stmt_audit_id, kind.word(), dec, err.code(), 0);
-                return Err(err);
-            }
-        };
-
-        // Step 7: Enforce row cap & strip secret columns.
+        let mut result = result?;
         result.apply_row_cap(self.config.row_cap);
         result.strip_secret_columns(&self.config.secret_columns);
-
-        // Step 8: Store reads in result cache or invalidate affected tables on write.
-        {
-            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            match kind {
-                Kind::Read => {
-                    if let Some(key) = &cache_key {
-                        if let Ok(bytes) = serde_json::to_vec(&result.to_json(false)) {
-                            cache.put(key, &bytes, &tables, self.now_ms());
-                        }
-                    }
-                }
-                Kind::Write => {
-                    cache.write(&tables);
-                }
-                Kind::Session => {}
-            }
+        if let (Some(key), Ok(bytes)) = (&key, serde_json::to_vec(&result.to_json(false))) {
+            cache.put_since(key, &bytes, &stmt.tables, mark, self.now_ms());
         }
-
-        // Step 9: Append hash-chained audit entry (using statement id/handle, never raw SQL).
-        let row_count = result.rows.len() as u64;
-        self.record_audit(&stmt_audit_id, kind.word(), Decision::Allow, "AZ_OK", row_count);
         Ok((result, false))
     }
 
-    fn resolve_statement(
-        &self,
-        req: &RelayRequest,
-        visitor: &VisitorClaims,
-    ) -> Result<(String, String, Vec<BindValue>, Kind, Tables), RelayError> {
-        let claims_fn = |name: &str| visitor.claim(name);
-        if let Some(handle) = &req.handle {
-            let marks = if req.args.is_empty() {
-                String::new()
-            } else {
-                vec!["?"; req.args.len()].join(", ")
-            };
-            let call_sql = format!("CALL az_{handle}({marks})");
-            let list = self.allowlist.read().unwrap_or_else(PoisonError::into_inner);
-            let approved = list.check_text(&call_sql, Dialect::default(), NormLimits::default(), &claims_fn).map_err(map_denied)?;
-            let mut exec_args = Vec::with_capacity(approved.args.len());
-            let mut client_iter = req.args.iter();
-            for (slot_idx, (rule, arg)) in approved.entry.rules.iter().zip(&approved.args).enumerate() {
-                match (rule, arg) {
-                    (crate::sqlgate::allowlist::Rule::Fixed(_), Arg::Value(v)) => {
-                        exec_args.push(BindValue::from_sqlgate_value(v));
-                    }
-                    (crate::sqlgate::allowlist::Rule::Set(_), Arg::Value(v)) => {
-                        // Consume the client slot and replace it with the token claim value.
-                        let _ = client_iter.next();
-                        exec_args.push(BindValue::from_sqlgate_value(v));
-                    }
-                    (_, Arg::FromExecute { check: None }) => {
-                        let client_val = client_iter
-                            .next()
-                            .ok_or_else(|| RelayError::BadRequest("missing argument for statement".to_string()))?;
-                        exec_args.push(client_val.clone());
-                    }
-                    (_, Arg::FromExecute { check: Some(expected) }) => {
-                        let client_val = client_iter
-                            .next()
-                            .ok_or_else(|| RelayError::BadRequest("missing bound argument for statement".to_string()))?;
-                        if !client_val.matches_sqlgate_value(expected) {
-                            return Err(RelayError::Denied {
-                                code: "AZ_DENIED_BIND",
-                                message: format!("argument at slot {} does not match visitor claim", slot_idx + 1),
-                            });
-                        }
-                        exec_args.push(client_val.clone());
-                    }
-                    (_, Arg::Value(v)) => exec_args.push(BindValue::from_sqlgate_value(v)),
-                    (_, Arg::List(vs)) => {
-                        for v in vs {
-                            exec_args.push(BindValue::from_sqlgate_value(v));
-                        }
-                    }
-                }
-            }
-            let tables = resultcache::tables_of(&approved.entry.template);
-            return Ok((
-                approved.entry.id.clone(),
-                approved.entry.template.clone(),
-                exec_args,
-                approved.entry.kind,
-                tables,
-            ));
+    /// The approved statement of a request, with the values of the request and of the token in their places.
+    fn resolve(&self, req: &RelayRequest, visitor: &VisitorClaims) -> Result<Resolved, RelayError> {
+        let unknown = || map_denied(Denied::UnknownHandle);
+        if self.offered.read().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|handles| !handles.contains(&req.handle)) {
+            return Err(unknown());
         }
-
-        let sql = req.sql.as_deref().ok_or_else(|| RelayError::BadRequest("missing sql".to_string()))?;
-        let norm = normalize(sql, Dialect::default(), NormLimits::default()).map_err(|r| RelayError::Denied {
-            code: r.code(),
-            message: r.to_string(),
-        })?;
-        // Always enforce classifier hard-deny rules (DROP, GRANT, INTO OUTFILE, system schemas, etc.).
-        if let classify::Outcome::Decided(dec) = self.classifier.lock().unwrap_or_else(PoisonError::into_inner).decide(Subject::Sql(sql)) {
-            if matches!(dec.source, classify::Source::Hard(_)) {
-                let code = match dec.source {
-                    classify::Source::Hard(c) => c,
-                    _ => "AZ_DENIED_HARD",
-                };
-                return Err(RelayError::Denied { code, message: dec.reason });
+        let marks = vec!["?"; req.args.len()].join(", ");
+        let list = self.allowlist.read().unwrap_or_else(PoisonError::into_inner);
+        let approved = list.check_text(&format!("CALL az_{}({marks})", req.handle), Dialect::default(), NormLimits::default(), &|name| visitor.claim(name)).map_err(map_denied)?;
+        let mut given = req.args.iter();
+        let missing = || RelayError::BadRequest("a value is missing for this statement".to_string());
+        let mut args = Vec::with_capacity(approved.args.len());
+        for (slot, (rule, arg)) in approved.entry.rules.iter().zip(&approved.args).enumerate() {
+            match (rule, arg) {
+                (Rule::Set(_), Arg::Value(value)) => {
+                    // The value of the token takes the place of what the client sent.
+                    given.next().ok_or_else(missing)?;
+                    args.push(BindValue::from_sqlgate_value(value));
+                }
+                (_, Arg::Value(value)) => args.push(BindValue::from_sqlgate_value(value)),
+                (_, Arg::FromExecute { check }) => {
+                    let value = given.next().ok_or_else(missing)?;
+                    if check.as_ref().is_some_and(|expected| !value.matches_sqlgate_value(expected)) {
+                        return Err(map_denied(Denied::Bind { slot }));
+                    }
+                    args.push(value.clone());
+                }
+                // A call carries no lists.
+                (_, Arg::List(_)) => return Err(map_denied(Denied::Shape)),
             }
         }
-        let check_res = {
-            let list = self.allowlist.read().unwrap_or_else(PoisonError::into_inner);
-            match list.check(&norm, &claims_fn) {
-                Ok(approved) => {
-                    let mut exec_args = Vec::with_capacity(approved.args.len());
-                    let mut client_iter = req.args.iter();
-                    for (slot_idx, (arg, slot)) in approved.args.iter().zip(&norm.slots).enumerate() {
-                        match arg {
-                            Arg::Value(v) => {
-                                // Consume a client arg when the template had a `?` placeholder replaced by Rule::Set.
-                                if matches!(slot, crate::sqlgate::normalize::Slot::Param) {
-                                    let _ = client_iter.next();
-                                }
-                                exec_args.push(BindValue::from_sqlgate_value(v));
-                            }
-                            Arg::List(vs) => {
-                                for v in vs {
-                                    exec_args.push(BindValue::from_sqlgate_value(v));
-                                }
-                            }
-                            Arg::FromExecute { check: None } => {
-                                let client_val = client_iter
-                                    .next()
-                                    .ok_or_else(|| RelayError::BadRequest("missing argument for statement".to_string()))?;
-                                exec_args.push(client_val.clone());
-                            }
-                            Arg::FromExecute { check: Some(expected) } => {
-                                let client_val = client_iter
-                                    .next()
-                                    .ok_or_else(|| RelayError::BadRequest("missing bound argument for statement".to_string()))?;
-                                if !client_val.matches_sqlgate_value(expected) {
-                                    return Err(RelayError::Denied {
-                                        code: "AZ_DENIED_BIND",
-                                        message: format!("argument at slot {} does not match visitor claim", slot_idx + 1),
-                                    });
-                                }
-                                exec_args.push(client_val.clone());
-                            }
-                        }
-                    }
-                    let tables = resultcache::tables_of(&approved.entry.template);
-                    Ok((
-                        approved.entry.id.clone(),
-                        approved.entry.template.clone(),
-                        exec_args,
-                        approved.entry.kind,
-                        tables,
-                    ))
-                }
-                Err(denied) => Err(denied),
-            }
-        };
-        match check_res {
-            Ok(ok) => Ok(ok),
-            Err(Denied::Unknown) if self.config.mode == RelayMode::Text && self.allow_unlisted_text => {
-                // Unmodified-app text mode: execute normalized template with bound values (never raw multi-statement).
-                let id = statement_id(&norm.template);
-                let kind = Kind::guess(&norm.template);
-                let mut exec_args = Vec::with_capacity(norm.slots.len());
-                let mut client_iter = req.args.iter();
-                for slot in &norm.slots {
-                    match slot {
-                        crate::sqlgate::normalize::Slot::One(v) => exec_args.push(BindValue::from_sqlgate_value(v)),
-                        crate::sqlgate::normalize::Slot::Param => {
-                            let val = client_iter
-                                .next()
-                                .ok_or_else(|| RelayError::BadRequest("missing argument for statement".to_string()))?;
-                            exec_args.push(val.clone());
-                        }
-                        crate::sqlgate::normalize::Slot::List(vs) => {
-                            for v in vs {
-                                exec_args.push(BindValue::from_sqlgate_value(v));
-                            }
-                        }
-                    }
-                }
-                let tables = resultcache::tables_of(&norm.template);
-                Ok((id, norm.template, exec_args, kind, tables))
-            }
-            Err(denied) => Err(map_denied(denied)),
-        }
+        Ok(Resolved {
+            id: approved.entry.id.clone(),
+            handle: approved.entry.handle.clone(),
+            sql: approved.entry.template.clone(),
+            args,
+            kind: approved.entry.kind,
+            tables: resultcache::tables_of(&approved.entry.template),
+            personal: approved.entry.rules.iter().any(|rule| matches!(rule, Rule::Set(_) | Rule::Check(_))),
+        })
     }
 
-    /// Handles an HTTP request for `/_azl/sql`.
+    /// Answers the body of a `POST /_azl/sql` of the visitor `visitor`, whose token the caller has verified.
     #[must_use]
-    pub fn handle_http(
-        &self,
-        method: &str,
-        path: &str,
-        _headers: &[(String, String)],
-        body: &[u8],
-        visitor: &VisitorClaims,
-    ) -> RelayHttpResponse {
-        let clean_path = path.split('?').next().unwrap_or(path);
-        if clean_path != "/_azl/sql" {
-            return RelayHttpResponse::json(404, &json!({ "error": "AZ_NOT_FOUND", "message": "not found" }), None);
-        }
-        if !method.eq_ignore_ascii_case("POST") {
-            return RelayHttpResponse::json(405, &json!({ "error": "AZ_METHOD_NOT_ALLOWED", "message": "use POST /_azl/sql" }), None);
-        }
-        let req = match RelayRequest::from_json_bytes(body) {
-            Ok(req) => req,
-            Err(err) => return RelayHttpResponse::from_error(&err),
-        };
-        match self.execute(&req, visitor) {
+    pub fn handle_http(&self, body: &[u8], visitor: &VisitorClaims) -> RelayHttpResponse {
+        let answer = RelayRequest::from_json_bytes(body)
+            .inspect_err(|error| {
+                let _ = self.note("-", "unknown", Decision::Deny, error.code(), 0);
+            })
+            .and_then(|req| self.execute(&req, visitor));
+        match answer {
             Ok((result, cached)) => RelayHttpResponse::json(200, &result.to_json(cached), None),
-            Err(err) => RelayHttpResponse::from_error(&err),
+            Err(error) => RelayHttpResponse::from_error(&error),
         }
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.flush_audit();
     }
 }
 
@@ -816,220 +745,6 @@ fn map_denied(denied: Denied) -> RelayError {
         Denied::NoClaim { claim } => format!("required visitor claim {claim} is missing"),
     };
     RelayError::Denied { code, message }
-}
-
-struct ActiveUnixCount(Arc<AtomicUsize>);
-
-impl Drop for ActiveUnixCount {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Runs the per-site relay Unix domain socket server until `stop` becomes true.
-///
-/// Accepts three unambiguous framings on each connection:
-/// 1. 4-byte big-endian length-prefixed JSON (`first_byte < 0x10`) -> responds with 4-byte BE length-prefixed JSON.
-/// 2. Newline-delimited JSON (`first_byte == b'{'`) -> responds with JSON + `\n`.
-/// 3. Minimal HTTP/1.1 (`POST /_azl/sql ...`) -> responds with HTTP/1.1 JSON response.
-///
-/// # Errors
-///
-/// Returns a readable sentence if another process already listens on `socket_path` or binding fails.
-pub fn serve_unix_socket(socket_path: &Path, relay: Arc<Relay>, stop: Arc<AtomicBool>) -> Result<(), String> {
-    if let Some(parent) = socket_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    if socket_path.exists() {
-        if UnixStream::connect(socket_path).is_ok() {
-            return Err(format!("{} is already in use by another relay", socket_path.display()));
-        }
-        fs::remove_file(socket_path).map_err(|e| format!("{}: cannot remove stale socket: {e}", socket_path.display()))?;
-    }
-    let listener = UnixListener::bind(socket_path).map_err(|e| format!("{}: {e}", socket_path.display()))?;
-    let _ = fs::set_permissions(socket_path, fs::Permissions::from_mode(0o660));
-    let _ = listener.set_nonblocking(true);
-
-    let active = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::SeqCst) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                if active.load(Ordering::SeqCst) >= MAX_UNIX_CONNS {
-                    drop(stream);
-                    continue;
-                }
-                active.fetch_add(1, Ordering::SeqCst);
-                let counter = ActiveUnixCount(Arc::clone(&active));
-                let relay_cloned = Arc::clone(&relay);
-                let _ = thread::Builder::new().name("azl-relay-conn".to_string()).spawn(move || {
-                    let _counter = counter;
-                    handle_unix_connection(stream, &relay_cloned);
-                });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-        }
-    }
-    let _ = fs::remove_file(socket_path);
-    Ok(())
-}
-
-fn handle_unix_connection(mut stream: UnixStream, relay: &Relay) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(SOCKET_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
-
-    let mut first = [0u8; 1];
-    if stream.read_exact(&mut first).is_err() {
-        return;
-    }
-    if first[0] < 0x10 {
-        // 4-byte BE length-prefixed JSON frame.
-        let mut rest_len = [0u8; 3];
-        if stream.read_exact(&mut rest_len).is_err() {
-            return;
-        }
-        let len = u32::from_be_bytes([first[0], rest_len[0], rest_len[1], rest_len[2]]) as usize;
-        if len == 0 || len > MAX_REQUEST_BYTES {
-            let err_bytes = serde_json::to_vec(&json!({ "error": "AZ_BAD_REQUEST", "message": "invalid frame size" })).unwrap_or_default();
-            let _ = write_len_prefixed(&mut stream, &err_bytes);
-            return;
-        }
-        let mut body = vec![0u8; len];
-        if stream.read_exact(&mut body).is_err() {
-            return;
-        }
-        let resp = dispatch_socket_json(relay, &body, &VisitorClaims::anonymous());
-        let _ = write_len_prefixed(&mut stream, &resp.body);
-    } else if first[0] == b'{' {
-        // Newline-delimited JSON.
-        let mut line = Vec::with_capacity(256);
-        line.push(b'{');
-        let Ok(cloned) = stream.try_clone() else { return };
-        let mut reader = BufReader::new(cloned);
-        // Read capped until newline or EOF.
-        let mut buf = Vec::new();
-        if reader.by_ref().take((MAX_REQUEST_BYTES) as u64).read_until(b'\n', &mut buf).is_err() {
-            return;
-        }
-        line.extend_from_slice(&buf);
-        let trimmed = trim_ascii(&line);
-        let resp = dispatch_socket_json(relay, trimmed, &VisitorClaims::anonymous());
-        let _ = stream.write_all(&resp.body);
-        let _ = stream.write_all(b"\n");
-        let _ = stream.flush();
-    } else {
-        // Minimal HTTP/1.1.
-        handle_unix_http(first[0], &mut stream, relay);
-    }
-}
-
-fn write_len_prefixed(stream: &mut UnixStream, bytes: &[u8]) -> std::io::Result<()> {
-    let len = (bytes.len() as u32).to_be_bytes();
-    stream.write_all(&len)?;
-    stream.write_all(bytes)?;
-    stream.flush()
-}
-
-fn trim_ascii(bytes: &[u8]) -> &[u8] {
-    let start = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(bytes.len());
-    let end = bytes.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(start, |i| i + 1);
-    &bytes[start..end]
-}
-
-fn dispatch_socket_json(relay: &Relay, body: &[u8], base_visitor: &VisitorClaims) -> RelayHttpResponse {
-    // Allow optional "token" string inside Unix socket JSON for per-visitor cache/rate scoping.
-    let mut visitor = base_visitor.clone();
-    if let Ok(Json::Object(map)) = serde_json::from_slice::<Json>(body) {
-        if let Some(Json::String(tok)) = map.get("token") {
-            visitor.token = tok.as_bytes().to_vec();
-        }
-    }
-    relay.handle_http("POST", "/_azl/sql", &[], body, &visitor)
-}
-
-fn handle_unix_http(first_byte: u8, stream: &mut UnixStream, relay: &Relay) {
-    let Ok(cloned) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(cloned);
-    let mut head = Vec::with_capacity(512);
-    head.push(first_byte);
-    let mut line = Vec::new();
-    let mut content_length = 0usize;
-    loop {
-        line.clear();
-        let Ok(n) = reader.by_ref().take(MAX_HEADER_BYTES as u64).read_until(b'\n', &mut line) else { return };
-        if n == 0 {
-            return;
-        }
-        head.extend_from_slice(&line);
-        if head.len() > MAX_HEADER_BYTES {
-            return;
-        }
-        if head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n") {
-            break;
-        }
-    }
-    let head_str = String::from_utf8_lossy(&head);
-    let mut lines = head_str.lines();
-    let Some(req_line) = lines.next() else { return };
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/");
-    let mut headers = Vec::new();
-    let mut visitor = VisitorClaims::anonymous();
-    for hline in lines {
-        if hline.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = hline.split_once(':') {
-            let key = k.trim();
-            let val = v.trim();
-            if key.eq_ignore_ascii_case("content-length") {
-                content_length = match val.parse::<usize>() {
-                    Ok(n) if n <= MAX_REQUEST_BYTES => n,
-                    _ => return,
-                };
-            } else if key.eq_ignore_ascii_case("x-azl-token") {
-                visitor.token = val.as_bytes().to_vec();
-            } else if key.eq_ignore_ascii_case("authorization") {
-                if let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")) {
-                    visitor.token = tok.trim().as_bytes().to_vec();
-                }
-            }
-            headers.push((key.to_string(), val.to_string()));
-        }
-    }
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 && reader.read_exact(&mut body).is_err() {
-        return;
-    }
-    let resp = relay.handle_http(method, path, &headers, &body, &visitor);
-    let reason = match resp.status {
-        200 => "OK",
-        400 => "Bad Request",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        429 => "Too Many Requests",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        _ => "Error",
-    };
-    let mut wire = format!("HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n", resp.status, resp.body.len());
-    for (k, v) in &resp.headers {
-        wire.push_str(&format!("{k}: {v}\r\n"));
-    }
-    wire.push_str("\r\n");
-    let _ = stream.write_all(wire.as_bytes());
-    let _ = stream.write_all(&resp.body);
-    let _ = stream.flush();
 }
 
 #[cfg(test)]

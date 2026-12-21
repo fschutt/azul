@@ -570,3 +570,16 @@ fn pin_records_update_pinned_list_clean_up_on_remove_and_enforce_budget() {
     assert_eq!((shrink.applied, shrink.refused), (0, 1), "{:?}", shrink.lines);
     assert!(shrink.lines[0].contains("record-apply"), "{:?}", shrink.lines);
 }
+
+#[test]
+fn a_pin_is_measured_against_the_memory_the_running_proxy_has() {
+    let bench = trusting();
+    make_versioned_site(&bench, "big.example.org", 600 * 1024);
+    let running = |mb: u64, now: u64| crate::status::MemoryStatus { checked: now, total_bytes: mb * 1024 * 1024, surge_headroom_bytes: 1024 * 1024 * (mb - 1), pin_budget_bytes: 1024 * 1024, ..Default::default() };
+    // The config file of the server says less than the defaults do: 1 MiB for pins, and a second site does not fit.
+    running(16, NOW).save(&bench.store).unwrap();
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[pin(&bench, 1, "big.example.org", true)]), NOW).unwrap().applied, 1);
+    make_versioned_site(&bench, "more.example.org", 600 * 1024);
+    let refused = apply(&bench.store, &bundle(&bench, &[pin(&bench, 1, "more.example.org", true)]), NOW).unwrap();
+    assert!(refused.refused == 1 && refused.lines[0].contains("memory-mb=16"), "{:?}", refused.lines);
+}

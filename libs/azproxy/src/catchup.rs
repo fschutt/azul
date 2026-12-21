@@ -285,6 +285,11 @@ impl CatchUp<'_> {
                     if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) {
                         continue;
                     }
+                    // A peer brings new versions of a site, never the first word on whose site it is.
+                    if !crate::status::load_publisher(&site).is_ok_and(|key| key.is_some()) {
+                        lines.push(format!("{host}: version {version} of {} is not taken: no publisher is pinned to this site yet", peer.name));
+                        continue;
+                    }
                     let file = Question { network: network.clone(), key: public.clone(), what: What::File { host: host.to_string(), version } };
                     let max = MOST_FILE_BYTES.min(self.limits.sdt.container_bytes);
                     let Some(bytes) = self.ask(address, peer.port, &file, &key.slot_secret, max, FILE_SECONDS) else {

@@ -39,6 +39,11 @@ fn encode_arg(arg: &BindValue) -> Result<Json, RelayError> {
             }
             Ok(json!({ "type": "float", "value": *f }))
         }
+        // SQLite has no number that holds it: a decimal that a double gives back unchanged is one, any other is text.
+        BindValue::Decimal(text) => Ok(match text.parse::<f64>().ok().filter(|value| value.is_finite() && value.to_string() == *text) {
+            Some(value) => json!({ "type": "float", "value": value }),
+            None => json!({ "type": "text", "value": text }),
+        }),
         BindValue::Text(text) => Ok(json!({ "type": "text", "value": text })),
         BindValue::Blob(bytes) => Ok(json!({ "type": "blob", "base64": base64_encode(bytes) })),
     }
@@ -108,7 +113,7 @@ fn parse_pipeline_response(body: &[u8], row_cap: usize) -> Result<QueryResult, R
         for col in cols {
             let name = col.get("name").and_then(Json::as_str).unwrap_or("").to_string();
             let sql_type = col.get("decltype").and_then(Json::as_str).unwrap_or("").to_string();
-            columns.push(Column { name, sql_type });
+            columns.push(Column { name, org_name: String::new(), sql_type });
         }
     }
     let mut rows = Vec::new();

@@ -14,7 +14,7 @@ use std::{
     net::{TcpStream, ToSocketAddrs},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azul_crypto::compat::sha256;
@@ -32,6 +32,15 @@ const MAX_PACKET_LEN: usize = 0x00FF_FFFF;
 const MAX_MESSAGE_LEN: usize = 32 * 1024 * 1024;
 /// Maximum AuthSwitchRequest rounds before aborting handshake.
 const MAX_AUTH_SWITCHES: usize = 3;
+/// The most columns of a result: the limit of the server itself.
+const MAX_COLUMNS: u64 = 4096;
+/// How much is read ahead at once.
+const AHEAD_BYTES: usize = 16 * 1024;
+/// The most bytes of one answer that is held in memory.
+const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
+pub(super) const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
 
 // Capability flags (MySQL protocol v10).
 const CLIENT_LONG_PASSWORD: u32 = 1 << 0;
@@ -137,6 +146,16 @@ impl WireStream {
         matches!(self, WireStream::Tls(_))
     }
 
+    fn set_read_timeout(&self, time: Duration) -> Result<(), RelayError> {
+        let time = Some(time.max(Duration::from_millis(1)));
+        match self {
+            WireStream::Plain(s) => s.set_read_timeout(time),
+            WireStream::Tls(s) => s.sock.set_read_timeout(time),
+            WireStream::Closed => Ok(()),
+        }
+        .map_err(map_io_err)
+    }
+
     fn into_plain(self) -> Result<TcpStream, RelayError> {
         match self {
             WireStream::Plain(tcp) => Ok(tcp),
@@ -154,6 +173,23 @@ fn map_io_err(err: io::Error) -> RelayError {
     }
 }
 
+/// Why the TLS handshake with the database failed, in a sentence that says what to do.
+fn tls_failure(host: &str, error: &io::Error) -> RelayError {
+    let text = error.to_string();
+    let why = if text.contains("UnknownIssuer") {
+        "its certificate is signed by an authority this server does not know: give the certificate of that authority (--ca FILE)"
+    } else if text.contains("NotValidForName") {
+        "its certificate is for another name than this host"
+    } else if text.contains("Expired") {
+        "its certificate has run out"
+    } else if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
+        "it does not answer the TLS handshake"
+    } else {
+        return RelayError::Tls(format!("no TLS with {host}: {}", sanitize_err_msg(&text)));
+    };
+    RelayError::Tls(format!("no TLS with {host}: {why}"))
+}
+
 fn sanitize_err_msg(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(160));
     for ch in raw.chars() {
@@ -166,10 +202,22 @@ fn sanitize_err_msg(raw: &str) -> String {
 }
 
 fn load_ca_certs(path: &Path) -> Result<RootCertStore, RelayError> {
-    let pem = fs::read(path).map_err(|e| RelayError::Tls(format!("cannot read CA file: {e}")))?;
+    read_roots(&fs::read(path).map_err(|e| RelayError::Tls(format!("cannot read CA file: {e}")))?)
+}
+
+/// Checks that `pem` holds the certificates of an authority.
+///
+/// # Errors
+///
+/// [`RelayError::Tls`] with what is wrong with it.
+pub fn check_ca(pem: &[u8]) -> Result<(), RelayError> {
+    read_roots(pem).map(|_| ())
+}
+
+fn read_roots(pem: &[u8]) -> Result<RootCertStore, RelayError> {
     let mut store = RootCertStore::empty();
     let mut loaded = 0usize;
-    for item in CertificateDer::pem_slice_iter(&pem) {
+    for item in CertificateDer::pem_slice_iter(pem) {
         let cert = item.map_err(|_| RelayError::Tls("invalid PEM certificate in CA file".to_string()))?;
         store.add(cert).map_err(|_| RelayError::Tls("rejected CA certificate".to_string()))?;
         loaded += 1;
@@ -194,7 +242,7 @@ fn load_system_roots() -> Result<RootCertStore, RelayError> {
 
 fn build_tls_config(tls: &TlsMode) -> Result<Arc<ClientConfig>, RelayError> {
     let roots = match tls {
-        TlsMode::Disabled => return Err(RelayError::Tls("TLS requested while disabled".to_string())),
+        TlsMode::Disabled | TlsMode::Plaintext => return Err(RelayError::Tls("TLS is off for this database".to_string())),
         TlsMode::VerifySystem => load_system_roots()?,
         TlsMode::VerifyCa(path) => load_ca_certs(path)?,
     };
@@ -304,21 +352,21 @@ fn auth_response_for(plugin: &str, password: &[u8], salt: &[u8]) -> Result<Vec<u
 }
 
 fn read_u16_le(data: &[u8], pos: &mut usize) -> Result<u16, RelayError> {
-    let end = pos.checked_add(2).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Backend("truncated MySQL u16".to_string()))?;
+    let end = pos.checked_add(2).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Protocol("truncated MySQL u16".to_string()))?;
     let val = u16::from_le_bytes([data[*pos], data[*pos + 1]]);
     *pos = end;
     Ok(val)
 }
 
 fn read_u32_le(data: &[u8], pos: &mut usize) -> Result<u32, RelayError> {
-    let end = pos.checked_add(4).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Backend("truncated MySQL u32".to_string()))?;
+    let end = pos.checked_add(4).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Protocol("truncated MySQL u32".to_string()))?;
     let val = u32::from_le_bytes([data[*pos], data[*pos + 1], data[*pos + 2], data[*pos + 3]]);
     *pos = end;
     Ok(val)
 }
 
 fn read_u64_le(data: &[u8], pos: &mut usize) -> Result<u64, RelayError> {
-    let end = pos.checked_add(8).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Backend("truncated MySQL u64".to_string()))?;
+    let end = pos.checked_add(8).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Protocol("truncated MySQL u64".to_string()))?;
     let val = u64::from_le_bytes([
         data[*pos],
         data[*pos + 1],
@@ -334,33 +382,33 @@ fn read_u64_le(data: &[u8], pos: &mut usize) -> Result<u64, RelayError> {
 }
 
 fn read_nul_bytes<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8], RelayError> {
-    let rest = data.get(*pos..).ok_or_else(|| RelayError::Backend("truncated MySQL string".to_string()))?;
-    let nul = rest.iter().position(|b| *b == 0).ok_or_else(|| RelayError::Backend("unterminated MySQL string".to_string()))?;
+    let rest = data.get(*pos..).ok_or_else(|| RelayError::Protocol("truncated MySQL string".to_string()))?;
+    let nul = rest.iter().position(|b| *b == 0).ok_or_else(|| RelayError::Protocol("unterminated MySQL string".to_string()))?;
     let slice = &rest[..nul];
     *pos += nul + 1;
     Ok(slice)
 }
 
 fn read_lenenc_int(data: &[u8], pos: &mut usize) -> Result<u64, RelayError> {
-    let first = *data.get(*pos).ok_or_else(|| RelayError::Backend("truncated MySQL length-encoded int".to_string()))?;
+    let first = *data.get(*pos).ok_or_else(|| RelayError::Protocol("truncated MySQL length-encoded int".to_string()))?;
     *pos += 1;
     match first {
         0..=0xFA => Ok(u64::from(first)),
         0xFC => read_u16_le(data, pos).map(u64::from),
         0xFD => {
-            let end = pos.checked_add(3).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Backend("truncated MySQL 3-byte int".to_string()))?;
+            let end = pos.checked_add(3).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Protocol("truncated MySQL 3-byte int".to_string()))?;
             let val = u32::from_le_bytes([data[*pos], data[*pos + 1], data[*pos + 2], 0]);
             *pos = end;
             Ok(u64::from(val))
         }
         0xFE => read_u64_le(data, pos),
-        _ => Err(RelayError::Backend("invalid MySQL length-encoded integer prefix".to_string())),
+        _ => Err(RelayError::Protocol("invalid MySQL length-encoded integer prefix".to_string())),
     }
 }
 
 fn read_lenenc_bytes<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8], RelayError> {
     let len = read_lenenc_int(data, pos)? as usize;
-    let end = pos.checked_add(len).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Backend("truncated MySQL length-encoded bytes".to_string()))?;
+    let end = pos.checked_add(len).filter(|e| *e <= data.len()).ok_or_else(|| RelayError::Protocol("truncated MySQL length-encoded bytes".to_string()))?;
     let slice = &data[*pos..end];
     *pos = end;
     Ok(slice)
@@ -389,6 +437,7 @@ fn write_lenenc_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 
 #[derive(Debug)]
 struct HandshakeV10 {
+    version: String,
     capabilities: u32,
     salt: Vec<u8>,
     plugin: String,
@@ -396,25 +445,25 @@ struct HandshakeV10 {
 
 fn parse_handshake_v10(pkt: &[u8]) -> Result<HandshakeV10, RelayError> {
     if pkt.is_empty() {
-        return Err(RelayError::Backend("empty MySQL handshake packet".to_string()));
+        return Err(RelayError::Protocol("empty MySQL handshake packet".to_string()));
     }
     if pkt[0] == 0xFF {
         return Err(parse_err_packet(pkt, true));
     }
     if pkt[0] != 10 {
-        return Err(RelayError::Backend("unsupported MySQL handshake protocol version".to_string()));
+        return Err(RelayError::Protocol("unsupported MySQL handshake protocol version".to_string()));
     }
     let mut pos = 1;
-    let _server_version = read_nul_bytes(pkt, &mut pos)?;
+    let version = String::from_utf8_lossy(read_nul_bytes(pkt, &mut pos)?).chars().filter(|c| !c.is_control()).take(64).collect();
     let _conn_id = read_u32_le(pkt, &mut pos)?;
     if pos + 8 > pkt.len() {
-        return Err(RelayError::Backend("truncated MySQL handshake salt part 1".to_string()));
+        return Err(RelayError::Protocol("truncated MySQL handshake salt part 1".to_string()));
     }
     let mut salt = pkt[pos..pos + 8].to_vec();
     pos += 8;
     // filler
     if pos >= pkt.len() {
-        return Err(RelayError::Backend("truncated MySQL handshake filler".to_string()));
+        return Err(RelayError::Protocol("truncated MySQL handshake filler".to_string()));
     }
     pos += 1;
     let cap_low = u32::from(read_u16_le(pkt, &mut pos)?);
@@ -423,7 +472,7 @@ fn parse_handshake_v10(pkt: &[u8]) -> Result<HandshakeV10, RelayError> {
     if pos < pkt.len() {
         // charset (1), status_flags (2), cap_high (2), auth_plugin_data_len (1), reserved (10)
         if pos + 16 > pkt.len() {
-            return Err(RelayError::Backend("truncated MySQL handshake capabilities".to_string()));
+            return Err(RelayError::Protocol("truncated MySQL handshake capabilities".to_string()));
         }
         pos += 1 + 2;
         let cap_high = u32::from(read_u16_le(pkt, &mut pos)?);
@@ -434,7 +483,7 @@ fn parse_handshake_v10(pkt: &[u8]) -> Result<HandshakeV10, RelayError> {
     if (capabilities & CLIENT_SECURE_CONNECTION) != 0 {
         let take = auth_data_len.saturating_sub(8).max(13);
         if pos + take > pkt.len() {
-            return Err(RelayError::Backend("truncated MySQL handshake salt part 2".to_string()));
+            return Err(RelayError::Protocol("truncated MySQL handshake salt part 2".to_string()));
         }
         let part2 = &pkt[pos..pos + take];
         pos += take;
@@ -455,19 +504,22 @@ fn parse_handshake_v10(pkt: &[u8]) -> Result<HandshakeV10, RelayError> {
     } else {
         "mysql_native_password".to_string()
     };
-    Ok(HandshakeV10 { capabilities, salt, plugin })
+    Ok(HandshakeV10 { version, capabilities, salt, plugin })
 }
 
 fn parse_err_packet(pkt: &[u8], protocol_41: bool) -> RelayError {
     if pkt.len() < 3 {
-        return RelayError::Backend("MySQL error packet".to_string());
+        return RelayError::Protocol("a MySQL error packet that is cut".to_string());
     }
     let code = u16::from_le_bytes([pkt[1], pkt[2]]);
     let msg_start = if protocol_41 && pkt.len() >= 9 && pkt[3] == b'#' { 9 } else { 3 };
     let raw_msg = String::from_utf8_lossy(pkt.get(msg_start..).unwrap_or(&[]));
     let msg = sanitize_err_msg(&raw_msg);
     if matches!(code, 1044 | 1045 | 1698 | 1251) {
-        RelayError::Auth(format!("MySQL authentication failed (code {code})"))
+        RelayError::Auth(match code {
+            1044 => "the user of the database has no right to this database (MySQL error 1044)".to_string(),
+            _ => format!("the database refuses the user or the password (MySQL error {code})"),
+        })
     } else if msg.is_empty() {
         RelayError::Backend(format!("MySQL error {code}"))
     } else {
@@ -475,16 +527,29 @@ fn parse_err_packet(pkt: &[u8], protocol_41: bool) -> RelayError {
     }
 }
 
-fn parse_ok_packet(pkt: &[u8]) -> Result<(u64, Option<u64>), RelayError> {
+/// The rows a statement changed, the id it made, and the status flags of the server.
+fn parse_ok_packet(pkt: &[u8]) -> Result<(u64, Option<u64>, u16), RelayError> {
     let mut pos = 1;
     let affected = read_lenenc_int(pkt, &mut pos)?;
     let last_insert = read_lenenc_int(pkt, &mut pos)?;
-    Ok((affected, (last_insert > 0).then_some(last_insert)))
+    let status = read_u16_le(pkt, &mut pos)?;
+    Ok((affected, (last_insert > 0).then_some(last_insert), status))
+}
+
+/// The status flags of the packet that ends the rows: an EOF packet, or an OK packet that starts with 0xFE.
+fn end_status(pkt: &[u8], deprecate_eof: bool) -> Result<u16, RelayError> {
+    if deprecate_eof && pkt.len() >= 7 {
+        return parse_ok_packet(pkt).map(|(_, _, status)| status);
+    }
+    let mut pos = 3;
+    read_u16_le(pkt, &mut pos)
 }
 
 #[derive(Clone, Debug)]
 struct ColumnDef {
     name: String,
+    /// The name of the column in its table; empty for an expression.
+    org_name: String,
     col_type: u8,
     flags: u16,
 }
@@ -524,19 +589,20 @@ fn parse_column_def(pkt: &[u8]) -> Result<ColumnDef, RelayError> {
     let _table = read_lenenc_bytes(pkt, &mut pos)?;
     let _org_table = read_lenenc_bytes(pkt, &mut pos)?;
     let name_bytes = read_lenenc_bytes(pkt, &mut pos)?;
-    let _org_name = read_lenenc_bytes(pkt, &mut pos)?;
+    let org_name = read_lenenc_bytes(pkt, &mut pos)?;
     let _fixed_len = read_lenenc_int(pkt, &mut pos)?;
     let _charset = read_u16_le(pkt, &mut pos)?;
     let _col_len = read_u32_le(pkt, &mut pos)?;
-    let col_type = *pkt.get(pos).ok_or_else(|| RelayError::Backend("truncated MySQL column type".to_string()))?;
+    let col_type = *pkt.get(pos).ok_or_else(|| RelayError::Protocol("truncated MySQL column type".to_string()))?;
     pos += 1;
     let flags = read_u16_le(pkt, &mut pos)?;
-    Ok(ColumnDef { name: String::from_utf8_lossy(name_bytes).to_string(), col_type, flags })
+    Ok(ColumnDef { name: String::from_utf8_lossy(name_bytes).to_string(), org_name: String::from_utf8_lossy(org_name).to_string(), col_type, flags })
 }
 
 fn is_eof_packet(pkt: &[u8], deprecate_eof: bool) -> bool {
     if deprecate_eof {
-        pkt.first() == Some(&0xFE)
+        // A row whose first cell is 16 MiB or more starts with 0xFE too: it is never shorter than a whole packet.
+        pkt.first() == Some(&0xFE) && pkt.len() < MAX_PACKET_LEN
     } else {
         pkt.first() == Some(&0xFE) && pkt.len() < 9
     }
@@ -578,7 +644,7 @@ fn decode_binary_cell(col: &ColumnDef, pkt: &[u8], pos: &mut usize) -> Result<Bi
     match col.col_type {
         MYSQL_TYPE_NULL => Ok(BindValue::Null),
         MYSQL_TYPE_TINY => {
-            let b = *pkt.get(*pos).ok_or_else(|| RelayError::Backend("truncated TINYINT".to_string()))?;
+            let b = *pkt.get(*pos).ok_or_else(|| RelayError::Protocol("truncated TINYINT".to_string()))?;
             *pos += 1;
             Ok(BindValue::Int(if unsigned { i64::from(b) } else { i64::from(b as i8) }))
         }
@@ -607,16 +673,18 @@ fn decode_binary_cell(col: &ColumnDef, pkt: &[u8], pos: &mut usize) -> Result<Bi
             Ok(BindValue::Float(f64::from_bits(bits)))
         }
         MYSQL_TYPE_DATE | MYSQL_TYPE_DATETIME | MYSQL_TYPE_TIMESTAMP => {
-            let len = *pkt.get(*pos).ok_or_else(|| RelayError::Backend("truncated DATE/DATETIME".to_string()))? as usize;
+            let len = *pkt.get(*pos).ok_or_else(|| RelayError::Protocol("truncated DATE/DATETIME".to_string()))? as usize;
             *pos += 1;
             if *pos + len > pkt.len() {
-                return Err(RelayError::Backend("truncated DATE/DATETIME payload".to_string()));
+                return Err(RelayError::Protocol("truncated DATE/DATETIME payload".to_string()));
             }
             let d = &pkt[*pos..*pos + len];
             *pos += len;
+            let midnight = if col.col_type == MYSQL_TYPE_DATE { "" } else { " 00:00:00" };
             let text = match len {
-                0 => "0000-00-00".to_string(),
-                4 => format!("{:04}-{:02}-{:02}", u16::from_le_bytes([d[0], d[1]]), d[2], d[3]),
+                // The binary protocol leaves out a time of midnight, and everything of the zero date.
+                0 => format!("0000-00-00{midnight}"),
+                4 => format!("{:04}-{:02}-{:02}{midnight}", u16::from_le_bytes([d[0], d[1]]), d[2], d[3]),
                 7 => format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", u16::from_le_bytes([d[0], d[1]]), d[2], d[3], d[4], d[5], d[6]),
                 11 => format!(
                     "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
@@ -628,15 +696,15 @@ fn decode_binary_cell(col: &ColumnDef, pkt: &[u8], pos: &mut usize) -> Result<Bi
                     d[6],
                     u32::from_le_bytes([d[7], d[8], d[9], d[10]])
                 ),
-                _ => return Err(RelayError::Backend("unexpected DATE/DATETIME length".to_string())),
+                _ => return Err(RelayError::Protocol("unexpected DATE/DATETIME length".to_string())),
             };
             Ok(BindValue::Text(text))
         }
         MYSQL_TYPE_TIME => {
-            let len = *pkt.get(*pos).ok_or_else(|| RelayError::Backend("truncated TIME".to_string()))? as usize;
+            let len = *pkt.get(*pos).ok_or_else(|| RelayError::Protocol("truncated TIME".to_string()))? as usize;
             *pos += 1;
             if *pos + len > pkt.len() {
-                return Err(RelayError::Backend("truncated TIME payload".to_string()));
+                return Err(RelayError::Protocol("truncated TIME payload".to_string()));
             }
             let d = &pkt[*pos..*pos + len];
             *pos += len;
@@ -655,7 +723,7 @@ fn decode_binary_cell(col: &ColumnDef, pkt: &[u8], pos: &mut usize) -> Result<Bi
                     let micros = u32::from_le_bytes([d[8], d[9], d[10], d[11]]);
                     format!("{sign}{hours:02}:{:02}:{:02}.{micros:06}", d[6], d[7])
                 }
-                _ => return Err(RelayError::Backend("unexpected TIME length".to_string())),
+                _ => return Err(RelayError::Protocol("unexpected TIME length".to_string())),
             };
             Ok(BindValue::Text(text))
         }
@@ -669,25 +737,111 @@ fn decode_binary_cell(col: &ColumnDef, pkt: &[u8], pos: &mut usize) -> Result<Bi
     }
 }
 
-struct MySqlConn {
+/// What a connection tells the server at its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Login {
+    /// The capabilities on top of the ones every connection has.
+    pub flags: u32,
+    /// The collation of the session.
+    pub charset: u8,
+    /// Whether the server may end rows with an OK packet (CLIENT_DEPRECATE_EOF).
+    pub deprecate_eof: bool,
+}
+
+/// The login of the connections of [`MySqlBackend`].
+static OWN_LOGIN: Login = Login { flags: CLIENT_FOUND_ROWS, charset: CHARSET_UTF8MB4, deprecate_eof: true };
+
+/// Where the database is and how a connection to it is made. One for all connections of a site: the authorities are read once, and TLS
+/// sessions are resumed.
+pub struct Dialer {
+    host: String,
+    port: u16,
+    user: String,
+    password: Zeroizing<String>,
+    database: Option<String>,
+    tls: Option<Arc<ClientConfig>>,
+    timeout: Duration,
+}
+
+impl std::fmt::Debug for Dialer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dialer").field("host", &self.host).field("port", &self.port).field("tls", &self.tls.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl Dialer {
+    /// # Errors
+    ///
+    /// [`RelayError::Tls`] when the authorities cannot be read, [`RelayError::BadConfig`] for a connection without TLS to another
+    /// machine that nobody chose ([`TlsMode::Plaintext`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(host: &str, port: u16, user: &str, password: Zeroizing<String>, database: Option<&str>, tls: &TlsMode, timeout: Duration) -> Result<Dialer, RelayError> {
+        let tls = match tls {
+            TlsMode::Disabled if !super::backend::is_loopback_host(host) => {
+                return Err(RelayError::BadConfig("TLS is off and the database is on another machine: set tls to verify-system, or to plaintext if the password and every row may cross the network unprotected".to_string()));
+            }
+            TlsMode::Disabled | TlsMode::Plaintext => None,
+            mode => Some(build_tls_config(mode)?),
+        };
+        Ok(Dialer { host: host.to_string(), port, user: user.to_string(), password, database: database.map(str::to_string), tls, timeout })
+    }
+
+    /// The dialer of a configuration.
+    ///
+    /// # Errors
+    ///
+    /// As [`Dialer::new`], and for a configuration of another engine.
+    pub fn of(config: &super::backend::BackendConfig) -> Result<Dialer, RelayError> {
+        match config {
+            super::backend::BackendConfig::MySql { host, port, user, password, database, tls, timeout } => Dialer::new(host, *port, user, password.clone(), database.as_deref(), tls, *timeout),
+            _ => Err(RelayError::BadConfig("this database does not speak the MySQL protocol".to_string())),
+        }
+    }
+
+    /// The name of the database.
+    #[must_use]
+    pub fn database(&self) -> Option<&str> {
+        self.database.as_deref()
+    }
+
+    pub(super) fn dial(&self, login: Login) -> Result<MySqlConn, RelayError> {
+        MySqlConn::connect(self, login)
+    }
+}
+
+pub(super) struct MySqlConn {
     stream: WireStream,
+    /// Bytes that were read and not used yet.
+    ahead: Vec<u8>,
+    ahead_at: usize,
+    /// The number the next packet from the server has to have.
+    next_seq: u8,
     deprecate_eof: bool,
+    /// What the server calls itself.
+    version: String,
+    timeout: Duration,
+    /// When the answer that is read now has to be there, and how many bytes it may still have.
+    deadline: Instant,
+    budget: usize,
+    /// An answer was begun and not read to its end, or the server holds something open (a transaction): the connection is not used again.
+    dirty: bool,
     closed: bool,
 }
 
 impl MySqlConn {
-    fn write_packet(&mut self, mut seq: u8, payload: &[u8]) -> Result<u8, RelayError> {
+    pub(super) fn write_packet(&mut self, mut seq: u8, payload: &[u8]) -> Result<u8, RelayError> {
+        // The header and the start of the payload leave in one write, so a small command is one segment.
         let mut offset = 0;
         loop {
             let chunk_len = (payload.len() - offset).min(MAX_PACKET_LEN);
-            let mut header = [0u8; 4];
-            header[0] = (chunk_len & 0xFF) as u8;
-            header[1] = ((chunk_len >> 8) & 0xFF) as u8;
-            header[2] = ((chunk_len >> 16) & 0xFF) as u8;
-            header[3] = seq;
-            self.stream.write_all(&header).map_err(map_io_err)?;
-            if chunk_len > 0 {
-                self.stream.write_all(&payload[offset..offset + chunk_len]).map_err(map_io_err)?;
+            let size = u32::try_from(chunk_len).unwrap_or(0).to_le_bytes();
+            let first = chunk_len.min(16 * 1024);
+            let mut head = Vec::with_capacity(4 + first);
+            head.extend_from_slice(&[size[0], size[1], size[2], seq]);
+            head.extend_from_slice(&payload[offset..offset + first]);
+            self.stream.write_all(&head).map_err(map_io_err)?;
+            if chunk_len > first {
+                self.stream.write_all(&payload[offset + first..offset + chunk_len]).map_err(map_io_err)?;
             }
             seq = seq.wrapping_add(1);
             offset += chunk_len;
@@ -696,113 +850,199 @@ impl MySqlConn {
             }
         }
         self.stream.flush().map_err(map_io_err)?;
+        self.next_seq = seq;
         Ok(seq)
     }
 
-    fn read_packet(&mut self) -> Result<(u8, Vec<u8>), RelayError> {
+    /// Reads into `buf` until it is full, by the deadline of the answer and within its bytes.
+    pub(super) fn read_full(&mut self, buf: &mut [u8]) -> Result<(), RelayError> {
+        self.budget = self.budget.checked_sub(buf.len()).ok_or_else(|| RelayError::Protocol("the answer of the database is over the cap of its bytes".to_string()))?;
+        let mut done = 0;
+        while done < buf.len() {
+            if self.ahead_at < self.ahead.len() {
+                let take = (self.ahead.len() - self.ahead_at).min(buf.len() - done);
+                buf[done..done + take].copy_from_slice(&self.ahead[self.ahead_at..self.ahead_at + take]);
+                self.ahead_at += take;
+                done += take;
+                continue;
+            }
+            let left = self.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| RelayError::Timeout("the database did not answer in time".to_string()))?;
+            self.stream.set_read_timeout(left)?;
+            let rest = buf.len() - done;
+            let read = if rest >= AHEAD_BYTES {
+                let read = self.stream.read(&mut buf[done..]);
+                if let Ok(count) = &read {
+                    done += *count;
+                }
+                read
+            } else {
+                self.ahead.resize(AHEAD_BYTES, 0);
+                self.ahead_at = 0;
+                let read = self.stream.read(&mut self.ahead);
+                self.ahead.truncate(read.as_ref().map_or(0, |count| *count));
+                read
+            };
+            match read {
+                Ok(0) => return Err(RelayError::Io("the database closed the connection".to_string())),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(map_io_err(error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The length and the number of the next packet; a number that is not the next one is a failure.
+    pub(super) fn read_header(&mut self) -> Result<(usize, u8), RelayError> {
+        let mut header = [0u8; 4];
+        self.read_full(&mut header)?;
+        if header[3] != self.next_seq {
+            return Err(RelayError::Protocol("a packet of the database is out of order".to_string()));
+        }
+        self.next_seq = self.next_seq.wrapping_add(1);
+        Ok((usize::from(header[0]) | (usize::from(header[1]) << 8) | (usize::from(header[2]) << 16), header[3]))
+    }
+
+    pub(super) fn read_packet(&mut self) -> Result<(u8, Vec<u8>), RelayError> {
         let mut out = Vec::new();
-        let mut last_seq;
         loop {
-            let mut header = [0u8; 4];
-            self.stream.read_exact(&mut header).map_err(map_io_err)?;
-            let len = usize::from(header[0]) | (usize::from(header[1]) << 8) | (usize::from(header[2]) << 16);
-            last_seq = header[3];
+            let (len, seq) = self.read_header()?;
             if out.len().saturating_add(len) > MAX_MESSAGE_LEN {
-                return Err(RelayError::Backend("MySQL response exceeds maximum message cap".to_string()));
+                return Err(RelayError::Protocol("MySQL response exceeds maximum message cap".to_string()));
             }
             let start = out.len();
             out.resize(start + len, 0);
-            if len > 0 {
-                self.stream.read_exact(&mut out[start..start + len]).map_err(map_io_err)?;
-            }
+            let mut part = std::mem::take(&mut out);
+            self.read_full(&mut part[start..])?;
+            out = part;
             if len < MAX_PACKET_LEN {
-                break;
+                return Ok((seq, out));
             }
         }
-        Ok((last_seq, out))
     }
 
-    fn connect(
-        host: &str,
-        port: u16,
-        user: &str,
-        password: &Zeroizing<String>,
-        database: Option<&str>,
-        tls: &TlsMode,
-        timeout: Duration,
-    ) -> Result<MySqlConn, RelayError> {
-        let addr = (host, port)
-            .to_socket_addrs()
-            .map_err(|_| RelayError::Io("cannot resolve MySQL host".to_string()))?
-            .next()
-            .ok_or_else(|| RelayError::Io("MySQL host resolved to no addresses".to_string()))?;
-        let tcp = TcpStream::connect_timeout(&addr, timeout).map_err(map_io_err)?;
-        let _ = tcp.set_read_timeout(Some(timeout));
-        let _ = tcp.set_write_timeout(Some(timeout));
-        let _ = tcp.set_nodelay(true);
+    /// Starts the time and the bytes of one answer; the connection counts as unusable until the answer was read to its end.
+    pub(super) fn begin(&mut self, time: Duration, bytes: usize) {
+        self.deadline = Instant::now() + time;
+        self.budget = bytes;
+        self.dirty = true;
+    }
 
-        let mut conn = MySqlConn { stream: WireStream::Plain(tcp), deprecate_eof: false, closed: false };
-        let (srv_seq, hs_pkt) = conn.read_packet()?;
-        let hs = parse_handshake_v10(&hs_pkt)?;
-        let mut next_seq = srv_seq.wrapping_add(1);
-
-        let mut client_caps = CLIENT_LONG_PASSWORD
-            | CLIENT_FOUND_ROWS
-            | CLIENT_LONG_FLAG
-            | CLIENT_PROTOCOL_41
-            | CLIENT_TRANSACTIONS
-            | CLIENT_SECURE_CONNECTION
-            | CLIENT_MULTI_RESULTS
-            | CLIENT_PLUGIN_AUTH;
-        if database.is_some() {
-            client_caps |= CLIENT_CONNECT_WITH_DB;
+    /// The answer was read to its end, and the server said `status`. A further result that nobody reads, or a transaction that is still
+    /// open, leaves the connection unusable.
+    fn end(&mut self, status: u16) -> Result<(), RelayError> {
+        if status & SERVER_MORE_RESULTS_EXISTS != 0 {
+            return Err(RelayError::Protocol("the statement gives more than one result".to_string()));
         }
-        if (hs.capabilities & CLIENT_DEPRECATE_EOF) != 0 {
-            client_caps |= CLIENT_DEPRECATE_EOF;
+        self.dirty = status & SERVER_STATUS_IN_TRANS != 0;
+        Ok(())
+    }
+
+    pub(super) fn clean(&mut self) {
+        self.dirty = false;
+    }
+
+    pub(super) fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub(super) fn is_mariadb(&self) -> bool {
+        self.version.contains("MariaDB")
+    }
+
+    fn tcp(dialer: &Dialer) -> Result<TcpStream, RelayError> {
+        let addresses = (dialer.host.as_str(), dialer.port).to_socket_addrs().map_err(|_| RelayError::Io(format!("the name {} is not found", dialer.host)))?;
+        // `localhost` is ::1 first on many machines and the server listens on 127.0.0.1: every address is tried.
+        let mut last = RelayError::Io(format!("the name {} has no address", dialer.host));
+        for address in addresses.take(8) {
+            match TcpStream::connect_timeout(&address, dialer.timeout) {
+                Ok(tcp) => return Ok(tcp),
+                Err(error) => {
+                    last = match error.kind() {
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => RelayError::Timeout(format!("{address} does not answer (a firewall, or the host does not take connections from outside)")),
+                        io::ErrorKind::ConnectionRefused => RelayError::Io(format!("nothing listens on {address}")),
+                        _ => RelayError::Io(format!("{address}: {error}")),
+                    }
+                }
+            }
+        }
+        Err(last)
+    }
+
+    fn connect(dialer: &Dialer, login: Login) -> Result<MySqlConn, RelayError> {
+        let tcp = MySqlConn::tcp(dialer)?;
+        let _ = tcp.set_write_timeout(Some(dialer.timeout));
+        let _ = tcp.set_nodelay(true);
+        let mut conn = MySqlConn {
+            stream: WireStream::Plain(tcp),
+            ahead: Vec::new(),
+            ahead_at: 0,
+            next_seq: 0,
+            deprecate_eof: false,
+            version: String::new(),
+            timeout: dialer.timeout,
+            deadline: Instant::now(),
+            budget: 0,
+            dirty: true,
+            closed: false,
+        };
+        conn.begin(dialer.timeout, MAX_MESSAGE_LEN);
+        let (_, hs_pkt) = conn.read_packet()?;
+        let hs = parse_handshake_v10(&hs_pkt)?;
+        conn.version = hs.version;
+        let mut caps = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_MULTI_RESULTS | CLIENT_PLUGIN_AUTH | login.flags;
+        if dialer.database.is_some() {
+            caps |= CLIENT_CONNECT_WITH_DB;
+        }
+        if login.deprecate_eof && (hs.capabilities & CLIENT_DEPRECATE_EOF) != 0 {
+            caps |= CLIENT_DEPRECATE_EOF;
             conn.deprecate_eof = true;
         }
-
-        if !matches!(tls, TlsMode::Disabled) {
+        let mut next_seq = conn.next_seq;
+        let start = |caps: u32| {
+            let mut head = Vec::with_capacity(128);
+            head.extend_from_slice(&caps.to_le_bytes());
+            head.extend_from_slice(&(MAX_PACKET_LEN as u32).to_le_bytes());
+            head.push(login.charset);
+            head.extend_from_slice(&[0u8; 23]);
+            head
+        };
+        if let Some(tls) = &dialer.tls {
             if (hs.capabilities & CLIENT_SSL) == 0 {
-                return Err(RelayError::Tls("MySQL server does not advertise TLS support".to_string()));
+                return Err(RelayError::Tls("the database offers no TLS: it has to be switched on there, or the connection is set to plaintext on purpose".to_string()));
             }
-            client_caps |= CLIENT_SSL;
-            let mut ssl_req = Vec::with_capacity(32);
-            ssl_req.extend_from_slice(&client_caps.to_le_bytes());
-            ssl_req.extend_from_slice(&(MAX_PACKET_LEN as u32).to_le_bytes());
-            ssl_req.push(CHARSET_UTF8MB4);
-            ssl_req.extend_from_slice(&[0u8; 23]);
-            next_seq = conn.write_packet(next_seq, &ssl_req)?;
-
-            let tls_cfg = build_tls_config(tls)?;
-            let server_name = ServerName::try_from(host.to_string()).map_err(|_| RelayError::Tls("invalid MySQL TLS server name".to_string()))?;
-            let client_conn = ClientConnection::new(tls_cfg, server_name).map_err(|e| RelayError::Tls(format!("TLS client init failed: {e}")))?;
-            let raw_tcp = std::mem::replace(&mut conn.stream, WireStream::Closed).into_plain()?;
-            let mut tls_stream = StreamOwned::new(client_conn, raw_tcp);
-            tls_stream.flush().map_err(|e| RelayError::Tls(format!("TLS handshake failed: {e}")))?;
-            conn.stream = WireStream::Tls(Box::new(tls_stream));
+            caps |= CLIENT_SSL;
+            next_seq = conn.write_packet(next_seq, &start(caps))?;
+            // Nothing that came before the handshake may count as sent under TLS.
+            if conn.ahead_at < conn.ahead.len() {
+                return Err(RelayError::Protocol("the database sent bytes before the TLS handshake".to_string()));
+            }
+            let server_name = ServerName::try_from(dialer.host.clone()).map_err(|_| RelayError::Tls("the host is no name a certificate can have".to_string()))?;
+            let client = ClientConnection::new(Arc::clone(tls), server_name).map_err(|e| RelayError::Tls(format!("TLS client init failed: {e}")))?;
+            let tcp = std::mem::replace(&mut conn.stream, WireStream::Closed).into_plain()?;
+            let _ = tcp.set_read_timeout(Some(dialer.timeout));
+            let mut stream = StreamOwned::new(client, tcp);
+            while stream.conn.is_handshaking() {
+                stream.conn.complete_io(&mut stream.sock).map_err(|error| tls_failure(&dialer.host, &error))?;
+            }
+            conn.stream = WireStream::Tls(Box::new(stream));
         }
-
-        let auth_plugin = if hs.plugin.is_empty() { "mysql_native_password".to_string() } else { hs.plugin };
-        let auth_data = auth_response_for(&auth_plugin, password.as_bytes(), &hs.salt)?;
-
-        let mut resp = Vec::with_capacity(128);
-        resp.extend_from_slice(&client_caps.to_le_bytes());
-        resp.extend_from_slice(&(MAX_PACKET_LEN as u32).to_le_bytes());
-        resp.push(CHARSET_UTF8MB4);
-        resp.extend_from_slice(&[0u8; 23]);
-        resp.extend_from_slice(user.as_bytes());
+        let plugin = if hs.plugin.is_empty() { "mysql_native_password".to_string() } else { hs.plugin };
+        // A plugin that this client does not know is answered with an empty reply: the server then names the one of the user.
+        let auth = auth_response_for(&plugin, dialer.password.as_bytes(), &hs.salt).unwrap_or_default();
+        let mut resp = start(caps);
+        resp.extend_from_slice(dialer.user.as_bytes());
         resp.push(0);
-        write_lenenc_bytes(&mut resp, &auth_data);
-        if let Some(db) = database {
+        write_lenenc_bytes(&mut resp, &auth);
+        if let Some(db) = &dialer.database {
             resp.extend_from_slice(db.as_bytes());
             resp.push(0);
         }
-        resp.extend_from_slice(auth_plugin.as_bytes());
+        resp.extend_from_slice(plugin.as_bytes());
         resp.push(0);
         let _ = conn.write_packet(next_seq, &resp)?;
-
-        conn.finish_auth(&auth_plugin, password.as_bytes())?;
+        conn.finish_auth(&plugin, dialer.password.as_bytes())?;
+        conn.dirty = false;
         Ok(conn)
     }
 
@@ -852,13 +1092,27 @@ impl MySqlConn {
     }
 
     fn ping(&mut self) -> Result<(), RelayError> {
+        self.begin(self.timeout, MAX_PACKET_LEN);
         let _ = self.write_packet(0, &[COM_PING])?;
         let (_, pkt) = self.read_packet()?;
         match pkt.first().copied() {
-            Some(0x00) => Ok(()),
+            Some(0x00) => {
+                let (_, _, status) = parse_ok_packet(&pkt)?;
+                self.end(status)
+            }
             Some(0xFF) => Err(parse_err_packet(&pkt, true)),
-            _ => Err(RelayError::Backend("unexpected MySQL ping response".to_string())),
+            _ => Err(RelayError::Protocol("unexpected MySQL ping response".to_string())),
         }
+    }
+
+    /// A count of columns that a result can have.
+    fn columns_of(pkt: &[u8]) -> Result<usize, RelayError> {
+        let mut pos = 0;
+        let count = read_lenenc_int(pkt, &mut pos)?;
+        if count == 0 || count > MAX_COLUMNS || pos != pkt.len() {
+            return Err(RelayError::Protocol("the database names a count of columns that no result has".to_string()));
+        }
+        usize::try_from(count).map_err(|_| RelayError::Protocol("a count of columns".to_string()))
     }
 
     fn read_columns(&mut self, count: usize) -> Result<Vec<ColumnDef>, RelayError> {
@@ -873,64 +1127,91 @@ impl MySqlConn {
         if !self.deprecate_eof {
             let (_, eof) = self.read_packet()?;
             if !is_eof_packet(&eof, false) {
-                return Err(RelayError::Backend("expected EOF after MySQL column definitions".to_string()));
+                return Err(RelayError::Protocol("expected EOF after MySQL column definitions".to_string()));
             }
         }
         Ok(cols)
     }
 
-    fn com_query(&mut self, sql: &str, row_cap: usize) -> Result<QueryResult, RelayError> {
+    /// The answer to a query or to the run of a prepared statement: an OK, an error, or rows in the text or the binary form.
+    fn read_result(&mut self, row_cap: usize, binary: bool) -> Result<QueryResult, RelayError> {
+        let (_, first) = self.read_packet()?;
+        match first.first().copied() {
+            Some(0x00) => {
+                let (affected, last_id, status) = parse_ok_packet(&first)?;
+                self.end(status)?;
+                return Ok(QueryResult::empty_ok(affected, last_id));
+            }
+            Some(0xFF) => {
+                // An error packet is a whole answer. What the statement left open is not known, so the server is asked nothing more
+                // than the next statement, which carries the status again.
+                self.dirty = false;
+                return Err(parse_err_packet(&first, true));
+            }
+            Some(0xFB) => return Err(RelayError::Protocol("the database asks for a file of this machine".to_string())),
+            None => return Err(RelayError::Protocol("empty MySQL query reply".to_string())),
+            Some(_) => {}
+        }
+        let count = MySqlConn::columns_of(&first)?;
+        let cols = self.read_columns(count)?;
+        let columns: Vec<Column> = cols.iter().map(|c| Column { name: c.name.clone(), org_name: c.org_name.clone(), sql_type: sql_type_name(c.col_type).to_string() }).collect();
+        let bitmap_len = (count + 7 + 2) / 8;
+        let mut rows = Vec::new();
+        loop {
+            let (_, pkt) = self.read_packet()?;
+            if pkt.first() == Some(&0xFF) {
+                self.dirty = false;
+                return Err(parse_err_packet(&pkt, true));
+            }
+            if is_eof_packet(&pkt, self.deprecate_eof) {
+                let status = end_status(&pkt, self.deprecate_eof)?;
+                self.end(status)?;
+                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: false });
+            }
+            if rows.len() >= row_cap {
+                // The rest is not read: the connection stays marked as unusable and closes.
+                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: true });
+            }
+            let mut row = Vec::with_capacity(count);
+            let mut pos = 0;
+            if binary {
+                if pkt.first() != Some(&0x00) || pkt.len() < 1 + bitmap_len {
+                    return Err(RelayError::Protocol("a binary row that is cut or has another start".to_string()));
+                }
+                let bitmap = &pkt[1..1 + bitmap_len];
+                pos = 1 + bitmap_len;
+                for (at, col) in cols.iter().enumerate() {
+                    let bit = at + 2;
+                    row.push(if bitmap[bit / 8] & (1 << (bit % 8)) != 0 { BindValue::Null } else { decode_binary_cell(col, &pkt, &mut pos)? });
+                }
+            } else {
+                for col in &cols {
+                    if pkt.get(pos) == Some(&0xFB) {
+                        pos += 1;
+                        row.push(BindValue::Null);
+                    } else {
+                        row.push(decode_text_cell(col, read_lenenc_bytes(&pkt, &mut pos)?));
+                    }
+                }
+            }
+            if pos != pkt.len() {
+                return Err(RelayError::Protocol("a row is longer than its columns".to_string()));
+            }
+            rows.push(row);
+        }
+    }
+
+    pub(super) fn com_query(&mut self, sql: &str, row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.begin(self.timeout, MAX_ANSWER_BYTES);
         let mut payload = Vec::with_capacity(1 + sql.len());
         payload.push(COM_QUERY);
         payload.extend_from_slice(sql.as_bytes());
         let _ = self.write_packet(0, &payload)?;
-
-        let (_, first_pkt) = self.read_packet()?;
-        match first_pkt.first().copied() {
-            Some(0x00) => {
-                let (affected, last_id) = parse_ok_packet(&first_pkt)?;
-                Ok(QueryResult::empty_ok(affected, last_id))
-            }
-            Some(0xFF) => Err(parse_err_packet(&first_pkt, true)),
-            Some(_) => {
-                let mut pos = 0;
-                let col_count = read_lenenc_int(&first_pkt, &mut pos)? as usize;
-                let col_defs = self.read_columns(col_count)?;
-                let columns: Vec<Column> = col_defs.iter().map(|c| Column { name: c.name.clone(), sql_type: sql_type_name(c.col_type).to_string() }).collect();
-                let mut rows = Vec::new();
-                let mut truncated = false;
-                loop {
-                    let (_, pkt) = self.read_packet()?;
-                    if pkt.first() == Some(&0xFF) {
-                        return Err(parse_err_packet(&pkt, true));
-                    }
-                    if is_eof_packet(&pkt, self.deprecate_eof) {
-                        break;
-                    }
-                    if rows.len() >= row_cap {
-                        truncated = true;
-                        continue;
-                    }
-                    let mut rpos = 0;
-                    let mut row = Vec::with_capacity(col_defs.len());
-                    for col in &col_defs {
-                        if pkt.get(rpos) == Some(&0xFB) {
-                            rpos += 1;
-                            row.push(BindValue::Null);
-                        } else {
-                            let bytes = read_lenenc_bytes(&pkt, &mut rpos)?;
-                            row.push(decode_text_cell(col, bytes));
-                        }
-                    }
-                    rows.push(row);
-                }
-                Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated })
-            }
-            None => Err(RelayError::Backend("empty MySQL query reply".to_string())),
-        }
+        self.read_result(row_cap, false)
     }
 
     fn com_stmt_execute(&mut self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.begin(self.timeout, MAX_ANSWER_BYTES);
         let mut prep = Vec::with_capacity(1 + sql.len());
         prep.push(COM_STMT_PREPARE);
         prep.extend_from_slice(sql.as_bytes());
@@ -939,11 +1220,14 @@ impl MySqlConn {
         let (_, ok_pkt) = self.read_packet()?;
         match ok_pkt.first().copied() {
             Some(0x00) => {}
-            Some(0xFF) => return Err(parse_err_packet(&ok_pkt, true)),
-            _ => return Err(RelayError::Backend("unexpected COM_STMT_PREPARE reply".to_string())),
+            Some(0xFF) => {
+                self.dirty = false;
+                return Err(parse_err_packet(&ok_pkt, true));
+            }
+            _ => return Err(RelayError::Protocol("unexpected COM_STMT_PREPARE reply".to_string())),
         }
         if ok_pkt.len() < 12 {
-            return Err(RelayError::Backend("truncated COM_STMT_PREPARE_OK".to_string()));
+            return Err(RelayError::Protocol("truncated COM_STMT_PREPARE_OK".to_string()));
         }
         let mut pos = 1;
         let stmt_id = read_u32_le(&ok_pkt, &mut pos)?;
@@ -959,6 +1243,7 @@ impl MySqlConn {
 
         let result = (|| -> Result<QueryResult, RelayError> {
             if args.len() != num_params {
+                self.dirty = false;
                 return Err(RelayError::BadRequest(format!("expected {num_params} arguments, got {}", args.len())));
             }
             let mut exec = Vec::with_capacity(32 + args.len() * 16);
@@ -982,6 +1267,7 @@ impl MySqlConn {
                         BindValue::Int(_) => MYSQL_TYPE_LONGLONG,
                         BindValue::Float(_) => MYSQL_TYPE_DOUBLE,
                         BindValue::Text(_) => MYSQL_TYPE_VAR_STRING,
+                        BindValue::Decimal(_) => MYSQL_TYPE_NEWDECIMAL,
                         BindValue::Blob(_) => MYSQL_TYPE_BLOB,
                     };
                     exec.push(type_byte);
@@ -992,76 +1278,32 @@ impl MySqlConn {
                         BindValue::Null => {}
                         BindValue::Int(v) => exec.extend_from_slice(&v.to_le_bytes()),
                         BindValue::Float(v) => exec.extend_from_slice(&v.to_le_bytes()),
-                        BindValue::Text(s) => write_lenenc_bytes(&mut exec, s.as_bytes()),
+                        BindValue::Text(s) | BindValue::Decimal(s) => write_lenenc_bytes(&mut exec, s.as_bytes()),
                         BindValue::Blob(b) => write_lenenc_bytes(&mut exec, b),
                     }
                 }
             }
             let _ = self.write_packet(0, &exec)?;
 
-            let (_, first_pkt) = self.read_packet()?;
-            match first_pkt.first().copied() {
-                Some(0x00) => {
-                    let (affected, last_id) = parse_ok_packet(&first_pkt)?;
-                    Ok(QueryResult::empty_ok(affected, last_id))
-                }
-                Some(0xFF) => Err(parse_err_packet(&first_pkt, true)),
-                Some(_) => {
-                    let mut cpos = 0;
-                    let col_count = read_lenenc_int(&first_pkt, &mut cpos)? as usize;
-                    let col_defs = self.read_columns(col_count)?;
-                    let columns: Vec<Column> = col_defs.iter().map(|c| Column { name: c.name.clone(), sql_type: sql_type_name(c.col_type).to_string() }).collect();
-                    let null_bitmap_len = (col_count + 7 + 2) / 8;
-                    let mut rows = Vec::new();
-                    let mut truncated = false;
-                    loop {
-                        let (_, pkt) = self.read_packet()?;
-                        if pkt.first() == Some(&0xFF) {
-                            return Err(parse_err_packet(&pkt, true));
-                        }
-                        if is_eof_packet(&pkt, self.deprecate_eof) {
-                            break;
-                        }
-                        if pkt.first() != Some(&0x00) {
-                            return Err(RelayError::Backend("expected binary row packet header 0x00".to_string()));
-                        }
-                        if rows.len() >= row_cap {
-                            truncated = true;
-                            continue;
-                        }
-                        let mut rpos = 1;
-                        if rpos + null_bitmap_len > pkt.len() {
-                            return Err(RelayError::Backend("truncated binary row null bitmap".to_string()));
-                        }
-                        let bitmap = &pkt[rpos..rpos + null_bitmap_len];
-                        rpos += null_bitmap_len;
-                        let mut row = Vec::with_capacity(col_defs.len());
-                        for (col_idx, col) in col_defs.iter().enumerate() {
-                            let bit_pos = col_idx + 2;
-                            if (bitmap[bit_pos / 8] & (1 << (bit_pos % 8))) != 0 {
-                                row.push(BindValue::Null);
-                            } else {
-                                row.push(decode_binary_cell(col, &pkt, &mut rpos)?);
-                            }
-                        }
-                        rows.push(row);
-                    }
-                    Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated })
-                }
-                None => Err(RelayError::Backend("empty COM_STMT_EXECUTE reply".to_string())),
-            }
+            self.read_result(row_cap, true)
         })();
 
         // Always close the prepared statement server-side (COM_STMT_CLOSE has no reply).
+        if self.dirty {
+            return result;
+        }
         let mut close_pkt = [0u8; 5];
         close_pkt[0] = COM_STMT_CLOSE;
         close_pkt[1..5].copy_from_slice(&stmt_id.to_le_bytes());
-        let _ = self.write_packet(0, &close_pkt);
+        if self.write_packet(0, &close_pkt).is_err() {
+            self.dirty = true;
+        }
         result
     }
 
+    /// Says goodbye, unless an answer is still on its way.
     fn quit(&mut self) {
-        if !self.closed {
+        if !self.closed && !self.dirty {
             self.closed = true;
             let _ = self.write_packet(0, &[COM_QUIT]);
         }
@@ -1086,6 +1328,15 @@ impl std::fmt::Debug for MySqlBackend {
     }
 }
 
+/// What a session of the pool is set to at its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionRules {
+    /// The database itself refuses a write (the second line behind the gate).
+    pub read_only: bool,
+    /// The most rows the server gives, one more than the cap of the relay so that a cut is seen.
+    pub row_limit: usize,
+}
+
 impl MySqlBackend {
     /// Connects and authenticates to a MySQL/MariaDB server.
     ///
@@ -1101,7 +1352,30 @@ impl MySqlBackend {
         tls: &TlsMode,
         timeout: Duration,
     ) -> Result<MySqlBackend, RelayError> {
-        let conn = MySqlConn::connect(host, port, user, &password, database, tls, timeout)?;
+        let conn = Dialer::new(host, port, user, password, database, tls, timeout)?.dial(OWN_LOGIN)?;
+        Ok(MySqlBackend { conn: Mutex::new(conn) })
+    }
+
+    /// A connection with its session set: a fixed sql_mode (no mode that changes how a text is read), utf8mb4, the limits of time and
+    /// rows, and read only when `rules` say so.
+    ///
+    /// # Errors
+    ///
+    /// As [`MySqlBackend::connect`]; a server that refuses the mode, the character set or read only.
+    pub fn open(dialer: &Dialer, rules: SessionRules) -> Result<MySqlBackend, RelayError> {
+        let mut conn = dialer.dial(OWN_LOGIN)?;
+        conn.com_query("SET NAMES utf8mb4", 1)?;
+        conn.com_query(&format!("SET SESSION sql_mode='NO_ENGINE_SUBSTITUTION', SESSION sql_select_limit={}", rules.row_limit.saturating_add(1)), 1)?;
+        let seconds = dialer.timeout.as_secs().max(1);
+        // Named differently by the two servers, and missing in old ones: the deadline of the relay stands without it.
+        let limit = if conn.is_mariadb() { format!("SET SESSION max_statement_time={seconds}") } else { format!("SET SESSION max_execution_time={}", seconds.saturating_mul(1000)) };
+        match conn.com_query(&limit, 1) {
+            Err(error) if error.is_connection_error() => return Err(error),
+            _ => {}
+        }
+        if rules.read_only {
+            conn.com_query("SET SESSION TRANSACTION READ ONLY", 1)?;
+        }
         Ok(MySqlBackend { conn: Mutex::new(conn) })
     }
 }
@@ -1114,6 +1388,10 @@ impl SqlBackend for MySqlBackend {
     fn check(&self) -> Result<(), RelayError> {
         let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         conn.ping()
+    }
+
+    fn reusable(&self) -> bool {
+        !self.conn.lock().unwrap_or_else(PoisonError::into_inner).dirty
     }
 
     fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {

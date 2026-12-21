@@ -1225,7 +1225,7 @@ fn help_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
 /// classical exchange is said in one line on stderr, once for each server.
 #[cfg(feature = "install")]
 #[derive(Default)]
-struct CliSsh {
+pub(crate) struct CliSsh {
     ssh: azworkspace_core::ssh::OpenSsh,
     allow_classical_kex: bool,
     /// The servers whose classical exchange was said already.
@@ -1235,7 +1235,7 @@ struct CliSsh {
 #[cfg(feature = "install")]
 impl CliSsh {
     /// The ssh of a command: the rule of the key exchange comes from the command line ([`Env::allow_classical_kex`]).
-    fn of(env: &Env) -> CliSsh {
+    pub(crate) fn of(env: &Env) -> CliSsh {
         CliSsh { allow_classical_kex: env.allow_classical_kex, ..CliSsh::default() }
     }
 
@@ -2342,33 +2342,9 @@ fn site_pinned(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, F
     Ok(if listing.proxies.iter().any(|proxy| proxy.sites.is_err()) { exit::TRY_LATER } else { exit::OK })
 }
 
-fn relay_refused(msg: impl Into<String>) -> Failure {
-    Failure::new(exit::REFUSED, "relay-refused", msg)
-}
-
 fn set_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     if parsed.value("site").is_some() || parsed.value("secret").is_some() {
-        let host = parsed.value("site").ok_or_else(|| Failure::usage("set: --secret needs --site HOST"))?;
-        let name = parsed.value("secret").ok_or_else(|| Failure::usage("set: --site needs --secret NAME"))?;
-        let root = match parsed.value("root") {
-            Some(dir) => std::path::absolute(dir).map_err(|error| Failure::io(dir, &error))?,
-            None => home_of(env)?.dir().to_path_buf(),
-        };
-        let raw = if let Some(path) = parsed.value("file") {
-            azdrive_cli::tools::perm::read_capped(Path::new(path), crate::relay::store::MAX_SECRET_BYTES)?
-        } else if let Some(input) = &env.stdin {
-            input.read(crate::relay::store::MAX_SECRET_BYTES as usize).map_err(|error| Failure::io("stdin", &error))?
-        } else {
-            return Err(Failure::usage("set --secret: provide the value on standard input or with --file PATH"));
-        };
-        let trimmed = raw.strip_suffix(b"\n").unwrap_or(&raw);
-        let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
-        if trimmed.is_empty() {
-            return Err(Failure::usage("set --secret: secret value is empty"));
-        }
-        crate::relay::store::secret_write(&root.join("secrets"), host, name, trimmed)?;
-        say(out, &format!("secret {name} written for {host}\n"))?;
-        return Ok(exit::OK);
+        return crate::relay::command::set_secret(parsed, env, out);
     }
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     let settings = issue::settings_of(&words)?;
@@ -2382,224 +2358,7 @@ fn set_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
 }
 
 fn relay_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
-    let sub = parsed.positionals.first().map(String::as_str).unwrap_or("");
-    let host = parsed.value("site").ok_or_else(|| Failure::usage("relay: --site HOST is required"))?;
-    if !crate::store::valid_site_name(host) {
-        return Err(Failure::usage(format!("{host:?} is not a valid site host name")));
-    }
-    let root = match parsed.value("root") {
-        Some(dir) => std::path::absolute(dir).map_err(|error| Failure::io(dir, &error))?,
-        None => home_of(env)?.dir().to_path_buf(),
-    };
-    let proxy_store = Store::new(&root);
-    let site_store = proxy_store.site(host)?;
-    let relay_dir = site_store.relay_dir();
-    match sub {
-        "bind" => {
-            let alias = parsed.value("alias").unwrap_or("main");
-            let engine_word = parsed.value("engine").ok_or_else(|| Failure::usage("relay bind: --engine is required"))?;
-            let engine = match engine_word {
-                "libsql" => crate::relay::backend::BackendKind::LibSql,
-                "mysql" => crate::relay::backend::BackendKind::MySql,
-                "postgres" => return Err(relay_refused("postgres relay backend is not built yet; use mysql or libsql")),
-                other => return Err(Failure::usage(format!("relay bind: unknown engine {other:?} (use libsql or mysql)"))),
-            };
-            let access = parsed.value("access").unwrap_or("rw");
-            let who_may_write = match access {
-                "ro" => crate::relay::store::WritePolicy::ReadOnly,
-                "rw" => crate::relay::store::WritePolicy::Any,
-                other => return Err(Failure::usage(format!("relay bind: unknown --access {other:?} (use ro or rw)"))),
-            };
-            let mut cfg = crate::relay::store::load_config(&relay_dir).unwrap_or_default();
-            cfg.site = host.to_string();
-            cfg.alias = alias.to_string();
-            cfg.engine = engine;
-            cfg.who_may_write = who_may_write;
-            if let Some(secret) = parsed.value("secret") {
-                if !crate::relay::store::valid_secret_name(secret) {
-                    return Err(Failure::usage(format!("{secret:?} is not a valid secret name")));
-                }
-                cfg.secret_name = secret.to_string();
-            }
-            if let Some(url) = parsed.value("url") {
-                // Store non-credential URL only if provided; reject embedded passwords/tokens.
-                if url.contains('@') || url.to_ascii_lowercase().contains("password=") || url.to_ascii_lowercase().contains("token=") {
-                    return Err(Failure::usage("relay bind: --url must not contain passwords or tokens; pass credentials with `azproxy set --site HOST --secret NAME`"));
-                }
-            }
-            crate::relay::store::save_config(&relay_dir, &cfg).map_err(relay_refused)?;
-            say(out, &format!("relay bound for {host} ({alias}, {engine_word}, {access})\n"))?;
-            Ok(exit::OK)
-        }
-        "check" => {
-            let alias = parsed.value("alias").unwrap_or("main");
-            let cfg = crate::relay::store::load_config(&relay_dir).map_err(relay_refused)?;
-            let started = std::time::Instant::now();
-            let result = crate::relay::store::secret_read(&root.join("secrets"), host, &cfg.secret_name).and_then(|bytes| {
-                let url = std::str::from_utf8(&bytes).map_err(|_| relay_refused("database secret is not valid UTF-8"))?;
-                let token = cfg.token_secret_name.as_deref().and_then(|n| crate::relay::store::secret_read(&root.join("secrets"), host, n).ok()).and_then(|b| String::from_utf8(b).ok()).map(zeroize::Zeroizing::new);
-                let bcfg = crate::relay::backend::parse_backend_url(url.trim(), token, Some(cfg.tls.clone())).map_err(|e| relay_refused(e.to_string()))?;
-                let pool = crate::relay::build_pool(&bcfg, cfg.pool_max).map_err(|e| relay_refused(e.to_string()))?;
-                crate::relay::backend::SqlBackend::check(&*pool).map_err(|e| relay_refused(e.to_string()))
-            });
-            let ms = started.elapsed().as_millis() as u64;
-            let (ok, msg) = match result {
-                Ok(()) => (true, None),
-                Err(failure) => (false, Some(failure.message)),
-            };
-            if parsed.has("json") {
-                let body = serde_json::json!({
-                    "host": host,
-                    "alias": alias,
-                    "ok": ok,
-                    "engine": cfg.engine.word(),
-                    "latency_ms": ms,
-                    "message": msg,
-                });
-                say(out, &format!("{body}\n"))?;
-            } else if ok {
-                say(out, &format!("{host} {alias}: ok ({ms} ms)\n"))?;
-            } else {
-                say(out, &format!("{host} {alias}: failed: {}\n", msg.unwrap_or_default()))?;
-            }
-            Ok(if ok { exit::OK } else { exit::REFUSED })
-        }
-        "push-statements" => {
-            let manifest = parsed.value("manifest").ok_or_else(|| Failure::usage("relay push-statements: --manifest PATH is required"))?;
-            let text_store = parsed.value("text-store").ok_or_else(|| Failure::usage("relay push-statements: --text-store PATH is required"))?;
-            let m_bytes = azdrive_cli::tools::perm::read_capped(Path::new(manifest), 16 * 1024 * 1024)?;
-            let t_bytes = azdrive_cli::tools::perm::read_capped(Path::new(text_store), 16 * 1024 * 1024)?;
-            let count = crate::relay::store::push_statements(&relay_dir, &m_bytes, &t_bytes).map_err(relay_refused)?;
-            say(out, &format!("pushed {count} statements for {host}\n"))?;
-            Ok(exit::OK)
-        }
-        "statements" => {
-            let rows = crate::relay::store::list_statements(&relay_dir).map_err(relay_refused)?;
-            if parsed.has("json") {
-                let items: Vec<serde_json::Value> = rows
-                    .iter()
-                    .map(|s| {
-                        serde_json::json!({
-                            "id": s.id,
-                            "handle": s.handle,
-                            "alias": s.alias,
-                            "kind": s.kind,
-                            "state": if s.disabled { "disabled" } else { "approved" },
-                            "hits": 0u64,
-                        })
-                    })
-                    .collect();
-                say(out, &format!("{}\n", serde_json::json!({ "statements": items })))?;
-            } else {
-                for s in &rows {
-                    let state = if s.disabled { "disabled" } else { "approved" };
-                    say(out, &format!("{} {} {} {} {}\n", s.id, s.handle, s.alias, s.kind, state))?;
-                }
-            }
-            Ok(exit::OK)
-        }
-        "approve" => {
-            let id = parsed.value("id").ok_or_else(|| Failure::usage("relay approve: --id ID is required"))?;
-            let _ = crate::relay::store::enable_statement(&relay_dir, id).map_err(relay_refused)?;
-            say(out, &format!("approved statement {id} for {host}\n"))?;
-            Ok(exit::OK)
-        }
-        "disable" => {
-            let id = parsed.value("id").ok_or_else(|| Failure::usage("relay disable: --id ID is required"))?;
-            crate::relay::store::disable_statement(&relay_dir, id).map_err(relay_refused)?;
-            say(out, &format!("disabled statement {id} for {host}\n"))?;
-            Ok(exit::OK)
-        }
-        "enable" => {
-            let id = parsed.value("id").ok_or_else(|| Failure::usage("relay enable: --id ID is required"))?;
-            let _ = crate::relay::store::enable_statement(&relay_dir, id).map_err(relay_refused)?;
-            say(out, &format!("enabled statement {id} for {host}\n"))?;
-            Ok(exit::OK)
-        }
-        "audit" => {
-            let audit_path = relay_dir.join("audit.jsonl");
-            if parsed.has("verify") {
-                if !audit_path.exists() {
-                    let body = serde_json::json!({ "ok": true, "chain_intact_up_to": 0u64, "broken_at": serde_json::Value::Null, "checked": 0u64, "message": serde_json::Value::Null });
-                    say(out, &format!("{body}\n"))?;
-                    return Ok(exit::OK);
-                }
-                match crate::relay::audit::verify(&audit_path) {
-                    Ok(rep) => {
-                        if parsed.has("json") {
-                            say(out, &format!("{}\n", serde_json::json!({ "ok": true, "chain_intact_up_to": rep.last_seq, "broken_at": serde_json::Value::Null, "checked": rep.entries, "message": serde_json::Value::Null })))?;
-                        } else {
-                            say(out, &format!("chain intact up to {} ({} entries)\n", rep.last_seq, rep.entries))?;
-                        }
-                        return Ok(exit::OK);
-                    }
-                    Err(tamper) => {
-                        if parsed.has("json") {
-                            say(out, &format!("{}\n", serde_json::json!({ "ok": false, "chain_intact_up_to": serde_json::Value::Null, "broken_at": tamper.seq.unwrap_or(tamper.line), "checked": tamper.line, "message": tamper.reason })))?;
-                        } else {
-                            say(out, &format!("{tamper}\n"))?;
-                        }
-                        return Ok(exit::REFUSED);
-                    }
-                }
-            }
-            if let Some(format) = parsed.value("export") {
-                if !audit_path.exists() {
-                    let empty = if format == "csv" { "seq,ts,site,alias,stmt,kind,decision,reason,rows,prev_hash,hash\n" } else { "[]\n" };
-                    say(out, empty)?;
-                    return Ok(exit::OK);
-                }
-                let text = match format {
-                    "json" => crate::relay::audit::export_json(&audit_path).map_err(relay_refused)?,
-                    "csv" => crate::relay::audit::export_csv(&audit_path).map_err(relay_refused)?,
-                    other => return Err(Failure::usage(format!("relay audit: unknown --export {other:?} (use json or csv)"))),
-                };
-                say(out, &text)?;
-                if !text.ends_with('\n') {
-                    say(out, "\n")?;
-                }
-                return Ok(exit::OK);
-            }
-            let limit = parsed.value("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).min(500);
-            let (chain_intact_up_to, broken_at, records) = if audit_path.exists() {
-                let (intact, broken) = match crate::relay::audit::verify(&audit_path) {
-                    Ok(rep) => (Some(rep.last_seq), None),
-                    Err(tamper) => (None, Some(tamper.seq.unwrap_or(tamper.line))),
-                };
-                let all = crate::relay::audit::read_records(&audit_path).map_err(relay_refused)?;
-                let start = all.len().saturating_sub(limit);
-                (intact, broken, all[start..].to_vec())
-            } else {
-                (Some(0), None, Vec::new())
-            };
-            if parsed.has("json") {
-                let entries: Vec<serde_json::Value> = records
-                    .iter()
-                    .rev()
-                    .map(|r| {
-                        serde_json::json!({
-                            "seq": r.seq,
-                            "at": r.ts,
-                            "action": r.kind,
-                            "alias": r.alias,
-                            "statement_id": r.stmt,
-                            "actor": "relay",
-                            "outcome": r.decision.word(),
-                            "prev_hash": r.prev_hash,
-                            "hash": r.hash,
-                        })
-                    })
-                    .collect();
-                say(out, &format!("{}\n", serde_json::json!({ "chain_intact_up_to": chain_intact_up_to, "broken_at": broken_at, "entries": entries })))?;
-            } else {
-                for r in records.iter().rev() {
-                    say(out, &format!("#{} {} {} {} {}\n", r.seq, r.alias, r.stmt, r.kind, r.decision.word()))?;
-                }
-            }
-            Ok(exit::OK)
-        }
-        other => Err(Failure::usage(format!("relay: unknown subcommand {other:?} (use bind, check, push-statements, statements, approve, disable, enable or audit)"))),
-    }
+    crate::relay::command::run(parsed, env, out)
 }
 
 fn control_link_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {

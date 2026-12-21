@@ -238,3 +238,49 @@ fn the_look_waits_80_to_120_percent_of_the_poll_time_and_not_the_same_for_every_
     let by_proxy: std::collections::HashSet<u64> = (0..20).map(|n| setup.limits.wait_spread(0, crate::limits::seed_of(&setup.dir.path().join(format!("proxy-{n}")), 0))).collect();
     assert!(by_proxy.len() > 3, "proxies that started together do not look in step: {by_proxy:?}");
 }
+
+/// A site of a proxy with one live version whose bodies were evicted, as the loop of the site has it.
+fn evicted(dir: &TempDir, body: usize) -> (Store, Shared) {
+    let store = Store::new(dir.path().join("proxy")).ensure_site(crate::fixtures::HOST).unwrap();
+    let keys = keyset();
+    let (bytes, _) = container(&keys, SITE, 1, &[("index.html", &vec![b'x'; body])]);
+    let opened = crate::fixtures::open(bytes, &keys);
+    let folder = store.versions_dir().join(crate::store::version_name(1, &opened.root()));
+    crate::fixtures::decode(&opened, &folder).unwrap();
+    let shared = Shared::new(Some(Site::load_with_budget(&folder, 0).unwrap()));
+    assert_eq!(shared.memory_usage().1, 0);
+    (store, shared)
+}
+
+#[test]
+fn a_site_that_is_pinned_while_it_runs_gets_its_bodies() {
+    let dir = TempDir::new("azproxy-refill");
+    let (store, shared) = evicted(&dir, 5000);
+    let (limits, pool, sim) = (Limits::default(), crate::memory::MemoryPool::default(), LinkSim::new());
+    let runner = Runner { store: &store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &shared, keeper: None, memory: Some(&pool) };
+    assert!(!runner.refill(10_000), "nobody asked for it");
+    let before = runner.stamp();
+    shared.set_pinned(true);
+    assert_ne!(runner.stamp(), before, "the wait of the loop ends when the pin changes");
+    assert!(runner.refill(10_000));
+    assert_eq!(shared.memory_usage().1, 5000);
+    assert!(!runner.refill(10_000), "it has them");
+}
+
+#[test]
+fn a_site_that_was_evicted_comes_back_when_visitors_ask_and_there_is_room() {
+    let dir = TempDir::new("azproxy-refill");
+    let (store, shared) = evicted(&dir, 5000);
+    let shared = Arc::new(shared);
+    let (limits, sim) = (Limits::default(), LinkSim::new());
+    shared.touch(10_000);
+    let full = crate::memory::MemoryPool::from_bytes(2_000, 0);
+    full.register(crate::fixtures::HOST, false, &shared);
+    let look = |pool: &crate::memory::MemoryPool, now: u64| Runner { store: &store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &shared, keeper: None, memory: Some(pool) }.refill(now);
+    assert!(!look(&full, 10_001), "no room");
+    let roomy = crate::memory::MemoryPool::default();
+    roomy.register(crate::fixtures::HOST, false, &shared);
+    assert!(!look(&roomy, 10_001 + REFILL_HIT_SECONDS), "the last visitor was long ago");
+    assert!(look(&roomy, 10_001));
+    assert_eq!(shared.memory_usage().1, 5000);
+}

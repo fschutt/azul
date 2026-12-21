@@ -141,7 +141,7 @@ static CONTROL_LINK_FLAGS: [Flag; 3] = [
     Flag { name: "remove", value: None, help: "the proxy follows no control link from now on" },
 ];
 
-static SET_FLAGS: [Flag; 9] = [
+static SET_FLAGS: [Flag; 10] = [
     RECORDS_PROXY_FLAG,
     RECORDS_NETWORK_FLAG,
     RECORDS_ROOT_FLAG,
@@ -151,16 +151,24 @@ static SET_FLAGS: [Flag; 9] = [
     Flag { name: "site", value: Some("HOST"), help: "the site whose secret file is written (used with --secret)" },
     Flag { name: "secret", value: Some("NAME"), help: "write a mode-0600 secret file from standard input or --file" },
     Flag { name: "file", value: Some("PATH"), help: "read the secret value from this file instead of standard input (used with --secret)" },
+    JSON_FLAG,
 ];
 
-static RELAY_FLAGS: [Flag; 14] = [
-    Flag { name: "site", value: Some("HOST"), help: "the site host whose SQL relay is configured or queried" },
-    RECORDS_ROOT_FLAG,
+static RELAY_FLAGS: [Flag; 21] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
     Flag { name: "alias", value: Some("ALIAS"), help: "the database alias (default: main)" },
-    Flag { name: "engine", value: Some("ENGINE"), help: "the database engine: libsql, mysql or postgres" },
-    Flag { name: "url", value: Some("URL"), help: "the database URL without credentials (secret holds credentials)" },
-    Flag { name: "access", value: Some("MODE"), help: "access mode: ro or rw" },
-    Flag { name: "secret", value: Some("NAME"), help: "the secret file holding the database URL or credentials" },
+    Flag { name: "engine", value: Some("ENGINE"), help: "mysql (MySQL and MariaDB) or libsql" },
+    Flag { name: "url", value: Some("URL"), help: "where the database is, without the password: mysql://USER@HOST:3306/DATABASE or libsql://HOST" },
+    Flag { name: "access", value: Some("MODE"), help: "ro (nobody writes) or rw; needed for a new relay" },
+    Flag { name: "secret", value: Some("NAME"), help: "the name of the secret that holds the password (default DB_URL)" },
+    Flag { name: "browser", value: Some("MODE"), help: "what a visitor's browser may do with approved statements: off, read (the default) or write" },
+    Flag { name: "tls", value: Some("MODE"), help: "system (the default: the certificate of the database is checked by the authorities of the server), ca (by the one of --ca) or plaintext (no TLS: the password and every row cross the network unprotected)" },
+    Flag { name: "ca", value: Some("FILE"), help: "the certificate (PEM) of the authority that signed the one of the database" },
+    Flag { name: "until", value: Some("SEQ"), help: "audit --export: up to this entry" },
+    Flag { name: "part", value: Some("N"), help: "audit --export: one part of the text as JSON, for a program that reads it over ssh" },
     Flag { name: "id", value: Some("ID"), help: "the statement ID to approve or disable" },
     Flag { name: "manifest", value: Some("PATH"), help: "path to handle-only statements.toml (push-statements)" },
     Flag { name: "text-store", value: Some("PATH"), help: "path to server-side statements.text.toml (push-statements)" },
@@ -381,20 +389,20 @@ pub static COMMANDS: [Command; 34] = [
     Command {
         name: "set",
         summary: "change proxy settings or write a site secret file",
-        usage: "set NAME=VALUE... (--proxy NAME | --network NAME | --root DIR) [--out FILE] [--valid-days N] [--no-restart] | set --site HOST --secret NAME [--root DIR] [--file PATH]",
-        details: "Signs a record with the settings for the proxy named (or every proxy of a network with --network) and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nWith --site HOST --secret NAME, reads a secret value from standard input (or --file PATH) and writes it atomically with mode 0600 into secrets/HOST/NAME inside the proxy folder (or AZPROXY_HOME).\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
+        usage: "set NAME=VALUE... (--proxy NAME | --network NAME | --root DIR) [--out FILE] [--valid-days N] [--no-restart] | set --site HOST --secret NAME (--proxy NAME | --network NAME | --root DIR) [--file PATH]",
+        details: "Signs a record with the settings for the proxy named (or every proxy of a network with --network) and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nWith --site HOST --secret NAME, reads the value of a secret from the standard input (or --file PATH) and writes it on the servers, where only the proxy reads it. Nothing of it stays on this computer.\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
         flags: &SET_FLAGS,
         positionals: 64,
-        examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages", "azproxy set memory-mb=2048 surge-headroom-mb=256 --network main", "azproxy set --site wp.azlin.io --secret DB_URL < db-url.txt"],
+        examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages", "azproxy set memory-mb=2048 surge-headroom-mb=256 --network main", "azproxy set --site wp.azlin.io --secret DB_PASSWORD --network main < password.txt"],
     },
     Command {
         name: "relay",
-        summary: "manage a site's SQL relay, statements and audit log",
-        usage: "relay (bind | check | push-statements | statements | approve | disable | enable | audit) --site HOST [--root DIR] [...]",
-        details: "Configures and inspects the SQL relay of one site under sites/HOST/relay/ inside the proxy folder (--root DIR, or AZPROXY_HOME). bind stores the database engine, alias, access mode and secret reference. check verifies connectivity to the configured backend. push-statements validates and stores statements.toml and statements.text.toml. statements lists statement metadata without SQL templates. approve and disable update statement status. audit reads, verifies or exports the hash-chained audit log as JSON or CSV.",
+        summary: "the database of a site: where it is, who may use it, its approved statements and its audit log",
+        usage: "relay (bind | unbind | check | statements | approve | disable | audit | push-statements) --site HOST (--proxy NAME | --network NAME | --root DIR) [...]",
+        details: "The app of a site and the browsers of its visitors reach the database through the relay of the proxy, which alone knows the password. Write the password first: azproxy set --site HOST --secret NAME --network NAME < FILE. bind then says where the database is; it changes what is given and leaves the rest. The proxy takes a change within a second and starts the app again when its database is another one. check signs in from each server, because most databases take connections from the servers only. unbind takes the database and its password away.\n\nThe app sends the SQL it is written with. A browser sends the handle of an approved statement and its values, never SQL. statements lists the approved ones, disable refuses one from now on, approve lets it run again. audit shows, verifies or exports the log of what ran.\n\nThe certificate of the database is checked, by the authorities the server trusts or by the one of --ca.",
         flags: &RELAY_FLAGS,
         positionals: 4,
-        examples: &["azproxy relay check --site wp.azlin.io --alias main --json", "azproxy relay statements --site wp.azlin.io --json", "azproxy relay audit --site wp.azlin.io --verify --json"],
+        examples: &["azproxy relay bind --site wp.azlin.io --network main --engine mysql --url mysql://wp@db.example.org:3306/wp --access rw --secret DB_PASSWORD", "azproxy relay check --site wp.azlin.io --network main", "azproxy relay audit --site wp.azlin.io --proxy web1 --verify"],
     },
     Command {
         name: "control-link",

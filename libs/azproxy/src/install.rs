@@ -491,8 +491,10 @@ pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_co
     let (make_user, make_root, owner, query) = match instance.mode() {
         Mode::System => (
             format!("if ! id {user} >/dev/null 2>&1; then\n  $SUDO useradd --system --user-group --home-dir \"$ROOT\" --no-create-home --shell /usr/sbin/nologin {user}\n  CHANGED=1\nfi\n"),
-            format!("$SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT\"\n"),
-            format!("$SUDO chown -R -h {user}:{user} \"$ROOT\"\n"),
+            format!("if ! $SUDO test -d \"$ROOT\"; then\n  $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT\"\nfi\n"),
+            // Only the owner, and the group of what root made: the folders on the way to the versions, and the versions of a site with an
+            // app, are in the group of the runner, and a `chown -R USER:GROUP` here would take the files away from an app that runs.
+            format!("$SUDO chown -R -h {user} \"$ROOT\"\n$SUDO find \"$ROOT\" -group root -exec chown -h :{user} {{}} +\n"),
             "systemctl",
         ),
         Mode::User => (String::new(), "install -d -m 0700 \"$ROOT\"\ninstall -d -m 0755 \"$(dirname \"$BIN\")\" \"$(dirname \"$UNIT\")\"\n".to_string(), String::new(), "systemctl --user"),

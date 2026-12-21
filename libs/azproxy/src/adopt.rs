@@ -129,7 +129,32 @@ fn put_in_place(partial: &Path, target: &Path, limits: &Limits, body_budget: Opt
     }
 }
 
+/// The publisher that `site` is pinned to, by its place or by the file that names the publisher of its first version; `None` for a site that
+/// is nobody's yet.
+pub(crate) fn publisher_of(site: &Store) -> Option<[u8; 32]> {
+    let placed = site.place().ok().and_then(|place| place.publisher);
+    placed.or_else(|| load_publisher(site).ok().flatten())
+}
+
 impl Adopter<'_> {
+    /// Why a file with an app may not be taken because of the hosts it names: the runner, the secrets and the database of an app go by
+    /// the host, and the hosts are written by the publisher. The site's own host must be among them, and none may be a site of this
+    /// proxy that is pinned to another publisher. `None` for a file that is fine.
+    fn foreign_host(&self, hosts: &[String], publisher: &[u8; 32]) -> Result<Option<String>, Failure> {
+        let Some(own) = self.store.site_name() else { return Ok(None) };
+        if !hosts.contains(&own) {
+            return Ok(Some(format!("the file is an app for {} and this site is {own}: name {own} in hosts of its sdt.toml and package it again (sdt-foreign-host)", hosts.join(", "))));
+        }
+        let proxy = Store::new(self.store.proxy_root());
+        for host in hosts.iter().filter(|host| **host != own && crate::store::valid_site_name(host)) {
+            let other = proxy.site(host)?;
+            if publisher_of(&other).is_some_and(|key| key != *publisher) {
+                return Ok(Some(format!("the file names {host}, which is a site of another publisher on this server: take it out of hosts in its sdt.toml (sdt-foreign-host)")));
+            }
+        }
+        Ok(None)
+    }
+
     /// Remembers that `seen` was refused, and says why.
     ///
     /// # Errors
@@ -230,6 +255,9 @@ impl Adopter<'_> {
             return self.refuse(seen, "the file has no tables of azproxy package (sdt-toml-missing)".to_string());
         };
         if file.meta.site.kind == SiteKind::Wasix {
+            if let Some(sentence) = self.foreign_host(&file.meta.site.hosts, &file.sig.publisher)? {
+                return self.refuse(seen, sentence);
+            }
             if let Some(sentence) = crate::app::missing_runner(self.store.proxy_root()) {
                 return self.refuse(seen, sentence);
             }
@@ -240,17 +268,20 @@ impl Adopter<'_> {
         let memory = index_memory(generated.files.iter().filter_map(|(name, _)| name.strip_prefix("files")).map(|path| (path.len(), azlin_sdt::path::content_type(path).len(), ETAG_BYTES)));
         let rows = generated.files.iter().filter(|(name, _)| name.starts_with("files/")).count();
         let proxy = Store::new(self.store.proxy_root());
-        let pinned_list = crate::memory::PinnedList::load(&proxy)?;
+        // A damaged list pins nothing, and it is no reason to refuse a page; `azproxy serve` says so in its log.
+        let pinned_list = crate::memory::PinnedList::load(&proxy).unwrap_or_default();
         let host = self.store.site_name();
         let is_pinned = host.as_deref().is_some_and(|h| pinned_list.contains(h));
         let body_budget = if is_pinned {
             let other_pinned = crate::memory::other_pinned_bytes(&proxy, &pinned_list, host.as_deref());
             let body_bytes = crate::memory::estimate_sdt_body_bytes(&file);
-            let required = memory.saturating_add(body_bytes);
+            // The version that is live now stays as the one before, without its bodies: its table counts.
+            let before = self.store.current().ok().flatten().map_or(0, |dir| crate::memory::measure_version_memory(&dir).0);
+            let required = memory.saturating_add(body_bytes).saturating_add(before);
             if other_pinned.saturating_add(required) > self.limits.pin_budget_bytes() {
                 return self.refuse(seen, crate::memory::pin_budget_error(self.limits, required, other_pinned).message);
             }
-            Some(self.limits.pin_budget_bytes().saturating_sub(other_pinned).saturating_sub(memory))
+            Some(self.limits.pin_budget_bytes().saturating_sub(other_pinned).saturating_sub(memory).saturating_sub(before))
         } else {
             if memory > self.limits.site_memory_bytes() {
                 return self.refuse(
