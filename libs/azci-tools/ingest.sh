@@ -37,9 +37,9 @@ print(d)' "$HERE/tools.json" "$1"; }
 . "$HERE/pins.sh" # the Wasmer and the wasixcc of this machine: azci_platform, azci_has_pin, azci_pin, azci_check_sha
 
 # engine [name ...]: does the selection hold a tool that runs under wasmer? (A tool with a
-# "base" is a native program and does not, unless it has "cargo": a Rust program for WASIX.)
+# "base" is a native program and does not, unless it has "cargo" or "go": a Rust or Go program for WASIX.)
 engine() { python3 -c 'import json,sys; n = sys.argv[2:]
-sys.exit(not any(t["get"]!="no" and ("base" not in t or "cargo" in t) and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
+sys.exit(not any(t["get"]!="no" and ("base" not in t or "cargo" in t or "go" in t) and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
 
 if [ -z "${WASMER:-}" ] && engine "$@"; then
   if command -v wasmer >/dev/null; then
@@ -79,7 +79,7 @@ if [ "$(uname -sm)" != "Linux x86_64" ] && needs wasix_program "$@"; then
   export AZCI_SKIP_WASIX_PROGRAM=1
 fi
 
-if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@" || needs sysroot "$@"; then
+if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@" || needs sysroot "$@" || needs go "$@"; then
   export AZCI_WORK="${AZCI_WORK:-/work}"
   [ -w "$AZCI_WORK" ] || { sudo mkdir -p "$AZCI_WORK" && sudo chown "$(id -u)" "$AZCI_WORK"; }
 fi
@@ -122,6 +122,18 @@ if needs wasix_program "$@"; then
   [ -n "$AZCI_WASIX_RUSTC" ] || { echo "the WASIX toolchain archive holds no bin/rustc" >&2; exit 2; }
   export AZCI_WASIX_RUSTC
   "$AZCI_WASIX_RUSTC" --version
+fi
+
+# A Go program for WASIX is built with the official Go of "go_build" (the archive of go.dev for this machine, by its sha256). Its standard library
+# has no child processes and no outgoing sockets on wasip1; the patches of "go_build" (go-wasip1/) add them on the calls of WASIX. The build of the
+# first row applies them (build_go).
+if needs go "$@"; then
+  azci_has_pin go_build || { echo "no Go is pinned for this machine ($(uname -sm)): the tools that are written in Go cannot be built here" >&2; exit 2; }
+  rm -rf "${OUT:?}/go"
+  mkdir -p "$OUT/go"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/go.tar.gz" "$(azci_pin go_build url)"
+  azci_check_sha "$(azci_pin go_build sha256)" "$OUT/go.tar.gz"
+  tar -xzf "$OUT/go.tar.gz" -C "$OUT/go"
 fi
 
 # A C program needs wasixcc, which brings its own clang and sysroot. The patched Wasmer's
@@ -260,7 +272,10 @@ def sysroot_row(t):
 
 def provenance(t):
     """Where the tool comes from and what we changed on it. No patches means the original."""
-    if "base" in t:
+    if "go" in t:  # the pinned commit, built with the standard library of the pinned Go release, which has patches of ours too
+        pins = spec["go_build"]
+        base = dict(t["base"], overlay={"repo": pins["source_url"], "ref": "go" + pins["version"], "commit": None})
+    elif "base" in t:
         base = t["base"]
     elif "crate" in t or "program" in t or "wasix_program" in t:  # our own crate, built from this checkout
         if os.environ.get("AZCI_REPO_COMMIT"):
@@ -284,7 +299,7 @@ def provenance(t):
         base = {"repo": pins["perl_url"], "ref": pins["perl_version"], "commit": None, "overlay": {"repo": pins["cross_url"], "ref": pins["cross_version"], "commit": pins["cross_commit"]}}
     else:  # a release archive, or a ready package, as pinned by its sha256
         base = {"repo": (t.get("source") or t.get("archive") or t)["url"], "ref": t["version"], "commit": None}
-    patches = t.get("patches", [])
+    patches = t.get("patches", []) + (spec["go_build"]["patches"] if "go" in t else [])
     if patches and not ("base" in t or "source" in t or "perl_tree" in t or sysroot_row(t)):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
     # a file of ours that goes into a package built from an archive has its own list: it is a file of this project, and a patch changes a program of somebody else
@@ -447,6 +462,53 @@ def build_cargo(t):
         ok, log = run([WASMER, "package", "build", "--out", str(path), str(work)])
         if not ok:
             raise RuntimeError(f"wasmer package build failed: {log[-1500:]}")
+    return path
+
+
+def go_root():
+    """The folder of the pinned Go with the patches of "go_build" in its standard library. ingest.sh unpacks it anew for each run; the first row that
+    needs it applies the patches."""
+    root, done = OUT / "go" / "go", OUT / "go" / "patched"
+    if not done.exists():
+        pins = spec["go_build"]
+        have = (root / "VERSION").read_text().split()[0]
+        if have != "go" + pins["version"]:
+            raise RuntimeError(f"the Go archive holds {have}, tools.json says go{pins['version']}")
+        apply_patches({"name": "go_build", "version": pins["version"]}, root, pins["patches"])
+        done.touch()
+    return root
+
+
+def build_go(t):
+    """A Go program for WASIX: the pinned commit, our patches, then `go build` for wasip1 with the Go of "go_build". "go": {"package": the folder of the
+    program, "flags": [more flags of go build] (optional; check.py knows the ones allowed), "dir": the folder of its go.mod (optional)}.
+    go.sum of the commit pins every module; one that it lacks stops the build (-mod=readonly), and the build itself reads nothing from the network.
+    The environment is a fixed one, so that no setting of the machine (GOFLAGS, GOPRIVATE, a go.work, another toolchain) reaches the build."""
+    base, work = t["base"], pathlib.Path(os.environ["AZCI_WORK"]) / "go"
+    src = work / "src" / t["name"]
+    root = go_root()
+    if not src.exists():
+        src.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--filter=blob:none", base["repo"], str(src)], check=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
+    git("checkout", "-q", "--force", base["commit"])
+    if git("rev-parse", "HEAD") != base["commit"]:
+        raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
+    git("clean", "-q", "-fdx")
+    apply_patches(t, src)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GO", "CGO_")) and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env.update(GOROOT=str(root), GOPATH=str(work / "path"), GOCACHE=str(work / "cache"), GOENV="off", GOWORK="off", GOTOOLCHAIN="local", GOFLAGS="-mod=readonly",
+               GOPROXY="https://proxy.golang.org", GOSUMDB="sum.golang.org", CGO_ENABLED="0")
+    go, folder = str(root / "bin" / "go"), src / t["go"].get("dir", ".")
+    path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
+    for what, args, more in (
+            ("go mod download", ["mod", "download"], {}),
+            ("go mod verify", ["mod", "verify"], {}),
+            ("go build", ["build", "-trimpath", "-buildvcs=false", *t["go"].get("flags", []), "-o", str(path), t["go"]["package"]], {"GOOS": "wasip1", "GOARCH": "wasm", "GOPROXY": "off"})):
+        p = subprocess.run([go, *args], cwd=folder, env=dict(env, **more), capture_output=True, timeout=3600)
+        if p.returncode:
+            print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+            raise RuntimeError(f"{what} failed")
     return path
 
 
@@ -845,6 +907,8 @@ for t in spec["tools"]:
             make, smoke = fetch, smoke_file
         elif "cargo" in t:
             make, smoke = build_cargo, smoke_file
+        elif "go" in t:
+            make, smoke = build_go, smoke_file
         elif "program" in t:
             make, smoke = build_program, smoke_file
         elif "wasix_program" in t:

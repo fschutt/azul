@@ -38,6 +38,28 @@
     "cpanm_license": "Artistic-1.0-Perl OR GPL-1.0-or-later",
     "cpanm_checked_against": "the release API of metacpan and the CHECKSUMS file of the author on cpan.metacpan.org"
   },
+  "go_build": {
+    "version": "1.25.5",
+    "released": "2025-12-02",
+    "license": "BSD-3-Clause",
+    "source_url": "https://go.dev/dl/go1.25.5.src.tar.gz",
+    "source_sha256": "22a5fd0a91efcd28a1b0537106b9959b2804b61f59c3758b51e8e5429c1a954f",
+    "linux_amd64_url": "https://go.dev/dl/go1.25.5.linux-amd64.tar.gz",
+    "linux_amd64_sha256": "9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b",
+    "linux_aarch64_url": "https://go.dev/dl/go1.25.5.linux-arm64.tar.gz",
+    "linux_aarch64_sha256": "b00b694903d126c588c378e72d3545549935d3982635ba3f7a964c9fa23fe3b9",
+    "darwin_arm64_url": "https://go.dev/dl/go1.25.5.darwin-arm64.tar.gz",
+    "darwin_arm64_sha256": "bed8ebe824e3d3b27e8471d1307f803fc6ab8e1d0eb7a4ae196979bd9b801dd3",
+    "checked_against": "the download list of go.dev (https://go.dev/dl/?mode=json&include=all)",
+    "patches": [
+      {
+        "file": "libs/azci-tools/go-wasip1/0001-wasix-std.patch",
+        "sha384": "01ebbcf55239df9ee8c70adfdfa86a86aba0a3e4c8901e314e9cc374e47c1413c62fca0e01aa24200d443a699597b767",
+        "upstream": null,
+        "why": "The standard library of Go has no child processes, no pipes and no outgoing sockets on wasip1. The patch adds them on the calls of WASIX. It started from the sources in the package icedcoffee/go 1.25.8 (BSD-3-Clause) and corrects them: the exit status of a child was always 0, cmd.Dir was ignored, an argument with a newline became two, a wait for a child stopped every goroutine, sockets were blocking and had no address, and debug text went to stdout."
+      }
+    ]
+  },
   "node22": {
     "version": "22.24.0",
     "floor": 22,

@@ -103,6 +103,39 @@ for t in tools["tools"]:
         names.add(f.stem)
         if hashlib.sha384(f.read_bytes()).hexdigest() != c["sha384"]:
             fail(f"tools.json {t['name']}: sha384 of {c['file']} differs")
+# go (a program written in Go): the pinned commit is built with the Go of "go_build". Its flags are build tags, and a link line that strips the program
+# (-s -w) and sets variables of it (-X <name>=<value>): nothing that starts another program or changes where code comes from (-toolexec, -overlay, -modfile).
+# The official archives of Go come from go.dev, each with a sha256, for the three machines of pins.sh. The patches of "go_build" change its standard library.
+go_rows = [t for t in tools["tools"] if "go" in t]
+go_pins = tools.get("go_build", {})
+if go_rows and not go_pins:
+    fail("tools.json go_build is missing: the rows with go need it")
+if go_pins:
+    for key, name in (("linux_amd64", "linux-amd64"), ("linux_aarch64", "linux-arm64"), ("darwin_arm64", "darwin-arm64"), ("source", "src")):
+        if go_pins.get(key + "_url") != f"https://go.dev/dl/go{go_pins.get('version')}.{name}.tar.gz":
+            fail(f"tools.json go_build: {key}_url must be https://go.dev/dl/go<version>.{name}.tar.gz")
+        if not re.fullmatch(r"[0-9a-f]{64}", go_pins.get(key + "_sha256", "")):
+            fail(f"tools.json go_build: {key}_sha256 is not 64 lower-case hex characters")
+    for p in go_pins.get("patches", []):
+        f = repo / p["file"]
+        n += 1
+        patch_paths.append(p["file"])
+        names.add(f.stem)
+        if set(p) != {"file", "sha384", "upstream", "why"}:
+            fail(f"tools.json go_build: a patch has file, sha384, upstream and why: {sorted(p)}")
+        if not f.exists() or hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
+            fail(f"tools.json go_build: {p['file']} is missing or its sha384 differs")
+for t in go_rows:
+    g = t["go"]
+    if t.get("get") != "build" or not re.fullmatch(r"[0-9a-f]{40}", t.get("base", {}).get("commit") or ""):
+        fail(f"tools.json {t['name']}: a row with go has get build and a base with a full commit")
+    if not isinstance(g, dict) or not {"package"} <= set(g) <= {"package", "flags", "dir"} or not re.fullmatch(r"\.(/[A-Za-z0-9_.-]+)*", str(g.get("package"))) or ".." in str(g.get("package")) \
+            or not re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", str(g.get("dir", "x"))):
+        fail(f"tools.json {t['name']}: go has package (. or ./folder) and may have flags and dir (a folder of the source)")
+        continue
+    for flag in g.get("flags", []):
+        if not re.fullmatch(r"-tags=[A-Za-z0-9_,]+|-ldflags=(-s|-w|-X [A-Za-z0-9_./-]+=[A-Za-z0-9_.+:-]*)( (-s|-w|-X [A-Za-z0-9_./-]+=[A-Za-z0-9_.+:-]*))*", str(flag)):
+            fail(f"tools.json {t['name']}: go.flags allows -tags=<names> and -ldflags= with -s, -w and -X <name>=<value>, not {flag!r}")
 for t in tools["tools"]:
     for a in t.get("added", []):
         f = repo / a["file"]
