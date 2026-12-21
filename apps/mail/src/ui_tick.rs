@@ -210,7 +210,22 @@ fn tick(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) -> bool {
         }
     };
     // The watch for the folder the window shows follows what the window shows.
-    crate::ui_watch::follow(s, info, &app) || redraw
+    crate::ui_watch::follow(s, info, &app) || redraw || new_day(s, crate::local_today())
+}
+
+/// Midnight passed while the window was open: "Today" and "Yesterday" in the list, the times beside the
+/// messages and the To-Do bar's calendar are the new day's. Whether anything changed.
+fn new_day(s: &mut MailApp, today: (u32, u32, u32)) -> bool {
+    if s.today == today {
+        return false;
+    }
+    // The calendar follows only when it showed the day that is over, not a day the user picked.
+    if s.calendar == s.today {
+        s.calendar = today;
+    }
+    s.today = today;
+    s.rebuild_view();
+    true
 }
 
 #[cfg(test)]
