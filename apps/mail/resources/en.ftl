@@ -699,6 +699,11 @@ azmail-notice-folder-has-a-task = The Inbox, Sent, Drafts, Trash, Junk and Archi
 azmail-notice-folder-is-empty = The folder is empty.
 azmail-notice-folder-made = Folder made
 azmail-notice-folder-not-made = Could not make the folder: { $why }
+azmail-ask-delete-chosen = { $count ->
+    [one] Delete this message for good?
+   *[other] Delete these { $count } messages for good?
+ }
+azmail-ask-delete-chosen-detail = This cannot be undone.
 azmail-notice-folder-renamed = Folder renamed
 azmail-notice-folder-not-renamed = Could not rename the folder: { $why }
 azmail-notice-folder-deleted = Folder deleted

@@ -938,6 +938,11 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
             s.notice = t("azmail-notice-select-first");
             return;
         }
+        // In the Trash it is for good, on the server too: asked first.
+        if s.folder.as_deref() == Role::Trash.key() {
+            ui_ask::delete_for_good(s, folder, uids);
+            return;
+        }
         crate::spawn_imap(s, info, app, crate::ImapAction::Delete { folder, uids });
         return;
     }
@@ -952,7 +957,7 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
         s.notice = t("azmail-notice-select-first");
         return;
     }
-    crate::spawn_azlin(s, info, app, crate::AzlinAction::Delete { folder, uids });
+    ui_ask::delete_for_good(s, folder, uids);
 }
 
 /// A Move menu entry's data: the app and the local folder it moves into.
@@ -1219,6 +1224,7 @@ fn load_older(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
 /// Sets AzMail's read mark of `uids` (all read, or all unread) and saves the folder's marks.
 fn mark_read(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, uids: &[u32], read: bool) {
     if uids.is_empty() {
+        s.notice = t("azmail-notice-select-first");
         return;
     }
     for uid in uids {
@@ -1283,7 +1289,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         }
         Action::Move => s.notice = t(READ_ONLY),
         Action::Done => {
-            let uids = selected_uids(s);
+            let uids = action_uids(s);
             mark_read(s, info, app, &uids, true);
         }
         // No account shown (none at all, or Local Folders): their Outbox goes out.
@@ -1293,7 +1299,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::SendReceive => crate::start_sync(s, info, app),
         Action::CancelSendReceive => crate::stop_sync(s, info),
         Action::ToggleRead => {
-            let uids = selected_uids(s);
+            let uids = action_uids(s);
             let all_read = uids.iter().all(|uid| {
                 s.entries
                     .iter()
@@ -1303,7 +1309,10 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             mark_read(s, info, app, &uids, !all_read);
         }
         Action::ToggleFlag => {
-            let uids = selected_uids(s);
+            let uids = action_uids(s);
+            if uids.is_empty() {
+                s.notice = t("azmail-notice-select-first");
+            }
             for uid in &uids {
                 let flagged = s
                     .entries
@@ -2318,8 +2327,11 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
                         crate::save_flags(s, &mut info, app.clone(), flags);
                     }
                 }
-                // A draft opens in a compose window again.
-                if event.kind == SummaryListEventKind::Open
+                // A draft opens in a compose window again: by a double click, on a phone by a tap (there
+                // is nothing else to do with it, and nobody finds a double tap).
+                let opens = event.kind == SummaryListEventKind::Open
+                    || (ui_frame::phone_now(s) && !event.shift && !event.ctrl);
+                if opens
                     && s.folder.as_deref() == Some(crate::compose::DRAFTS_FOLDER)
                 {
                     ui_compose::open_compose(s, &mut info, app, ComposeKind::Draft);
