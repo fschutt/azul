@@ -331,11 +331,13 @@ fn the_password_file_of_mysql_is_the_first_argument() {
 
 fn sqlite_backup(w: &mut World, content: &'static [u8]) -> String {
     let effect: Effect = Arc::new(move |spec| {
-        let command = spec.args.iter().find(|a| a.starts_with(".backup '")).unwrap();
-        let path = command.trim_start_matches(".backup '").trim_end_matches('\'');
-        fs::write(path, content).unwrap();
+        // The second start asks whether the copy is whole.
+        if let Some(command) = spec.args.iter().find(|a| a.starts_with(".backup '")) {
+            let path = command.trim_start_matches(".backup '").trim_end_matches('\'');
+            fs::write(path, content).unwrap();
+        }
     });
-    w.program("sqlite3", Program { effect: Some(effect), ..tool(b"", "3.45.1") });
+    w.program("sqlite3", Program { effect: Some(effect), ..tool(b"ok\n", "3.45.1") });
     let db = w.write("app.db", b"the live file");
     backup(w, &["sqlite", &db.display().to_string(), "--set", "app"]);
     w.program("sqlite3", tool(b"ok\n", "3.45.1"));

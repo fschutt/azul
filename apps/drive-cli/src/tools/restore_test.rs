@@ -1,0 +1,46 @@
+use std::{fs, sync::Arc};
+
+use crate::{
+    tools::proc::ProcSpec,
+    tools_harness::{Effect, Program, World},
+};
+
+/// sqlite plays a log that lies beside a file into it: the restored database was the old one again,
+/// and `PRAGMA integrity_check` said it was whole.
+#[test]
+fn nothing_is_restored_beside_the_log_of_the_database_that_was_there() {
+    let mut w = World::new("restore-wal");
+    w.keygen("backups");
+    let effect: Effect = Arc::new(|spec: &ProcSpec| {
+        if let Some(path) = spec.args.iter().find_map(|a| a.strip_prefix(".backup '")) {
+            fs::write(path.trim_end_matches('\''), b"SQLite format 3\0 good pages").unwrap();
+        }
+    });
+    w.program(
+        "sqlite3",
+        Program {
+            stdout: b"ok\n".to_vec(),
+            version: String::from("3.45.1"),
+            effect: Some(effect),
+            ..Program::default()
+        },
+    );
+    assert_eq!(w.run(&["backup", "db", "sqlite", "/srv/app.db"], b"").code, 0);
+
+    let to = w.path("app.db").display().to_string();
+    fs::write(&to, b"the damaged database").unwrap();
+    for ending in ["-wal", "-shm", "-journal"] {
+        let log = format!("{to}{ending}");
+        fs::write(&log, b"its log").unwrap();
+        let args = ["restore", "db", "sqlite", "sqlite-app", "--to", &to, "--overwrite-confirm", &to];
+        let refused = w.run(&args, b"");
+        assert_eq!(refused.code, 73, "{ending}: {}", refused.stderr);
+        assert!(refused.stderr.contains(&log), "{}", refused.stderr);
+        assert_eq!(fs::read(&to).unwrap(), b"the damaged database");
+        fs::remove_file(&log).unwrap();
+    }
+    let args = ["restore", "db", "sqlite", "sqlite-app", "--to", &to, "--overwrite-confirm", &to];
+    let done = w.run(&args, b"");
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert_eq!(fs::read(&to).unwrap(), b"SQLite format 3\0 good pages");
+}
