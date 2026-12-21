@@ -61,6 +61,12 @@ static LENIENT: [(&str, &str); 7] = [
     ("join", "implode"),
 ];
 
+/// Built-ins that call a function by the name they are given.
+static TAKE_NAMES: [&str; 16] = [
+    "array_map", "array_walk", "array_walk_recursive", "array_filter", "array_reduce", "usort", "uasort", "uksort", "call_user_func", "call_user_func_array", "preg_replace_callback", "register_shutdown_function", "set_error_handler",
+    "ob_start", "is_callable", "array_udiff",
+];
+
 /// The most files, classes and constants that are kept in mind.
 const MAX_NAMES: usize = 200_000;
 /// The most classes of one name that are kept (copies of a file in several folders).
@@ -89,7 +95,8 @@ pub struct ClassFact {
     pub old_constructor: bool,
 }
 
-/// What the files of a site say of each other. Names are in lower case.
+/// What the files of a site say of each other. Names are in lower case. The classes of a file with a `namespace` are not in it: such
+/// code is of PHP 5.3 or later, a name without its namespace says little, and nothing here changes its classes.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub classes: HashMap<String, Vec<ClassFact>>,
@@ -108,6 +115,8 @@ pub struct Facts {
     pub long_arrays: BTreeSet<String>,
     /// Methods that are called as `Class::method` from outside the class.
     pub static_calls: HashSet<(String, String)>,
+    /// `self::callee()` in a method: the class, the method, the callee.
+    self_calls: HashSet<(String, String, String)>,
     /// The site calls mysqli itself.
     pub mysqli: bool,
 }
@@ -145,7 +154,7 @@ impl Facts {
             }
         }
         for (class, functions) in shape.classes.iter().zip(own) {
-            if class.name.is_empty() || self.classes.len() >= MAX_NAMES {
+            if class.name.is_empty() || shape.namespaced || self.classes.len() >= MAX_NAMES {
                 continue;
             }
             let methods: Vec<Method> = functions
@@ -164,7 +173,7 @@ impl Facts {
                 })
                 .collect();
             let name = class.name.to_ascii_lowercase();
-            let old_constructor = class.kind == Kind::Class && !shape.namespaced && has_old_constructor(&name, &methods);
+            let old_constructor = class.kind == Kind::Class && has_old_constructor(&name, &methods);
             let parents = class.extends.iter().chain(&class.implements).map(|parent| parent.to_ascii_lowercase()).collect();
             for method in &methods {
                 match self.method_in.get_mut(&method.name) {
@@ -193,15 +202,26 @@ impl Facts {
                 self.functions.insert(name, function.params.iter().map(|param| param.by_ref).collect());
             }
         }
+        // The variables that are called: `$f = 'split'; $f(...)`.
+        let called: HashSet<&str> = (0..tokens.len()).filter(|&at| op(tokens, at + 1, "(")).filter_map(|at| var(tokens, at)).collect();
+        // The open round brackets, and whether each is of a function that takes the name of another one.
+        let mut calls: Vec<(usize, bool)> = Vec::new();
         for (at, token) in tokens.iter().enumerate() {
+            while calls.last().is_some_and(|(close, _)| *close <= at) {
+                calls.pop();
+            }
             match &token.tok {
+                Tok::Op("(") => calls.push((shape.pair[at].unwrap_or(tokens.len()), ident(tokens, before(at, 1)).is_some_and(|name| TAKE_NAMES.iter().any(|known| name.eq_ignore_ascii_case(known))))),
                 Tok::Ident(name) => self.add_word(tokens, &shape, at, name),
                 Tok::Var(name) if LONG_ARRAYS.iter().any(|(old, _)| old == name) => {
                     self.long_arrays.insert(name.clone());
                 }
-                // A callback by its name: array_map('mysql_escape_string', $list).
-                Tok::Str(Some(text)) if SHIMS.contains(&text.to_ascii_lowercase().as_str()) && !op(tokens, at + 1, "=>") && !word(tokens, before(at, 2), "function_exists") && !op(tokens, before(at, 1), "[") => {
-                    self.shims.insert(text.to_ascii_lowercase());
+                // A function by its name: array_map('mysql_escape_string', $list).
+                Tok::Str(Some(text)) if SHIMS.contains(&text.to_ascii_lowercase().as_str()) => {
+                    let by_variable = op(tokens, before(at, 1), "=") && var(tokens, before(at, 2)).is_some_and(|name| called.contains(name));
+                    if by_variable || calls.last().is_some_and(|(_, takes)| *takes) {
+                        self.shims.insert(text.to_ascii_lowercase());
+                    }
                 }
                 _ => {}
             }
@@ -217,6 +237,11 @@ impl Facts {
                 }
                 _ => self.any_constant = true,
             }
+        } else if lower == "defined" && is_call(tokens, at) {
+            // Code that asks for the constant reads it as one.
+            if let Some(Tok::Str(Some(constant))) = tokens.get(at + 2).map(|token| &token.tok).filter(|_| self.constants.len() < MAX_NAMES) {
+                self.constants.insert(constant.clone());
+            }
         } else if lower == "const" {
             let mut next = at + 1;
             while let Some(constant) = ident(tokens, next).filter(|_| self.constants.len() < MAX_NAMES) {
@@ -228,11 +253,11 @@ impl Facts {
         } else if op(tokens, at + 1, "::") && ident(tokens, at + 2).is_some() && op(tokens, at + 3, "(") {
             let method = ident(tokens, at + 2).unwrap_or("").to_ascii_lowercase();
             if lower == "self" || lower == "static" {
-                // From a method that becomes static, its own class has to answer without an object too.
-                if let Some(class) = shape.class_at(at).filter(|class| !class.name.is_empty() && self.static_calls.len() < MAX_NAMES) {
-                    self.static_calls.insert((class.name.to_ascii_lowercase(), method));
+                let here = shape.class_at(at).filter(|class| !class.name.is_empty() && !shape.namespaced && self.self_calls.len() < MAX_NAMES);
+                if let (Some(class), Some(caller)) = (here, shape.function_at(at).and_then(|function| function.name.as_ref())) {
+                    self.self_calls.insert((class.name.to_ascii_lowercase(), caller.to_ascii_lowercase(), method));
                 }
-            } else if lower != "parent" && shape.class_at(at).map_or(true, |class| !class.name.eq_ignore_ascii_case(name) || shape.function_at(at).is_some_and(|function| function.is_static)) && self.static_calls.len() < MAX_NAMES {
+            } else if lower != "parent" && !(op(tokens, before(at, 1), "\\") && ident(tokens, before(at, 2)).is_some()) && !shape.namespaced && shape.class_at(at).map_or(true, |class| !class.name.eq_ignore_ascii_case(name) || shape.function_at(at).is_some_and(|function| function.is_static)) && self.static_calls.len() < MAX_NAMES {
                 self.static_calls.insert((lower, method));
             }
         } else if is_call(tokens, at) {
@@ -293,22 +318,36 @@ impl Facts {
                 }
             }
         }
+        // From a method without an object, `self::f()` has none either: the calls of a method follow it.
+        let mut follow: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+        let mut next: Vec<(String, String)> = self.static_calls.iter().cloned().collect();
+        for (class, caller, callee) in &self.self_calls {
+            follow.entry((class.as_str(), caller.as_str())).or_default().push(callee.as_str());
+            if self.class(class).flat_map(|fact| &fact.methods).any(|method| method.name == *caller && method.is_static) {
+                next.push((class.clone(), callee.clone()));
+            }
+        }
         let mut out = HashSet::new();
-        for (class, name) in &self.static_calls {
-            let Some((owner, method)) = self.method(class, name) else { continue };
+        while let Some((class, name)) = next.pop() {
+            let Some((owner, method)) = self.method(&class, &name) else { continue };
             let whole = self.class(&owner).all(|fact| fact.is_class && fact.parents.iter().all(|parent| self.classes.contains_key(parent)));
-            if !method.is_static && !method.uses_this && whole && families.get(&(owner.as_str(), name.as_str())) == Some(&1) {
-                out.insert((owner, name.clone()));
+            if !method.is_static && !method.uses_this && whole && families.get(&(owner.as_str(), name.as_str())) == Some(&1) && out.insert((owner.clone(), name.clone())) {
+                next.extend(follow.get(&(owner.as_str(), name.as_str())).into_iter().flatten().map(|callee| (owner.clone(), (*callee).to_string())));
             }
         }
         out
     }
 
     /// The signature that a method has to accept, from the classes above: the fewest required and the most parameters.
-    fn wanted(&self, class: &str, method: &str) -> Option<(usize, usize)> {
+    fn wanted(&self, class: &str, method: &str, own: (usize, usize)) -> Option<(usize, usize)> {
         let mut out: Option<(usize, usize)> = None;
         for parent in self.above(class) {
-            for known in self.class(&parent).flat_map(|fact| &fact.methods).filter(|known| known.name == method && !known.is_private) {
+            let known: Vec<&Method> = self.class(&parent).flat_map(|fact| &fact.methods).filter(|known| known.name == method && !known.is_private).collect();
+            // Of several classes with the name of the parent, one is loaded: when the method fits one of them, that one is taken.
+            if known.iter().any(|known| own.0 <= known.required && own.1 >= known.total) {
+                continue;
+            }
+            for known in known {
                 let (required, total) = out.unwrap_or((usize::MAX, 0));
                 out = Some((required.min(known.required), total.max(known.total)));
             }
@@ -526,6 +565,9 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
 
 /// The rewrites of declarations: old constructors, methods that are called without an object, signatures that do not fit.
 fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits<'_>) {
+    if shape.namespaced {
+        return;
+    }
     let named: HashSet<usize> = shape.functions.iter().filter(|function| function.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("__construct"))).filter_map(|function| function.class).collect();
     for function in &shape.functions {
         let (Some(name), Some(class)) = (&function.name, function.class.map(|class| &shape.classes[class])) else { continue };
@@ -533,7 +575,7 @@ fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits
             continue;
         }
         let (lower, owner) = (name.to_ascii_lowercase(), class.name.to_ascii_lowercase());
-        let old = class.kind == Kind::Class && !shape.namespaced && lower == owner && !function.is_static && !function.class.is_some_and(|class| named.contains(&class));
+        let old = class.kind == Kind::Class && lower == owner && !function.is_static && !function.class.is_some_and(|class| named.contains(&class));
         if old {
             edits.push("a PHP 4 constructor", tokens[function.at].start, tokens[function.at].end, "__construct");
             if let Some(alias) = alias_of(tokens, function, name, plan.facts, edits) {
@@ -548,7 +590,7 @@ fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits
         if lower.starts_with("__") || function.is_private {
             continue;
         }
-        if let Some((required, total)) = plan.facts.wanted(&owner, &lower) {
+        if let Some((required, total)) = plan.facts.wanted(&owner, &lower, (function.required(), function.params.len())) {
             fit(tokens, function, required, total, edits);
         }
     }

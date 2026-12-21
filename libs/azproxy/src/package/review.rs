@@ -161,7 +161,7 @@ impl Review {
                 }
                 continue;
             };
-            if class.name.is_empty() || lower.starts_with("__") || function.is_private || class.kind == Kind::Trait {
+            if class.name.is_empty() || shape.namespaced || lower.starts_with("__") || function.is_private || class.kind == Kind::Trait {
                 continue;
             }
             for parent in facts.above(&class.name.to_ascii_lowercase()) {
@@ -211,7 +211,7 @@ impl Review {
     }
 
     fn static_call(&mut self, path: &str, line: usize, class: &str, (tokens, shape): (&[Token], &Outline), at: usize, facts: &Facts) {
-        let Some(name) = ident(tokens, at + 2) else { return };
+        let Some(name) = ident(tokens, at + 2).filter(|_| !shape.namespaced) else { return };
         let lower = name.to_ascii_lowercase();
         let Some((owner, method)) = facts.method(class, &lower) else { return };
         // A method of the class itself or of one above it is called on the object at hand.

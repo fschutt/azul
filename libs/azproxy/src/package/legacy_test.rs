@@ -31,7 +31,7 @@ fn a_key_without_quotes_gets_them_unless_it_is_a_constant() {
     assert_eq!(one("$r[name] = $o->row[id][x];"), "$r['name'] = $o->row['id']['x'];");
     assert_eq!(one("echo \"{$r[name]}\";"), "echo \"{$r['name']}\";");
     assert_eq!(one("echo $r[ID];"), "echo $r[(defined('ID') ? constant('ID') : 'ID')];");
-    for text in ["define('Key', 1); $r[Key];", "const Key = 1; $r[Key];", "$r[PHP_OS];", "$r[true];", "$r[__CLASS__];", "$r[f(x)];", "$r[A::B];", "echo \"$r[name]\";", "return [name];"] {
+    for text in ["define('Key', 1); $r[Key];", "defined('Key') || f(); $r[Key];",  "const Key = 1; $r[Key];", "$r[PHP_OS];", "$r[true];", "$r[__CLASS__];", "$r[f(x)];", "$r[A::B];", "echo \"$r[name]\";", "return [name];"] {
         assert_eq!(one(text), "unchanged", "{text}");
     }
     assert_eq!(one("define($n, 1); $r[key];"), "define($n, 1); $r[(defined('key') ? constant('key') : 'key')];", "with a constant of any name, it is asked when the line runs");
@@ -75,6 +75,8 @@ fn a_method_that_uses_no_object_becomes_static_when_it_is_called_so() {
     assert_eq!(out[0].as_deref().unwrap(), class.replace("function a", "static function a").replace("function e", "static function e"));
     let out = built(&[class, "<?php class U extends T { function a($x) {} } T::a(1);"], false);
     assert_eq!(out[0], None, "a class below has the method without static");
+    let own = "<?php class V { function a() { return self::b(); } function b() { return 1; } }";
+    assert_eq!(built(&[own, "<?php $v = new V; $v->a();"], false)[0], None, "a call from a method with its object");
     let out = built(&["<?php interface I { function a(); }", "<?php class T implements I { function a() {} }", "<?php T::a();"], false);
     assert!(out.iter().all(Option::is_none), "the interface asks for a method of the object");
 }
@@ -85,6 +87,9 @@ fn a_method_takes_what_the_class_above_takes() {
     assert_eq!(out[1].as_deref().unwrap(), "<?php class B extends A { function m($azMore0 = null, $azMore1 = null) {} function p() {} }");
     assert_eq!(out[2].as_deref().unwrap(), "<?php class C extends B { function m(X $a = null, $b = null, $c = null) {} }", "B::m asks for nothing");
     assert_eq!((&out[0], &out[3]), (&None, &None));
+    // Classes with a namespace, and a parent that is there twice, once as the method needs it.
+    let out = built(&["<?php namespace N; class A { function m($a) {} }", "<?php namespace N; class B extends A { function m() {} }", "<?php class P { function m() {} }", "<?php class P { function m($a) {} }", "<?php class Q extends P { function m() {} }"], false);
+    assert!(out.iter().all(Option::is_none), "{out:?}");
 }
 
 #[test]
@@ -117,9 +122,9 @@ fn lenient_calls_are_for_what_is_not_surely_a_list() {
 #[test]
 fn what_the_files_of_a_site_say() {
     let mut facts = Facts::default();
-    facts.add(b"<?php if (!function_exists('split')) { function split($a) {} } function ereg() {} \\mysql_query('x'); $o->each(); A\\each(); array_map('mysql_escape_string', $x); $f = array('split' => 1); $HTTP_GET_VARS; mysqli_query($l, 'x');");
+    facts.add(b"<?php if (!function_exists('split')) { function split($a) {} } function ereg() {} \\mysql_query('x'); $o->each(); A\\each(); array_map('mysql_escape_string', $x); $g = 'spliti'; $g(1); $h = 'each'; $f = array('split' => 1); $HTTP_GET_VARS; mysqli_query($l, 'x');");
     assert_eq!(facts.own_shims.iter().map(String::as_str).collect::<Vec<_>>(), ["ereg"], "split looks first");
-    assert_eq!(facts.shims.iter().map(String::as_str).collect::<Vec<_>>(), ["mysql_escape_string", "mysql_query"]);
+    assert_eq!(facts.shims.iter().map(String::as_str).collect::<Vec<_>>(), ["mysql_escape_string", "mysql_query", "spliti"]);
     assert!(facts.long_arrays.contains("HTTP_GET_VARS") && facts.mysqli);
 }
 
