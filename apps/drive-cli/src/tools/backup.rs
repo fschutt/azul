@@ -10,7 +10,8 @@
 //!
 //! 1. pings `/start` when a monitoring URL is set, and runs the `--pre` hook,
 //! 2. starts the dump tool and streams its output into the sealed upload,
-//! 3. applies the keep rules to the set when there are any,
+//! 3. leaves a record beside the backup that says which server made it, and applies the keep rules to
+//!    this server's own backups in the set when there are any (see [`super::server`]),
 //! 4. writes the status file and the Prometheus textfile, pings the result, runs the `--post` hook.
 //!
 //! A dump tool that ends with an error, or prints nothing, leaves no object and ends with code 10.
@@ -26,7 +27,7 @@ use std::{
 use azlin_drop::stream::StreamMeta;
 use azul_storage::verbs::{
     self,
-    retention::{self, KeepPolicy, PruneReport},
+    retention::{self, KeepPolicy, PruneReport, Whose},
     stream::{put_stream, StreamOptions, StreamPutReport},
     verify::verify as verify_backup,
     Control,
@@ -43,6 +44,7 @@ use super::{
     keys, perm,
     ping::{self, Kind},
     proc::{ChildReader, ExitInfo, ProcSpec},
+    server::{self, Server},
     session,
     status::{self, RunRecord},
     timefmt, Ctx,
@@ -56,6 +58,8 @@ pub const KEEP_MAX: u32 = 100_000;
 pub const PASSWORD_FILE_MAX: u64 = 4096;
 /// The most bytes of a job file.
 pub const JOB_FILE_MAX: u64 = 64 * 1024;
+/// The most sets of one ending that a restore looks at.
+const OTHER_SETS_MAX: usize = 50;
 /// A folder of a crashed run is removed after this many seconds.
 pub const STALE_WORK_SECONDS: u64 = 86_400;
 
@@ -123,10 +127,9 @@ fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Result<Common, F
         )));
     }
     let folder = folder_of(cx.parsed)?;
-    let link = cx.settings.link.as_ref().map(|link| link.display().to_string());
     Ok(Common {
         name,
-        place: format!("{} {}", link.unwrap_or_default(), set_base(cx.settings, &folder, &set)?),
+        place: place_of(cx.settings, &folder, &set)?,
         set,
         folder,
         keep: keep_policy(cx.parsed)?,
@@ -135,6 +138,12 @@ fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Result<Common, F
         source: None,
         set_is_default: false,
     })
+}
+
+/// Where a set is, in words: the login and the folder.
+fn place_of(settings: &Settings, folder: &str, set: &str) -> Result<String, Failure> {
+    let link = settings.link.as_ref().map(|link| link.display().to_string());
+    Ok(format!("{} {}", link.unwrap_or_default(), set_base(settings, folder, set)?))
 }
 
 /// `<prefix><folder>/<set>`: where the backups of a set are.
@@ -364,15 +373,15 @@ fn status_file(cx: &Ctx<'_, '_>, common: &Common) -> PathBuf {
     cx.settings.state_dir.join("status").join(format!("{}.json", common.set))
 }
 
-/// A backup in the set that is younger than this computer's last run of it, and is not the one just
-/// made: another computer with a database of the same name wrote it. The host is sealed in a backup, so
-/// the time is what can be asked here. `None` for a set the user named: several computers may share it
-/// on purpose.
-fn another_writer(
+/// A backup with this server's mark that is younger than its last run and is not the one just made: a
+/// copy of this server (a cloned machine that kept its name and its id) wrote it. `None` for a set the
+/// user named: two jobs of one server may share it, and one can begin while the other runs.
+fn a_copy_of_this_server(
     cx: &Ctx<'_, '_>,
     common: &Common,
     drive: &dyn azul_storage::Drive,
     base: &str,
+    mark: &str,
     made: &str,
 ) -> Result<Option<String>, Failure> {
     let last = status::last_run_in(&status_file(cx, common), &common.place);
@@ -382,13 +391,57 @@ fn another_writer(
     let found = retention::list_backups(drive, base).map_err(|e| from_ops(&e, common.name))?;
     Ok(found
         .into_iter()
-        .find(|backup| backup.key != made && backup.created > last)
+        .find(|backup| backup.by.as_deref() == Some(mark) && backup.key != made && backup.created > last)
         .map(|backup| session::shown(cx.settings, &backup.key)))
+}
+
+/// Leaves the record beside the backup at `key` that says which server made it. It comes after the
+/// backup, so that no record speaks of a backup that another server makes. Without it the backup is
+/// nobody's, and the keep rules leave it.
+fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, key: &str, mark: &str) {
+    let Some(record) = retention::record_key(key, mark) else {
+        return;
+    };
+    let name = key.rsplit('/').next().unwrap_or(key);
+    let body = json!({ "v": 1, "backup": name, "server": mark }).to_string();
+    if let Err(error) = drive.put(&record, body.as_bytes()) {
+        warn(cx, &format!("the backup is stored and its record is not ({error}), so the keep rules never remove it"));
+    }
+}
+
+/// The keep rules after a run: what they removed, and what went wrong.
+fn keep_rules(
+    cx: &Ctx<'_, '_>,
+    common: &Common,
+    drive: &dyn azul_storage::Drive,
+    mark: &str,
+    kind: &str,
+    made: &str,
+) -> Result<(Option<PruneReport>, Option<String>), Failure> {
+    let base = set_base(cx.settings, &common.folder, &common.set)?;
+    if let Some(other) = a_copy_of_this_server(cx, common, drive, &base, mark, made)? {
+        return Ok((
+            None,
+            Some(format!(
+                "{other} has the id of this server and is not of its last run, so a copy of this server is at work, and the keep rules of one would remove the other's backups. Remove {} on one of the two",
+                cx.settings.state_dir.join(server::FILE).display()
+            )),
+        ));
+    }
+    Ok(match retention::prune(drive, &base, &common.keep, Whose::Run { mark, kind }, false, &Control::none()) {
+        Ok(done) if done.failed.is_empty() => (Some(done), None),
+        Ok(done) => {
+            let text = format!("{} old backup(s) could not be removed", done.failed.len());
+            (Some(done), Some(text))
+        }
+        Err(e) => (None, Some(e.message)),
+    })
 }
 
 fn pipeline(
     cx: &mut Ctx<'_, '_>,
     common: &Common,
+    server: Option<&Server>,
     started: u64,
     track: &mut Track,
     build: impl FnOnce(&mut Ctx<'_, '_>, &Path) -> Result<DumpPlan, Failure>,
@@ -470,25 +523,15 @@ fn pipeline(
             format!("{program} ended well and printed nothing. A backup of nothing is not kept"),
         ));
     }
-    let base = set_base(cx.settings, &common.folder, &common.set)?;
-    let (prune, prune_error) = if common.keep.is_empty() || damaged.is_some() {
-        (None, None)
-    } else if let Some(other) = another_writer(cx, common, session.handle.drive(), &base, &key)? {
-        (
-            None,
-            Some(format!(
-                "{other} is not of this computer's last run, so another computer keeps its backups in this set, and the keep rules of one would remove the other's. Give each a set of its own with --set NAME"
-            )),
-        )
-    } else {
-        match retention::prune(session.handle.drive(), &base, &common.keep, false, &Control::none()) {
-            Ok(done) if done.failed.is_empty() => (Some(done), None),
-            Ok(done) => {
-                let text = format!("{} old backup(s) could not be removed", done.failed.len());
-                (Some(done), Some(text))
-            }
-            Err(e) => (None, Some(e.message)),
+    let mark = server.map(Server::mark);
+    if let Some(mark) = &mark {
+        leave_record(cx, session.handle.drive(), &key, mark);
+    }
+    let (prune, prune_error) = match &mark {
+        Some(mark) if !common.keep.is_empty() && damaged.is_none() => {
+            keep_rules(cx, common, session.handle.drive(), mark, &plan.kind, &key)?
         }
+        _ => (None, None),
     };
     Ok(Outcome {
         report,
@@ -596,6 +639,7 @@ fn run_backup(
     engine: &str,
     build: impl FnOnce(&mut Ctx<'_, '_>, &Path) -> Result<DumpPlan, Failure>,
 ) -> Result<(), Failure> {
+    server::given_id(cx.settings)?;
     let started = cx.parts.clock.now();
     let base = ping_base(cx);
     send_ping(cx, base.as_deref(), Kind::Start, "");
@@ -610,7 +654,24 @@ fn run_backup(
         send_ping(cx, base.as_deref(), Kind::Fail, &format!("{}: shared-set", common.set));
         return Err(shared_set(common, &other));
     }
-    let result = pipeline(cx, common, started, &mut track, build);
+    // A server that cannot keep an id makes its backup all the same, and removes none.
+    let server = match server::this(cx) {
+        Ok(None) if !common.keep.is_empty() => {
+            let text = format!(
+                "{} is gone before the next run, so this server cannot tell its own backups, and the keep rules remove none. Give it a folder that stays, or an id of its own in {}",
+                cx.settings.state_dir.display(),
+                server::VARIABLE
+            );
+            warn(cx, &text);
+            None
+        }
+        Ok(server) => server,
+        Err(failure) => {
+            warn(cx, &format!("this server has no id: {}. The keep rules remove none", failure.message));
+            None
+        }
+    };
+    let result = pipeline(cx, common, server.as_ref(), started, &mut track, build);
     let finished = cx.parts.clock.now();
     let mut record = record_of(common, &track, started, finished, &result);
     record.source.clone_from(&common.source);
@@ -618,6 +679,14 @@ fn run_backup(
     finish(cx, common, &record, base.as_deref());
     let outcome = result?;
     report_done(cx, common, &track, &record, &outcome)
+}
+
+/// `, left 3 alone` for the backups the rules did not look at.
+fn left_text(report: &PruneReport) -> String {
+    match report.left_alone.len() {
+        0 => String::new(),
+        n => format!(", left {n} alone"),
+    }
 }
 
 fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, track: &Track, record: &RunRecord, outcome: &Outcome) -> Result<(), Failure> {
@@ -655,11 +724,7 @@ fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, track: &Track, record: &Ru
             timefmt::duration(record.finished.saturating_sub(record.started) as f64),
         ));
         if let Some(prune) = &outcome.prune {
-            cx.note(&format!(
-                "retention: kept {}, removed {}",
-                prune.kept.len(),
-                prune.pruned.len()
-            ));
+            cx.note(&format!("retention: kept {}, removed {}{}", prune.kept.len(), prune.pruned.len(), left_text(prune)));
         }
     }
     if let Some(text) = &outcome.damaged {
@@ -766,7 +831,16 @@ fn source_of(cx: &Ctx<'_, '_>, engine: &str, database: Option<&str>) -> String {
     }
 }
 
-fn default_set(engine: &str, database: Option<&str>, all: bool) -> String {
+/// The set `what` as this server's own: it stored a good backup of `source` there before sets had the
+/// name of their server in them.
+fn settled(cx: &Ctx<'_, '_>, what: &str, source: &str) -> Result<bool, Failure> {
+    let folder = folder_of(cx.parsed)?;
+    let file = cx.settings.state_dir.join("status").join(format!("{what}.json"));
+    Ok(status::kept_here(&file, &place_of(cx.settings, &folder, what)?, source))
+}
+
+/// What a set is called without the name of its server: `postgres-shop`.
+fn set_of(engine: &str, database: Option<&str>, all: bool) -> String {
     let part = if all {
         "all".to_string()
     } else {
@@ -811,13 +885,6 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         ))
     })?;
     let all = cx.parsed.has("all");
-    let set = cx
-        .parsed
-        .value("set")
-        .map_or_else(|| default_set(engine, database.as_deref(), all), str::to_string);
-    let mut common = common(cx, "backup db", set)?;
-    common.source = Some(source_of(cx, engine, database.as_deref()));
-    common.set_is_default = cx.parsed.value("set").is_none();
     let method = match cx.parsed.value("method") {
         None | Some("backup") => Method::Backup,
         Some("dump") => Method::Dump,
@@ -830,6 +897,25 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let port = port_of(cx.parsed)?;
     let password_file = cx.parsed.value("password-file").map(PathBuf::from);
     let extra = cx.parsed.rest.clone();
+    let source = source_of(cx, engine, database.as_deref());
+    let given = cx.parsed.value("set").map(str::to_string);
+    let set_is_default = given.is_none();
+    let set = match given {
+        Some(set) => set,
+        None => {
+            keep_policy(cx.parsed)?;
+            let what = set_of(engine, database.as_deref(), all);
+            let settled = settled(cx, &what, &source)?;
+            server::default_set(cx, "backup db", &what, settled).inspect_err(|_| {
+                // This one is new for a job that ran until now: whoever watches it has to hear of it.
+                let base = ping_base(cx);
+                send_ping(cx, base.as_deref(), Kind::Fail, &format!("{what}: no-set"));
+            })?
+        }
+    };
+    let mut common = common(cx, "backup db", set)?;
+    common.source = Some(source);
+    common.set_is_default = set_is_default;
     run_backup(cx, &common, engine, move |cx, work_dir| {
         let password = match &password_file {
             Some(path) => Some(read_password(path)?),
@@ -910,12 +996,35 @@ fn set_arg(cx: &Ctx<'_, '_>, what: &str) -> Result<String, Failure> {
     }
 }
 
-/// `azdrive backup list <set>`
+/// The names of the sets in the folder of the backups.
+fn sets_in(cx: &Ctx<'_, '_>, drive: &dyn azul_storage::Drive, what: &str) -> Result<Vec<String>, Failure> {
+    let base = session::remote_key(cx.settings, &folder_of(cx.parsed)?)?;
+    let found = verbs::list(drive, &format!("{base}/"), false, LS_MAX).map_err(|e| from_ops(&e, what))?;
+    Ok(found
+        .entries
+        .iter()
+        .filter(|entry| entry.is_folder)
+        .filter_map(|entry| entry.path.trim_end_matches('/').rsplit('/').next())
+        .filter(|name| status::valid_set(name))
+        .map(str::to_string)
+        .collect())
+}
+
+/// `azdrive backup list [<set>]`
 ///
 /// # Errors
 ///
 /// A failure with the exit status of its cause.
 pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
+    if cx.parsed.positionals.is_empty() {
+        let session = session::open(cx.settings, cx.parts)?;
+        let json = cx.settings.json;
+        let lines: String = sets_in(cx, session.handle.drive(), "backup list")?
+            .iter()
+            .map(|set| if json { format!("{}\n", json!({ "set": set })) } else { format!("{set}\n") })
+            .collect();
+        return cx.print(&lines);
+    }
     let set = set_arg(cx, "backup list")?;
     if !status::valid_set(&set) {
         return Err(Failure::usage(format!("\"{set}\" is not a name for a set")));
@@ -961,7 +1070,10 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let dry = cx.parsed.has("dry-run");
     let base = set_base(cx.settings, &folder_of(cx.parsed)?, &set)?;
     let session = session::open(cx.settings, cx.parts)?;
-    let report = retention::prune(session.handle.drive(), &base, &policy, dry, &Control::none())
+    let mark = server::known_mark(cx)?.unwrap_or_default();
+    let everyone = cx.parsed.has("all-servers");
+    let whose = if everyone { Whose::Everyone } else { Whose::Server(&mark) };
+    let report = retention::prune(session.handle.drive(), &base, &policy, whose, dry, &Control::none())
         .map_err(|e| from_ops(&e, "backup prune"))?;
     if cx.settings.json {
         return cx.print_json(&json!({ "ok": report.failed.is_empty(), "command": "backup prune", "report": report }));
@@ -973,7 +1085,10 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     for key in &report.skipped_not_ours {
         cx.note(&format!("left {}: it is not a backup this program made", session::shown(cx.settings, key)));
     }
-    cx.note(&format!("kept {}, {verb} {}", report.kept.len(), report.pruned.len()));
+    cx.note(&format!("kept {}, {verb} {}{}", report.kept.len(), report.pruned.len(), left_text(&report)));
+    if !report.left_alone.is_empty() {
+        cx.note("the ones left alone are of other servers or say no server. --all-servers applies the rules to them too, to each server's by itself");
+    }
     if let Some(first) = report.failed.first() {
         return Err(Failure::new(
             exit::FAILED,
@@ -990,20 +1105,42 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
 /// # Errors
 ///
 /// 64 for a word that is not a name, 66 for a set without a backup.
-pub(super) fn find_backup(cx: &Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, what: &str) -> Result<String, Failure> {
+pub(super) fn find_backup(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, what: &str) -> Result<String, Failure> {
     if target.ends_with(".azb") {
         return session::remote_key(cx.settings, target);
     }
     if !status::valid_set(target) {
         return Err(Failure::usage(format!("\"{target}\" is not a name for a set or an object")));
     }
-    let base = set_base(cx.settings, &folder_of(cx.parsed)?, target)?;
-    retention::list_backups(drive, &base)
-        .map_err(|e| from_ops(&e, what))?
-        .into_iter()
-        .max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)))
-        .map(|c| c.key)
-        .ok_or_else(|| Failure::new(exit::NOT_FOUND, "not-found", format!("{what}: there is no backup of {target}")))
+    let folder = folder_of(cx.parsed)?;
+    let newest = |set: &str| -> Result<Option<retention::Candidate>, Failure> {
+        Ok(retention::list_backups(drive, &set_base(cx.settings, &folder, set)?)
+            .map_err(|e| from_ops(&e, what))?
+            .into_iter()
+            .max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key))))
+    };
+    let found = newest(target)?;
+    // `postgres-shop` can be an old set whose server goes on in `web1-3f9a2c-postgres-shop`, and the
+    // restore of an old backup looks like that of the newest one.
+    let ending = format!("-{target}");
+    let mut others: Vec<(String, u64)> = Vec::new();
+    for set in sets_in(cx, drive, what).unwrap_or_default().into_iter().filter(|set| set.ends_with(&ending)).take(OTHER_SETS_MAX) {
+        if let Some(backup) = newest(&set)? {
+            others.push((set, backup.created));
+        }
+    }
+    let Some(found) = found else {
+        let names: Vec<&str> = others.iter().map(|(set, _)| set.as_str()).collect();
+        let more = if names.is_empty() { String::new() } else { format!(". There is: {}", names.join(", ")) };
+        return Err(Failure::new(exit::NOT_FOUND, "not-found", format!("{what}: there is no backup of {target}{more}")));
+    };
+    if let Some((set, at)) = others.iter().filter(|(_, at)| *at > found.created).max_by_key(|(_, at)| *at) {
+        warn(
+            cx,
+            &format!("{target} ends at {} UTC, and the set {set} has a backup of {} UTC", timefmt::utc(found.created), timefmt::utc(*at)),
+        );
+    }
+    Ok(found.key)
 }
 
 /// `azdrive backup verify <set|object>`

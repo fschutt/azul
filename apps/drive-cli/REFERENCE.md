@@ -16,7 +16,7 @@ This protects you when a backup host is stolen or broken into. Every backup on t
 
 - Give the host a write-only credential. In S3 terms it may call `PutObject` and `AbortMultipartUpload`. Reading and deleting stay with another credential: `GetObject` and `DeleteObject` are left out. The `--keep-*` rules on the host need `ListBucket` and `DeleteObject`, so leave them out and prune from another computer. The gaps of the test beds, a policy like this one among them, are in `testbeds/README.md`.
 - Turn on versions in the bucket. An overwritten or deleted backup is then still there.
-- Prune from the owner's computer or another trusted computer, with a credential that may delete. `azdrive backup prune` works from either side, and it removes only objects that azdrive made.
+- Prune from the owner's computer or another trusted computer, with a credential that may delete. `azdrive backup prune SET --all-servers` applies the keep rules to the backups of each server by itself. A server that prunes removes only its own backups.
 - Run `azdrive backup verify` from time to time, on the computer that holds the secret key. It opens every chunk of the newest backup. It also finds an old backup that someone put under a new name.
 
 If you lose the secret key, nobody can read the backups. The secret key is the only key, and a lost key stays lost. Keep a copy of it in a safe place away from the backup host.
@@ -44,9 +44,11 @@ Then back up a database, and check it from the owner's computer:
 
 ```bash
 azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4
-azdrive backup list postgres-shop
-azdrive backup verify postgres-shop --secret-file backups.key
+azdrive backup list
+azdrive backup verify web1-3f9a2c-postgres-shop --secret-file backups.key
 ```
+
+The set has the name of the server in front, so two servers with a database of one name have two sets. `azdrive backup list` shows the names. Give a name of your own with `--set NAME`.
 
 ## Files and streams
 
@@ -100,7 +102,7 @@ azdrive hands the password to the tool through a file in a private work folder, 
 ### Restore
 
 ```bash
-azdrive restore db postgres postgres-shop --to shop_restored --secret-file backups.key
+azdrive restore db postgres web1-3f9a2c-postgres-shop --to shop_restored --secret-file backups.key
 ```
 
 The backup is read and checked first, chunk by chunk. Only a backup that checks out reaches a database. An existing target stays as it is: a database or file that is there is refused with exit code 73. To restore into it anyway, type its name in full: `--overwrite-confirm shop_restored`. A restore that fails half-way leaves the database it made as it is, and the message says so.
@@ -109,7 +111,9 @@ The backup is read and checked first, chunk by chunk. Only a backup that checks 
 
 `--keep-last`, `--keep-daily`, `--keep-weekly`, `--keep-monthly` and `--keep-yearly` work on `backup db`, `backup command` and `backup prune`. The newest backup always stays. Only objects that are named like a backup and start with the backup magic are removed. A file that somebody else put in the folder stays.
 
-Use `azdrive backup prune SET --keep-daily 7 --dry-run` to see what would go.
+A server removes only the backups that it made, and it counts only those. Beside each backup is a small record (`.by`) with a mark: a hash of the random id that the server drew at its first run and keeps in its state folder (`server.json`). Several servers can share a set, and each keeps its own backups. A backup that lacks a record, for example one of an older version, stays until you remove it.
+
+Use `azdrive backup prune SET --keep-daily 7 --dry-run` to see what would go. Add `--all-servers` to apply the rules to the backups of every server, those of each server and each kind by itself.
 
 ## Schedules
 
@@ -130,12 +134,14 @@ Times are the local time of the computer. A user hook of systemd runs only while
 `azdrive hook print` prints a snippet for a container to the screen:
 
 ```bash
-azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db
+azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db --set shop
 azdrive hook print nightly --compose-sidecar -- backup db mysql shop --host db
-azdrive hook print nightly --docker-run -- backup db postgres shop --host db
+azdrive hook print nightly --docker-run -- backup db postgres shop --host db --set shop
 ```
 
 The image needs the `azdrive` program and the dump tool of the database. The snippet mounts the login read-only, and the secrets stay in the mounted files.
+
+The container starts empty each time, so the backup needs a set of its own name (`--set`). The snippet has an id in `AZDRIVE_SERVER`: the keep rules remove the backups with this id. Keep the id when you change the job, and give every copy of the job another one.
 
 ## Watching a backup
 
@@ -611,7 +617,7 @@ Examples:
 
 ```bash
 azdrive hook print nightly --scheduler cron -- backup db sqlite /var/lib/app/app.db
-azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db
+azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db --set shop
 azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop --host db
 ```
 

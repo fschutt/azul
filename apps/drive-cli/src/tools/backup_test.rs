@@ -1,10 +1,12 @@
 use std::{fs, sync::Arc};
 
+use azlin_drop::Seeded;
+use azul_storage::verbs::retention::object_key;
 use serde_json::Value;
 
 use crate::{
     tools::proc::ProcSpec,
-    tools_harness::{Effect, Out, Program, World, NOW},
+    tools_harness::{Effect, LocalOpener, Out, Program, World, NOW},
 };
 
 fn sqlite3(stdout: &[u8], copy: Option<&'static [u8]>) -> Program {
@@ -34,8 +36,27 @@ fn backup(w: &mut World, db: &str, more: &[&str]) -> Out {
     w.run(&args, b"")
 }
 
+/// The names in a folder of the drive that end like this.
+fn names(w: &World, folder: &str, ending: &str) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(w.bucket.join(folder))
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(ending))
+        .collect();
+    found.sort();
+    found
+}
+
 fn stored(w: &World, set: &str) -> usize {
-    fs::read_dir(w.bucket.join("backups").join(set)).map_or(0, |d| d.count())
+    names(w, &format!("backups/{set}"), ".azb").len()
+}
+
+/// The set that a server named itself: `db1-3f9a2c-sqlite-db`.
+fn own_set(w: &World, folder: &str, what: &str) -> String {
+    let found = names(w, folder, &format!("-{what}"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    found[0].clone()
 }
 
 fn status(w: &World, set: &str) -> Value {
@@ -50,7 +71,7 @@ fn a_dump_that_was_broken_off_is_no_backup_and_removes_none() {
     let mut w = world("backup-cut-dump");
     let whole = b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nINSERT INTO t VALUES(1);\nCOMMIT;\n";
     w.program("sqlite3", sqlite3(whole, None));
-    let how = ["--method", "dump", "--keep-last", "1"];
+    let how = ["--method", "dump", "--keep-last", "1", "--set", "sqlite-app"];
     let good = backup(&mut w, "/srv/app.db", &how);
     assert_eq!(good.code, 0, "{}", good.stderr);
     assert_eq!(stored(&w, "sqlite-app"), 1);
@@ -83,7 +104,7 @@ fn a_copy_of_a_damaged_database_is_stored_and_removes_no_older_one() {
     let mut w = world("backup-damaged-copy");
     let pages: Option<&'static [u8]> = Some(b"SQLite format 3\0 pages");
     w.program("sqlite3", sqlite3(b"ok\n", pages));
-    let keep = ["--keep-last", "1"];
+    let keep = ["--keep-last", "1", "--set", "sqlite-app"];
     assert_eq!(backup(&mut w, "/srv/app.db", &keep).code, 0);
 
     let said = b"*** in database main ***\nPage 2: btreeInitPage() returns error code 11\n";
@@ -126,7 +147,7 @@ fn a_copy_that_cannot_be_checked_is_a_backup_with_a_warning() {
         ..sqlite3(b"", Some(b"SQLite format 3\0 pages"))
     };
     w.program("sqlite3", own_collation);
-    let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1"]);
+    let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1", "--set", "sqlite-app"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("no such collation"), "{}", out.stderr);
     assert_eq!(stored(&w, "sqlite-app"), 1);
@@ -151,7 +172,7 @@ fn a_copy_that_cannot_be_checked_is_a_backup_with_a_warning() {
         sqlite3(b"NULL value in t.a\n", Some(b"SQLite format 3\0 pages")),
     );
     w.clock.set(NOW + 60);
-    let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1"]);
+    let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1", "--set", "sqlite-app"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("NULL value in t.a"), "{}", out.stderr);
     assert_eq!(stored(&w, "sqlite-app"), 1, "the keep rules went on");
@@ -176,12 +197,9 @@ fn a_second_database_of_the_same_name_needs_a_set_of_its_own() {
         "{}",
         other.stderr
     );
-    assert_eq!(
-        stored(&w, "sqlite-db"),
-        1,
-        "the blog's backup is still there"
-    );
-    assert_eq!(status(&w, "sqlite-db")["ok"], true, "and so is its status");
+    let set = own_set(&w, "backups", "sqlite-db");
+    assert_eq!(stored(&w, &set), 1, "the blog's backup is still there");
+    assert_eq!(status(&w, &set)["ok"], true, "and so is its status");
 
     let named = backup(
         &mut w,
@@ -241,55 +259,203 @@ fn two_databases_of_one_name_in_two_folders_are_both_backed_up() {
         assert_eq!(out.code, 0, "{db}: {}", out.stderr);
     }
     let count = |folder: &str| {
-        fs::read_dir(w.bucket.join(folder).join("sqlite-db"))
-            .unwrap()
-            .count()
+        let set = own_set(&w, folder, "sqlite-db");
+        names(&w, &format!("{folder}/{set}"), ".azb").len()
     };
     assert_eq!((count("backups/blog"), count("backups/shop")), (2, 1));
 }
 
-/// Two servers with a database of one name share a set on one drive: the keep rules of the later one
-/// removed the backup the earlier one had made that day, every day.
-#[test]
-fn the_keep_rules_wait_when_another_computer_writes_into_the_set() {
-    let mut w = world("backup-two-servers");
-    let dump = Program {
-        stdout: b"a dump".to_vec(),
-        ..Program::default()
-    };
-    w.program("pg_dump", dump);
-    let theirs = |w: &World, at: u64| {
-        let key = azul_storage::verbs::retention::object_key("backups/postgres-shop", at, "pgdump");
-        fs::write(w.bucket.join(key), b"the other server's backup").unwrap();
-    };
-    let night = ["backup", "db", "postgres", "shop", "--keep-last", "1"];
-    assert_eq!(w.run(&night, b"").code, 0);
-    theirs(&w, NOW + 300);
-    w.clock.set(NOW + 86_400);
-    let out = w.run(&night, b"");
-    assert_eq!(out.code, 1, "{}", out.stderr);
-    assert!(out.stderr.contains("another computer"), "{}", out.stderr);
-    assert_eq!(
-        stored(&w, "postgres-shop"),
-        3,
-        "nothing was removed, and today's is stored"
-    );
+const DAY: u64 = 86_400;
 
-    // Several computers may share a set that was named for it.
-    let named = [
-        "backup",
-        "db",
-        "postgres",
-        "shop",
-        "--set",
-        "postgres-shop",
-        "--keep-last",
-        "1",
-    ];
-    theirs(&w, NOW + 86_700);
-    w.clock.set(NOW + 2 * 86_400);
-    let out = w.run(&named, b"");
-    assert!(!out.stderr.contains("another computer"), "{}", out.stderr);
+/// Two servers of one name on one drive.
+fn two_servers(name: &str) -> (World, World) {
+    let one = server(name, b"the first server");
+    let mut two = server(&format!("{name}-2"), b"the second server");
+    two.bucket.clone_from(&one.bucket);
+    two.parts.opener = Box::new(LocalOpener(one.bucket.clone()));
+    (one, two)
+}
+
+fn server(name: &str, seed: &'static [u8]) -> World {
+    let mut w = World::new(name);
+    w.parts.entropy = Box::new(Seeded::new(seed));
+    w.keygen("backups");
+    w.program(
+        "pg_dump",
+        Program {
+            stdout: b"a dump".to_vec(),
+            ..Program::default()
+        },
+    );
+    w
+}
+
+/// What a version that knew no servers left: a status file, and backups that say nobody's name.
+fn has_an_old_set(w: &World) {
+    let dir = w.path("state/status");
+    fs::create_dir_all(&dir).unwrap();
+    let text = format!("{{\"version\":1,\"set\":\"postgres-shop\",\"ok\":true,\"last_success\":{}}}", NOW - DAY);
+    fs::write(dir.join("postgres-shop.json"), text).unwrap();
+}
+
+fn old_backup(w: &World, at: u64) {
+    let key = w.bucket.join(object_key("backups/postgres-shop", at, "pgdump"));
+    fs::create_dir_all(key.parent().unwrap()).unwrap();
+    fs::write(key, b"AZBK an older version made this").unwrap();
+}
+
+fn night(w: &mut World, at: u64, more: &[&str]) -> Out {
+    w.clock.set(at);
+    w.run(&[&["backup", "db", "postgres", "shop"][..], more].concat(), b"")
+}
+
+fn there(w: &World, set: &str, at: u64) -> bool {
+    w.bucket.join(object_key(&format!("backups/{set}"), at, "pgdump")).exists()
+}
+
+/// Two servers share a set of an older version. The keep rules of the later one removed the backup that
+/// the earlier one had made that night, every night.
+#[test]
+fn two_servers_in_one_old_set_both_keep_their_backups() {
+    let (mut one, mut two) = two_servers("backup-old-set");
+    has_an_old_set(&one);
+    has_an_old_set(&two);
+    old_backup(&one, NOW - 2 * DAY);
+    old_backup(&one, NOW - DAY + 300);
+    for at in (0..3).map(|n| NOW + n * DAY) {
+        for (w, at) in [(&mut one, at), (&mut two, at + 300)] {
+            let out = night(w, at, &["--keep-daily", "1"]);
+            assert_eq!(out.code, 0, "{}", out.stderr);
+        }
+        assert!(there(&one, "postgres-shop", at) && there(&one, "postgres-shop", at + 300), "both of this night");
+    }
+    assert!(there(&one, "postgres-shop", NOW - 2 * DAY) && there(&one, "postgres-shop", NOW - DAY + 300), "nobody's");
+    assert_eq!(stored(&one, "postgres-shop"), 4, "and of each server the older ones are gone");
+    assert_eq!(names(&one, "backups/postgres-shop", ".by").len(), 2, "with their records");
+    assert_eq!(names(&one, "backups", ""), ["postgres-shop"], "an old set goes on");
+    assert_eq!(status(&one, "postgres-shop")["kept"], 1);
+}
+
+/// Containers and cloned machines often have one name.
+#[test]
+fn two_servers_of_one_name_have_two_sets() {
+    let (mut one, mut two) = two_servers("backup-one-name");
+    for at in [NOW, NOW + DAY] {
+        for (w, at) in [(&mut one, at), (&mut two, at)] {
+            let out = night(w, at, &["--keep-last", "5"]);
+            assert_eq!(out.code, 0, "{}", out.stderr);
+        }
+    }
+    let sets = names(&one, "backups", "-postgres-shop");
+    assert_eq!(sets.len(), 2, "{sets:?}");
+    for set in &sets {
+        assert!(set.starts_with("db1-"), "{set}");
+        assert_eq!(stored(&one, set), 2, "the second night goes where the first one went");
+    }
+    let listed = one.run(&["backup", "list"], b"");
+    assert_eq!(listed.out(), format!("{}\n{}\n", sets[0], sets[1]));
+}
+
+/// A container starts empty each time: a random name would be a new one every night, and `postgres-shop`
+/// may be another server's.
+#[test]
+fn a_container_that_keeps_nothing_has_to_name_the_set() {
+    let mut w = server("backup-container", b"a container");
+    fs::create_dir_all(w.path("root")).unwrap();
+    fs::write(w.path("root/.dockerenv"), b"").unwrap();
+    w.set("AZDRIVE_PING_URL", "https://hc.example.test/abc");
+    let refused = night(&mut w, NOW, &["--keep-last", "1"]);
+    assert_eq!(refused.code, 64, "{}", refused.stderr);
+    assert!(refused.stderr.contains("--set NAME") && refused.stderr.contains("postgres-shop until now"), "{}", refused.stderr);
+    assert!(names(&w, "backups", "").is_empty() && w.starts().is_empty());
+    assert!(w.pings().last().unwrap().0.ends_with("/fail"), "who watches the job hears of it");
+
+    let named = ["--set", "shop", "--keep-last", "1"];
+    for at in [NOW, NOW + DAY] {
+        let out = night(&mut w, at, &named);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(out.stderr.contains("AZDRIVE_SERVER"), "it says why the keep rules rest: {}", out.stderr);
+    }
+    assert_eq!(stored(&w, "shop"), 2);
+    assert!(!w.path("state/server.json").exists());
+
+    w.set("AZDRIVE_SERVER", "shop-cron-1");
+    for at in [NOW + 2 * DAY, NOW + 3 * DAY] {
+        assert_eq!(night(&mut w, at, &named).code, 0);
+    }
+    assert_eq!(stored(&w, "shop"), 3, "one of its own, and the two that are nobody's");
+    assert!(there(&w, "shop", NOW) && there(&w, "shop", NOW + DAY) && there(&w, "shop", NOW + 3 * DAY));
+}
+
+/// The owner prunes for servers that may only write.
+#[test]
+fn a_prune_leaves_other_servers_alone_unless_it_is_told() {
+    let (mut one, mut two) = two_servers("backup-prune-servers");
+    old_backup(&one, NOW - 2 * DAY);
+    old_backup(&one, NOW - DAY);
+    let named = ["--set", "postgres-shop"];
+    for at in [NOW, NOW + DAY] {
+        assert_eq!(night(&mut one, at, &named).code, 0);
+        assert_eq!(night(&mut two, at + 300, &named).code, 0);
+    }
+    let mut owner = server("backup-prune-owner", b"the owner");
+    owner.bucket.clone_from(&one.bucket);
+    owner.parts.opener = Box::new(LocalOpener(one.bucket.clone()));
+    let prune = ["backup", "prune", "postgres-shop", "--keep-last", "1"];
+    let out = owner.run(&prune, b"");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("left 6 alone") && out.stderr.contains("--all-servers"), "{}", out.stderr);
+    assert_eq!(stored(&one, "postgres-shop"), 6);
+
+    assert_eq!(one.run(&prune, b"").code, 0);
+    assert!(!there(&one, "postgres-shop", NOW) && there(&one, "postgres-shop", NOW + DAY));
+    assert_eq!(stored(&one, "postgres-shop"), 5, "a server removes its own");
+
+    let all = owner.run(&[&prune[..], &["--all-servers"]].concat(), b"");
+    assert_eq!(all.code, 0, "{}", all.stderr);
+    let left = [NOW - DAY, NOW + DAY, NOW + DAY + 300];
+    assert!(left.iter().all(|at| there(&one, "postgres-shop", *at)), "the newest of each: {:?}", names(&one, "backups/postgres-shop", ""));
+    assert_eq!(stored(&one, "postgres-shop"), 3);
+}
+
+/// A machine that was cloned with its name and its id: nothing tells the two apart but the backups.
+#[test]
+fn a_copy_of_a_server_stops_the_keep_rules() {
+    let (mut one, mut two) = two_servers("backup-clone");
+    let keep = ["--keep-last", "1"];
+    assert_eq!(night(&mut one, NOW, &keep).code, 0);
+    let set = own_set(&one, "backups", "postgres-shop");
+    fs::create_dir_all(two.path("state/status")).unwrap();
+    for file in ["server.json".to_string(), format!("status/{set}.json")] {
+        fs::copy(one.path("state").join(&file), two.path("state").join(&file)).unwrap();
+    }
+    let link = one.path("link.json").display().to_string();
+    two.set("AZDRIVE_LINK", &link);
+    assert_eq!(night(&mut two, NOW + 300, &keep).code, 0);
+    let out = night(&mut one, NOW + DAY, &keep);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(out.stderr.contains("a copy of this server") && out.stderr.contains("server.json"), "{}", out.stderr);
+    assert!(there(&one, &set, NOW + 300) && there(&one, &set, NOW + DAY), "both are there");
+}
+
+/// `postgres-shop` ended when the server went on under its own name: its newest backup is an old one.
+#[test]
+fn an_old_set_says_that_a_newer_one_goes_on() {
+    let (mut one, mut two) = two_servers("backup-old-and-new");
+    assert_eq!(night(&mut one, NOW, &["--set", "postgres-shop"]).code, 0);
+    let secret = one.path("keys/backups.key").display().to_string();
+    let public = one.path("keys/backups.pub").display().to_string();
+    two.set("AZDRIVE_RECIPIENT", &public);
+    assert_eq!(night(&mut two, NOW + DAY, &[]).code, 0);
+    let new = names(&one, "backups", "-postgres-shop").remove(0);
+    let old = one.run(&["backup", "verify", "postgres-shop", "--secret-file", &secret], b"");
+    assert_eq!(old.code, 0, "{}", old.stderr);
+    assert!(old.stderr.contains(&format!("the set {new} has a backup of")), "{}", old.stderr);
+    let latest = one.run(&["backup", "verify", &new, "--secret-file", &secret], b"");
+    assert!(latest.code == 0 && !latest.stderr.contains("the set "), "{}", latest.stderr);
+    let none = one.run(&["backup", "verify", "shop", "--secret-file", &secret], b"");
+    assert_eq!(none.code, 66, "{}", none.stderr);
+    assert!(none.stderr.contains("postgres-shop") && none.stderr.contains(&new), "{}", none.stderr);
 }
 
 /// A job that ran every night with a password in a form that is refused for new jobs goes on, and says so.

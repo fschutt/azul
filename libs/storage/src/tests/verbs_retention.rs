@@ -6,8 +6,8 @@ use crate::{
     time::days_from_civil,
     verbs::{
         retention::{
-            is_ours, list_backups, object_key, parse_name, plan_prune, prune, Candidate, Decision,
-            KeepPolicy, MAGIC,
+            is_ours, list_backups, object_key, parse_name, parse_record, plan_prune, prune, record_key,
+            Candidate, Decision, KeepPolicy, Whose, MAGIC,
         },
         Control, OpsErrorKind,
     },
@@ -22,6 +22,7 @@ fn cand(set: &str, created: u64) -> Candidate {
     Candidate {
         key: object_key(set, created, "sql"),
         created,
+        by: None,
     }
 }
 
@@ -199,7 +200,7 @@ fn a_prune_removes_only_what_this_tool_made() {
     assert_eq!(list_backups(&drive, set).unwrap().len(), 6, "by name: the foreign file is listed");
 
     let policy = KeepPolicy { last: 2, ..KeepPolicy::default() };
-    let dry = prune(&drive, set, &policy, true, &Control::none()).unwrap();
+    let dry = prune(&drive, set, &policy, Whose::Everyone, true, &Control::none()).unwrap();
     assert_eq!(dry.pruned.len(), 3);
     assert_eq!(dry.skipped_not_ours, vec![foreign.clone()]);
     assert_eq!(dry.kept.len(), 2);
@@ -207,7 +208,7 @@ fn a_prune_removes_only_what_this_tool_made() {
         assert!(drive.head(key).is_ok(), "a dry run removes nothing");
     }
 
-    let done = prune(&drive, set, &policy, false, &Control::none()).unwrap();
+    let done = prune(&drive, set, &policy, Whose::Everyone, false, &Control::none()).unwrap();
     assert_eq!(done.pruned.len(), 3);
     assert!(done.failed.is_empty());
     assert!(drive.head(&ours[0]).is_err() && drive.head(&ours[1]).is_err() && drive.head(&ours[2]).is_err());
@@ -222,7 +223,71 @@ fn a_prune_with_an_empty_policy_changes_nothing() {
     let root = TempDir::new("retention-empty");
     let drive = LocalDrive::new(root.path().to_path_buf());
     let key = put_backup(&drive, "backups/x", at(2026, 12, 1, 3));
-    let error = prune(&drive, "backups/x", &KeepPolicy::default(), false, &Control::none()).unwrap_err();
+    let error = prune(&drive, "backups/x", &KeepPolicy::default(), Whose::Everyone, false, &Control::none()).unwrap_err();
     assert_eq!(error.kind, OpsErrorKind::Usage);
     assert!(drive.head(&key).is_ok());
+}
+
+static ONE: &str = "00000000000000a1";
+static TWO: &str = "00000000000000b2";
+
+#[test]
+fn a_record_says_which_server_made_a_backup() {
+    let key = object_key("backups/shop", at(2026, 12, 9, 3), "pgdump");
+    let record = record_key(&key, ONE).unwrap();
+    assert_eq!(record, "backups/shop/20261209T030000Z.pgdump.00000000000000a1.by");
+    assert_eq!(parse_record(&record), Some((key.clone(), ONE.to_string())));
+    let folder = "backups/www/20261209T030000Z.dir.00000000000000a1.whole.refs";
+    let backup = "backups/www/20261209T030000Z.dir.azb".to_string();
+    assert_eq!(parse_record(folder), Some((backup, ONE.to_string())));
+    assert_eq!(parse_name(&record), None, "a record is no backup");
+    for bad in ["A1", "00000000000000A1", "00000000000000a1/x", ""] {
+        assert_eq!(record_key(&key, bad), None, "{bad}");
+    }
+    for other in [
+        key.as_str(),
+        "backups/shop/notes.pgdump.00000000000000a1.by",
+        "backups/shop/20261209T030000Z.pgdump.a1.by",
+        "20261209T030000Z.pgdump.00000000000000a1.by",
+        "backups/shop/20261209T030000Z.pgdump.00000000000000a1.x.y.by",
+    ] {
+        assert_eq!(parse_record(other), None, "{other}");
+    }
+}
+
+/// The rules looked at every backup of a set: the newest one of a day was one server's, and the other
+/// server's of that day was removed.
+#[test]
+fn a_run_counts_and_removes_the_backups_of_its_own_server() {
+    let root = TempDir::new("retention-servers");
+    let drive = LocalDrive::new(root.path().to_path_buf());
+    let set = "backups/shop";
+    let by = |day: u32, hour: u32, marks: &[&str]| {
+        let key = put_backup(&drive, set, at(2026, 12, day, hour));
+        for mark in marks {
+            drive.put(&record_key(&key, mark).unwrap(), b"{}").unwrap();
+        }
+        key
+    };
+    let old = by(1, 3, &[]);
+    let both = by(2, 3, &[ONE, TWO]);
+    let ones = [by(3, 3, &[ONE]), by(4, 3, &[ONE])];
+    let twos = [by(3, 4, &[TWO]), by(4, 4, &[TWO])];
+    let there = |key: &String| drive.head(key).is_ok();
+    let policy = KeepPolicy { daily: 1, ..KeepPolicy::default() };
+
+    let run = |whose| prune(&drive, set, &policy, whose, false, &Control::none()).unwrap();
+    let other_kind = run(Whose::Run { mark: ONE, kind: "pgdump" });
+    assert_eq!((other_kind.pruned.len(), other_kind.left_alone.len()), (0, 6));
+    let done = run(Whose::Run { mark: ONE, kind: "sql" });
+    assert_eq!(done.pruned.iter().map(|d| &d.key).collect::<Vec<_>>(), [&ones[0]]);
+    assert_eq!(done.left_alone.len(), 4);
+    assert!(there(&ones[1]) && there(&old) && there(&both) && twos.iter().all(there));
+    assert!(drive.head(&record_key(&ones[0], ONE).unwrap()).is_err(), "its record goes with it");
+
+    // Each server's by itself, and those that are nobody's too.
+    let all = run(Whose::Everyone);
+    assert_eq!(all.pruned.iter().map(|d| &d.key).collect::<Vec<_>>(), [&old, &twos[0]]);
+    assert!(there(&both) && there(&ones[1]) && there(&twos[1]));
+    assert!(all.left_alone.is_empty());
 }
