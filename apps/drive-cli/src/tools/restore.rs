@@ -182,6 +182,9 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             !String::from_utf8_lossy(&out).trim().is_empty()
         }
     };
+    if let Target::Path(path) = &plan.target {
+        no_leftovers(path)?;
+    }
     if there {
         if confirm.is_none() {
             return Err(exists_error(&plan, &target));
@@ -251,6 +254,28 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     ));
     if let Some(result) = checked {
         cx.note(&format!("restore db: PRAGMA integrity_check says {result}"));
+    }
+    Ok(())
+}
+
+/// A log beside a sqlite file belongs to the database that was there. sqlite plays it into whatever
+/// file has the name now: the restored one would be the old one again, and say it is whole.
+fn no_leftovers(target: &std::path::Path) -> Result<(), Failure> {
+    for ending in ["-wal", "-shm", "-journal"] {
+        let mut name = target.as_os_str().to_os_string();
+        name.push(ending);
+        let beside = std::path::PathBuf::from(name);
+        if fs::symlink_metadata(&beside).is_ok() {
+            return Err(Failure::new(
+                exit::CANNOT_CREATE,
+                "database-in-use",
+                format!(
+                    "{} is there: the database {} is open, or its program was killed. Nothing was restored. Stop the program, move the file away, then run the same command again",
+                    beside.display(),
+                    target.display()
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -331,3 +356,7 @@ fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result
         ),
     ))
 }
+
+#[cfg(test)]
+#[path = "restore_test.rs"]
+mod restore_test;
