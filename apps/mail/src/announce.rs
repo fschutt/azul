@@ -59,10 +59,12 @@ fn key_of(entry: &IndexEntry) -> String {
 }
 
 impl Announcer {
-    /// The Inbox of `account_id` as it is now is no news.
+    /// The Inbox of `account_id` as it is now is no news, also after a message left it and came back.
     pub(crate) fn learn(&mut self, account_id: &str, inbox: &[IndexEntry]) {
         self.known
-            .insert(account_id.to_string(), inbox.iter().map(key_of).collect());
+            .entry(account_id.to_string())
+            .or_default()
+            .extend(inbox.iter().map(key_of));
     }
 
     /// The new, unread messages of others in `inbox`, in its order, and all of it known from now on.
@@ -134,18 +136,23 @@ fn payload(account_id: &str, fresh: &[IndexEntry]) -> String {
     format!("{account_id}\n{message}")
 }
 
-/// The account's Inbox as the files have it.
-fn inbox_of(s: &MailApp, account: &Account) -> Vec<IndexEntry> {
+/// The account's Inbox as the files have it; `None` where it was never filled or cannot be read. An Inbox
+/// that cannot be read is not empty: taken for empty, all of it would be new the next time.
+fn inbox_of(s: &MailApp, account: &Account) -> Option<Vec<IndexEntry>> {
     let store = MailStore::new(crate::account::mail_root(&s.root, account));
-    crate::read_index(&store, INBOX)
+    match store.get(&store::index_key(INBOX)) {
+        Ok(_) => Some(crate::read_index(&store, INBOX)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            store.get(&store::state_key(INBOX)).is_ok().then(Vec::new)
+        }
+        Err(_) => None,
+    }
 }
 
 /// At the start: every Inbox a Send/Receive filled before is known, so that what came since is news.
 pub(crate) fn start(s: &mut MailApp) {
     for account in s.accounts.clone() {
-        let store = MailStore::new(crate::account::mail_root(&s.root, &account));
-        if store.get(&store::state_key(INBOX)).is_ok() {
-            let inbox = crate::read_index(&store, INBOX);
+        if let Some(inbox) = inbox_of(s, &account) {
             s.announcer.learn(&account.id, &inbox);
         }
     }
@@ -157,8 +164,8 @@ pub(crate) fn learn(s: &mut MailApp, account_id: &str) {
     if !s.announcer.known.contains_key(account_id) {
         return;
     }
-    if let Some(account) = s.accounts.iter().find(|a| a.id == account_id).cloned() {
-        let inbox = inbox_of(s, &account);
+    let account = s.accounts.iter().find(|a| a.id == account_id).cloned();
+    if let Some(inbox) = account.and_then(|account| inbox_of(s, &account)) {
         s.announcer.learn(account_id, &inbox);
     }
 }
@@ -169,7 +176,9 @@ pub(crate) fn announce(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, a
     let Some(account) = s.accounts.iter().find(|a| a.id == account_id).cloned() else {
         return;
     };
-    let inbox = inbox_of(s, &account);
+    let Some(inbox) = inbox_of(s, &account) else {
+        return;
+    };
     let fresh = s.announcer.fresh(account_id, &account.email, &inbox);
     let wanted = !s.announcer.off.contains(account_id);
     // Asked after the first Send/Receive of a run; the system shows its question once ever.
