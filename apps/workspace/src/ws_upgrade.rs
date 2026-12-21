@@ -201,6 +201,9 @@ pub(crate) fn rows(up: &UpUi) -> Vec<Row> {
         Some(target) => row("to", Level::Ok, Words::new("azworkspace-upgrade-row-to").arg("release", &target.stalwart)),
         None => row("to", Level::Fail, Words::new("azworkspace-upgrade-row-no-newest")),
     });
+    if let Some(words) = pre.place_problem() {
+        out.push(row("place", Level::Fail, words));
+    }
     out.push(match pre.space_problem() {
         Some(words) => row("space", Level::Fail, words),
         None => {

@@ -295,6 +295,10 @@ fn ended(app: &RefAny, up: &UpUi, plan: Plan) -> Vec<Dom> {
             let level = if index == 0 { first } else { Level::Ok };
             out.push(line_row(&format!("workspace-upgrade-finish-{index}"), level, "", &say(words), Vec::new()));
         }
+        // the server runs, and something is not as it was before
+        for (index, words) in finish.differences().iter().enumerate() {
+            out.push(line_row(&format!("workspace-upgrade-differs-{index}"), Level::Warn, "", &say(words), Vec::new()));
+        }
     }
     out.extend(steps(up, plan, false));
     out.push(controls(vec![primary(app, "azworkspace-close", "workspace-upgrade-close", act(UpAct::Close))]));

@@ -32,7 +32,7 @@
 //! - The app goes back by itself only when this run started the new server for the first time. When it ran before, people may have
 //!   used it: a difference from the old baseline is no reason to go back, and one that does not run is left to the user
 //!   ([`Finish::Undecided`]).
-//! - The way back decides once whether the data is put back and writes that down first. The copy takes the place of the data by
+//! - The way back checks everything that can stop it first: the copy, the old program, the room, the place of the data. It decides once whether the data is put back and writes that down first. The copy takes the place of the data by
 //!   renames, and no program is linked in between, so a run that breaks off can be run again.
 //!
 //! A connection that breaks in the middle leaves the marker on the server. The next look finds it
@@ -252,8 +252,10 @@ pub struct Preflight {
     pub firewall: String,
     /// The service runs, or is about to.
     pub running: bool,
-    /// Something was written since the copy of the upgrade that was begun.
+    /// Something was written since the copy of the upgrade that was begun, or the copy is gone.
     pub newer: bool,
+    /// The folder or file that keeps the data from being copied and put back: a link, a disk of its own, another place.
+    pub place: Option<String>,
     /// An upgrade that was begun and not ended.
     pub marker: Option<Marker>,
 }
@@ -265,6 +267,12 @@ impl Preflight {
     #[must_use]
     pub fn needed_kb(&self) -> (u64, u64) {
         (2 * (self.data_kb + self.conf_kb) + SPACE_MARGIN_KB, 2 * self.bin_kb + SPACE_MARGIN_KB)
+    }
+
+    /// The words when the data is not where the upgrade can copy it and put it back.
+    #[must_use]
+    pub fn place_problem(&self) -> Option<Words> {
+        self.place.as_ref().map(|what| Words::new("azworkspace-upgrade-place").arg("what", what))
     }
 
     /// The words when there is not enough room.
@@ -286,10 +294,10 @@ impl Preflight {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finish {
     /// The new version runs, the server is as good as before, port 25 is open.
-    Upgraded { from: String, to: String, health: Health, backup: String },
+    Upgraded { from: String, to: String, health: Health, backup: String, differences: Vec<Words> },
     /// Something failed, and the old version runs again with its old data. `kept` is the folder
     /// with the data of the failed try (empty when the data was not touched).
-    RolledBack { why: Words, back_at: String, kept: String },
+    RolledBack { why: Words, back_at: String, kept: String, differences: Vec<Words> },
     /// Something failed, and the rollback did not work either. Port 25 stays closed. The marker is
     /// on the server, and the backup is where `backup` says (empty when there was none yet).
     RollbackFailed { why: Words, rollback: Words, backup: String },
@@ -330,6 +338,15 @@ impl Finish {
             }
         }
         out
+    }
+
+    /// What is different from before the upgrade although the server runs, for the user to look at.
+    #[must_use]
+    pub fn differences(&self) -> &[Words] {
+        match self {
+            Finish::Upgraded { differences, .. } | Finish::RolledBack { differences, .. } => differences,
+            Finish::RollbackFailed { .. } | Finish::Undecided { .. } => &[],
+        }
     }
 
     /// The upgrade is over and the server runs: the new version, or the old one again.
@@ -385,7 +402,7 @@ echo 'AZ-STATE=unchanged'
 
 const PREFLIGHT: &str = r#"# azlin-upgrade:preflight
 @@PRELUDE@@STATE=@@STATE@@
-free_kb() { d="$1"; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d" 2>/dev/null | awk 'NR==2 { print $4 }'; }
+@@LOOKS@@free_kb() { d="$1"; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d" 2>/dev/null | awk 'NR==2 { print $4 }'; }
 dev_of() { d="$1"; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; df -Pk "$d" 2>/dev/null | awk 'NR==2 { print $1 }'; }
 size_kb() { $SUDO du -sk "$1" 2>/dev/null | awk '{ print $1 }'; }
 echo "ARCH=$(uname -m)"
@@ -401,9 +418,12 @@ if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q 'Sta
 elif command -v firewall-cmd >/dev/null 2>&1 && $SUDO firewall-cmd --state >/dev/null 2>&1; then FW=firewalld; fi
 echo "FIREWALL=$FW"
 echo "SERVICE=$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)"
-# whether anything was written since the copy of an upgrade that was begun
+echo "PLACE=$(place_problem)"
+# whether anything was written since the copy of an upgrade that was begun; a copy without its list is no copy
 B=$($SUDO sed -n 's/^BACKUP=//p' "$STATE" 2>/dev/null | head -1 || true)
-if [ -n "$B" ] && $SUDO test -f "$B/bin-target" && [ -n "$($SUDO find /var/lib/stalwart /etc/stalwart -newer "$B/bin-target" 2>/dev/null | head -1)" ]; then echo 'NEWER=1'; else echo 'NEWER=0'; fi
+if [ -n "$B" ]; then
+  if $SUDO test -f "$B/files" && files | $SUDO cmp -s - "$B/files"; then echo 'NEWER=0'; else echo 'NEWER=1'; fi
+fi
 if $SUDO test -f "$STATE"; then $SUDO sed 's/^/M_/' "$STATE"; fi
 echo 'AZ-STATE=unchanged'
 "#;
@@ -429,34 +449,49 @@ esac
 echo 'AZ-STATE=changed'
 "#;
 
-/// One script of an upgrade works at a time: one that was left over after a lost connection may still copy. A lock whose script is
-/// gone, or that is from before a restart of the computer, is taken over.
-const LOCK: &str = r#"LOCK=@@ROOT@@/upgrade.lock
-BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo none)
-TRIES=0
-until $SUDO mkdir "$LOCK" 2>/dev/null; do
-  BY=$($SUDO cat "$LOCK/by" 2>/dev/null || true)
-  if [ -n "$BY" ] && { [ "${BY#* }" != "$BOOT" ] || [ ! -d "/proc/${BY%% *}" ]; }; then $SUDO rm -rf "$LOCK"; continue; fi
-  TRIES=$((TRIES + 1))
-  if [ "$TRIES" -ge @@LOCK_SECONDS@@ ]; then
-    # a lock nobody signed in all that time belongs to a script that broke off right there
-    if [ -z "$BY" ]; then $SUDO rm -rf "$LOCK"; TRIES=0; continue; fi
-    echo 'AZ-ERROR=busy' >&2
-    exit 34
-  fi
-  sleep 1
-done
-printf '%s %s\n' "$$" "$BOOT" | $SUDO tee "$LOCK/by" >/dev/null
-trap '$SUDO rm -rf "$LOCK"' EXIT
+/// One script of an upgrade works at a time: one that was left over after a lost connection may still copy. The lock is a `flock` held by
+/// a helper that ends with this script, however the script ends (its input is a pipe only this script holds open). Both files are in
+/// memory, so a full disk does not stop it.
+const LOCK: &str = r#"T=$(mktemp -d -p /dev/shm 2>/dev/null || mktemp -d)
+mkfifo "$T/hold" "$T/said"
+$SUDO flock -E 34 -w @@LOCK_SECONDS@@ /run/azlin-upgrade.lock sh -c 'echo held; exec cat >/dev/null' < "$T/hold" > "$T/said" &
+HOLDER=$!
+exec 8> "$T/hold"
+SAID=''
+read -r SAID < "$T/said" || true
+rm -rf "$T"
+if [ "$SAID" != held ]; then
+  exec 8>&-
+  CODE=0
+  wait "$HOLDER" || CODE=$?
+  if [ "$CODE" = 34 ]; then echo 'AZ-ERROR=busy' >&2; exit 34; fi
+  echo 'AZ-ERROR=lock' >&2
+  exit 36
+fi
 "#;
 /// How long a script waits for another one of the upgrade, in seconds.
 const LOCK_SECONDS: &str = "60";
 
-/// Shell functions of the steps.
-const HELPERS: &str = r#"is_down() {
+/// Shell functions that only look: the look before an upgrade uses them too.
+const LOOKS: &str = r#"is_down() {
   case "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" in inactive|failed|unknown) return 0 ;; *) return 1 ;; esac
 }
-wait_until_down() {
+place_problem() {
+  # why the data cannot be copied and put back by a rename: it is behind a link, a disk of its own, or not where the set-up put it
+  for d in /var/lib/stalwart /var/lib/stalwart/data /etc/stalwart; do
+    if $SUDO test -L "$d"; then echo "$d"; return 0; fi
+    if $SUDO test -d "$d" && [ "$($SUDO stat -c %d "$d")" != "$($SUDO stat -c %d "$(dirname "$d")")" ]; then echo "$d"; return 0; fi
+  done
+  if $SUDO test -f /etc/stalwart/config.json && ! $SUDO grep -q '"path" *: *"/var/lib/stalwart/data"' /etc/stalwart/config.json; then echo /etc/stalwart/config.json; fi
+}
+files() {
+  # every file with its size and time: two lists are the same only when nothing was written in between, whatever the clock does
+  $SUDO find /var/lib/stalwart /etc/stalwart -printf '%p %s %T@\n' | LC_ALL=C sort
+}
+"#;
+
+/// The functions that change something.
+const HELPERS: &str = r#"wait_until_down() {
   for _ in $(seq 1 60); do
     if is_down; then return 0; fi
     sleep 1
@@ -472,7 +507,7 @@ put_back() {
   # put_back <copy> <folder> <name>: the copy takes the place of the folder by two renames, so a run that breaks off leaves the one or
   # the other whole. The folder of the failed try waits beside it, and a second run goes on where the first one stopped
   ASIDE="$2.failed-$STARTED"
-  if $SUDO test -d "$2" && { $SUDO test -e "$ASIDE" || $SUDO test -e "$FAILED/$3"; }; then return 0; fi
+  if $SUDO grep -q "^PUT=$3\$" "$STATE" || { $SUDO test -e "$ASIDE" && $SUDO test -d "$2"; }; then return 0; fi
   $SUDO rm -rf "$2.azlin-partial"
   $SUDO cp -a "$1" "$2.azlin-partial"
   if [ "$($SUDO find "$1" | wc -l)" != "$($SUDO find "$2.azlin-partial" | wc -l)" ]; then echo 'AZ-ERROR=backup-count' >&2; exit 33; fi
@@ -481,6 +516,7 @@ put_back() {
     if $SUDO test -d "$2"; then $SUDO mv "$2" "$ASIDE"; else $SUDO mkdir "$ASIDE"; fi
   fi
   $SUDO mv "$2.azlin-partial" "$2"
+  printf 'PUT=%s\n' "$3" | $SUDO tee -a "$STATE" >/dev/null
 }
 move_aside() {
   # move_aside <folder> <name>: the folder of the failed try goes to the copies when both are on one file system
@@ -502,25 +538,28 @@ may_replace() {
   [ "$($SUDO sed -n 's/^STAGE=//p' "$STATE" | head -1)" = backed-up ] || return 1
   [ "$($SUDO sed -n 's/^TO=//p' "$STATE" | head -1)" = "$VER-$CLI_VER" ] || return 1
   if $SUDO grep -q '^ROLLBACK=1' "$STATE"; then return 1; fi
+  $SUDO test -f "$($SUDO sed -n 's/^BACKUP=//p' "$STATE" | head -1)/bin-target" || return 1
   case "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" in inactive|failed|unknown) return 0 ;; *) return 1 ;; esac
 }
 "#;
 
 const STOP: &str = r#"# azlin-upgrade:stop
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@HELPERS@@hold_again
+@@LOCK@@@@LOOKS@@@@HELPERS@@hold_again
 $SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
 wait_until_down
-$SUDO sed -i 's/^STAGE=.*/STAGE=stopped/' "$STATE"
+@@BASELINE_AGAIN@@$SUDO sed -i 's/^STAGE=.*/STAGE=stopped/' "$STATE"
 echo 'AZ-STATE=changed'
 "#;
 
 const BACKUP: &str = r#"# azlin-upgrade:backup
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@HELPERS@@FROM=@@FROM@@
+@@LOCK@@@@LOOKS@@@@HELPERS@@FROM=@@FROM@@
 B=@@ROOT@@/$FROM
 # a copy counts only when the server was stopped all the time
 if ! is_down; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
+PLACE=$(place_problem)
+if [ -n "$PLACE" ]; then echo "AZ-ERROR=place:$PLACE" >&2; exit 38; fi
 # a backup of this name from an earlier upgrade is kept: it moves aside, it is never deleted
 if $SUDO test -e "$B"; then $SUDO mv "$B" "$B-$(date +%s)"; fi
 # a copy that was not finished is thrown away: it is not a backup
@@ -532,7 +571,7 @@ $SUDO cp -a /etc/systemd/system/stalwart.service "$B.partial/stalwart.service"
 WANT=$($SUDO find /var/lib/stalwart /etc/stalwart | wc -l)
 GOT=$($SUDO find "$B.partial/var-lib-stalwart" "$B.partial/etc-stalwart" | wc -l)
 if [ "$WANT" != "$GOT" ]; then echo 'AZ-ERROR=backup-count' >&2; exit 33; fi
-# written last: what is newer than this file came in after the copy
+files | $SUDO tee "$B.partial/files" >/dev/null
 $SUDO readlink /opt/stalwart/bin | $SUDO tee "$B.partial/bin-target" >/dev/null
 sync
 if ! is_down; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
@@ -552,7 +591,7 @@ echo 'AZ-STATE=changed'
 
 const START: &str = r#"# azlin-upgrade:start
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@HELPERS@@hold_again
+@@LOCK@@@@LOOKS@@@@HELPERS@@hold_again
 # the marker says "started" BEFORE the new server runs: from here its data may be changed
 $SUDO sed -i 's/^STAGE=.*/STAGE=started/' "$STATE"
 $SUDO systemctl daemon-reload
@@ -573,27 +612,39 @@ FROM=@@FROM@@
 TO=@@TO@@
 RESTORE=@@RESTORE@@
 B=@@ROOT@@/$FROM
-@@LOCK@@@@HELPERS@@STARTED=$(date +%s)
-if $SUDO test -f "$STATE"; then
-  S=$($SUDO sed -n 's/^STARTED=//p' "$STATE" | head -1)
-  [ -n "$S" ] && STARTED="$S"
-  $SUDO sed -i '/^ROLLBACK=/d' "$STATE"
-  printf 'ROLLBACK=1\n' | $SUDO tee -a "$STATE" >/dev/null
-  # whether the data is put back is decided once, and written down before anything is changed: a second run does the same. With the
-  # new program in place it always is, the program may have run (the computer was started again) and changed the data
-  D=$($SUDO sed -n 's/^RESTORE=//p' "$STATE" | head -1)
-  if [ -n "$D" ]; then
-    RESTORE="$D"
-  else
-    if [ "$(readlink /opt/stalwart/bin 2>/dev/null || true)" = "/opt/stalwart/releases/$TO" ] && $SUDO grep -q '^BACKUP=' "$STATE"; then RESTORE=1; fi
-    printf 'RESTORE=%s\n' "$RESTORE" | $SUDO tee -a "$STATE" >/dev/null
-  fi
-fi
+@@LOCK@@@@LOOKS@@@@HELPERS@@if ! $SUDO test -f "$STATE"; then echo 'AZ-ERROR=no-marker' >&2; exit 37; fi
+STARTED=$($SUDO sed -n 's/^STARTED=//p' "$STATE" | head -1)
 FAILED=@@ROOT@@/failed-$TO-$STARTED
+# everything that can be refused is refused here, before the marker, the server or a file is touched
 OLD=/opt/stalwart/releases/$FROM
 if $SUDO test -f "$B/bin-target"; then OLD=$($SUDO cat "$B/bin-target"); fi
 if [ ! -d "$OLD" ]; then echo 'AZ-ERROR=no-old-program' >&2; exit 32; fi
-if [ "$RESTORE" = 1 ] && ! $SUDO test -d "$B/var-lib-stalwart"; then echo "AZ-ERROR=no-copy:$B" >&2; exit 35; fi
+# whether the data is put back is decided once: a second run does the same as the first. With the new program in place it always is, the
+# program may have run (the computer was started again) and changed the data
+D=$($SUDO sed -n 's/^RESTORE=//p' "$STATE" | head -1)
+if [ -n "$D" ]; then
+  RESTORE="$D"
+elif [ "$(readlink /opt/stalwart/bin 2>/dev/null || true)" = "/opt/stalwart/releases/$TO" ] && $SUDO grep -q '^BACKUP=' "$STATE"; then
+  RESTORE=1
+fi
+if [ "$RESTORE" = 1 ]; then
+  for d in "$B/var-lib-stalwart" "$B/var-lib-stalwart/data" "$B/etc-stalwart"; do
+    if ! $SUDO test -d "$d" || $SUDO test -L "$d"; then echo "AZ-ERROR=no-copy:$B" >&2; exit 35; fi
+  done
+  for d in /var/lib/stalwart /etc/stalwart; do
+    if $SUDO test -L "$d" || { $SUDO test -d "$d" && [ "$($SUDO stat -c %d "$d")" != "$($SUDO stat -c %d "$(dirname "$d")")" ]; }; then echo "AZ-ERROR=place:$d" >&2; exit 38; fi
+  done
+  # an unfinished copy of an earlier run goes first: it may be what fills the disk
+  $SUDO rm -rf /var/lib/stalwart.azlin-partial /etc/stalwart.azlin-partial
+  if ! $SUDO grep -q '^PUT=var-lib-stalwart$' "$STATE" && ! $SUDO test -e "/var/lib/stalwart.failed-$STARTED"; then
+    NEED=$(( $($SUDO du -sk "$B/var-lib-stalwart" | awk '{ print $1 }') + @@ROOM_KB@@ ))
+    FREE=$(df -Pk /var/lib | awk 'NR==2 { print $4 }')
+    if [ "$FREE" -lt "$NEED" ]; then echo "AZ-ERROR=no-room:$((NEED / 1024)):$((FREE / 1024))" >&2; exit 39; fi
+  fi
+fi
+$SUDO sed -i '/^ROLLBACK=/d' "$STATE"
+printf 'ROLLBACK=1\n' | $SUDO tee -a "$STATE" >/dev/null
+if [ -z "$D" ]; then printf 'RESTORE=%s\n' "$RESTORE" | $SUDO tee -a "$STATE" >/dev/null; fi
 $SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
 wait_until_down
 if [ "$RESTORE" = 1 ]; then
@@ -642,7 +693,7 @@ impl<'a> Upgrade<'a> {
 
     fn script(template: &str, values: &[(&str, &str)]) -> String {
         // the parts first: they hold places of their own
-        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
+        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
         all.extend_from_slice(values);
         fill(template, &all)
     }
@@ -652,11 +703,15 @@ impl<'a> Upgrade<'a> {
         self.ssh.run(self.target, script, Duration::from_secs(seconds.clamp(1, MAX_BACKUP_SECS)))
     }
 
-    /// Runs a script that must exit with 0. A script that says no is `Fail::No`, a lost connection `Fail::Lost`.
+    /// Runs a script that must exit with 0. A script that says no is `Fail::No`, a lost connection `Fail::Lost`. A script that could not
+    /// begin because another one still works, or because there is no upgrade any more, changed nothing and is no failure of the step:
+    /// it ends the press like a lost connection does, and nothing is taken back for it.
     fn exec_ok(&self, step: UpStep, script: &str, seconds: u64) -> Result<Output, Fail> {
         let output = self.exec(script, seconds).map_err(Fail::Lost)?;
         if output.code == 0 {
             Ok(output)
+        } else if matches!(output.code, 34 | 36 | 37) {
+            Err(Fail::Lost(self.failure(step, &output)))
         } else {
             Err(Fail::No(self.failure(step, &output)))
         }
@@ -676,6 +731,13 @@ impl<'a> Upgrade<'a> {
             "stop" => Words::new("azworkspace-upgrade-stop"),
             "not-held" => Words::new("azworkspace-upgrade-not-held"),
             "busy" => Words::new("azworkspace-upgrade-busy-server"),
+            "lock" => Words::new("azworkspace-upgrade-lock"),
+            "no-marker" => Words::new("azworkspace-upgrade-nothing-to-continue"),
+            "place" => Words::new("azworkspace-upgrade-place").arg("what", rest),
+            "no-room" => {
+                let (need, free) = rest.split_once(':').unwrap_or(("?", "?"));
+                Words::new("azworkspace-upgrade-space").arg("need_mb", need).arg("free_mb", free)
+            }
             "no-copy" => Words::new("azworkspace-upgrade-no-copy").arg("backup", rest),
             "backup-count" => Words::new("azworkspace-upgrade-backup-count"),
             "no-old-program" => Words::new("azworkspace-upgrade-no-old-program"),
@@ -720,27 +782,26 @@ impl<'a> Upgrade<'a> {
         Ok(parse_health(&output.stdout, self.limits))
     }
 
-    /// The health of the server, asked until it is ready (a server that migrates its data needs a
-    /// while) and compared with the baseline. A server that has failed is not waited for.
+    /// The health of the server, asked until it is ready (a server that migrates its data needs a while), with what is different from
+    /// the baseline. A server that has failed is not waited for.
     ///
-    /// `ran_before`: the new server was in use since the copy. Domains, keys and ports may have changed since the baseline and the disk
-    /// may have filled, so it only has to run.
-    fn health_after_start(&self, spec: &Spec, baseline: &Baseline, version: &str, ran_before: bool) -> Result<HealthReport, Fail> {
-        let nothing = Baseline::default();
-        let baseline = if ran_before { &nothing } else { baseline };
+    /// `strict`: a domain, a signing key or a port that is gone is a failure. That is right only for a new server this press started for
+    /// the first time. A server that was in use since, and the old one after the way back, only have to run in the right version: their
+    /// differences are told and decide nothing. A disk that fills never decides anything.
+    fn health_after_start(&self, spec: &Spec, baseline: &Baseline, version: &str, strict: bool) -> Result<(HealthReport, Vec<Words>), Fail> {
+        let runs = Baseline::default();
         let mut last = Vec::new();
         for _ in 0..HEALTH_TRIES {
             let report = self.health_now(spec).map_err(Fail::Lost)?;
-            let mut problems = baseline.problems(&report, version);
-            if ran_before {
-                problems.retain(|words| words.key != "azworkspace-upgrade-differs-disk");
-            }
-            if problems.is_empty() {
-                return Ok(report);
+            let all = baseline.problems(&report, version);
+            let mut decisive = if strict { all.clone() } else { runs.problems(&report, version) };
+            decisive.retain(|words| words.key != "azworkspace-upgrade-differs-disk");
+            if decisive.is_empty() {
+                return Ok((report, all));
             }
             let failed = matches!(report.service.as_str(), "failed" | "inactive" | "dead");
             let up_and_different = report.service == "active" && report.ready == 200;
-            last = problems;
+            last = decisive;
             if failed || up_and_different {
                 break;
             }
@@ -792,7 +853,7 @@ impl<'a> Upgrade<'a> {
         if dir_of(&to.release) == pre.current {
             return Err(Words::new("azworkspace-upgrade-same").arg("version", &to.release.stalwart));
         }
-        if let Some(words) = pre.space_problem() {
+        if let Some(words) = pre.place_problem().or_else(|| pre.space_problem()) {
             return Err(words);
         }
         let report = self.health_now(&Spec { release: from_release, ..to.clone() })?;
@@ -817,9 +878,19 @@ impl<'a> Upgrade<'a> {
         }
         let pre = self.preflight()?;
         let done = stage_to_go_on_from(&marker, &pre);
+        let mut marker = marker;
+        if done == Stage::Held && pre.running {
+            // the old server was in use since: what it is like now is what the new one is compared with
+            if let Some(release) = release_of_dir(&marker.from) {
+                let report = self.health_now(&Spec { release, ..to.clone() })?;
+                if report.service == "active" && report.ready == 200 {
+                    marker.baseline = Baseline::of(&report);
+                }
+            }
+        }
         if done == Stage::Held && marker.backup.is_some() {
             // a second copy is made beside the first: is there room for it, and for the way back?
-            if let Some(words) = pre.space_problem() {
+            if let Some(words) = pre.place_problem().or_else(|| pre.space_problem()) {
                 return Err(words);
             }
         }
@@ -845,7 +916,8 @@ impl<'a> Upgrade<'a> {
         let mut backup_at = marker.backup.clone().unwrap_or_default();
         let baseline_json = serde_json::to_string(&marker.baseline).map_err(|_| Words::new("azworkspace-upgrade-marker-unreadable"))?;
         let backup_secs = (pre.data_kb / 10_000).clamp(300, MAX_BACKUP_SECS);
-        let mut after_start: Option<HealthReport> = None;
+        let mut after_start: Option<(HealthReport, Vec<Words>)> = None;
+        let baseline_again = format!("$SUDO sed -i '/^BASELINE=/d' \"$STATE\"\nprintf 'BASELINE=%s\\n' {} | $SUDO tee -a \"$STATE\" >/dev/null\n", sh_quote(&baseline_json));
         let mut failure: Option<Words> = None;
         for step in [UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health] {
             // a step that was done is not done again; the start and the health are always run:
@@ -865,7 +937,7 @@ impl<'a> Upgrade<'a> {
                 UpStep::Hold => self
                     .exec_ok(step, &Upgrade::script(HOLD, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("BASELINE", &sh_quote(&baseline_json))]), 120)
                     .map(|o| parse_state(&o.stdout)),
-                UpStep::Stop => self.exec_ok(step, &Upgrade::script(STOP, &[]), 180).map(|o| parse_state(&o.stdout)),
+                UpStep::Stop => self.exec_ok(step, &Upgrade::script(STOP, &[("BASELINE_AGAIN", &baseline_again)]), 180).map(|o| parse_state(&o.stdout)),
                 UpStep::Backup => self.exec_ok(step, &Upgrade::script(BACKUP, &[("FROM", &sh_quote(&marker.from))]), backup_secs).map(|o| {
                     if let Some(at) = values(&o.stdout, "BACKUP_AT", 300).first() {
                         backup_at = (*at).to_string();
@@ -879,7 +951,7 @@ impl<'a> Upgrade<'a> {
                     Err(why) => Err(Fail::No(why)),
                 },
                 UpStep::Start => self.exec_ok(step, &Upgrade::script(START, &[]), 120).map(|o| parse_state(&o.stdout)),
-                _ => self.health_after_start(to, &marker.baseline, &to.release.stalwart, ran_before).map(|report| {
+                _ => self.health_after_start(to, &marker.baseline, &to.release.stalwart, !ran_before).map(|report| {
                     after_start = Some(report);
                     StepState::Unchanged
                 }),
@@ -915,9 +987,9 @@ impl<'a> Upgrade<'a> {
                 return Err(why);
             }
         }
-        let report = after_start.unwrap_or_default();
+        let (report, differences) = after_start.unwrap_or_default();
         let looked = health(self.ssh, self.target, to, self.reach, self.limits).unwrap_or(Health { report, checks: Vec::new() });
-        Ok(Finish::Upgraded { from: marker.from.clone(), to: marker.to.clone(), health: looked, backup: backup_at })
+        Ok(Finish::Upgraded { from: marker.from.clone(), to: marker.to.clone(), health: looked, backup: backup_at, differences })
     }
 
     /// Puts the old program (and, when the new server had started, the old data) back, starts the
@@ -942,8 +1014,8 @@ impl<'a> Upgrade<'a> {
             Err(Fail::No(rollback)) => return broken(rollback, on_event),
         };
         let kept = values(&output.stdout, "KEPT", 300).first().map(|k| (*k).to_string()).unwrap_or_default();
-        let report = match self.health_after_start(&from_spec, &marker.baseline, &from_spec.release.stalwart, false) {
-            Ok(report) => report,
+        let (report, differences) = match self.health_after_start(&from_spec, &marker.baseline, &from_spec.release.stalwart, false) {
+            Ok(found) => found,
             Err(Fail::Lost(lost)) => {
                 on_event(UpStep::Rollback, &Event::Failed(lost.clone()));
                 return Err(lost);
@@ -960,7 +1032,7 @@ impl<'a> Upgrade<'a> {
             }
         }
         on_event(UpStep::Rollback, &Event::Done(StepState::Changed));
-        Ok(Finish::RolledBack { why, back_at: report.version, kept })
+        Ok(Finish::RolledBack { why, back_at: report.version, kept, differences })
     }
 }
 
@@ -1040,6 +1112,7 @@ pub fn parse_preflight(stdout: &str, limits: &Limits) -> Outcome<Preflight> {
         firewall: one(stdout, "FIREWALL", 20),
         running: matches!(one(stdout, "SERVICE", 20).as_str(), "active" | "activating" | "reloading"),
         newer: one(stdout, "NEWER", 4) == "1",
+        place: Some(one(stdout, "PLACE", 200)).filter(|p| !p.is_empty()),
         marker: parse_marker(stdout, limits)?,
     })
 }

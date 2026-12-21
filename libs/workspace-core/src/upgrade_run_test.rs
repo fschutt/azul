@@ -52,6 +52,12 @@ struct State {
     new_loses_key: bool,
     /// Something was written since the copy.
     newer: bool,
+    /// What the look says of the place of the data.
+    place: String,
+    /// The old release has lost the second DKIM key (somebody changed it).
+    old_lost_key: bool,
+    /// How full the disk is, in percent (0: 20).
+    disk: u8,
     /// The next this many health looks find the server not ready.
     not_ready: u32,
 }
@@ -114,13 +120,14 @@ impl State {
             self.not_ready -= 1;
             return format!("SERVICE=active\nREADY=000\nVERSION=stalwart {version}\nDISK_PCT=20\n");
         }
-        let mut text = format!("SERVICE=active\nREADY=200\nVERSION=stalwart {version}\nDISK_PCT=20\nCERT_SELF=1\nCERT_FRESH=1\n");
+        let disk = if self.disk == 0 { 20 } else { self.disk };
+        let mut text = format!("SERVICE=active\nREADY=200\nVERSION=stalwart {version}\nDISK_PCT={disk}\nCERT_SELF=1\nCERT_FRESH=1\n");
         for port in [25, 587, 465, 993, 80, 443] {
             text.push_str(&format!("LISTEN=[::]:{port} users:((\"stalwart\",pid=1,fd=9))\n"));
         }
         text.push_str("DOMAIN={\"name\":\"example.org\",\"id\":\"b\"}\n");
         text.push_str(&format!("DKIM={RSA_LINE}\n"));
-        if !(self.new_loses_key && self.link == NEW) {
+        if !(self.new_loses_key && self.link == NEW || self.old_lost_key && self.link == OLD) {
             text.push_str(&format!("DKIM={ED_LINE}\n"));
         }
         text
@@ -130,12 +137,13 @@ impl State {
         match tag {
             "show" => ok(&format!("{}AZ-STATE=unchanged\n", self.marker_lines())),
             "preflight" => ok(&format!(
-                "ARCH=x86_64\nCURRENT={}\nDATA_KB=1000\nCONF_KB=20\nBIN_KB=200000\nFREE_BACKUP_KB={}\nFREE_OPT_KB={}\nSAME_FS=1\nFIREWALL=ufw\nSERVICE={}\nNEWER={}\n{}AZ-STATE=unchanged\n",
+                "ARCH=x86_64\nCURRENT={}\nDATA_KB=1000\nCONF_KB=20\nBIN_KB=200000\nFREE_BACKUP_KB={}\nFREE_OPT_KB={}\nSAME_FS=1\nFIREWALL=ufw\nSERVICE={}\nNEWER={}\nPLACE={}\n{}AZ-STATE=unchanged\n",
                 self.link,
                 self.free_kb,
                 self.free_kb,
                 if self.running { "active" } else { "inactive" },
                 u8::from(self.newer),
+                self.place,
                 self.marker_lines()
             )),
             "hold" => {
@@ -362,7 +370,7 @@ fn a_good_upgrade_goes_through_every_step_in_order_and_opens_port_25_again() {
     let server = Server::healthy();
     let (result, events) = run_upgrade(&server);
     let finish = result.unwrap();
-    let Finish::Upgraded { from, to, health, backup } = &finish else { panic!("{finish:?}") };
+    let Finish::Upgraded { from, to, health, backup, .. } = &finish else { panic!("{finish:?}") };
     assert_eq!((from.as_str(), to.as_str()), (OLD, NEW));
     assert_eq!(backup, "/var/backups/azlin/v1.2.0-v2.0.1");
     assert_eq!(health.report.version, "stalwart 1.3.2");
@@ -443,7 +451,7 @@ fn an_earlier_upgrade_that_was_not_ended_stops_a_new_one() {
 fn a_failure_before_the_new_server_started_rolls_back_without_touching_the_data() {
     let server = Server::healthy().with(|s| s.fail_at = Some(("download", 21, "AZ-ERROR=checksum:stalwart.tar.gz\n")));
     let (result, events) = run_upgrade(&server);
-    let Finish::RolledBack { why, back_at, kept } = result.unwrap() else { panic!() };
+    let Finish::RolledBack { why, back_at, kept, .. } = result.unwrap() else { panic!() };
     assert_eq!(why.key, "azworkspace-install-checksum");
     assert_eq!((back_at.as_str(), kept.as_str()), ("stalwart 1.2.0", ""));
     assert!(server.read(|s| s.kept.is_empty()));
@@ -467,7 +475,7 @@ fn a_server_that_does_not_stay_up_gets_its_old_data_back_and_the_failed_data_is_
     let server = Server::healthy().with(|s| s.new_fails = true);
     let (result, events) = run_upgrade(&server);
     let finish = result.unwrap();
-    let Finish::RolledBack { why, back_at, kept } = &finish else { panic!("{finish:?}") };
+    let Finish::RolledBack { why, back_at, kept, .. } = &finish else { panic!("{finish:?}") };
     assert_eq!(why.key, "azworkspace-upgrade-differs-service");
     assert_eq!(back_at, "stalwart 1.2.0");
     assert!(kept.contains("failed-v1.3.2-v2.0.1-"), "{kept}");
@@ -647,6 +655,58 @@ fn an_old_server_that_ran_again_is_stopped_and_copied_once_more() {
 }
 
 #[test]
+fn a_step_that_could_not_begin_takes_nothing_back() {
+    // another script of the upgrade still works, or the server has no memory for the lock: the press ends, with its words
+    for (code, error, key) in [(34, "AZ-ERROR=busy\n", "azworkspace-upgrade-busy-server"), (36, "AZ-ERROR=lock\n", "azworkspace-upgrade-lock")] {
+        let server = Server::healthy().with(|s| s.fail_at = Some(("backup", code, error)));
+        assert_eq!(run_upgrade(&server).0.unwrap_err().key, key);
+        assert_eq!((server.count("rollback"), marker_of(&server).unwrap().stage), (0, Stage::Stopped));
+        // the next press goes on
+        assert!(matches!(resume_upgrade(&server).0.unwrap(), Finish::Upgraded { .. }));
+        // and the way back is no failed way back
+        let server = Server::healthy().with(|s| s.lose_after = Some("start"));
+        run_upgrade(&server).0.unwrap_err();
+        server.with_state(|s| s.fail_at = Some(("rollback", code, error)));
+        assert_eq!(go_back(&server).0.unwrap_err().key, key);
+        assert!(matches!(go_back(&server).0.unwrap(), Finish::RolledBack { .. }));
+    }
+}
+
+#[test]
+fn an_old_server_that_changed_since_is_put_back_and_the_difference_is_told() {
+    // a signing key was changed after the first press: the old server runs again without it
+    let server = Server::healthy().with(|s| s.lose_at = Some("download"));
+    run_upgrade(&server).0.unwrap_err();
+    server.with_state(|s| s.old_lost_key = true);
+    let finish = go_back(&server).0.unwrap();
+    assert!(matches!(finish, Finish::RolledBack { .. }), "it runs, in the right version: {finish:?}");
+    assert_eq!(finish.differences().iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["azworkspace-upgrade-differs-key"]);
+    assert_eq!(server.read(|s| (s.port25_open, s.marker.is_none())), (true, true));
+    // it was in use when the user goes on: what it is like now is the new baseline
+    let server = Server::healthy().with(|s| s.lose_at = Some("download"));
+    run_upgrade(&server).0.unwrap_err();
+    server.with_state(|s| (s.old_lost_key, s.new_loses_key, s.running) = (true, true, true));
+    let finish = resume_upgrade(&server).0.unwrap();
+    assert!(matches!(finish, Finish::Upgraded { .. }) && finish.differences().is_empty(), "{finish:?}");
+}
+
+#[test]
+fn data_the_upgrade_cannot_copy_is_refused_before_anything_is_stopped() {
+    let server = Server::healthy().with(|s| s.place = "/var/lib/stalwart/data".to_string());
+    let error = run_upgrade(&server).0.unwrap_err();
+    assert_eq!((error.key.as_str(), error.get("what")), ("azworkspace-upgrade-place", Some("/var/lib/stalwart/data")));
+    assert_eq!((server.count("hold"), server.count("stop")), (0, 0));
+}
+
+#[test]
+fn a_disk_that_fills_is_told_and_is_no_reason_to_go_back() {
+    let server = Server::healthy().with(|s| s.disk = 97);
+    let finish = run_upgrade(&server).0.unwrap();
+    assert!(matches!(finish, Finish::Upgraded { .. }));
+    assert_eq!(finish.differences().iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["azworkspace-upgrade-differs-disk"]);
+}
+
+#[test]
 fn a_second_copy_is_made_only_when_there_is_room_for_it() {
     let server = Server::healthy().with(|s| s.lose_at = Some("download"));
     run_upgrade(&server).0.unwrap_err();
@@ -681,7 +741,9 @@ fn a_new_server_that_was_in_use_is_never_taken_back_by_the_app() {
         s.mails += 100;
         s.new_loses_key = true;
     });
-    assert!(matches!(resume_upgrade(&server).0.unwrap(), Finish::Upgraded { .. }), "a key that changed since is no reason to go back");
+    let finish = resume_upgrade(&server).0.unwrap();
+    assert!(matches!(finish, Finish::Upgraded { .. }), "a key that changed since is no reason to go back");
+    assert_eq!(finish.differences().iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["azworkspace-upgrade-differs-key"], "and it is told");
     assert_eq!((server.count("rollback"), server.read(|s| s.mails)), (0, 142));
     // the same, and now it does not run any more: the app puts nothing back and the user decides
     let server = Server::healthy().with(|s| s.lose_after = Some("start"));
@@ -762,6 +824,7 @@ fn the_room_needed_counts_two_copies_and_is_per_file_system() {
     let mut pre = Preflight {
         running: true,
         newer: false,
+        place: None,
         arch: "x86_64".to_string(),
         current: OLD.to_string(),
         data_kb: 1_000_000,
@@ -857,12 +920,12 @@ fn a_release_without_a_checked_file_is_refused_before_anything_is_stopped() {
 fn nothing_the_user_owns_is_deleted_by_an_upgrade() {
     // the backup is moved aside, the data of a failed try is moved to a folder of its own
     let backup = Upgrade::script(BACKUP, &[("FROM", "'v1.2.0-v2.0.1'")]);
-    let deletes = |text: &str| text.lines().filter(|l| l.contains("rm ") && !l.contains("rm -rf \"$LOCK\"")).map(|l| l.trim().to_string()).collect::<Vec<_>>();
+    let deletes = |text: &str| text.lines().filter(|l| l.contains("rm ") && !l.contains("rm -rf \"$T\"")).map(|l| l.trim().to_string()).collect::<Vec<_>>();
     // a copy that was not finished is the only thing any of them deletes, besides its own lock
     assert_eq!(deletes(&backup), ["$SUDO rm -rf \"$2.azlin-partial\"", "$SUDO rm -rf \"$B.partial\""]);
     assert!(backup.contains("mv \"$B\" \"$B-$(date +%s)\""));
     let rollback = Upgrade::script(ROLLBACK, &[("FROM", "'a'"), ("TO", "'b'"), ("RESTORE", "1")]);
-    assert_eq!(deletes(&rollback), ["$SUDO rm -rf \"$2.azlin-partial\""]);
+    assert_eq!(deletes(&rollback), ["$SUDO rm -rf \"$2.azlin-partial\"", "$SUDO rm -rf /var/lib/stalwart.azlin-partial /etc/stalwart.azlin-partial"]);
     // and the old program stays in its folder: the replace step only flips the link
     let replace = replace_script(&to_spec(), "x86_64-unknown-linux-musl", &Upgrade::script(MAY_REPLACE, &[])).unwrap().script;
     assert!(replace.contains("\nREPLACE=1\n"), "the upgrade may take the place of the old release");

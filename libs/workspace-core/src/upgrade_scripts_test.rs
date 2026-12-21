@@ -43,7 +43,7 @@ impl Bed {
         for name in ["a", "b", "c"] {
             fs::write(bed.at("lib/data").join(name), "old").unwrap();
         }
-        fs::write(bed.at("etc/config.json"), "{}").unwrap();
+        fs::write(bed.at("etc/config.json"), format!("{{\"@type\":\"RocksDb\",\"path\":\"{}\"}}", bed.at("lib/data").display())).unwrap();
         fs::write(bed.at("unit/stalwart.service"), "[Unit]\n").unwrap();
         bed.link(OLD);
         bed.service("active");
@@ -55,6 +55,8 @@ impl Bed {
             &bed.at("bin/systemctl"),
             &format!("#!/bin/sh\ncase \"$1\" in\n  is-active) cat '{at}/service' ;;\n  stop) echo inactive > '{at}/service' ;;\n  start|restart) echo active > '{at}/service'; L=$(readlink '{at}/opt/bin'); echo \"$1 ${{L##*/}} $(cat '{at}'/lib/data/* 2>/dev/null | tr -d '\\n')\" >> '{at}/starts' ;;\n  show) cat '{at}/pid' 2>/dev/null || echo 0 ;;\nesac\n"),
         );
+        // a disk without room, when the file `full` is there
+        program(&bed.at("bin/df"), &format!("#!/bin/sh\nif [ -e '{at}/full' ]; then echo head; echo 'disk 1000 990 10 99% /'; else exec /bin/df \"$@\"; fi\n"));
         // `breaks` names the call that breaks off: `cp 2` is the second copy, after its first file
         for name in ["cp", "mv"] {
             program(
@@ -86,6 +88,10 @@ impl Bed {
         fs::write(self.at("backups/upgrade.state"), format!("AZ-UPGRADE=in-progress\nFROM={OLD}\nTO={NEW}\nSTAGE={stage}\nHELD=none\nSTARTED={STARTED}\nBASELINE={}\n{more}", serde_json::to_string(&Baseline::default()).unwrap())).unwrap();
     }
 
+    fn backup_line(&self) -> String {
+        format!("BACKUP={}\n", self.at("backups").join(OLD).display())
+    }
+
     fn marker_text(&self) -> String {
         fs::read_to_string(self.at("backups/upgrade.state")).unwrap()
     }
@@ -103,7 +109,7 @@ impl Bed {
     }
 
     fn command(&self, script: &str) -> Command {
-        let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display()));
+        let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display())).replace("/run/azlin-upgrade.lock", &self.at("lock").display().to_string());
         for (from, to) in [("/var/backups/azlin", "backups"), ("/var/lib/stalwart", "lib"), ("/etc/stalwart", "etc"), ("/opt/stalwart", "opt")] {
             script = script.replace(from, &self.at(to).display().to_string());
         }
@@ -127,7 +133,7 @@ impl Bed {
     fn copied() -> Bed {
         let bed = Bed::new();
         bed.marker("held", "");
-        bed.ok(&Upgrade::script(STOP, &[]));
+        bed.ok(&Upgrade::script(STOP, &[("BASELINE_AGAIN", "")]));
         bed.ok(&backup());
         bed
     }
@@ -155,7 +161,7 @@ fn a_copy_is_whole_and_only_made_of_a_server_that_is_stopped() {
     let bed = Bed::copied();
     assert_eq!(fs::read_dir(bed.at("backups").join(OLD).join("var-lib-stalwart/data")).unwrap().count(), 3);
     assert!(bed.marker_text().contains("STAGE=backed-up") && bed.marker_text().contains("BACKUP="));
-    assert!(!bed.at("backups/upgrade.lock").exists(), "the lock is gone with its script");
+    assert!(bed.at("backups").join(OLD).join("files").exists(), "the list of the files is kept with the copy");
 }
 
 #[test]
@@ -164,9 +170,17 @@ fn the_look_says_when_something_was_written_since_the_copy() {
     let look = Upgrade::script(PREFLIGHT, &[]);
     let pre = parse_preflight(&bed.ok(&look), &Limits::default()).unwrap();
     assert_eq!((pre.running, pre.newer), (false, false));
-    std::thread::sleep(Duration::from_millis(20));
+    let newer = |bed: &Bed| parse_preflight(&bed.ok(&look), &Limits::default()).unwrap().newer;
     fs::write(bed.at("lib/data/d"), "new mail").unwrap();
-    assert!(parse_preflight(&bed.ok(&look), &Limits::default()).unwrap().newer);
+    assert!(newer(&bed));
+    // the clock went back in the meantime: the file is older than the copy, and still it is new
+    assert!(Command::new("touch").arg("-d").arg("2020-01-01").arg(bed.at("lib/data/d")).status().unwrap().success());
+    assert!(newer(&bed));
+    fs::remove_file(bed.at("lib/data/d")).unwrap();
+    assert!(!newer(&bed));
+    // somebody deleted the copy to make room
+    fs::remove_dir_all(bed.at("backups").join(OLD)).unwrap();
+    assert!(newer(&bed));
     bed.service("activating");
     assert!(parse_preflight(&bed.ok(&look), &Limits::default()).unwrap().running);
 }
@@ -182,12 +196,15 @@ fn the_guard_says_yes_only_while_the_copy_counts() {
     bed.service("failed");
     assert!(may_replace(&bed));
     for stage in ["held", "stopped", "replaced", "started"] {
-        bed.marker(stage, "");
+        bed.marker(stage, &bed.backup_line());
         assert!(!may_replace(&bed), "{stage}");
     }
-    bed.marker("backed-up", "ROLLBACK=1\n");
+    bed.marker("backed-up", &format!("{}ROLLBACK=1\n", bed.backup_line()));
     assert!(!may_replace(&bed), "the user goes back");
     bed.marker("backed-up", "");
+    assert!(!may_replace(&bed), "no copy");
+    bed.marker("backed-up", &bed.backup_line());
+    assert!(may_replace(&bed));
     fs::write(bed.at("backups/upgrade.state"), bed.marker_text().replace(&format!("TO={NEW}"), "TO=v1.4.0-v2.0.1")).unwrap();
     assert!(!may_replace(&bed), "another upgrade");
     fs::remove_file(bed.at("backups/upgrade.state")).unwrap();
@@ -268,36 +285,96 @@ fn going_back_without_the_new_program_leaves_the_data() {
 }
 
 #[test]
-fn going_back_without_a_copy_or_without_the_old_program_changes_nothing() {
+fn a_script_waits_for_another_one_and_changes_nothing_when_it_cannot_begin() {
     let bed = Bed::copied();
-    bed.link(NEW);
-    fs::rename(bed.at("backups").join(OLD).join("var-lib-stalwart"), bed.at("elsewhere")).unwrap();
-    bed.service("active");
+    let before = bed.marker_text();
+    // another script holds the lock
+    let mut other = Command::new("flock").arg("-F").arg(bed.at("lock")).args(["sleep", "30"]).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let ran = bed.run(&rollback("0").replace("-w 60 ", "-w 1 "));
+    assert!(ran.code == 34 && ran.said.contains("AZ-ERROR=busy"), "{}", ran.said);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    // the lock cannot be made: an error at once, not a wait without an end
+    let ran = bed.run(&rollback("0").replace("/run/azlin-upgrade.lock", "/no-such-folder/lock"));
+    assert!(ran.code == 36 && ran.said.contains("AZ-ERROR=lock"), "{}", ran.said);
+    // the way back is over: a second press that waited has nothing to do
+    assert_eq!((bed.marker_text(), bed.starts().len()), (before.clone(), 0));
+    fs::remove_file(bed.at("backups/upgrade.state")).unwrap();
     let ran = bed.run(&rollback("1"));
-    assert!(ran.code == 35 && ran.said.contains("AZ-ERROR=no-copy:"), "{}", ran.said);
-    assert_eq!((bed.linked(), bed.mail(), fs::read_to_string(bed.at("service")).unwrap()), (NEW.to_string(), "a=old b=old c=old".to_string(), "active\n".to_string()));
-    fs::rename(bed.at("opt/releases").join(OLD), bed.at("gone")).unwrap();
-    assert!(bed.run(&rollback("0")).said.contains("AZ-ERROR=no-old-program"));
+    assert!(ran.code == 37 && ran.said.contains("AZ-ERROR=no-marker") && bed.starts().is_empty(), "{}", ran.said);
+    // the lock goes with its script
+    fs::write(bed.at("backups/upgrade.state"), before).unwrap();
+    bed.ok(&rollback("0").replace("-w 60 ", "-w 1 "));
+    bed.ok(&rollback("0").replace("-w 60 ", "-w 1 "));
 }
 
 #[test]
-fn a_script_waits_for_another_one_and_takes_the_lock_of_a_dead_one_over() {
-    let bed = Bed::copied();
-    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
-    let lock = |by: &str| {
-        fs::create_dir_all(bed.at("backups/upgrade.lock")).unwrap();
-        fs::write(bed.at("backups/upgrade.lock/by"), by).unwrap();
+fn a_way_back_that_cannot_work_is_refused_before_anything_is_touched() {
+    let ready = || {
+        let bed = Bed::copied();
+        bed.link(NEW);
+        bed.marker("started", &bed.backup_line());
+        fs::write(bed.at("lib/data/a"), "new").unwrap();
+        bed.service("active");
+        bed
     };
-    let short = |script: String| script.replace("-ge 60 ]", "-ge 2 ]");
-    // this test runs: the lock is held
-    lock(&format!("{} {}", std::process::id(), boot.trim()));
-    let ran = bed.run(&short(rollback("0")));
-    assert!(ran.code == 34 && ran.said.contains("AZ-ERROR=busy") && bed.starts().is_empty(), "{}", ran.said);
-    assert!(!bed.marker_text().contains("ROLLBACK=1"));
-    // the same number from before a restart of the computer, and a process that is gone
-    for by in [format!("{} another-boot", std::process::id()), format!("999999999 {}", boot.trim()), String::new()] {
-        lock(&by);
-        bed.ok(&short(rollback("0")));
-        assert!(!bed.at("backups/upgrade.lock").exists(), "{by}");
+    let untouched = |bed: &Bed, what: &str| {
+        assert_eq!((bed.linked(), bed.mail(), fs::read_to_string(bed.at("service")).unwrap()), (NEW.to_string(), "a=new b=old c=old".to_string(), "active\n".to_string()), "{what}");
+        assert!(!bed.marker_text().contains("ROLLBACK=1") && !bed.marker_text().contains("RESTORE="), "{what}: \"Continue\" still works");
+    };
+    let bed = ready();
+    fs::write(bed.at("full"), "").unwrap();
+    let ran = bed.run(&rollback("1"));
+    assert!(ran.code == 39 && ran.said.contains("AZ-ERROR=no-room:"), "{}", ran.said);
+    untouched(&bed, "no room");
+    let bed = ready();
+    fs::rename(bed.at("backups").join(OLD).join("var-lib-stalwart"), bed.at("elsewhere")).unwrap();
+    let ran = bed.run(&rollback("1"));
+    assert!(ran.code == 35 && ran.said.contains("AZ-ERROR=no-copy:"), "{}", ran.said);
+    untouched(&bed, "no copy");
+    // what an older app copied from a server whose data is behind a link: the link, not the mail
+    symlink(bed.at("lib"), bed.at("backups").join(OLD).join("var-lib-stalwart")).unwrap();
+    assert_eq!(bed.run(&rollback("1")).code, 35);
+    untouched(&bed, "a copy that is a link");
+    let bed = ready();
+    fs::rename(bed.at("opt/releases").join(OLD), bed.at("gone")).unwrap();
+    assert!(bed.run(&rollback("0")).said.contains("AZ-ERROR=no-old-program"));
+    untouched(&bed, "no old program");
+}
+
+#[test]
+fn data_in_another_place_is_not_copied_and_the_look_says_so() {
+    let place = |bed: &Bed| parse_preflight(&bed.ok(&Upgrade::script(PREFLIGHT, &[])), &Limits::default()).unwrap().place;
+    let bed = Bed::new();
+    assert_eq!(place(&bed), None);
+    // the mail was moved to a bigger disk
+    fs::rename(bed.at("lib/data"), bed.at("bigger")).unwrap();
+    symlink(bed.at("bigger"), bed.at("lib/data")).unwrap();
+    assert_eq!(place(&bed), Some(bed.at("lib/data").display().to_string()));
+    bed.marker("stopped", "");
+    bed.service("inactive");
+    let ran = bed.run(&backup());
+    assert!(ran.code == 38 && ran.said.contains("AZ-ERROR=place:") && !bed.at("backups").join(OLD).exists(), "{}", ran.said);
+    // the configuration names another place
+    let bed = Bed::new();
+    fs::write(bed.at("etc/config.json"), r#"{"@type":"PostgreSql","host":"db.example"}"#).unwrap();
+    assert_eq!(place(&bed), Some(bed.at("etc/config.json").display().to_string()));
+}
+
+#[test]
+fn a_way_back_that_an_older_app_left_half_done_is_finished() {
+    // the older app moved the data of the failed try first, then copied into place, and broke off there
+    let bed = Bed::copied();
+    let kept = bed.at("backups").join(format!("failed-{NEW}-{STARTED}"));
+    fs::create_dir_all(kept.join("var-lib-stalwart/data")).unwrap();
+    fs::write(kept.join("var-lib-stalwart/data/a"), "new").unwrap();
+    fs::write(kept.join(".moved"), "").unwrap();
+    for name in ["b", "c"] {
+        fs::remove_file(bed.at("lib/data").join(name)).unwrap();
     }
+    bed.marker("started", &format!("{}ROLLBACK=1\n", bed.backup_line()));
+    bed.ok(&rollback("1"));
+    assert_eq!((bed.linked(), bed.mail()), (OLD.to_string(), "a=old b=old c=old".to_string()));
+    assert_eq!(fs::read_to_string(kept.join("var-lib-stalwart/data/a")).unwrap(), "new", "the data of the failed try is still there");
 }

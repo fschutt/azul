@@ -371,7 +371,7 @@ fn run(options: &Options) -> Result<bool, String> {
     // 1. the new server is broken after it started: the way back with the data
     ssh.armed.store(true, Ordering::SeqCst);
     let first = upgrade(&ssh, &target, &new, &limits, &format!("upgrade to {} with a new server that breaks after it started", options.to))?;
-    let Finish::RolledBack { why, back_at, kept } = &first else {
+    let Finish::RolledBack { why, back_at, kept, .. } = &first else {
         v.say(false, format!("expected the app to go back by itself, it said {first:?}"));
         return Ok(false);
     };
@@ -426,7 +426,7 @@ fn run(options: &Options) -> Result<bool, String> {
 
     // 4. the real upgrade
     let third = upgrade(&ssh, &target, &new, &limits, &format!("upgrade to {}", options.to))?;
-    let Finish::Upgraded { from, to, health, backup } = &third else {
+    let Finish::Upgraded { from, to, health, backup, .. } = &third else {
         v.say(false, format!("expected the upgrade to work, it said {third:?}"));
         return Ok(false);
     };
