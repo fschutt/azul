@@ -236,3 +236,84 @@ fn the_keyring_of_the_person_opens_the_gate_and_the_one_of_a_timer_never_does() 
     assert_eq!(timer.get("a").unwrap().as_deref(), Some("1"), "and the timer's keyring follows");
     assert_eq!(counting.counts(), (1, 1, 0));
 }
+
+/// A job that still runs after a sign-out holds the keyring of the person. Its next operation does
+/// not open the gate again; the press of "Sign in" does.
+#[test]
+fn a_running_job_cannot_open_the_gate_that_a_sign_out_closed() {
+    use crate::keyring::{CountingKeyring, GatedKeyring, KeyringGate};
+    let counting = Arc::new(CountingKeyring::new());
+    let gate = KeyringGate::closed();
+    let person = GatedKeyring::new(counting.clone(), gate.clone()).opening_for("a click");
+    person.set("a", "1").unwrap();
+    assert!(gate.close());
+    assert_eq!(person.get("a"), Err(KeyringError::Deferred));
+    assert_eq!(person.set("a", "2"), Err(KeyringError::Deferred));
+    assert_eq!(person.delete("a"), Err(KeyringError::Deferred));
+    assert!(!gate.is_open(), "no operation opened it");
+    assert_eq!(counting.counts(), (0, 1, 0), "and none reached the keyring");
+    assert!(gate.open("log in"));
+    assert_eq!(person.get("a").unwrap().as_deref(), Some("1"));
+}
+
+/// The keyring of one session is dead after the sign-out, also when somebody signed in again: the
+/// job of the first session cannot use the second one.
+#[test]
+fn the_keyring_of_an_ended_session_stays_shut_after_the_next_sign_in() {
+    use crate::keyring::{CountingKeyring, GatedKeyring, KeyringGate};
+    let counting = Arc::new(CountingKeyring::new());
+    let gate = KeyringGate::closed();
+    let shared: Arc<dyn KeyringStore> =
+        Arc::new(GatedKeyring::new(counting.clone(), gate.clone()).opening_for("a click"));
+    let first = gate.for_this_session(shared.clone());
+    first.set("a", "1").unwrap();
+    assert_eq!(gate.opened_by(), Some("a click"), "a job of the running session opens the gate");
+    gate.close();
+    assert_eq!(first.get("a"), Err(KeyringError::Deferred));
+    gate.open("log in");
+    let second = gate.for_this_session(shared);
+    assert_eq!(first.get("a"), Err(KeyringError::Deferred));
+    assert_eq!(first.set("a", "2"), Err(KeyringError::Deferred));
+    assert_eq!(first.delete("a"), Err(KeyringError::Deferred));
+    assert_eq!(counting.counts(), (0, 1, 0), "nothing of the old job reached the keyring");
+    assert_eq!(second.get("a").unwrap().as_deref(), Some("1"));
+}
+
+/// A sign-out on a gate nobody opened ends the session all the same: a job that has not reached for
+/// a credential yet does not open it later.
+#[test]
+fn a_sign_out_before_the_first_operation_ends_the_session_too() {
+    use crate::keyring::{CountingKeyring, GatedKeyring, KeyringGate};
+    let gate = KeyringGate::closed();
+    let shared: Arc<dyn KeyringStore> =
+        Arc::new(GatedKeyring::new(CountingKeyring::new(), gate.clone()).opening_for("a click"));
+    let job = gate.for_this_session(shared);
+    assert!(!gate.close(), "it was closed");
+    assert_eq!(job.get("a"), Err(KeyringError::Deferred));
+    assert!(!gate.is_open());
+}
+
+/// A keyring whose read ends the session, as a sign-out while the system asks the person does.
+struct ClosesMeanwhile(crate::keyring::KeyringGate);
+
+impl KeyringStore for ClosesMeanwhile {
+    fn get(&self, _key: &str) -> Result<Option<String>, KeyringError> {
+        self.0.close();
+        Ok(Some(String::from("sesame")))
+    }
+
+    fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
+        Ok(())
+    }
+
+    fn delete(&self, _key: &str) -> Result<(), KeyringError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_secret_read_while_the_session_ended_is_not_handed_out() {
+    let gate = crate::keyring::KeyringGate::opened_for("a click");
+    let job = gate.for_this_session(Arc::new(ClosesMeanwhile(gate.clone())));
+    assert_eq!(job.get("a"), Err(KeyringError::Deferred));
+}
