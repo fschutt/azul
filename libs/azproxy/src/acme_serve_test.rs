@@ -1110,3 +1110,93 @@ fn a_site_that_is_kept_by_acme_takes_a_certificate_of_a_person_and_no_hand_made_
     pass_dns(&proxy, &authority, NOW + 70, 3);
     assert_eq!(std::fs::read(site.bundle_file()).unwrap(), mine, "a request from before is over: the person put another one there");
 }
+
+/// Review s1: with `--root` there is no hold. The request is written, a pass takes it with the settings of before, and the new settings follow:
+/// the order for the old ones takes the open request away.
+#[test]
+fn s1_a_pass_between_the_request_and_the_settings_loses_the_request() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let authority = authority_of(&[&proxy]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    let site = site_of(&proxy);
+    let wild = Settings { way: Way::Dns, names: vec![WILD.to_string()], ..settings() };
+    // `install_local`, first line that writes: the request (the state of the tries goes too).
+    Wanted::Changed.leave(&site).unwrap();
+    // The pass comes here: it takes the request, orders for the settings that are there, and the command writes the rest meanwhile.
+    let taken = Mutex::new(false);
+    let handle = Arc::clone(&authority);
+    let connect = |address: &str, _: u64| -> Result<Box<dyn Transport>, String> {
+        let mut taken = taken.lock().unwrap();
+        if !*taken {
+            *taken = true;
+            assert!(!site.acme_now_file().exists() && Request::open_file(&site).exists(), "the pass has taken the request");
+            token().unwrap().save(&site).unwrap();
+            perm::write_file(&site.acme_file(), wild.to_text().as_bytes(), 0o600, true).unwrap();
+        }
+        if address == acme_dns::CLOUDFLARE_API { Ok(Box::new(ZoneApi(handle.state.lock().unwrap().zone.clone()))) } else { Ok(Box::new(SharedCa(Arc::clone(&handle)))) }
+    };
+    let mut log = Vec::new();
+    Renewer { proxy: &proxy, limits: &limits(), connect: &connect, sleep: &no_sleep }.pass(NOW + 60, &mut SeqRng::counting(2, 4096), &mut |line| log.push(line.to_string()));
+    println!("S3 {log:?}");
+    assert!(log.iter().any(|line| line.contains("certificate issued")));
+    assert!(!serves_the_wildcard(&proxy, NOW + 60), "the certificate is for the old settings");
+    assert!(!Request::is_open(&site), "and nothing remembers that another one was asked for");
+    let before = orders(&authority);
+    for day in 0..50 {
+        pass_dns(&proxy, &authority, NOW + 120 + day * DAY, 3);
+    }
+    assert_eq!(orders(&authority), before, "50 days without a try for what was asked for");
+}
+
+/// Review s1: a site of this proxy that was never put on ACME and has a certificate of a person. One other server says the name.
+#[test]
+fn s1_a_name_in_the_settings_makes_the_proxy_vouch_for_a_site_that_is_not_on_acme() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let bank = proxy.ensure_site("bank.test").unwrap();
+    let theirs = pki::make(&["bank.test"], (NOW - DAY, NOW + 300 * DAY), 5);
+    certs::import(&bank, &certs::join_bundle(&theirs.chain_pem, &theirs.key_pem), &limits(), Policy::Hybrid, NOW).unwrap();
+    let responder = Responder::new(&proxy);
+    assert_eq!(responder.answer("bank.test", "tok"), None, "before: nobody with the account key gets a certificate for it");
+    let with = Settings { names: vec!["bank.test".to_string()], ..settings() };
+    perm::write_file(&site_of(&proxy).acme_file(), with.to_text().as_bytes(), 0o600, true).unwrap();
+    assert!(responder.answer("bank.test", "tok").is_some());
+    let authority = authority_of(&[&proxy]);
+    let log = pass(&proxy, &authority, &limits(), NOW, 1);
+    let bundle = std::fs::read(site_of(&proxy).bundle_file()).unwrap();
+    assert!(certs::check(&bundle, &limits(), Policy::Hybrid, NOW, Some("bank.test")).is_ok(), "the bundle that goes to every server of the network has a key for bank.test: {log:?}");
+}
+
+/// Review s1: while the first order fails, a hand-made self-signed file goes to the other sites that the settings name.
+#[test]
+fn s1_a_hand_made_file_goes_to_the_other_sites_as_if_an_authority_gave_it() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let second = proxy.ensure_site("shop.example.test").unwrap();
+    // A file made by hand: its own issuer. (selfsigned::make has one name, so the host of the first site is the name of the second here.)
+    let hand_made = crate::selfsigned::make("shop.example.test", NOW, &mut SeqRng::counting(9, 256)).unwrap();
+    perm::write_file(&site_of(&proxy).bundle_file(), &hand_made, 0o600, true).unwrap();
+    let with = Settings { names: vec!["shop.example.test".to_string()], ..settings() };
+    perm::write_file(&site_of(&proxy).acme_file(), with.to_text().as_bytes(), 0o600, true).unwrap();
+    let authority = authority_of(&[]);
+    let log = pass(&proxy, &authority, &limits(), NOW, 1);
+    println!("S4 {log:?}");
+    assert!(log.iter().any(|line| line.contains("no certificate:")), "the order failed");
+    assert_eq!(std::fs::read(second.bundle_file()).ok(), Some(hand_made));
+    println!("S4 {:?}", acme_site::short_of_site(&second, NOW));
+}
+
+/// Review s1 (older than the branch): a certificate that lives seven days or less.
+#[test]
+fn s1_a_certificate_of_a_week_is_ordered_at_every_pass() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let authority = authority_of(&[&proxy]);
+    authority.with(|state| state.valid = (NOW - 60, NOW + 6 * DAY));
+    for step in 0..5 {
+        pass(&proxy, &authority, &limits(), NOW + 10 * step, 1);
+    }
+    println!("S6 orders in 50 seconds: {}", orders(&authority));
+    assert_eq!(orders(&authority), 5);
+}

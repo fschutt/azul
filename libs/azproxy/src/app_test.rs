@@ -784,3 +784,55 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
     stop.stop();
     handle.join().unwrap();
 }
+
+/// Review s1: the site is marked (its certificate is its own issuer), and a visitor of a rollout whose version gives the path itself still gets HSTS.
+#[test]
+fn s1_hsts_goes_out_on_the_self_signed_pair_from_the_rules_of_a_rollout() {
+    use rustls::{pki_types::ServerName, ClientConnection, StreamOwned};
+
+    use crate::{pki, server::Mode, tls::{self, Certificates, Policy}};
+
+    let dir = TempDir::new("app-share");
+    let old = Arc::new(with_scripts(&dir, 1, &wasix_text()));
+    let closed = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "deny = [\"/xmlrpc.php\", \"/inc/*\"]");
+    let new = Arc::new(with_scripts(&dir, 2, &closed));
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&old));
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new, old, percent: 100 }), ..crate::rollout::Picture::default() });
+    let mark = store_of(&dir).state_dir().join("self-issued");
+    std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+    std::fs::write(&mark, "").unwrap();
+    let socket = socket_for(proxy_of(&dir).root());
+    let _fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(shared));
+    // The self-signed pair of the server itself, as Keeper::look puts it into the table.
+    let now = crate::clock::now();
+    let own = crate::selfsigned::make(HOST, now, &mut azul_crypto::rng::OsRng).unwrap();
+    let own = crate::certs::check(&own, &Limits::default(), Policy::Hybrid, now, Some(HOST)).unwrap();
+    let leaf = own.key.cert[0].as_ref().to_vec();
+    let certificates = Arc::new(Certificates::new());
+    certificates.set(HOST, own);
+    let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let trusting = pki::Pki { ca_der: leaf.clone(), leaf_der: leaf, chain_pem: Vec::new(), key_pem: Vec::new() };
+    let ask = |path: &str| {
+        let client = pki::client_config(&trusting, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+        let sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut stream = StreamOwned::new(ClientConnection::new(client, ServerName::try_from(HOST.to_string()).unwrap()).unwrap(), sock);
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        let mut text = Vec::new();
+        let _ = stream.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).to_string()
+    };
+    let (page, denied) = (ask("/page"), ask("/inc/x.php"));
+    println!("S1 page: {page}\nS1 denied: {denied}");
+    assert!(page.starts_with("HTTP/1.1 200") && !page.contains("Strict-Transport-Security"), "{page}");
+    assert!(denied.starts_with("HTTP/1.1 403") && denied.contains("Strict-Transport-Security: max-age=15552000"), "{denied}");
+    stop.stop();
+    handle.join().unwrap();
+}

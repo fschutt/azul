@@ -841,4 +841,30 @@ mod ssh_flow {
         let facts = crate::der::facts(&pki.leaf_der).unwrap();
         assert_eq!(acme::certificate_id(facts.authority_key.as_deref().unwrap(), &facts.serial), acme::certificate_id(&pki::authority_key_of(9), &[2]));
     }
+
+    /// Review s1: web2 is taken over. It says that the host has a further name, a site of web1 that nobody put on ACME and that web2 does not have.
+    #[test]
+    fn s1_a_name_that_only_one_server_says_goes_into_the_settings_of_the_others() {
+        let (_dir, home, ssh) = setup(Vec::new());
+        let thumb = thumbprint_of_account(&home);
+        let bundle = bundle_for(&[HOST, "bank.test"]);
+        *ssh.answers.lock().unwrap() = vec![
+            looked("azproxy-acme 1\ndirectory https://ca.test/directory\ncontact -\nterms -\nchallenge http-01\n"),
+            looked("azproxy-acme 1\ndirectory https://ca.test/directory\ncontact -\nterms -\nchallenge http-01\nnames bank.test\n"),
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &went("issued", OK_NOTE), ""),
+            output(0, &took(&bundle), ""),
+            output(0, "AZ-CERT-SHA256=x\nAZ-TAKEN=yes\nAZ-CERTIFICATE=serving\nAZ-SITE=www.example.test\nAZ-STATE=changed\n", ""),
+            output(0, &went("issued", OK_NOTE), ""),
+        ];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+        println!("S2 status {status}\n{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
+        let scripts = after_the_look(&ssh);
+        assert_eq!(status, 0);
+        assert!(scripts[2].contains("acme-hold") && scripts[2].contains("names bank.test\n"), "web1 gets the name that only web2 said: {}", scripts[2]);
+    }
 }

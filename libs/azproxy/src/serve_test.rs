@@ -501,3 +501,44 @@ fn a_damaged_list_of_pinned_sites_is_said_at_the_start() {
     assert!(fleet.pinned.is_empty());
     assert!(said.len() == 1 && said[0].contains("pinned.txt is damaged"), "{said:?}");
 }
+
+/// Review s1 (older than the branch): `site remove` moves the folder of a site that is served; does it stay away?
+#[test]
+fn s1_what_becomes_of_a_site_whose_folder_is_moved_away_while_the_proxy_runs() {
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let proxy = proxy_with_key(&dir, &keys);
+    let store = proxy.ensure_site("pages.test").unwrap();
+    let limits = Limits::default();
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    let file = dir.path().join("one.sdt");
+    std::fs::write(&file, bytes).unwrap();
+    crate::push::accept(&store, &limits, 1, &file, false).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let config = local(0);
+    let sim = LinkSim::new();
+    let lines = Mutex::new(Vec::<String>::new());
+    let stop = AtomicBool::new(false);
+    let graveyard = proxy.sites_dir().join(".removed");
+    std::fs::create_dir_all(&graveyard).unwrap();
+    thread::scope(|scope| {
+        let running = scope.spawn(|| serve(&proxy, &config, &limits, &NoOpener, &*sim, &clock, &stop, &mut |line| lines.lock().unwrap().push(line.to_string())));
+        let mut addr = None;
+        for _ in 0..100 {
+            addr = lines.lock().unwrap().iter().find_map(|line| line.strip_prefix("listening on http://")?.split('/').next()?.parse::<SocketAddr>().ok());
+            if addr.is_some_and(|addr| get_host(addr, "pages.test", "/").starts_with("HTTP/1.1 200 ")) { break; }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let addr = addr.unwrap();
+        for round in 0..4u64 {
+            thread::sleep(Duration::from_millis(1370));
+            let to = graveyard.join(format!("pages.test-{round}"));
+            if round == 0 { std::fs::rename(store.root(), &to).unwrap(); }
+            println!("S5 round {round}: folder there: {}, answer: {}", store.root().exists(), get_host(addr, "pages.test", "/").lines().next().unwrap_or_default());
+        }
+        println!("S5 the folder has: {:?}", std::fs::read_dir(store.root()).map(|entries| entries.flatten().map(|entry| entry.file_name()).collect::<Vec<_>>()));
+        println!("S5 log: {:?}", lines.lock().unwrap());
+        stop.store(true, Ordering::SeqCst);
+        running.join().unwrap().unwrap();
+    });
+}
