@@ -33,7 +33,7 @@ use azul::{
     widgets::{ButtonType, DatePicker, DatePickerState},
 };
 use azul_appkit::l10n::{label, t, t_args, t_label, Arg, DateStyle};
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, NaiveDate, Weekday};
 
 use crate::{
     args::BackstagePage,

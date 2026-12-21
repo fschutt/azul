@@ -24,7 +24,7 @@ use crate::{
     nav::{self, Place, Say},
     ui_frame,
     ui_sheet::SheetFor,
-    views::{self, ViewKind},
+    views::ViewKind,
     CalState,
 };
 

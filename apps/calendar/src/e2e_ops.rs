@@ -39,7 +39,7 @@ use crate::{
     event::{self, Event},
     sample,
     ui_sheet::SheetFor,
-    views::{self, ViewKind},
+    views::ViewKind,
     CalState,
 };
 
