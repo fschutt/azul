@@ -100,6 +100,19 @@ impl Step {
     pub const fn is_outer(self) -> bool {
         matches!(self, Self::Welcome | Self::Finish)
     }
+
+    /// Whether leaving Setup on this step is asked about first: everywhere but on the last one, however the
+    /// user leaves (Cancel, Escape, the window's close button).
+    #[must_use]
+    pub const fn asks_to_leave(self) -> bool {
+        !matches!(self, Self::Finish)
+    }
+}
+
+/// `path` as this system writes it: a backslash between the folders on Windows.
+#[must_use]
+pub fn system_path(path: &str) -> String {
+    path.replace('/', std::path::MAIN_SEPARATOR_STR)
 }
 
 /// One component of the fake AzOffice: `(label, size in MB, depth,
@@ -183,7 +196,7 @@ impl Copier {
                 } else {
                     each
                 };
-                queue.push((format!("{folder}/{slug}/part-{:02}.bin", i + 1), size));
+                queue.push((format!("{folder}{}", system_path(&format!("/{slug}/part-{:02}.bin", i + 1))), size));
             }
         }
         let total_bytes = queue.iter().map(|(_, b)| b).sum();
@@ -372,6 +385,10 @@ pub fn progress_line(percent: f32) -> String {
 }
 
 #[cfg(test)]
+#[path = "model_test.rs"]
+mod leave_tests;
+
+#[cfg(test)]
 mod model_tests {
     use super::*;
 
@@ -413,14 +430,14 @@ mod model_tests {
             4,
             "3 parts of AzWriter, 1 of AzShow; a group copies nothing"
         );
-        assert_eq!(c.queue[0].0, "/opt/AzOffice/azwriter/part-01.bin");
+        assert_eq!(c.queue[0].0, format!("/opt/AzOffice{}", system_path("/azwriter/part-01.bin")));
         assert_eq!(c.percent(), 0.0);
         assert!(!c.tick(2));
         assert!(c.percent() > 0.0 && c.percent() < 100.0);
         assert!(c.tick(10));
         assert_eq!(c.percent(), 100.0);
         assert_eq!(c.done_bytes, 30 * MB);
-        assert_eq!(c.current, "/opt/AzOffice/azshow/part-01.bin");
+        assert_eq!(c.current, format!("/opt/AzOffice{}", system_path("/azshow/part-01.bin")));
         assert_eq!(c.log.len(), 5, "the folder, then four files");
         assert!(
             Copier::plan("/x", &[]).tick(1),

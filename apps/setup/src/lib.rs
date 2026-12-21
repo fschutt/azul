@@ -113,6 +113,8 @@ struct Setup {
     copier: Copier,
     show_log: bool,
     confirm_cancel: bool,
+    /// The user said Yes to leaving: the window's close request passes.
+    leaving: bool,
     about_open: bool,
     settings: ShellSettingsDialog,
     /// azlin-appkit's kit: the switches, the data root, settings.json.
@@ -300,7 +302,7 @@ fn default_folder() -> String {
         .into_option()
         .map(|p| p.inner.as_str().to_string())
         .unwrap_or_else(|| ".".to_string());
-    format!("{home}/AzOffice")
+    format!("{home}{}", model::system_path("/AzOffice"))
 }
 
 /// The free bytes on the drive the folder would be created on.
@@ -835,9 +837,28 @@ fn window_root(content: Dom, title: &str, app: &RefAny, extra: Vec<Dom>, wizard:
             app.clone(),
             on_key,
         )
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::CloseRequested),
+            app.clone(),
+            on_close_requested,
+        )
     } else {
         body
     }
+}
+
+/// The window's close button (and the system's close key): the question Cancel asks, first.
+extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut st) = data.downcast_mut::<Setup>() else {
+        return Update::DoNothing;
+    };
+    if st.leaving || !st.step.asks_to_leave() {
+        return Update::DoNothing;
+    }
+    let about = st.about_open;
+    st.set_boxes(about, true);
+    info.prevent_window_close();
+    Update::RefreshDom
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
@@ -990,6 +1011,7 @@ extern "C" fn on_confirm(
     match (event.kind, event.index) {
         (StandardDialogEventKind::Button, 0) => {
             println!("AZSETUP_CANCELLED");
+            st.leaving = true;
             info.close_window();
             Update::DoNothing
         }
@@ -1038,7 +1060,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             st.set_boxes(true, question);
         }
         Some(VirtualKeyCode::Escape) if st.about_open || st.confirm_cancel => st.set_boxes(false, false),
-        Some(VirtualKeyCode::Escape) if st.step != Step::Finish => st.set_boxes(false, true),
+        Some(VirtualKeyCode::Escape) if st.step.asks_to_leave() => st.set_boxes(false, true),
         _ => return Update::DoNothing,
     }
     info.prevent_default();
@@ -1230,6 +1252,7 @@ pub fn start() {
         copier: Copier::default(),
         show_log: false,
         confirm_cancel: false,
+        leaving: false,
         about_open: screen == Screen::About,
         settings: settings_dialog(theme, mode, &saved),
         path,
