@@ -2928,10 +2928,10 @@ mod tests {
     }
 
     /// Verifies that 1px and half-pixel incremental resize sweeps across a 9-tab ribbon with
-    /// Liberation Sans keep multi-word tab labels ("PAGE LAYOUT") on one line and group captions
-    /// centered.
+    /// Liberation Sans keep multi-word tab labels ("PAGE LAYOUT") on one line, and show no group
+    /// caption.
     #[test]
-    fn azwriter_ribbon_resize_sweep_keeps_tabs_one_line_and_captions_centered() {
+    fn azwriter_ribbon_resize_sweep_keeps_tabs_one_line_and_shows_no_group_caption() {
         use azul_core::{
             dom::{DomId, DomNodeId, NodeId, NodeType},
             geom::LogicalSize,
@@ -2951,7 +2951,7 @@ mod tests {
             "REVIEW",
             "VIEW",
         ];
-        const CAPTIONS: &[&str] = &["Clipboard", "Font", "Paragraph", "Styles"];
+        const GROUP_NAMES: &[&str] = &["Clipboard", "Font", "Paragraph"];
 
         extern "C" fn layout_azwriter_ribbon(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
             use azul_css::{
@@ -3082,18 +3082,11 @@ mod tests {
                     base_h[k]
                 );
             }
-            for l in CAPTIONS {
-                let i = find_text_node(window, l)
-                    .unwrap_or_else(|| panic!("caption '{l}' vanished at w={w}"));
-                let p = parent_of(window, i).expect("caption <p>");
-                let pr = rect_of(window, p).expect("caption <p> rect");
-                let f = parent_of(window, p.index()).expect("caption footer");
-                let fr = rect_of(window, f).expect("footer rect");
-                let err = (pr.origin.x + pr.size.width / 2.0) - (fr.origin.x + fr.size.width / 2.0);
+            // a group has no caption row (owner mark, bc25671d8e): the names of the groups are no text of the ribbon
+            for l in GROUP_NAMES {
                 assert!(
-                    err.abs() <= 1.0,
-                    "caption '{l}' OFF-CENTER by {err:.2}px at w={w} — the live de-centering \
-                     symptom"
+                    find_text_node(window, l).is_none(),
+                    "group name '{l}' is on the ribbon at w={w}: a group has no caption"
                 );
             }
         };
