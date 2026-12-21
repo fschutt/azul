@@ -247,8 +247,14 @@ impl Pim {
                     }
                 }
                 KeyKind::Task { list, task: id } => {
-                    let Some(mut task) = self.read_task(&info, &id) else {
-                        continue;
+                    let mut task = match self.read_task_checked(&info, &id) {
+                        Ok(Some(task)) => task,
+                        Ok(None) => continue,
+                        // Left out of this listing, and still there: its name stays the program's.
+                        Err(_) => {
+                            ids.insert(id);
+                            continue;
+                        }
                     };
                     // The folder says which list a task is in.
                     task.list = list;

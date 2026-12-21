@@ -65,3 +65,25 @@ fn an_event_another_device_saved_meanwhile_is_not_written_over() {
     );
     assert_eq!(stored(&f.calendar, EVENT).title, "Standup in room 4");
 }
+
+/// Without a connection the files are listed and cannot be read: the names programs had given their
+/// calendars and events were forgotten for good, and were not found any more once it was back.
+#[test]
+fn a_drive_that_does_not_answer_costs_no_name_a_program_gave() {
+    let f = fixture();
+    let drive = Unreadable::over(&f.calendar);
+    let pim = Pim::new(
+        f.contacts.clone(),
+        drive.clone(),
+        Names::in_memory(),
+        ADDRESS,
+    );
+    pim.names.set(Kind::Calendar, "MY-WORK", WORK);
+    pim.names.set(Kind::Event, "REVIEW-UPPER", WORK_EVENT);
+    *drive.keys.lock().unwrap() = f.calendar.keys();
+    let offline = ask(&pim, "PROPFIND", "/calendars/", &[("Depth", "1")], "");
+    assert_eq!(offline.status, Status::MULTI_STATUS);
+    drive.keys.lock().unwrap().clear();
+    let back = ask(&pim, "GET", "/calendars/MY-WORK/REVIEW-UPPER.ics", &[], "");
+    assert_eq!(back.status, Status::OK, "{}", text(&back));
+}

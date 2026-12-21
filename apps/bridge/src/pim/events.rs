@@ -302,8 +302,14 @@ impl Pim {
             else {
                 continue;
             };
-            let Some(event) = self.read_event(&info, &id) else {
-                continue;
+            let event = match self.read_event_checked(&info, &id) {
+                Ok(Some(event)) => event,
+                Ok(None) => continue,
+                // Left out of this listing, and still there: its name stays the program's.
+                Err(_) => {
+                    ids.insert(id);
+                    continue;
+                }
             };
             keys.insert(info.key.clone());
             let name = self
@@ -327,8 +333,17 @@ impl Pim {
             .iter()
             .map(|file| self.segment_in(&calendars, &file.event))
             .collect();
-        let ids: std::collections::HashSet<String> = calendars.iter().map(|c| c.id.clone()).collect();
-        self.names.keep_only(Kind::Calendar, &ids);
+        // A calendar whose file is there and was not read now (no connection) keeps the address its
+        // program gave it: forgotten, it was not found under it any more when the drive was back.
+        let prefix = format!("{}/", calendars::CALENDARS_DIR);
+        if let Ok(listed) = ops::list_all(&*self.calendar, &prefix) {
+            let mut ids: HashSet<String> = calendars.iter().map(|c| c.id.clone()).collect();
+            ids.extend(listed.iter().filter_map(|file| {
+                let name = file.key.strip_prefix(&prefix)?;
+                name.strip_suffix(".json").map(str::to_string)
+            }));
+            self.names.keep_only(Kind::Calendar, &ids);
+        }
         let mut items = Vec::new();
         for calendar in &calendars {
             let segment = self.segment_of_calendar(&calendar.id);
