@@ -196,7 +196,7 @@ fn the_static_example_of_the_design_is_read() {
     assert!(meta.caches[0].immutable && meta.caches[1].revalidate);
     assert_eq!(meta.caches[2].stale_while_revalidate, Some(86_400));
     assert_eq!(meta.optimize.variants, [Variant::Br, Variant::Gzip]);
-    assert_eq!(meta.deploy, Deploy { percent: Some(100), preview: false, first: First::Live });
+    assert_eq!(meta.deploy, Deploy { percent: Some(100), preview: false, first: First::Live, go_back: GoBack::default() });
     assert_eq!(meta.health.as_ref().map(|health| health.path.as_str()), Some("/"));
     assert!(meta.run.is_none() && meta.generated.is_none());
 }
@@ -234,7 +234,7 @@ fn the_wordpress_example_of_the_design_is_read_in_full() {
     assert_eq!(cache.allow_cookies.len(), 6);
     assert_eq!(cache.warm, ["/", "/?p=1"]);
     assert_eq!(meta.health.as_ref().unwrap().path, "/azrun-health.php", "C7");
-    assert_eq!(meta.deploy, Deploy { percent: Some(100), preview: true, first: First::Staged }, "C5 and C11");
+    assert_eq!(meta.deploy, Deploy { percent: Some(100), preview: true, first: First::Staged, go_back: GoBack::default() }, "C5 and C11");
     assert_eq!(meta.optimize.variants, [Variant::Gzip], "C13");
     assert_eq!(meta.headers.len(), 3);
     assert_eq!(meta.caches.len(), 4);
@@ -260,7 +260,17 @@ fn an_unknown_key_names_its_table_the_line_and_the_nearest_key() {
     refused(&site("", "[site2]\n"), "sdt-toml-key", "site2");
     refused(&site("hostz = 1\n", ""), "sdt-toml-key", "line 3");
     let far = read(&site("", "[deploy]\nzzzzzzzz = 1\n")).unwrap_err();
-    assert!(far.detail.contains("the keys are percent, preview, first"), "{far}");
+    assert!(far.detail.contains("the keys are percent, preview, first, go_back, go_back_requests, go_back_percent"), "{far}");
+}
+
+#[test]
+fn the_way_back_is_a_setting_of_the_site() {
+    let text = site("", "[deploy]\ngo_back = false\ngo_back_requests = 200\ngo_back_percent = 5\n");
+    refused(&text, "sdt-toml-version", "go_back needs min_azproxy = \"0.3.0\"");
+    let newer = Options { program_version: "0.3.0".to_string(), ..options() };
+    let meta = parse(&text.replace("0.2.0", "0.3.0"), &newer, &Limits::default()).unwrap();
+    assert_eq!(meta.deploy.go_back, GoBack { on: false, requests: 200, percent: 5 });
+    refused(&site("", "[deploy]\ngo_back_percent = 101\n"), "sdt-toml-value", "from 0 to 100");
 }
 
 #[test]

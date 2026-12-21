@@ -733,3 +733,14 @@ fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one
         assert!(ask(&format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n")).starts_with("HTTP/1.1 200"));
     });
 }
+
+#[test]
+fn an_answer_is_a_failure_of_the_version_only_when_it_is_its_own() {
+    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, body_read });
+    assert_eq!(of(200, true, false), Fault::None);
+    assert_eq!(of(404, true, false), Fault::None);
+    assert_eq!(of(500, true, false), Fault::Version, "the app itself");
+    assert_eq!(of(503, true, true), Fault::Runner, "it starts, or it has ended");
+    assert_eq!(of(503, false, true), Fault::None, "the visitor left in the middle of the body");
+    assert_eq!(of(413, false, true), Fault::None);
+}

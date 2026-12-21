@@ -63,6 +63,8 @@ pub struct Shared {
     pinned: AtomicBool,
     /// The name the runner knows the app of the site by, once the loop of the site has checked it ([`crate::app::name_for`]).
     app_name: RwLock<Option<String>>,
+    /// The requests, errors and times of this site ([`crate::traffic`]).
+    pub traffic: Arc<crate::traffic::SiteTraffic>,
 }
 
 impl Shared {
@@ -76,6 +78,7 @@ impl Shared {
             last_hit: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
+            traffic: Arc::default(),
         }
     }
 
@@ -639,6 +642,14 @@ fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, res
 }
 
 fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
+    let started = Instant::now();
+    let (response, site) = site_answer(shared, request, visit, now);
+    let fault = if response.status >= 500 { crate::traffic::Fault::Version } else { crate::traffic::Fault::None };
+    shared.traffic.count(site.as_ref().map_or(0, |site| site.version), response.status, started.elapsed(), crate::traffic::Way::File, fault, visit.address);
+    (response, site)
+}
+
+fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     shared.touch(now);
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
