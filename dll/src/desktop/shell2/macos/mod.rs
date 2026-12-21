@@ -5805,7 +5805,11 @@ impl MacOSWindow {
         self.applied_chrome_mode = wanted;
     }
 
-    /// Resolves the rendering backend via `AzBackend::resolve()`, mapping `Auto` to OpenGL with CPU fallback.
+    /// Resolves the rendering backend, mapping `Auto` to OpenGL with CPU fallback.
+    ///
+    /// A window that asks for nothing gets `Auto`: the GPU, and the CPU renderer where there is no
+    /// usable OpenGL. A menu keeps the CPU renderer: it is small, is up for a moment, and making a GL
+    /// context would be most of the time until it shows. (Tests run headless, on the CPU renderer.)
     fn determine_backend(
         options: &WindowCreateOptions,
         shell: &crate::desktop::shell_settings::ShellSettings,
@@ -5816,7 +5820,11 @@ impl MacOSWindow {
             .as_option()
             .map(|r| r.hw_accel)
             .or(Some(options.window_state.renderer_options.hw_accel));
-        match AzBackend::resolve(shell.backend.as_deref(), hw_accel) {
+        let default = match options.window_state.flags.window_type {
+            azul_core::window::WindowType::Normal => AzBackend::Auto,
+            _ => AzBackend::Cpu,
+        };
+        match AzBackend::resolve_or(shell.backend.as_deref(), hw_accel, default) {
             AzBackend::Gpu => RenderBackend::OpenGL,
             AzBackend::Cpu | AzBackend::Headless => RenderBackend::CPU,
             #[cfg(feature = "web")]
