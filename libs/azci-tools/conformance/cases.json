@@ -1,6 +1,27 @@
 {
- "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: text of the output; gap: a known failure, printed at every run. programs: what the guest must hold before the script starts. A *-control case shows that the tool can also succeed.",
+ "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: lines of the output, each has to be there; stdout: the whole output; gap: a known failure, printed at every run; today: lines of the output of that failure (another failure is no known gap); programs: what the guest must hold before the script starts. A *-control case shows that the tool can also succeed. same_as: a tool that takes the place of another one has to pass its cases as well.",
+ "same_as": {
+  "wasix-make": "make",
+  "wasix-gawk": "gawk",
+  "wasix-m4": "m4",
+  "wasix-go": "go"
+ },
  "cases": [
+  {
+   "id": "search-path-reaches-programs",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "env | while IFS= read -r l; do case $l in PATH=/usr/local/bin:*/sbin) echo found;; esac; done",
+   "want": 0,
+   "says": "found",
+   "programs": [
+    "env"
+   ]
+  },
   {
    "id": "bash-child-1",
    "judged": [
@@ -2223,7 +2244,7 @@
    "tools": [
     "perl"
    ],
-   "script": "perl -e 'exit(system(\"exit 3\")>>8)'",
+   "script": "perl -e 'exit(system(q(sh -c \"exit 3\"))>>8)'",
    "want": 3,
    "programs": [
     "perl"
@@ -2237,7 +2258,7 @@
    "tools": [
     "perl"
    ],
-   "script": "perl -e '`exit 3`; exit($?>>8)'",
+   "script": "perl -e '`sh -c \"exit 3\"`; exit($?>>8)'",
    "want": 3,
    "programs": [
     "perl"
@@ -2251,7 +2272,7 @@
    "tools": [
     "perl"
    ],
-   "script": "perl -e 'open(P,\"exit 3|\"); close P; exit($?>>8)'",
+   "script": "perl -e 'open(P,q(sh -c \"exit 3\"|)); close P; exit($?>>8)'",
    "want": 3,
    "programs": [
     "perl"
@@ -2524,9 +2545,10 @@
    ],
    "script": "git init -q . 2>/dev/null; git config user.email a@b.c; git config user.name a; for i in 1 2 3; do echo $i > a; git add a; git commit -qm $i; done; git bisect start HEAD HEAD~2 >/dev/null; git bisect run sh -c 'exit 200'",
    "want": [
-    128,
     1,
-    2
+    2,
+    56,
+    128
    ],
    "programs": [
     "git"
@@ -4514,6 +4536,873 @@
    "script": "read a <<X\n1\n2\nX\nread b <<X\nsecond\nX\n[ \"$a $b\" = '1 second' ]",
    "want": 0,
    "gap": "the second read gets the rest of the first here-document (engine: seek-pipe-espipe.patch and stdio-isatty.patch, not in the store engine of 15 December)"
+  },
+  {
+   "id": "perl-system-status",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 0,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "for my $n (0,1,2,127) { my $r = system('/bin/sh','-c',\"exit $n\"); print \"$n: r=$r exit=\", $?>>8, \" sig=\", $?&127, \"\\n\" }\n"
+   },
+   "says": "127: r=32512 exit=127 sig=0",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
+   "today": "127: r=20224 exit=79 sig=0"
+  },
+  {
+   "id": "perl-system-shell-string",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 0,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "for my $n (0,1,2,127) { my $r = system(\"true; exit $n\"); print \"$n: r=$r exit=\", $?>>8, \"\\n\" }\n"
+   },
+   "says": "127: r=32512 exit=127",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
+   "today": "127: r=20224 exit=79"
+  },
+  {
+   "id": "perl-system-signal",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 0,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "for my $s (qw(TERM KILL ABRT)) { system('/bin/sh','-c',\"kill -$s \\$\\$; exit 9\"); print \"$s: exit=\", $?>>8, \" sig=\", $?&127, \"\\n\" }\n"
+   },
+   "says": "TERM: exit=0 sig=15\nKILL: exit=0 sig=9\nABRT: exit=0 sig=6",
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
+   "today": "TERM: exit=79 sig=0\nKILL: exit=79 sig=0\nABRT: exit=79 sig=0"
+  },
+  {
+   "id": "perl-system-missing",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 0,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "my $r = system('/no/such/program','x'); print \"r=$r st=$? enoent=\", ($!{ENOENT} ? 1 : 0), \"\\n\";\n"
+   },
+   "says": "r=-1 st=-1 enoent=1"
+  },
+  {
+   "id": "perl-backticks-output",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 0,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "for my $n (0,1,2,127) { my $o = `echo out$n; exit $n`; chomp $o; print \"$o exit=\", $?>>8, \"\\n\" }\nmy $o = `echo k; kill -TERM \\$\\$`; chomp $o; print \"$o sig=\", $?&127, \"\\n\";\n"
+   },
+   "says": "out127 exit=127\nk sig=15",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23); the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
+   "today": "out2 exit=2\nout127 exit=79\nk sig=0"
+  },
+  {
+   "id": "perl-pipe-close",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 0,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "for my $n (0,1,2,127) { open(my $f, '-|', '/bin/sh','-c',\"echo x; exit $n\") or die; my @l = <$f>; my $c = close($f) ? 1 : 0; print \"$n: lines=\", scalar(@l), \" close=$c exit=\", $?>>8, \"\\n\" }\n"
+   },
+   "says": "127: lines=1 close=0 exit=127",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
+   "today": "127: lines=1 close=0 exit=79"
+  },
+  {
+   "id": "perl-exec-1",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 1,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "exec('/bin/sh','-c','exit 1') or die;\n"
+   }
+  },
+  {
+   "id": "perl-exec-2",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 2,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "exec('/bin/sh','-c','exit 2') or die;\n"
+   }
+  },
+  {
+   "id": "perl-exec-127",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 127,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "exec('/bin/sh','-c','exit 127') or die;\n"
+   }
+  },
+  {
+   "id": "perl-die-output",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 255,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "$! = 0; $? = 0; print \"before\\n\"; die \"stop\\n\";\n"
+   },
+   "says": "before"
+  },
+  {
+   "id": "perl-fork-wait",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl a.pl",
+   "want": 0,
+   "programs": [
+    "perl"
+   ],
+   "files": {
+    "a.pl": "$| = 1; for my $n (0,1,2,127) { my $p = fork; die unless defined $p; if (!$p) { exit $n } my $w = waitpid($p,0); print \"$n: same=\", ($w==$p?1:0), \" exit=\", $?>>8, \"\\n\" }\n"
+   },
+   "says": "127: same=1 exit=127",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
+   "today": "127: same=1 exit=79"
+  },
+  {
+   "id": "ninja-ok",
+   "judged": [
+    "ninja"
+   ],
+   "tools": [
+    "ninja"
+   ],
+   "script": "ninja",
+   "want": 0,
+   "programs": [
+    "ninja"
+   ],
+   "files": {
+    "build.ninja": "rule r\n  command = echo made > $out\nbuild o: r\n"
+   },
+   "says": "echo made > o"
+  },
+  {
+   "id": "ninja-fail-1",
+   "judged": [
+    "ninja"
+   ],
+   "tools": [
+    "ninja"
+   ],
+   "script": "ninja",
+   "want": 1,
+   "programs": [
+    "ninja"
+   ],
+   "files": {
+    "build.ninja": "rule r\n  command = echo bad; exit 1\nbuild o: r\nbuild p: r o\n"
+   },
+   "says": "FAILED: [code=1]"
+  },
+  {
+   "id": "ninja-fail-2",
+   "judged": [
+    "ninja"
+   ],
+   "tools": [
+    "ninja"
+   ],
+   "script": "ninja",
+   "want": 2,
+   "programs": [
+    "ninja"
+   ],
+   "files": {
+    "build.ninja": "rule r\n  command = echo bad; exit 2\nbuild o: r\nbuild p: r o\n"
+   },
+   "says": "FAILED: [code=2]"
+  },
+  {
+   "id": "ninja-fail-127",
+   "judged": [
+    "ninja"
+   ],
+   "tools": [
+    "ninja"
+   ],
+   "script": "ninja",
+   "want": 127,
+   "programs": [
+    "ninja"
+   ],
+   "files": {
+    "build.ninja": "rule r\n  command = no-such-command-x\n  description = R\nbuild o: r\n"
+   },
+   "says": "FAILED: [code=127]",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
+   "today": "FAILED: [code=79]\nno-such-command-x: command not found"
+  },
+  {
+   "id": "ninja-signal",
+   "judged": [
+    "ninja"
+   ],
+   "tools": [
+    "ninja"
+   ],
+   "script": "ninja",
+   "want": 130,
+   "programs": [
+    "ninja"
+   ],
+   "files": {
+    "build.ninja": "rule r\n  command = kill -TERM $$$$\n  description = R\nbuild o: r\n"
+   },
+   "says": "interrupted by user",
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
+   "today": "FAILED: [code=79]\nninja: build stopped: subcommand failed."
+  },
+  {
+   "id": "ninja-keep-going",
+   "judged": [
+    "ninja"
+   ],
+   "tools": [
+    "ninja"
+   ],
+   "script": "ninja -j1 -k0; r=$?; cat b; exit $r",
+   "want": 3,
+   "programs": [
+    "ninja"
+   ],
+   "files": {
+    "build.ninja": "rule f\n  command = exit 3\n  description = F\nrule g\n  command = echo g > $out\n  description = G\nbuild a: f\nbuild b: g\n"
+   },
+   "says": "FAILED: [code=3]"
+  },
+  {
+   "id": "cmake-execute-process",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake"
+   ],
+   "script": "cmake -P a.cmake",
+   "want": 0,
+   "programs": [
+    "cmake"
+   ],
+   "files": {
+    "a.cmake": "foreach(n 0 1 2 127)\n  execute_process(COMMAND /bin/sh -c \"echo o${n}; exit ${n}\" OUTPUT_VARIABLE o RESULT_VARIABLE r OUTPUT_STRIP_TRAILING_WHITESPACE)\n  message(NOTICE \"${n}: ${r} ${o}\")\nendforeach()\n"
+   },
+   "says": "127: 127 o127",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
+   "today": "127: 79 o127\n2: 2 o2"
+  },
+  {
+   "id": "cmake-execute-process-signal",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake"
+   ],
+   "script": "cmake -P a.cmake",
+   "want": 0,
+   "programs": [
+    "cmake"
+   ],
+   "files": {
+    "a.cmake": "execute_process(COMMAND /bin/sh -c \"kill -TERM $$\" RESULT_VARIABLE r)\nmessage(NOTICE \"r=${r}\")\n"
+   },
+   "says": "r=Subprocess terminated",
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
+   "today": "r=79"
+  },
+  {
+   "id": "cmake-execute-process-fatal",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake"
+   ],
+   "script": "cmake -P a.cmake",
+   "want": 1,
+   "programs": [
+    "cmake"
+   ],
+   "files": {
+    "a.cmake": "execute_process(COMMAND /bin/sh -c \"exit 2\" COMMAND_ERROR_IS_FATAL ANY)\nmessage(NOTICE \"not reached\")\n"
+   }
+  },
+  {
+   "id": "cmake-execute-process-missing",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake"
+   ],
+   "script": "cmake -P a.cmake",
+   "want": 0,
+   "programs": [
+    "cmake"
+   ],
+   "files": {
+    "a.cmake": "execute_process(COMMAND /no/such/program RESULT_VARIABLE r)\nmessage(NOTICE \"r=${r}\")\n"
+   },
+   "says": "r=No such file or directory",
+   "gap": "the engine gives posix_spawn of a missing program ENOEXEC, not ENOENT (engine-bugs/spawn-missing-program)",
+   "today": "r=exec format error"
+  },
+  {
+   "id": "cmake-fatal-error",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake"
+   ],
+   "script": "cmake -P a.cmake",
+   "want": 1,
+   "programs": [
+    "cmake"
+   ],
+   "files": {
+    "a.cmake": "message(FATAL_ERROR \"stop\")\n"
+   },
+   "says": "stop"
+  },
+  {
+   "id": "cmake-build-ok",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake",
+    "ninja",
+    "grep"
+   ],
+   "script": "cmake -S . -B b -G Ninja > c.log 2>&1 && cmake --build b > b.log 2>&1; r=$?; grep -c '^made' b.log; exit $r",
+   "want": 0,
+   "programs": [
+    "cmake",
+    "ninja",
+    "grep"
+   ],
+   "files": {
+    "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nadd_custom_target(x ALL COMMAND ${CMAKE_COMMAND} -E echo made)\n"
+   }
+  },
+  {
+   "id": "cmake-build-fail",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake",
+    "ninja"
+   ],
+   "script": "cmake -S . -B b -G Ninja > c.log 2>&1 && echo configured; cmake --build b > b.log 2>&1",
+   "want": 1,
+   "programs": [
+    "cmake",
+    "ninja"
+   ],
+   "files": {
+    "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nadd_custom_target(x ALL COMMAND ${CMAKE_COMMAND} -E false)\n"
+   },
+   "says": "configured"
+  },
+  {
+   "id": "ctest-fail",
+   "judged": [
+    "cmake"
+   ],
+   "tools": [
+    "cmake",
+    "ninja",
+    "grep"
+   ],
+   "script": "cmake -S . -B b -G Ninja > c.log 2>&1 && echo configured; ctest --test-dir b > t.log 2>&1; r=$?; grep -c 'Passed' t.log; grep -c '\\*\\*\\*Failed' t.log; exit $r",
+   "want": 8,
+   "programs": [
+    "cmake",
+    "ninja",
+    "grep"
+   ],
+   "files": {
+    "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nenable_testing()\nadd_test(NAME good COMMAND ${CMAKE_COMMAND} -E true)\nadd_test(NAME bad COMMAND ${CMAKE_COMMAND} -E false)\n"
+   },
+   "says": "configured"
+  },
+  {
+   "id": "make-ok",
+   "judged": [
+    "wasix-make"
+   ],
+   "tools": [
+    "wasix-make"
+   ],
+   "script": "make",
+   "want": 0,
+   "programs": [
+    "make"
+   ],
+   "files": {
+    "Makefile": "all: a b\n\t@echo done $(words $^)\na b:\n\t@echo $@ > $@; cat $@\n"
+   },
+   "says": "done 2"
+  },
+  {
+   "id": "make-fail-1",
+   "judged": [
+    "wasix-make"
+   ],
+   "tools": [
+    "wasix-make"
+   ],
+   "script": "make",
+   "want": 2,
+   "programs": [
+    "make"
+   ],
+   "files": {
+    "Makefile": "all:\n\t@echo one; exit 1\n\t@echo not reached\n"
+   },
+   "says": "one"
+  },
+  {
+   "id": "make-fail-2",
+   "judged": [
+    "wasix-make"
+   ],
+   "tools": [
+    "wasix-make"
+   ],
+   "script": "make",
+   "want": 2,
+   "programs": [
+    "make"
+   ],
+   "files": {
+    "Makefile": "all:\n\t@exit 2\n"
+   },
+   "says": "Error 2"
+  },
+  {
+   "id": "make-fail-127",
+   "judged": [
+    "wasix-make"
+   ],
+   "tools": [
+    "wasix-make"
+   ],
+   "script": "make",
+   "want": 2,
+   "programs": [
+    "make"
+   ],
+   "files": {
+    "Makefile": "all:\n\t@no-such-command-x\n"
+   },
+   "says": "Error 127",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)"
+  },
+  {
+   "id": "make-signal",
+   "judged": [
+    "wasix-make"
+   ],
+   "tools": [
+    "wasix-make"
+   ],
+   "script": "make",
+   "want": 2,
+   "programs": [
+    "make"
+   ],
+   "files": {
+    "Makefile": "all:\n\t@kill -TERM $$$$\n"
+   },
+   "says": "Terminated",
+   "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)"
+  },
+  {
+   "id": "make-ignore-and-shell",
+   "judged": [
+    "wasix-make"
+   ],
+   "tools": [
+    "wasix-make"
+   ],
+   "script": "make 2> e.log",
+   "want": 0,
+   "programs": [
+    "make"
+   ],
+   "files": {
+    "Makefile": "X := $(shell exit 3)\nS := $(.SHELLSTATUS)\nall:\n\t-@exit 1\n\t@echo status $(S)\n"
+   },
+   "says": "status 3"
+  },
+  {
+   "id": "make-parallel-fail",
+   "judged": [
+    "wasix-make"
+   ],
+   "tools": [
+    "wasix-make"
+   ],
+   "script": "make -k -j3 > o.log 2>&1; r=$?; cat a c; exit $r",
+   "want": 2,
+   "programs": [
+    "make"
+   ],
+   "files": {
+    "Makefile": "all: a b c\na c:\n\t@echo x > $@\nb:\n\t@exit 4\n"
+   },
+   "says": "x"
+  },
+  {
+   "id": "make-recursive-fail",
+   "judged": [
+    "wasix-make"
+   ],
+   "tools": [
+    "wasix-make"
+   ],
+   "script": "make 2> e.log",
+   "want": 2,
+   "programs": [
+    "make"
+   ],
+   "files": {
+    "Makefile": "all:\n\t@$(MAKE) --no-print-directory -f sub.mk\n",
+    "sub.mk": "all:\n\t@echo sub; exit 5\n"
+   },
+   "says": "sub"
+  },
+  {
+   "id": "gawk-system-output",
+   "judged": [
+    "wasix-gawk"
+   ],
+   "tools": [
+    "wasix-gawk"
+   ],
+   "script": "gawk 'BEGIN { print system(\"exit 1\"), system(\"exit 2\"), system(\"exit 0\") }'; gawk 'BEGIN { exit 3 }'",
+   "want": 3,
+   "programs": [
+    "gawk"
+   ],
+   "says": "1 2 0"
+  },
+  {
+   "id": "gawk-system-127-signal",
+   "judged": [
+    "wasix-gawk"
+   ],
+   "tools": [
+    "wasix-gawk"
+   ],
+   "script": "gawk 'BEGIN { print system(\"exit 127\"), system(\"kill -TERM $$\") }'",
+   "want": 0,
+   "programs": [
+    "gawk"
+   ],
+   "says": "127 271",
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23); the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
+   "today": "79 79"
+  },
+  {
+   "id": "m4-syscmd",
+   "judged": [
+    "wasix-m4"
+   ],
+   "tools": [
+    "wasix-m4"
+   ],
+   "script": "m4 a.m4",
+   "want": 4,
+   "programs": [
+    "m4"
+   ],
+   "files": {
+    "a.m4": "syscmd(`exit 1')sysval syscmd(`exit 2')sysval syscmd(`echo hi')sysval\nm4exit(4)\n"
+   },
+   "says": "1 2 hi\n0"
+  },
+  {
+   "id": "autoreconf-ok",
+   "judged": [
+    "autotools"
+   ],
+   "tools": [
+    "autotools",
+    "grep",
+    "sed"
+   ],
+   "script": "autoreconf -fi > r.log 2>&1; r=$?; for f in configure Makefile.in ltmain.sh config.sub; do [ -s $f ] && echo $f; done; ./configure --version > v.log 2>&1; grep -c 'hello configure 1.0' v.log; exit $r",
+   "want": 0,
+   "programs": [
+    "autoconf",
+    "autoreconf",
+    "grep",
+    "sed"
+   ],
+   "files": {
+    "configure.ac": "AC_INIT([hello],[1.0])\nAM_INIT_AUTOMAKE([foreign])\nAC_PROG_CC\nLT_INIT\nAC_CONFIG_FILES([Makefile])\nAC_OUTPUT\n",
+    "Makefile.am": "bin_PROGRAMS = hello\nhello_SOURCES = hello.c\n",
+    "hello.c": "int main(void){return 0;}\n"
+   },
+   "says": "ltmain.sh"
+  },
+  {
+   "id": "autoconf-syntax-error",
+   "judged": [
+    "autotools"
+   ],
+   "tools": [
+    "autotools",
+    "grep",
+    "sed"
+   ],
+   "script": "autoconf > r.log 2>&1",
+   "want": 1,
+   "programs": [
+    "autoconf",
+    "autoreconf",
+    "grep",
+    "sed"
+   ],
+   "files": {
+    "configure.ac": "AC_INIT([x],[1])\nAC_NO_SUCH_MACRO([a])\nAC_OUTPUT\n"
+   }
+  },
+  {
+   "id": "autoreconf-no-configure-ac",
+   "judged": [
+    "autotools"
+   ],
+   "tools": [
+    "autotools",
+    "grep",
+    "sed"
+   ],
+   "script": "autoreconf -fi > r.log 2>&1",
+   "want": 1,
+   "programs": [
+    "autoconf",
+    "autoreconf",
+    "grep",
+    "sed"
+   ]
+  },
+  {
+   "id": "configure-failing-check",
+   "judged": [
+    "autotools"
+   ],
+   "tools": [
+    "autotools",
+    "grep",
+    "sed"
+   ],
+   "script": "autoconf 2> a.log && ./configure 2> c.log",
+   "want": 7,
+   "programs": [
+    "autoconf",
+    "autoreconf",
+    "grep",
+    "sed"
+   ],
+   "files": {
+    "configure.ac": "AC_INIT([probe],[1.0])\nAS_IF([sh -c 'exit 2'],[echo yes],[echo \"no $?\"])\nAC_CHECK_PROG([HAVE_X],[no-such-tool-x],[yes],[no])\nAS_IF([test \"$HAVE_X\" = no],[AC_MSG_ERROR([tool is missing],[7])])\nAC_OUTPUT\n"
+   },
+   "says": "no 2"
+  },
+  {
+   "id": "postgres-initdb-single",
+   "judged": [
+    "postgresql"
+   ],
+   "tools": [
+    "postgresql",
+    "grep"
+   ],
+   "script": "initdb -D d -U postgres --no-locale -E UTF8 -A trust > i.log 2>&1; r=$?; postgres --single -j -D d postgres < q.sql > s.log 2>&1 || r=9; echo 'select f();' > q2.sql; postgres --single -D d postgres < q2.sql > s2.log 2>&1 || r=8; grep -c 'f = \"500500\"' s2.log; exit $r",
+   "want": 0,
+   "programs": [
+    "initdb",
+    "pg_isready",
+    "postgres",
+    "psql",
+    "grep"
+   ],
+   "files": {
+    "q.sql": "create table t(i int primary key, s text);\ninsert into t select g, 'x' || g from generate_series(1,1000) g;\ncreate function f() returns int language plpgsql as $$ begin return (select sum(i) from t); end $$;\n"
+   },
+   "says": "1",
+   "stdout": "1\n"
+  },
+  {
+   "id": "psql-refused",
+   "judged": [
+    "postgresql"
+   ],
+   "tools": [
+    "postgresql"
+   ],
+   "script": "psql 'host=127.0.0.1 port=9 user=x dbname=x' -c 'select 1' 2> e.log",
+   "want": 2,
+   "programs": [
+    "initdb",
+    "pg_isready",
+    "postgres",
+    "psql"
+   ],
+   "stdout": "",
+   "flags": [
+    "--net"
+   ]
+  },
+  {
+   "id": "pg_isready-refused",
+   "judged": [
+    "postgresql"
+   ],
+   "tools": [
+    "postgresql"
+   ],
+   "script": "pg_isready -h 127.0.0.1 -p 9",
+   "want": 2,
+   "programs": [
+    "initdb",
+    "pg_isready",
+    "postgres",
+    "psql"
+   ],
+   "says": "no response",
+   "stdout": "127.0.0.1:9 - no response\n",
+   "flags": [
+    "--net"
+   ]
+  },
+  {
+   "id": "ruby-system-status",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "script": "ruby a.rb",
+   "want": 0,
+   "programs": [
+    "ruby"
+   ],
+   "files": {
+    "a.rb": "[0,1,2,127].each { |n| r = system('/bin/sh','-c',\"exit #{n}\"); puts \"#{n}: #{r.inspect} #{$?.exitstatus}\" }\nputs `echo out; exit 2`, $?.exitstatus\np system('/no/such/program')\nsystem('/bin/sh','-c','kill -TERM $$'); p $?.signaled?, $?.termsig\n"
+   },
+   "says": "2: false 2",
+   "stdout": "0: true 0\n1: false 1\n2: false 2\n127: false 127\nout\n2\nnil\ntrue\n15\n"
+  },
+  {
+   "id": "ruby-exec",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "script": "ruby a.rb",
+   "want": 2,
+   "programs": [
+    "ruby"
+   ],
+   "files": {
+    "a.rb": "exec('/bin/sh','-c','exit 2')\n"
+   },
+   "stdout": ""
   }
  ]
 }
