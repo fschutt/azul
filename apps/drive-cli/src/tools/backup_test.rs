@@ -1,7 +1,7 @@
 use std::{fs, sync::Arc};
 
 use azlin_drop::Seeded;
-use azul_storage::verbs::retention::object_key;
+use azul_storage::verbs::retention::{object_key, record_key};
 use serde_json::Value;
 
 use crate::{
@@ -515,40 +515,115 @@ fn a_cloned_server_and_its_original_keep_their_backups() {
     }
 }
 
+/// A clone and its original start in one second and have one name for everything: nothing but the backups
+/// shows that there are two.
+#[test]
+fn a_clone_is_noticed_and_the_two_part_their_seconds() {
+    let (mut one, mut two) = two_servers("backup-clone-second");
+    let how = ["--set", "shop", "--keep-daily", "3"];
+    assert_eq!(night(&mut one, NOW, &how).code, 0);
+    fs::create_dir_all(two.path("state/made")).unwrap();
+    for file in ["server.json", "made/shop"] {
+        fs::copy(one.path("state").join(file), two.path("state").join(file)).unwrap();
+    }
+    let first = night(&mut two, NOW + DAY, &how);
+    assert!(!first.stderr.contains("a copy of this server"), "{}", first.stderr);
+    for n in 1..=4 {
+        for w in [&mut one, &mut two] {
+            let out = night(w, NOW + n * DAY + 3600, &how);
+            assert_eq!(out.code, 0, "{}", out.stderr);
+            assert!(n == 1 || out.stderr.contains("a copy of this server is at work"), "night {n}: {}", out.stderr);
+        }
+    }
+    assert!((1..=4).any(|n| !there(&one, "shop", NOW + n * DAY + 3600)), "{:?}", names(&one, "backups/shop", ".azb"));
+    assert_eq!(stored(&one, "shop"), 6, "three days of each");
+}
+
+/// Points the run at the state folder of a job of the system.
+fn system_job(w: &mut World, name: &str) {
+    let dir = w.path("root/var/lib/azdrive").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    w.set("AZDRIVE_STATE_DIR", &dir.display().to_string());
+}
+
 /// The jobs of the system have a state folder each. A job that does nothing but prune found no id in its
 /// own and removed nothing, and cron never showed that.
 #[test]
-fn the_jobs_of_one_computer_are_one_server() {
-    // The second time the job may not write into the folder above its own.
-    for alone in [false, true] {
-        let mut w = server("backup-system-jobs", b"a server");
-        let root = w.path("root/var/lib/azdrive");
-        let job = |w: &mut World, name: &str| {
-            let dir = root.join(name);
-            fs::create_dir_all(&dir).unwrap();
-            w.set("AZDRIVE_STATE_DIR", &dir.display().to_string());
-        };
-        job(&mut w, "nightly");
-        if alone {
-            fs::create_dir_all(root.join("server.json")).unwrap();
-        }
-        for at in [NOW, NOW + DAY, NOW + 2 * DAY] {
-            assert_eq!(night(&mut w, at, &["--quiet"]).code, 0);
-        }
-        let set = own_set(&w, "backups", "postgres-shop");
-        assert_eq!(root.join("nightly/server.json").exists(), alone);
-        job(&mut w, "prune");
-        let out = w.run(&["backup", "prune", &set, "--keep-last", "2", "--quiet"], b"");
-        assert_eq!((out.code, out.stderr.as_str()), (0, ""));
-        assert_eq!(stored(&w, &set), 2);
-        if !alone {
-            // Installed again under another name.
-            job(&mut w, "every-night");
-            assert_eq!(night(&mut w, NOW + 3 * DAY, &["--keep-last", "2"]).code, 0);
-            assert_eq!(names(&w, "backups", ""), [set.clone()], "it goes on in its set");
-            assert_eq!(stored(&w, &set), 2, "and with its rules");
+fn a_prune_job_knows_the_backups_of_the_other_jobs() {
+    let mut w = server("backup-prune-job", b"a server");
+    system_job(&mut w, "nightly");
+    for at in [NOW, NOW + DAY, NOW + 2 * DAY] {
+        assert_eq!(night(&mut w, at, &["--quiet"]).code, 0);
+    }
+    let set = own_set(&w, "backups", "postgres-shop");
+    system_job(&mut w, "prune");
+    let out = w.run(&["backup", "prune", &set, "--keep-last", "2", "--quiet"], b"");
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    assert_eq!(stored(&w, &set), 2);
+}
+
+/// Two jobs of the system never remove each other's backups: two files of one name, and one database with
+/// two rhythms. For a while the jobs of a computer were one server, and the later one did, every night.
+#[test]
+fn two_jobs_of_one_computer_never_remove_each_others_backups() {
+    for named in [&[][..], &["--set", "shared"]] {
+        let mut w = world("backup-two-jobs");
+        w.program("sqlite3", sqlite3(b"ok\n", Some(b"SQLite format 3\0 pages")));
+        for night in 0..3 {
+            for (n, job) in ["blog", "shop"].into_iter().enumerate() {
+                system_job(&mut w, job);
+                w.clock.set(NOW + night * DAY + n as u64 * 900);
+                let how = [&["--keep-daily", "1"][..], named].concat();
+                let out = backup(&mut w, &format!("/srv/{job}/db.sqlite3"), &how);
+                assert_eq!(out.code, 0, "{job}: {}", out.stderr);
+            }
+            let kept: usize = names(&w, "backups", "").iter().map(|set| stored(&w, set)).sum();
+            assert_eq!(kept, 2, "night {night}: the last one of each job");
         }
     }
+
+    let mut w = server("backup-two-rhythms", b"a server");
+    for day in 0..4 {
+        system_job(&mut w, "nightly");
+        assert_eq!(night(&mut w, NOW + day * DAY, &["--keep-daily", "30", "--set", "shop"]).code, 0);
+        system_job(&mut w, "hourly");
+        for hour in 1..4 {
+            assert_eq!(night(&mut w, NOW + day * DAY + hour * 3600, &["--keep-last", "2", "--set", "shop"]).code, 0);
+        }
+    }
+    assert_eq!(stored(&w, "shop"), 4 + 2, "the days of the one and the last hours of the other");
+    // A prune on this computer applies its rules to each job's by itself.
+    system_job(&mut w, "prune");
+    assert_eq!(w.run(&["backup", "prune", "shop", "--keep-last", "1"], b"").code, 0);
+    assert_eq!(stored(&w, "shop"), 2);
+}
+
+/// Two servers with one schedule look for a free name in the same second, before either has stored its
+/// dump: the later upload was refused, or took the place of the other, every night. Once a server sees
+/// another one in the set it draws its second.
+#[test]
+fn a_server_that_sees_another_one_draws_its_second() {
+    let (mut one, mut two) = two_servers("backup-own-second");
+    assert_eq!(night(&mut one, NOW, &["--set", "shop"]).code, 0);
+    // What two uploads of one name leave where the drive does not refuse the second: two records.
+    let (key, mark) = (object_key("backups/shop", NOW, "pgdump"), "00000000000000b2");
+    fs::write(two.bucket.join(record_key(&key, mark).unwrap()), b"{}").unwrap();
+    let on_the_dot = |w: &World| (1..=6).filter(|n| there(w, "shop", NOW + n * DAY)).count();
+    for n in 1..=6 {
+        assert_eq!(night(&mut one, NOW + n * DAY, &["--set", "shop"]).code, 0);
+    }
+    assert!(on_the_dot(&one) < 6, "none of the six nights moved: {:?}", names(&one, "backups/shop", ".azb"));
+    assert_eq!(stored(&one, "shop"), 7);
+    let list = one.run(&["backup", "list", "shop"], b"").out();
+    assert!(list.contains("  several servers\n"), "{list}");
+    let status = one.run(&["backup", "status"], b"").out();
+    assert!(status.contains("old backups are not removed"), "{status}");
+
+    // Alone in a set, a server keeps the time of its run.
+    for n in 0..3 {
+        assert_eq!(night(&mut two, NOW + n * DAY, &["--set", "alone"]).code, 0);
+    }
+    assert!((0..3).all(|n| there(&two, "alone", NOW + n * DAY)));
 }
 
 /// A page goes bad, and some nights later the database is repaired without the rows of that page: they
@@ -566,6 +641,31 @@ fn damaged_copies_never_count_for_the_keep_rules() {
     let good = w.bucket.join(object_key("backups/sqlite-app", NOW, "sqlite"));
     assert!(good.exists(), "the last good one before the damage");
     assert_eq!(stored(&w, "sqlite-app"), 4);
+    // The rules of the owner count them by themselves, too.
+    let prune = ["backup", "prune", "sqlite-app", "--keep-last", "2", "--all-servers"];
+    assert_eq!(w.run(&prune, b"").code, 0);
+    assert!(good.exists());
+}
+
+/// A restore of the newest backup took the copy of the damaged database, and said so when it had written it.
+#[test]
+fn the_last_good_backup_is_taken_and_not_the_damaged_copy() {
+    let mut w = world("backup-newest-damaged");
+    let pages: Option<&'static [u8]> = Some(b"SQLite format 3\0 pages");
+    let bad = b"*** in database main ***\nPage 2: btreeInitPage() returns error code 11\n";
+    for (n, said) in [&b"ok\n"[..], bad].into_iter().enumerate() {
+        w.program("sqlite3", sqlite3(said, pages));
+        w.clock.set(NOW + n as u64 * DAY);
+        let _ = backup(&mut w, "/srv/app.db", &["--set", "app"]);
+    }
+    let (good, damaged) = (object_key("backups/app", NOW, "sqlite"), object_key("backups/app", NOW + DAY, "sqlite"));
+    let out = w.run(&["backup", "verify", "app"], b"");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains(&format!("backup verify {good}")) && out.stderr.contains(&damaged), "{}", out.stderr);
+    let list = w.run(&["backup", "list", "app"], b"").out();
+    assert!(list.contains(&format!("{damaged}  copy of a damaged database\n")), "{list}");
+    let by_name = w.run(&["backup", "verify", &damaged], b"");
+    assert!(by_name.stderr.contains(&format!("backup verify {damaged}")), "{}", by_name.stderr);
 }
 
 /// The answer of sqlite3 was cut to what is shown before it was read: the half line at its end was no

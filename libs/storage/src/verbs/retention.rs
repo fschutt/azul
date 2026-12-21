@@ -112,6 +112,10 @@ pub const MARK_CHARS: usize = 16;
 /// nothing between two runs. No run removes such a backup.
 pub static NOBODY: &str = "0000000000000000";
 
+/// The mark in the record of a copy of a damaged database. Such copies are counted among themselves, and
+/// no run removes one: they must not take the place of a good backup.
+pub static DAMAGED: &str = "ffffffffffffffff";
+
 /// Whether `text` is a mark: 16 lowercase hexadecimal digits.
 #[must_use]
 pub fn is_mark(text: &str) -> bool {
@@ -314,7 +318,8 @@ pub struct SetSummary {
     pub bytes: u64,
     /// When the newest backup was made; 0 in an empty set.
     pub newest: u64,
-    /// Something writes to the set that cannot tell its own backups ([`NOBODY`]), so nothing removes them.
+    /// The set has backups that no run removes: something writes to it that cannot tell its own
+    /// ([`NOBODY`]), or several servers claim one.
     pub only_grows: bool,
 }
 
@@ -327,9 +332,13 @@ pub fn summary(drive: &dyn Drive, set: &str) -> Result<SetSummary, OpsError> {
     let folder = format!("{}/", set.trim_end_matches('/'));
     check_key(&folder)?;
     let mut sum = SetSummary::default();
+    let mut marks: HashMap<String, String> = HashMap::new();
     for info in ops::list_all(drive, &folder)? {
         sum.bytes = sum.bytes.saturating_add(info.size);
-        sum.only_grows |= parse_record(&info.key).is_some_and(|(_, mark)| mark == NOBODY);
+        if let Some((backup, mark)) = parse_record(&info.key) {
+            sum.only_grows |= mark == NOBODY || marks.get(&backup).is_some_and(|other| *other != mark);
+            marks.insert(backup, mark);
+        }
         if let Some(name) = parse_name(&info.key).filter(|name| name.set == folder.trim_end_matches('/')) {
             sum.backups += 1;
             sum.newest = sum.newest.max(name.created);
@@ -384,7 +393,9 @@ pub struct Own {
 }
 
 impl Own {
-    fn holds(&self, item: &Candidate) -> bool {
+    /// Whether the backup is one of these.
+    #[must_use]
+    pub fn holds(&self, item: &Candidate) -> bool {
         item.by.as_deref() == Some(self.mark.as_str()) && self.made.as_ref().is_none_or(|made| made.contains(&item.key))
     }
 }
