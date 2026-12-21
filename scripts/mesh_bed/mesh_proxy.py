@@ -238,6 +238,9 @@ def t_join(rows):
         rows.add(f"the page of the network comes to a server that joins ({' '.join(order)})", f"version {v} on all", json.dumps(got), all(g == f"version {v}" for g in got.values()))
         t = tls()
         first = {n: ask(n, MAIN, t) for n in order}
+        said = az("status", "--network", "bed", may_fail=True)[1]
+        warned = next((l.strip() for l in said.splitlines() if "no certificate" in l), "All 3 servers are ok" if "are ok" in said else "nothing about it")
+        rows.add(f"status names the servers that joined without the certificate ({' '.join(order)})", "a sentence, and the command that brings it", f"{warned[-260:]} / {said.strip().splitlines()[-1][:160]}", "no certificate" in said and "azproxy cert" in said)
         rows.add(f"a server that joins answers HTTPS for the site ({' '.join(order)})", "the page, or a line that names the command for the certificate", json.dumps(first) + f"; install says: {hint[:250]}", all(v.startswith("mesh v") for v in first.values()) or "azproxy cert" in hint)
     rows.add("the order does not matter", "the same members at the end", " / ".join(" ".join(e) for e in ends), len(set(ends)) == 1)
 

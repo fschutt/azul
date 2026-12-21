@@ -595,3 +595,27 @@ fn pinned_flag_participates_in_agreement_and_proxy_memory_round_trips() {
     assert!(!old_sites[0].pinned);
     assert_eq!((old_sites[0].memory_index_bytes, old_sites[0].memory_body_bytes, old_sites[0].app_cache_bytes), (0, 0, 0));
 }
+
+/// A server that joined a network has the pages at once and the certificate only when somebody brings it. A name in DNS leads to it all the same.
+#[test]
+fn a_server_without_the_certificate_that_the_others_have_is_not_called_ok() {
+    let with = |state: &str, renewal: Option<&str>| {
+        let mut one = info("pages.example.org", Some(3));
+        one.certificate = Some(CertificateInfo { state: state.to_string(), days_left: 61, ended: false, renewal: renewal.map(str::to_string), failing: false });
+        one
+    };
+    let listing = |state: &str, renewal: Option<&str>| Listing { proxies: vec![proxy("web1", vec![with("serving", renewal)]), proxy("web2", vec![with(state, None)])] };
+    for state in ["self-signed", "none"] {
+        let text = listing(state, None).status_text(Some("main"), " --network main");
+        assert!(text.contains("web1.example.org   ok ") && text.contains("web2.example.org   PROBLEM "), "{text}");
+        assert!(text.contains("web2 has no certificate for pages.example.org, another server has: visitors get a warning there.") && !text.contains("are ok"), "{text}");
+        assert!(text.ends_with("Next: azproxy cert --network main --site pages.example.org --cert FILE --key FILE\n"), "{text}");
+    }
+    let renews = listing("self-signed", Some("renews by itself")).status_text(Some("main"), " --network main");
+    assert!(renews.ends_with("Next: azproxy cert pages.example.org --acme --network main\n"), "{renews}");
+    assert_eq!(listing("none", None).to_json()["sites"][0]["without_certificate"], serde_json::json!(["web2"]));
+    // A site that no server has a certificate for is as its owner left it: a first deploy, a site behind a TLS front.
+    let nowhere = Listing { proxies: vec![proxy("web1", vec![with("none", None)]), proxy("web2", vec![with("none", None)])] };
+    assert!(nowhere.status_text(None, "").contains("All 2 servers are ok."));
+    assert_eq!(nowhere.to_json()["sites"][0]["without_certificate"], serde_json::json!([]));
+}

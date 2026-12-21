@@ -750,6 +750,18 @@ impl Listing {
         CertificateRound { words: first_to_end.map(CertificateInfo::words), lacking }
     }
 
+    /// The sites that `proxy` serves without a certificate while another server that answered has one in use, each with whether that one renews
+    /// itself (ACME). A name in DNS leads to every server of a network, so a part of the visitors gets the warning of the browser.
+    fn bare(&self, proxy: &ProxySites) -> Vec<(String, bool)> {
+        let Ok(sites) = &proxy.sites else { return Vec::new() };
+        let theirs = |host: &str| self.proxies.iter().filter_map(|other| Listing::row(other, host)).filter_map(|info| info.certificate.as_ref()).find(|one| one.in_use());
+        sites
+            .iter()
+            .filter(|info| info.live.is_some() && info.certificate.as_ref().is_some_and(CertificateInfo::missing))
+            .filter_map(|info| theirs(&info.host).map(|one| (info.host.clone(), one.renewal.is_some())))
+            .collect()
+    }
+
     /// Every version of `host` that a server which answered names (the live one, the kept ones and the two of a rollout), each
     /// number once, the lowest first. A version is named by its number here, and by its root in the records: this is how a
     /// version that this computer did not build (a build of CI, or of another computer) is named.
@@ -917,7 +929,7 @@ impl Listing {
                 Err(why) => ("DOWN", cut(why, 100)),
                 Ok(sites) => {
                     let said: Vec<String> = sites.iter().map(|info| format!("{} {}", info.host, info.live.as_ref().map_or_else(|| "(nothing live)".to_string(), |live| format!("v{}", live.version)))).collect();
-                    let state = if sites.iter().any(needs_a_look) { "PROBLEM" } else { "ok" };
+                    let state = if sites.iter().any(needs_a_look) || !self.bare(proxy).is_empty() { "PROBLEM" } else { "ok" };
                     (state, if said.is_empty() { "no site yet".to_string() } else { said.join(", ") })
                 }
             };
@@ -947,6 +959,14 @@ impl Listing {
                 }
             }
         }
+        let mut without: Option<(String, bool)> = None;
+        for proxy in &self.proxies {
+            let bare = self.bare(proxy);
+            if let Some(first) = bare.first() {
+                closing.push(format!("{} has no certificate for {}, another server has: visitors get a warning there.", proxy.proxy, bare.iter().take(MOST_REASONS).map(|(host, _)| host.as_str()).collect::<Vec<_>>().join(", ")));
+                without.get_or_insert_with(|| first.clone());
+            }
+        }
         if !disagree.is_empty() {
             closing.push(format!("The servers do not agree about {}.", disagree.iter().map(|host| host.as_str()).collect::<Vec<_>>().join(", ")));
         }
@@ -959,6 +979,7 @@ impl Listing {
         let next = match (failed.first(), hurt.first(), disagree.first(), hosts.first()) {
             (Some((name, _)), _, _, _) => format!("Next: azproxy status --long {name}"),
             (None, Some(name), _, _) => format!("Next: azproxy status --long {name}"),
+            (None, None, _, _) if without.is_some() => without.map_or_else(String::new, |(host, renews)| if renews { format!("Next: azproxy cert {host} --acme{scope}") } else { format!("Next: azproxy cert{scope} --site {host} --cert FILE --key FILE") }),
             (None, None, Some(_), _) => "Next: azproxy site list".to_string(),
             (None, None, None, Some(_)) => "Next: azproxy site list".to_string(),
             _ if total == 0 => "Next: azproxy install --ssh USER@HOST".to_string(),
@@ -1021,7 +1042,10 @@ impl Listing {
                 Err(why) => json!({ "name": proxy.proxy, "address": proxy.address, "reachable": false, "sites": Value::Null, "error": why }),
             })
             .collect();
-        let sites: Vec<Value> = self.hosts().iter().map(|host| json!({ "host": host, "agree": self.agrees(host), "summary": self.agreement(host) })).collect();
+        let sites: Vec<Value> = self.hosts().iter().map(|host| {
+            let without: Vec<&str> = self.proxies.iter().filter(|proxy| self.bare(proxy).iter().any(|(bare, _)| bare == host)).map(|proxy| proxy.proxy.as_str()).collect();
+            json!({ "host": host, "agree": self.agrees(host), "summary": self.agreement(host), "without_certificate": without })
+        }).collect();
         json!({ "proxies": proxies, "sites": sites, "next": self.next_line(None, "") })
     }
 }
