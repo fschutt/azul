@@ -1,0 +1,468 @@
+--- a/execute_cmd.c
++++ b/execute_cmd.c
+@@ -2518,6 +2518,14 @@
+   COMMAND *cmd;
+   struct fd_bitmap *fd_bitmap;
+   pid_t lastpid;
++#if !defined (JOB_CONTROL)
++  extern void *pipeline_detach PARAMS((void));
++  extern int pipeline_with_last PARAMS((void *, int));
++  extern int making_async_pipeline;
++  void *lastpipe_procs = 0;
++
++  making_async_pipeline = asynchronous != 0;
++#endif
+ 
+ #if defined (JOB_CONTROL)
+   sigset_t set, oset;
+@@ -2634,6 +2642,8 @@
+ 	  add_unwind_protect (lastpipe_cleanup, (volatile void*)old_frozen);
+ #if defined (JOB_CONTROL)
+ 	  UNBLOCK_CHILD (oset);		/* XXX */
++#else
++	  lastpipe_procs = pipeline_detach ();
+ #endif
+ 	}
+       if (cmd)
+@@ -2667,7 +2677,7 @@
+       else
+         lstdin = wait_for_single_pid (lastpid, 0);		/* checks bgpids list */
+ #else
+-      lstdin = wait_for (lastpid, 0);
++      exec_result = pipeline_with_last (lastpipe_procs, exec_result);
+ #endif
+ 
+ #if defined (JOB_CONTROL)
+--- a/nojobs.c
++++ b/nojobs.c
+@@ -47,6 +47,7 @@
+ #include "jobs.h"
+ #include "execute_cmd.h"
+ #include "trap.h"
++#include "flags.h"
+ 
+ #include "builtins/builtext.h"	/* for wait_builtin */
+ #include "builtins/common.h"
+@@ -121,6 +122,42 @@
+ 
+ static long child_max = -1L;
+ 
++/* The processes of a pipeline, in order.  Without job control there is no
++   JOB to keep them in, and wait_for () learned the status of the last one
++   only: `set -o pipefail' had no effect and $PIPESTATUS was never set from a
++   pipeline.  `wait' did the same with a pipeline in the background. */
++struct pl_proc {
++  pid_t pid;
++  int status;		/* valid once RUNNING is 0 */
++  int running;
++};
++
++struct pipeline {
++  struct pl_proc *procs;
++  int nprocs, size;
++  int stopped;		/* complete: stop_pipeline () was called */
++  int pipefail;		/* pipefail_opt when it was completed */
++  int async;		/* in the background: `wait' may ask for it */
++  int done;		/* ASYNC, and PID_LIST has the status of the whole */
++  struct pipeline *next;
++};
++
++static struct pipeline *pl_current = (struct pipeline *)NULL;
++static struct pipeline *pl_list = (struct pipeline *)NULL;
++
++/* Non-zero while execute_pipeline () starts a pipeline in the background.
++   Other children in the background (a process substitution) stand alone. */
++int making_async_pipeline = 0;
++
++static void pl_dispose PARAMS((struct pipeline *));
++static void pl_add PARAMS((pid_t));
++static void pl_set_status PARAMS((pid_t, int));
++static void pl_wait PARAMS((struct pipeline *));
++static int pl_finish PARAMS((struct pipeline *, int));
++static int pl_result PARAMS((struct pipeline *, int));
++static void pl_settle PARAMS((struct pipeline *));
++static struct pipeline *pl_ending_with PARAMS((pid_t));
++
+ static void alloc_pid_list PARAMS((void));
+ static int find_proc_slot PARAMS((pid_t));
+ static int find_index_by_pid PARAMS((pid_t));
+@@ -148,6 +185,217 @@
+ 
+ static void restore_sigint_handler PARAMS((void));
+ 
++static void
++pl_dispose (
++     struct pipeline *pl
++)
++{
++  struct pipeline **p;
++
++  if (pl == 0)
++    return;
++  for (p = &pl_list; *p; p = &(*p)->next)
++    if (*p == pl)
++      {
++	*p = pl->next;
++	break;
++      }
++  if (pl_current == pl)
++    pl_current = (struct pipeline *)NULL;
++  if (pl->procs)
++    free (pl->procs);
++  free (pl);
++}
++
++/* PID is the next process of the pipeline that is being made. */
++static void
++pl_add (
++     pid_t pid
++)
++{
++  if (pl_current == 0)
++    {
++      pl_current = (struct pipeline *)xmalloc (sizeof (struct pipeline));
++      memset (pl_current, 0, sizeof (struct pipeline));
++      pl_current->next = pl_list;
++      pl_list = pl_current;
++    }
++  if (pl_current->nprocs == pl_current->size)
++    {
++      pl_current->size += 8;
++      pl_current->procs = (struct pl_proc *)xrealloc (pl_current->procs, pl_current->size * sizeof (struct pl_proc));
++    }
++  pl_current->procs[pl_current->nprocs].pid = pid;
++  pl_current->procs[pl_current->nprocs].status = 0;
++  pl_current->procs[pl_current->nprocs].running = 1;
++  pl_current->nprocs++;
++}
++
++/* PID ended with STATUS (an exit status, or 128 + the signal). */
++static void
++pl_set_status (
++     pid_t pid,
++     int status
++)
++{
++  struct pipeline *pl;
++  int i;
++
++  for (pl = pl_list; pl; pl = pl->next)
++    for (i = 0; pl->done == 0 && i < pl->nprocs; i++)
++      if (pl->procs[i].pid == pid && pl->procs[i].running)
++	{
++	  pl->procs[i].status = status;
++	  pl->procs[i].running = 0;
++	}
++}
++
++/* The status of PL, whose last process ended with RESULT. */
++static int
++pl_result (
++     struct pipeline *pl,
++     int result
++)
++{
++  int i;
++
++  if (pl->pipefail)
++    for (i = 0; i < pl->nprocs; i++)
++      if (pl->procs[i].status != EXECUTION_SUCCESS)
++	result = pl->procs[i].status;
++  return (result);
++}
++
++/* When every process of a pipeline in the background has ended, PID_LIST gets
++   the status of the whole for the last one: that is the PID of $!. */
++static void
++pl_settle (
++     struct pipeline *pl
++)
++{
++  int i, slot;
++
++  if (pl->async == 0 || pl->stopped == 0 || pl->done)
++    return;
++  for (i = 0; i < pl->nprocs; i++)
++    if (pl->procs[i].running)
++      return;
++  pl->done = 1;
++  slot = find_index_by_pid (pl->procs[pl->nprocs - 1].pid);
++  if (slot != NO_PID && (pid_list[slot].flags & PROC_RUNNING) == 0)
++    pid_list[slot].status = pl_result (pl, pid_list[slot].status);
++}
++
++/* The completed pipeline whose last process is PID. */
++static struct pipeline *
++pl_ending_with (
++     pid_t pid
++)
++{
++  struct pipeline *pl;
++
++  for (pl = pl_list; pl; pl = pl->next)
++    if (pl->stopped && pl->done == 0 && pl->nprocs > 0 && pl->procs[pl->nprocs - 1].pid == pid)
++      return (pl);
++  return ((struct pipeline *)NULL);
++}
++
++/* Wait for every process of PL, as the shell with job control does. */
++static void
++pl_wait (
++     struct pipeline *pl
++)
++{
++  int i;
++  pid_t got_pid;
++  WAIT status;
++
++  for (i = 0; i < pl->nprocs; i++)
++    while (pl->procs[i].running)
++      {
++	waiting_for_child = 1;
++	got_pid = WAITPID (-1, &status, 0);
++	waiting_for_child = 0;
++	CHECK_TERMSIG;
++	if (pl->async)
++	  CHECK_WAIT_INTR;
++	if (got_pid > 0)
++	  set_pid_status (got_pid, status);
++	else if (got_pid < 0 && errno != EINTR)
++	  {
++	    /* It is gone and nobody saw its status: that is no success. */
++	    pl->procs[i].status = 127;
++	    pl->procs[i].running = 0;
++	  }
++      }
++  pl_settle (pl);
++}
++
++/* Every process of PL has ended, and RESULT is the status of the last one:
++   set $PIPESTATUS and return the status of the pipeline.  Disposes of PL. */
++static int
++pl_finish (
++     struct pipeline *pl,
++     int result
++)
++{
++  int i, slot;
++#if defined (ARRAY_VARS)
++  int *codes;
++
++  codes = (int *)xmalloc ((pl->nprocs + 1) * sizeof (int));
++  for (i = 0; i < pl->nprocs; i++)
++    codes[i] = pl->procs[i].status;
++  codes[i] = -1;	/* sentinel */
++  set_pipestatus_array (codes, i);
++  free (codes);
++#endif
++
++  result = pl_result (pl, result);
++
++  /* The last command of a function or of a subshell is waited for twice: the
++     second time finds the status of the pipeline too. */
++  slot = find_index_by_pid (pl->procs[pl->nprocs - 1].pid);
++  if (slot != NO_PID)
++    pid_list[slot].status = result;
++
++  pl_dispose (pl);
++  return (result);
++}
++
++/* The last element of a pipeline runs in this shell (shopt lastpipe): the
++   processes before it are kept until pipeline_with_last () is called. */
++void *
++pipeline_detach ()
++{
++  struct pipeline *pl;
++
++  pl = pl_current;
++  pl_current = (struct pipeline *)NULL;
++  return ((void *)pl);
++}
++
++int
++pipeline_with_last (
++     void *detached,
++     int result
++)
++{
++  struct pipeline *pl, *old;
++
++  pl = (struct pipeline *)detached;
++  if (pl == 0)
++    return (result);
++  pl_wait (pl);
++  old = pl_current;
++  pl_current = pl;
++  pl_add (NO_PID);
++  pl->procs[pl->nprocs - 1].status = result;
++  pl->procs[pl->nprocs - 1].running = 0;
++  pl_current = old;
++  return (pl_finish (pl, result));
++}
++
+ /* Allocate new, or grow existing PID_LIST. */
+ static void
+ alloc_pid_list ()
+@@ -268,6 +516,7 @@
+ )
+ {
+   int slot;
++  struct pipeline *pl;
+ 
+ #if defined (COPROCESS_SUPPORT)
+   coproc_pidchk (pid, status);
+@@ -279,6 +528,8 @@
+     /* XXX - also saving in list below */
+ #endif
+ 
++  pl_set_status (pid, process_exit_status (status));
++
+   slot = find_index_by_pid (pid);
+   if (slot == NO_PID)
+     return;
+@@ -291,6 +542,9 @@
+      cleaned up. */
+   if ((pid_list[slot].flags & PROC_ASYNC) == 0)
+     pid_list[slot].flags |= PROC_NOTIFIED;
++
++  for (pl = pl_list; pl; pl = pl->next)
++    pl_settle (pl);
+ }
+ 
+ /* Give PID the flags FLAGS in the PID_LIST array. */
+@@ -594,6 +848,10 @@
+       subshell_environment |= SUBSHELL_IGNTRAP;
+ 
+       default_tty_job_signals ();
++
++      /* The pipelines are the parent's. */
++      pl_current = pl_list = (struct pipeline *)NULL;
++      making_async_pipeline = 0;
+     }
+   else
+     {
+@@ -605,6 +863,8 @@
+ 	last_asynchronous_pid = pid;
+ 
+       add_pid (pid, async_p);
++      if (async_p == 0 || making_async_pipeline)
++	pl_add (pid);
+     }
+   return (pid);
+ }
+@@ -675,6 +935,17 @@
+   pid_t got_pid;
+   WAIT status;
+   int pstatus;
++  struct pipeline *pl;
++
++  /* $! is the last process of a pipeline: the others belong to it. */
++  pl = pl_ending_with (pid);
++  if (pl && pl->async)
++    {
++      siginterrupt (SIGINT, 1);
++      pl_wait (pl);
++      siginterrupt (SIGINT, 0);
++      QUIT;
++    }
+ 
+   pstatus = find_status_by_pid (pid);
+ 
+@@ -841,11 +1112,31 @@
+      int flags
+ )
+ {
+-  int return_val, pstatus;
++  int return_val, pstatus, i;
+   pid_t got_pid;
+   WAIT status;
++  struct pipeline *pl;
+ 
++  pl = pl_ending_with (pid);
++  /* A child that is not the end of a pipeline (a command substitution) is
++     waited for by itself. */
++  if (pl == 0 && pl_current && pl_current->stopped == 0)
++    for (i = 0; i < pl_current->nprocs; i++)
++      if (pl_current->procs[i].pid == pid)
++	{
++	  pl_dispose (pl_current);
++	  break;
++	}
++
+   pstatus = find_status_by_pid (pid);
++  if (pl && pstatus != PROC_STILL_ALIVE)
++    {
++      /* It ended while the shell waited for another child. */
++      pl_wait (pl);
++      if (pstatus == PROC_BAD)
++	pstatus = pl->procs[pl->nprocs - 1].status;
++      return (pl_finish (pl, pstatus));
++    }
+ 
+   if (pstatus == PROC_BAD)
+     return (0);
+@@ -890,6 +1181,9 @@
+   if (got_pid > 0)
+     set_pid_status (got_pid, status);
+ 
++  if (pl)
++    pl_wait (pl);
++
+ #if defined (HAVE_WAITPID)
+   if (got_pid >= 0)
+     reap_zombie_children ();
+@@ -953,6 +1247,9 @@
+   else if (interactive_shell == 0 && subshell_environment == 0 && check_window_size)
+     get_new_window_size (0, (int *)0, (int *)0);
+ 
++  if (pl)
++    return_val = pl_finish (pl, return_val);
++
+   return (return_val);
+ }
+ 
+@@ -1029,13 +1326,43 @@
+      COMMAND *ignore
+ )
+ {
++  struct pipeline *pl, *next;
++
+   already_making_children = 0;
++  if (async)
++    {
++      /* The ones in the background whose status is known make room. */
++      for (pl = pl_list; pl; pl = next)
++	{
++	  next = pl->next;
++	  if (pl->done)
++	    pl_dispose (pl);
++	}
++      if (making_async_pipeline == 0)
++	pl_dispose (pl_current);	/* PID_LIST says everything about it */
++      making_async_pipeline = 0;
++    }
++  if (pl_current)
++    {
++      pl_current->stopped = 1;
++      pl_current->pipefail = pipefail_opt;
++      if (async)
++	{
++	  pl = pl_current;
++	  pl_current = (struct pipeline *)NULL;
++	  pl->async = 1;
++	  pl_settle (pl);	/* it may be over already */
++	}
++    }
+   return 0;
+ }
+ 
+ void
+ start_pipeline ()
+ {
++  /* A pipeline that was completed and never waited for makes room. */
++  if (pl_current && pl_current->stopped)
++    pl_dispose (pl_current);
+   already_making_children = 1;
+ }
+ 

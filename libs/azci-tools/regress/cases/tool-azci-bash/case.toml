@@ -1,0 +1,21 @@
+id = "tool-azci-bash"
+title = "the smoke test of tools.json for azci-bash 1.0.26 still gives what it expects"
+guards = ["azci-bash"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["azci-bash"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_AZCI_BASH\" --entrypoint bash -- -c 'set -o pipefail; false | true; echo \"$? ${PIPESTATUS[*]} $((6 * 7))\"'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["1 1 0 42"]
+
+[stock]
+result = "unknown"
