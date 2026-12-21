@@ -126,3 +126,22 @@ fn the_settings_of_a_running_app_quantize_the_optical_size_and_the_environment_c
     assert!(!screens.layout.text.quantize_optical_size, "AZ_OPTICAL_SIZE_STEPS=0");
     assert_eq!(screens, AppSettings::from_lookup(&NoEnv).for_screens(&off));
 }
+
+/// `AZUL_HEADLESS=1` is `AZ_BACKEND=headless` for every part that asks, and gives way to a backend that is named.
+#[test]
+fn azul_headless_is_the_headless_backend_of_every_part() {
+    use crate::desktop::shell2::common::compositor::AzBackend;
+
+    let named = AppSettings::from_lookup(&MapEnv::new().with("AZ_BACKEND", "headless"));
+    for value in ["1", "true", "yes"] {
+        let alias = AppSettings::from_lookup(&MapEnv::new().with("AZUL_HEADLESS", value));
+        assert_eq!(alias, named, "AZUL_HEADLESS={value}");
+        assert!(AzBackend::headless_selected_by(alias.shell.backend.as_deref()));
+    }
+    for value in ["", "0", "off", "false"] {
+        let off = AppSettings::from_lookup(&MapEnv::new().with("AZUL_HEADLESS", value));
+        assert_eq!(off, AppSettings::default(), "AZUL_HEADLESS={value:?}");
+    }
+    let cpu = AppSettings::from_lookup(&MapEnv::new().with("AZUL_HEADLESS", "1").with("AZ_BACKEND", "cpu"));
+    assert_eq!(cpu.shell.backend.as_deref(), Some("cpu"));
+}
