@@ -12,14 +12,22 @@
 //! needs the keys. The build for a server has no keyring at all.
 //!
 //! One-time move. A computer that has the file of the first version and a keyring gets the keys put into the
-//! keyring, read back, and compared. Only then is the file removed, and one line on the standard error says
-//! so. If the keyring does not give back what was put, the file stays. If the keyring and the file both hold
+//! keyring, read back, and compared. The file goes with a later command, a minute or more after that, which finds the entry and
+//! compares it again: a keyring that had not written the key to the disk when the power went does not cost the key. One line on the
+//! standard error says each step. If the keyring does not give back what was put, the file stays. If the keyring and the file both hold
 //! keys and they differ, nothing is removed or replaced: the command stops and says which two to look at.
 //!
 //! A system that says it has no keyring (no Secret Service on a Linux server, a headless runner) keeps the
-//! keys in the file, and one line says so.
+//! keys in the file, and one line says so. Beside the place of the file, `owner.key.ref` and `control.key.ref` say that a
+//! key is in the keyring. Where one is there and the keyring is not (a session over ssh on the same computer), the
+//! command stops: a second owner key would make pages that the proxies refuse.
 
-use std::{any::Any, fs, io, path::Path, sync::Arc};
+use std::{
+    any::Any,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
@@ -31,7 +39,10 @@ use azlin_sdt::{
     OwnerKeys, Suite,
 };
 use azul_crypto::{rng::OsRng, Rng};
-use azul_storage::keyring::{KeyringError, KeyringStore};
+use azul_storage::{
+    key_file::CONFIRM_AFTER,
+    keyring::{KeyringError, KeyringStore, Protection},
+};
 use zeroize::Zeroizing;
 
 use crate::home::Home;
@@ -175,11 +186,15 @@ impl Keychain {
         let mut notes = Vec::new();
         let file = home.owner_key_file();
         let Some(store) = &self.store else {
+            if is_in_keyring(&file) {
+                return Err(not_reached("owner key"));
+            }
             let keys = file_keys(&file, create, &mut OsRng)?;
             return Ok(Held { keys, notes });
         };
         let ring = Ring(store.as_ref());
         match ring.get() {
+            Err(ShelfError::Unavailable) if is_in_keyring(&file) => Err(not_reached("owner key")),
             Err(ShelfError::Unavailable) => {
                 notes.push(format!("this computer has no keyring: the owner key is kept in {} (readable by you only)", file.display()));
                 let keys = file_keys(&file, create, &mut OsRng)?;
@@ -189,22 +204,34 @@ impl Keychain {
             Ok(Some(text)) => {
                 let keys = OwnerKeys::from_text(&text).map_err(|error| failure(Custody::Damaged(error)))?;
                 if file.is_file() {
-                    settle_old_file(&file, &text, &mut notes)?;
+                    settle_old_file(&file, &text, store.protection(), &mut notes)?;
+                } else {
+                    // the key is had: a folder that takes no note (read-only, full) is no reason to stop
+                    let _ = note_in_keyring(&file, OWNER_ITEM);
                 }
                 Ok(Held { keys, notes })
             }
             Ok(None) if file.is_file() => {
                 let keys = read_file(&file)?;
-                custody::keep(&ring, &keys).map_err(failure)?;
-                match fs::remove_file(&file) {
-                    Ok(()) => notes.push(format!("the owner key moved from {} into the keyring of this computer (service {OWNER_SERVICE}, item {OWNER_ITEM}); the file is removed", file.display())),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(Failure::io(&file.display().to_string(), &error)),
+                // the note first: its time is the start of the wait
+                note_again(&file, OWNER_ITEM)?;
+                if let Err(error) = custody::keep(&ring, &keys) {
+                    let _ = fs::remove_file(reference_of(&file));
+                    return Err(failure(error));
                 }
+                notes.push(copied("owner key", &file, OWNER_ITEM));
+                Ok(Held { keys, notes })
+            }
+            Ok(None) if is_in_keyring(&file) => Err(entry_gone("owner key", &file)),
+            // a debug build and a test: the key would be gone with the process
+            Ok(None) if create && store.protection() == Protection::Memory => {
+                notes.push(in_memory("owner key", &file));
+                let keys = file_keys(&file, create, &mut OsRng)?;
                 Ok(Held { keys, notes })
             }
             Ok(None) => {
                 let keys = custody::owner_keys(&ring, create, &mut OsRng).map_err(failure)?;
+                note_in_keyring(&file, OWNER_ITEM)?;
                 Ok(Held { keys, notes })
             }
         }
@@ -224,6 +251,7 @@ impl Keychain {
         let Some(store) = &self.store else { return Ok(file.is_file()) };
         match Ring(store.as_ref()).get() {
             Ok(Some(_)) => Ok(true),
+            Err(ShelfError::Unavailable) if is_in_keyring(&file) => Err(not_reached("owner key")),
             Ok(None) | Err(ShelfError::Unavailable) => Ok(file.is_file()),
             Err(error) => Err(failure(Custody::Shelf(error))),
         }
@@ -253,6 +281,7 @@ impl Keychain {
         lines.push('\n');
         let keys = OwnerKeys::from_text(&lines).map_err(|error| Failure::config("owner-key", format!("this is no owner key: {}", error.detail)))?;
         let ring = Ring(store.as_ref());
+        let _held = ring.hold().map_err(|error| failure(Custody::Shelf(error)))?;
         match ring.get() {
             Ok(Some(there)) if *there == *keys.to_text() => return Ok(()),
             Ok(Some(_)) => {
@@ -278,26 +307,42 @@ impl Keychain {
         let file = home.control_key_file();
         let mut notes = Vec::new();
         let text = match &self.store {
+            None if is_in_keyring(&file) => return Err(not_reached("control key")),
             None => control_file_text(&file, create)?,
             Some(store) => match store.get(CONTROL_ITEM) {
-                Ok(Some(text)) => Zeroizing::new(text),
+                Ok(Some(text)) => {
+                    let text = Zeroizing::new(text);
+                    if !file.is_file() {
+                        let _ = note_in_keyring(&file, CONTROL_ITEM);
+                    } else if read_text(&file).is_ok_and(|old| same_control_key(&old, &text)) {
+                        finish_move("control key", &file, CONTROL_ITEM, store.protection(), &mut notes)?;
+                    }
+                    // a file with another key, or one that cannot be read, stays: the keyring's key is the one in use
+                    text
+                }
                 Ok(None) if file.is_file() => {
                     let text = read_text(&file)?;
                     crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key in {} is damaged and was left as it is: {refusal}", file.display())))?;
-                    keep_control(store.as_ref(), &text)?;
-                    match fs::remove_file(&file) {
-                        Ok(()) => notes.push(format!("the control key moved from {} into the keyring of this computer (service {OWNER_SERVICE}, item {CONTROL_ITEM}); the file is removed", file.display())),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(Failure::io(&file.display().to_string(), &error)),
+                    note_again(&file, CONTROL_ITEM)?;
+                    if let Err(error) = keep_control(store.as_ref(), &text) {
+                        let _ = fs::remove_file(reference_of(&file));
+                        return Err(error);
                     }
+                    notes.push(copied("control key", &file, CONTROL_ITEM));
                     text
                 }
+                Ok(None) if is_in_keyring(&file) => return Err(entry_gone("control key", &file)),
+                Ok(None) if create && store.protection() == Protection::Memory => {
+                    notes.push(in_memory("control key", &file));
+                    control_file_text(&file, create)?
+                }
                 Ok(None) if create => {
-                    let text = new_control_text()?;
-                    keep_control(store.as_ref(), &text)?;
+                    let text = first_control_key(store.as_ref())?;
+                    note_in_keyring(&file, CONTROL_ITEM)?;
                     text
                 }
                 Ok(None) => return Err(no_control_key()),
+                Err(KeyringError::Unavailable) if is_in_keyring(&file) => return Err(not_reached("control key")),
                 Err(KeyringError::Unavailable) => {
                     notes.push(format!("this computer has no keyring: the control key is kept in {} (readable by you only)", file.display()));
                     control_file_text(&file, create)?
@@ -308,6 +353,72 @@ impl Keychain {
         let keys = crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key is damaged and was left as it is: {refusal}")))?;
         Ok(HeldControl { keys, notes })
     }
+}
+
+/// The file beside the place of the key file `file` that says the key is in the keyring. No secret.
+fn reference_of(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".ref");
+    PathBuf::from(name)
+}
+
+fn is_in_keyring(file: &Path) -> bool {
+    !file.is_file() && reference_of(file).is_file()
+}
+
+/// Notes that the key of `file` is the entry `item` of the keyring.
+fn note_in_keyring(file: &Path, item: &str) -> Result<(), Failure> {
+    let reference = reference_of(file);
+    if reference.is_file() {
+        return Ok(());
+    }
+    perm::write_file(&reference, format!("azlin-key-ref 1\nstore=keyring\nservice={OWNER_SERVICE}\nitem={item}\n").as_bytes(), 0o600, true)
+}
+
+/// Notes it anew, with the time of now: a move of the key of `file` starts.
+fn note_again(file: &Path, item: &str) -> Result<(), Failure> {
+    let reference = reference_of(file);
+    match fs::remove_file(&reference) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Failure::io(&reference.display().to_string(), &error)),
+    }
+    note_in_keyring(file, item)
+}
+
+/// Whether the note for `file` was made [`CONFIRM_AFTER`] or longer ago.
+fn noted_long_ago(file: &Path) -> bool {
+    let modified = fs::metadata(reference_of(file)).and_then(|meta| meta.modified());
+    modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= CONFIRM_AFTER))
+}
+
+fn in_memory(what: &str, file: &Path) -> String {
+    format!("this build keeps its keyring in memory: the {what} is kept in {} (readable by you only)", file.display())
+}
+
+fn copied(what: &str, file: &Path, item: &str) -> String {
+    format!("the {what} is in the keyring of this computer now (service {OWNER_SERVICE}, item {item}); a later command removes the file {}", file.display())
+}
+
+/// A new control key in the keyring, or the one that another program made while this one waited for its turn.
+fn first_control_key(store: &dyn KeyringStore) -> Result<Zeroizing<String>, Failure> {
+    let refused = |error: KeyringError| failure(Custody::Shelf(shelf_error(error)));
+    let _held = store.hold(CONTROL_ITEM).map_err(refused)?;
+    if let Some(text) = store.get(CONTROL_ITEM).map_err(refused)? {
+        return Ok(Zeroizing::new(text));
+    }
+    let text = new_control_text()?;
+    keep_control(store, &text)?;
+    Ok(text)
+}
+
+fn not_reached(what: &str) -> Failure {
+    Failure::new(exit::FAILED, "keyring-unavailable", format!("the {what} is in the keyring of this computer, and this program reaches no keyring here. No new key was made. Run the command in a session of the desktop"))
+}
+
+fn entry_gone(what: &str, file: &Path) -> Failure {
+    let reference = reference_of(file);
+    Failure::config("keyring-entry-gone", format!("the {what} was in the keyring of this computer (service {OWNER_SERVICE}), which does not show it now. The keyring may be locked, or the keyring of another user. No new key was made. If the key is lost for good, move {} away to start with a new one", reference.display()))
 }
 
 /// Keeps the control key `text` in the keyring and reads it back.
@@ -408,15 +519,37 @@ fn read_file(path: &Path) -> Result<OwnerKeys, Failure> {
     OwnerKeys::from_text(&text).map_err(|error| Failure::config("owner-key", format!("{}: {}", path.display(), error.detail)))
 }
 
-/// The keyring holds the keys and a file of the first version is still there: the same keys mean a move that
-/// was cut short (the file goes now), different keys mean two owners and stop.
-fn settle_old_file(file: &Path, in_keyring: &str, notes: &mut Vec<String>) -> Result<(), Failure> {
-    let in_file = read_text(file)?;
-    if *in_file != in_keyring {
+/// The keyring holds the owner key and a file of the first version is still there. The same key is a move that is under way
+/// ([`finish_move`]); different keys mean two owners and stop.
+fn settle_old_file(file: &Path, in_keyring: &str, protection: Protection, notes: &mut Vec<String>) -> Result<(), Failure> {
+    // the keys are compared, not the texts: a file that an editor saved with other line ends holds the same key
+    let kept = OwnerKeys::from_text(in_keyring).map_err(|error| failure(Custody::Damaged(error)))?;
+    if *read_file(file)?.to_text() != *kept.to_text() {
         return Err(Failure::config("owner-key-twice", format!("the keyring of this computer and {} both hold an owner key, and they are different keys. Nothing was changed. Move {} to a safe place if the keyring has the key you use, then run the command again", file.display(), file.display())));
     }
+    finish_move("owner key", file, OWNER_ITEM, protection, notes)
+}
+
+fn same_control_key(one: &str, other: &str) -> bool {
+    let key = |text: &str| crate::records::secret_from_text(text).ok().map(|keys| crate::records::secret_text(&keys));
+    matches!((key(one), key(other)), (Some(one), Some(other)) if *one == *other)
+}
+
+/// The file and the keyring hold the same key, compared by the caller. The file goes when the key was put into the keyring
+/// [`CONFIRM_AFTER`] or longer ago, and when that keyring keeps it for the next run.
+fn finish_move(what: &str, file: &Path, item: &str, protection: Protection, notes: &mut Vec<String>) -> Result<(), Failure> {
+    if protection == Protection::Memory {
+        return Ok(());
+    }
+    if !reference_of(file).is_file() {
+        // an earlier version put it there and was stopped, or this version was before its note: the wait starts now
+        return note_in_keyring(file, item);
+    }
+    if !noted_long_ago(file) {
+        return Ok(());
+    }
     match fs::remove_file(file) {
-        Ok(()) => notes.push(format!("the owner key was in the keyring already: the old file {} is removed", file.display())),
+        Ok(()) => notes.push(format!("the {what} is in the keyring of this computer (service {OWNER_SERVICE}, item {item}): the old file {} is removed", file.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(Failure::io(&file.display().to_string(), &error)),
     }
@@ -425,4 +558,4 @@ fn settle_old_file(file: &Path, in_keyring: &str, notes: &mut Vec<String>) -> Re
 
 #[cfg(test)]
 #[path = "keychain_test.rs"]
-mod tests;
+pub(crate) mod tests;
