@@ -94,6 +94,8 @@ def stand_ins(state):
             os.kill(os.getpid(), signal.SIGINT)
 
     class Ram:
+        left = None
+
         def __enter__(self):
             self.folder = tempfile.mkdtemp(dir=ram)
             return self.folder
@@ -491,16 +493,16 @@ class Printing(unittest.TestCase):
 
 class Place(unittest.TestCase):
     def check(self, names, environment, kept=False, left=()):
-        real = os.isatty, rk.windows_are_kept, os.listdir
-        os.isatty, rk.windows_are_kept, os.listdir = lambda _: True, lambda: kept, lambda _: list(left)
+        real = os.isatty, rk.windows_are_kept, os.listdir, os.path.ismount
+        os.isatty, rk.windows_are_kept, os.listdir, os.path.ismount = lambda _: True, lambda: kept, lambda _: list(left), lambda path: not path.endswith("0")
         try:
             REAL_CHECK_PLACE(lambda: names, environment)
         finally:
-            os.isatty, rk.windows_are_kept, os.listdir = real
+            os.isatty, rk.windows_are_kept, os.listdir, os.path.ismount = real
 
     def test_the_parts_need_a_window_of_terminal_with_nothing_in_between(self):
         good = {"TERM_PROGRAM": "Apple_Terminal"}
-        self.check(["bash", "zsh", "login", "Terminal"], good, left=["Macintosh HD", "STICK"])
+        self.check(["bash", "zsh", "login", "Terminal"], good, left=["Macintosh HD", "STICK", "AZKEY01234560"])
         for names, environment in ((["zsh", "claude", "zsh", "login", "Terminal"], good), (["zsh", "tmux"], good), (["zsh", "script", "zsh", "login", "Terminal"], good),
                                    (["zsh", "login"], good), ([], good), (["zsh", "login", "Terminal"], {}), (["zsh", "sshd"], good)):
             with self.assertRaises(rk.Stop):
@@ -658,7 +660,9 @@ class WithKey(unittest.TestCase):
             sheets.append(self.write_down(screen, number))
             if number == 1:  # a mistake, a line of nothing, back to the menu, and the same sheet again
                 screen.type("0" * 20 + "\r").wait("It has to be:   " + " ".join(re.findall("....", sheets[0][0])))
-                screen.type("b\r").wait("does not count yet")
+                screen.wait("Enter when the sheet is right").type("\r").wait("Type the 9 lines")
+                self.assertFalse([row for row in screen.second if "It has to be" in row], "the right line is still in view")
+                screen.type("b\r").wait("DESTROY IT")
                 self.assertEqual(self.write_down(screen, 1), sheets[0])
             self.type_lines(screen, [line.lower() for line in sheets[-1]] if number == 2 else sheets[-1])
             screen.wait("Part %d is read back and right" % number)
@@ -666,6 +670,7 @@ class WithKey(unittest.TestCase):
         status, said = screen.end()
         self.assertEqual(status, 0, said)
         self.assertIn("GOOD: all three parts are right", said)
+        self.assertIn("DESTROY every other sheet, page and stick of today: copies of part 1 were begun", said)
         self.assertNotIn("NOT FINISHED", said)
         self.assertEqual(self.items(), before, "the keychain was changed")
 
@@ -713,8 +718,12 @@ class WithKey(unittest.TestCase):
         screen.wait("Part 2 is read back").type("n\r")
         screen.wait("PART 3 OF 3").wait("1, 2 or 3").type("3\r").wait("2  RED").type("2\r").wait("already")
         screen.type("3\r").wait("Number, name").type("BLUE\r").wait("Enter when it is out").type("\r").wait("Part 3 is read back").type("n\r")
+        screen.wait("Parts 2 and 3 would both be on sticks only")
+        self.type_lines(screen, self.write_down(screen, 3))
+        screen.wait("Part 3 is read back").type("n\r")
         status, said = screen.end()
         self.assertEqual(status, 0, said)
+        self.assertIn("DESTROY every other sheet, page and stick of today: copies of part 1 were", said)
         self.assertEqual(len(server.pages), 2, "a second part went to the printer")
         first = rk.part_from_page("\n".join("%d %s" % (n, " ".join(re.findall("....", line))) for n, line in enumerate(page, 1)))
         other = [rk.read_from_stick(os.path.join(self.state, "sticks", name)) for name in ("RED", "BLUE")]
@@ -727,7 +736,7 @@ class WithKey(unittest.TestCase):
         screen = self.start("split")
         screen.wait("Enter to read the key").type("\r")
         self.write_down(screen, 1)
-        screen.type(old[0].lines()[0] + "\r").wait("It has to be")
+        screen.type(old[0].lines()[0] + "\r").wait("It has to be").type("\r")
         screen.type("\x03")
         self.assertEqual(screen.end()[0], 130)
 
@@ -828,17 +837,18 @@ class WithKey(unittest.TestCase):
 
     def test_the_proof_takes_the_right_key_only(self):
         class Ram:
+            left = None
             __enter__ = lambda _: self.state
             __exit__ = lambda *_: None
 
         kept, rk.RamDisk = rk.RamDisk, Ram
-        options = types.SimpleNamespace(bin=BIN, public=self.public, key_id=self.key_id)
+        options = types.SimpleNamespace(bin=BIN, public=self.public, key_id=self.key_id, after=[])
         try:
             for secret, right in ((self.secret, True), (self.keys[1][0], False), (self.secret[:32] + self.keys[1][0][32:], False), (self.keys[1][0][:32] + self.secret[32:], False)):
                 self.assertEqual(rk.prove(bytearray(secret), options), right)
                 os.unlink(os.path.join(self.state, "text.sig"))
             with self.assertRaisesRegex(rk.Stop, "Keep the parts"):  # another public key under the id of the first
-                rk.prove(bytearray(self.keys[1][0]), types.SimpleNamespace(bin=BIN, public=self.keys[1][1], key_id=self.key_id))
+                rk.prove(bytearray(self.keys[1][0]), types.SimpleNamespace(bin=BIN, public=self.keys[1][1], key_id=self.key_id, after=[]))
         finally:
             rk.RamDisk = kept
 
@@ -846,7 +856,7 @@ class WithKey(unittest.TestCase):
     def test_the_proof_runs_on_the_real_ram_disk_and_leaves_none(self):
         disks = lambda: subprocess.run([rk.HDIUTIL, "info"], stdout=subprocess.PIPE).stdout.count(b"ram://")
         before = disks()
-        self.assertTrue(rk.prove(bytearray(self.secret), types.SimpleNamespace(bin=BIN, public=self.public, key_id=self.key_id)))
+        self.assertTrue(rk.prove(bytearray(self.secret), types.SimpleNamespace(bin=BIN, public=self.public, key_id=self.key_id, after=[])))
         self.assertEqual(disks(), before)
 
     def test_parts_of_another_key_do_not_pass_the_proof(self):
@@ -895,7 +905,7 @@ class WithKey(unittest.TestCase):
             self.assertIn("did not take the key", said)
             left = self.items()
             if words == "damaging":  # an item that is not what was written is never deleted, and it is named
-                self.assertIn("entry %s-part1 is in it" % rk.SERVICE, said)
+                self.assertIn("entry %s-part1 may be in it" % rk.SERVICE, said)
                 os.unlink(os.path.join(self.state, "keychain", rk.SERVICE + "-part1"))
             else:
                 self.assertEqual(left, {})
@@ -904,6 +914,76 @@ class WithKey(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("is in the keychain", said)
         self.assertEqual(self.items(), self.store())
+
+    def keychain_of(self, items, has=None, get=None):
+        """Runs keychain_store on a dictionary; `has` and `get` can stand in for a keychain that does not answer."""
+
+        def delete(name):
+            del items[name]
+
+        kept = {name: getattr(rk, name) for name in ("keychain_has", "keychain_get", "keychain_add", "keychain_delete")}
+        rk.keychain_has, rk.keychain_get = has or (lambda name: name in items), get or items.get
+        rk.keychain_add, rk.keychain_delete = items.setdefault, delete
+        try:
+            rk.keychain_store(bytearray(self.secret))
+        finally:
+            for name, function in kept.items():
+                setattr(rk, name, function)
+
+    def test_an_entry_that_was_there_is_never_deleted(self):
+        whole = {}
+        self.keychain_of(whole)
+        self.assertEqual(whole, self.store())
+        for name in whole:
+            for content in (whole[name], b"something else"):
+                items = {name: content}
+                with self.assertRaises(rk.Stop):
+                    self.keychain_of(items)
+                self.assertEqual(items, {name: content})
+
+        def silent(_):
+            raise rk.Stop("the keychain did not answer")
+
+        items = dict(whole)
+        with self.assertRaises(rk.Stop):
+            self.keychain_of(items, has=silent, get=lambda _: None)
+        self.assertEqual(items, whole)
+
+    def test_a_dialog_that_nobody_answers_is_said(self):
+        items, answers = {}, iter([False])
+
+        def silent(_):
+            raise rk.Stop("security did not run")
+
+        with self.assertRaisesRegex(rk.Stop, "part1 may be in it"):
+            self.keychain_of(items, has=lambda _: next(answers), get=silent)
+
+    def test_only_not_found_means_that_an_entry_is_not_there(self):
+        kept = subprocess.run
+        try:
+            for code, expected in ((0, True), (44, False)):
+                subprocess.run = lambda *_, **__: types.SimpleNamespace(returncode=code, stdout=b"")
+                self.assertIs(REAL_KEYCHAIN["keychain_has"]("one"), expected)
+            for code in (1, 36, 51, 128):
+                subprocess.run = lambda *_, **__: types.SimpleNamespace(returncode=code, stdout=b"")
+                with self.assertRaises(rk.Stop):
+                    REAL_KEYCHAIN["keychain_has"]("one")
+        finally:
+            subprocess.run = kept
+
+    def test_a_ram_disk_that_stays_is_said(self):
+        class Ram:
+            left = "AZKEY01234567"
+            __enter__ = lambda _: self.state
+            __exit__ = lambda *_: None
+
+        kept, rk.RamDisk = rk.RamDisk, Ram
+        options = types.SimpleNamespace(bin=BIN, public=self.public, key_id=self.key_id, after=[])
+        try:
+            self.assertTrue(rk.prove(bytearray(self.secret), options))
+        finally:
+            rk.RamDisk = kept
+        self.assertIn("AZKEY01234567", options.after[0])
 
     def test_a_locked_or_damaged_keychain_gives_no_part(self):
         self.store()
@@ -941,7 +1021,7 @@ class WithKey(unittest.TestCase):
 
         def spy(arguments, **more):
             seen.append((" ".join(arguments) + str(more["env"]), more["input"]))
-            return types.SimpleNamespace(returncode=1, stdout=b"")
+            return types.SimpleNamespace(returncode=44, stdout=b"")
 
         subprocess.run = spy
         try:

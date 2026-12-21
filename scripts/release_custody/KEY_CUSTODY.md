@@ -3,18 +3,19 @@
 (English below.) Mit dem Schlüssel `1a9e268c…` sind alle Azlin-Programme und Listen signiert. Er liegt nur im Schlüsselbund eines Macs. Drei Teile
 sind die Kopie: **zwei beliebige Teile ergeben den Schlüssel, ein Teil allein verrät nichts** (nur, dass es ihn gibt).
 
-## So geht es (geschätzt 15 Minuten mit einem Blatt und zwei USB-Sticks, 40 Minuten nur von Hand)
+## So geht es (geschätzt 30 Minuten mit zwei Blättern von Hand und einem USB-Stick, 20 Minuten mit einem Netzwerkdrucker)
 
 1. Schalten Sie FileVault ein: Systemeinstellungen, Datenschutz & Sicherheit, FileVault. Ohne FileVault kann ein Dieb die Platte des Macs lesen.
-2. Legen Sie drei Umschläge bereit, beschriftet mit 1, 2, 3 und dem Datum, dazu Papier, Stift und zwei leere USB-Sticks (exFAT oder FAT).
+2. Legen Sie drei Umschläge bereit, beschriftet mit 1, 2, 3 und dem Datum, dazu Papier, Stift und einen leeren USB-Stick (exFAT oder FAT).
 3. Sie sind allein. Kein Anruf, kein geteilter Bildschirm. Kein Foto von einem Teil: Fotos landen in der Cloud.
-4. Öffnen Sie ein neues Fenster der App **Terminal** und geben Sie ein: `bash ./release_key_split.sh`
+4. Öffnen Sie ein neues Fenster der App **Terminal** und geben Sie ein: `bash ORDNER/release_key_split.sh` (ORDNER ist der Ordner dieser Anleitung)
 5. Wählen Sie für jeden Teil **1** von Hand abschreiben, **2** drucken (höchstens ein Teil) oder **3** USB-Stick. Jeder Teil bekommt ein eigenes Blatt oder
-   einen eigenen Stick. Das Programm liest jeden Teil zurück; einen abgeschriebenen tippen Sie einmal ein.
+   einen eigenen Stick. Das Programm liest jeden Teil zurück; einen abgeschriebenen tippen Sie einmal ein. **Zwei Teile müssen auf Papier sein**: Ein Stick kann
+   nach einigen Jahren leer sein.
 6. Fertig ist es, wenn **GOOD** dort steht. Kleben Sie dann die Umschläge zu und bringen Sie sie an drei Orte: **1** zu Hause, **2** Bankschließfach oder
-   Safe, **3** eine Person, der Sie vertrauen. Nie zwei an einem Ort. Ein Teil auf Papier ist Pflicht: Ein Stick kann nach einigen Jahren leer sein.
+   Safe, **3** eine Person, der Sie vertrauen. Nie zwei an einem Ort.
 
-Steht am Ende **NOT FINISHED**: Vernichten Sie alles aus diesem Lauf und fangen Sie neu an. Der Schlüssel im Mac bleibt, wie er ist.
+Steht am Ende **NOT FINISHED**, oder haben Sie **GOOD** nicht gesehen: Vernichten Sie alles aus diesem Lauf und fangen Sie neu an. Der Schlüssel im Mac bleibt, wie er ist.
 
 ## Welche Fenster macOS zeigen kann
 
@@ -32,7 +33,7 @@ Jede andere Frage nach einem Passwort: Abbrechen.
 
 | Was ist passiert? | Was tun Sie? |
 |---|---|
-| Ein Jahr ist um | Holen Sie zwei Teile selbst, jedes Jahr ein anderes Paar: `bash ./release_key_check.sh`. Es speichert nichts. Am selben Tag zurückbringen. Nie schicken, vorlesen oder fotografieren lassen. |
+| Ein Jahr ist um | Holen Sie zwei Teile selbst, jedes Jahr ein anderes Paar: `bash ORDNER/release_key_check.sh`. Es speichert nichts. Am selben Tag zurückbringen. Nie schicken, vorlesen oder fotografieren lassen. |
 | Ein Teil ist weg | Der Finder kann damit nichts anfangen. Machen Sie drei neue Teile. **Erst wenn GOOD da steht**, vernichten Sie die zwei alten: Sie ergeben den Schlüssel weiterhin. Ist auch der Mac weg: zuerst wiederherstellen. |
 | Zwei Teile sind weg | Wer beide hat, hat den Schlüssel. Wechseln Sie ihn. |
 | Der Mac ist kaputt | Neuer Mac, siehe unten. |
@@ -61,18 +62,18 @@ installieren (install.sh). Ein Vorschlag, der das ändert, steht in `NEXT_KEY.md
 The key `1a9e268c…` signs every Azlin program and list. It exists only in the keychain of one Mac. Three parts are the copy: **any two parts restore the
 key, one part alone reveals nothing** (only that the key exists).
 
-## Making the parts (estimated: 15 minutes with one sheet and two USB sticks, 40 minutes by hand only)
+## Making the parts (estimated: 30 minutes with two sheets by hand and one USB stick, 20 minutes with a network printer)
 
 1. Turn on FileVault: System Settings, Privacy & Security, FileVault. Without it a thief can read the disk of the Mac.
-2. Have three envelopes ready, marked 1, 2, 3 and with the date, and paper, a pen and two empty USB sticks (exFAT or FAT).
+2. Have three envelopes ready, marked 1, 2, 3 and with the date, and paper, a pen and an empty USB stick (exFAT or FAT).
 3. Be alone. No call, no shared screen. No photo of a part: photos go to the cloud.
-4. Open a new window of the app **Terminal** and type: `bash ./release_key_split.sh`
+4. Open a new window of the app **Terminal** and type: `bash FOLDER/release_key_split.sh` (FOLDER is the folder of this guide)
 5. Choose for each part **1** write it down by hand, **2** print it (one part at most) or **3** USB stick. Every part gets its own sheet or its own stick.
-   The program reads every part back; one that you wrote down you type once.
+   The program reads every part back; one that you wrote down you type once. **Two parts have to be on paper**: a stick can be empty after some years.
 6. You are done when it says **GOOD**. Close the envelopes then and take them to three places: **1** at home, **2** a bank box or a safe, **3** a person you
-   trust. Never two in one place. One part has to be on paper: a stick can be empty after some years.
+   trust. Never two in one place.
 
-If it ends with **NOT FINISHED**: destroy everything of this run and start again. The key in the Mac stays as it is.
+If it ends with **NOT FINISHED**, or you did not see **GOOD**: destroy everything of this run and start again. The key in the Mac stays as it is.
 
 ## Questions macOS may ask
 
@@ -90,7 +91,7 @@ Any other question for a password: cancel.
 
 | What happened? | What to do |
 |---|---|
-| A year has passed | Fetch two parts yourself, another pair each year: `bash ./release_key_check.sh`. It stores nothing. Bring them back the same day. Never have a part sent, read out or photographed. |
+| A year has passed | Fetch two parts yourself, another pair each year: `bash FOLDER/release_key_check.sh`. It stores nothing. Bring them back the same day. Never have a part sent, read out or photographed. |
 | One part is lost | The finder can do nothing with it. Make three new parts. **Only when it says GOOD**, destroy the two old ones: they still give the key. If the Mac is gone too: restore first. |
 | Two parts are lost | Whoever has both has the key. Change it. |
 | The Mac is broken | New Mac, see below. |

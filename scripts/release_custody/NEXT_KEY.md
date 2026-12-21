@@ -48,13 +48,13 @@ Two rules belong to it:
 - **Serials count for each release key.** Tools list and pool list keep the highest serial seen (`tools_list.rs`, `cache_trust.rs`). A thief can sign a list with
   the largest serial there is, and the node then refuses every later list, under a new key too. So a new key starts at the floor of the build.
 - **A key ends.** Without an answer a program cannot tell "no change" from "somebody holds the change back". After `until` (or the end date in the build for
-  the first key) it says so and takes nothing new.
+  the first key) it says so and takes nothing new but the text of a next key.
 
 ## Who can do what
 
 | Somebody has | He can | He cannot |
 |---|---|---|
-| the release key | sign manifests and lists; to deliver them he also needs the server (Cloudflare) or the user's connection | name another key; go on after the change |
+| the release key | sign manifests and lists; to deliver them he also needs the server (Cloudflare) or the user's connection | name another key; go on with programs that have seen the change (the others believe him until `until`) |
 | the root key (two parts) and the server | move every program to a key of his own, for good | - |
 | the server only | hold a change back until `until` | sign anything |
 
