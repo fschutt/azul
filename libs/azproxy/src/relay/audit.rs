@@ -1,14 +1,25 @@
 //! Append-only, hash-chained JSONL audit log for a site's SQL relay (`sites/<host>/relay/audit.jsonl`, mode `0600`).
 //!
 //! Each line records `seq`, `ts`, `site`, `alias`, `stmt` (handle or statement id — never raw SQL or secret values),
-//! `kind`, `decision` (`allow` | `deny` | `error` | `busy`), `reason`, `rows`, `prev_hash`, and `hash`.
-//! `hash` is computed using `azul_crypto::hash::hash_parts(HashRole::Id.alg(), ...)` over length-prefixed canonical fields.
+//! `kind`, `decision` (`allow` | `deny` | `error` | `busy`), `reason`, `count` (how many requests the line stands for), `rows`,
+//! `prev_hash`, and `hash`. `hash` is computed using `azul_crypto::hash::hash_parts(HashRole::Id.alg(), ...)` over length-prefixed
+//! canonical fields.
+//!
+//! The log is a chain of segments: `audit.jsonl.N` (the oldest) to `audit.jsonl.1`, then `audit.jsonl`. `audit.jsonl.anchor` says where the
+//! chain begins (the entry before the oldest segment that is kept) and what its newest entry was at the last sync, so that a missing
+//! segment and a cut end are seen. It is a file beside the log, not a signature: who can write as the proxy can write both.
+//!
+//! A write that fails (a full disk) leaves no half line: the file is cut back, and the failure is counted ([`AuditLog::failures`]).
 
 use std::{
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex, PoisonError,
+    },
+    time::{Duration, Instant},
 };
 
 use azdrive_cli::tools::perm;
@@ -20,8 +31,12 @@ use serde_json::{json, Value as Json};
 pub const DEFAULT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// Default number of rotated segments kept (`audit.jsonl.1` .. `.N`).
 pub const DEFAULT_MAX_SEGMENTS: usize = 5;
-/// Domain separator for audit entry hashes.
-const HASH_DOMAIN: &[u8] = b"azl-relay-audit-v1\0";
+/// The most segments of a log.
+const HARD_MAX_SEGMENTS: usize = 100;
+/// Domain separator for the hashes of the entries.
+const HASH_DOMAIN: &[u8] = b"azl-relay-audit-v2\0";
+/// The longest time an entry waits for the disk (writes of the site do not wait at all).
+const SYNC_EVERY: Duration = Duration::from_millis(50);
 /// Maximum byte length of sanitized text fields in an audit record.
 const MAX_FIELD_BYTES: usize = 256;
 
@@ -67,6 +82,8 @@ pub struct AuditEvent {
     pub kind: String,
     pub decision: Decision,
     pub reason: String,
+    /// The requests this entry stands for: reads and refusals are summed up.
+    pub count: u64,
     pub rows: u64,
 }
 
@@ -81,6 +98,7 @@ pub struct AuditRecord {
     pub kind: String,
     pub decision: Decision,
     pub reason: String,
+    pub count: u64,
     pub rows: u64,
     pub prev_hash: String,
     pub hash: String,
@@ -144,12 +162,14 @@ fn compute_hash(
     kind: &str,
     decision: Decision,
     reason: &str,
-    rows: u64,
+    (count, rows): (u64, u64),
     prev_hash: &str,
 ) -> String {
     let seq_b = seq.to_be_bytes();
     let ts_b = ts.to_be_bytes();
-    let rows_b = rows.to_be_bytes();
+    let mut rows_b = [0u8; 16];
+    rows_b[..8].copy_from_slice(&count.to_be_bytes());
+    rows_b[8..].copy_from_slice(&rows.to_be_bytes());
     let fields: [&[u8]; 10] = [
         &seq_b,
         &ts_b,
@@ -193,6 +213,7 @@ impl AuditRecord {
             "kind": self.kind,
             "decision": self.decision.word(),
             "reason": self.reason,
+            "count": self.count,
             "rows": self.rows,
             "prev_hash": self.prev_hash,
             "hash": self.hash,
@@ -212,14 +233,15 @@ impl AuditRecord {
         let decision_word = obj.get("decision").and_then(Json::as_str).ok_or("missing decision")?;
         let decision = Decision::from_word(decision_word).ok_or("unknown decision")?;
         let reason = obj.get("reason").and_then(Json::as_str).ok_or("missing reason")?.to_string();
+        let count = obj.get("count").and_then(Json::as_u64).ok_or("missing count")?;
         let rows = obj.get("rows").and_then(Json::as_u64).ok_or("missing rows")?;
         let prev_hash = obj.get("prev_hash").and_then(Json::as_str).ok_or("missing prev_hash")?.to_string();
         let hash = obj.get("hash").and_then(Json::as_str).ok_or("missing hash")?.to_string();
-        Ok(AuditRecord { seq, ts, site, alias, stmt, kind, decision, reason, rows, prev_hash, hash })
+        Ok(AuditRecord { seq, ts, site, alias, stmt, kind, decision, reason, count, rows, prev_hash, hash })
     }
 
     fn expected_hash(&self) -> String {
-        compute_hash(self.seq, self.ts, &self.site, &self.alias, &self.stmt, &self.kind, self.decision, &self.reason, self.rows, &self.prev_hash)
+        compute_hash(self.seq, self.ts, &self.site, &self.alias, &self.stmt, &self.kind, self.decision, &self.reason, (self.count, self.rows), &self.prev_hash)
     }
 }
 
@@ -227,6 +249,62 @@ struct AuditState {
     seq: u64,
     prev_hash: String,
     bytes: u64,
+    /// The open file of the newest segment; `None` before the first entry and after a failure.
+    file: Option<fs::File>,
+    /// Entries that are written and not synced, and when the last sync was.
+    unsynced: bool,
+    synced: Instant,
+}
+
+/// Where the kept part of the chain begins, and its newest entry at the last sync.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Anchor {
+    first_seq: u64,
+    first_prev: String,
+    head_seq: u64,
+    head_hash: String,
+}
+
+impl Anchor {
+    fn start() -> Anchor {
+        Anchor { first_seq: 1, first_prev: genesis_hash(), head_seq: 0, head_hash: genesis_hash() }
+    }
+
+    fn path(log: &Path) -> PathBuf {
+        log.with_file_name(format!("{}.anchor", log.file_name().map_or_else(|| "audit.jsonl".to_string(), |name| name.to_string_lossy().to_string())))
+    }
+
+    /// The anchor of a log; the start of a chain for a log that has none.
+    fn load(log: &Path) -> Result<Anchor, String> {
+        let path = Anchor::path(log);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Anchor::start()),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let value: Json = serde_json::from_str(&text).map_err(|_| format!("{} is damaged", path.display()))?;
+        let read = || Some(Anchor { first_seq: value["first_seq"].as_u64()?, first_prev: value["first_prev"].as_str()?.to_string(), head_seq: value["head_seq"].as_u64()?, head_hash: value["head_hash"].as_str()?.to_string() });
+        read().ok_or_else(|| format!("{} is damaged", path.display()))
+    }
+
+    fn save(&self, log: &Path) -> Result<(), String> {
+        let text = json!({ "first_seq": self.first_seq, "first_prev": self.first_prev, "head_seq": self.head_seq, "head_hash": self.head_hash }).to_string();
+        perm::write_file(&Anchor::path(log), text.as_bytes(), 0o600, true).map_err(|failure| failure.message)
+    }
+}
+
+/// The segment `number` of a log (0 is the newest).
+fn segment(log: &Path, number: usize) -> PathBuf {
+    if number == 0 {
+        return log.to_path_buf();
+    }
+    let name = log.file_name().map_or_else(|| "audit.jsonl".to_string(), |name| name.to_string_lossy().to_string());
+    log.with_file_name(format!("{name}.{number}"))
+}
+
+/// The segments that exist, the oldest first.
+fn segments(log: &Path) -> Vec<PathBuf> {
+    (0..=HARD_MAX_SEGMENTS).rev().map(|number| segment(log, number)).filter(|path| path.is_file()).collect()
 }
 
 /// Thread-safe append-only hash-chained JSONL audit log.
@@ -235,43 +313,70 @@ pub struct AuditLog {
     max_bytes: u64,
     max_segments: usize,
     state: Mutex<AuditState>,
+    failed: AtomicU64,
+    /// Whether the last entry could not be written.
+    down: AtomicBool,
 }
 
 impl AuditLog {
-    /// Opens (or creates) an audit log at `path`, resuming sequence number and chain hash if present.
+    /// Opens (or creates) an audit log at `path` and goes on where its chain ends. A last line that was cut short (the machine lost its
+    /// power, the disk was full) is taken out, and an entry says so.
     ///
     /// # Errors
     ///
-    /// Returns a readable sentence if the parent folder cannot be created or the existing log tail is unreadable/corrupt.
+    /// Returns a readable sentence if the parent folder cannot be created or the log cannot be read.
     pub fn open(path: impl Into<PathBuf>, max_bytes: u64, max_segments: usize) -> Result<AuditLog, String> {
         let path = path.into();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             perm::make_private_dir(parent).map_err(|f| f.message)?;
         }
-        let max_bytes = if max_bytes == 0 { DEFAULT_MAX_BYTES } else { max_bytes };
-        let max_segments = max_segments.clamp(1, 100);
-        let (seq, prev_hash, bytes) = if path.exists() {
-            let meta = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let bytes = meta.len();
-            let file = fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let mut last: Option<String> = None;
-            for line in BufReader::new(file).lines() {
-                let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
-                if !line.trim().is_empty() {
-                    last = Some(line);
+        let anchor = Anchor::load(&path)?;
+        let (mut seq, mut prev_hash) = (anchor.head_seq, anchor.head_hash.clone());
+        let (mut bytes, mut torn) = (0u64, false);
+        for (at, file) in segments(&path).iter().rev().enumerate() {
+            let text = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let newest = *file == path;
+            // The end of the last whole line that is an entry.
+            let mut end = text.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+            let mut last = None;
+            while end > 0 {
+                let start = text[..end - 1].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+                last = std::str::from_utf8(&text[start..end - 1]).ok().and_then(|line| AuditRecord::from_json_line(line).ok());
+                // Only the end of the newest segment can be torn; anything else that is damaged is for `verify` to say.
+                if last.is_some() || !newest {
+                    break;
                 }
+                end = start;
             }
-            match last {
-                Some(line) => {
-                    let rec = AuditRecord::from_json_line(&line).map_err(|e| format!("{}: corrupt tail: {e}", path.display()))?;
-                    (rec.seq, rec.hash, bytes)
+            if newest {
+                if end < text.len() {
+                    let cut = OpenOptions::new().write(true).open(file).and_then(|file| file.set_len(end as u64).and_then(|()| file.sync_all()));
+                    cut.map_err(|e| format!("{}: {e}", file.display()))?;
+                    torn = true;
                 }
-                None => (0, genesis_hash(), bytes),
+                bytes = end as u64;
             }
-        } else {
-            (0, genesis_hash(), 0)
+            if let Some(record) = last {
+                (seq, prev_hash) = (record.seq, record.hash);
+                break;
+            }
+            if at >= 1 {
+                break;
+            }
+        }
+        let log = AuditLog {
+            path,
+            max_bytes: if max_bytes == 0 { DEFAULT_MAX_BYTES } else { max_bytes },
+            max_segments: max_segments.clamp(1, HARD_MAX_SEGMENTS),
+            state: Mutex::new(AuditState { seq, prev_hash, bytes, file: None, unsynced: false, synced: Instant::now() }),
+            failed: AtomicU64::new(0),
+            down: AtomicBool::new(false),
         };
-        Ok(AuditLog { path, max_bytes, max_segments, state: Mutex::new(AuditState { seq, prev_hash, bytes }) })
+        if torn {
+            let event = AuditEvent { site: String::new(), alias: String::new(), stmt: "audit".to_string(), kind: "audit".to_string(), decision: Decision::Error, reason: "AZ_AUDIT_TORN".to_string(), count: 1, rows: 0 };
+            log.append(&event, crate::clock::now())?;
+        }
+        Ok(log)
     }
 
     /// Path of the active audit JSONL file.
@@ -280,69 +385,117 @@ impl AuditLog {
         &self.path
     }
 
+    /// The entries that could not be written since the log was opened.
+    #[must_use]
+    pub fn failures(&self) -> u64 {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    /// Whether the last entry could not be written: the relay then lets nobody write until one can be.
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        self.down.load(Ordering::Relaxed)
+    }
+
     /// Appends one event, rotating if the active file would exceed `max_bytes`.
-    /// Chain continuity (`seq` and `prev_hash`) is preserved across rotation.
+    /// Chain continuity (`seq` and `prev_hash`) is preserved across rotation. The entry of a write is on the disk when this returns; the
+    /// others follow within [`SYNC_EVERY`] of the next entry or with [`AuditLog::flush`].
     ///
     /// # Errors
     ///
-    /// Returns a readable sentence on I/O error.
+    /// Returns a readable sentence on I/O error; the log is then as it was before.
     pub fn append(&self, event: &AuditEvent, ts: u64) -> Result<AuditRecord, String> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = self.append_in(&mut state, event, ts);
+        self.down.store(result.is_err(), Ordering::Relaxed);
+        if result.is_err() {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn append_in(&self, state: &mut AuditState, event: &AuditEvent, ts: u64) -> Result<AuditRecord, String> {
         let seq = state.seq.saturating_add(1);
         let site = clean_field(&event.site);
         let alias = clean_field(&event.alias);
         let stmt = clean_field(&event.stmt);
         let kind = clean_field(&event.kind);
         let reason = clean_field(&event.reason);
-        let hash = compute_hash(seq, ts, &site, &alias, &stmt, &kind, event.decision, &reason, event.rows, &state.prev_hash);
-        let record = AuditRecord {
-            seq,
-            ts,
-            site,
-            alias,
-            stmt,
-            kind,
-            decision: event.decision,
-            reason,
-            rows: event.rows,
-            prev_hash: state.prev_hash.clone(),
-            hash,
-        };
+        let hash = compute_hash(seq, ts, &site, &alias, &stmt, &kind, event.decision, &reason, (event.count, event.rows), &state.prev_hash);
+        let record = AuditRecord { seq, ts, site, alias, stmt, kind, decision: event.decision, reason, count: event.count, rows: event.rows, prev_hash: state.prev_hash.clone(), hash };
         let mut line = record.to_json_line();
         line.push('\n');
-        let line_len = line.len() as u64;
-        if state.bytes > 0 && state.bytes.saturating_add(line_len) > self.max_bytes {
-            self.rotate()?;
+        let io = |error: std::io::Error| format!("{}: {error}", self.path.display());
+        if state.bytes > 0 && state.bytes.saturating_add(line.len() as u64) > self.max_bytes {
+            self.sync_in(state)?;
+            state.file = None;
+            self.rotate(state)?;
             state.bytes = 0;
         }
-        let mut file = open_append_private(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
-        file.write_all(line.as_bytes()).map_err(|e| format!("{}: {e}", self.path.display()))?;
-        let _ = file.sync_data();
+        if state.file.is_none() {
+            state.file = Some(open_append_private(&self.path).map_err(io)?);
+        }
+        let Some(file) = state.file.as_mut() else { return Err("the audit log is not open".to_string()) };
+        if let Err(error) = file.write_all(line.as_bytes()) {
+            // No half line stays: the next entry would be glued to it.
+            let _ = file.set_len(state.bytes);
+            state.file = None;
+            return Err(io(error));
+        }
         state.seq = seq;
         state.prev_hash = record.hash.clone();
-        state.bytes = state.bytes.saturating_add(line_len);
+        state.bytes = state.bytes.saturating_add(line.len() as u64);
+        state.unsynced = true;
+        if event.kind == "write" || state.synced.elapsed() >= SYNC_EVERY {
+            self.sync_in(state)?;
+        }
         Ok(record)
     }
 
-    fn rotate(&self) -> Result<(), String> {
-        let segment = |idx: usize| -> PathBuf {
-            let name = self.path.file_name().map_or_else(|| "audit.jsonl".to_string(), |n| n.to_string_lossy().to_string());
-            self.path.with_file_name(format!("{name}.{idx}"))
-        };
-        let oldest = segment(self.max_segments);
-        if oldest.exists() {
-            let _ = fs::remove_file(&oldest);
+    fn sync_in(&self, state: &mut AuditState) -> Result<(), String> {
+        if let (true, Some(file)) = (state.unsynced, state.file.as_ref()) {
+            file.sync_data().map_err(|error| format!("{}: {error}", self.path.display()))?;
         }
-        for idx in (1..self.max_segments).rev() {
-            let from = segment(idx);
-            if from.exists() {
-                let to = segment(idx + 1);
-                fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
+        state.unsynced = false;
+        state.synced = Instant::now();
+        Ok(())
+    }
+
+    /// Brings every entry to the disk and notes the newest one in the anchor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a readable sentence on I/O error.
+    pub fn flush(&self) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let anchor = Anchor::load(&self.path)?;
+        self.sync_in(&mut state)?;
+        if anchor.head_seq == state.seq {
+            return Ok(());
+        }
+        Anchor { head_seq: state.seq, head_hash: state.prev_hash.clone(), ..anchor }.save(&self.path)
+    }
+
+    /// Makes room for a new segment. The anchor moves before the oldest segment goes, so a stop in between leaves a chain that verifies.
+    fn rotate(&self, state: &AuditState) -> Result<(), String> {
+        let mut anchor = Anchor::load(&self.path)?;
+        (anchor.head_seq, anchor.head_hash) = (state.seq, state.prev_hash.clone());
+        for number in (self.max_segments..=HARD_MAX_SEGMENTS).rev() {
+            let oldest = segment(&self.path, number);
+            if oldest.is_file() {
+                if let Some(last) = read_segment(&oldest)?.last() {
+                    (anchor.first_seq, anchor.first_prev) = (last.seq.saturating_add(1), last.hash.clone());
+                }
+                anchor.save(&self.path)?;
+                fs::remove_file(&oldest).map_err(|e| format!("{}: {e}", oldest.display()))?;
             }
         }
-        if self.path.exists() {
-            let first = segment(1);
-            fs::rename(&self.path, &first).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        anchor.save(&self.path)?;
+        for number in (0..self.max_segments).rev() {
+            let from = segment(&self.path, number);
+            if from.exists() {
+                fs::rename(&from, segment(&self.path, number + 1)).map_err(|e| format!("{}: {e}", from.display()))?;
+            }
         }
         Ok(())
     }
@@ -364,7 +517,28 @@ fn open_append_private(path: &Path) -> std::io::Result<fs::File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
 
-/// Reads and verifies the entire hash chain in `path`, requiring sequence continuity starting at seq 1 and genesis hash.
+/// Verifies the whole log: every segment that is kept as one chain, from the place its anchor names to the newest entry.
+///
+/// # Errors
+///
+/// Returns [`AuditTamper`] naming the first line that does not follow, a segment that is missing, or an end that was cut off.
+pub fn verify_all(path: &Path) -> Result<VerifyReport, AuditTamper> {
+    let damaged = |reason: String| AuditTamper { line: 0, seq: None, reason };
+    // The anchor is read first: what is written while this runs only makes the log longer.
+    let anchor = Anchor::load(path).map_err(damaged)?;
+    let mut total = VerifyReport { entries: 0, first_seq: anchor.first_seq, last_seq: anchor.first_seq.saturating_sub(1), head_hash: anchor.first_prev.clone() };
+    let mut head_seen = anchor.head_seq <= total.last_seq;
+    for file in segments(path) {
+        let report = verify_part(&file, total.last_seq.saturating_add(1), &total.head_hash, &mut |record| head_seen |= record.seq == anchor.head_seq && record.hash == anchor.head_hash)?;
+        total = VerifyReport { entries: total.entries + report.entries, first_seq: total.first_seq, last_seq: report.last_seq.max(total.last_seq), head_hash: report.head_hash };
+    }
+    if !head_seen {
+        return Err(AuditTamper { line: 0, seq: Some(total.last_seq.saturating_add(1)), reason: format!("the log ends at {} and it was at {} once: its end was cut off or written again", total.last_seq, anchor.head_seq) });
+    }
+    Ok(total)
+}
+
+/// Reads and verifies the hash chain in the one file `path`, requiring sequence continuity starting at seq 1 and genesis hash.
 ///
 /// # Errors
 ///
@@ -379,6 +553,10 @@ pub fn verify(path: &Path) -> Result<VerifyReport, AuditTamper> {
 ///
 /// Returns [`AuditTamper`] naming the first invalid line/sequence.
 pub fn verify_from(path: &Path, expected_first_seq: u64, expected_first_prev: &str) -> Result<VerifyReport, AuditTamper> {
+    verify_part(path, expected_first_seq, expected_first_prev, &mut |_| {})
+}
+
+fn verify_part(path: &Path, expected_first_seq: u64, expected_first_prev: &str, each: &mut dyn FnMut(&AuditRecord)) -> Result<VerifyReport, AuditTamper> {
     let file = fs::File::open(path).map_err(|e| AuditTamper { line: 0, seq: None, reason: format!("cannot open audit file: {e}") })?;
     let mut expected_seq = expected_first_seq;
     let mut expected_prev = expected_first_prev.to_string();
@@ -405,6 +583,7 @@ pub fn verify_from(path: &Path, expected_first_seq: u64, expected_first_prev: &s
         if entries == 0 {
             first_seq = rec.seq;
         }
+        each(&rec);
         last_seq = rec.seq;
         expected_prev = rec.hash;
         expected_seq = expected_seq.saturating_add(1);
@@ -413,12 +592,36 @@ pub fn verify_from(path: &Path, expected_first_seq: u64, expected_first_prev: &s
     Ok(VerifyReport { entries, first_seq, last_seq, head_hash: expected_prev })
 }
 
-/// Loads all records from `path`.
+/// Loads the records of every segment of the log `path`, the oldest first.
 ///
 /// # Errors
 ///
 /// Returns a readable sentence if the file cannot be read or contains invalid JSONL.
 pub fn read_records(path: &Path) -> Result<Vec<AuditRecord>, String> {
+    let mut records = Vec::new();
+    for file in segments(path) {
+        records.extend(read_segment(&file)?);
+    }
+    Ok(records)
+}
+
+/// The newest `limit` entries, the newest first.
+///
+/// # Errors
+///
+/// Returns a readable sentence if a segment cannot be read or contains invalid JSONL.
+pub fn newest(path: &Path, limit: usize) -> Result<Vec<AuditRecord>, String> {
+    let mut out: Vec<AuditRecord> = Vec::new();
+    for file in segments(path).into_iter().rev() {
+        out.extend(read_segment(&file)?.into_iter().rev().take(limit - out.len()));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn read_segment(path: &Path) -> Result<Vec<AuditRecord>, String> {
     let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut records = Vec::new();
     for (idx, line_res) in BufReader::new(file).lines().enumerate() {
@@ -431,13 +634,20 @@ pub fn read_records(path: &Path) -> Result<Vec<AuditRecord>, String> {
     Ok(records)
 }
 
+/// The records up to the entry `until` (all of them for `None`): an export in parts reads the same text each time.
+fn up_to(path: &Path, until: Option<u64>) -> Result<Vec<AuditRecord>, String> {
+    let mut records = read_records(path)?;
+    records.retain(|record| until.is_none_or(|until| record.seq <= until));
+    Ok(records)
+}
+
 /// Exports the audit log as a pretty-printed JSON array.
 ///
 /// # Errors
 ///
 /// Returns a readable sentence if reading or parsing fails.
-pub fn export_json(path: &Path) -> Result<String, String> {
-    let records = read_records(path)?;
+pub fn export_json(path: &Path, until: Option<u64>) -> Result<String, String> {
+    let records = up_to(path, until)?;
     let arr: Vec<Json> = records
         .iter()
         .map(|rec| {
@@ -450,6 +660,7 @@ pub fn export_json(path: &Path) -> Result<String, String> {
                 "kind": rec.kind,
                 "decision": rec.decision.word(),
                 "reason": rec.reason,
+                "count": rec.count,
                 "rows": rec.rows,
                 "prev_hash": rec.prev_hash,
                 "hash": rec.hash,
@@ -479,12 +690,12 @@ fn csv_cell(value: &str) -> String {
 /// # Errors
 ///
 /// Returns a readable sentence if reading or parsing fails.
-pub fn export_csv(path: &Path) -> Result<String, String> {
-    let records = read_records(path)?;
-    let mut out = String::from("seq,ts,site,alias,stmt,kind,decision,reason,rows,prev_hash,hash\n");
+pub fn export_csv(path: &Path, until: Option<u64>) -> Result<String, String> {
+    let records = up_to(path, until)?;
+    let mut out = String::from("seq,ts,site,alias,stmt,kind,decision,reason,count,rows,prev_hash,hash\n");
     for rec in &records {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{}\n",
             rec.seq,
             rec.ts,
             csv_cell(&rec.site),
@@ -493,6 +704,7 @@ pub fn export_csv(path: &Path) -> Result<String, String> {
             csv_cell(&rec.kind),
             rec.decision.word(),
             csv_cell(&rec.reason),
+            rec.count,
             rec.rows,
             csv_cell(&rec.prev_hash),
             csv_cell(&rec.hash),

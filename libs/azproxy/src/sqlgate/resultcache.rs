@@ -57,6 +57,9 @@ impl Settings {
 pub const MAX_KEY_BYTES: usize = 64 << 10;
 pub const MAX_TAGS: usize = 64;
 
+/// The most tables whose writes are counted one by one.
+const MAX_WRITTEN: usize = 10_000;
+
 /// The tables a statement touches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tables {
@@ -127,13 +130,17 @@ pub struct Cache {
     by_order: BTreeMap<u64, Vec<u8>>,
     bytes: usize,
     next: u64,
+    /// How often a write touched each table, and how often one touched tables that are not known. A read that began before such a write
+    /// may hold rows from before it and is not kept.
+    written: HashMap<String, u64>,
+    written_unknown: u64,
     pub counts: Counts,
 }
 
 impl Cache {
     #[must_use]
     pub fn new(settings: Settings) -> Cache {
-        Cache { settings: settings.capped(), scope: Vec::new(), entries: HashMap::new(), by_order: BTreeMap::new(), bytes: 0, next: 0, counts: Counts::default() }
+        Cache { settings: settings.capped(), scope: Vec::new(), entries: HashMap::new(), by_order: BTreeMap::new(), bytes: 0, next: 0, written: HashMap::new(), written_unknown: 0, counts: Counts::default() }
     }
 
     #[must_use]
@@ -231,8 +238,35 @@ impl Cache {
         true
     }
 
+    /// The state of the writes on `tables`: taken before a read runs and compared after it ([`Cache::put_since`]).
+    #[must_use]
+    pub fn mark(&self, tables: &Tables) -> u64 {
+        match tables {
+            Tables::Unknown => 0,
+            Tables::Known(tags) => tags.iter().fold(self.written_unknown, |sum, tag| sum.wrapping_add(self.written.get(tag).copied().unwrap_or(0))),
+        }
+    }
+
+    /// [`Cache::put`], unless a write touched one of the tables since `mark` was taken.
+    pub fn put_since(&mut self, key: &[u8], answer: &[u8], tables: &Tables, mark: u64, now_ms: u64) -> bool {
+        if self.mark(tables) != mark {
+            self.counts.not_kept += 1;
+            return false;
+        }
+        self.put(key, answer, tables, now_ms)
+    }
+
     /// A write of this client: every answer that read one of its tables goes; unknown tables empty the cache. Returns the count.
     pub fn write(&mut self, tables: &Tables) -> usize {
+        match tables {
+            Tables::Known(tags) if self.written.len() + tags.len() <= MAX_WRITTEN => {
+                for tag in tags {
+                    *self.written.entry(tag.clone()).or_insert(0) += 1;
+                }
+            }
+            // Too many tables to count each: the one count for all of them.
+            _ => self.written_unknown += 1,
+        }
         let gone: Vec<Vec<u8>> = match tables {
             Tables::Unknown => self.entries.keys().cloned().collect(),
             Tables::Known(tags) => self.entries.iter().filter(|(_, kept)| kept.tags.iter().any(|tag| tags.contains(tag))).map(|(key, _)| key.clone()).collect(),
@@ -250,25 +284,61 @@ impl Cache {
 /// admin's lint can name the tables of an entry instead.
 #[must_use]
 pub fn tables_of(template: &str) -> Tables {
-    let words: Vec<&str> = template.split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')').filter(|word| !word.is_empty()).collect();
+    // Names, keywords, commas and parentheses, each a token of its own; a space ends a word.
+    let mut tokens: Vec<String> = Vec::new();
+    let mut word = String::new();
+    for c in template.chars() {
+        if c.is_whitespace() || matches!(c, ',' | '(' | ')') {
+            if !word.is_empty() {
+                tokens.push(std::mem::take(&mut word));
+            }
+            if !c.is_whitespace() {
+                tokens.push(c.to_string());
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    if !word.is_empty() {
+        tokens.push(word);
+    }
     let mut found: Vec<String> = Vec::new();
-    for (at, word) in words.iter().enumerate() {
-        let upper = word.to_ascii_uppercase();
-        if !matches!(upper.as_str(), "FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE") {
+    let is = |at: usize, words: &[&str]| tokens.get(at).is_some_and(|token| words.iter().any(|word| token.eq_ignore_ascii_case(word)));
+    for at in 0..tokens.len() {
+        if !is(at, &["FROM", "JOIN", "INTO", "UPDATE", "TABLE"]) {
             continue;
         }
-        let Some(next) = words.get(at + 1) else { return Tables::Unknown };
-        if next.eq_ignore_ascii_case("SELECT") || next.eq_ignore_ascii_case("IGNORE") || next.eq_ignore_ascii_case("LOW_PRIORITY") {
-            return Tables::Unknown;
-        }
-        let name = next.trim_matches('`');
-        let name = name.rsplit('.').next().unwrap_or(name).trim_matches('`');
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
-            return Tables::Unknown;
-        }
-        let lower = name.to_ascii_lowercase();
-        if !found.contains(&lower) {
-            found.push(lower);
+        let list = is(at, &["FROM", "UPDATE"]);
+        let mut next = at + 1;
+        loop {
+            // A subquery, a list of tables in parentheses, or a modifier is not followed.
+            if next >= tokens.len() || is(next, &["(", ")", ",", "SELECT", "IGNORE", "LOW_PRIORITY", "ONLY", "LATERAL"]) {
+                return Tables::Unknown;
+            }
+            let name = tokens[next].trim_matches('`');
+            let name = name.rsplit('.').next().unwrap_or(name).trim_matches('`');
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+                return Tables::Unknown;
+            }
+            let lower = name.to_ascii_lowercase();
+            if !found.contains(&lower) {
+                found.push(lower);
+            }
+            if !list {
+                break;
+            }
+            // `FROM a, b` and `FROM a AS x, b y`: the next name after the alias and the comma.
+            next += 1;
+            if is(next, &["AS"]) {
+                next += 1;
+            }
+            if !is(next, &[","]) && is(next + 1, &[","]) {
+                next += 1;
+            }
+            if !is(next, &[","]) {
+                break;
+            }
+            next += 1;
         }
     }
     if found.is_empty() || found.len() > MAX_TAGS {

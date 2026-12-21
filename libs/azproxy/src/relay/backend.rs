@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     fmt,
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -60,6 +60,8 @@ impl BackendKind {
 pub enum TlsMode {
     /// Plaintext TCP (intended for loopback/local test servers only).
     Disabled,
+    /// Plaintext to another machine, because a person chose it: the password scramble and every row cross the network unprotected.
+    Plaintext,
     /// Require TLS with system root certificates (fail closed if none are found).
     VerifySystem,
     /// Require TLS verifying the server certificate against the given CA PEM file.
@@ -78,6 +80,7 @@ impl TlsMode {
     pub fn word(&self) -> String {
         match self {
             TlsMode::Disabled => "disabled".to_string(),
+            TlsMode::Plaintext => "plaintext".to_string(),
             TlsMode::VerifySystem => "verify-system".to_string(),
             TlsMode::VerifyCa(path) => format!("verify-ca:{}", path.display()),
         }
@@ -92,6 +95,7 @@ impl TlsMode {
         let trimmed = word.trim();
         match trimmed.to_ascii_lowercase().as_str() {
             "disabled" | "off" | "none" => Ok(TlsMode::Disabled),
+            "plaintext" => Ok(TlsMode::Plaintext),
             "required" | "verify-system" | "verify_full" | "verify-full" | "verify_identity" | "system" => Ok(TlsMode::VerifySystem),
             _ => {
                 if let Some(path) = trimmed.strip_prefix("verify-ca:").or_else(|| trimmed.strip_prefix("verify_ca:")) {
@@ -114,6 +118,8 @@ pub enum BindValue {
     Int(i64),
     Float(f64),
     Text(String),
+    /// A number that neither [`BindValue::Int`] nor [`BindValue::Float`] holds exactly, as it was written.
+    Decimal(String),
     Blob(Vec<u8>),
 }
 
@@ -124,13 +130,7 @@ impl BindValue {
         match value {
             SqlValue::Int(n) => BindValue::Int(*n),
             SqlValue::Number(raw) => {
-                if let Ok(i) = raw.parse::<i64>() {
-                    BindValue::Int(i)
-                } else if let Ok(f) = raw.parse::<f64>() {
-                    BindValue::Float(f)
-                } else {
-                    BindValue::Text(raw.clone())
-                }
+                raw.parse::<i64>().map(BindValue::Int).unwrap_or_else(|_| BindValue::Decimal(raw.clone()))
             }
             SqlValue::Bytes(bytes) => match std::str::from_utf8(bytes) {
                 Ok(text) => BindValue::Text(text.to_string()),
@@ -151,13 +151,13 @@ impl BindValue {
             Json::Number(number) => {
                 if let Some(i) = number.as_i64() {
                     Ok(BindValue::Int(i))
-                } else if let Some(f) = number.as_f64() {
-                    if !f.is_finite() {
-                        return Err(RelayError::BadRequest("non-finite float argument is not allowed".to_string()));
-                    }
+                } else if let Some(n) = number.as_u64() {
+                    Ok(BindValue::Decimal(n.to_string()))
+                } else if let Some(f) = number.as_f64().filter(|f| f.is_finite() && f.abs() < 9_007_199_254_740_992.0) {
                     Ok(BindValue::Float(f))
                 } else {
-                    Err(RelayError::BadRequest("numeric argument is out of range".to_string()))
+                    // 2^53 and above: a double does not hold every whole number there, so the value may be another one already.
+                    Err(RelayError::BadRequest("a number this large is sent as a string".to_string()))
                 }
             }
             Json::String(text) => Ok(BindValue::Text(text.clone())),
@@ -183,7 +183,7 @@ impl BindValue {
             BindValue::Null => Json::Null,
             BindValue::Int(n) => json!(n),
             BindValue::Float(f) => serde_json::Number::from_f64(*f).map_or(Json::Null, Json::Number),
-            BindValue::Text(text) => Json::String(text.clone()),
+            BindValue::Text(text) | BindValue::Decimal(text) => Json::String(text.clone()),
             BindValue::Blob(bytes) => json!({ "blob_b64": base64_encode(bytes) }),
         }
     }
@@ -211,6 +211,10 @@ impl BindValue {
                 out.push(4);
                 out.extend_from_slice(bytes);
             }
+            BindValue::Decimal(text) => {
+                out.push(5);
+                out.extend_from_slice(text.as_bytes());
+            }
         }
         out
     }
@@ -222,6 +226,7 @@ impl BindValue {
             (BindValue::Int(a), SqlValue::Int(b)) => a == b,
             (BindValue::Int(a), SqlValue::Number(raw)) => raw.parse::<i64>().is_ok_and(|b| *a == b),
             (BindValue::Float(a), SqlValue::Number(raw)) => raw.parse::<f64>().is_ok_and(|b| *a == b),
+            (BindValue::Decimal(a), SqlValue::Number(raw)) => a == raw,
             (BindValue::Text(a), SqlValue::Bytes(b)) => a.as_bytes() == b.as_slice(),
             (BindValue::Blob(a), SqlValue::Bytes(b)) => a.as_slice() == b.as_slice(),
             _ => false,
@@ -233,6 +238,8 @@ impl BindValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
     pub name: String,
+    /// The name of the column in its table, when the database says it; never sent to a client.
+    pub org_name: String,
     pub sql_type: String,
 }
 
@@ -270,7 +277,7 @@ impl QueryResult {
         let keep: Vec<bool> = self
             .columns
             .iter()
-            .map(|col| !secret_columns.iter().any(|secret| col.name.eq_ignore_ascii_case(secret)))
+            .map(|col| !secret_columns.iter().any(|secret| col.name.eq_ignore_ascii_case(secret) || col.org_name.eq_ignore_ascii_case(secret)))
             .collect();
         if keep.iter().all(|k| *k) {
             return;
@@ -325,7 +332,7 @@ impl QueryResult {
             for col in cols {
                 let name = col.get("name").and_then(Json::as_str).unwrap_or("").to_string();
                 let sql_type = col.get("type").and_then(Json::as_str).unwrap_or("").to_string();
-                columns.push(Column { name, sql_type });
+                columns.push(Column { name, org_name: String::new(), sql_type });
             }
         }
         let mut rows = Vec::new();
@@ -359,6 +366,9 @@ pub enum RelayError {
     Tls(String),
     Timeout(String),
     Io(String),
+    /// The answer of the database is not one of its protocol, or was not read to its end.
+    Protocol(String),
+    /// An error of the statement, as the database says it: it may hold values of the statement.
     Backend(String),
 }
 
@@ -371,7 +381,7 @@ impl RelayError {
             RelayError::Denied { .. } | RelayError::Auth(_) => 403,
             RelayError::RateLimited { .. } => 429,
             RelayError::Busy { .. } => 503,
-            RelayError::BadConfig(_) | RelayError::Tls(_) | RelayError::Timeout(_) | RelayError::Io(_) | RelayError::Backend(_) => 502,
+            RelayError::BadConfig(_) | RelayError::Tls(_) | RelayError::Timeout(_) | RelayError::Io(_) | RelayError::Protocol(_) | RelayError::Backend(_) => 502,
         }
     }
 
@@ -388,6 +398,7 @@ impl RelayError {
             RelayError::Tls(_) => "AZ_BACKEND_TLS",
             RelayError::Timeout(_) => "AZ_BACKEND_TIMEOUT",
             RelayError::Io(_) => "AZ_BACKEND_IO",
+            RelayError::Protocol(_) => "AZ_BACKEND_PROTOCOL",
             RelayError::Backend(_) => "AZ_BACKEND_ERROR",
         }
     }
@@ -401,17 +412,31 @@ impl RelayError {
         }
     }
 
+    /// The sentence for a visitor: the number of a database error and nothing of its text (it can hold values, names of tables and of
+    /// users), and nothing about where the database is.
+    #[must_use]
+    pub fn visitor_text(&self) -> String {
+        match self {
+            RelayError::Backend(text) => {
+                let number: String = text.strip_prefix("MySQL error ").map(|rest| rest.chars().take_while(char::is_ascii_digit).collect()).unwrap_or_default();
+                if number.is_empty() { "the database refused the statement".to_string() } else { format!("MySQL error {number}") }
+            }
+            RelayError::BadConfig(_) | RelayError::Auth(_) | RelayError::Tls(_) | RelayError::Timeout(_) | RelayError::Io(_) | RelayError::Protocol(_) => "the database does not answer".to_string(),
+            other => other.to_string(),
+        }
+    }
+
     /// True if the underlying connection may be corrupted or dropped and should not be returned to the pool.
     #[must_use]
     pub fn is_connection_error(&self) -> bool {
-        matches!(self, RelayError::Tls(_) | RelayError::Timeout(_) | RelayError::Io(_))
+        matches!(self, RelayError::Tls(_) | RelayError::Timeout(_) | RelayError::Io(_) | RelayError::Protocol(_))
     }
 }
 
 impl fmt::Display for RelayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RelayError::BadConfig(msg) | RelayError::BadRequest(msg) | RelayError::Auth(msg) | RelayError::Tls(msg) | RelayError::Timeout(msg) | RelayError::Io(msg) | RelayError::Backend(msg) => f.write_str(msg),
+            RelayError::BadConfig(msg) | RelayError::BadRequest(msg) | RelayError::Auth(msg) | RelayError::Tls(msg) | RelayError::Timeout(msg) | RelayError::Io(msg) | RelayError::Protocol(msg) | RelayError::Backend(msg) => f.write_str(msg),
             RelayError::Denied { code, message } => write!(f, "{code}: {message}"),
             RelayError::RateLimited { retry_after_s } => write!(f, "rate limited: retry after {retry_after_s}s"),
             RelayError::Busy { retry_after_s } => write!(f, "relay busy: retry after {retry_after_s}s"),
@@ -501,6 +526,110 @@ fn percent_decode(input: &str) -> Result<String, RelayError> {
     String::from_utf8(out).map_err(|_| RelayError::BadConfig("backend URL component is not valid UTF-8".to_string()))
 }
 
+/// The engines a relay speaks to, by the word of `--engine`.
+pub static ENGINES: [&str; 2] = ["mysql", "libsql"];
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Where a database is and who signs in: everything of the connection but the password, which is a secret file of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbAddress {
+    pub host: String,
+    pub port: u16,
+    /// Empty for libSQL.
+    pub user: String,
+    /// Empty for libSQL.
+    pub database: String,
+}
+
+impl DbAddress {
+    /// Reads `mysql://USER@HOST[:PORT]/DATABASE` or `libsql://HOST[:PORT]`; the scheme may be left out.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError::BadConfig`] for another scheme, a password or an option in the address, or a part that is missing.
+    pub fn parse(engine: BackendKind, text: &str) -> Result<DbAddress, RelayError> {
+        let bad = |why: &str| RelayError::BadConfig(format!("the address of the database: {why}"));
+        let text = text.trim();
+        if text.is_empty() || text.len() > 1024 || text.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(bad("it is empty, too long or has a space"));
+        }
+        let (scheme, rest) = match text.split_once("://") {
+            Some((scheme, rest)) => (Some(scheme.to_ascii_lowercase()), rest),
+            None => (None, text),
+        };
+        if rest.contains(['?', '#']) {
+            return Err(bad("it takes no options after ? or # (TLS is a setting of its own)"));
+        }
+        let (address, default_port) = match (engine, scheme.as_deref()) {
+            (BackendKind::MySql, None | Some("mysql" | "mariadb")) => {
+                let (user, place) = rest.rsplit_once('@').ok_or_else(|| bad("the user is missing: mysql://USER@HOST:3306/DATABASE"))?;
+                if user.contains(':') {
+                    return Err(bad("it must not hold the password: give the password as the secret"));
+                }
+                let (place, database) = place.split_once('/').ok_or_else(|| bad("the name of the database is missing: mysql://USER@HOST:3306/DATABASE"))?;
+                ((percent_decode(user)?, place, percent_decode(database)?), 3306)
+            }
+            (BackendKind::LibSql, None | Some("libsql" | "https")) => {
+                if rest.contains('@') {
+                    return Err(bad("it must not hold a user or a token: give the token as the secret"));
+                }
+                ((String::new(), rest.trim_end_matches('/'), String::new()), 443)
+            }
+            (BackendKind::Mock, _) => return Err(bad("this engine has none")),
+            _ => return Err(bad(&format!("the scheme is not the one of {} (engines: {})", engine.word(), ENGINES.join(", ")))),
+        };
+        let (user, place, database) = address;
+        let (host, port) = split_host_port(place, Some(default_port))?;
+        let plain = |text: &str, most: usize| !text.is_empty() && text.len() <= most && !text.chars().any(char::is_control);
+        if !plain(&host, 253) || !host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-:_".contains(&byte)) || host.starts_with('-') {
+            return Err(bad("the host is no host name and no IP address"));
+        }
+        if engine == BackendKind::MySql && (!plain(&user, 128) || !plain(&database, 64) || database.contains(['/', '`', '\\'])) {
+            return Err(bad("the user or the name of the database is empty, too long or has a character that is not allowed"));
+        }
+        let port = port.filter(|port| *port != 0).ok_or_else(|| bad("the port is not from 1 to 65535"))?;
+        Ok(DbAddress { host, port, user, database })
+    }
+
+    fn authority(&self) -> String {
+        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        format!("{host}:{}", self.port)
+    }
+
+    /// The address as [`DbAddress::parse`] reads it, with its scheme.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        if self.user.is_empty() {
+            format!("libsql://{}", self.authority())
+        } else {
+            format!("mysql://{}@{}/{}", percent_encode(&self.user), self.authority(), percent_encode(&self.database))
+        }
+    }
+
+    /// The connection with this address and `secret`: the password (MySQL) or the token (libSQL).
+    #[must_use]
+    pub fn with_secret(&self, secret: Zeroizing<String>, tls: TlsMode, timeout: Duration) -> BackendConfig {
+        if self.user.is_empty() {
+            let plain = matches!(tls, TlsMode::Disabled | TlsMode::Plaintext);
+            let scheme = if plain { "http" } else { "https" };
+            BackendConfig::LibSql { url: format!("{scheme}://{}", self.authority()), auth_token: (!secret.is_empty()).then_some(secret), allow_private: plain || is_loopback_host(&self.host), timeout }
+        } else {
+            BackendConfig::MySql { host: self.host.clone(), port: self.port, user: self.user.clone(), password: secret, database: Some(self.database.clone()), tls, timeout }
+        }
+    }
+}
+
 fn split_host_port(authority: &str, default_port: Option<u16>) -> Result<(String, Option<u16>), RelayError> {
     if authority.is_empty() {
         return Err(RelayError::BadConfig("backend URL has an empty host".to_string()));
@@ -562,7 +691,7 @@ pub fn parse_backend_url(url: &str, auth_token: Option<Zeroizing<String>>, tls_o
             let (host, port) = split_host_port(authority, None)?;
             let is_plain_http = scheme_lower == "http";
             let loopback = is_loopback_host(&host);
-            if is_plain_http && !loopback && tls_override != Some(TlsMode::Disabled) {
+            if is_plain_http && !loopback && tls_override != Some(TlsMode::Plaintext) {
                 return Err(RelayError::BadConfig("plain http:// libSQL URL is only allowed for loopback hosts unless TLS is explicitly disabled".to_string()));
             }
             let http_scheme = if is_plain_http { "http" } else { "https" };
@@ -578,7 +707,7 @@ pub fn parse_backend_url(url: &str, auth_token: Option<Zeroizing<String>>, tls_o
             } else {
                 format!("{http_scheme}://{authority_out}/{clean_path}")
             };
-            let allow_private = loopback || tls_override == Some(TlsMode::Disabled);
+            let allow_private = loopback || tls_override == Some(TlsMode::Plaintext);
             Ok(BackendConfig::LibSql { url: normalized, auth_token, allow_private, timeout: DEFAULT_TIMEOUT })
         }
         "mysql" => {
@@ -643,21 +772,58 @@ pub trait SqlBackend: Send + Sync {
     /// Returns a redacted [`RelayError`] if unreachable or authentication fails.
     fn check(&self) -> Result<(), RelayError>;
 
+    /// Whether the connection may serve another caller: its last answer was read to the end and it holds nothing open.
+    fn reusable(&self) -> bool {
+        true
+    }
+
     /// Executes one parameterized statement with structured `args` (never string-interpolated).
     ///
     /// # Errors
     ///
     /// Returns a redacted [`RelayError`].
     fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError>;
+
+    /// [`SqlBackend::execute`] with what the relay knows about the statement, for a backend that chooses a node by it.
+    ///
+    /// # Errors
+    ///
+    /// As [`SqlBackend::execute`].
+    fn execute_in(&self, _ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.execute(sql, args, row_cap)
+    }
+}
+
+/// What the relay knows about the statement it runs.
+#[derive(Clone, Copy, Debug)]
+pub struct ExecCtx<'a> {
+    pub kind: crate::sqlgate::allowlist::Kind,
+    /// The handle of an approved statement.
+    pub handle: Option<&'a str>,
+    /// Whose statement it is: the digest of the token.
+    pub scope: &'a [u8],
+    /// The verified claims of the visitor.
+    pub claims: &'a std::collections::BTreeMap<String, SqlValue>,
 }
 
 /// Factory creating a fresh connection/client for [`DbPool`].
 pub type BackendFactory = Box<dyn Fn() -> Result<Box<dyn SqlBackend>, RelayError> + Send + Sync>;
 
+/// A connection that rests in the pool, and since when.
+struct Idle {
+    conn: Box<dyn SqlBackend>,
+    since: Instant,
+}
+
 struct PoolState {
-    idle: VecDeque<Box<dyn SqlBackend>>,
+    idle: VecDeque<Idle>,
     in_use: usize,
 }
+
+/// A connection that rested longer than this is asked whether it still answers before it is used.
+pub const PING_AFTER: Duration = Duration::from_secs(5);
+/// A connection that rested longer than this is closed: shared hosts end a session after a minute.
+pub const IDLE_MOST: Duration = Duration::from_secs(30);
 
 /// Bounded connection pool over any [`SqlBackend`] factory.
 pub struct DbPool {
@@ -681,6 +847,8 @@ impl fmt::Debug for DbPool {
     }
 }
 
+/// A place of the pool that is taken. It gives its connection back only when the caller said that the last answer was read to its end
+/// (`healthy`) and the connection agrees ([`SqlBackend::reusable`]); a caller that panics or returns early leaves it closed.
 struct Pooled<'a> {
     pool: &'a DbPool,
     conn: Option<Box<dyn SqlBackend>>,
@@ -689,12 +857,11 @@ struct Pooled<'a> {
 
 impl Drop for Pooled<'_> {
     fn drop(&mut self) {
+        let conn = self.conn.take().filter(|conn| self.healthy && conn.reusable());
         let mut state = self.pool.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.in_use = state.in_use.saturating_sub(1);
-        if self.healthy {
-            if let Some(conn) = self.conn.take() {
-                state.idle.push_back(conn);
-            }
+        if let Some(conn) = conn {
+            state.idle.push_back(Idle { conn, since: Instant::now() });
         }
         drop(state);
         self.pool.available.notify_one();
@@ -719,29 +886,43 @@ impl DbPool {
         let deadline = Instant::now() + self.acquire_timeout;
         loop {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(conn) = state.idle.pop_front() {
+            // The one that rested least is used first, so the others get old and go.
+            let mut old = Vec::new();
+            while state.idle.front().is_some_and(|idle| idle.since.elapsed() > IDLE_MOST) {
+                old.extend(state.idle.pop_front());
+            }
+            if let Some(idle) = state.idle.pop_back() {
                 state.in_use += 1;
-                return Ok(Pooled { pool: self, conn: Some(conn), healthy: true });
+                drop(state);
+                drop(old);
+                let mut pooled = Pooled { pool: self, conn: Some(idle.conn), healthy: false };
+                if idle.since.elapsed() > PING_AFTER && pooled.conn.as_ref().is_some_and(|conn| conn.check().is_err()) {
+                    // The server closed it: its place is free again, and the next round takes another or makes a new one.
+                    pooled.conn = None;
+                    continue;
+                }
+                return Ok(pooled);
             }
             if state.in_use < self.max_size {
                 state.in_use += 1;
                 drop(state);
-                match (self.factory)() {
-                    Ok(conn) => return Ok(Pooled { pool: self, conn: Some(conn), healthy: true }),
-                    Err(err) => {
-                        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        st.in_use = st.in_use.saturating_sub(1);
-                        drop(st);
-                        self.available.notify_one();
-                        return Err(err);
-                    }
-                }
+                let mut pooled = Pooled { pool: self, conn: None, healthy: false };
+                pooled.conn = Some((self.factory)()?);
+                return Ok(pooled);
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
                 return Err(RelayError::Busy { retry_after_s: 1 });
             };
             let _ = self.available.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    fn with<T>(&self, call: impl Fn(&dyn SqlBackend) -> Result<T, RelayError>) -> Result<T, RelayError> {
+        let mut pooled = self.acquire()?;
+        let conn = pooled.conn.as_ref().ok_or_else(|| RelayError::Io("empty pool slot".to_string()))?;
+        let result = call(conn.as_ref());
+        pooled.healthy = !result.as_ref().err().is_some_and(RelayError::is_connection_error);
+        result
     }
 }
 
@@ -751,25 +932,11 @@ impl SqlBackend for DbPool {
     }
 
     fn check(&self) -> Result<(), RelayError> {
-        let mut pooled = self.acquire()?;
-        let res = pooled.conn.as_ref().ok_or_else(|| RelayError::Backend("empty pool slot".to_string()))?.check();
-        if let Err(err) = &res {
-            if err.is_connection_error() {
-                pooled.healthy = false;
-            }
-        }
-        res
+        self.with(|conn| conn.check())
     }
 
     fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
-        let mut pooled = self.acquire()?;
-        let res = pooled.conn.as_ref().ok_or_else(|| RelayError::Backend("empty pool slot".to_string()))?.execute(sql, args, row_cap);
-        if let Err(err) = &res {
-            if err.is_connection_error() {
-                pooled.healthy = false;
-            }
-        }
-        res
+        self.with(|conn| conn.execute(sql, args, row_cap))
     }
 }
 

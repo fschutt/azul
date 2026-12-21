@@ -2,14 +2,16 @@
 //! and atomic secret file writes under `secrets/<host>/<name>` (mode `0600`).
 //!
 //! - `config.toml`: engine, mode (`handles` | `text`), limits, burst/cache settings, secret names, secret columns, write policy, TLS mode.
-//! - `statements.toml`: handle-only manifest (`with_ids = false`, zero SQL text).
-//! - `statements.text.toml`: SQL templates by id (server-side only; never packaged into `.sdt`).
+//! - `statements.json`: the approved statements: the handle-only manifest and the SQL templates by id, both in one file, so that a stop
+//!   between two writes never leaves the manifest of one push with the templates of another. `statements.json.old` is the pair before.
+//!   The templates are never packaged into `.sdt`. A folder of the first form has `statements.toml` and `statements.text.toml`.
 //! - `disabled.txt`: deny-listed statement IDs (one per line).
 //! - `audit.jsonl`: append-only hash-chained audit log.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use azdrive_cli::tools::{
@@ -18,13 +20,15 @@ use azdrive_cli::tools::{
 };
 use azlin_sdt::tomlite::{self, Table, Value as TomlValue};
 use serde_json::{json, Value as Json};
+use zeroize::Zeroizing;
 
 use crate::sqlgate::{
-    allowlist::{handle_of, manifest_toml, statement_id, text_store_toml, toml_string, Allowlist, Entry, Kind, Rule, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES},
+    allowlist::{manifest_toml, statement_id, text_store_toml, toml_string, Allowlist, Entry, Kind, Rule, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES},
+    classify::hard_rule,
     normalize::{normalize, Dialect, Limits as NormLimits, Value as SqlValue},
 };
 
-use super::backend::{BackendKind, TlsMode, DEFAULT_ROW_CAP, HARD_ROW_CAP};
+use super::backend::{parse_backend_url, BackendConfig, BackendKind, DbAddress, TlsMode, DEFAULT_ROW_CAP, HARD_ROW_CAP};
 
 /// Maximum config/manifest/text-store file size read from disk.
 const MAX_STORE_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -93,6 +97,64 @@ impl WritePolicy {
     }
 }
 
+/// What a visitor's browser may do through the public route `/_azl/sql`: only approved statements, whatever this says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserAccess {
+    /// The route answers 404.
+    Off,
+    /// Approved statements that read.
+    Read,
+    /// Approved statements that write too, under the rule of `who_may_write`.
+    Write,
+}
+
+impl BrowserAccess {
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            BrowserAccess::Off => "off",
+            BrowserAccess::Read => "read",
+            BrowserAccess::Write => "write",
+        }
+    }
+
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<BrowserAccess> {
+        [BrowserAccess::Off, BrowserAccess::Read, BrowserAccess::Write].into_iter().find(|access| access.word() == word.trim())
+    }
+}
+
+/// The connection a configuration names, with the secret from `secrets_dir/HOST/`.
+///
+/// # Errors
+///
+/// A sentence without the secret: a secret that is not set or not text, an address that cannot be read.
+pub fn backend_of(cfg: &RelayConfig, secrets_dir: &Path, host: &str) -> Result<BackendConfig, String> {
+    let text = |name: &str| -> Result<Zeroizing<String>, String> {
+        let path = secrets_dir.join(host).join(name);
+        if !path.is_file() {
+            return Err(format!("the secret {name} of {host} is not set"));
+        }
+        let bytes = Zeroizing::new(secret_read(secrets_dir, host, name).map_err(|failure| failure.message)?);
+        std::str::from_utf8(&bytes).map(|text| Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_string())).map_err(|_| format!("the secret {name} of {host} is not text"))
+    };
+    let wait = Duration::from_secs(cfg.backend_timeout_s);
+    let secret = text(&cfg.secret_name)?;
+    if let Some(address) = &cfg.address {
+        let address = DbAddress::parse(cfg.engine, address).map_err(|error| error.to_string())?;
+        return Ok(address.with_secret(secret, cfg.tls.clone(), wait));
+    }
+    let token = cfg.token_secret_name.as_deref().map(text).transpose()?;
+    let mut parsed = parse_backend_url(secret.trim(), token, Some(cfg.tls.clone())).map_err(|error| error.to_string())?;
+    if let BackendConfig::LibSql { timeout, .. } | BackendConfig::MySql { timeout, .. } = &mut parsed {
+        *timeout = wait;
+    }
+    if parsed.kind() != cfg.engine {
+        return Err(format!("the secret {} of {host} is an address of {}, and the relay is set to {}", cfg.secret_name, parsed.kind().word(), cfg.engine.word()));
+    }
+    Ok(parsed)
+}
+
 /// Per-site relay configuration persisted at `sites/<host>/relay/config.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayConfig {
@@ -100,7 +162,10 @@ pub struct RelayConfig {
     pub alias: String,
     pub engine: BackendKind,
     pub mode: RelayMode,
-    /// Name of the mode-0600 secret file holding the DB URL (never the URL itself).
+    /// The address of the database without its password ([`super::backend::DbAddress`]). `None` in a configuration of the first form,
+    /// whose secret holds the whole URL.
+    pub address: Option<String>,
+    /// Name of the mode-0600 secret file holding the password or the token (without an `address`: the whole URL).
     pub secret_name: String,
     /// Optional name of the mode-0600 secret file holding a separate bearer token (libSQL).
     pub token_secret_name: Option<String>,
@@ -123,6 +188,8 @@ pub struct RelayConfig {
     pub backend_timeout_s: u64,
     pub pool_max: usize,
     pub audit_max_mb: u64,
+    /// What a visitor's browser may do through `/_azl/sql`.
+    pub browser: BrowserAccess,
 }
 
 impl Default for RelayConfig {
@@ -132,6 +199,7 @@ impl Default for RelayConfig {
             alias: "main".to_string(),
             engine: BackendKind::LibSql,
             mode: RelayMode::Handles,
+            address: None,
             secret_name: "DB_URL".to_string(),
             token_secret_name: None,
             row_cap: DEFAULT_ROW_CAP,
@@ -148,11 +216,12 @@ impl Default for RelayConfig {
             session_life_s: 3_600,
             who_may_write: WritePolicy::Any,
             write_claim: "can_write".to_string(),
-            secret_columns: vec!["password".to_string(), "password_hash".to_string(), "pass_hash".to_string(), "api_key".to_string(), "secret".to_string()],
+            secret_columns: vec!["password".to_string(), "password_hash".to_string(), "user_pass".to_string(), "user_activation_key".to_string(), "session_tokens".to_string(), "pass_hash".to_string(), "api_key".to_string(), "secret".to_string()],
             tls: TlsMode::VerifySystem,
             backend_timeout_s: 10,
             pool_max: 8,
             audit_max_mb: 16,
+            browser: BrowserAccess::Read,
         }
     }
 }
@@ -167,6 +236,10 @@ impl RelayConfig {
         out.push_str(&format!("engine = {}\n", toml_string(self.engine.word())));
         out.push_str(&format!("mode = {}\n", toml_string(self.mode.word())));
         out.push_str(&format!("secret_name = {}\n", toml_string(&self.secret_name)));
+        if let Some(address) = &self.address {
+            out.push_str(&format!("address = {}\n", toml_string(address)));
+        }
+        out.push_str(&format!("browser = {}\n", toml_string(self.browser.word())));
         if let Some(tok) = &self.token_secret_name {
             out.push_str(&format!("token_secret_name = {}\n", toml_string(tok)));
         }
@@ -218,6 +291,13 @@ impl RelayConfig {
                 return Err(format!("invalid secret_name {s:?}"));
             }
             cfg.secret_name = s.to_string();
+        }
+        if let Some(s) = get_str(&table, "address") {
+            DbAddress::parse(cfg.engine, s).map_err(|error| error.to_string())?;
+            cfg.address = Some(s.to_string());
+        }
+        if let Some(s) = get_str(&table, "browser") {
+            cfg.browser = BrowserAccess::from_word(s).ok_or_else(|| format!("unknown browser access {s:?} (off, read or write)"))?;
         }
         if let Some(s) = get_str(&table, "token_secret_name") {
             if !valid_secret_name(s) {
@@ -390,19 +470,21 @@ pub fn load_config(relay_dir: &Path) -> Result<RelayConfig, String> {
     RelayConfig::from_toml(text)
 }
 
-/// Loads deny-listed statement IDs from `disabled.txt`.
-#[must_use]
-pub fn load_disabled(relay_dir: &Path) -> BTreeSet<String> {
+/// Loads deny-listed statement IDs from `disabled.txt`. Only a file that is not there means that nothing is disabled.
+///
+/// # Errors
+///
+/// Returns a readable sentence for a file that cannot be read: a statement that was disabled must not run because of it.
+pub fn load_disabled(relay_dir: &Path) -> Result<BTreeSet<String>, String> {
     let path = relay_dir.join("disabled.txt");
-    let Ok(bytes) = perm::read_capped(&path, MAX_STORE_FILE_BYTES) else {
-        return BTreeSet::new();
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(str::to_string)
-        .collect()
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+        Ok(_) => {}
+    }
+    let bytes = perm::read_capped(&path, MAX_STORE_FILE_BYTES).map_err(|failure| failure.message)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{} is not text", path.display()))?;
+    Ok(text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_string).collect())
 }
 
 /// Saves deny-listed statement IDs atomically to `disabled.txt` (mode `0600`).
@@ -430,7 +512,7 @@ pub fn disable_statement(relay_dir: &Path, id: &str) -> Result<(), String> {
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return Err("statement id must be non-empty without control characters".to_string());
     }
-    let mut ids = load_disabled(relay_dir);
+    let mut ids = load_disabled(relay_dir)?;
     ids.insert(trimmed.to_string());
     save_disabled(relay_dir, &ids)
 }
@@ -441,7 +523,7 @@ pub fn disable_statement(relay_dir: &Path, id: &str) -> Result<(), String> {
 ///
 /// Returns a readable sentence on disk write failure.
 pub fn enable_statement(relay_dir: &Path, id: &str) -> Result<bool, String> {
-    let mut ids = load_disabled(relay_dir);
+    let mut ids = load_disabled(relay_dir)?;
     let removed = ids.remove(id.trim());
     if removed {
         save_disabled(relay_dir, &ids)?;
@@ -449,43 +531,82 @@ pub fn enable_statement(relay_dir: &Path, id: &str) -> Result<bool, String> {
     Ok(removed)
 }
 
-/// Writes `statements.toml` and `statements.text.toml` atomically (mode `0600`) after validating both parse cleanly.
+/// The name of the file that holds both halves of the approved statements.
+static PAIR_FILE: &str = "statements.json";
+
+/// The dialect in which the texts of an engine are read.
+#[must_use]
+pub fn dialect_of(engine: BackendKind) -> Dialect {
+    match engine {
+        // In SQLite a backslash is an ordinary character and "x" is a name.
+        BackendKind::LibSql => Dialect { backslash_escapes: false, ansi_quotes: true },
+        BackendKind::MySql | BackendKind::Mock => Dialect::default(),
+    }
+}
+
+/// The manifest and the templates of `relay_dir`; `None` when nothing was approved yet.
+fn read_pair(relay_dir: &Path, name: &str) -> Result<Option<(String, String)>, String> {
+    let read = |file: &str| -> Result<Option<String>, String> {
+        let path = relay_dir.join(file);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let bytes = perm::read_capped(&path, 2 * MAX_STORE_FILE_BYTES).map_err(|f| f.message)?;
+        String::from_utf8(bytes).map(Some).map_err(|_| format!("{file} is not valid UTF-8"))
+    };
+    if let Some(text) = read(name)? {
+        let value: Json = serde_json::from_str(&text).map_err(|_| format!("{name} is damaged"))?;
+        return match (value["manifest"].as_str(), value["text"].as_str()) {
+            (Some(manifest), Some(text)) => Ok(Some((manifest.to_string(), text.to_string()))),
+            _ => Err(format!("{name} is damaged")),
+        };
+    }
+    Ok(read("statements.toml")?.zip(read("statements.text.toml")?))
+}
+
+/// Writes the approved statements after validating that both halves parse and belong together. The pair before is kept.
 ///
 /// # Errors
 ///
-/// Returns a readable sentence if validation or disk write fails.
+/// Returns a readable sentence if validation or disk write fails; the statements are then as they were.
 pub fn push_statements(relay_dir: &Path, manifest_bytes: &[u8], text_store_bytes: &[u8]) -> Result<usize, String> {
-    let manifest_str = std::str::from_utf8(manifest_bytes).map_err(|_| "statements.toml is not valid UTF-8".to_string())?;
-    let text_str = std::str::from_utf8(text_store_bytes).map_err(|_| "statements.text.toml is not valid UTF-8".to_string())?;
-    let entries = parse_entries(manifest_str, text_str)?;
-    let count = entries.len();
+    let manifest = std::str::from_utf8(manifest_bytes).map_err(|_| "statements.toml is not valid UTF-8".to_string())?;
+    let text = std::str::from_utf8(text_store_bytes).map_err(|_| "statements.text.toml is not valid UTF-8".to_string())?;
+    let entries = parse_entries(manifest, text)?;
     perm::make_private_dir(relay_dir).map_err(|f| f.message)?;
-    perm::write_file(&relay_dir.join("statements.toml"), manifest_bytes, 0o600, true).map_err(|f| f.message)?;
-    perm::write_file(&relay_dir.join("statements.text.toml"), text_store_bytes, 0o600, true).map_err(|f| f.message)?;
-    Ok(count)
+    if let Ok(Some((old_manifest, old_text))) = read_pair(relay_dir, PAIR_FILE) {
+        let old = json!({ "manifest": old_manifest, "text": old_text }).to_string();
+        perm::write_file(&relay_dir.join(format!("{PAIR_FILE}.old")), old.as_bytes(), 0o600, true).map_err(|f| f.message)?;
+    }
+    perm::write_file(&relay_dir.join(PAIR_FILE), json!({ "manifest": manifest, "text": text }).to_string().as_bytes(), 0o600, true).map_err(|f| f.message)?;
+    for first_form in ["statements.toml", "statements.text.toml"] {
+        let _ = std::fs::remove_file(relay_dir.join(first_form));
+    }
+    Ok(entries.len())
 }
 
-/// Loads `statements.toml`, `statements.text.toml`, and `disabled.txt` into an [`Allowlist`].
+/// The approved entries of a site: the last pair, or the one before when the last one cannot be read.
+///
+/// # Errors
+///
+/// Returns a readable sentence when neither can be read.
+pub fn load_entries(relay_dir: &Path) -> Result<Vec<Entry>, String> {
+    let parse = |name: &str| read_pair(relay_dir, name).and_then(|pair| pair.map_or_else(|| Ok(Vec::new()), |(manifest, text)| parse_entries(&manifest, &text)));
+    parse(PAIR_FILE).or_else(|why| if relay_dir.join(format!("{PAIR_FILE}.old")).exists() { parse(&format!("{PAIR_FILE}.old")).map_err(|_| why) } else { Err(why) })
+}
+
+/// Loads the approved statements and `disabled.txt` into an [`Allowlist`].
 ///
 /// # Errors
 ///
 /// Returns a readable sentence if files are corrupt or digest verification fails.
 pub fn load_allowlist(relay_dir: &Path, allow_text: bool, max_entries: usize) -> Result<Allowlist, String> {
     let mut list = Allowlist::new(allow_text, max_entries);
-    let manifest_path = relay_dir.join("statements.toml");
-    let text_path = relay_dir.join("statements.text.toml");
-    if !manifest_path.exists() || !text_path.exists() {
-        return Ok(list);
-    }
-    let manifest_bytes = perm::read_capped(&manifest_path, MAX_STORE_FILE_BYTES).map_err(|f| f.message)?;
-    let text_bytes = perm::read_capped(&text_path, MAX_STORE_FILE_BYTES).map_err(|f| f.message)?;
-    let manifest_str = std::str::from_utf8(&manifest_bytes).map_err(|_| "statements.toml is not valid UTF-8".to_string())?;
-    let text_str = std::str::from_utf8(&text_bytes).map_err(|_| "statements.text.toml is not valid UTF-8".to_string())?;
-    let entries = parse_entries(manifest_str, text_str)?;
-    for entry in entries {
+    let disabled = load_disabled(relay_dir)?;
+    for entry in load_entries(relay_dir)? {
         list.insert(entry)?;
     }
-    for id in load_disabled(relay_dir) {
+    for id in disabled {
         list.disable(&id);
     }
     Ok(list)
@@ -499,6 +620,11 @@ pub fn load_allowlist(relay_dir: &Path, allow_text: bool, max_entries: usize) ->
 pub fn parse_entries(manifest_toml_str: &str, text_store_toml_str: &str) -> Result<Vec<Entry>, String> {
     let manifest = tomlite::parse(manifest_toml_str).map_err(|e| format!("statements.toml line {}: {}", e.line, e.what))?;
     let store = tomlite::parse(text_store_toml_str).map_err(|e| format!("statements.text.toml line {}: {}", e.line, e.what))?;
+    let dialect = match get_str(&manifest, "dialect") {
+        None | Some("mysql") => Dialect::default(),
+        Some("sqlite") => dialect_of(BackendKind::LibSql),
+        Some(other) => return Err(format!("statements.toml: unknown dialect {other:?}")),
+    };
     let mut templates: BTreeMap<String, (String, String, BTreeMap<usize, SqlValue>)> = BTreeMap::new();
     if let Some(TomlValue::Arr(rows)) = store.get("stmt") {
         for row in rows {
@@ -516,6 +642,11 @@ pub fn parse_entries(manifest_toml_str: &str, text_store_toml_str: &str) -> Resu
                     let value = match &entry.value {
                         TomlValue::Int(n) => SqlValue::Int(*n),
                         TomlValue::Str(s) => SqlValue::Bytes(s.as_bytes().to_vec()),
+                        TomlValue::Table(named) => match (get_str(named, "number"), get_str(named, "hex")) {
+                            (Some(number), None) => SqlValue::Number(number.to_string()),
+                            (None, Some(digits)) => SqlValue::Bytes(unhex_bytes(digits).ok_or_else(|| format!("the fixed value of slot {slot_1} is no hexadecimal text"))?),
+                            _ => return Err(format!("unsupported fixed value for slot {slot_1}")),
+                        },
                         _ => return Err(format!("unsupported fixed value type for slot {slot_1}")),
                     };
                     fixed.insert(slot_1, value);
@@ -536,7 +667,7 @@ pub fn parse_entries(manifest_toml_str: &str, text_store_toml_str: &str) -> Resu
                 Some("write") => Kind::Write,
                 Some("session") => Kind::Session,
                 Some(other) => return Err(format!("unknown statement kind {other:?}")),
-                None => Kind::Read,
+                None => return Err(format!("the statement {handle} has no kind")),
             };
             let origin = get_str(t, "origin").unwrap_or("manifest").to_string();
             let (id, template, fixed) = templates
@@ -565,7 +696,14 @@ pub fn parse_entries(manifest_toml_str: &str, text_store_toml_str: &str) -> Resu
                     binds.insert(slot_1, rule);
                 }
             }
-            let norm = normalize(&template, Dialect::default(), NormLimits::default()).map_err(|e| format!("stored template for {handle} cannot be normalized: {e}"))?;
+            let known = Kind::guess(&template);
+            if kind == Kind::Read && known != Kind::Read {
+                return Err(format!("the statement {handle} is called a read and its text is a {}", known.word()));
+            }
+            if let Some((_, what)) = hard_rule(&template) {
+                return Err(format!("the statement {handle} is one that no visitor may run: {what}"));
+            }
+            let norm = normalize(&template, dialect, NormLimits::default()).map_err(|e| format!("stored template for {handle} cannot be normalized: {e}"))?;
             let mut rules = Vec::with_capacity(norm.slots.len());
             for slot_idx in 0..norm.slots.len() {
                 let slot_1 = slot_idx + 1;
@@ -583,36 +721,43 @@ pub fn parse_entries(manifest_toml_str: &str, text_store_toml_str: &str) -> Resu
     Ok(out)
 }
 
-/// Approves and appends one new statement into `statements.toml` and `statements.text.toml`.
+fn unhex_bytes(digits: &str) -> Option<Vec<u8>> {
+    let bytes = digits.as_bytes();
+    if bytes.len() % 2 != 0 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    bytes.chunks_exact(2).map(|pair| std::str::from_utf8(pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect()
+}
+
+/// The two halves of `entries` as [`push_statements`] and [`parse_entries`] read them.
+#[must_use]
+pub fn halves_of(entries: &[Entry], engine: BackendKind) -> (String, String) {
+    let mut manifest = manifest_toml(entries, false);
+    if engine == BackendKind::LibSql {
+        manifest = manifest.replacen("version = 1\n", "version = 1\ndialect = \"sqlite\"\n", 1);
+    }
+    (manifest, text_store_toml(entries))
+}
+
+/// Approves one new statement and writes the list with it.
 ///
 /// # Errors
 ///
-/// Returns a readable sentence if the SQL cannot be normalized, is duplicated, or disk write fails.
-pub fn approve_statement(relay_dir: &Path, sql: &str, name: &str, alias: &str, site_key: &[u8]) -> Result<Entry, String> {
-    let manifest_path = relay_dir.join("statements.toml");
-    let text_path = relay_dir.join("statements.text.toml");
-    let mut entries = if manifest_path.exists() && text_path.exists() {
-        let m = perm::read_capped(&manifest_path, MAX_STORE_FILE_BYTES).map_err(|f| f.message)?;
-        let t = perm::read_capped(&text_path, MAX_STORE_FILE_BYTES).map_err(|f| f.message)?;
-        let m_str = std::str::from_utf8(&m).map_err(|_| "statements.toml is not valid UTF-8".to_string())?;
-        let t_str = std::str::from_utf8(&t).map_err(|_| "statements.text.toml is not valid UTF-8".to_string())?;
-        parse_entries(m_str, t_str)?
-    } else {
-        Vec::new()
-    };
-    let norm = normalize(sql, Dialect::default(), NormLimits::default()).map_err(|e| e.to_string())?;
+/// Returns a readable sentence if the SQL cannot be normalized, is one that no visitor may run, is there already, or disk write fails.
+pub fn approve_statement(relay_dir: &Path, sql: &str, name: &str, alias: &str, engine: BackendKind, site_key: &[u8]) -> Result<Entry, String> {
+    let mut entries = load_entries(relay_dir)?;
+    let norm = normalize(sql, dialect_of(engine), NormLimits::default()).map_err(|e| e.to_string())?;
     let entry = Entry::from_source(&norm, name, alias, "approved", site_key)?;
     if entries.iter().any(|e| e.id == entry.id) {
         return Err(format!("statement is already approved (handle {})", entry.handle));
     }
-    // Re-check handle uniqueness just in case.
-    let _ = handle_of(site_key, &entry.id)?;
     entries.push(entry.clone());
-    let manifest = manifest_toml(&entries, false);
-    let text_store = text_store_toml(&entries);
-    perm::make_private_dir(relay_dir).map_err(|f| f.message)?;
-    perm::write_file(&manifest_path, manifest.as_bytes(), 0o600, true).map_err(|f| f.message)?;
-    perm::write_file(&text_path, text_store.as_bytes(), 0o600, true).map_err(|f| f.message)?;
+    let (manifest, text) = halves_of(&entries, engine);
+    // What is written has to read back as it was: a value that does not is refused here and not at the next start.
+    if parse_entries(&manifest, &text)? != entries {
+        return Err("the statement has a value that cannot be kept as it is".to_string());
+    }
+    push_statements(relay_dir, manifest.as_bytes(), text.as_bytes())?;
     Ok(entry)
 }
 
@@ -635,7 +780,7 @@ pub struct StatementSummary {
 /// Returns a readable sentence if the stored files are corrupt.
 pub fn list_statements(relay_dir: &Path) -> Result<Vec<StatementSummary>, String> {
     let list = load_allowlist(relay_dir, false, HARD_MAX_ENTRIES)?;
-    let disabled = load_disabled(relay_dir);
+    let disabled = load_disabled(relay_dir)?;
     Ok(list
         .entries()
         .iter()
