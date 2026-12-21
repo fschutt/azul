@@ -168,3 +168,23 @@ fn a_delete_through_the_sync_keeps_this_devices_bytes_in_the_trash() {
     assert_eq!(read("draft.txt"), b"never sent");
     assert_eq!(read("docs/plan.txt"), b"edited since");
 }
+
+/// A rename that changes only the case of a name found the file itself under the new name on a disk
+/// that ignores case, and said the name was taken.
+#[test]
+fn a_rename_that_changes_only_the_case_goes_through() {
+    let store = Arc::new(S3Bucket::new());
+    let folder = TempDir::new("azcloud-rename-case");
+    let state = TempDir::new("azcloud-rename-case-state");
+    let a = session(folder.path(), state.path(), "dev-a", store.clone());
+    fs::write(folder.path().join("Readme.txt"), b"read me").unwrap();
+    pass(&a);
+    a.rename("Readme.txt", "README.txt").unwrap();
+    pass(&a);
+    assert!(drive_has(&store, "README.txt"));
+    assert!(!drive_has(&store, "Readme.txt"));
+    // Another file is still never replaced.
+    fs::write(folder.path().join("other.txt"), b"other").unwrap();
+    assert!(a.rename("README.txt", "other.txt").is_err());
+    assert_eq!(fs::read(folder.path().join("other.txt")).unwrap(), b"other");
+}

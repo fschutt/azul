@@ -2019,7 +2019,10 @@ impl SyncSession {
         for key in &cloud {
             self.open(key)?;
         }
-        if fs::symlink_metadata(local::path_of(&self.setup.folder, to)).is_ok() {
+        // A new spelling of the same name is no taken name: a disk that ignores case finds the file itself under
+        // it. The rename below looks which it is, and never goes over another file.
+        let respelled = from.to_lowercase() == to.to_lowercase();
+        if !respelled && fs::symlink_metadata(local::path_of(&self.setup.folder, to)).is_ok() {
             fail!("{} is there already", to.trim_end_matches('/'));
         }
         // One rename, both names reached from the folder's root without a link (the target's
