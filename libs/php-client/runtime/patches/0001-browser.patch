@@ -1,0 +1,185 @@
+What a browser needs of PHP 8.3.38: a time limit without signals, chunks without mmap, connections and mail() through the page.
+--- a/Zend/zend_execute.c
++++ b/Zend/zend_execute.c
+@@ -3896,13 +3896,24 @@
+ }
+ /* }}} */
+ 
++#ifdef __EMSCRIPTEN__
++/* No signal can stop a loop in a browser: every loop and every call counts, and azl_tick() looks at the clock (c/azl_sapi.c). */
++extern int azl_ticks;
++extern void azl_tick(void);
++# define AZL_TICK() do { if (UNEXPECTED(--azl_ticks < 0)) { azl_tick(); } } while (0)
++#else
++# define AZL_TICK()
++#endif
++
+ #define ZEND_VM_INTERRUPT_CHECK() do { \
++		AZL_TICK(); \
+ 		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
+ 			ZEND_VM_INTERRUPT(); \
+ 		} \
+ 	} while (0)
+ 
+ #define ZEND_VM_LOOP_INTERRUPT_CHECK() do { \
++		AZL_TICK(); \
+ 		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
+ 			ZEND_VM_LOOP_INTERRUPT(); \
+ 		} \
+--- a/Zend/zend_execute_API.c
++++ b/Zend/zend_execute_API.c
+@@ -1528,7 +1528,10 @@
+ 
+ static void zend_set_timeout_ex(zend_long seconds, bool reset_signals) /* {{{ */
+ {
+-#ifdef ZEND_WIN32
++#ifdef __EMSCRIPTEN__
++	extern void azl_set_deadline(zend_long seconds);
++	azl_set_deadline(seconds);
++#elif defined(ZEND_WIN32)
+ 	zend_executor_globals *eg;
+ 
+ 	if (!seconds) {
+@@ -1633,7 +1636,10 @@
+ 
+ void zend_unset_timeout(void) /* {{{ */
+ {
+-#ifdef ZEND_WIN32
++#ifdef __EMSCRIPTEN__
++	extern void azl_set_deadline(zend_long seconds);
++	azl_set_deadline(0);
++#elif defined(ZEND_WIN32)
+ 	if (NULL != tq_timer) {
+ 		if (!DeleteTimerQueueTimer(NULL, tq_timer, INVALID_HANDLE_VALUE)) {
+ 			zend_atomic_bool_store_ex(&EG(timed_out), false);
+--- a/Zend/zend_call_stack.c
++++ b/Zend/zend_call_stack.c
+@@ -517,6 +517,13 @@
+ /** Get the stack information for the calling thread */
+ ZEND_API bool zend_call_stack_get(zend_call_stack *stack)
+ {
++#ifdef __EMSCRIPTEN__
++	extern uintptr_t emscripten_stack_get_base(void);
++	extern uintptr_t emscripten_stack_get_end(void);
++	stack->base = (void *) emscripten_stack_get_base();
++	stack->max_size = emscripten_stack_get_base() - emscripten_stack_get_end();
++	return true;
++#endif
+ 	if (zend_call_stack_get_linux(stack)) {
+ 		return true;
+ 	}
+--- a/Zend/zend_alloc.c
++++ b/Zend/zend_alloc.c
+@@ -867,6 +867,11 @@
+ 
+ static void *zend_mm_chunk_alloc_int(size_t size, size_t alignment)
+ {
++#ifdef __EMSCRIPTEN__
++	/* There is no mmap: a part of a block cannot be given back, so ask for the alignment at once. */
++	void *block = NULL;
++	return posix_memalign(&block, alignment, size) == 0 ? block : NULL;
++#endif
+ 	void *ptr = zend_mm_mmap(size);
+ 
+ 	if (ptr == NULL) {
+@@ -939,7 +944,11 @@
+ 		return;
+ 	}
+ #endif
++#ifdef __EMSCRIPTEN__
++	free(addr);
++#else
+ 	zend_mm_munmap(addr, size);
++#endif
+ }
+ 
+ static int zend_mm_chunk_truncate(zend_mm_heap *heap, void *addr, size_t old_size, size_t new_size)
+@@ -953,7 +962,7 @@
+ 		}
+ 	}
+ #endif
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+ 	zend_mm_munmap((char*)addr + new_size, old_size - new_size);
+ 	return 1;
+ #else
+--- a/ext/mysqlnd/mysqlnd_vio.c
++++ b/ext/mysqlnd/mysqlnd_vio.c
+@@ -209,9 +209,22 @@
+ 	}
+ 
+ 	DBG_INF_FMT("calling php_stream_xport_create");
++#ifdef __EMSCRIPTEN__
++	{
++		/* The database has a line of its own (c/azl_stream.c): "tcp://db:3306" is "azl-mysql://db:3306", a unix socket too. */
++		const char *address = strstr(scheme.s, "://");
++		char *line = NULL;
++		int line_len = mnd_sprintf(&line, 0, "azl-mysql%s", address ? address : "://");
++		net_stream = php_stream_xport_create(line, line_len, streams_options, streams_flags,
++											  hashed_details, (vio->data->options.timeout_connect) ? &tv : NULL,
++											  NULL /*ctx*/, &errstr, &errcode);
++		mnd_sprintf_free(line);
++	}
++#else
+ 	net_stream = php_stream_xport_create(scheme.s, scheme.l, streams_options, streams_flags,
+ 										  hashed_details, (vio->data->options.timeout_connect) ? &tv : NULL,
+ 										  NULL /*ctx*/, &errstr, &errcode);
++#endif
+ 	if (errstr || !net_stream) {
+ 		DBG_ERR("Error");
+ 		if (hashed_details) {
+@@ -277,12 +290,14 @@
+ 			php_stream_set_option(net_stream, PHP_STREAM_OPTION_READ_TIMEOUT, 0, &tv);
+ 		}
+ 
++#ifndef __EMSCRIPTEN__
+ 		if (!memcmp(scheme.s, "tcp://", sizeof("tcp://") - 1)) {
+ 			/* TCP -> Set TCP_NODELAY */
+ 			mysqlnd_set_sock_no_delay(net_stream);
+ 			/* TCP -> Set SO_KEEPALIVE */
+ 			mysqlnd_set_sock_keepalive(net_stream);
+ 		}
++#endif
+ 
+ 		net_stream->chunk_size = vio->data->options.net_read_buffer_size;
+ 		net_stream->flags |= PHP_STREAM_FLAG_SUPPRESS_ERRORS;
+--- a/ext/standard/mail.c
++++ b/ext/standard/mail.c
+@@ -490,6 +490,15 @@
+ 		MAIL_RET(0);
+ 	}
+ 
++#ifdef __EMSCRIPTEN__
++	{
++		/* The line of the page sends it (c/azl_stream.c). */
++		extern int azl_mail(const char *to, const char *subject, const char *message, const char *headers);
++		ret = azl_mail(to, subject, message, hdr);
++		MAIL_RET(ret);
++	}
++#endif
++
+ 	if (!sendmail_path) {
+ #ifdef PHP_WIN32
+ 		/* handle old style win smtp sending */
+--- a/main/streams/streams.c
++++ b/main/streams/streams.c
+@@ -1941,6 +1941,11 @@
+ 	zend_hash_init(php_get_stream_filters_hash_global(), 8, NULL, NULL, 1);
+ 	zend_hash_init(php_stream_xport_get_hash(), 8, NULL, NULL, 1);
+ 
++#ifdef __EMSCRIPTEN__
++	/* All connections are the page's: c/azl_stream.c. */
++	extern int azl_register_transports(void);
++	return azl_register_transports();
++#else
+ 	return (php_stream_xport_register("tcp", php_stream_generic_socket_factory) == SUCCESS
+ 			&&
+ 			php_stream_xport_register("udp", php_stream_generic_socket_factory) == SUCCESS
+@@ -1951,6 +1956,7 @@
+ 			php_stream_xport_register("udg", php_stream_generic_socket_factory) == SUCCESS
+ #endif
+ 		) ? SUCCESS : FAILURE;
++#endif
+ }
+ 
+ void php_shutdown_stream_wrappers(int module_number)
