@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the programs of the mesh bed on a build host, in the slot `mesh`: bash build.sh FULLSHA [azproxy|azci|all]
+# Builds the programs of the mesh bed on a build host, in the slot `mesh`: bash build.sh FULLSHA [azproxy|azci|all|test]
 # Out: ~/warm/mesh/out/SHA10/: azproxy (static, the program of a server), azproxy-owner (glibc, with `install`; also the server that the
 # clock test starts, because a static program takes no preloaded clock), azrun, azci (static) and azci-glibc (for the
 # clock test); both hold the public release key of ~/warm/mesh/release.pub. The musl headers are the ones of ~/warm/mesh/musl (musl-dev, unpacked); without them only glibc programs are made.
@@ -24,6 +24,13 @@ exec gcc -nostdinc -isystem $W/musl/include -isystem $(gcc -print-file-name=incl
 CC
 chmod 755 "$W/musl-cc"
 export CC_x86_64_unknown_linux_musl=$W/musl-cc
+if [ "$WHAT" = test ]; then # the tests of the two crates that the bed changes
+  export CARGO_PROFILE_DEV_DEBUG=0; bad=0
+  C test -p azlin-azproxy -p azlin-sdt --lib --no-fail-fast || bad=1
+  C test -p azlin-azproxy --lib --no-default-features --no-fail-fast || bad=1
+  C test -p azlin-azci --lib --no-default-features --features metrics-db,mesh,test-hooks --no-fail-fast || bad=1
+  echo "TESTED $SHA $([ $bad = 0 ] && echo green || echo RED)"; exit $bad
+fi
 put() { cp -f "$1" "$OUT/$2.part" && mv -f "$OUT/$2.part" "$OUT/$2"; }
 if [ "$WHAT" != azci ]; then
   C build --release -p azlin-azproxy --bin azproxy
