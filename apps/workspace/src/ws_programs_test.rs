@@ -189,7 +189,7 @@ fn an_install_that_stops_says_where_and_notes_nothing() {
     stage.backends.install = Arc::new(fake);
     let mut st = ProgramsUi::default();
     let cmds = press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azproxy));
-    assert_eq!(shape(&cmds), ["log"], "the stop is in the log and in the sheet, and nothing is saved");
+    assert_eq!(shape(&cmds), ["log", "log"], "the stop and what the program said are in the log, and nothing is saved");
     let run = st.run.as_ref().expect("the run");
     assert_eq!(run.failed_at, Some(3));
     assert!(matches!(&run.ended, Some(Err(words)) if words.key == "azworkspace-program-failed-at"));

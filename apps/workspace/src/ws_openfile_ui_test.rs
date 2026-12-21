@@ -19,6 +19,7 @@ fn model() -> Workspace {
 
 #[test]
 fn the_sheet_has_the_facts_the_needs_and_every_server() {
+    let _words = crate::l10n::in_english();
     let stage = Stage::new("");
     let model = model();
     let file = azworkspace_core::pages_backend_fake::FakePages::new(1).read_file("/a/wordpress.sdt").unwrap();
@@ -31,6 +32,7 @@ fn the_sheet_has_the_facts_the_needs_and_every_server() {
 
 #[test]
 fn the_card_says_when_the_file_changed_and_when_it_is_gone() {
+    let _words = crate::l10n::in_english();
     let stage = Stage::new("");
     let model = model();
     let page = &model.pages.list[0];
