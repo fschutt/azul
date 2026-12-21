@@ -1718,7 +1718,7 @@ mod autotest_generated {
         let StyleTransform::Rotate(a) = parse_style_transform("rotate(infdeg)").unwrap() else {
             panic!("expected Rotate");
         };
-        assert_eq!(a.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
+        assert_eq!(a.number.number(), isize::MAX);
 
         // scaleX multiplies by 100 before encoding - inf * 100 must not trap.
         let StyleTransform::ScaleX(p) = parse_style_transform("scaleX(NaN)").unwrap() else {
