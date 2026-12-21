@@ -91,12 +91,17 @@ impl SecretsFile {
         }
     }
 
-    /// Seals the entries that are in the clear, as far as the key is there. Whether one was sealed.
+    /// Seals the entries that are in the clear, as long as the key is there. Whether one was sealed.
     fn seal_the_rest(&mut self, sealing: Option<&Sealing>) -> bool {
+        let Some(sealing) = sealing else { return false };
         let before = self.sealed.len();
-        for (name, secret) in self.entries.clone() {
-            self.put(sealing, &name, &secret);
-        }
+        self.entries.retain(|name, secret| match sealing.seal(name, secret) {
+            Ok(Some(sealed)) => {
+                self.sealed.insert(name.clone(), sealed);
+                false
+            }
+            Ok(None) | Err(_) => true,
+        });
         self.sealed.len() > before
     }
 

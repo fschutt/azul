@@ -126,6 +126,67 @@ fn a_locked_keyring_costs_no_new_token() {
     assert_eq!(state.secrets().get(&token).unwrap().as_deref(), Some("dt_f.1.sesame"));
 }
 
+/// A keyring that counts the questions and refuses each of them, as a person does who says no to the dialog.
+struct Refusing(std::sync::atomic::AtomicUsize);
+
+impl KeyringStore for Refusing {
+    fn get(&self, _key: &str) -> Result<Option<String>, KeyringError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(KeyringError::Denied)
+    }
+
+    fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(KeyringError::Denied)
+    }
+
+    fn delete(&self, _key: &str) -> Result<(), KeyringError> {
+        Err(KeyringError::Denied)
+    }
+
+    fn protection(&self) -> Protection {
+        Protection::Os
+    }
+}
+
+/// The person says no: one question for the whole run, however many entries there are and however often the session changes. It holds for
+/// a folder without a key and for one that has a key.
+#[test]
+fn a_keyring_that_refuses_is_asked_once_in_a_run() {
+    let (sealed, _, token) = sealed_folder();
+    let fresh = TempDir::new("azcloud-sealing-refused");
+    for dir in [&fresh, &sealed] {
+        let ring = Arc::new(Refusing(std::sync::atomic::AtomicUsize::new(0)));
+        let state = StateDir::open(dir.path()).unwrap().sealed_with(ring.clone());
+        for round in 0..4 {
+            state.secrets().set(&drive_token_entry("d_2"), "dt_g.0.sesame").unwrap();
+            state.secrets().set(&token, &format!("dt_f.{round}.sesame")).unwrap();
+            state.secrets().seal_what_is_plain().unwrap();
+        }
+        assert_eq!(state.secrets().get(&token).unwrap().as_deref(), Some("dt_f.3.sesame"));
+        assert_eq!(ring.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+/// A run was cut off after it wrote the key file and before the keyring had the key: the next runs bring the key into the keyring, and
+/// then the session is sealed.
+#[test]
+fn a_key_that_was_left_in_the_clear_goes_into_the_keyring() {
+    let dir = TempDir::new("azcloud-sealing-cut");
+    let token = drive_token_entry("d_1");
+    StateDir::open(dir.path()).unwrap().secrets().set(&token, "dt_f.0.sesame").unwrap();
+    let text = SecretText::new(format!("{HEADER}\nkey={}\n", encode_hex(&[7u8; KEY_BYTES])));
+    assert!(matches!(key_file::create(&key_file::NoKeyring, &dir.path().join(KEY_FILE), &text, &name_of), Ok(Kept::File(_))));
+    let ring = Arc::new(MemoryKeyring::new());
+    for _ in 0..3 {
+        run(&dir, &ring).secrets().seal_what_is_plain().unwrap();
+        time_passes(&dir);
+    }
+    assert!(!on_disk(&dir).contains("sesame"));
+    assert!(!std::fs::read_to_string(dir.path().join(KEY_FILE)).unwrap().contains("key="));
+    assert_eq!(run(&dir, &ring).secrets().get(&token).unwrap().as_deref(), Some("dt_f.0.sesame"));
+}
+
 /// The folder is moved or renamed: its key goes with it, because the reference is in it.
 #[test]
 fn a_folder_that_moved_still_opens() {

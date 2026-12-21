@@ -8,6 +8,9 @@
 //! The first run with a keyring makes the key and seals nothing. A later run that reads the key from the keyring seals. So nothing
 //! is sealed with a key that no other run has seen: a keyring that lost the key when the power went, or that lives in the memory
 //! of a debug build, does not cost the session.
+//!
+//! A keyring that refused once is not asked again for sealing in the same run: the bridge keeps a new session every few minutes, and
+//! each question could be a dialog.
 
 use std::{
     path::PathBuf,
@@ -25,7 +28,7 @@ use azul_crypto::{
     KeyId,
 };
 use azul_storage::{
-    key_file::{self, KeyName, Kept, Peek},
+    key_file::{self, KeyName, Kept, Peek, Reason},
     keyring::{KeyringStore, Protection},
     secret::SecretText,
 };
@@ -45,13 +48,21 @@ const MAX_SEALED_BYTES: usize = 64 << 10;
 
 type Key = Zeroizing<[u8; KEY_BYTES]>;
 
+/// What this run knows of the key.
+#[derive(Default)]
+struct Known {
+    key: Option<Arc<Key>>,
+    /// The keyring did not give or take the key when an entry was to be sealed.
+    refused: bool,
+}
+
 /// The key of one state folder, read once.
 pub struct Sealing {
     keyring: Arc<dyn KeyringStore>,
     path: PathBuf,
     /// When this run began to use the folder.
     since: SystemTime,
-    read: Mutex<Option<Arc<Key>>>,
+    known: Mutex<Known>,
 }
 
 fn key_id(key: &[u8; KEY_BYTES]) -> KeyId {
@@ -91,28 +102,30 @@ impl Sealing {
             keyring,
             path: root.join(KEY_FILE),
             since: SystemTime::now(),
-            read: Mutex::new(None),
+            known: Mutex::default(),
         }
     }
 
     /// The key, from the keyring the first time.
-    fn key(&self) -> CloudResult<Arc<Key>> {
-        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(key) = read.as_ref() {
+    fn key(&self, known: &mut Known) -> CloudResult<Arc<Key>> {
+        if let Some(key) = &known.key {
             return Ok(key.clone());
         }
         let loaded = key_file::load(self.keyring.as_ref(), &self.path, &name_of).map_err(|e| CloudError::failed(e.to_string()))?;
         let Some(loaded) = loaded else { fail!("{} is missing: it names the key of the secrets file", self.path.display()) };
         let key = key_of(loaded.text.expose()).ok_or_else(|| CloudError::failed("the key of the secrets file is damaged"))?;
         let key = Arc::new(key);
-        *read = Some(key.clone());
+        known.key = Some(key.clone());
         Ok(key)
     }
 
     /// The key to seal with, or `None` while the file has to stay as it is: there is no keyring that keeps the key, or the
     /// key was made in this run. The first call makes the key.
-    fn key_for_sealing(&self) -> Option<Arc<Key>> {
-        if self.keyring.protection() != Protection::Os {
+    fn key_for_sealing(&self, known: &mut Known) -> Option<Arc<Key>> {
+        if known.key.is_some() {
+            return known.key.clone();
+        }
+        if known.refused || self.keyring.protection() != Protection::Os {
             return None;
         }
         match key_file::peek(&self.path) {
@@ -120,37 +133,57 @@ impl Sealing {
                 let made = std::fs::metadata(&self.path).and_then(|meta| meta.modified()).ok()?;
                 // a file's time is a little behind the clock, and a power cut takes back what was written last
                 let by_an_earlier_run = made.checked_add(key_file::CONFIRM_AFTER).is_some_and(|sure| sure <= self.since);
-                by_an_earlier_run.then(|| self.key().ok()).flatten()
+                if !by_an_earlier_run {
+                    return None;
+                }
+                let key = self.key(known).ok();
+                known.refused = key.is_none();
+                key
             }
             Ok(None) => {
-                self.make();
+                known.refused = !self.make();
                 None
             }
-            // a key in the clear beside the file would seal nothing
-            Ok(Some(Peek::Key)) | Err(_) => None,
+            // A run that was cut off left the key in the clear. It has sealed nothing, and the keyring takes it now.
+            Ok(Some(Peek::Key)) => {
+                let kept = key_file::load(self.keyring.as_ref(), &self.path, &name_of).ok().flatten().map(|loaded| loaded.kept);
+                known.refused = !matches!(kept, Some(Kept::Keyring | Kept::File(Reason::Moving)));
+                None
+            }
+            Err(_) => None,
         }
     }
 
-    /// Makes the key, for the runs after this one. A keyring that does not answer or does not take it leaves no trace.
-    fn make(&self) {
+    /// Makes the key, for the runs after this one; whether the keyring has it. One that does not answer or does not take it leaves no trace.
+    fn make(&self) -> bool {
         // asked first, so that a computer without a keyring gets no key file
         if self.keyring.get("azcloud/secrets-file").is_err() {
-            return;
+            return false;
         }
         let mut key: Key = Zeroizing::new([0u8; KEY_BYTES]);
         if OsRng.fill(key.as_mut_slice()).is_err() {
-            return;
+            return false;
         }
         let text = SecretText::new(format!("{HEADER}\nkey={}\n", encode_hex(key.as_slice())));
-        if let Ok(Kept::File(_)) = key_file::create(self.keyring.as_ref(), &self.path, &text, &name_of) {
-            // the keyring went away between the two calls: the key has sealed nothing, so nothing is lost with it
-            let _ = std::fs::remove_file(&self.path);
+        match key_file::create(self.keyring.as_ref(), &self.path, &text, &name_of) {
+            Ok(Kept::Keyring) => true,
+            Ok(Kept::File(_)) => {
+                // the keyring went away between the two calls: the key has sealed nothing, so nothing is lost with it
+                let _ = std::fs::remove_file(&self.path);
+                false
+            }
+            // another run made it at the same moment, or the folder is full or closed
+            Err(_) => false,
         }
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `secret` of the entry `name`, sealed; `None` while it has to be kept as it is ([`Sealing`]).
     pub(crate) fn seal(&self, name: &str, secret: &str) -> CloudResult<Option<String>> {
-        let Some(key) = self.key_for_sealing() else { return Ok(None) };
+        let Some(key) = self.key_for_sealing(&mut self.known()) else { return Ok(None) };
         let header = Header::new(Kind::KeyRecord, FORMAT, SUITE_ROOT_1024, key_id(&key)).to_bytes();
         let body = aead_seal(cipher()?, key.as_slice(), &bound(&header, name), secret.as_bytes(), &Limits::default(), &mut OsRng)
             .map_err(|_| CloudError::failed(format!("{name} could not be sealed")))?;
@@ -171,7 +204,7 @@ impl Sealing {
         let bytes = base64::engine::general_purpose::STANDARD.decode(sealed).map_err(|_| damaged())?;
         let header = Header::from_bytes(&bytes).map_err(|_| damaged())?;
         header.accepted(Kind::KeyRecord, FORMAT, &[SUITE_ROOT_1024]).map_err(|_| damaged())?;
-        let key = self.key()?;
+        let key = self.key(&mut self.known())?;
         if header.key_id != key_id(&key) {
             return Err(damaged());
         }
