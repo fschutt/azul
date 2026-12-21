@@ -77,3 +77,5 @@
 "widgets/structural.md#25c193854d" = ".into() is ambiguous"
 "widgets/structural.md#7db28f8cfc" = ".into() is ambiguous"
 "widgets/structural.md#a57492f6f9" = ".into() is ambiguous"
+"animations/timers.md#6628866a05" = "Duration and SystemTimeDiff are in azul::time"
+"architecture.md#8bbb686749" = "Dom has no new"

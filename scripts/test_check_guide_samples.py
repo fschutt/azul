@@ -44,6 +44,10 @@ class Answers(unittest.TestCase):
     def test_what_the_parser_refuses_is_a_listing(self):
         self.assertEqual(verdict(error(None, message="free function without a body"), error("E0425")), "listing")
 
+    def test_a_block_of_signatures_is_a_listing_whatever_else_is_said(self):
+        body = error(None, message="associated function in `impl` without body")
+        self.assertEqual(verdict(body, error("E0116")), "listing")
+
     def test_an_unknown_macro_hides_no_wrong_method(self):
         macro = error(None, message="cannot find macro `my_macro` in this scope")
         self.assertEqual(verdict(macro), "fragment")

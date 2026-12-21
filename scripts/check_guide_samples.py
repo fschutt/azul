@@ -81,6 +81,9 @@ def answer(errors):
     wrong = [e for e in real if not is_missing_name(e)]
     if not wrong:
         return "fragment", real[0]["message"]
+    # a block of signatures, whatever else rustc says about them ("associated function in `impl` without body")
+    if any("without" in e["message"] and "body" in e["message"] for e in wrong if not e.get("code")):
+        return "listing", wrong[0]["message"]
     # an error without a code is the parser's, and where the parser stops there is no error with one
     typed = [e for e in wrong if e.get("code")]
     return ("broken", typed[0]["message"]) if typed else ("listing", wrong[0]["message"])
