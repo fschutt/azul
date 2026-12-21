@@ -72,6 +72,28 @@ class CheckToolsListSignedTest(unittest.TestCase):
         self.assertEqual(rep["signed_not_in_store"][0]["name"], "wasix-nasm")
         self.assertEqual(len(rep["artifact_differences"]), 1)
 
+    def test_other_variables_in_the_index_fail(self) -> None:
+        index = {
+            "tools": [
+                {"name": "awk", "version": "20261106", "target": "wasm32-wasix", "digest": "sha384:aaa", "env": '["GH_TOKEN"]'},
+                {"name": "wasix-nasm", "version": "3.02", "target": "wasm32-wasix", "digest": "sha384:bbb", "env": None},
+            ],
+            "tables": {"artifacts": {"rows": [ARTIFACT]}},
+        }
+        rep = mod.compare_store_and_list(index, SAMPLE_LIST)
+        self.assertFalse(rep["ok"])
+        self.assertEqual([(r["name"], r["index"], r["list"]) for r in rep["variable_differences"]], [("awk", ["GH_TOKEN"], [])])
+        self.assertTrue(mod.compare_store_and_list(index, SAMPLE_LIST.replace("sha384:aaa -", "sha384:aaa GH_TOKEN"))["ok"])
+
+    def test_a_withdrawn_tool_that_is_still_in_the_store_is_no_drift_and_is_said(self) -> None:
+        index = {"tools": [{"name": n, "version": v, "target": "wasm32-wasix", "digest": d} for n, v, d in
+                           (("awk", "20261106", "sha384:aaa"), ("wasix-nasm", "3.02", "sha384:bbb"), ("go", "1", "sha384:bad"))],
+                 "tables": {"artifacts": {"rows": [ARTIFACT]}}}
+        self.assertFalse(mod.compare_store_and_list(index, SAMPLE_LIST)["ok"])
+        rep = mod.compare_store_and_list(index, SAMPLE_LIST, withdrawn={"sha384:bad"})
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["withdrawn_in_store"], ["go 1 wasm32-wasix"])
+
     def test_allow_missing_release_rows_only_for_store_held(self) -> None:
         lst = SAMPLE_LIST + "tool azci 1 x86_64-unknown-linux-musl sha384:fff -\n"
         held = {

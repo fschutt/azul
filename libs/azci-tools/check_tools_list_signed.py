@@ -119,17 +119,37 @@ def parse_tools_list(text: str) -> tuple[str, dict[tuple[str, str, str], str], A
             serial = line.split(None, 1)[1].strip()
         elif line.startswith("tool "):
             parts = line.split()
-            if len(parts) < 5:
+            if len(parts) != 6:
                 raise ValueError(f"malformed tool line: {line!r}")
+            # a node takes the first line of a key: a second one would be checked here and never used there
+            if tuple(parts[1:4]) in tools:
+                raise ValueError(f"two lines for one tool: {line!r}")
             tools[(parts[1], parts[2], parts[3])] = parts[4]
         elif line.startswith("module "):
             parts = line.split()
             if len(parts) != 2 + len(ARTIFACT_KEY):
                 raise ValueError(f"malformed module line: {line!r}")
+            if tuple(parts[1:-1]) in modules:
+                raise ValueError(f"two lines for one module: {line!r}")
             modules[tuple(parts[1:-1])] = parts[-1]
     if not header_seen:
         raise ValueError("missing 'azlin-tools-list 1' header")
     return serial, tools, modules
+
+
+def tool_variables(text: str) -> dict[tuple[str, str, str], set[str]]:
+    """The names of the variables that azci fills from the secret store for a tool, the last word of its line ("-" for none)."""
+    lines = (line.split() for line in text.splitlines() if line.startswith("tool "))
+    return {tuple(w[1:4]): set() if w[5] == "-" else set(w[5].split(",")) for w in lines}
+
+
+def index_variables(data: dict[str, Any]) -> dict[tuple[str, str, str], set[str]]:
+    """The same from /v1/index.json; store-held.json does not have them."""
+    out = {}
+    for row in data.get("tools") or []:
+        env = row.get("env") or "[]"
+        out[(str(row["name"]), str(row["version"]), str(row["target"]))] = set(json.loads(env) if isinstance(env, str) else env)
+    return out
 
 
 def withdrawn_digests() -> set[str]:
@@ -143,6 +163,7 @@ def compare_store_and_list(
     index_tools, index_artifacts = parse_index_tools_and_artifacts(index_data)
     serial, list_tools, list_artifacts = parse_tools_list(list_text)
     # a withdrawn tool stays in the store and is off the list, or on it with the reason
+    kept = sorted(" ".join(k) for k, d in index_tools.items() if d in withdrawn)
     index_tools = {k: d for k, d in index_tools.items() if d not in withdrawn}
     list_tools = {k: d for k, d in list_tools.items() if not k[2].startswith(WITHDRAWN)}
 
@@ -171,7 +192,13 @@ def compare_store_and_list(
         for k in sorted(index_artifacts.keys() | list_artifacts.keys())
         if index_artifacts.get(k) != list_artifacts.get(k)
     ]
-    ok = not unsigned and not missing_from_store and not mismatched and not artifact_differences
+    listed, stored = tool_variables(list_text), index_variables(index_data)
+    variable_differences = [
+        {"name": k[0], "version": k[1], "target": k[2], "index": sorted(stored[k]), "list": sorted(listed[k])}
+        for k in sorted(listed.keys() & stored.keys())
+        if k in list_tools and listed[k] != stored[k]
+    ]
+    ok = not unsigned and not missing_from_store and not mismatched and not artifact_differences and not variable_differences
     return {
         "ok": ok,
         "serial": serial,
@@ -183,6 +210,8 @@ def compare_store_and_list(
         "signed_not_in_store": missing_from_store,
         "digest_mismatches": mismatched,
         "artifact_differences": artifact_differences,
+        "variable_differences": variable_differences,
+        "withdrawn_in_store": kept,
     }
 
 
@@ -219,6 +248,8 @@ def main(argv: list[str] | None = None) -> int:
             f"index={report['index_tools']} tools / {report['index_artifacts']} artifacts, "
             f"list={report['list_tools']} tools / {report['list_artifacts']} artifacts"
         )
+        if report["withdrawn_in_store"]:
+            print(f"withdrawn, no node takes them: {', '.join(report['withdrawn_in_store'])}")
         if report["uploaded_not_signed"]:
             print(f"UPLOADED BUT NOT SIGNED ({len(report['uploaded_not_signed'])}):")
             for row in report["uploaded_not_signed"]:
@@ -235,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ARTIFACTS THAT DIFFER ({len(report['artifact_differences'])}):")
             for row in report["artifact_differences"]:
                 print(f"  - {' '.join(row['key'])}: index={row['index_digest']} list={row['list_digest']}")
+        if report["variable_differences"]:
+            print(f"VARIABLES THAT DIFFER ({len(report['variable_differences'])}):")
+            for row in report["variable_differences"]:
+                print(f"  - {row['name']} {row['version']} {row['target']}: index={row['index']} list={row['list']}")
         if report["signature"] != "good":
             print(f"SIGNATURE: {report['signature']}")
         if report["ok"]:

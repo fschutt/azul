@@ -5,11 +5,12 @@
       Puts the objects of LIST (upload.py --dry-run --list, made from the built files) into STORE_HELD. Each tool gets "build": the job, its host, the
       commit it was built from, the sha256 of its ingest.json and the sha256 that ingest.json gives the file. A tool that INGEST_JSON does not name
       as passed is refused.
-  store_held.py prove LIST_TEXT [--previous LIST_TEXT] [--held STORE_HELD]
+  store_held.py prove LIST_TEXT [--previous LIST_TEXT] [--held STORE_HELD] [--key FILE]
       Refuses the text of a tools list that names a tool nobody can trace. A tool or module of the previous list with the same digest is good (the
-      newest file of tools-list/ by default). Any other needs a row in STORE_HELD with that digest, and a tool also needs its build. The index of the
-      store proves nothing here: it says what is there, not where it came from. A digest of tools-withdrawn.json is refused in every case, unless
-      its line is the one that says it is withdrawn.
+      newest file of tools-list/ by default; the release key has to have signed it, FILE.sig beside it). Any other needs a row in STORE_HELD with that
+      digest, and a tool also needs its build. The index of the store proves nothing here: it says what is there, not where it came from. The
+      variables of a tool, which azci fills with secrets, have to be the ones of tools.json. A digest of tools-withdrawn.json is refused in every
+      case, unless its line is the one that says it is withdrawn.
 Exit codes: 0 good, 1 refused, 2 usage or an unreadable file.
 """
 import argparse
@@ -22,6 +23,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_tools_list_signed as lists  # noqa: E402
+import release_check  # noqa: E402
 
 BUILD_KEYS = {"job", "host", "commit", "ingest_sha256", "file_sha256"}
 
@@ -59,12 +61,21 @@ def withdrawn_digests(file=HERE / "tools-withdrawn.json"):
     return {entry["digest"]: entry["reason"] for entry in json.loads(file.read_text())["withdrawn"]}
 
 
-def untraced(text, previous, held, denied=None):
-    """One line for each tool or module of the list text that neither the previous list nor a build in held accounts for."""
+def declared_variables(file=HERE / "tools.json"):
+    """{tool: the variables it may read} as this repository says it."""
+    return {t["name"]: set(t.get("env", [])) for t in json.loads(file.read_text())["tools"]}
+
+
+def untraced(text, previous, held, denied=None, declared=None):
+    """One line for each tool or module of the list text that neither the previous list nor a build in held accounts for, and for each tool that
+    asks for other variables than tools.json says (a tool that is no row there may ask for none)."""
     _, tools, modules = lists.parse_tools_list(text)
     _, old_tools, old_modules = lists.parse_tools_list(previous)
     rows = {tuple(o["key"]): o for o in held["objects"]}
     problems = []
+    for key, names in sorted(lists.tool_variables(text).items()):
+        if names != (declared or {}).get(key[0], set()) and not key[2].startswith(lists.WITHDRAWN):
+            problems.append(f"{' '.join(key)}: the list gives it the variables {sorted(names)}, tools.json says {sorted((declared or {}).get(key[0], set()))}")
     for key, digest in sorted(tools.items()):
         if digest in (denied or {}):
             if not key[2].startswith(lists.WITHDRAWN):
@@ -97,6 +108,7 @@ def main(argv=None):
     two.add_argument("text", type=pathlib.Path)
     two.add_argument("--previous", type=pathlib.Path, default=None)
     two.add_argument("--held", type=pathlib.Path, default=HERE / "store-held.json")
+    two.add_argument("--key", default=None, help="file with the release public key (default: the one of the live install script; its id is checked either way)")
     args = parser.parse_args(argv)
     try:
         held = json.loads(args.held.read_text())
@@ -106,7 +118,11 @@ def main(argv=None):
             print(f"{args.held}: {len(now['objects'])} objects, {len(now['objects']) - len(held['objects'])} new")
             return 0
         previous = args.previous or lists.latest_local_list(HERE / "tools-list")
-        problems = untraced(args.text.read_text(), previous.read_text(), held, withdrawn_digests())
+        release_check.verify(release_check.release_key(args.key), previous.read_bytes(), pathlib.Path(f"{previous}.sig").read_bytes())
+        problems = untraced(args.text.read_text(), previous.read_text(), held, withdrawn_digests(), declared_variables())
+    except release_check.Refused as why:
+        print(f"store_held: {previous} is not the last signed list: {why}", file=sys.stderr)
+        return 1
     except (OSError, ValueError, KeyError, TypeError) as why:
         print(f"store_held: {type(why).__name__}: {why}", file=sys.stderr)
         return 1 if args.verb == "add" and isinstance(why, ValueError) and not isinstance(why, json.JSONDecodeError) else 2

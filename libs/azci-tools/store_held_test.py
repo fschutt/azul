@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Unit tests for store_held.py."""
 
+import contextlib
+import io
 import json
+import pathlib
+import tempfile
 import unittest
+from unittest import mock
 
 import store_held as mod
 
@@ -40,6 +45,45 @@ class StoreHeldTest(unittest.TestCase):
         said = OLD + "tool dash 2 withdrawn/wasm32-wasix/failing-tests-pass sha384:bbb -\n"
         self.assertEqual(mod.untraced(said, OLD, {"objects": []}, denied), [])
         self.assertIn("sha384:eafddf55", " ".join(mod.withdrawn_digests()))
+
+    def test_a_tool_may_ask_for_the_variables_of_tools_json_only(self):
+        asks = OLD.replace("sha384:aaa -", "sha384:aaa AWK_TOKEN,GH_TOKEN")
+        self.assertIn("AWK_TOKEN", mod.untraced(asks, asks, {"objects": []})[0])
+        self.assertIn("GH_TOKEN", mod.untraced(asks, asks, {"objects": []}, None, {"awk": {"AWK_TOKEN"}})[0])
+        self.assertEqual(mod.untraced(asks, asks, {"objects": []}, None, {"awk": {"AWK_TOKEN", "GH_TOKEN"}}), [])
+        self.assertEqual(mod.declared_variables()["cargo"], {"CARGO_REGISTRY_TOKEN"})
+
+    def test_a_second_line_for_one_tool_or_module_is_an_error(self):
+        for again in ("tool awk 1 wasm32-wasix sha384:eee -\n", "module a b c d e f g sha384:1\nmodule a b c d e f g sha384:2\n"):
+            with self.assertRaises(ValueError):
+                mod.untraced(OLD + again, OLD, {"objects": []})
+
+    def test_every_tool_that_is_new_since_19_december_has_its_build(self):
+        lists = sorted((mod.HERE / "tools-list").glob("tools-list-??????????"))
+        held = json.loads((mod.HERE / "store-held.json").read_text())
+        first = lists[0].read_text()
+        self.assertEqual(lists[0].name, "tools-list-2026121901")
+        for file in lists[1:]:
+            text = file.read_text()
+            gone = {"go 1.25.8", "wasix-bash 1.0.25"}  # withdrawn after the list that still names them
+            left = [p for p in mod.untraced(text, first, held, mod.withdrawn_digests(), mod.declared_variables()) if not any(p.startswith(g) for g in gone)]
+            self.assertEqual(left, [], file.name)
+
+    def test_only_a_signed_list_counts_as_the_previous_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            text, previous = pathlib.Path(folder) / "new", pathlib.Path(folder) / "old"
+            text.write_text(HEAD)
+            previous.write_text(HEAD)
+            pathlib.Path(f"{previous}.sig").write_text("s")
+            def prove(verify):
+                with mock.patch.object(mod.release_check, "release_key", return_value="ab"), mock.patch.object(mod.release_check, "verify", verify), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    return mod.main(["prove", str(text), "--previous", str(previous)])
+            self.assertEqual(prove(lambda *a: None), 0)
+            def refuse(*a):
+                raise mod.release_check.Refused("no")
+            self.assertEqual(prove(refuse), 1)
+            pathlib.Path(f"{previous}.sig").unlink()
+            self.assertEqual(prove(lambda *a: None), 2)
 
     def test_a_signed_tool_whose_digest_changed_needs_a_build_too(self):
         self.assertEqual(len(mod.untraced(OLD.replace("aaa", "eee"), OLD, {"objects": []})), 1)

@@ -19,7 +19,7 @@ use crate::{
     node::Node,
     replicate::{self, Setup},
     secrets::Wanted,
-    tools_list,
+    tools_list::{self, Guard},
 };
 
 /// A file sent to a node that is larger than this is refused.
