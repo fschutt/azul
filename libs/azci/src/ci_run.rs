@@ -603,7 +603,8 @@ pub fn drive_patient(
                 break;
             }
             let (mut free, mut shut) = (Vec::new(), Vec::new());
-            for &k in able.iter().filter(|k| used[**k] < nodes[**k].slots) {
+            let with_room: Vec<usize> = able.iter().copied().filter(|k| used[*k] < nodes[*k].slots).collect();
+            for k in with_room {
                 if resting[k].as_ref().is_some_and(|(until, _)| Instant::now() >= *until) {
                     resting[k] = None;
                 }
