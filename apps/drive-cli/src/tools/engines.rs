@@ -144,6 +144,14 @@ pub fn only_rows_break_rules(said: &str) -> bool {
             .all(|line| line.contains(" value in ") || line.starts_with("CHECK constraint failed in "))
 }
 
+/// Whether sqlite3's `error` about a "malformed database schema" is that it does not know the words of the
+/// schema: the program of the database has a newer SQLite (a STRICT table). The file is whole, and this
+/// sqlite3 cannot say so. A wrong root page or an index without its table is damage.
+#[must_use]
+pub fn schema_is_newer(error: &str) -> bool {
+    error.contains("malformed database schema") && ["syntax error", "unknown table option"].iter().any(|why| error.contains(why))
+}
+
 /// Whether `arg` is the short flag that carries a password for the tool of `engine`: `-pSECRET` of
 /// mysqldump, `-p SECRET` of mongodump, `-a SECRET` of redis-cli (`-P` and pg_dump's `-p` are ports).
 fn short_password(engine: &str, arg: &str) -> bool {

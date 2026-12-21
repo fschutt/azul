@@ -348,7 +348,8 @@ fn check_written(cx: &mut Ctx<'_, '_>, spec: &ProcSpec) -> Result<Option<String>
         }
         return Ok((answer != "ok").then(|| short(&answer)));
     }
-    if ["malformed", "not a database"].iter().any(|word| error.contains(word)) {
+    let damaged = ["malformed", "not a database"].iter().any(|word| captured.exit.stderr_tail.contains(word));
+    if damaged && !engines::schema_is_newer(&captured.exit.stderr_tail) {
         return Ok(Some(error));
     }
     let why = if error.is_empty() { captured.exit.describe() } else { error };
