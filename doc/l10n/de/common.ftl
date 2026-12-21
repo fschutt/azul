@@ -21,7 +21,6 @@ pages-hero-alt = Ein Entwickler schickt eine Website an einen sicheren Speicher.
 
 story-title = Mehr von { -azlin }
 story-more = Mehr erfahren
-story-workspace-line = Mail, Dokumente, Anrufe, Dateien und Kalender für Ihr Team – als schnelle native Apps für Desktop und Handy.
 story-ui-line = Native Apps für Desktop, Handy und Web aus einer Codebasis – in der Sprache, die Sie schon nutzen.
 story-storage-line = Machen Sie aus Ihren eigenen Servern verschlüsselten Speicher für Ihr Team oder Ihre Kunden.
 story-sdk-line = Verschlüsseltes Backup und Dateiabgleich zwischen Geräten für Ihre App – mit einer einzigen C-Bibliothek.

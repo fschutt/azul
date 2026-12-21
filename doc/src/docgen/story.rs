@@ -2,8 +2,9 @@
 //!
 //! A card has the order of every block of the site: the name of the product as a heading that is no link, one line in the italic of
 //! the site that says what the product does for the reader, and a button to the overview of the product. The products and their
-//! order are the ones of the site map. The line of a product is the key `story-<product>-line` in `doc/l10n/en/common.ftl`, and a
-//! product with no public page has no card.
+//! order are the ones of the site map. The line of a product is the key `story-<product>-line` in `doc/l10n/en/common.ftl`. A product
+//! with no public page has no card, and so has the product of the front page itself: it has no line, because the page that
+//! shows the cards is its own.
 //!
 //! Only the front page of the site (the overview of the first product) has the cards: at its end, above the footer, at the marker
 //! [`MARKER`] of its template. No other page has them.
@@ -20,11 +21,19 @@ pub fn line_key(product: &str) -> String {
     format!("story-{product}-line")
 }
 
-/// The section with a card for every public product but `current`. An empty string when there is no other product.
+/// Whether a product has a line, and so a card on the front page of another product.
+pub fn has_line(product: &str) -> bool {
+    l10n::catalog::lookup_english(&line_key(product)).is_some()
+}
+
+/// The section with a card for every public product but `current` that has a line. An empty string when there is none.
 pub fn section_html(map: &SiteMap, current: &str) -> String {
     let mut cards = String::new();
     for product in map.products.iter().filter(|p| p.id != current) {
         let Some(home) = product.home() else { continue };
+        if !has_line(&product.id) {
+            continue;
+        }
         cards.push_str(&format!(
             "<article class=\"feature-card story-card\" data-story=\"{id}\">\n\
              <h3>{name}</h3>\n\
