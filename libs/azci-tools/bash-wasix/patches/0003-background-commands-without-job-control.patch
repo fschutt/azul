@@ -17,23 +17,26 @@
  
  /* Return values from find_status_by_pid */
  #define PROC_BAD	 -1
-@@ -155,9 +158,30 @@
+@@ -158,8 +161,33 @@
  static void pl_wait PARAMS((struct pipeline *));
  static int pl_finish PARAMS((struct pipeline *, int));
  static int pl_result PARAMS((struct pipeline *, int));
 +static struct pipeline *pl_in_background PARAMS((pid_t));
  static void pl_settle PARAMS((struct pipeline *));
  static struct pipeline *pl_ending_with PARAMS((pid_t));
- 
++
 +/* The commands in the background that nobody waited for yet, the newest first,
 +   for `jobs', `disown', `wait -n' and the words %1, %+ and so on. */
 +struct bgjob {
 +  int number;
 +  pid_t first, last;	/* of the pipeline: one process is both */
 +  char *command;
++  int inherited;	/* of the parent shell: for `jobs' in $(...) only */
 +  int wanted;		/* `wait -n' was given this one */
 +  struct bgjob *next;
 +};
++
++extern int startup_state;
 +
 +static struct bgjob *bg_jobs = (struct bgjob *)NULL;
 +static char *bg_command = (char *)NULL;		/* the one that is being started */
@@ -42,13 +45,13 @@
 +static void bg_add PARAMS((pid_t, pid_t));
 +static void bg_drop PARAMS((struct bgjob *));
 +static void bg_forget PARAMS((pid_t));
++static void bg_drop_ended PARAMS((pid_t));
 +static void bg_notified PARAMS((void));
 +static int bg_running PARAMS((struct bgjob *));
-+
+ 
  static void alloc_pid_list PARAMS((void));
  static int find_proc_slot PARAMS((pid_t));
- static int find_index_by_pid PARAMS((pid_t));
-@@ -267,13 +291,14 @@
+@@ -270,13 +298,14 @@
  }
  
  /* When every process of a pipeline in the background has ended, PID_LIST gets
@@ -65,7 +68,7 @@
  
    if (pl->async == 0 || pl->stopped == 0 || pl->done)
      return;
-@@ -281,9 +306,29 @@
+@@ -284,9 +313,29 @@
      if (pl->procs[i].running)
        return;
    pl->done = 1;
@@ -98,7 +101,7 @@
  }
  
  /* The completed pipeline whose last process is PID. */
-@@ -314,7 +359,7 @@
+@@ -317,7 +366,7 @@
      while (pl->procs[i].running)
        {
  	waiting_for_child = 1;
@@ -107,7 +110,7 @@
  	waiting_for_child = 0;
  	CHECK_TERMSIG;
  	if (pl->async)
-@@ -716,13 +761,20 @@
+@@ -719,13 +768,20 @@
  reap_zombie_children ()
  {
  #  if defined (WNOHANG)
@@ -132,12 +135,13 @@
  #  endif /* WNOHANG */
    CHECK_TERMSIG;
    CHECK_WAIT_INTR;
-@@ -765,14 +817,16 @@
+@@ -768,14 +824,17 @@
  )
  {
    pid_t pid;
 -  int async_p, forksleep;
 +  int async_p, forksleep, i;
++  struct bgjob *j;
    sigset_t set, oset;
  
 +  async_p = (flags & FORK_ASYNC);
@@ -152,17 +156,19 @@
    start_pipeline ();
  
  #if defined (BUFFERED_INPUT)
-@@ -852,6 +906,9 @@
+@@ -855,6 +914,11 @@
        /* The pipelines are the parent's. */
        pl_current = pl_list = (struct pipeline *)NULL;
        making_async_pipeline = 0;
 +      /* The processes too.  Their list stays, `jobs' shows it. */
 +      for (i = 0; i < pid_list_size; i++)
 +	pid_list[i].flags |= PROC_INHERITED;
++      for (j = bg_jobs; j; j = j->next)
++	j->inherited = 1;
      }
    else
      {
-@@ -937,9 +994,9 @@
+@@ -943,9 +1007,9 @@
    int pstatus;
    struct pipeline *pl;
  
@@ -175,7 +181,16 @@
      {
        siginterrupt (SIGINT, 1);
        pl_wait (pl);
-@@ -959,6 +1016,7 @@
+@@ -954,6 +1018,8 @@
+     }
+ 
+   pstatus = find_status_by_pid (pid);
++  if (pstatus != PROC_BAD && (pid_list[find_index_by_pid (pid)].flags & PROC_INHERITED))
++    pstatus = PROC_BAD;
+ 
+   if (pstatus == PROC_BAD)
+     {
+@@ -965,6 +1031,7 @@
      {
        if (pstatus > 128)
  	last_command_exit_signal = find_termsig_by_pid (pid);
@@ -183,7 +198,7 @@
        return (pstatus);
      }
  
-@@ -967,9 +1025,11 @@
+@@ -973,9 +1040,11 @@
      {
        CHECK_TERMSIG;
        CHECK_WAIT_INTR;
@@ -196,7 +211,7 @@
  	    {
  	      siginterrupt (SIGINT, 0);
  	      sys_error ("wait");
-@@ -984,6 +1044,7 @@
+@@ -990,6 +1059,7 @@
      {
        set_pid_status (got_pid, status);
        set_pid_flags (got_pid, PROC_NOTIFIED);
@@ -204,16 +219,16 @@
      }
  
    siginterrupt (SIGINT, 0);
-@@ -1005,7 +1066,7 @@
-   while (find_status_by_pid (pid) == PROC_STILL_ALIVE)
-     {
-       waiting_for_child = 1;
--      got_pid = WAITPID (-1, &status, 0);
-+      got_pid = WAITPID (pid, &status, 0);
-       waiting_for_child = 0;
-       CHECK_TERMSIG;
-       if (got_pid > 0)
-@@ -1024,6 +1085,7 @@
+@@ -1024,7 +1094,7 @@
+ 
+   reap_zombie_children ();
+   for (i = 0; i < pid_list_size; i++)
+-    if (pid_list[i].pid != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_ASYNC)) == (PROC_RUNNING|PROC_ASYNC))
++    if (pid_list[i].pid != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_ASYNC|PROC_INHERITED)) == (PROC_RUNNING|PROC_ASYNC))
+       return (1);
+   return (0);
+ }
+@@ -1055,6 +1125,7 @@
  {
    pid_t got_pid;
    WAIT status;
@@ -221,7 +236,7 @@
  
    /* If we aren't using job control, we let the kernel take care of the
       bookkeeping for us.  wait () will return -1 and set errno to ECHILD
-@@ -1032,27 +1094,27 @@
+@@ -1063,27 +1134,27 @@
  
    siginterrupt (SIGINT, 1);
  
@@ -270,15 +285,26 @@
  
    siginterrupt (SIGINT, 0);
    QUIT;
-@@ -1060,6 +1122,7 @@
+@@ -1091,6 +1162,7 @@
  
    mark_dead_jobs_as_notified (1);
    cleanup_dead_jobs ();
-+  bg_notified ();
++  bg_drop_ended (NO_PID);
  }
  
  void
-@@ -1178,24 +1241,20 @@
+@@ -1188,7 +1260,9 @@
+       pl_wait (pl);
+       if (pstatus == PROC_BAD)
+ 	pstatus = pl->procs[pl->nprocs - 1].status;
+-      return (pl_finish (pl, pstatus));
++      pstatus = pl_finish (pl, pstatus);
++      bg_notified ();
++      return (pstatus);
+     }
+ 
+   if (pstatus == PROC_BAD)
+@@ -1209,24 +1283,20 @@
  
    waiting_for_child = 1;  
    CHECK_WAIT_INTR;
@@ -310,33 +336,45 @@
        waiting_for_child = 1;
      }
    waiting_for_child = 0;
-@@ -1271,6 +1330,7 @@
+@@ -1301,7 +1371,10 @@
+     get_new_window_size (0, (int *)0, (int *)0);
  
    if (pl)
-     return_val = pl_finish (pl, return_val);
-+  bg_notified ();
+-    return_val = pl_finish (pl, return_val);
++    {
++      return_val = pl_finish (pl, return_val);
++      bg_notified ();
++    }
  
    return (return_val);
  }
-@@ -1284,17 +1344,471 @@
+@@ -1315,17 +1388,502 @@
       int group
  )
  {
 -  int result;
 +  int result, i;
++  pid_t got_pid;
++  WAIT status;
  
    if (pid < -1)
      {
        pid = -pid;
        group = 1;
      }
-+  /* A child that has ended is gone for a shell that hears of it at once
-+     (SIGCHLD); for the engine it is there until somebody waits for it. */
-+  if (group == 0 && pid > 0)
++  /* A process that has ended is there for the engine until its parent waits
++     for it, and kill () says 0.  Another shell hears of it at once (SIGCHLD).
++     Here waitpid () answers for every process, also for one of another. */
++  if (group == 0 && pid > 0 && pid != getpid ())
 +    {
-+      reap_zombie_children ();
-+      i = find_index_by_pid (pid);
-+      if (i != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_INHERITED)) == 0)
++      got_pid = waitpid (pid, (int *)&status, WNOHANG);
++      if (got_pid == pid)
++	{
++	  i = find_index_by_pid (pid);
++	  if (i != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_INHERITED)) == PROC_RUNNING)
++	    set_pid_status (pid, status);
++	}
++      if (got_pid == pid || (got_pid < 0 && errno == ECHILD))
 +	{
 +	  errno = ESRCH;
 +	  return (-1);
@@ -380,14 +418,20 @@
 +     pid_t last
 +)
 +{
-+  struct bgjob *j;
++  struct bgjob *j, *next;
 +
++  for (j = bg_jobs; j; j = next)
++    {
++      next = j->next;
++      if (j->inherited)
++	bg_drop (j);
++    }
 +  j = (struct bgjob *)xmalloc (sizeof (struct bgjob));
 +  j->number = bg_jobs ? bg_jobs->number + 1 : 1;
 +  j->first = first;
 +  j->last = last;
 +  j->command = bg_command ? bg_command : savestring ("");
-+  j->wanted = 0;
++  j->wanted = j->inherited = 0;
 +  j->next = bg_jobs;
 +  bg_jobs = j;
 +  bg_command = (char *)NULL;
@@ -418,7 +462,7 @@
 +  struct bgjob *j;
 +
 +  for (j = bg_jobs; j; j = j->next)
-+    if (j->first == pid || j->last == pid)
++    if (j->inherited == 0 && (j->first == pid || j->last == pid))
 +      return (j);
 +  return ((struct bgjob *)NULL);
 +}
@@ -443,19 +487,31 @@
 +  return (pl_in_background (job->last) || find_status_by_pid (job->last) == PROC_STILL_ALIVE);
 +}
 +
-+/* A command in the foreground ended: a shell with job control now takes the
-+   jobs that are over from its table. */
++/* The jobs that are over leave the list, but not the one that ends with
++   KEEP. */
 +static void
-+bg_notified ()
++bg_drop_ended (
++     pid_t keep
++)
 +{
 +  struct bgjob *j, *next;
 +
 +  for (j = bg_jobs; j; j = next)
 +    {
 +      next = j->next;
-+      if (bg_running (j) == 0)
++      if (j->inherited == 0 && (keep == NO_PID || j->last != keep) && bg_running (j) == 0)
 +	bg_drop (j);
 +    }
++}
++
++/* A command in the foreground ended.  A shell with job control takes the jobs
++   that are over from its table now, when it runs the text of -c; in a script
++   they stay until somebody waits for them (jobs.c, notify_of_job_status). */
++static void
++bg_notified ()
++{
++  if (startup_state != 0)
++    bg_drop_ended (last_asynchronous_pid);
 +}
 +
 +/* The job of the word WORD: %N, %% and %+ (the newest), %- (the one before),
@@ -468,6 +524,8 @@
 +  struct bgjob *j;
 +  intmax_t n;
 +
++  if (bg_jobs && bg_jobs->inherited)
++    return ((struct bgjob *)NULL);
 +  if (*word != '%')
 +    return ((legal_number (word, &n) && n == (pid_t)n) ? bg_with ((pid_t)n) : (struct bgjob *)NULL);
 +  word++;
@@ -550,7 +608,7 @@
 +  useconds_t pause = 1000;
 +
 +  for (j = bg_jobs; j; j = j->next)
-+    j->wanted = (list == 0);
++    j->wanted = (list == 0 && j->inherited == 0);
 +  for (l = list; l; l = l->next)
 +    if (j = bg_find (l->word->word))
 +      j->wanted = 1;
@@ -640,10 +698,13 @@
 +  result = EXECUTION_SUCCESS;
 +  reap_zombie_children ();
 +
++  /* $(jobs -p) and `jobs | wc -l' ask for the jobs of the shell; a ( ... ) has
++     its own. */
 +  for (j = bg_jobs, n = 0; j; j = j->next)
-+    n++;
++    if (j->inherited == 0 || (subshell_environment & (SUBSHELL_PAREN|SUBSHELL_ASYNC)) == 0)
++      n++;
 +  all = (struct bgjob **)xmalloc ((n + 1) * sizeof (struct bgjob *));
-+  for (j = bg_jobs, i = n; j; j = j->next)
++  for (j = bg_jobs, i = n; j && i > 0; j = j->next)
 +    all[--i] = j;	/* the oldest first */
 +
 +  do
@@ -691,8 +752,8 @@
 +
 +  free (all);
 +  /* What was shown as ended is not shown again. */
-+  if (pids == 0 && none == 0 && only == 0)
-+    bg_notified ();
++  if (pids == 0 && none == 0 && running == 0 && only == 0)
++    bg_drop_ended (NO_PID);
 +  return (sh_chkwrite (result));
 +}
 +
@@ -758,14 +819,14 @@
 +      for (j = bg_jobs; j; j = next)
 +	{
 +	  next = j->next;
-+	  if (keep == 0 && (running == 0 || bg_running (j)))
++	  if (keep == 0 && j->inherited == 0 && (running == 0 || bg_running (j)))
 +	    bg_disown (j);
 +	}
 +      return (result);
 +    }
 +  if (list == 0)
 +    {
-+      if (bg_jobs == 0)
++      if (bg_jobs == 0 || bg_jobs->inherited)
 +	{
 +	  bg_bad ("current");
 +	  return (EXECUTION_FAILURE);
@@ -791,7 +852,7 @@
  static TTYSTRUCT shell_tty_info;
  static int got_tty_state;
  
-@@ -1363,6 +1877,7 @@
+@@ -1394,6 +1952,7 @@
        if (making_async_pipeline == 0)
  	pl_dispose (pl_current);	/* PID_LIST says everything about it */
        making_async_pipeline = 0;

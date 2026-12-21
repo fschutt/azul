@@ -268,25 +268,25 @@
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0002-process-substitution-through-a-file.patch",
-          "sha384": "a51a51296af39a416fd5a822ff9f4660073eb4a4a6b1da5606db551d923ed641668965d2ab78ad8a070be90989be4c5d",
+          "sha384": "1b837d3584ad3736db68a7853bc5d9f339ad29da3994cd2792ae9d29edd42eb702660764c841f8326da0f29916f9eaae",
           "upstream": null,
           "why": "The guest has no /dev/fd, so <(cmd) named a file that is not there, and a script without set -e went on and ended with 0. The patch runs cmd to its end and hands over its output as a file in TMPDIR, up to 256 MiB. >(cmd) cannot work that way: the shell refuses the line when it reads it and ends with 2."
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0003-background-commands-without-job-control.patch",
-          "sha384": "625a772098de6d52a3374c1b5da006ef409ad9bb193d22a816fe10dac9057e38c3b2c60c5d9ac7247d68c54f9bc6ff12",
+          "sha384": "4fbf834f328c8d38a8e455300bf204a0a3f55c57f8c56dceccbf52e0f5e0db8555dbfc4316deebf7c88843794341bd14",
           "upstream": null,
           "why": "Three things let a script pass or hang. jobs, disown, wait -n and %1 were not there, so a loop over $(jobs -p) checked nothing. set -m was an error that took -e with it (set -em). And the shell asked for any ended child after each command; the engine blocks on that question, so a command after `server &` never ended and `for ... do cmd & done` ran one after the other. The patch keeps a list of the background commands and asks for each child by its pid."
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0004-a-descriptor-the-engine-keeps-ends-the-script.patch",
-          "sha384": "7fd585ae1fbb8985d49bc9873e1e1699e88cec9f45bfdf6a6a29a01426cc8c8b429b13dcd7d0022cd5d7ba0ef367808a",
+          "sha384": "ecd10691c731cddfa2c135f46e014df1919c33a306de71509ef4264f07306049f073dbd45c9e65d80d4aadba4df9d7df",
           "upstream": null,
           "why": "The engine refuses dup2 onto the descriptors 3 to 5 (fschutt/wasmer#13). `exec 3< file` was an error the script went on after, and the loop that reads from 3 was skipped. The script ends with an error instead."
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0005-bytes-that-keep-a-return-point-alive.patch",
-          "sha384": "8dbb6746562ea849c061ae4da4a0ccc90c31ddd47d2949930cca0e94f5cddf8ee16e0eaef3756aed8de041e996cc6cc4",
+          "sha384": "374793d9f69ee3f692da019de1060337cc994f4842d5a9c0b01140c2741b6d02ac1e18503c429eba73d5788ceee37127",
           "upstream": null,
           "why": "The engine drops a stored setjmp point when every byte of a short part of the stack has changed (thread.rs add_snapshot). The frames of the main loop and of parse_and_execute were 16 and 32 bytes, so a `return` or an `exit` in some scripts ended the shell with 79. The patch puts 64 zero bytes into the frame of each function that calls setjmp."
         }

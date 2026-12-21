@@ -1,37 +1,84 @@
 --- a/nojobs.c
 +++ b/nojobs.c
-@@ -991,6 +991,28 @@
-   CHECK_WAIT_INTR;
- 
-   return (got_pid > 0 ? process_exit_status (status) : -1);
-+}
+@@ -148,6 +148,9 @@
+ /* Non-zero while execute_pipeline () starts a pipeline in the background.
+    Other children in the background (a process substitution) stand alone. */
+ int making_async_pipeline = 0;
 +
-+/* Wait until PID has ended, and keep its status for the `wait' builtin. */
-+void
-+wait_for_procsub (
++/* How many children were started in the background. */
++int async_children = 0;
+ 
+ static void pl_dispose PARAMS((struct pipeline *));
+ static void pl_add PARAMS((pid_t));
+@@ -860,7 +863,10 @@
+       last_made_pid = pid;
+ 
+       if (async_p)
+-	last_asynchronous_pid = pid;
++	{
++	  last_asynchronous_pid = pid;
++	  async_children++;
++	}
+ 
+       add_pid (pid, async_p);
+       if (async_p == 0 || making_async_pipeline)
+@@ -993,6 +999,53 @@
+   return (got_pid > 0 ? process_exit_status (status) : -1);
+ }
+ 
++/* Whether PID, a child of this shell, has ended.  Does not wait; keeps the
++   status for the `wait' builtin. */
++int
++procsub_ended (
 +     pid_t pid
 +)
 +{
 +  pid_t got_pid;
 +  WAIT status;
 +
-+  while (find_status_by_pid (pid) == PROC_STILL_ALIVE)
++  got_pid = waitpid (pid, (int *)&status, WNOHANG);
++  CHECK_TERMSIG;
++  if (got_pid == pid)
++    set_pid_status (pid, status);
++  return (got_pid == pid || (got_pid < 0 && errno != EINTR));
++}
++
++/* Whether a child in the background runs. */
++int
++background_runs ()
++{
++  int i;
++
++  reap_zombie_children ();
++  for (i = 0; i < pid_list_size; i++)
++    if (pid_list[i].pid != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_ASYNC)) == (PROC_RUNNING|PROC_ASYNC))
++      return (1);
++  return (0);
++}
++
++/* The engine cannot do what the script asks for, and no other system fails
++   here, so no script looks at the error.  It ends, from a subshell too: one
++   that went on could pass without having done its work. */
++void
++end_script ()
++{
++  last_command_exit_value = EX_USAGE;
++  if (getpid () != dollar_dollar_pid)
 +    {
-+      waiting_for_child = 1;
-+      got_pid = WAITPID (-1, &status, 0);
-+      waiting_for_child = 0;
-+      CHECK_TERMSIG;
-+      if (got_pid > 0)
-+	set_pid_status (got_pid, status);
-+      else if (got_pid < 0 && errno != EINTR)
-+	break;
++      fflush (stdout);
++      fflush (stderr);
++      kill (dollar_dollar_pid, SIGKILL);
++      exit (EX_USAGE);
 +    }
- }
- 
++  jump_to_top_level (FORCE_EOF);
++}
++
  /* Wait for all of the shell's children to exit.  Called by the `wait'
+    builtin. */
+ void
 --- a/subst.c
 +++ b/subst.c
-@@ -5855,8 +5855,105 @@
+@@ -5855,8 +5855,139 @@
  
    dev_fd_list[fd] = 1;		/* marker; updated later */
    nfds++;
@@ -44,9 +91,11 @@
 +  char *name;
 +  int fd;
 +  pid_t owner;		/* a subshell leaves the files of its parent alone */
++  int started;		/* ASYNC_CHILDREN when it was made */
 +  struct ps_file *next;
 +};
 +static struct ps_file *ps_files = (struct ps_file *)NULL;
++extern int async_children;
 +
 +static void
 +ps_add (
@@ -60,59 +109,94 @@
 +  f->name = savestring (name);
 +  f->fd = fd;
 +  f->owner = getpid ();
++  f->started = async_children;
 +  f->next = ps_files;
 +  ps_files = f;
 +}
 +
-+/* The script ends with 2: without the file it would go on with nothing. */
-+static void
-+ps_give_up ()
-+{
-+  last_command_exit_value = EX_USAGE;
-+  exp_jump_to_top_level (FORCE_EOF);
-+}
-+
-+/* The output of the command goes into the file.  The files of the guest are
++/* The output of the command is written to FILE.  This waits for the command
++   PID, not for a server that it leaves behind.  The files of the guest are
 +   memory of the machine, so an output without end has to stop somewhere. */
 +#define PS_LARGEST (256 * 1024 * 1024)
 +
 +static void
-+ps_copy (
-+     int from,
-+     int to
++ps_wait (
++     pid_t pid,
++     int file
 +)
 +{
-+  char *buffer;
-+  ssize_t n;
-+  size_t total;
++  extern int procsub_ended PARAMS((pid_t));
++  extern void end_script PARAMS((void));
++  struct stat st;
++  useconds_t pause;
++  int ended;
 +
-+  buffer = (char *)xmalloc (65536);
-+  total = 0;
-+  while ((n = zread (from, buffer, 65536)) > 0)
++  pause = 50;
++  do
 +    {
-+      total += n;
-+      if (total > PS_LARGEST)
++      ended = procsub_ended (pid);
++      if (fstat (file, &st) == 0 && st.st_size > PS_LARGEST)
 +	{
 +	  report_error (_("the output of <(...) is larger than 256 MiB: use a pipeline"));
-+	  break;
++	  kill (pid, SIGKILL);
++	  end_script ();
 +	}
-+      if (zwrite (to, buffer, n) != n)
++      if (ended == 0)
 +	{
-+	  sys_error ("%s", _("cannot write the output of <(...)"));
-+	  total = PS_LARGEST + 1;
-+	  break;
++	  usleep (pause);
++	  if (pause < 5000)
++	    pause *= 2;
 +	}
 +    }
-+  free (buffer);
-+  if (n < 0)
-+    sys_error ("%s", _("cannot read the output of <(...)"));
-+  if (n < 0 || total > PS_LARGEST)
-+    {
-+      close (from);
-+      ps_give_up ();
-+    }
++  while (ended == 0);
  }
  
++/* The files of <(...) that a command in the background may still open: they
++   go when such a file is dropped and nothing runs any more, and the oldest
++   above a number. */
++#define PS_KEPT 64
++static struct ps_file *ps_kept = (struct ps_file *)NULL;
++
++static void
++ps_unlink (
++     struct ps_file *f
++)
++{
++  if (f->owner == getpid ())
++    unlink (f->name);
++  free (f->name);
++  free (f);
++}
++
++static void
++ps_keep (
++     struct ps_file *f
++)
++{
++  extern int background_runs PARAMS((void));
++  struct ps_file **p, *g;
++  int n;
++
++  if (f->started != async_children && background_runs ())
++    {
++      f->next = ps_kept;
++      ps_kept = f;
++      n = PS_KEPT;
++    }
++  else
++    {
++      ps_unlink (f);
++      n = (ps_kept == 0 || background_runs ()) ? PS_KEPT : 0;
++    }
++  for (p = &ps_kept; *p && n > 0; p = &(*p)->next)
++    n--;
++  while (g = *p)
++    {
++      *p = g->next;
++      ps_unlink (g);
++    }
++}
++
 +static void
 +ps_remove (
 +     int fd
@@ -125,10 +209,7 @@
 +      {
 +	f = *p;
 +	*p = f->next;
-+	if (f->owner == getpid ())
-+	  unlink (f->name);
-+	free (f->name);
-+	free (f);
++	ps_keep (f);
 +	return;
 +      }
 +}
@@ -137,7 +218,7 @@
  int
  fifos_pending ()
  {
-@@ -5877,6 +5974,9 @@
+@@ -5877,6 +6008,9 @@
    if (dev_fd_list[fd])
      {
        close (fd);
@@ -147,16 +228,14 @@
        dev_fd_list[fd] = 0;
        nfds--;
      }
-@@ -6060,17 +6160,40 @@
- #endif /* HAVE_DEV_FD */
+@@ -6061,18 +6195,39 @@
  #if defined (JOB_CONTROL)
    pid_t old_pipeline_pgrp;
-+#endif
-+#if defined (__wasm__)
-+  extern void wait_for_procsub PARAMS((pid_t));
-+  char *filename;
-+  int file;
  #endif
++#if defined (__wasm__)
++  extern void end_script PARAMS((void));
++  char *filename;
++#endif
  
    if (!string || !*string || wordexp_only)
      return ((char *)NULL);
@@ -164,31 +243,32 @@
 +#if defined (__wasm__)
 +  /* The guest has no /dev/fd.  The command of <(...) runs to its end and its
 +     output is a file.  The command of >(...) would have to run beside the one
-+     that writes: the script ends here, because going on without it lets a
-+     script pass that did not do its work. */
++     that writes, which is refused when the line is read (parse.y). */
 +  filename = (char *)NULL;
-+  file = -1;
++  fildes[0] = fildes[1] = -1;
 +  if (open_for_read_in_child)
 +    report_error (_("process substitution >(...) is not supported here: use a pipeline or a file"));
-+  else if ((file = sh_mktmpfd ("bash-ps", MT_USERANDOM|MT_USETMPDIR, &filename)) < 0)
++  else if ((fildes[1] = sh_mktmpfd ("bash-ps", MT_USERANDOM|MT_USETMPDIR, &filename)) < 0 ||
++	   (fildes[0] = open (filename, O_RDONLY)) < 0)
 +    sys_error ("%s", _("cannot make a file for process substitution"));
-+  if (file < 0)
-+    ps_give_up ();
++  if (fildes[0] < 0)
++    end_script ();
 +#endif
 +
  #if !defined (HAVE_DEV_FD)
    pathname = make_named_pipe ();
  #else /* HAVE_DEV_FD */
++#if !defined (__wasm__)
    if (pipe (fildes) < 0)
      {
        sys_error ("%s", _("cannot make pipe for process substitution"));
-+#if defined (__wasm__)
-+      ps_give_up ();
-+#endif
        return ((char *)NULL);
      }
++#endif
    /* If OPEN_FOR_READ_IN_CHILD == 1, we want to use the write end of
-@@ -6082,6 +6205,11 @@
+      the pipe in the parent, otherwise the read end. */
+   parent_pipe_fd = fildes[open_for_read_in_child];
+@@ -6082,6 +6237,11 @@
    parent_pipe_fd = move_to_high_fd (parent_pipe_fd, 1, 64);
  
    pathname = make_dev_fd_filename (parent_pipe_fd);
@@ -200,7 +280,7 @@
  #endif /* HAVE_DEV_FD */
  
    if (pathname == 0)
-@@ -6168,7 +6296,10 @@
+@@ -6168,7 +6328,11 @@
        procsub_add (last_procsub_child);
  #endif
  
@@ -208,25 +288,24 @@
 +#if defined (__wasm__)
 +      /* DEV_FD_LIST keeps the mark of add_fifo_list (): the file is needed
 +	 after the process has ended. */
++      async_children--;
 +#elif defined (HAVE_DEV_FD)
        dev_fd_list[parent_pipe_fd] = pid;
  #else
        fifo_list[nfifo-1].proc = pid;
-@@ -6183,6 +6314,11 @@
+@@ -6183,6 +6347,9 @@
  #if defined (HAVE_DEV_FD)
        close (child_pipe_fd);
  #endif /* HAVE_DEV_FD */
 +#if defined (__wasm__)
-+      ps_copy (parent_pipe_fd, file);
-+      close (file);
-+      wait_for_procsub (pid);
++      ps_wait (pid, parent_pipe_fd);
 +#endif
  
        return (pathname);
      }
 --- a/y.tab.c
 +++ b/y.tab.c
-@@ -7473,6 +7473,17 @@
+@@ -7473,6 +7473,19 @@
  	  if MBTEST(peek_char == '(' ||
  		((peek_char == '{' || peek_char == '[') && character == '$'))	/* ) ] } */
  	    {
@@ -237,8 +316,10 @@
 +		 let a script pass that did not do its work. */
 +	      if (character == '>')
 +		{
++		  extern void end_script PARAMS((void));
++
 +		  parser_error (line_number, "%s", _("process substitution >(...) is not supported here: use a pipeline or a file"));
-+		  return -1;
++		  end_script ();
 +		}
 +#endif
  	      if (peek_char == '{')		/* } */

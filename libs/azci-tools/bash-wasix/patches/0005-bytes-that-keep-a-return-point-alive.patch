@@ -85,7 +85,7 @@
    int jobs_hack;
 --- a/subst.c
 +++ b/subst.c
-@@ -6151,6 +6151,7 @@
+@@ -6185,6 +6185,7 @@
       int open_for_read_in_child
  )
  {
@@ -93,7 +93,7 @@
    char *pathname;
    int fd, result, rc, function_value;
    pid_t old_pid, pid;
-@@ -6608,6 +6609,7 @@
+@@ -6639,6 +6640,7 @@
       int flags
  )
  {

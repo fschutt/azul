@@ -1,11 +1,9 @@
 --- a/redir.c
 +++ b/redir.c
-@@ -782,6 +782,32 @@
-   if (clexec == -1 || (fd >= SHELL_FD_BASE && clexec == 1))
-     return 0;
+@@ -784,6 +784,31 @@
    return 1;
-+}
-+
+ }
+ 
 +/* dup2 () for a redirection.  The engine of the guest keeps some descriptors
 +   (3 to 5) for itself and says ENOTSUP, which no other system does.  The
 +   script ends here: one that went on would skip `while read -u 3 ...' and
@@ -22,18 +20,19 @@
 +#if defined (__wasm__)
 +  if (r < 0 && errno == ENOTSUP)
 +    {
++      extern void end_script PARAMS((void));
++
 +      report_error (_("the engine keeps file descriptor %d for itself: use 6 to 9"), to);
-+      if (subshell_environment)
-+	exit (EX_USAGE);
-+      last_command_exit_value = EX_USAGE;
-+      jump_to_top_level (FORCE_EOF);
++      end_script ();
 +    }
 +#endif
 +  return (r);
- }
- 
++}
++
  /* Do the specific redirection requested.  Returns errno or one of the
-@@ -994,7 +1020,7 @@
+    special redirection errors (*_REDIRECT) in case of error, 0 on success.
+    If flags & RX_ACTIVE is zero, then just do whatever is necessary to
+@@ -994,7 +1019,7 @@
  		  return (r);	/* XXX */
  		}
  	    }
@@ -42,7 +41,7 @@
  	    {
  	      close (fd);	/* dup2 failed? must be fd limit issue */
  	      return (errno);
-@@ -1094,7 +1120,7 @@
+@@ -1094,7 +1119,7 @@
  		      return (r);	/* XXX */
  		    }
  		}
@@ -51,7 +50,7 @@
  		{
  		  r = errno;
  		  close (fd);
-@@ -1166,7 +1192,7 @@
+@@ -1166,7 +1191,7 @@
  		}
  	    }
  	  /* This is correct.  2>&1 means dup2 (1, 2); */
