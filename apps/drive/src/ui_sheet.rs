@@ -99,6 +99,10 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
         let at = rows.len() - 2;
         rows.insert(at, row("azdrive-menu-package-page", "web", ItemAct::Do(Action::PackageAsPage), false));
     }
+    if !cloud && (entry.is_folder || crate::page_send::is_page(&entry.name)) {
+        let at = rows.len() - 2;
+        rows.insert(at, row("azdrive-menu-send-page", "how_to_reg", ItemAct::Do(Action::SendPage), false));
+    }
     // Share, after Open, where the platform has a share sheet and the file is on this computer.
     if crate::share::row_shown(can_share, entry, cloud) {
         rows.insert(2, row("azdrive-sheet-share", "share", ItemAct::Share, false));

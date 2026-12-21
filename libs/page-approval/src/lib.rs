@@ -76,6 +76,21 @@ pub fn plain(text: &str, max: usize) -> String {
     azlin_sdt::text::plain_words(text, max)
 }
 
+/// What the tests of the two apps need to stand in for the other person.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    /// A new control key of an admin.
+    ///
+    /// # Panics
+    ///
+    /// When the random source fails: a test cannot go on then.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn control_keys() -> azul_crypto::sig::SigningKeys {
+        azul_crypto::sig::sig_keygen(azul_crypto::registry::SUITE_STRONG_1024, &mut azul_crypto::rng::OsRng).expect("a control key").1
+    }
+}
+
 #[cfg(test)]
 #[path = "lib_test.rs"]
 mod lib_test;

@@ -79,6 +79,7 @@ azlin-cloud-kit = { path = "../../libs/cloud-kit", features = ["testing"] }
 # The tests of the sign-in resolve the provider's endpoints from an environment of their own; a
 # shipped AzDrive takes them from the provider table alone (azul_appkit::anchors).
 azlin-appkit = { path = "../../libs/appkit", features = ["azul", "test-hooks"] }
+azlin-page-approval = { path = "../../libs/page-approval", features = ["testing"] }
 
 [features]
 # Add drive > Connect data source offers OpenDAL's services and the databases (tables as

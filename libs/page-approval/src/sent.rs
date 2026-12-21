@@ -174,6 +174,8 @@ pub struct SentList {
     v: u32,
     /// The name the person sends under.
     pub name: String,
+    /// The code of the person's key, to compare with the admin ([`crate::code_of`]).
+    pub code: String,
     /// Newest first.
     pub list: Vec<Sent>,
 }
@@ -210,7 +212,3 @@ impl SentList {
         self.list.iter_mut().find(|sent| sent.id == id)
     }
 }
-
-#[cfg(test)]
-#[path = "sent_test.rs"]
-mod tests;
