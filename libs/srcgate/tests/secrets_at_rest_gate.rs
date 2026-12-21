@@ -3,7 +3,7 @@
 //!
 //! Where a secret belongs: an entry of the keyring (`azul_storage::keyring`), or, for a private key that a
 //! program looks for at a path, `azul_storage::key_file`, which keeps it in the keyring and leaves a reference
-//! in the file. Two rules find code that goes another way:
+//! in the file. Three rules find code that goes another way:
 //!
 //! - `secret-written-by-hand`: one function takes the text of a secret out of its type (`.expose()`,
 //!   `private_pem`, `to_secret_json()`, `to_keyring_secret()`, ...) and writes a file (`fs::write`, `File::create`,
@@ -13,6 +13,9 @@
 //! - `secret-type-that-prints`: a type named `Secret`, `SecretText` or `SecretString` that derives `Debug`,
 //!   `Serialize` or `Display`, or implements `Display` or `Serialize`. Such a type ends up in a log or in a JSON file
 //!   without anybody writing it there. (A `Debug` written by hand that shows no text is fine.)
+//!
+//! - `names-a-key-file`: a text that ends with `.key`. A program that keeps a private key at a path of its own names that
+//!   path somewhere; each file that does is in the list with what is at the path.
 //!
 //! What it cannot see: a secret that is a plain `String` from the start, and one that is handed to another
 //! function as text and written there. New code holds a secret in `azul_storage::secret::SecretText` (or in the
@@ -27,6 +30,7 @@ const ROOTS: &[Root] = &[
 
 const WRITTEN: &str = "secret-written-by-hand";
 const PRINTS: &str = "secret-type-that-prints";
+const NAMES: &str = "names-a-key-file";
 
 /// What takes the text of a secret out of its type.
 const TAKES_OUT: &[&str] = &[
@@ -80,16 +84,13 @@ fn writes(t: &[Located], i: usize) -> bool {
     WRITERS.contains(&name) || WRITERS_OF.iter().any(|(module, own)| *own == name && of == Some(module))
 }
 
-/// The lines of the functions that take a secret out of its type and write a file.
-fn written(t: &[Located]) -> Vec<usize> {
+/// The functions of `t`: the line of each and the tokens of its body.
+fn bodies(t: &[Located]) -> Vec<(usize, std::ops::Range<usize>)> {
     let mut found = Vec::new();
-    let mut i = 0;
-    while i < t.len() {
+    for i in 0..t.len() {
         if ident(t, i) != Some("fn") || ident(t, i + 1).is_none() {
-            i += 1;
             continue;
         }
-        let line = t[i].line;
         // the body: from the first `{` outside parentheses and brackets, unless a `;` ends the declaration first
         let (mut at, mut round) = (i + 2, 0_i32);
         while at < t.len() && !(round == 0 && (punct(t, at, '{') || punct(t, at, ';'))) {
@@ -101,7 +102,6 @@ fn written(t: &[Located]) -> Vec<usize> {
             at += 1;
         }
         if !punct(t, at, '{') {
-            i = at.max(i + 1);
             continue;
         }
         let (start, mut depth) = (at, 0_i32);
@@ -116,12 +116,23 @@ fn written(t: &[Located]) -> Vec<usize> {
             }
             at += 1;
         }
-        let body = start..at.min(t.len());
-        let takes = body.clone().any(|k| ident(t, k).is_some_and(|name| TAKES_OUT.contains(&name)));
-        if takes && body.clone().any(|k| writes(t, k)) {
-            found.push(line);
+        found.push((t[i].line, start..at.min(t.len())));
+    }
+    found
+}
+
+/// The lines of the functions that take a secret out of its type and write a file. A function inside another
+/// one is looked at by itself.
+fn written(t: &[Located]) -> Vec<usize> {
+    let all = bodies(t);
+    let mut found = Vec::new();
+    for (line, body) in &all {
+        let inner: Vec<_> = all.iter().filter(|(_, b)| b.start > body.start && b.end <= body.end).map(|(_, b)| b.clone()).collect();
+        let own = || body.clone().filter(|k| !inner.iter().any(|b| b.contains(k)));
+        let takes = own().any(|k| ident(t, k).is_some_and(|name| TAKES_OUT.contains(&name)));
+        if takes && own().any(|k| writes(t, k)) {
+            found.push(*line);
         }
-        i = at + 1;
     }
     found
 }
@@ -149,7 +160,41 @@ fn prints(t: &[Located]) -> Vec<usize> {
     found
 }
 
-const ALLOWED: &[Allow] = &[];
+const ALLOWED: &[Allow] = &[
+    // ---- secrets written by a function of the file ----
+    Allow::rule("libs/storage/src/key_file.rs", WRITTEN, "create: the one place that writes a key in the clear, on a computer whose keyring answers Unavailable; the caller is told (`Kept::File`)"),
+    Allow::rule("libs/room-core/src/identity.rs", WRITTEN, "load_or_create: the file of `--identity-file`, which the person names for an unattended machine; the apps keep the seed in the keyring"),
+    Allow::rule("libs/workspace-core/src/ssh_keys.rs", WRITTEN, "generate_and_store: for the tests of a real server; the app calls generate_in_store, which writes no file"),
+    Allow::rule("libs/workspace-core/src/ssh_agent.rs", WRITTEN, "PrivateAgent::start: writes the public line; the key goes to ssh-add on its standard input"),
+    Allow::rule("apps/mail/src/bin/azmail_send.rs", WRITTEN, "`--dkim-generate FILE` of the test tool azmail-send: the person names the file"),
+    Allow::rule("apps/drive-cli/src/tools/keys.rs", WRITTEN, "`azdrive keygen` makes a key file for a backup: it is what the person carries to the computer that restores"),
+    // ---- files that name a key file ----
+    Allow::rule("libs/azci/src/mesh/net/util.rs", NAMES, "node.key and owner.key: a reference to the keyring, or the key on a machine without one (custody.rs)"),
+    Allow::rule("libs/azci/src/mesh/net/custody.rs", NAMES, "node.key: asks whether it is a reference"),
+    Allow::rule("libs/azci/src/mesh/net/network.rs", NAMES, "the owner key of an ended network under its name: the same reference, renamed"),
+    Allow::rule("libs/azci/src/cache_trust.rs", NAMES, "cache-sign.key: only `azci cache pool-key --create` on a CI machine makes it; every compiler process of a job reads it, where no person opens a keyring. `signer.key` is a field name"),
+    Allow::rule("libs/azci/src/landlock.rs", NAMES, "the key files a third-party job must not read"),
+    Allow::rule("libs/azci/src/cache_step.rs", NAMES, "names of files that are never cached"),
+    Allow::rule("libs/azci/src/context_pack.rs", NAMES, "names of files that are never packed"),
+    Allow::rule("libs/azci/src/offload.rs", NAMES, "names of files that are never sent"),
+    Allow::rule("libs/azci/src/step_plan.rs", NAMES, "the output `key` of a cache step"),
+    Allow::rule("libs/azproxy/src/home.rs", NAMES, "owner.key and control.key: the keyring has them, the file is for a computer without one (keychain.rs)"),
+    Allow::rule("libs/azproxy/src/store.rs", NAMES, "the server's own bridge and account keys: a server has no keyring; the unit's credentials or a file of the service user"),
+    Allow::rule("libs/azproxy/src/acme.rs", NAMES, "the server's account key at the certificate authority"),
+    Allow::rule("libs/azproxy/src/package/mod.rs", NAMES, "a word the packager looks for in a site"),
+    Allow::rule("libs/azproxy/src/package/htaccess.rs", NAMES, "a word the packager looks for in a site"),
+    Allow::rule("libs/keyfind/src/lib.rs", NAMES, "names of files that a search for lost keys reads"),
+    Allow::rule("libs/storage/src/rotation.rs", NAMES, "`.azlin/keys/` in the drive: keys sealed to the members"),
+    Allow::rule("libs/storage/src/crypto/device.rs", NAMES, "`.azlin/keys/` in the drive: keys sealed to the members and the recovery code"),
+    Allow::rule("libs/storage/src/crypto/drops.rs", NAMES, "`.azlin/keys/` in the drive: the drop key sealed with the drive key"),
+    Allow::rule("libs/storage/src/crypto/hybrid_drop.rs", NAMES, "`.azlin/keys/` in the drive: the drop key sealed with the drive key"),
+    Allow::rule("libs/storage/src/meta/policy.rs", NAMES, "`.azlin/keys/` in the drive: a member's sealed key"),
+    Allow::rule("apps/drive/src/page_deploy.rs", NAMES, "looks whether the command line's old owner.key is there, to say so"),
+    Allow::rule("apps/drive-cli/src/tools/keys.rs", NAMES, "`azdrive keygen` writes NAME.key where the person says"),
+    Allow::rule("apps/drive-cli/src/tools/spec.rs", NAMES, "the examples of the help"),
+    Allow::rule("libs/workspace-testbeds/src/bin/azworkspace-vmtest.rs", NAMES, "the throw-away key of a test server"),
+    Allow::rule("libs/workspace-testbeds/src/bin/azworkspace-vmupgrade.rs", NAMES, "the throw-away key of a test server"),
+];
 
 fn rules() -> Vec<Rule> {
     vec![
@@ -168,6 +213,12 @@ fn rules() -> Vec<Rule> {
                 "fn a(key: &SecretText) -> usize { key.expose().len() } fn b(p: &Path) { fs::write(p, \"x\"); }",
                 "fn keep(ring: &dyn KeyringStore, p: &Path, key: &SecretText) { key_file::create(ring, p, key, &check); }",
             ],
+        ),
+        Rule::new(
+            NAMES,
+            |t| azul_srcgate::strings(t, |text| text.len() < 200 && text.ends_with(".key")),
+            &["let p = dir.join(\"session.key\");", "let p = format!(\"{name}-{id}.key\");"],
+            &["let k = map.key;", "let p = dir.join(\"keys.json\");", "let e = \"the .key file is not there\";"],
         ),
         Rule::new(
             PRINTS,
