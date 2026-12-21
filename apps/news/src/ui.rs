@@ -3189,14 +3189,19 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             leave_form(s, info, handle);
         });
     }
-    // Plain keys are the table's only while no field has the focus (typing "j" into the search
-    // box types a "j").
-    if info.get_focused_node().into_option().is_some() {
+    // Typing "j" into the search box types a "j"; a button or the list with the focus (a click
+    // leaves it there) takes no letters, so they are the articles' keys. The arrows are the
+    // focused node's own.
+    let focused = info.get_focused_node().into_option();
+    let free = focused.is_none();
+    if focused.is_some_and(|node| info.get_node_cursor_position(node).into_option().is_some()) {
         return Update::DoNothing;
     }
     match key {
-        K::J | K::Down => on_next(data, info),
-        K::K | K::Up => on_prev(data, info),
+        K::J => on_next(data, info),
+        K::K => on_prev(data, info),
+        K::Down if free => on_next(data, info),
+        K::Up if free => on_prev(data, info),
         K::S => on_star(data, info),
         K::M => on_toggle_read(data, info),
         K::L => on_later(data, info),
