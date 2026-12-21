@@ -1,0 +1,15 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -71,6 +71,12 @@
+     std::env::home_dir()
+ }
+ 
++// WASI and WASIX: the home folder is the value of HOME (std::env::home_dir has no answer there).
++#[cfg(target_os = "wasi")]
++fn home_dir_inner() -> Option<PathBuf> {
++    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
++}
++
+ /// Returns the storage directory used by Cargo, often knowns as
+ /// `.cargo` or `CARGO_HOME`.
+ ///

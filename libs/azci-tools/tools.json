@@ -3147,7 +3147,15 @@
           "--version"
         ],
         "expect": "hyperfine 2.0.0"
-      }
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/hyperfine/patches/0001-wasix-wait-without-wait4.patch",
+          "sha384": "edc70090f7581b0d52af0e8aa08115f831fd8cdb58f3cee98d264acf8c27adf0253cd578fc9e6640faa3ad107b22ad27",
+          "upstream": "",
+          "why": "hyperfine waits for its child with libc::wait4 and reads the resource usage from it; wasix-libc has no wait4, and the unix timer imports std::os::unix::process::ExitStatusExt. On wasi the timer waits with Child::wait and reports no CPU times and no peak memory (wall-clock time and exit codes are measured)."
+        }
+      ]
     },
     {
       "name": "wasix-just",
@@ -3210,6 +3218,14 @@
           "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
           "upstream": "",
           "why": "ignore returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so the program found no file. The entry takes its type from the read_dir entry or from fs::metadata (the patch of the ruff row, which applies to this version too)."
+        },
+        {
+          "crate": "home",
+          "version": "0.5.9",
+          "file": "libs/azci-tools/tokei/patches/home-0.5.9-home-dir-on-wasi.patch",
+          "sha384": "6f4c9615ac602ded75684abad981cbd2b9faf217e8c67e38d8a4e0bd66c4d1370ae8f5990337d1db50bc63e6d98c24d6",
+          "upstream": "",
+          "why": "the home crate has home_dir_inner only for unix, redox and windows (E0425 on WASIX). On wasi the home folder is the value of HOME."
         }
       ],
       "cargo": {
@@ -3308,7 +3324,10 @@
       "cargo": {
         "args": [
           "--bin",
-          "stylua"
+          "stylua",
+          "--no-default-features",
+          "--features",
+          "editorconfig,lua52,lua53,lua54,luau,luajit"
         ],
         "bin": "stylua",
         "rustflags": [

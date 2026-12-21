@@ -1,0 +1,54 @@
+diff --git a/src/timer/unix_timer.rs b/src/timer/unix_timer.rs
+index 63591ee..6dc39f0 100644
+--- a/src/timer/unix_timer.rs
++++ b/src/timer/unix_timer.rs
+@@ -1,13 +1,17 @@
+ #![cfg(not(windows))]
+ 
+ use std::io;
++#[cfg(not(target_os = "wasi"))]
+ use std::mem::MaybeUninit;
++#[cfg(not(target_os = "wasi"))]
+ use std::os::unix::process::ExitStatusExt;
+ use std::process::{Child, ExitStatus};
+ 
+ use anyhow::Result;
+ 
+-use crate::quantity::{byte, kibibyte, microsecond, second, Information, Time};
++use crate::quantity::{byte, Information, Time, second};
++#[cfg(not(target_os = "wasi"))]
++use crate::quantity::{kibibyte, microsecond};
+ 
+ #[derive(Debug, Copy, Clone)]
+ struct ResourceUsage {
+@@ -21,6 +25,7 @@ struct ResourceUsage {
+     pub memory_usage: Information,
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ #[allow(clippy::useless_conversion)]
+ fn convert_timeval(tv: libc::timeval) -> Time {
+     let sec = tv.tv_sec as f64;
+@@ -29,6 +34,22 @@ fn convert_timeval(tv: libc::timeval) -> Time {
+     Time::new::<second>(sec) + Time::new::<microsecond>(usec)
+ }
+ 
++#[cfg(target_os = "wasi")]
++fn wait4(mut child: Child) -> io::Result<(ExitStatus, ResourceUsage)> {
++    // WASIX has no wait4 and no rusage: wait for the child, CPU times and peak memory are not measured
++    drop(child.stdin.take());
++    let status = child.wait()?;
++    Ok((
++        status,
++        ResourceUsage {
++            time_user: Time::new::<second>(0.0),
++            time_system: Time::new::<second>(0.0),
++            memory_usage: Information::new::<byte>(0.0),
++        },
++    ))
++}
++
++#[cfg(not(target_os = "wasi"))]
+ #[allow(clippy::useless_conversion)]
+ fn wait4(mut child: Child) -> io::Result<(ExitStatus, ResourceUsage)> {
+     drop(child.stdin.take());
