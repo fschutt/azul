@@ -167,7 +167,55 @@ pub(crate) struct EventFile {
     pub event: Event,
 }
 
+/// What a save of a series does with one occurrence the program moved.
+enum MovedWrite {
+    /// It is there as the program sends it.
+    Same,
+    /// Its event is written over the version `seen`, or where none is.
+    Write {
+        key: String,
+        json: String,
+        seen: Option<ObjectInfo>,
+    },
+    /// Its event was changed by somebody else since the bridge wrote it.
+    Changed,
+}
+
 impl Pim {
+    fn lock_moved(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.moved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Compares the event of a moved occurrence with the one that is there. A program cannot say which
+    /// version of it it knows: the event is a resource of its own by now.
+    fn look_at_moved(&self, event: &Event) -> Result<MovedWrite, DriveError> {
+        let key = event::object_key(&event.id);
+        let json = event::to_json(event);
+        let info = match self.calendar.head(&key) {
+            Ok(info) => info,
+            Err(DriveError::NotFound { .. }) => return Ok(MovedWrite::Write { key, json, seen: None }),
+            Err(e) => return Err(e),
+        };
+        let there = self.read_event_checked(&info, &event.id)?;
+        if there.is_some_and(|there| event::to_json(&there) == json) {
+            return Ok(MovedWrite::Same);
+        }
+        let ours = self.lock_moved().get(&key).is_some_and(|version| *version == version_of(&info));
+        Ok(if ours { MovedWrite::Write { key, json, seen: Some(info) } } else { MovedWrite::Changed })
+    }
+
+    /// Writes the event of a moved occurrence and keeps in mind which version that is.
+    fn write_moved(&self, key: String, json: &str, seen: Option<&ObjectInfo>) -> Result<(), DriveError> {
+        let version = match write_as_seen(&*self.calendar, &key, json.as_bytes(), seen)? {
+            Some(tag) => tag.trim_matches('"').to_string(),
+            None => version_of(&self.calendar.head(&key)?),
+        };
+        self.lock_moved().insert(key, version);
+        Ok(())
+    }
+
     fn lock_events(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, Event)>> {
         self.events
             .lock()
@@ -320,6 +368,7 @@ impl Pim {
             out.push(EventFile { name, info, event });
         }
         self.lock_events().retain(|key, _| keys.contains(key));
+        self.lock_moved().retain(|key, _| keys.contains(key));
         self.names.keep_only(Kind::Event, &ids);
         Ok(out)
     }
@@ -491,16 +540,29 @@ impl Pim {
                 }
             }
         }
-        write_as_seen(&*self.calendar, &key, event::to_json(&new).as_bytes(), current.as_ref())?;
+        // The occurrences it moved are looked at before anything is written: one that another device
+        // changed is an answer for the whole series, and the program fetches both again.
+        let mut occurrences = Vec::with_capacity(moved.len());
         for occurrence in &moved {
-            let moved_id = occurrence_id(&id, &occurrence.uid);
-            if let Ok(moved_event) = occurrence.to_event(&moved_id, &calendar_id) {
-                self.calendar
-                    .put(&event::object_key(&moved_id), event::to_json(&moved_event).as_bytes())?;
+            let Ok(event) = occurrence.to_event(&occurrence_id(&id, &occurrence.uid), &calendar_id) else {
+                return Ok(dav_error(Status::FORBIDDEN, "<C:valid-calendar-data/>"));
+            };
+            match self.look_at_moved(&event)? {
+                MovedWrite::Same => {}
+                MovedWrite::Write { key, json, seen } => occurrences.push((key, json, seen)),
+                MovedWrite::Changed => {
+                    return Ok(Response::text(Status::PRECONDITION_FAILED, "An occurrence of it was changed meanwhile."));
+                }
             }
         }
+        write_as_seen(&*self.calendar, &key, event::to_json(&new).as_bytes(), current.as_ref())?;
+        // Before its occurrences: a program that hears of a failure sends the series again, and without
+        // the name that would be a second one.
         if id != name {
             self.names.set(Kind::Event, name, &id);
+        }
+        for (key, json, seen) in occurrences {
+            self.write_moved(key, &json, seen.as_ref())?;
         }
         // No ETag: the file is AzCalendar's, not the program's text - it fetches what it became.
         Ok(Response::new(if current.is_some() { Status::NO_CONTENT } else { Status::CREATED }))
@@ -519,7 +581,11 @@ impl Pim {
         let moved = format!("{}#", event.ical_uid());
         for file in self.event_files()? {
             if file.event.uid.starts_with(moved.as_str()) {
-                self.calendar.delete(&file.info.key)?;
+                match delete_as_seen(&*self.calendar, &file.info) {
+                    // Saved since the listing: that version stays.
+                    Err(DriveError::Conflict { .. }) => {}
+                    done => done?,
+                }
             }
         }
         Ok(Response::new(Status::NO_CONTENT))

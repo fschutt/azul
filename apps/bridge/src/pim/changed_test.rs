@@ -66,6 +66,46 @@ fn an_event_another_device_saved_meanwhile_is_not_written_over() {
     assert_eq!(stored(&f.calendar, EVENT).title, "Standup in room 4");
 }
 
+/// The event of an occurrence a program moved had no version: when the program sent its series again,
+/// what another device had changed in that event since was gone, and the program heard 204.
+#[test]
+fn a_moved_occurrence_another_device_changed_is_not_written_over() {
+    let f = fixture();
+    let href = "/calendars/default/yoga.ics";
+    assert_eq!(ask(&f.pim, "PUT", href, &[], WEEKLY).status, Status::CREATED);
+    let found = |uid: &str| {
+        let all = event::load(&*f.calendar).0;
+        all.into_iter().find(|e| e.uid == uid).unwrap()
+    };
+    let friday = || found("yoga@apple#20261008");
+
+    // The program goes on with its own version of it, also after a start of the bridge when it says
+    // nothing new.
+    let later = WEEKLY.replace("Yoga (Friday)", "Yoga (Friday, late)");
+    assert_eq!(ask(&f.pim, "PUT", href, &[], &later).status, Status::NO_CONTENT);
+    assert_eq!(friday().title, "Yoga (Friday, late)");
+    let restarted = Pim::new(f.contacts.clone(), f.calendar.clone(), Names::in_memory(), ADDRESS);
+    restarted.names.set(Kind::Event, "yoga", &found("yoga@apple").id);
+    assert_eq!(ask(&restarted, "PUT", href, &[], &later).status, Status::NO_CONTENT);
+
+    let mut theirs = friday();
+    theirs.title = String::from("Yoga with Ana");
+    f.calendar.put(&event::object_key(&theirs.id), event::to_json(&theirs).as_bytes()).unwrap();
+    let renamed = later.replace("SUMMARY:Yoga\r\n", "SUMMARY:Yoga course\r\n");
+    for pim in [&f.pim, &restarted] {
+        let answer = ask(pim, "PUT", href, &[], &renamed);
+        assert_eq!(answer.status, Status::PRECONDITION_FAILED, "{}", text(&answer));
+        assert_eq!(friday().title, "Yoga with Ana");
+        assert_eq!(found("yoga@apple").title, "Yoga", "the series is not half saved");
+    }
+
+    // The program fetched both again: the series comes without the occurrence.
+    let series = renamed.split("BEGIN:VEVENT").take(2).collect::<Vec<_>>().join("BEGIN:VEVENT");
+    let answer = ask(&f.pim, "PUT", href, &[], &format!("{series}END:VCALENDAR\r\n"));
+    assert_eq!(answer.status, Status::NO_CONTENT, "{}", text(&answer));
+    assert_eq!((found("yoga@apple").title.as_str(), friday().title.as_str()), ("Yoga course", "Yoga with Ana"));
+}
+
 /// Without a connection the files are listed and cannot be read: the names programs had given their
 /// calendars and events were forgotten for good, and were not found any more once it was back.
 #[test]
