@@ -273,12 +273,13 @@ fn job_word(text: &str) -> String {
 fn sqlite_names(files: &[PathBuf]) -> Vec<(String, String)> {
     let word = |name: Option<&std::ffi::OsStr>| job_word(name.and_then(|s| s.to_str()).unwrap_or("db"));
     let stems: Vec<String> = files.iter().map(|f| word(f.file_stem())).collect();
-    let mut taken: Vec<String> = Vec::new();
+    let alone = |stem: &String| stems.iter().filter(|s| *s == stem).count() < 2;
+    let mut taken: Vec<String> = stems.iter().filter(|s| alone(s)).map(|s| format!("sqlite-{s}")).collect();
     files
         .iter()
         .zip(&stems)
         .map(|(file, stem)| {
-            if stems.iter().filter(|s| *s == stem).count() < 2 {
+            if alone(stem) {
                 return (format!("sqlite-{stem}"), String::new());
             }
             let folder = word(file.parent().and_then(|p| p.file_name()));

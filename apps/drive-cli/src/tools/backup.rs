@@ -307,23 +307,30 @@ impl Read for Whole<'_> {
     }
 }
 
-fn not_whole(program: &str, why: &str) -> Failure {
+fn not_whole(program: &str) -> Failure {
     Failure::new(
         exit::TOOL_FAILED,
         "dump-not-whole",
-        format!("{program} ended well, but its dump is not whole ({why}). The database is locked or damaged. Nothing was stored, and no older backup was removed"),
+        format!("{program} ended well, but its dump does not end with COMMIT;. The database is locked or damaged. Nothing was stored, and no older backup was removed"),
     )
 }
 
-/// Asks the tool about the file it wrote, when it can be asked.
-fn check_written(cx: &Ctx<'_, '_>, spec: &ProcSpec) -> Result<(), Failure> {
+/// Asks the tool about the file it wrote. `Some`: what is wrong with it. A question the tool cannot
+/// answer (a collation of the database's own program) is a warning and no finding.
+fn check_written(cx: &mut Ctx<'_, '_>, spec: &ProcSpec) -> Result<Option<String>, Failure> {
     let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&spec.program, &e))?;
-    let said = String::from_utf8_lossy(&captured.stdout).trim().to_string();
-    if captured.exit.success() && said == "ok" {
-        return Ok(());
+    let short = |text: &str| text.trim().chars().take(200).collect::<String>();
+    let said = short(&String::from_utf8_lossy(&captured.stdout));
+    let error = short(&captured.exit.stderr_tail);
+    if captured.exit.success() {
+        return Ok((said != "ok").then_some(said));
     }
-    let why = if said.is_empty() { captured.exit.describe() } else { said.chars().take(200).collect() };
-    Err(not_whole(&spec.program, &why))
+    if ["malformed", "not a database"].iter().any(|word| error.contains(word)) {
+        return Ok(Some(error));
+    }
+    let why = if error.is_empty() { captured.exit.describe() } else { error };
+    warn(cx, &format!("{} could not check the copy it made: {why}", spec.program));
+    Ok(None)
 }
 
 /// What a run learned, for the status file when it fails half way.
@@ -339,6 +346,9 @@ struct Outcome {
     key: String,
     prune: Option<PruneReport>,
     prune_error: Option<String>,
+    /// What the tool says is wrong in the database it copied: the copy is stored, and no older backup
+    /// is removed for it.
+    damaged: Option<String>,
 }
 
 fn pipeline(
@@ -375,6 +385,7 @@ fn pipeline(
     let meta = StreamMeta::new(&common.set, started, &plan.engine, &plan.kind, &track.tool, &cx.parts.host);
     let mut options = StreamOptions::new(meta);
     options.create_only = true;
+    let mut damaged = None;
     let mut source = match &plan.output_file {
         Some(out) => {
             let captured = cx.parts.runner.capture(&plan.spec).map_err(|e| tool_missing(&program, &e))?;
@@ -382,7 +393,7 @@ fn pipeline(
                 return Err(tool_failed(&program, &captured.exit));
             }
             if let Some(check) = &plan.check {
-                check_written(cx, check)?;
+                damaged = check_written(cx, check)?;
             }
             Source::File(fs::File::open(out).map_err(|e| Failure::io(&out.display().to_string(), &e))?)
         }
@@ -413,7 +424,7 @@ fn pipeline(
         }
     }
     if cut {
-        return Err(not_whole(&program, "it does not end with COMMIT;"));
+        return Err(not_whole(&program));
     }
     let report = result.map_err(|e| from_ops(&e, common.name))?;
     if report.bytes == 0 {
@@ -424,7 +435,7 @@ fn pipeline(
             format!("{program} ended well and printed nothing. A backup of nothing is not kept"),
         ));
     }
-    let (prune, prune_error) = if common.keep.is_empty() {
+    let (prune, prune_error) = if common.keep.is_empty() || damaged.is_some() {
         (None, None)
     } else {
         let base = set_base(cx.settings, &common.folder, &common.set)?;
@@ -442,6 +453,7 @@ fn pipeline(
         key,
         prune,
         prune_error,
+        damaged,
     })
 }
 
@@ -457,7 +469,7 @@ fn record_of(common: &Common, track: &Track, started: u64, finished: u64, result
     };
     match result {
         Ok(outcome) => {
-            record.ok = outcome.prune_error.is_none();
+            record.ok = outcome.prune_error.is_none() && outcome.damaged.is_none();
             record.key = Some(outcome.key.clone());
             record.bytes = outcome.report.bytes;
             record.stored = outcome.report.stored;
@@ -467,6 +479,10 @@ fn record_of(common: &Common, track: &Track, started: u64, finished: u64, result
             record.kept = outcome.prune.as_ref().map_or(0, |p| p.kept.len() as u64);
             if let Some(text) = &outcome.prune_error {
                 record.code = Some("retention-failed".to_string());
+                record.error = Some(text.clone());
+            }
+            if let Some(text) = &outcome.damaged {
+                record.code = Some("database-damaged".to_string());
                 record.error = Some(text.clone());
             }
         }
@@ -547,13 +563,15 @@ fn run_backup(
     };
     let before = status::source_in(&cx.settings.state_dir.join("status").join(format!("{}.json", common.set)));
     let other = before.filter(|b| common.set_is_default && common.source.as_ref() != Some(b));
-    let result = match &other {
-        Some(other) => Err(shared_set(common, other)),
-        None => pipeline(cx, common, started, &mut track, build),
-    };
+    if let Some(other) = other {
+        // The status and the metrics of the set are the other database's: they stay as they are.
+        send_ping(cx, base.as_deref(), Kind::Fail, &format!("{}: shared-set", common.set));
+        return Err(shared_set(common, &other));
+    }
+    let result = pipeline(cx, common, started, &mut track, build);
     let finished = cx.parts.clock.now();
     let mut record = record_of(common, &track, started, finished, &result);
-    record.source = other.or_else(|| common.source.clone());
+    record.source.clone_from(&common.source);
     finish(cx, common, &record, base.as_deref());
     let outcome = result?;
     report_done(cx, common, &track, &record, &outcome)
@@ -579,6 +597,7 @@ fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, track: &Track, record: &Ru
             "pruned": outcome.prune.as_ref().map(|p| p.pruned.iter().map(|d| d.key.clone()).collect::<Vec<_>>()),
             "kept": outcome.prune.as_ref().map(|p| p.kept.len()),
             "retention_error": outcome.prune_error,
+            "damaged": outcome.damaged,
         }))?;
     } else {
         let id = report.key_id.as_deref().unwrap_or("");
@@ -599,6 +618,17 @@ fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, track: &Track, record: &Ru
                 prune.pruned.len()
             ));
         }
+    }
+    if let Some(text) = &outcome.damaged {
+        if !cx.settings.json {
+            let _ = writeln!(
+                cx.io.stderr,
+                "azdrive: {}: the database is damaged ({text}). The backup is stored as {}, and no older one was removed for it",
+                common.name,
+                session::shown(cx.settings, &outcome.key)
+            );
+        }
+        return Err(Failure::new(exit::FAILED, exit::REPORTED, ""));
     }
     match &outcome.prune_error {
         None => Ok(()),
@@ -656,14 +686,38 @@ fn shared_set(common: &Common, other: &str) -> Failure {
     ))
 }
 
-/// Where a database is, in words.
+/// One spelling for a path: the file's own, else without its `.` and `..`.
+fn one_spelling(path: &str) -> String {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real.display().to_string();
+    }
+    let whole = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+    let mut out = PathBuf::new();
+    for part in whole.components() {
+        if part == std::path::Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    out.display().to_string()
+}
+
+/// Where a database is, in words: the same words however the command line spells it.
 fn source_of(cx: &Ctx<'_, '_>, engine: &str, database: Option<&str>) -> String {
     let name = database.unwrap_or("every database");
-    if engine == "sqlite" {
-        return std::path::absolute(name).map_or_else(|_| name.to_string(), |p| p.display().to_string());
-    }
-    let host = cx.parsed.value("host").unwrap_or("this computer");
-    match cx.parsed.value("port") {
+    let usual = match engine {
+        "sqlite" => return one_spelling(name),
+        "postgres" => "5432",
+        "mongodb" => "27017",
+        "redis" => "6379",
+        _ => "3306",
+    };
+    let host = match cx.parsed.value("host") {
+        None | Some("localhost" | "127.0.0.1" | "::1") => "this computer",
+        Some(host) => host,
+    };
+    match cx.parsed.value("port").filter(|port| *port != usual) {
         Some(port) => format!("{name} on {host} port {port}"),
         None => format!("{name} on {host}"),
     }

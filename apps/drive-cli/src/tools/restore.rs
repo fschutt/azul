@@ -341,7 +341,7 @@ fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result
     if plan.engine != "sqlite" || cx.parts.runner.find("sqlite3").is_none() {
         return Ok(None);
     }
-    let spec = ProcSpec::new("sqlite3", &["-readonly", target, "PRAGMA integrity_check"]);
+    let spec = ProcSpec::new("sqlite3", &["-readonly", "-list", "-noheader", target, "PRAGMA integrity_check"]);
     let captured = cx.parts.runner.capture(&spec).map_err(|e| tool_missing("sqlite3", &e))?;
     let said = String::from_utf8_lossy(&captured.stdout).trim().to_string();
     if captured.exit.success() && said == "ok" {
