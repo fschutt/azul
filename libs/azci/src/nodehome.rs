@@ -6,23 +6,14 @@
 
 use std::path::PathBuf;
 
-/// The node folder, from a way to read the variables.
+/// The node folder, from a way to read the variables (the one rule of `azlin-mesh-requests`, which AzWorkspace reads too).
 pub fn node_dir_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
-    let var = |name: &str| get(name).filter(|v| !v.is_empty());
-    let absolute = |text: String, name: &str| std::path::absolute(text).map_err(|e| format!("{name}: {e}"));
-    if let Some(dir) = var("AZCI_NODE_HOME") {
-        return absolute(dir, "AZCI_NODE_HOME");
-    }
-    if let Some(home) = var("AZCI_HOME") {
-        return Ok(absolute(home, "AZCI_HOME")?.join("node"));
-    }
-    let home = home_folder_in(get).ok_or("HOME is not set: set AZCI_HOME")?;
-    Ok(home.join(".azlin").join("ci"))
+    azlin_mesh_requests::node_dir_in(get)
 }
 
 /// The home folder of the person, from a way to read the variables: `HOME`, else `USERPROFILE`.
 pub fn home_folder_in(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    ["HOME", "USERPROFILE"].iter().find_map(|name| get(name).filter(|v| !v.is_empty())).map(PathBuf::from)
+    azlin_mesh_requests::home_folder_in(get)
 }
 
 /// [`home_folder_in`] for this process.

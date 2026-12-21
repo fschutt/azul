@@ -1,0 +1,160 @@
+//! The real seam of the programs of a server: `azproxy install --ssh` through the library of azproxy (`azproxy::install`), in
+//! this process. The four steps are the ones of the command line (connect, copy, install, check) and come to the window as they
+//! happen. The server is reached with the transport of the window: the key the app keeps (`store:NAME`, read from the keyring of
+//! jobs when the call runs) or the key file the person pointed at. The host key must be the one the person confirmed; azproxy
+//! pins it in its own `known_hosts` and keeps the record of the proxy in its home, where the networks of the pages find it. The
+//! program for the server is the one beside this app, else the signed release of the tool store.
+//!
+//! `azci install --ssh` is a command of the azci program, which has no library of it yet: that install answers `NotBuilt`. Every
+//! call blocks: only a job makes it.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use azproxy::{
+    home::{home_dir, Home},
+    install::{self, Event, InstallArgs},
+    keychain::Keychain,
+    server_program::{ServerSource, DEFAULT_SOURCE, RELEASE_KEY, SOURCE_VARIABLE},
+};
+use azul_storage::keyring::KeyringStore;
+use azworkspace_core::{
+    installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
+    ssh::{OpenSsh, SshTransport},
+    words::Words,
+};
+
+use crate::ws_keystore::StoreSsh;
+
+/// The exit status azproxy gives when the server could not be reached (sysexits' "try again later").
+const TRY_LATER: i32 = 75;
+
+/// The most characters of what azproxy said that a failure keeps for the log.
+const MAX_TEXT_CHARS: usize = 300;
+
+/// The program that has no library of its install yet.
+const AZCI: &str = "azci";
+
+fn variable(name: &str) -> Option<String> {
+    std::env::var_os(name).and_then(|value| value.into_string().ok())
+}
+
+/// azproxy's install in this process.
+pub(crate) struct AzproxyInstall {
+    home: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    /// The keyring of the keys the app keeps, for a server whose key is in it.
+    keyring: Option<Arc<dyn KeyringStore>>,
+    /// The keyring of azproxy's own keys (`io.azlin.azproxy`): the control key the proxy is told to take records from.
+    owner_keyring: Option<Arc<dyn KeyringStore>>,
+    /// The transport of a test; none: OpenSSH for a key file, the key store for a key the app keeps.
+    ssh: Option<Arc<dyn SshTransport>>,
+}
+
+impl AzproxyInstall {
+    /// azproxy's home as its command line finds it, the folder of this program, the keyring of jobs. Reads the environment only.
+    pub(crate) fn of_this_computer(keyring: Option<Arc<dyn KeyringStore>>, owner_keyring: Option<Arc<dyn KeyringStore>>) -> AzproxyInstall {
+        let config_home = variable("XDG_CONFIG_HOME");
+        #[cfg(windows)]
+        let config_home = config_home.or_else(|| variable("LOCALAPPDATA"));
+        AzproxyInstall {
+            home: home_dir(variable("AZPROXY_HOME").as_deref(), config_home.as_deref(), variable("HOME").as_deref()),
+            exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
+            keyring,
+            owner_keyring,
+            ssh: None,
+        }
+    }
+
+    /// azproxy with its home in `home`, reaching servers through `ssh`.
+    #[cfg(test)]
+    pub(crate) fn at(home: PathBuf, ssh: Arc<dyn SshTransport>) -> AzproxyInstall {
+        AzproxyInstall { home: Some(home), exe_dir: None, keyring: None, owner_keyring: None, ssh: Some(ssh) }
+    }
+
+    /// The transport and the `--key` of the plan.
+    fn transport(&self, plan: &InstallPlan) -> Result<(Arc<dyn SshTransport>, PathBuf), InstallError> {
+        let key = match (&plan.key_store, &plan.key_file) {
+            (Some(name), _) => PathBuf::from(format!("store:{name}")),
+            (None, Some(file)) => PathBuf::from(file),
+            (None, None) => return Err(InstallError::Refused(Words::new("azworkspace-program-no-key"))),
+        };
+        if let Some(ssh) = &self.ssh {
+            return Ok((ssh.clone(), key));
+        }
+        match (&plan.key_store, &self.keyring) {
+            (Some(name), Some(keyring)) => Ok((Arc::new(StoreSsh::device(keyring.clone(), name.clone())), key)),
+            (Some(_), None) => Err(InstallError::Refused(Words::new("azworkspace-connect-no-keychain"))),
+            (None, _) => Ok((Arc::new(OpenSsh::default()), key)),
+        }
+    }
+}
+
+/// The arguments of `azproxy install --ssh` for the plan: the login, the key, the name of the program, the host key the person
+/// confirmed. Nothing else is set: the defaults of the command line hold.
+pub(crate) fn install_args(plan: &InstallPlan, key: PathBuf, source: Option<ServerSource>) -> InstallArgs {
+    let ssh = if plan.ssh_port == 22 { plan.login.clone() } else { format!("{}:{}", plan.login, plan.ssh_port) };
+    InstallArgs { ssh, key, name: Some(plan.name.clone()), host_key: Some(plan.host_key.clone()), server_source: source, ..InstallArgs::default() }
+}
+
+/// What a failure of azproxy (its `code`, its exit status, its sentence) is for the window. `step` is the last step that began.
+pub(crate) fn error_of(code: &str, exit: i32, message: &str, step: Option<u8>) -> InstallError {
+    if code.starts_with("host-key") {
+        return InstallError::HostKeyChanged;
+    }
+    if code == "ssh-unreachable" || (exit == TRY_LATER && step.is_none()) {
+        return InstallError::Unreachable;
+    }
+    InstallError::Failed { step, text: message.chars().take(MAX_TEXT_CHARS).collect() }
+}
+
+impl InstallBackend for AzproxyInstall {
+    fn is_sample(&self) -> bool {
+        false
+    }
+
+    fn install(&self, plan: &InstallPlan, progress: &mut dyn FnMut(InstallStage)) -> Result<Installed, InstallError> {
+        if plan.program == Program::Azci {
+            return Err(InstallError::NotBuilt(AZCI));
+        }
+        let home = self.home.clone().map(Home::new).ok_or_else(|| InstallError::Failed { step: None, text: "azproxy has no home folder".to_string() })?;
+        let home = match &self.owner_keyring {
+            Some(keyring) => home.with_keychain(Keychain::in_keyring(keyring.clone())),
+            None => home,
+        };
+        let (ssh, key) = self.transport(plan)?;
+        let source = ServerSource {
+            base: variable(SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| DEFAULT_SOURCE.to_string()),
+            cache: home.programs_dir(),
+            release: RELEASE_KEY.map(str::to_string),
+            now: azproxy::clock::now(),
+        };
+        let args = install_args(plan, key, Some(source));
+        let confirmed = plan.host_key.clone();
+        let mut step: Option<u8> = None;
+        let mut on = |event: &Event| {
+            if let Event::Step { step: number, .. } = event {
+                step = Some(*number);
+                if let Some(stage) = INSTALL_STAGES.iter().copied().find(|stage| stage.number() == *number) {
+                    progress(stage);
+                }
+            }
+        };
+        let done = install::run_in_process(ssh.as_ref(), &home, &args, self.exe_dir.as_deref(), &mut |seen| seen.fingerprint == confirmed, &mut on);
+        match done {
+            Ok(installed) => Ok(Installed {
+                version: installed.version,
+                changed: installed.changed,
+                answers_on: Some(installed.port),
+                next: Some(format!("azproxy status --proxy {}", installed.name)),
+            }),
+            Err(failure) => Err(error_of(&failure.code, failure.exit, &failure.message, step)),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_install_real_test.rs"]
+mod ws_install_real_test;

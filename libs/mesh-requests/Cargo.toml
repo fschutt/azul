@@ -1,0 +1,19 @@
+[package]
+name = "azlin-mesh-requests"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The folder of the requests to join the mesh of AzCI: the open requests a serving machine mirrors there, the decision a
+    person writes (accept, refuse, ask) and the answer the serving machine leaves. AzCI and AzWorkspace both read and write it
+    through this crate. Plain Rust: no network, no keys.
+"""
+publish = false
+
+[lib]
+name = "azlin_mesh_requests"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = "1"

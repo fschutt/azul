@@ -1,0 +1,244 @@
+//! The real seam of the pages: the machines of a Pages network through the library of azproxy (`azproxy::cli::run`), in this
+//! process, as [`crate::ws_connect_real`] does it for "Connect". A call is the command a terminal types for the same
+//! ([`azworkspace_core::pages_net`] makes its words), so the window and the command line never differ.
+//!
+//! The networks are azproxy's own: the lists of the proxy records of this computer, in its home. A network of the workspace is
+//! made to match there (`network create | add | remove`); a member that azproxy has no record of (it was not installed from this
+//! computer) is a machine that missed the call. What a call for a network did on each machine is read from the summary lines
+//! azproxy writes ([`azproxy::networks::missed_in`]). The keys that sign (the owner key of a folder that is packed, the control
+//! key of the records) are azproxy's, in the keyring of its own service; no key is ever made here. Every call blocks: only a job
+//! makes it.
+
+use std::collections::BTreeSet;
+
+use azworkspace_core::{
+    networks::{NetworkKind, NetworkSync},
+    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
+    pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
+    secret_stores::Zeroizing,
+    words::Words,
+};
+use serde_json::Value;
+
+use crate::ws_connect_real::{AzproxyConnect, Ran};
+
+/// The exit status azproxy gives when no server could be asked (sysexits' "try again later").
+const TRY_LATER: i32 = 75;
+
+/// The most networks that are read.
+const MAX_NETWORKS: usize = 64;
+
+/// The most sites of one network that are read.
+const MAX_SITES: usize = 1000;
+
+/// The most machines of one network that are read (azproxy holds at most 15).
+const MAX_PROXIES: usize = 64;
+
+/// The most versions of one site on one machine that are read.
+const MAX_VERSIONS: usize = 256;
+
+/// The most previews of one site on one machine that are read (azproxy holds at most 8).
+const MAX_PREVIEWS: usize = 16;
+
+/// azproxy in this process, for the pages.
+pub(crate) struct AzproxyPages {
+    azproxy: AzproxyConnect,
+}
+
+impl AzproxyPages {
+    /// The pages through `azproxy`: its home, its ssh folder and the keyring of its keys, as [`AzproxyConnect`] has them.
+    pub(crate) fn new(azproxy: AzproxyConnect) -> AzproxyPages {
+        AzproxyPages { azproxy }
+    }
+
+    fn keychain(&self) -> Result<azproxy::keychain::Keychain, PagesError> {
+        self.azproxy.keychain().map_err(PagesError::Refused)
+    }
+
+    /// The keychain of a call that packs a folder: it signs with the owner key, which must be there.
+    fn keychain_with_key(&self) -> Result<azproxy::keychain::Keychain, PagesError> {
+        let failed = |why: String| Words::new("azworkspace-pages-backend-key-failed").arg("why", why);
+        self.azproxy.keychain_with_key(&failed).map_err(PagesError::Refused)
+    }
+
+    /// The members of the network `name`, as azproxy keeps them.
+    fn members(&self, name: &str) -> Result<Vec<String>, PagesError> {
+        let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
+        let network = home.network(name).map_err(|failure| PagesError::Failed(failure.message))?;
+        Ok(network.members)
+    }
+
+    /// Runs a call for every machine of `network` and says which machines took it.
+    fn for_network(&self, network: &str, args: &[String], keychain: azproxy::keychain::Keychain) -> Result<(Delivery, Ran), PagesError> {
+        let members = self.members(network)?;
+        let ran = self.azproxy.run(keychain, args, None);
+        let delivery = delivery_of(&ran, &members)?;
+        Ok((delivery, ran))
+    }
+}
+
+/// Which of `members` took the call that `ran` was. A call that no machine took is [`PagesError::Unreachable`]; one that failed
+/// before it reached a machine is [`PagesError::Failed`], with what azproxy said.
+pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, PagesError> {
+    let text = String::from_utf8_lossy(&ran.out);
+    let missed: Vec<String> = azproxy::networks::missed_in(&text).into_iter().filter(|name| members.contains(name)).collect();
+    let done: Vec<String> = members.iter().filter(|name| !missed.contains(name)).cloned().collect();
+    if ran.status == 0 {
+        return Ok(Delivery { done, missed });
+    }
+    if !missed.is_empty() {
+        return if done.is_empty() { Err(PagesError::Unreachable) } else { Ok(Delivery { done, missed }) };
+    }
+    if ran.status == TRY_LATER {
+        return Err(PagesError::Unreachable);
+    }
+    Err(PagesError::Failed(ran.why.clone()))
+}
+
+/// The sites of `azproxy site list --network NAME --json`: one report for each site any machine holds, with a row for every
+/// machine (one that holds nothing of the site answered and has nothing). Errors when the text is not such a listing.
+pub(crate) fn sites_of_listing(json: &[u8]) -> Result<Vec<SiteReport>, PagesError> {
+    let value: Value = serde_json::from_slice(json).map_err(|error| PagesError::Failed(format!("the site list: {error}")))?;
+    let proxies = value.get("proxies").and_then(Value::as_array).ok_or_else(|| PagesError::Failed("the site list names no proxies".to_string()))?;
+    let proxies = &proxies[..proxies.len().min(MAX_PROXIES)];
+    if !proxies.is_empty() && proxies.iter().all(|proxy| proxy.get("reachable").and_then(Value::as_bool) != Some(true)) {
+        return Err(PagesError::Unreachable);
+    }
+    let mut hosts: BTreeSet<String> = BTreeSet::new();
+    for proxy in proxies {
+        for site in proxy.get("sites").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+            if hosts.len() >= MAX_SITES {
+                break;
+            }
+            if let Some(host) = site.get("host").and_then(Value::as_str) {
+                hosts.insert(host.to_string());
+            }
+        }
+    }
+    Ok(hosts.into_iter().map(|host| SiteReport { proxies: proxies.iter().map(|proxy| proxy_site(proxy, &host)).collect(), host }).collect())
+}
+
+/// What one machine of the listing holds of `host`.
+fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
+    let name = proxy.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    let reachable = proxy.get("reachable").and_then(Value::as_bool) == Some(true);
+    let mut row = ProxySite { proxy: name, reachable, ..ProxySite::default() };
+    if !reachable {
+        return row;
+    }
+    let sites = proxy.get("sites").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let Some(info) = sites.iter().find(|site| site.get("host").and_then(Value::as_str) == Some(host)).and_then(azproxy::sitelist::SiteInfo::from_json) else {
+        return row;
+    };
+    row.live = info.live.as_ref().map(|one| one.version);
+    row.staged = info.staged.iter().take(MAX_VERSIONS).map(|one| one.version).collect();
+    row.rollout = info.rollout.as_ref().and_then(|rollout| Some((rollout.new_version?, rollout.percent)));
+    row.previews = info.previews.ends.iter().take(MAX_PREVIEWS).copied().collect();
+    row.bytes = info.bytes;
+    row.changed = info.changed;
+    row
+}
+
+/// The link of `version` that `azproxy preview` printed (`version 3: https://...`), wiped when it is dropped.
+pub(crate) fn link_of(out: &[u8], version: u64) -> Option<Zeroizing<String>> {
+    let text = Zeroizing::new(String::from_utf8_lossy(out).to_string());
+    let head = format!("version {version}: ");
+    let found = text.lines().find_map(|line| line.strip_prefix(head.as_str())).map(|link| Zeroizing::new(link.trim().to_string()));
+    found.filter(|link| link.starts_with("https://") && link.contains("?azp-preview="))
+}
+
+impl PagesBackend for AzproxyPages {
+    fn is_sample(&self) -> bool {
+        false
+    }
+
+    fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError> {
+        if sync.kind != NetworkKind::Pages {
+            return Ok(Delivery::default());
+        }
+        let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
+        let (known, unknown): (Vec<String>, Vec<String>) = sync.members.iter().cloned().partition(|name| home.record(name).is_ok());
+        let keychain = || self.keychain();
+        let call = |args: Vec<String>| -> Result<(), PagesError> {
+            let ran = self.azproxy.run(keychain()?, &args, None);
+            if ran.status == 0 {
+                Ok(())
+            } else {
+                Err(PagesError::Failed(ran.why))
+            }
+        };
+        let words = |verb: &str, names: &[String]| -> Vec<String> { ["network", verb, sync.name.as_str()].iter().map(ToString::to_string).chain(names.iter().cloned()).collect() };
+        match home.network(&sync.name) {
+            Ok(network) => {
+                let adding: Vec<String> = known.iter().filter(|name| !network.members.contains(name)).cloned().collect();
+                let taking: Vec<String> = network.members.iter().filter(|name| !sync.members.contains(name)).cloned().collect();
+                if !adding.is_empty() {
+                    call(words("add", &adding))?;
+                }
+                if !taking.is_empty() {
+                    call(words("remove", &taking))?;
+                }
+            }
+            Err(_) => call(words("create", &known))?,
+        }
+        if known.is_empty() && !unknown.is_empty() {
+            return Err(PagesError::Unreachable);
+        }
+        Ok(Delivery { done: known, missed: unknown })
+    }
+
+    fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {
+        let Some(home) = self.azproxy.home() else { return Ok(Vec::new()) };
+        Ok(home
+            .network_names()
+            .into_iter()
+            .take(MAX_NETWORKS)
+            .filter_map(|name| home.network(&name).ok().map(|network| NetworkSync { name, kind: NetworkKind::Pages, members: network.members }))
+            .collect())
+    }
+
+    fn read_sites(&self, network: &str) -> Result<Vec<SiteReport>, PagesError> {
+        let ran = self.azproxy.run(self.keychain()?, &SitePlan::list_json_args(network), None);
+        match sites_of_listing(&ran.out) {
+            Ok(sites) => Ok(sites),
+            Err(_) if ran.status == TRY_LATER => Err(PagesError::Unreachable),
+            Err(_) if ran.status != 0 => Err(PagesError::Failed(ran.why)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
+        let keychain = match source {
+            DeploySource::Folder(_) => self.keychain_with_key()?,
+            DeploySource::Sdt(_) => self.keychain()?,
+        };
+        self.for_network(&plan.site.network, &plan.args(source), keychain).map(|(delivery, _)| delivery)
+    }
+
+    fn set_mode(&self, plan: &ModePlan) -> Result<Delivery, PagesError> {
+        self.for_network(&plan.site.network, &plan.args(), self.keychain()?).map(|(delivery, _)| delivery)
+    }
+
+    fn rollout(&self, plan: &RolloutPlan) -> Result<Delivery, PagesError> {
+        self.for_network(&plan.site.network, &plan.args(), self.keychain()?).map(|(delivery, _)| delivery)
+    }
+
+    fn preview(&self, plan: &PreviewPlan) -> Result<PreviewLink, PagesError> {
+        let now = azproxy::clock::now();
+        let (delivery, ran) = self.for_network(&plan.site.network, &plan.args(), self.keychain()?)?;
+        let url = link_of(&ran.out, plan.version).ok_or_else(|| PagesError::Failed("azproxy printed no link".to_string()))?;
+        Ok(PreviewLink { url, until: now + u64::from(plan.minutes) * 60, delivery })
+    }
+
+    fn revoke_previews(&self, site: &SitePlan) -> Result<Delivery, PagesError> {
+        self.for_network(&site.network, &site.revoke_args(), self.keychain()?).map(|(delivery, _)| delivery)
+    }
+
+    fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError> {
+        self.for_network(&site.network, &site.remove_args(), self.keychain()?).map(|(delivery, _)| delivery)
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_pages_real_test.rs"]
+mod ws_pages_real_test;

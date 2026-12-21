@@ -61,19 +61,25 @@ impl AzproxyConnect {
         }
     }
 
+    /// azproxy with its home and its ssh folder in the folders of a test.
+    #[cfg(test)]
+    pub(crate) fn at(home: PathBuf, ssh_dir: PathBuf, keyring: Option<Arc<dyn KeyringStore>>) -> AzproxyConnect {
+        AzproxyConnect { home: Some(home), ssh_dir: Some(ssh_dir), exe_dir: None, keyring }
+    }
+
     /// The same, with the keyring of azproxy's keys of a job. Makes no keyring call itself.
     pub(crate) fn with_keyring(self, keyring: Option<Arc<dyn KeyringStore>>) -> AzproxyConnect {
         AzproxyConnect { keyring, ..self }
     }
 
     /// The keychain azproxy gets for one command: the keyring, never a file.
-    fn keychain(&self) -> Result<Keychain, Words> {
+    pub(crate) fn keychain(&self) -> Result<Keychain, Words> {
         self.keyring.clone().map(Keychain::in_keyring).ok_or_else(|| Words::new("azworkspace-connect-no-keychain"))
     }
 
     /// The keychain for a command that signs, once it is known that there is an owner key (none is made: the answer is
     /// [`NO_OWNER_KEY`]). `failed` words a keyring that did not answer.
-    fn keychain_with_key(&self, failed: &dyn Fn(String) -> Words) -> Result<Keychain, Words> {
+    pub(crate) fn keychain_with_key(&self, failed: &dyn Fn(String) -> Words) -> Result<Keychain, Words> {
         let keychain = self.keychain()?;
         if let Some(dir) = &self.home {
             match keychain.has_owner_key(&Home::new(dir.clone())) {
@@ -89,6 +95,16 @@ impl AzproxyConnect {
     /// (at most [`MAX_OUTPUT_BYTES`]). The error is the last line azproxy wrote to its standard error, without the token, at
     /// most [`MAX_WHY_CHARS`] characters.
     fn call(&self, keychain: Keychain, args: &[String], token: Option<&Secret>) -> Result<Vec<u8>, String> {
+        let ran = self.run(keychain, args, token);
+        if ran.status == 0 {
+            return Ok(ran.out.to_vec());
+        }
+        Err(ran.why)
+    }
+
+    /// Runs one command and keeps all it said: the exit status, the standard output (at most [`MAX_OUTPUT_BYTES`], wiped when
+    /// it is dropped: a preview link is in it) and the last line of the error output, as [`AzproxyConnect::call`] words it.
+    pub(crate) fn run(&self, keychain: Keychain, args: &[String], token: Option<&Secret>) -> Ran {
         let stdin = token.map(|token| {
             let bytes = Zeroizing::new(token.expose().as_bytes().to_vec());
             Input::new(move |cap| Ok(bytes.iter().take(cap).copied().collect()))
@@ -106,14 +122,11 @@ impl AzproxyConnect {
             cloudflare_api: None,
             allow_classical_kex: false,
         };
-        let mut out: Vec<u8> = Vec::new();
+        let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
         let mut err: Vec<u8> = Vec::new();
-        let status = cli::run(args, &env, &mut out, &mut err);
+        let status = cli::run(args, &env, &mut *out, &mut err);
         drop(env);
-        if status == 0 {
-            out.truncate(MAX_OUTPUT_BYTES);
-            return Ok(out);
-        }
+        out.truncate(MAX_OUTPUT_BYTES);
         err.truncate(MAX_OUTPUT_BYTES);
         let text = String::from_utf8_lossy(&err).to_string();
         let last = text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string();
@@ -121,9 +134,24 @@ impl AzproxyConnect {
             Some(token) => redact(&last, &[token.expose()]),
             None => last,
         };
-        let shown: String = if last.is_empty() { format!("exit {status}") } else { last.chars().take(MAX_WHY_CHARS).collect() };
-        Err(shown)
+        let why: String = if last.is_empty() { format!("exit {status}") } else { last.chars().take(MAX_WHY_CHARS).collect() };
+        Ran { status, out, why }
     }
+
+    /// The home of azproxy's records, when there is one.
+    pub(crate) fn home(&self) -> Option<Home> {
+        self.home.clone().map(Home::new)
+    }
+}
+
+/// What one command of azproxy said.
+pub(crate) struct Ran {
+    /// The exit status: 0 when it worked.
+    pub(crate) status: i32,
+    /// The standard output, wiped when it is dropped.
+    pub(crate) out: Zeroizing<Vec<u8>>,
+    /// The last line of the error output, without the token, or `exit N`.
+    pub(crate) why: String,
 }
 
 /// Whether the JSON of `azproxy site list --json` (`{"sites": [{"host": ...}, ...], ...}`) names `host`.

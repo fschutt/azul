@@ -13,7 +13,7 @@ use crate::ws::Services;
 
 #[test]
 fn a_run_for_users_holds_backends_that_say_what_is_missing() {
-    let real = Backends::real();
+    let real = Backends::unbuilt();
     assert!(!real.pages.is_sample());
     assert!(!real.mesh.is_sample());
     assert!(!real.install.is_sample());
@@ -44,7 +44,7 @@ fn a_sample_run_holds_the_stand_ins_and_the_mesh_has_a_request() {
 #[test]
 fn machines_can_be_put_into_a_window() {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None);
-    ws.services.backends = Backends::real();
+    ws.services.backends = Backends::unbuilt();
     assert!(!ws.services.backends.pages.is_sample());
     stand_in(&mut ws, FakePages::new(5));
     assert!(ws.services.backends.pages.is_sample());

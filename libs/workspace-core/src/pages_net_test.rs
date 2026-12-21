@@ -619,3 +619,23 @@ fn no_preview_link_is_in_anything_a_page_keeps() {
     let text = serde_json::to_string(&ws).expect("the file");
     assert!(!text.contains("azp-preview") && !text.contains("https://www.example.org"));
 }
+
+#[test]
+fn the_arguments_of_a_call_are_the_words_of_the_line_unquoted() {
+    let site = SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: HOST.to_string() };
+    let words = |line: String| line.split(' ').skip(1).map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(site.remove_args(), words(site.remove_command()));
+    assert_eq!(site.revoke_args(), words(site.revoke_command()));
+    assert_eq!(SitePlan::list_json_args("main"), ["site", "list", "--network", "main", "--json"]);
+    let mode = ModePlan { site: site.clone(), staged: true };
+    assert_eq!(mode.args(), words(mode.command()));
+    let rollout = RolloutPlan { site: site.clone(), label: "v3".to_string(), new: 3, old: Some(2), percent: 25 };
+    assert_eq!(rollout.args(), words(rollout.command()));
+    let preview = PreviewPlan { site: site.clone(), label: "v3".to_string(), version: 3, minutes: 60 };
+    assert_eq!(preview.args(), words(preview.command()));
+    let deploy = DeployPlan { site, version: 4, staged: false };
+    // a folder with a space is one argument, and quoted only in the line
+    let folder = DeploySource::Folder("/home/anna/my site".to_string());
+    assert_eq!(deploy.args(&folder), ["deploy", "/home/anna/my site", "--network", "main", "--site", HOST, "--version", "4"]);
+    assert!(deploy.command(&folder).contains("'/home/anna/my site'"));
+}

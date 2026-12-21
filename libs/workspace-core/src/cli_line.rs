@@ -9,19 +9,22 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     parts: Vec<String>,
+    /// The words after the program as they are, unquoted: what a call of the program in this process is given.
+    raw: Vec<String>,
 }
 
 impl Line {
     /// A line for this program (`azproxy`).
     #[must_use]
     pub fn new(program: &str) -> Line {
-        Line { parts: vec![program.to_string()] }
+        Line { parts: vec![program.to_string()], raw: Vec::new() }
     }
 
     /// A fixed word: a verb or a flag (`rollout`, `--site`).
     #[must_use]
     pub fn word(mut self, word: &str) -> Line {
         self.parts.push(word.to_string());
+        self.raw.push(word.to_string());
         self
     }
 
@@ -29,6 +32,7 @@ impl Line {
     #[must_use]
     pub fn arg(mut self, text: &str) -> Line {
         self.parts.push(quote(text));
+        self.raw.push(text.to_string());
         self
     }
 
@@ -48,6 +52,12 @@ impl Line {
     #[must_use]
     pub fn finish(&self) -> String {
         self.parts.join(" ")
+    }
+
+    /// The words after the program, unquoted: the arguments of a call of the program in this process (no shell reads them).
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        self.raw.clone()
     }
 }
 

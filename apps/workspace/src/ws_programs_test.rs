@@ -215,7 +215,7 @@ fn a_server_that_does_not_answer_fails_at_the_first_step() {
 fn a_run_for_users_without_the_programs_says_what_is_missing() {
     let (mut model, mut stage) = world();
     let server = mail_server(&mut model);
-    stage.backends = Backends::real();
+    stage.backends = Backends::unbuilt();
     let mut st = ProgramsUi::default();
     press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azci));
     let run = st.run.as_ref().expect("the run");

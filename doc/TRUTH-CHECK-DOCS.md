@@ -17,9 +17,8 @@ The input of the pre-deploy truth check. One line each: page | section | what co
 - /sdk/docs | Sharing | `create_link`, `links`, `revoke_link` answer Unsupported in v1; the link options (audience, password, expiry and limits, rights, watermark, notify, open log) in AzDrive/AzWorkspace; libs/linkkit and libs/linkpass are placeholders.
 - /sdk/docs | Spaces and devices | `invite`, `lockdown`, `lockdown_cancel` answer Unsupported on the folder backend; `SyncClient.connect` to a host name answers Unsupported.
 - /storage/docs | Git remote | `git remote add NAME azlin::drive://ID` and `git fetch` of an added remote are not tested; only `git clone azlin::` is.
-- /workspace/docs | Servers (Programs) | the real InstallBackend: ws_backends.rs holds `Unbuilt` for users, so Install/Update answer NotBuilt.
+- /workspace/docs | Servers (Programs) | Install/Update of azci on a runner: the real InstallBackend answers NotBuilt for it (azci has no library of `install --ssh` yet); azproxy is real.
 - /workspace/docs | Servers (networks) | signing and handing out the server list from AzWorkspace in a real run.
-- /workspace/docs | Pages (Deploy, Roll out, Roll back, Preview, Check now) | the real PagesBackend (`Unbuilt` in ws_backends.rs).
-- /workspace/docs | Runners (accept a machine) | the real MeshBackend (`Unbuilt` in ws_backends.rs).
+- /workspace/docs | Runners (machines) | the list of the machines, Update and Remove: the real MeshBackend answers NotBuilt for them (azci has no library of these commands yet).
 - /workspace/docs | Databases | the whole Advanced section: Connections, Network mapping, Statements, Sign-in, Columns, Migration, Audit and Health screens; topology (single, primary and replicas, multi-primary, sharded) with Promote; managed database connections; SQL defaults. No UI or core code exists.
 - /workspace/docs | The sections | the Advanced entry under Pages.

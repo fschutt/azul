@@ -282,25 +282,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
 
 /// The open requests that serving machines on this computer mirrored into the folder, not yet expired.
 fn open_requests(home: &Home) -> Vec<Value> {
-    let mut all = Vec::new();
-    let now = now_s();
-    if let Ok(entries) = std::fs::read_dir(home.requests_dir()) {
-        for entry in entries.flatten() {
-            if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(bytes) = crate::fsio::read_capped(&entry.path(), 64 << 10) else { continue };
-            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { continue };
-            if value.get("expires").and_then(Value::as_u64).is_some_and(|at| at > now) {
-                all.push(value);
-            }
-            if all.len() >= MAX_REQUESTS {
-                break;
-            }
-        }
-    }
-    all.sort_by_key(|v| v.get("expires").and_then(Value::as_u64).unwrap_or(0));
-    all
+    azlin_mesh_requests::Requests::of_mesh(&home.dir).open(now_s())
 }
 
 /// The open requests to join now, for the window (an empty list when this machine has no mesh folder yet).
@@ -331,15 +313,7 @@ pub fn decide_now(handle: &str, verb: &str) -> Result<(), String> {
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn take_result(handle: &str) -> Option<(bool, String)> {
     let home = Home::open().ok()?;
-    let path = home.requests_dir().join(format!("{handle}.result"));
-    let bytes = crate::fsio::read_capped(&path, 16 << 10).ok()?;
-    let _ = std::fs::remove_file(&path);
-    let answer = String::from_utf8_lossy(&bytes).to_string();
-    Some(match answer.split_once(": ") {
-        Some(("ok", message)) => (true, message.to_string()),
-        Some((_, message)) => (false, message.to_string()),
-        None => (false, answer),
-    })
+    azlin_mesh_requests::Requests::of_mesh(&home.dir).take_result(handle)
 }
 
 fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {

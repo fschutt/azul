@@ -216,3 +216,10 @@ fn at_once_the_servers_run_together_and_their_lines_come_in_the_order_of_the_net
     assert_eq!(String::from_utf8(out).unwrap(), "a: done\nb: done\nc: done\nnetwork main: 2 of 3 proxies took the file; it did not work for b\n");
     assert_eq!(String::from_utf8(err).unwrap(), "azproxy: b: nothing answers\n");
 }
+
+#[test]
+fn the_proxies_that_did_not_do_it_are_read_back_from_the_summary_lines() {
+    let text = format!("== web1 ==\nnetwork main: 1 of 3 proxies took the file{}\n1 of 2 proxies took the records{}\n", not_done(&["web2", "web3"]), not_done(&["web3"]));
+    assert_eq!(missed_in(&text), ["web2", "web3"]);
+    assert_eq!(missed_in(&format!("network main: 2 of 2 proxies took the file{}\n", not_done(&[]))), Vec::<String>::new());
+}

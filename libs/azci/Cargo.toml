@@ -65,6 +65,8 @@ ureq = { version = "3.3", default-features = false, features = ["rustls-no-provi
 flate2 = "1"
 # The digests of the compile cache: one hash role, never a primitive.
 azlin-crypto = { path = "../../libs/crypto", default-features = false, features = ["os-rng"] }
+# The folder of the requests to join the mesh: the one protocol AzWorkspace reads and writes too.
+azlin-mesh-requests = { path = "../../libs/mesh-requests" }
 # The job codes (abc-defg-hij): the alphabet and the generator AzMeet makes its room codes with.
 azlin-readcode = { path = "../../libs/readcode" }
 # A tool of the store may be kept compressed (`encoding` azc1 or zstd): the one decoder of the AZC1 container, and the

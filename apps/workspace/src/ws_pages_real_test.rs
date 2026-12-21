@@ -1,0 +1,170 @@
+//! The pages through azproxy in this process, against azproxy's own home in a temporary folder: the networks are made to match
+//! there, a server that does not answer (a closed port on this computer) is a machine that missed the call, and what azproxy
+//! printed is read back as the reports, the deliveries and the link of a preview.
+
+use std::{path::PathBuf, sync::Arc};
+
+use azproxy::{
+    home::{Home, ProxyRecord},
+    networks::not_done,
+    sitelist::{Listing, PreviewInfo, ProxySites, RolloutInfo, SiteInfo, VersionRef},
+};
+use azul_storage::{
+    keyring::{CountingKeyring, KeyringStore},
+    testing::TempDir,
+};
+use azworkspace_core::{
+    connect::NO_OWNER_KEY,
+    networks::{NetworkKind, NetworkSync},
+    pages_backend::{PagesBackend, PagesError},
+    pages_net::{DeployPlan, DeploySource, SitePlan},
+    secret_stores::Zeroizing,
+};
+
+use super::{delivery_of, link_of, sites_of_listing, AzproxyPages};
+use crate::ws_connect_real::{AzproxyConnect, Ran};
+
+/// A port on this computer that nothing listens on: an ssh to it is refused at once.
+const CLOSED_PORT: u16 = 9;
+
+fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring>, AzproxyPages) {
+    let dir = TempDir::new(name);
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    for proxy in proxies {
+        Home::new(home.clone())
+            .save_record(&ProxyRecord {
+                name: (*proxy).to_string(),
+                login: "deploy@127.0.0.1".to_string(),
+                ssh_port: CLOSED_PORT,
+                key: dir.path().join("no-key"),
+                bind: "127.0.0.1".to_string(),
+                port: 8080,
+                bridge_public: vec![proxy.len() as u8; 32],
+                version: "v".to_string(),
+                object: None,
+                drive: None,
+                publisher: None,
+                instance: None,
+                peer_port: None,
+                mode: azproxy::unit::Mode::System,
+            })
+            .unwrap();
+    }
+    let keyring = Arc::new(CountingKeyring::new());
+    let store: Arc<dyn KeyringStore> = keyring.clone();
+    let azproxy = AzproxyConnect::at(home.clone(), dir.path().join("ssh"), Some(store));
+    (dir, home, keyring, AzproxyPages::new(azproxy))
+}
+
+fn sync(name: &str, members: &[&str]) -> NetworkSync {
+    NetworkSync { name: name.to_string(), kind: NetworkKind::Pages, members: members.iter().map(ToString::to_string).collect() }
+}
+
+fn ran(status: i32, out: &str) -> Ran {
+    Ran { status, out: Zeroizing::new(out.as_bytes().to_vec()), why: "what azproxy said".to_string() }
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_network_is_made_to_match_in_the_home_of_azproxy_and_read_back() {
+    let (_dir, home, _keyring, pages) = bench("pages-real-sync", &["web1", "web2", "web3"]);
+    let made = pages.sync_network(&sync("main", &["web1", "web2", "elsewhere"])).expect("made");
+    assert_eq!((made.done, made.missed), (names(&["web1", "web2"]), names(&["elsewhere"])), "a machine azproxy has no record of missed it");
+    assert_eq!(Home::new(home.clone()).network("main").unwrap().members, names(&["web1", "web2"]));
+    let changed = pages.sync_network(&sync("main", &["web2", "web3"])).expect("changed");
+    assert!(changed.complete());
+    assert_eq!(Home::new(home).network("main").unwrap().members, names(&["web2", "web3"]));
+    assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2", "web3"])]);
+    assert!(matches!(pages.sync_network(&sync("other", &["nobody"])), Err(PagesError::Unreachable)), "no machine of it is known");
+}
+
+#[test]
+fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
+    let (_dir, _home, keyring, pages) = bench("pages-real-down", &["web1"]);
+    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    assert!(matches!(pages.read_sites("main"), Err(PagesError::Unreachable)), "{:?}", pages.read_sites("main"));
+    assert!(matches!(pages.read_sites("nothing"), Err(PagesError::Failed(_))), "no such network");
+    assert_eq!(keyring.counts().1, 0, "nothing was written to the keyring");
+}
+
+#[test]
+fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
+    let (dir, _home, keyring, pages) = bench("pages-real-no-key", &["web1"]);
+    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, staged: false };
+    let folder = DeploySource::Folder(dir.path().join("site").display().to_string());
+    match pages.deploy(&plan, &folder) {
+        Err(PagesError::Refused(words)) => assert_eq!(words.key, NO_OWNER_KEY),
+        other => panic!("{other:?}"),
+    }
+    assert!(keyring.names().is_empty(), "no key in the keyring");
+}
+
+#[test]
+fn which_machines_took_a_call_is_read_from_the_summary_of_azproxy() {
+    let members = names(&["web1", "web2", "web3"]);
+    let all = delivery_of(&ran(0, "network main: 3 of 3 proxies took the file\n"), &members).unwrap();
+    assert_eq!((all.done.len(), all.missed.len()), (3, 0));
+    let some = delivery_of(&ran(75, &format!("network main: 1 of 3 proxies took the file{}\n", not_done(&["web1", "web3"]))), &members).unwrap();
+    assert_eq!((some.done, some.missed), (names(&["web2"]), names(&["web1", "web3"])));
+    let none = format!("network main: 0 of 3 proxies took the file{}\n", not_done(&["web1", "web2", "web3"]));
+    assert_eq!(delivery_of(&ran(75, &none), &members), Err(PagesError::Unreachable));
+    assert_eq!(delivery_of(&ran(75, ""), &members), Err(PagesError::Unreachable), "one server, not asked");
+    assert_eq!(delivery_of(&ran(64, ""), &members), Err(PagesError::Failed("what azproxy said".to_string())));
+}
+
+fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
+    let version = |version: u64| VersionRef { version, root: format!("{version:02}").repeat(32) };
+    SiteInfo {
+        host: host.to_string(),
+        mode: "staged".to_string(),
+        live: Some(version(live)),
+        staged: staged.iter().copied().map(version).collect(),
+        older: Vec::new(),
+        rollout: None,
+        previews: PreviewInfo::default(),
+        bytes: 2048,
+        changed: 1_800_000_000,
+        follows: None,
+        certificate: None,
+        problem: None,
+        publisher: None,
+    }
+}
+
+#[test]
+fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
+    let mut shop = site("shop.example.org", 3, &[4]);
+    shop.rollout = Some(RolloutInfo { percent: 25, new_version: Some(4), new_root: "04".repeat(32), old_version: Some(3), old_root: Some("03".repeat(32)) });
+    shop.previews = PreviewInfo { count: 1, open: 1, last_end: 1_800_003_600, ends: vec![(4, 1_800_003_600)] };
+    let listing = Listing {
+        proxies: vec![
+            ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop, site("blog.example.org", 1, &[])]) },
+            ProxySites { proxy: "web2".to_string(), address: "b".to_string(), sites: Ok(vec![site("shop.example.org", 3, &[])]) },
+            ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("connection refused".to_string()) },
+        ],
+    };
+    let json = serde_json::to_vec(&listing.to_json()).unwrap();
+    let sites = sites_of_listing(&json).unwrap();
+    assert_eq!(sites.iter().map(|s| s.host.as_str()).collect::<Vec<_>>(), ["blog.example.org", "shop.example.org"]);
+    let shop = &sites[1];
+    assert_eq!(shop.proxies.iter().map(|p| (p.proxy.as_str(), p.reachable)).collect::<Vec<_>>(), [("web1", true), ("web2", true), ("web3", false)]);
+    let one = &shop.proxies[0];
+    assert_eq!((one.live, one.staged.clone(), one.rollout, one.previews.clone(), one.bytes), (Some(3), vec![4], Some((4, 25)), vec![(4, 1_800_003_600)], 2048));
+    assert_eq!(sites[0].proxies[1].live, None, "web2 answered and has no blog");
+    let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()) }] };
+    assert_eq!(sites_of_listing(&serde_json::to_vec(&down.to_json()).unwrap()), Err(PagesError::Unreachable));
+    assert!(matches!(sites_of_listing(b"not json"), Err(PagesError::Failed(_))));
+}
+
+#[test]
+fn the_link_of_a_preview_is_the_line_of_its_version() {
+    let out = b"== web1 ==\nversion 4: https://shop.example.org/?azp-preview=0123abcd\nOpen each link once.\n";
+    assert_eq!(link_of(out, 4).as_deref().map(String::as_str), Some("https://shop.example.org/?azp-preview=0123abcd"));
+    assert!(link_of(out, 5).is_none());
+    assert!(link_of(b"version 4: http://elsewhere/\n", 4).is_none(), "only a link of a preview");
+}

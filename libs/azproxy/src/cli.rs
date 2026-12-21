@@ -1192,7 +1192,7 @@ fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
             .collect();
         say(out, &json_text(&serde_json::json!({ "updated": rows })))?;
     } else if done.len() > 1 {
-        say(out, &format!("updated {} of {}{}\nNext: azproxy status\n", done.len() - failed.len(), done.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) }))?;
+        say(out, &format!("updated {} of {}{}\nNext: azproxy status\n", done.len() - failed.len(), done.len(), crate::networks::not_done(&failed)))?;
     }
     Ok(done.iter().find_map(|one| one.result.as_ref().err()).map_or(exit::OK, |failure| failure.exit))
 }
@@ -1811,7 +1811,7 @@ fn send_records_each(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodi
         }
     }
     let total = aims.len();
-    say(out, &format!("{} of {total} proxies took the records{}\n", total - failed.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) }))?;
+    say(out, &format!("{} of {total} proxies took the records{}\n", total - failed.len(), networks::not_done(&failed)))?;
     Ok(first_failure)
 }
 

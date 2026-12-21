@@ -387,7 +387,7 @@ fn the_timer_looks_once_a_minute_and_never_in_a_sample() {
 #[test]
 fn a_backend_that_is_not_connected_says_so_and_the_model_keeps_what_it_had() {
     let (mut ws, _machines) = world();
-    ws.services.backends = Backends::real();
+    ws.services.backends = Backends::unbuilt();
     let docs = page(&ws, "Documentation");
     let before = ws.workspace.page(&docs).expect("the page").clone();
     open(&mut ws, DeploySheet::Deploy { page: docs.clone() });

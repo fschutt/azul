@@ -50,7 +50,7 @@ pub struct RolloutInfo {
 }
 
 /// The preview grants of a site.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreviewInfo {
     /// How many grants the plan holds.
     pub count: usize,
@@ -58,6 +58,9 @@ pub struct PreviewInfo {
     pub open: usize,
     /// When the last one ends, seconds since 1970; 0 for none.
     pub last_end: u64,
+    /// The grants that have not ended and name a version this proxy holds: the number of the version and the end. Empty from a
+    /// proxy of an earlier version, which does not say.
+    pub ends: Vec<(u64, u64)>,
 }
 
 /// What the last look at the certificate of a site found.
@@ -198,7 +201,8 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
     let older: Vec<VersionRef> = kept.iter().filter(|one| live.as_ref().is_some_and(|live| one.version < live.version)).cloned().collect();
     let number = |root: &[u8; 32]| store.version_number(root);
     let rollout = plan.rollout.as_ref().map(|rollout| RolloutInfo { percent: rollout.percent, new_version: number(&rollout.new), new_root: hex(&rollout.new), old_version: rollout.old.as_ref().and_then(number), old_root: rollout.old.as_ref().map(|root| hex(root)) });
-    let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0) };
+    let ends: Vec<(u64, u64)> = plan.grants.iter().filter(|grant| grant.until > now).filter_map(|grant| Some((number(&grant.root)?, grant.until))).collect();
+    let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0), ends };
     let follows = store.place().ok().map(|place| place.object);
     let certificate = match CertStatus::load(store) {
         Ok(Some(status)) => {
@@ -237,6 +241,13 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
     }
 }
 
+/// The `ends` of the previews that [`SiteInfo::to_json`] wrote: pairs of whole numbers, at most [`MAX_GRANTS`]; none from a proxy
+/// of an earlier version.
+fn previews_ends(previews: &Value) -> Vec<(u64, u64)> {
+    let Some(rows) = previews.get("ends").and_then(Value::as_array) else { return Vec::new() };
+    rows.iter().take(crate::plan::MAX_GRANTS).filter_map(|row| Some((row.get(0)?.as_u64()?, row.get(1)?.as_u64()?))).collect()
+}
+
 fn version_json(version: &VersionRef) -> Value {
     json!({ "version": version.version, "root": version.root })
 }
@@ -258,7 +269,7 @@ impl SiteInfo {
                 "old_version": rollout.old_version,
                 "old_root": rollout.old_root,
             })),
-            "previews": { "count": self.previews.count, "open": self.previews.open, "last_end": self.previews.last_end },
+            "previews": { "count": self.previews.count, "open": self.previews.open, "last_end": self.previews.last_end, "ends": self.previews.ends.iter().map(|(version, until)| json!([version, until])).collect::<Vec<_>>() },
             "bytes": self.bytes,
             "changed": self.changed,
             "follows": self.follows,
@@ -285,7 +296,7 @@ impl SiteInfo {
             // a server of an earlier version of this program does not say: nothing is known to be kept
             older: value.get("older").and_then(Value::as_array).map(|rows| rows.iter().filter_map(version).collect()).unwrap_or_default(),
             rollout,
-            previews: PreviewInfo { count: usize::try_from(previews.get("count")?.as_u64()?).ok()?, open: usize::try_from(previews.get("open")?.as_u64()?).ok()?, last_end: previews.get("last_end")?.as_u64()? },
+            previews: PreviewInfo { count: usize::try_from(previews.get("count")?.as_u64()?).ok()?, open: usize::try_from(previews.get("open")?.as_u64()?).ok()?, last_end: previews.get("last_end")?.as_u64()?, ends: previews_ends(previews) },
             bytes: value.get("bytes")?.as_u64()?,
             changed: value.get("changed")?.as_u64()?,
             follows: value.get("follows").and_then(Value::as_str).map(str::to_string),

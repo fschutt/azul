@@ -2,9 +2,12 @@
 //!
 //! The window never calls a program of the pages or the runners itself: it holds one handle for
 //! each seam of the core crate (`PagesBackend`, `MeshBackend`, `InstallBackend`). A sample run and
-//! the scenes hold the stand-ins of the core crate. A run for users holds [`Unbuilt`] until the
-//! programs are wired in: every call answers `NotBuilt` with the name of what is missing, so a
-//! screen says so in words and never shows invented machines as real ones.
+//! the scenes hold the stand-ins of the core crate. A run for users holds the library of azproxy for
+//! the pages ([`crate::ws_pages_real`]) and the folder of the requests of the mesh with the local network
+//! for the runners ([`crate::ws_mesh_real`]), azproxy's install for the programs ([`crate::ws_install_real`]);
+//! a seam whose program is not wired in holds [`Unbuilt`]: every
+//! call answers `NotBuilt` with the name of what is missing, so a screen says so in words and never
+//! shows invented machines as real ones.
 
 use std::sync::Arc;
 
@@ -21,7 +24,9 @@ use azworkspace_core::{
     pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
 };
 
-use crate::ws::Ws;
+use azul_storage::keyring::KeyringStore;
+
+use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_install_real::AzproxyInstall, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages};
 
 /// The handles of a window.
 #[derive(Clone)]
@@ -34,9 +39,23 @@ pub(crate) struct Backends {
 }
 
 impl Backends {
-    /// The real world: "Connect" calls the library of azproxy; the rest is not wired in yet.
-    pub(crate) fn real() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(crate::ws_connect_real::AzproxyConnect::of_this_computer()) }
+    /// The real world: the pages, the install of azproxy and "Connect" call the library of azproxy in this process, with the
+    /// keyring of the app's keys (`keyring`, the ssh keys the app keeps) and the one of azproxy's keys (`owner_keyring`), both
+    /// behind the gate of the app: they are read only when a job runs.
+    pub(crate) fn real(keyring: Arc<dyn KeyringStore>, owner_keyring: Arc<dyn KeyringStore>) -> Backends {
+        let azproxy = AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone()));
+        Backends {
+            pages: Arc::new(AzproxyPages::new(azproxy)),
+            mesh: Arc::new(AzciMesh::of_this_computer()),
+            install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring))),
+            connect: Arc::new(AzproxyConnect::of_this_computer()),
+        }
+    }
+
+    /// A run whose programs are all missing: every call answers `NotBuilt` (the tests of the words of the screens).
+    #[cfg(test)]
+    pub(crate) fn unbuilt() -> Backends {
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()) }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
@@ -52,6 +71,7 @@ pub(crate) fn stand_in(ws: &mut Ws, pages: FakePages) {
 
 /// The backend of a run that has no programs wired in.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Unbuilt;
 
 /// What is missing: the names of the programs (the sentence around them is in the resources).

@@ -726,6 +726,16 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     )
 }
 
+/// [`run_with`] for a program that calls it in its own process (AzWorkspace): the random source of the system, no output, the
+/// progress and the result as values only.
+///
+/// # Errors
+///
+/// As [`run_with`].
+pub fn run_in_process(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, on: &mut dyn FnMut(&Event)) -> Result<Installed, Failure> {
+    run_with(ssh, home, args, beside, ask, &mut azul_crypto::rng::OsRng, on, &mut std::io::sink())
+}
+
 /// [`run`] with the progress handed to `on` as it happens (a program with a screen shows the four steps live) instead of
 /// written to a stream. The result is also written to `out`; a caller that wants only the value passes `std::io::sink()`.
 ///
