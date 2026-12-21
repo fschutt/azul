@@ -17,14 +17,14 @@
  
  /* Return values from find_status_by_pid */
  #define PROC_BAD	 -1
-@@ -158,9 +161,34 @@
+@@ -158,8 +161,34 @@
  static void pl_wait PARAMS((struct pipeline *));
  static int pl_finish PARAMS((struct pipeline *, int));
  static int pl_result PARAMS((struct pipeline *, int));
 +static struct pipeline *pl_in_background PARAMS((pid_t));
  static void pl_settle PARAMS((struct pipeline *));
  static struct pipeline *pl_ending_with PARAMS((pid_t));
- 
++
 +/* The commands in the background that nobody waited for yet, the newest first,
 +   for `jobs', `disown', `wait -n' and the words %1, %+ and so on. */
 +struct bgjob {
@@ -33,6 +33,7 @@
 +  char *command;
 +  int inherited;	/* of the parent shell: for `jobs' in $(...) only */
 +  int wanted;		/* `wait -n' was given this one */
++  int over;		/* another command ran after it had ended */
 +  struct bgjob *next;
 +};
 +
@@ -46,13 +47,12 @@
 +static void bg_drop PARAMS((struct bgjob *));
 +static void bg_forget PARAMS((pid_t));
 +static void bg_drop_ended PARAMS((pid_t));
-+static void bg_notified PARAMS((void));
++static void bg_notified PARAMS((int));
 +static int bg_running PARAMS((struct bgjob *));
-+
+ 
  static void alloc_pid_list PARAMS((void));
  static int find_proc_slot PARAMS((pid_t));
- static int find_index_by_pid PARAMS((pid_t));
-@@ -270,13 +298,14 @@
+@@ -270,13 +299,14 @@
  }
  
  /* When every process of a pipeline in the background has ended, PID_LIST gets
@@ -69,7 +69,7 @@
  
    if (pl->async == 0 || pl->stopped == 0 || pl->done)
      return;
-@@ -284,11 +313,31 @@
+@@ -284,11 +314,31 @@
      if (pl->procs[i].running)
        return;
    pl->done = 1;
@@ -104,7 +104,7 @@
  /* The completed pipeline whose last process is PID. */
  static struct pipeline *
  pl_ending_with (
-@@ -317,7 +366,7 @@
+@@ -317,7 +367,7 @@
      while (pl->procs[i].running)
        {
  	waiting_for_child = 1;
@@ -113,12 +113,13 @@
  	waiting_for_child = 0;
  	CHECK_TERMSIG;
  	if (pl->async)
-@@ -766,13 +815,21 @@
+@@ -766,13 +816,21 @@
  reap_zombie_children ()
  {
  #  if defined (WNOHANG)
 -  pid_t pid;
-   WAIT status;
+-  WAIT status;
++  WAIT status;
 +  int i;
  
    CHECK_TERMSIG;
@@ -138,7 +139,7 @@
  #  endif /* WNOHANG */
    CHECK_TERMSIG;
    CHECK_WAIT_INTR;
-@@ -815,14 +872,17 @@
+@@ -815,14 +873,17 @@
  )
  {
    pid_t pid;
@@ -159,7 +160,7 @@
    start_pipeline ();
  
  #if defined (BUFFERED_INPUT)
-@@ -902,6 +962,11 @@
+@@ -902,6 +963,11 @@
        /* The pipelines are the parent's. */
        pl_current = pl_list = (struct pipeline *)NULL;
        making_async_pipeline = 0;
@@ -171,7 +172,7 @@
      }
    else
      {
-@@ -990,9 +1055,9 @@
+@@ -990,9 +1056,9 @@
    int pstatus;
    struct pipeline *pl;
  
@@ -184,7 +185,7 @@
      {
        siginterrupt (SIGINT, 1);
        pl_wait (pl);
-@@ -1001,6 +1066,8 @@
+@@ -1001,6 +1067,8 @@
      }
  
    pstatus = find_status_by_pid (pid);
@@ -193,7 +194,7 @@
  
    if (pstatus == PROC_BAD)
      {
-@@ -1012,6 +1079,7 @@
+@@ -1012,6 +1080,7 @@
      {
        if (pstatus > 128)
  	last_command_exit_signal = find_termsig_by_pid (pid);
@@ -201,7 +202,7 @@
        return (pstatus);
      }
  
-@@ -1020,9 +1088,11 @@
+@@ -1020,9 +1089,11 @@
      {
        CHECK_TERMSIG;
        CHECK_WAIT_INTR;
@@ -214,7 +215,7 @@
  	    {
  	      siginterrupt (SIGINT, 0);
  	      sys_error ("wait");
-@@ -1037,7 +1107,9 @@
+@@ -1037,7 +1108,9 @@
      {
        set_pid_status (got_pid, status);
        set_pid_flags (got_pid, PROC_NOTIFIED);
@@ -224,7 +225,7 @@
  
    siginterrupt (SIGINT, 0);
    QUIT;
-@@ -1072,7 +1144,7 @@
+@@ -1072,7 +1145,7 @@
  
    reap_zombie_children ();
    for (i = 0; i < pid_list_size; i++)
@@ -233,7 +234,7 @@
        return (1);
    return (0);
  }
-@@ -1087,6 +1159,7 @@
+@@ -1087,6 +1160,7 @@
  {
    pid_t got_pid;
    WAIT status;
@@ -241,7 +242,7 @@
  
    /* If we aren't using job control, we let the kernel take care of the
       bookkeeping for us.  wait () will return -1 and set errno to ECHILD
-@@ -1095,34 +1168,36 @@
+@@ -1095,34 +1169,36 @@
  
    siginterrupt (SIGINT, 1);
  
@@ -299,7 +300,7 @@
  }
  
  void
-@@ -1218,9 +1293,12 @@
+@@ -1218,9 +1294,12 @@
      {
        /* It ended while the shell waited for another child. */
        pl_wait (pl);
@@ -308,12 +309,12 @@
  	pstatus = pl->procs[pl->nprocs - 1].status;
 -      return (pl_finish (pl, pstatus));
 +      pstatus = pl_finish (pl, pstatus);
-+      bg_notified ();
++      bg_notified (1);
 +      return (pstatus);
      }
  
    if (pstatus == PROC_BAD)
-@@ -1241,24 +1319,20 @@
+@@ -1241,24 +1320,20 @@
  
    waiting_for_child = 1;  
    CHECK_WAIT_INTR;
@@ -345,19 +346,15 @@
        waiting_for_child = 1;
      }
    waiting_for_child = 0;
-@@ -1334,7 +1408,10 @@
-     get_new_window_size (0, (int *)0, (int *)0);
+@@ -1335,6 +1410,7 @@
  
    if (pl)
--    return_val = pl_finish (pl, return_val);
-+    {
-+      return_val = pl_finish (pl, return_val);
-+      bg_notified ();
-+    }
+     return_val = pl_finish (pl, return_val);
++  bg_notified (pl != 0);
  
    return (return_val);
  }
-@@ -1348,17 +1425,526 @@
+@@ -1348,14 +1424,541 @@
       int group
  )
  {
@@ -393,9 +390,9 @@
 +  if (group == 0 && pid > 0 && signal == 0)
 +    return (0);
    result = group ? killpg (pid, signal) : kill (pid, signal);
-   return (result);
- }
- 
++  return (result);
++}
++
 +/* **************************************************************** */
 +/*								    */
 +/*	The commands in the background, without job control	    */
@@ -443,7 +440,7 @@
 +  j->first = first;
 +  j->last = last;
 +  j->command = bg_command ? bg_command : savestring ("");
-+  j->wanted = j->inherited = 0;
++  j->wanted = j->inherited = j->over = 0;
 +  bg_of_script = (startup_state == 0);
 +  j->next = bg_jobs;
 +  bg_jobs = j;
@@ -520,12 +517,26 @@
 +/* A command in the foreground ended.  A shell with job control takes the jobs
 +   that are over from its table now, all but the one of $!, when it runs the
 +   text of -c.  In a script they stay for `wait -n', and `jobs' does not show
-+   them: a loop that waits until it prints less than N lines comes to an end. */
++   them any more: a loop that waits until it prints less than N lines comes to
++   an end.  One that ended a moment ago is shown: a child starts slower in the
++   guest than elsewhere, so in `cmd & for p in $(jobs -p)' it often is over
++   when the $(...) starts. */
 +static void
-+bg_notified ()
++bg_notified (
++     int foreground
++)
 +{
++  struct bgjob *j;
++
 +  if (bg_of_script == 0)
-+    bg_drop_ended (last_asynchronous_pid);
++    {
++      if (foreground)
++	bg_drop_ended (last_asynchronous_pid);
++      return;
++    }
++  for (j = bg_jobs; j; j = j->next)
++    if (j->inherited == 0 && bg_running (j) == 0)
++      j->over = 1;
 +}
 +
 +static int
@@ -533,7 +544,7 @@
 +     struct bgjob *job
 +)
 +{
-+  return (bg_of_script == 0 || job->last == last_asynchronous_pid || bg_running (job));
++  return (bg_of_script == 0 || job->over == 0 || job->last == last_asynchronous_pid);
 +}
 +
 +/* A ( ... ) and a command in the background have no jobs yet. */
@@ -728,8 +739,12 @@
 +  result = EXECUTION_SUCCESS;
 +  reap_zombie_children ();
 +
-+  if (bg_of_script)
-+    bg_drop_ended (last_asynchronous_pid);
++  for (j = bg_jobs; j; j = next)
++    {
++      next = j->next;
++      if (j->inherited == 0 && bg_shown (j) == 0)
++	bg_drop (j);
++    }
 +
 +  /* $(jobs -p) and `jobs | wc -l' ask for the jobs of the shell above. */
 +  for (j = bg_jobs, n = 0; j; j = j->next)
@@ -879,13 +894,10 @@
 +	bg_bad (list->word->word);
 +	result = EXECUTION_FAILURE;
 +      }
-+  return (result);
-+}
-+
- static TTYSTRUCT shell_tty_info;
- static int got_tty_state;
+   return (result);
+ }
  
-@@ -1427,6 +2013,7 @@
+@@ -1427,6 +2030,7 @@
        if (making_async_pipeline == 0)
  	pl_dispose (pl_current);	/* PID_LIST says everything about it */
        making_async_pipeline = 0;

@@ -5548,6 +5548,35 @@
    "stdout": "7\n"
   },
   {
+   "id": "bash-script-jobs-p-of-a-quick-failure",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "for i in 1 2 3 4 5; do bash s.sh; r=\"$r$?\"; done 2>/dev/null; echo $r",
+   "want": 0,
+   "programs": [],
+   "files": {
+    "s.sh": "fail=0\nnosuch_cmd & sleep 0.3 &\nfor p in $(jobs -p); do wait $p || fail=1; done\nexit $fail\n"
+   },
+   "stdout": "11111\n"
+  },
+  {
+   "id": "bash-unset-of-an-inherited-variable",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "export SECRET=1; bash -c 'unset SECRET; env sh -c \"echo \\${SECRET-none}\"; echo ${SECRET-none}'",
+   "want": 0,
+   "programs": [],
+   "stdout": "none\nnone\n"
+  },
+  {
    "id": "bash-two-heredocs",
    "judged": [
     "bash"
