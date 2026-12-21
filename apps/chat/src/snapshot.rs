@@ -27,6 +27,8 @@ pub(crate) struct Snapshot {
     pub at_end: bool,
     /// The rows that are built fill all that is seen of the list.
     pub filled: bool,
+    /// The message the tools belong to, as `thread` names one.
+    pub hovered: String,
     /// Unread messages over every conversation that is not muted.
     pub unread: usize,
     /// What the main view shows: `conversation`, `new`, `join`, `members`, `report` or `storage`.
@@ -111,6 +113,7 @@ impl Snapshot {
             format!("\"first\":{}", self.first),
             format!("\"at_end\":{}", self.at_end),
             format!("\"filled\":{}", self.filled),
+            format!("\"hovered\":{}", quoted(&self.hovered)),
             format!("\"unread\":{}", self.unread),
             format!("\"reading\":{}", quoted(self.reading)),
             format!("\"thread\":{}", quoted(&self.thread)),

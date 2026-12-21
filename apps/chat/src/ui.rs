@@ -1162,6 +1162,7 @@ extern "C" fn on_look(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
     let mut changed = false;
     if let Some(mut guard) = data.downcast_mut::<ChatApp>() {
         let s = &mut *guard;
+        crate::tool_bar::follow(s, info);
         if s.end_tries > 0 && !list_at_end(info) {
             // on its way to the end: what lies between is not built
             s.end_tries -= 1;
@@ -1180,7 +1181,7 @@ extern "C" fn on_look(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
 }
 
 /// The place of the node `id` in the window, and its size.
-fn place_of(info: &CallbackInfo, id: AzString) -> Option<(f32, f32)> {
+pub(crate) fn place_of(info: &CallbackInfo, id: AzString) -> Option<(f32, f32)> {
     let node = info.get_node_id_by_id_attribute(ROOT, id);
     if node.into_raw() == 0 {
         return None;
@@ -1221,7 +1222,7 @@ pub(crate) fn list_is_filled(info: &CallbackInfo) -> bool {
 }
 
 /// How far the message list is scrolled, px.
-fn scrolled(info: &CallbackInfo) -> f32 {
+pub(crate) fn scrolled(info: &CallbackInfo) -> f32 {
     list_node(info).and_then(|node| info.get_scroll_node_info(ROOT, node).into_option()).map_or(0.0, |list| list.current_offset.y)
 }
 

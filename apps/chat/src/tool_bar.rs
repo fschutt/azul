@@ -9,6 +9,7 @@ use azul::{
     str::String as AzString,
 };
 use azul_appkit::pieces::text;
+use azul_chat_core::limits;
 
 use crate::{
     actions::{Action, MsgAction, MsgRef},
@@ -108,6 +109,29 @@ pub(crate) fn hide(s: &mut ChatApp, info: &mut CallbackInfo) {
     let Some(was) = s.hover.take() else { return };
     if let Some(node) = node_of(info, ids::tools(was.thread)) {
         restyle(info, node, &place(None));
+    }
+}
+
+/// The list was moved or built anew: the bar goes on standing at its message, or goes when that is no longer seen. The pointer may rest
+/// where another message is now, and the tools must not act on one nobody sees.
+pub(crate) fn follow(s: &mut ChatApp, info: &mut CallbackInfo) {
+    let Some(hover) = s.hover.clone().filter(|h| !h.thread) else { return };
+    let row = s.current_log().and_then(|log| {
+        let rows = log.top_level(limits::MAX_LISTED);
+        (s.win.first..s.win.end.min(rows.len())).find(|i| rows[*i].id == hover.id)
+    });
+    let places = (row.and_then(|row| ui::place_of(info, ids::message_row(row))), ui::place_of(info, ids::MESSAGES));
+    let (Some((y, height)), Some((pane, view))) = places else { return hide(s, info) };
+    let y = y - pane - ui::scrolled(info);
+    if y + height <= 0.0 || y >= view {
+        return hide(s, info);
+    }
+    let top = (y - ABOVE).max(2.0);
+    if (top - hover.top).abs() >= 1.0 {
+        if let Some(node) = node_of(info, ids::tools(false)) {
+            restyle(info, node, &place(Some(top)));
+        }
+        s.hover = Some(Hover { top, ..hover });
     }
 }
 

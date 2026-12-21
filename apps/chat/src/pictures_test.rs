@@ -16,6 +16,18 @@ fn a_picture_says_its_size_in_its_header() {
 }
 
 #[test]
+fn a_small_file_that_claims_a_huge_picture_is_not_decoded() {
+    let claims = |w: u16, h: u16| {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend([&[0, 0][..], &w.to_be_bytes(), &[0, 0], &h.to_be_bytes()].concat());
+        png
+    };
+    assert!(is_within(&claims(6_000, 4_000), MAX_POINTS) && !is_within(&claims(6_001, 4_000), MAX_POINTS));
+    assert!(is_within(&claims(96, 96), MAX_FACE_POINTS) && !is_within(&claims(4_900, 4_900), MAX_FACE_POINTS));
+    assert!(!is_within(b"no picture", MAX_POINTS));
+}
+
+#[test]
 fn a_picture_is_shown_no_bigger_than_it_is_and_inside_its_box() {
     assert_eq!(shown_size((560, 340), BOX), (389, 236));
     assert_eq!(shown_size((100, 50), (420, 300)), (100, 50));

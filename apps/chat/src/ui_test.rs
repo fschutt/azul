@@ -192,6 +192,7 @@ fn a_new_team_has_a_first_channel_and_a_channel_and_a_voice_channel_join_it() {
 fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
     use azul_room_core::entry::place;
 
+    let _words = crate::l10n::in_english();
     let mut app = sample_app();
     let make = |app: &mut ChatApp, kind: NewKind, name: &str| {
         app.reading = Reading::New(NewForm { name: name.to_string(), ..NewForm::of(kind) });
@@ -211,6 +212,7 @@ fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
         app.logs.get_mut(&home).expect("the home").apply(&record);
         crate::engine::take_places(app, &home);
     };
+    app.notice.clear();
     taken_away(&mut app, &empty);
     assert!(app.index.find(&empty).is_none(), "nothing was said in it");
     assert_eq!((app.current.as_deref(), app.notice.as_str()), (Some(seeds.as_str()), ""));
@@ -225,6 +227,20 @@ fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
     actions::remove_channel(&mut app, &own);
     assert!(app.index.find(&own).is_none() && !app.logs.contains_key(&own));
     assert_eq!(app.current.as_deref(), Some(home.as_str()));
+}
+
+#[test]
+fn a_stranger_whose_request_waits_is_not_told_that_anybody_is_here() {
+    let mut app = sample_app();
+    let request = app.index.spaces.iter().find(|sp| sp.state == SpaceState::Request).map(|sp| sp.id.clone()).expect("the sample has a request");
+    let open = app.index.spaces.iter().find(|sp| sp.state == SpaceState::Active).map(|sp| sp.id.clone()).expect("and conversations");
+    let faces = |app: &ChatApp, room: &str| app.logs.get(room).and_then(|l| l.places().face(&app.me)).map(str::to_string);
+    let before = faces(&app, &request);
+    app.own_face = Some(azul_pim::data_uri::encode_base64(b"another picture"));
+    crate::face::tell(&mut app, &request);
+    crate::face::tell(&mut app, &open);
+    assert_eq!(faces(&app, &request), before);
+    assert_eq!(faces(&app, &open), app.own_face);
 }
 
 #[test]
