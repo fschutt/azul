@@ -967,11 +967,17 @@ impl LayoutWindow {
 
     /// What the `title` of `node` says: `None` without the attribute, `Some(None)` with an empty one,
     /// which as in a browser also silences the titles around it. Only a title does this, never an
-    /// accessible label or the text an image stands for.
+    /// accessible label or the text an image stands for. The title of a `<transient-window>` names
+    /// that window.
     fn title_subject(&self, node: DomNodeId, via: Via) -> Option<Option<Subject>> {
         let id: NodeId = node.node.into_crate_internal()?;
         let result = self.layout_results.get(&node.dom)?;
-        let text = result.styled_dom.node_data.as_container().get(id)?.get_attribute("title")?;
+        let nodes = result.styled_dom.node_data.as_container();
+        let data = nodes.get(id)?;
+        if matches!(data.get_node_type(), azul_core::dom::NodeType::TransientWindow(_)) {
+            return None;
+        }
+        let text = data.get_attribute("title")?;
         let text = shortened(&text);
         if text.as_str().is_empty() {
             return Some(None);
