@@ -60,7 +60,9 @@ assert.equal(index.format, 1);
 assert.ok(index.tools.length > 0, "the store lists no tool");
 for (const row of index.tools) {
   assert.ok(row.source === "" && row.smoke === "", `${row.name}: private columns are listed (they are sent empty, the cache of the client needs the columns)`);
-  for (const patch of JSON.parse(row.provenance).patches ?? []) {
+  const { patches = [], crate_patches = [], added = [] } = JSON.parse(row.provenance);
+  for (const entry of added) assert.ok(!("why" in entry), `${row.name}: the reason of an added file is listed`);
+  for (const patch of [...patches, ...crate_patches]) {
     assert.ok(!("why" in patch), `${row.name}: the reason of a patch is listed`);
     // upload.py keeps every patch as { file, sha384, upstream, why }. The link is null when the fix did not go upstream (a patch of ours alone).
     assert.match(patch.sha384, /^[0-9a-f]{96}$/, `${row.name}: a patch lost its digest`);
