@@ -11,7 +11,7 @@ use azul::{
         TokenInputOnEventCallbackType,
     },
     dialog::{FileDialog, FileOpenResult},
-    dom::AccessibilityRole,
+    dom::{AccessibilityRole, AttributeType},
     option::OptionFileTypeList,
     prelude::*,
     shells::ShellEmptyState,
@@ -377,7 +377,7 @@ fn item_view(s: &KeysApp, session: &Session, item: &Item, app: &RefAny) -> Dom {
                         ("date", Arg::from(date(item.history[0].until))),
                     ],
                 )),
-                Vec::new(),
+                vec![copy_button(app, "history", ids::COPY_HISTORY)],
             )
             .with_id(ids::ITEM_HISTORY),
         );
@@ -449,11 +449,7 @@ extern "C" fn on_reveal(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     with_app(&mut app, &mut info, |s, _info, _| {
         if let Some(session) = s.session.as_mut() {
-            session.reveal = if session.reveal == Some(reveal) {
-                None
-            } else {
-                Some(reveal)
-            };
+            session.toggle_reveal(reveal, now());
         }
     })
 }
@@ -478,6 +474,7 @@ pub extern "C" fn on_edit(mut data: RefAny, mut info: CallbackInfo) -> Update {
         }
         if let Some(item) = session.selected_item() {
             let form = Form::edit(item);
+            session.reveal = None;
             session.reading = Reading::Edit(Box::new(form));
         }
     })
@@ -627,7 +624,8 @@ fn edit_view(form: &Form, session: &Session, app: &RefAny) -> Dom {
             "azpasswordmanager-title",
             false,
             ids::EDIT_TITLE,
-        ),
+        )
+        .with_attribute(AttributeType::Autofocus),
     ));
     if matches!(d.kind, Kind::Login | Kind::Identity | Kind::SshKey) || !d.username.is_empty() {
         rows.push(form_row(
@@ -1094,7 +1092,7 @@ extern "C" fn on_form_cancel(mut data: RefAny, mut info: CallbackInfo) -> Update
 extern "C" fn on_form_discard(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |s, _info, _| {
         if let Some(session) = s.session.as_mut() {
-            session.reading = Reading::Item;
+            session.close_panel();
         }
     })
 }
@@ -1392,7 +1390,7 @@ extern "C" fn on_gen_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
 extern "C" fn on_panel_close(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |s, _info, _| {
         if let Some(session) = s.session.as_mut() {
-            session.reading = Reading::Item;
+            session.close_panel();
         }
     })
 }
@@ -1573,6 +1571,7 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
         let Some(Ok(imported)) = view.result.take() else {
             return;
         };
+        let file = std::mem::take(&mut view.path);
         let (added, known) = crate::import::merge(&mut session.open.vault, imported.items, now());
         session.dirty |= added > 0;
         session.reading = Reading::Item;
@@ -1585,6 +1584,9 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
         } else {
             t_args("azpasswordmanager-imported", &[("count", Arg::from(added))])
         };
+        // The export stays where it is, with every password readable: said when it can go.
+        let left = t_args("azpasswordmanager-import-file-left", &[("path", Arg::from(file.trim()))]);
+        s.notice = format!("{}. {left}", s.notice);
         println!("AZPASSWORDMANAGER_IMPORTED {added} {known}");
         jobs::save(s, info, app);
     })

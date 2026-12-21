@@ -223,6 +223,7 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
         }
         Done::Saved { key, state, merged } => {
             s.saving = false;
+            s.close_refused = false;
             println!("AZPASSWORDMANAGER_SAVED {key}");
             replace_state(s, &key, state);
             if let Some(vault) = merged {
@@ -315,7 +316,8 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
                 // The field starts empty for the next try.
                 zeroize::Zeroize::zeroize(&mut *s.unlock.password);
                 s.attempts.failed(at);
-                s.unlock.message = s.attempts.message(at);
+                // The line that stays once a wait is over (during it the screen counts down).
+                s.unlock.message = s.attempts.message(at + s.attempts.wait(at));
                 println!("AZPASSWORDMANAGER_WRONG_PASSWORD {}", s.attempts.wait(at));
             } else if f.wrong_key {
                 if let Some(v) = s.chosen_vault() {
@@ -327,13 +329,18 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
                 s.pending_device = None;
                 s.notice = t_args("azpasswordmanager-device-unlock-not-on", &why);
                 finish_file_write(s, info, app);
-            } else if f.what == "save" || f.what == "change the password" {
-                s.saving = false;
+            } else if f.what == "change the password" {
                 s.notice = t_args("azpasswordmanager-not-saved", &why);
-                if f.what == "change the password" {
-                    s.change.message = t_args("azpasswordmanager-password-not-changed", &why);
+                s.change.message = t_args("azpasswordmanager-password-not-changed", &why);
+                finish_file_write(s, info, app);
+            } else if f.what == "save" {
+                s.saving = false;
+                s.save_again = false;
+                // The change is in the window only: it is still due, and the vault stays open.
+                if let Some(session) = s.session.as_mut() {
+                    session.dirty = true;
                 }
-                after_save(s, info);
+                save_failed(s, info, &why_text);
             } else if s.screen == Screen::Create {
                 s.create.message = t_args("azpasswordmanager-create-failed", &why);
             } else if s.screen == Screen::Unlock {
@@ -418,7 +425,10 @@ fn open_session(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, opened: 
                 now(),
             )))
         }
-        "generator" => session.reading = Reading::Generator,
+        "generator" => {
+            session.reading = Reading::Generator;
+            crate::ui_item::regenerate(&mut session);
+        }
         "audit" => session.reading = Reading::Audit(crate::audit::Filter::All),
         "import" => session.reading = Reading::Import(Default::default()),
         _ => {}
@@ -468,11 +478,43 @@ fn after_save(s: &mut KeysApp, info: &mut CallbackInfo) {
     }
 }
 
-/// Locks the vault: a change is saved first (the lock waits for the save), then every string
-/// of the vault is overwritten and the unlock screen shows.
-pub fn lock(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny) {
-    if s.session.is_none() {
+/// A save did not land. A lock or a close that waited for it would lose the change: the vault
+/// stays open and says why. The next idle lock tries again; a second close quits without the save.
+fn save_failed(s: &mut KeysApp, info: &mut CallbackInfo, why: &str) {
+    let why = [("why", Arg::from(why))];
+    if s.close_after_save && s.close_refused {
+        if let Some(session) = s.session.as_mut() {
+            session.dirty = false;
+        }
+        after_save(s, info);
         return;
+    }
+    s.notice = if s.close_after_save {
+        t_args("azpasswordmanager-close-not-saved", &why)
+    } else if s.lock_pending {
+        t_args("azpasswordmanager-lock-not-saved", &why)
+    } else {
+        t_args("azpasswordmanager-not-saved", &why)
+    };
+    if s.close_after_save || s.lock_pending {
+        s.close_refused = s.close_after_save;
+        s.close_after_save = false;
+        s.lock_pending = false;
+        s.busy = None;
+        s.screen = Screen::Vault;
+        s.auto_lock.touch(now());
+    }
+}
+
+/// Locks the vault: a change is saved first (the lock waits for the save), then every string
+/// of the vault is overwritten and the unlock screen shows. What was typed into an edit form is a
+/// change too.
+pub fn lock(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny) {
+    let Some(session) = s.session.as_mut() else {
+        return;
+    };
+    if session.keep_draft(now()) {
+        println!("AZPASSWORDMANAGER_DRAFT_KEPT");
     }
     save(s, info, app);
     if s.saving {
@@ -488,12 +530,11 @@ fn finish_lock(s: &mut KeysApp, info: &mut CallbackInfo) {
     if let Some(mut session) = s.session.take() {
         session.wipe();
     }
-    if s.clipboard.remaining(now()).is_some() {
-        if clipboard_still_ours(s, info) {
-            set_clipboard(info, "");
-        }
-        s.clipboard.cleared();
-    }
+    take_secret_off_clipboard(s, info);
+    // A new master password that was typed and not set, and the line about the last copy.
+    zeroize::Zeroize::zeroize(&mut *s.change.password);
+    zeroize::Zeroize::zeroize(&mut *s.change.confirm);
+    s.notice.clear();
     s.lock_pending = false;
     s.busy = None;
     s.screen = Screen::Unlock;
@@ -522,6 +563,17 @@ fn clipboard_still_ours(s: &KeysApp, info: &CallbackInfo) -> bool {
     info.get_system_clipboard()
         .into_option()
         .is_none_or(|content| s.clipboard.holds(content.plain_text.as_str()))
+}
+
+/// The vault locks or the window closes: a copied secret whose countdown still runs leaves the
+/// clipboard now (no timer is left to do it after a close).
+fn take_secret_off_clipboard(s: &mut KeysApp, info: &mut CallbackInfo) {
+    if s.clipboard.remaining(now()).is_some() {
+        if clipboard_still_ours(s, info) {
+            set_clipboard(info, "");
+        }
+        s.clipboard.cleared();
+    }
 }
 
 /// Copies a secret of the selected item (`field` as [`Session::copy_text`] names it) and starts
@@ -605,6 +657,9 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
     if s.session.is_some() && !s.lock_pending && s.auto_lock.due(at) {
         println!("AZPASSWORDMANAGER_AUTO_LOCK");
         lock(s, &mut info.callback_info, &app);
+        refresh = true;
+    }
+    if s.session.as_mut().is_some_and(|session| session.hide_if_due(at)) {
         refresh = true;
     }
     if refresh || ticking(s, at) {
@@ -976,6 +1031,7 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
         s.busy = Some(t("azpasswordmanager-saving-before-closing"));
         return Update::RefreshDom;
     }
+    take_secret_off_clipboard(s, &mut info);
     // Closing: the vault's strings are overwritten before the process ends.
     if let Some(mut session) = s.session.take() {
         session.wipe();

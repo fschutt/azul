@@ -16,7 +16,7 @@ use azul::{
         SwitchOnToggleCallbackType, TextInputOnTextInputCallbackType,
         TextInputOnVirtualKeyDownCallbackType,
     },
-    dom::{AccessibilityRole, DomId, VirtualKeyCode},
+    dom::{AccessibilityRole, AttributeType, DomId, DomNodeId, FocusTarget, VirtualKeyCode},
     prelude::*,
     shells::{
         PimShell, ShellEmptyState, ShellNavigationGroup, ShellNavigationPane,
@@ -204,6 +204,17 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             app.clone(),
             jobs::on_activity,
         )
+        // Reading a long note is activity as well: the wheel, a finger.
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::Scroll),
+            app.clone(),
+            jobs::on_activity,
+        )
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::TouchStart),
+            app.clone(),
+            jobs::on_activity,
+        )
         .with_callback(
             EventFilter::Window(WindowEventFilter::KeyringResult),
             app.clone(),
@@ -244,6 +255,11 @@ fn framed(card: Dom) -> Dom {
 
 fn unlock_screen(s: &KeysApp, app: &RefAny) -> Dom {
     if !s.listed {
+        // The folder could not be read: the reason, not a search that never ends.
+        if !s.unlock.message.is_empty() {
+            return column("", vec![problem(&s.unlock.message, ids::UNLOCK_MESSAGE)])
+                .with_id(ids::UNLOCK_SCREEN);
+        }
         return ShellEmptyState::create(t("azpasswordmanager-unlock-looking"))
             .with_icon("hourglass_empty")
             .with_detail(
@@ -308,6 +324,7 @@ fn unlock_screen(s: &KeysApp, app: &RefAny) -> Dom {
                 on_unlock_key as TextInputOnVirtualKeyDownCallbackType,
             )
             .dom()
+            .with_attribute(AttributeType::Autofocus)
             .with_id(ids::UNLOCK_PASSWORD),
     ));
     let mut buttons = vec![];
@@ -449,7 +466,7 @@ fn create_screen(s: &KeysApp, app: &RefAny) -> Dom {
             } else {
                 TextInput::create()
             };
-            input
+            let field = input
                 .with_text(value)
                 .with_placeholder(t(placeholder))
                 .with_accessibility_name(t(placeholder))
@@ -460,8 +477,17 @@ fn create_screen(s: &KeysApp, app: &RefAny) -> Dom {
                     }),
                     on_create_text as TextInputOnTextInputCallbackType,
                 )
+                .with_on_virtual_key_down(
+                    app.clone(),
+                    on_create_key as TextInputOnVirtualKeyDownCallbackType,
+                )
                 .dom()
-                .with_id(id)
+                .with_id(id);
+            if matches!(which, CreateField::Name) {
+                field.with_attribute(AttributeType::Autofocus)
+            } else {
+                field
+            }
         };
     let mut children = vec![
         block(
@@ -567,6 +593,24 @@ extern "C" fn on_create_text(
         },
         valid: TextInputValid::Yes,
     }
+}
+
+/// Enter in a field of the new vault makes it, as Enter in the unlock field unlocks.
+extern "C" fn on_create_key(
+    data: RefAny,
+    info: CallbackInfo,
+    _state: TextInputState,
+) -> OnTextInputReturn {
+    if matches!(
+        key_of(&info),
+        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter)
+    ) {
+        return OnTextInputReturn {
+            update: on_create(data, info),
+            valid: TextInputValid::Yes,
+        };
+    }
+    keep()
 }
 
 extern "C" fn on_create(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -807,11 +851,21 @@ fn list_pane(session: &Session, app: &RefAny) -> Dom {
     )
 }
 
+/// The second line of a row. A secure note's is empty: its first line is the secret itself (a
+/// recovery code, a passphrase), and the list is on the screen as long as the vault is open.
+pub(crate) fn row_subtitle(item: &crate::vault::Item) -> String {
+    if item.kind == Kind::Note {
+        String::new()
+    } else {
+        item.subtitle()
+    }
+}
+
 fn item_row(session: &Session, app: &RefAny, index: usize, position: usize) -> Dom {
     let item = &session.open.vault.items[index];
     let selected = session.selected.as_deref() == Some(item.id.as_str());
     let mut texts = vec![block("font-size: 13px;", text(item.title.as_str()))];
-    let subtitle = item.subtitle();
+    let subtitle = row_subtitle(item);
     if !subtitle.is_empty() {
         texts.push(block(&format!("font-size: 11px; opacity: 0.7; {QUIET_FLORA}"), text(subtitle)));
     }
@@ -857,6 +911,25 @@ fn item_row(session: &Session, app: &RefAny, index: usize, position: usize) -> D
         }),
         on_row,
     )
+}
+
+/// Whether the keyboard is in a text field: its letters, arrows and Mod+C are the field's.
+fn is_typing(info: &CallbackInfo) -> bool {
+    info.get_focused_node().into_option().is_some_and(|node| {
+        info.get_node_attribute(node, "contenteditable")
+            .into_option()
+            .is_some_and(|v| v.as_str() == "true")
+    })
+}
+
+/// Whether the arrows move the list's selection: nothing has the keyboard, or a row of the list
+/// has it (a click on a row gives it).
+fn arrows_free(info: &CallbackInfo) -> bool {
+    info.get_focused_node().into_option().is_none_or(|node| {
+        info.get_node_id(node)
+            .into_option()
+            .is_some_and(|id| ids::is_row(id.as_str()))
+    })
 }
 
 /// Leaves an edit form for another item; `false` (and the question) when it has changes.
@@ -1192,6 +1265,10 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     }) else {
         return Update::DoNothing;
     };
+    // Every key is activity, on the settings page too.
+    if let Some(mut s) = data.downcast_mut::<KeysApp>() {
+        s.touch(now());
+    }
     if let Some(update) = kit::handle_key(&kit_ref, &mut info) {
         return update;
     }
@@ -1204,8 +1281,9 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let m = info.get_key_modifiers();
     let command = m.primary_down();
     // A text field or a selection keeps its own copy and arrows.
-    let text_focus =
-        info.get_focused_node().into_option().is_some() || info.has_selection(DomId { inner: 0 });
+    let typing = is_typing(&info);
+    let copies_text = typing || info.has_selection(DomId { inner: 0 });
+    let arrows = arrows_free(&info);
     use VirtualKeyCode as K;
     match (key, command, m.shift) {
         (K::N, true, _) => {
@@ -1228,22 +1306,32 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             info.prevent_default();
             crate::ui_item::on_edit_save(data, info)
         }
-        (K::C, true, shift) if !text_focus => {
+        (K::F, true, _) => {
+            info.prevent_default();
+            let dom = DomId { inner: 0 };
+            let node = info.get_node_id_by_id_attribute(dom, ids::LIST_SEARCH);
+            if node.into_raw() != 0 {
+                info.set_focus(FocusTarget::Id(DomNodeId { dom, node }));
+            }
+            Update::DoNothing
+        }
+        (K::C, true, shift) if !copies_text => {
             info.prevent_default();
             let field = if shift { "totp" } else { "password" };
             with_app(&mut data, &mut info, |s, info, _| {
                 jobs::copy_secret(s, info, field)
             })
         }
-        (K::B, true, _) if !text_focus => {
+        (K::B, true, _) if !typing => {
             info.prevent_default();
             with_app(&mut data, &mut info, |s, info, _| {
                 jobs::copy_secret(s, info, "username")
             })
         }
         (K::Escape, false, _) => crate::ui_item::on_escape(data, info),
-        (K::Delete, false, _) if !text_focus => crate::ui_item::on_delete(data, info),
-        (K::Up | K::Down, false, _) if !text_focus => {
+        // A Mac keyboard's delete key is Backspace.
+        (K::Delete | K::Back, false, _) if !typing => crate::ui_item::on_delete(data, info),
+        (K::Up | K::Down, false, _) if arrows => {
             with_app(&mut data, &mut info, |s, _info, _| {
                 let Some(session) = s.session.as_mut() else {
                     return;
@@ -1268,12 +1356,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 session.select(Some(id));
             })
         }
-        _ => {
-            if let Some(mut s) = data.downcast_mut::<KeysApp>() {
-                s.touch(now());
-            }
-            Update::DoNothing
-        }
+        _ => Update::DoNothing,
     }
 }
 

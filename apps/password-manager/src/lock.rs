@@ -27,7 +27,8 @@ impl AutoLock {
 
     /// Input at `now` (seconds).
     pub fn touch(&mut self, now: u64) {
-        self.last_activity = self.last_activity.max(now);
+        // As the clock says, also when it was set back: a later time kept here would hold the lock off.
+        self.last_activity = now;
     }
 
     /// Seconds until the vault locks; `None` when it never locks by itself.
@@ -179,6 +180,14 @@ mod tests {
         let never = AutoLock::new(0, 0);
         assert_eq!(never.remaining(1_000_000), None);
         assert!(!never.due(1_000_000));
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_does_not_hold_the_lock_off() {
+        let mut lock = AutoLock::new(5, 100_000);
+        lock.touch(1000);
+        assert_eq!(lock.remaining(1000), Some(300));
+        assert!(lock.due(1300));
     }
 
     #[test]

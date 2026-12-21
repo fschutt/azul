@@ -175,6 +175,7 @@ azpasswordmanager-copy-of = { $what } of { $title }
 azpasswordmanager-copy-username = user name
 azpasswordmanager-copy-password = password
 azpasswordmanager-copy-code = one-time code
+azpasswordmanager-copy-old-password = previous password
 azpasswordmanager-copy-card-number = card number
 azpasswordmanager-copy-card-code = security code
 
@@ -279,6 +280,7 @@ azpasswordmanager-imported-known =
         [one] Imported 1 item ({ $known } already in the vault)
        *[other] Imported { $count } items ({ $known } already in the vault)
     }
+azpasswordmanager-import-file-left = Delete the export now, it holds the passwords in plain text: { $path }
 azpasswordmanager-import-bad-name = This is not a file name AzPasswordManager can read.
 azpasswordmanager-import-missing = The file does not exist.
 azpasswordmanager-import-unreadable = The file cannot be read: { $why }
@@ -318,7 +320,7 @@ azpasswordmanager-device-unlock = Device unlock
 azpasswordmanager-device-unlock-switch = Unlock this vault on this device without the password
 azpasswordmanager-device-unlock-note = Keeps the vault's key in the system keyring, behind biometrics where the system has them (Touch ID, Windows Hello, fprintd). This device then unlocks the vault by itself.
 azpasswordmanager-device-unlock-locked = Unlock a vault to let this device unlock it with biometrics.
-azpasswordmanager-privacy-note = Works offline. The clipboard is cleared when the countdown ends, even if something else was copied since.
+azpasswordmanager-privacy-note = Works offline. The clipboard is cleared when the countdown ends, unless you copied something else since. The window is left out of screenshots where the system allows it.
 azpasswordmanager-key-derivation = Key derivation
 azpasswordmanager-kdf-value =
     { $lanes ->
@@ -357,6 +359,7 @@ azpasswordmanager-shortcuts-item = Item
 azpasswordmanager-shortcuts-unlock = Unlock
 azpasswordmanager-shortcut-lock = Lock the vault
 azpasswordmanager-shortcut-generator = Password generator
+azpasswordmanager-shortcut-search = Search
 azpasswordmanager-shortcut-previous-next = Previous / next item
 azpasswordmanager-shortcut-copy-password = Copy the password of the selected login
 azpasswordmanager-shortcut-copy-username = Copy the user name
@@ -378,6 +381,8 @@ azpasswordmanager-password-changed = The master password is changed.
 azpasswordmanager-written-to = Written to { $path }
 azpasswordmanager-key-stale = The key kept on this device no longer opens this vault. Unlock it with the master password.
 azpasswordmanager-not-saved = Not saved: { $why }
+azpasswordmanager-close-not-saved = Not saved: { $why }. Close the window again to quit without saving.
+azpasswordmanager-lock-not-saved = Not locked, because the changes cannot be saved: { $why }
 azpasswordmanager-password-not-changed = The password is not changed: { $why }
 azpasswordmanager-create-failed = Could not create vault: { $why }
 azpasswordmanager-open-failed = The vault cannot be opened: { $why }

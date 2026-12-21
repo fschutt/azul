@@ -175,6 +175,7 @@ azpasswordmanager-copy-of = { $what } von { $title }
 azpasswordmanager-copy-username = Benutzername
 azpasswordmanager-copy-password = Passwort
 azpasswordmanager-copy-code = Einmalcode
+azpasswordmanager-copy-old-password = Früheres Passwort
 azpasswordmanager-copy-card-number = Kartennummer
 azpasswordmanager-copy-card-code = Sicherheitscode
 
@@ -279,6 +280,7 @@ azpasswordmanager-imported-known =
         [one] 1 Eintrag importiert ({ $known } schon im Tresor)
        *[other] { $count } Einträge importiert ({ $known } schon im Tresor)
     }
+azpasswordmanager-import-file-left = Löschen Sie den Export jetzt, er enthält die Passwörter im Klartext: { $path }
 azpasswordmanager-import-bad-name = Das ist kein Dateiname, den AzPasswordManager lesen kann.
 azpasswordmanager-import-missing = Die Datei gibt es nicht.
 azpasswordmanager-import-unreadable = Die Datei kann nicht gelesen werden: { $why }
@@ -318,7 +320,7 @@ azpasswordmanager-device-unlock = Geräteentsperrung
 azpasswordmanager-device-unlock-switch = Diesen Tresor auf diesem Gerät ohne das Passwort entsperren
 azpasswordmanager-device-unlock-note = Bewahrt den Schlüssel des Tresors im Schlüsselbund des Systems auf, hinter Biometrie, wo das System sie hat (Touch ID, Windows Hello, fprintd). Dieses Gerät entsperrt den Tresor dann selbst.
 azpasswordmanager-device-unlock-locked = Einen Tresor entsperren, damit dieses Gerät ihn biometrisch entsperren kann.
-azpasswordmanager-privacy-note = Arbeitet offline. Die Zwischenablage wird geleert, wenn der Countdown endet, auch wenn inzwischen etwas anderes kopiert wurde.
+azpasswordmanager-privacy-note = Arbeitet offline. Die Zwischenablage wird geleert, wenn der Countdown endet, außer Sie haben inzwischen etwas anderes kopiert. Das Fenster fehlt auf Bildschirmfotos, wo das System es zulässt.
 azpasswordmanager-key-derivation = Schlüsselableitung
 azpasswordmanager-kdf-value =
     { $lanes ->
@@ -357,6 +359,7 @@ azpasswordmanager-shortcuts-item = Eintrag
 azpasswordmanager-shortcuts-unlock = Entsperren
 azpasswordmanager-shortcut-lock = Den Tresor sperren
 azpasswordmanager-shortcut-generator = Passwortgenerator
+azpasswordmanager-shortcut-search = Suchen
 azpasswordmanager-shortcut-previous-next = Vorheriger / nächster Eintrag
 azpasswordmanager-shortcut-copy-password = Das Passwort der ausgewählten Anmeldung kopieren
 azpasswordmanager-shortcut-copy-username = Den Benutzernamen kopieren
@@ -378,6 +381,8 @@ azpasswordmanager-password-changed = Das Master-Passwort ist geändert.
 azpasswordmanager-written-to = Geschrieben nach { $path }
 azpasswordmanager-key-stale = Der auf diesem Gerät aufbewahrte Schlüssel öffnet diesen Tresor nicht mehr. Mit dem Master-Passwort entsperren.
 azpasswordmanager-not-saved = Nicht gespeichert: { $why }
+azpasswordmanager-close-not-saved = Nicht gespeichert: { $why }. Schließen Sie das Fenster noch einmal, um ohne Speichern zu beenden.
+azpasswordmanager-lock-not-saved = Nicht gesperrt, weil die Änderungen nicht gespeichert werden können: { $why }
 azpasswordmanager-password-not-changed = Das Passwort wurde nicht geändert: { $why }
 azpasswordmanager-create-failed = Der Tresor konnte nicht angelegt werden: { $why }
 azpasswordmanager-open-failed = Der Tresor kann nicht geöffnet werden: { $why }

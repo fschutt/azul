@@ -63,7 +63,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
 
 /// The keyboard shortcuts (the settings page and F1 list them): the groups and what the keys do
 /// are keys of AzPasswordManager's words.
-pub const SHORTCUTS: [Shortcut; 12] = [
+pub const SHORTCUTS: [Shortcut; 13] = [
     Shortcut::new("azpasswordmanager-shortcuts-vault", "Mod+N", "azpasswordmanager-new-login"),
     Shortcut::new("azpasswordmanager-shortcuts-vault", "Mod+L", "azpasswordmanager-shortcut-lock"),
     Shortcut::new(
@@ -71,6 +71,7 @@ pub const SHORTCUTS: [Shortcut; 12] = [
         "Mod+G",
         "azpasswordmanager-shortcut-generator",
     ),
+    Shortcut::new("azpasswordmanager-shortcuts-vault", "Mod+F", "azpasswordmanager-shortcut-search"),
     Shortcut::new(
         "azpasswordmanager-shortcuts-vault",
         "Up / Down",
@@ -241,6 +242,13 @@ pub fn seconds_label(s: u64) -> String {
     }
 }
 
+/// Whether the window stays out of screenshots, recordings and shared screens. The sample vault
+/// holds no secret and `--shot` is a picture that was asked for.
+#[must_use]
+pub fn hidden_from_captures(args: &AppArgs) -> bool {
+    !args.sample && args.shot.is_none()
+}
+
 /// Seconds since 1970.
 #[must_use]
 pub fn now() -> u64 {
@@ -352,6 +360,9 @@ pub struct KeysApp {
     pub save_again: bool,
     /// The window closes once the save on the way lands.
     pub close_after_save: bool,
+    /// A close was held because the save failed, and the user was told: the next close quits, saved
+    /// or not.
+    pub close_refused: bool,
     /// The vault locks once the save on the way lands.
     pub lock_pending: bool,
     /// The close guard asks "save the item?".

@@ -71,6 +71,7 @@ names! {
     ITEM_WEBSITE = "item-website";
     ITEM_NOTES = "item-notes";
     ITEM_HISTORY = "item-history";
+    COPY_HISTORY = "copy-history";
     COPY_USERNAME = "copy-username";
     COPY_PASSWORD = "copy-password";
     COPY_TOTP = "copy-totp";
@@ -144,6 +145,12 @@ names! {
     SET_NEW_CONFIRM = "set-new-confirm";
     SET_CHANGE = "set-change";
     SET_CHANGE_MESSAGE = "set-change-message";
+}
+
+/// Whether `id` is a row of the item list.
+#[must_use]
+pub fn is_row(id: &str) -> bool {
+    id.strip_prefix(PREFIX).is_some_and(|rest| rest.starts_with("row-"))
 }
 
 indexed! {

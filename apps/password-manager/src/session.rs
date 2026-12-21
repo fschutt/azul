@@ -11,7 +11,7 @@ use azpasswordcore::file::FileState;
 use crate::generator::Options;
 use crate::import::Imported;
 use crate::totp::Totp;
-use crate::vault::{view, Item, Kind, Scope, Vault};
+use crate::vault::{view, Field, Item, Kind, Scope, Vault};
 
 /// The opened vault: its file's key in the data tree, what this device knows of the file (its
 /// header, the data key, the fingerprint of the file it last read or wrote), the content.
@@ -165,6 +165,9 @@ pub enum Reading {
     Audit(audit::Filter),
 }
 
+/// Seconds a revealed secret stays on the screen before it is hidden again.
+pub const REVEAL_SECONDS: u64 = 30;
+
 /// What is revealed of the selected item (a secret shows only while revealed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reveal {
@@ -183,6 +186,8 @@ pub struct Session {
     pub selected: Option<String>,
     pub reading: Reading,
     pub reveal: Option<Reveal>,
+    /// When it was revealed (seconds): it is hidden again [`REVEAL_SECONDS`] later.
+    revealed_at: u64,
     /// "Delete this item?" is showing.
     pub confirm_delete: bool,
     pub generator: Options,
@@ -206,6 +211,7 @@ impl Session {
             selected: None,
             reading: Reading::Item,
             reveal: None,
+            revealed_at: 0,
             confirm_delete: false,
             generator: Options::default(),
             generated: String::new(),
@@ -237,6 +243,27 @@ impl Session {
         self.confirm_delete = false;
     }
 
+    /// Shows a secret of the selected item at `now`, or hides it when it shows.
+    pub fn toggle_reveal(&mut self, reveal: Reveal, now: u64) {
+        self.reveal = if self.reveal == Some(reveal) {
+            None
+        } else {
+            self.revealed_at = now;
+            Some(reveal)
+        };
+    }
+
+    /// Hides a secret that was shown [`REVEAL_SECONDS`] ago (or before the clock was set back);
+    /// true when it did.
+    pub fn hide_if_due(&mut self, now: u64) -> bool {
+        let shown_for = now.checked_sub(self.revealed_at);
+        let due = self.reveal.is_some() && shown_for.is_none_or(|s| s >= REVEAL_SECONDS);
+        if due {
+            self.reveal = None;
+        }
+        due
+    }
+
     /// After a scope or search change: the selection stays when the list still shows it, else
     /// the list's first item.
     pub fn keep_selection_in_view(&mut self) {
@@ -257,13 +284,53 @@ impl Session {
         let Reading::Edit(form) = &self.reading else {
             return Err(Text::key("azpasswordmanager-nothing-edited"));
         };
-        let item = form.finish(now)?;
+        let mut item = form.finish(now)?;
+        // The item changed under the form (a save merged another device's edit): what the form left
+        // alone is taken from there.
+        if let (Some(original), Some(current)) = (&form.original, self.open.vault.get(&item.id)) {
+            if current != original {
+                item = rebase(original, current, item, now);
+            }
+        }
         let id = item.id.clone();
         self.open.vault.upsert(item, now);
         self.dirty = true;
         self.reading = Reading::Item;
         self.select(Some(id.clone()));
         Ok(id)
+    }
+
+    /// Before the vault locks: an edit form with changes goes into the vault, so that a lock by
+    /// itself (idle, sleep) does not lose what was typed. A missing title is the item's kind; a
+    /// one-time field that is not usable is kept as a hidden field. True when a form was kept.
+    pub fn keep_draft(&mut self, now: u64) -> bool {
+        let Reading::Edit(form) = &mut self.reading else {
+            return false;
+        };
+        if !form.changed() {
+            return false;
+        }
+        let mut original = form.original.clone().unwrap_or_default();
+        if form.draft.title.trim().is_empty() {
+            form.draft.title = if original.title.trim().is_empty() {
+                t(crate::l10n::kind_choice(form.draft.kind))
+            } else {
+                original.title.clone()
+            };
+        }
+        if !form.draft.totp.trim().is_empty() && Totp::parse(form.draft.totp.trim()).is_err() {
+            let typed = std::mem::take(&mut form.draft.totp);
+            if Totp::parse(original.totp.trim()).is_ok() {
+                form.draft.totp = original.totp.clone();
+            }
+            form.draft.fields.push(Field {
+                name: t("azpasswordmanager-one-time-code"),
+                value: typed,
+                hidden: true,
+            });
+        }
+        original.wipe();
+        self.save_form(now).is_ok()
     }
 
     /// Deletes the selected item (wiped); a save is due.
@@ -318,6 +385,10 @@ impl Session {
         match field {
             "username" => non_empty(item.username.as_str(), t("azpasswordmanager-copy-username")),
             "password" => non_empty(item.password.as_str(), t("azpasswordmanager-copy-password")),
+            "history" => non_empty(
+                item.history.first()?.password.as_str(),
+                t("azpasswordmanager-copy-old-password"),
+            ),
             "totp" => {
                 let totp = Totp::parse(&item.totp).ok()?;
                 Some((totp.code_at(now), of(t("azpasswordmanager-copy-code"))))
@@ -337,15 +408,51 @@ impl Session {
         self.open.vault.wipe();
         zeroize::Zeroize::zeroize(&mut self.generated);
         zeroize::Zeroize::zeroize(&mut self.query);
-        if let Reading::Edit(form) = &mut self.reading {
-            form.draft.wipe();
-            if let Some(original) = &mut form.original {
-                original.wipe();
-            }
-        }
-        self.reading = Reading::Item;
+        self.close_panel();
         self.select(None);
     }
+
+    /// Back to the selected item: what the edit form or the import preview held is overwritten.
+    pub fn close_panel(&mut self) {
+        match &mut self.reading {
+            Reading::Edit(form) => {
+                form.draft.wipe();
+                if let Some(original) = &mut form.original {
+                    original.wipe();
+                }
+            }
+            Reading::Import(view) => {
+                if let Some(Ok(imported)) = &mut view.result {
+                    for item in &mut imported.items {
+                        item.wipe();
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.reading = Reading::Item;
+    }
+}
+
+/// `edited` (made from `original`) on top of `current`, the item as it is in the vault now: a field
+/// the edit left as it was is the current one; a password both changed keeps the current one in the
+/// history.
+fn rebase(original: &Item, current: &Item, mut edited: Item, now: u64) -> Item {
+    macro_rules! untouched {
+        ($($field:ident),*) => {
+            $(if edited.$field == original.$field {
+                edited.$field = current.$field.clone();
+            })*
+        };
+    }
+    untouched!(title, username, totp, urls, notes, tags, favorite, folder, fields, card);
+    let typed = std::mem::replace(&mut edited.password, current.password.clone());
+    edited.history = current.history.clone();
+    edited.password_changed = current.password_changed;
+    if typed != original.password {
+        edited.set_password(&typed, now);
+    }
+    edited
 }
 
 /// The window's vault after a save that merged a file changed on disk: `merged` is what the save
@@ -378,7 +485,6 @@ pub fn merge_after_save(local: Vault, sent: &[String], merged: Vault, now: u64) 
 mod tests {
     use super::*;
     use crate::crypto::KdfParams;
-    use crate::vault::Field;
 
     const NOW: u64 = 1_790_000_000;
 

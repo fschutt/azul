@@ -116,6 +116,7 @@ pub fn start() {
         saving: false,
         save_again: false,
         close_after_save: false,
+        close_refused: false,
         lock_pending: false,
         asking_close: false,
         keyring_waiting: None,
@@ -126,12 +127,13 @@ pub fn start() {
         import_files: args.files.clone(),
         sample: args.sample,
     };
-    let window = kit::window_options(
+    let mut window = kit::window_options(
         &kit_ref,
         ui::layout,
         (1180.0, 760.0),
         (720.0, 480.0),
         jobs::on_window_created,
     );
+    window.window_state.flags.exclude_from_capture = app::hidden_from_captures(&args);
     App::create(RefAny::new(state), config).run(window);
 }
