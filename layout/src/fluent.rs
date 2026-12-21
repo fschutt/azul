@@ -1756,7 +1756,7 @@ greeting = Hello, { $name }!
             window::{AzStringPair, StringPairVec},
         };
 
-        let app_config = AppConfig {
+        let mut app_config = AppConfig {
             fluent_locales: StringPairVec::from_vec(vec![
                 AzStringPair::create("en".into(), "greeting = Hello\nfarewell = Bye\n".into()),
                 AzStringPair::create("de".into(), "greeting = Hallo\n".into()),
