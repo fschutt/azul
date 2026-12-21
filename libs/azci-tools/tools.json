@@ -3961,7 +3961,7 @@
         },
         {
           "file": "libs/azci-tools/cmake/patches/0005-cmake-own-path-wasix.patch",
-          "sha384": "9a67884b91c1687ff1acc34af336e3919c6bf1af172dc9d93f0c81b2124e50b738749afaf66b4ad114a498cc6b48965c",
+          "sha384": "e084b33bfe4f50e714954d2dd9feb8dc59ec66585e585ce3b07d8d6e79682074d6840d6066d583a1340e59c1d84513e8",
           "upstream": "",
           "why": "argv[0] may be a path of the host: CMake finds its own folder over PATH, else in /cmake/bin"
         },
