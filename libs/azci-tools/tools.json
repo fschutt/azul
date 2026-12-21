@@ -1397,19 +1397,68 @@
     {
       "name": "ninja",
       "version": "1.13.2",
-      "needed_by": "ninja builds (CMake -G Ninja, meson) inside the engine: ninja 1.13.2 built with wasixcc 0.4.7 as a WASIX program (TOOLS-LANG, NINJA 2026-12-19)",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "eb7e9ab9690124c5c9f42bdc81383d886a3dede26345b6ed15bbad7caf81f7ea"
+        }
+      },
+      "needed_by": "ninja builds (CMake -G Ninja, meson) inside the engine: ninja 1.13.2 built by libs/azci-tools/ninja/build.sh into a tree (bin/ninja) that the package mounts at /ninja. ninja runs each command with /bin/sh -c, so the job gives it a shell (the store bash and coreutils)",
       "get": "build",
-      "inputs": [
-        "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2 sha256 974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17 (tag v1.13.2, commit 3441b633c2fe2c494e958780ba0f4227b1327634, 2025-11-20)",
-        "libs/azci-tools/ninja/patches/0001-wasi-no-getloadavg.patch, 0002-wasi-no-sched-getaffinity.patch",
-        "wasixcc 0.4.7 with the pinned LLVM 21.1.206, binaryen version_134.a and wasix-libc v2026-10-02.1 sysroots (tools-lang/scripts/pin_wasixcc.block), exceptions off"
+      "source": {
+        "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2",
+        "sha256": "974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/ninja/patches/0001-wasi-no-getloadavg.patch",
+          "sha384": "a5416da8ca953ae7b3d04f2457b4690e26323cbab8d48c04bd549ddd876f68142f8b06351015eab04b356d66cb236bc2",
+          "upstream": "",
+          "why": "the WASIX libc has no getloadavg: the load is unknown, as on Haiku, and -l is ignored"
+        },
+        {
+          "file": "libs/azci-tools/ninja/patches/0002-wasi-no-sched-getaffinity.patch",
+          "sha384": "a8a16d6526d09f6bd7085d169422c4f2b9bf969748f04537237171ccc537837ddedaadddc88e614fb18c07d7e50f7322",
+          "upstream": "",
+          "why": "sched.h declares CPU_COUNT and the WASIX libc has no sched_getaffinity: the count of processors comes from sysconf"
+        }
       ],
-      "layout": "ninja/bin/ninja (wasm), ninja/COPYING",
-      "usage": "wasmer run --volume <dir>:/w <tool>/bin/ninja -- -C /w; rules run their commands through /bin/sh, so give the job a shell (--use the store bash and coreutils webcs)",
-      "license": "Apache-2.0",
-      "artifact": "ninja-1.13.2-wasix.tar.gz sha256 ec96a44fe6aec83a0d3e1b35a640db360c192a97d111aac820fb4026f1cb2302 (bin/ninja sha256 d7d99e921434336b03da2e2b4dff98914d85049635a0dfb66704970d0e1c4de5)",
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/ninja/build.sh\""
+      ],
+      "tree": {
+        "top": "ninja"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/ninja\"",
+        "version = \"1.13.2\"",
+        "description = \"ninja 1.13.2 as WebAssembly (WASIX), built from the tag v1.13.2 of ninja-build/ninja with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/ninja\" = \"ninja\"",
+        "",
+        "[[module]]",
+        "name = \"ninja\"",
+        "source = \"ninja/bin/ninja\"",
+        "",
+        "[[command]]",
+        "name = \"ninja\"",
+        "module = \"ninja\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "ninja"
+      ],
       "smoke": {
-        "note": "hand-written case tool-ninja: --version, then a dry run (-n) of a build.ninja in the engine",
+        "entrypoint": "ninja",
+        "mount_source": true,
+        "args": [
+          "-C",
+          "/src/libs/azci-tools/ninja/smoke",
+          "-n"
+        ],
         "expect": "[1/1] SAY out.txt"
       }
     },
