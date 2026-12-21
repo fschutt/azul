@@ -23,7 +23,7 @@ extern "C" fn page_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     Dom::create_body()
         .with_css("margin: 0;")
         .with_child(Dom::create_div().with_class("save".into()).with_child(
-            Tooltip::create(Button::create("Save".into()).dom(), SAVE.into()).dom(),
+            Tooltip::new(Button::create("Save".into()).dom(), SAVE.into()).dom(),
         ))
         .with_child(Dom::create_div().with_class("gap".into()).with_css("height: 4px;"))
         .with_child(
