@@ -96,6 +96,22 @@ fn the_look_reads_the_server_and_changes_nothing() {
     assert!(!server.has_marker());
 }
 
+/// What a look at a server that runs `current` found.
+fn found(current: &str) -> Preflight {
+    azworkspace_core::upgrade_run::parse_preflight(&format!("ARCH=x86_64\nCURRENT={current}\nFIREWALL=ufw\n"), &Limits::default()).expect("a look")
+}
+
+#[test]
+fn an_upgrade_goes_to_the_checked_version_and_never_back() {
+    // whatever the project published last (the app has no hashes for it), and with the tool of that version
+    let checked = Release::default();
+    assert_eq!(target_of(&found("v1.2.4-v1.0.14")), Some(checked.clone()));
+    assert_eq!(target_of(&found(&dir_of(&checked))), Some(checked), "the list says that it runs already");
+    // a server that has a newer one stays there, and one whose version cannot be read is left alone
+    assert_eq!(target_of(&found("v9.9.9-v2.0.1")), None);
+    assert_eq!(target_of(&found("")), None);
+}
+
 #[test]
 fn the_list_has_the_lines_of_what_was_found_and_all_of_them_are_fine() {
     let (mut ws, _server, id) = window(Trouble::None);
