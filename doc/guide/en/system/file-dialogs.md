@@ -50,7 +50,7 @@ extern "C" fn on_file_picked(_data: RefAny, _info: CallbackInfo, result: RefAny)
         return Update::DoNothing;
     };
     match picked.path.into_option() {
-        Some(p) => MsgBox::info(format!("You picked {}", p.as_str()).into()),
+        Some(p) => MsgBox::info(format!("You picked {}", p.inner.as_str()).into()),
         None    => MsgBox::info("Cancelled".into()),
     };
     Update::DoNothing
