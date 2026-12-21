@@ -1,0 +1,80 @@
+//! The Updates section: a card per installed app with its buttons, Update all, the update of the invented apps of a
+//! scene, the empty section, and the update settings in the frame's look.
+
+use azul::prelude::RefAny;
+use azul_appkit::azlin_config::UpdatesSection;
+
+use super::*;
+use crate::{has_id, model::sample_installed};
+
+fn manager() -> Manager {
+    Manager::for_test(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
+}
+
+#[test]
+fn every_installed_app_is_a_card_and_an_app_with_a_newer_version_has_update() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    let dom = apps_page(&m, &RefAny::new(0u8));
+    for a in &m.apps {
+        assert!(has_id(&dom, &format!("workspace-row-{}", a.entry.key)), "{}", a.entry.key);
+        let newer = matches!(a.status, Status::Available(_));
+        assert_eq!(has_id(&dom, &format!("workspace-update-{}", a.entry.key)), newer, "{}", a.entry.key);
+        assert!(has_id(&dom, &format!("workspace-uninstall-{}", a.entry.key)));
+    }
+    assert!(has_id(&dom, "workspace-check") && has_id(&dom, "workspace-update-all"));
+    assert!(!has_id(&dom, "workspace-no-source"), "the invented apps need no source");
+}
+
+#[test]
+fn an_update_of_the_invented_apps_puts_the_new_version_in_place_and_offers_revert() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    let before = apps::updatable_count(&m);
+    assert!(before >= 2);
+    let one = m.apps.iter().find(|a| matches!(a.status, Status::Available(_))).cloned().expect("an app with an update");
+    let release = match &one.status {
+        Status::Available(r) => Some(r.clone()),
+        _ => None,
+    };
+    let newer = release.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+    apps::sample_update(&mut m, &[(one.clone(), release)]);
+    let after = m.apps.iter().find(|a| a.entry.key == one.entry.key).expect("still installed");
+    assert_eq!(after.registration.version, newer);
+    assert_eq!(after.status, Status::UpToDate);
+    assert_eq!(after.previous.as_deref(), Some(one.registration.version.as_str()));
+    assert_eq!(apps::updatable_count(&m), before - 1);
+    assert_eq!(m.ws.updates_ready, before - 1, "the Overview counts what is left");
+    let dom = apps_page(&m, &RefAny::new(0u8));
+    assert!(has_id(&dom, &format!("workspace-revert-{}", one.entry.key)));
+    assert!(!has_id(&dom, &format!("workspace-update-{}", one.entry.key)));
+    assert!(has_id(&dom, "workspace-updates-notice"), "the page says it was updated");
+}
+
+#[test]
+fn an_empty_section_offers_the_install_on_a_computer_and_not_on_a_phone() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    let dom = apps_page(&m, &RefAny::new(0u8));
+    assert!(has_id(&dom, "workspace-updates-empty"));
+    assert!(has_id(&dom, "workspace-install-start"));
+    m.ws.set_phone(true);
+    let dom = apps_page(&m, &RefAny::new(0u8));
+    assert!(has_id(&dom, "workspace-updates-empty"));
+    assert!(!has_id(&dom, "workspace-install-start"), "a phone installs no apps");
+}
+
+#[test]
+fn the_update_settings_have_the_channel_auto_update_the_source_and_the_group() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    m.apps = sample_installed(1_800_000_000);
+    let dom = settings_page(&m, &RefAny::new(0u8));
+    for id in ["workspace-autoupdate-all", "workspace-channel-all", "workspace-source", "workspace-settings-this-computer", "workspace-channel-azwriter"] {
+        assert!(has_id(&dom, id), "{id}");
+    }
+}

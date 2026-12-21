@@ -1108,29 +1108,32 @@ app_bytes = 1100000
 platform = "desktop"
 name = "Welcome"
 key = "welcome"
-alt = "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
+alt = "The first step of the install, in the window of the workspace. It asks for the address of a storage server and a team drive ID."
+steps = [
+  { op = "azworkspace_scene", name = "install-open" },
+  { op = "wait_settled" },
+]
 
 [[app.scene]]
 platform = "desktop"
 name = "Apps"
 key = "apps"
-alt = "The page of the apps to install, in groups, with a box to tick for each app."
+alt = "The step of the apps to install, in groups, with a box to tick for each app."
 steps = [
-  { op = "click", text = "Next >" },
-  { op = "click", text = "Next >" },
-  { op = "click", text = "Next >" },
+  { op = "azworkspace_scene", name = "install-open" },
+  { op = "click", selector = "#workspace-install-next" },
+  { op = "click", selector = "#workspace-install-next" },
+  { op = "click", selector = "#workspace-install-next" },
 ]
 
 [[app.scene]]
 platform = "desktop"
 name = "Updates"
 key = "updates"
-alt = "The page for the update channel, with Stable and Beta to choose from."
+alt = "The installed apps in the Updates section, each with its versions and Update."
 steps = [
-  { op = "click", text = "Next >" },
-  { op = "click", text = "Next >" },
-  { op = "click", text = "Next >" },
-  { op = "click", text = "Next >" },
+  { op = "azworkspace_scene", name = "updates-installed" },
+  { op = "wait_settled" },
 ]
 
 # The scenes below are named scenes of the app (the op azworkspace_scene, apps/workspace/src/ws_e2e.rs): a window with

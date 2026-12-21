@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AzWorkspace end to end: the first-run wizard, the installed apps, an update, a revert,
+"""AzWorkspace end to end: the install from the Overview's card, the installed apps (Updates), an update, a revert,
 the rollout gate, the beta channel, an uninstall, refused releases, and AzWriter's banner, against
 fake manifests on a local server, in a sandbox home folder.
 
@@ -132,9 +132,23 @@ def step(app):
     return steps[-1].split(" ", 1)[1] if steps else None
 
 
-def next_to(app, want, label="Next >"):
-    app.click(text=label)
+def next_to(app, want):
+    app.click(selector="#workspace-install-next")
     app.until("the step %s" % want, lambda: step(app) == want)
+
+
+def open_install(app):
+    """Every start opens the frame; the Overview's card of a computer with no app starts the install."""
+    app.until("the Overview's card", lambda: app.has_id("workspace-install-start"))
+    app.click(selector="#workspace-install-start")
+    app.until("the install", lambda: app.last("AZWORKSPACE_SCREEN") == "wizard")
+
+
+def open_updates(app):
+    """A start with apps installed opens the frame: the installed apps are the Updates section."""
+    app.until("the frame", lambda: app.last("AZWORKSPACE_SCREEN") is not None)
+    app.click(selector="#workspace-nav-updates")
+    app.until("the apps", lambda: app.last("AZWORKSPACE_SECTION") == "updates")
 
 
 def checked(app, before):
@@ -196,11 +210,11 @@ def set_source(app, box, rel, out):
     next_to(app, "ready")
     app.until("Install held", lambda: app.shows("Set an update source on the Updates page first"))
     app.screenshot(os.path.join(out, "5b-install-held.png"))
-    app.click(text="Install")
+    app.click(selector="#workspace-install-next")
     app.frame(3)
     if step(app) != "ready":
         raise Failure("Install went on without an update source: %s" % step(app))
-    app.click(text="< Back")
+    app.click(selector="#workspace-install-back")
     app.until("the Updates page again", lambda: step(app) == "channel")
     app.text_input("#workspace-source", url)
     app.key("return")
@@ -223,7 +237,8 @@ def through_package_manager(app, box, out):
     """With a package manager the wizard installs through it by default: its page says so,
     the Ready page shows the command, Install runs it (the fake one writes down how it was
     called) and shows what it said."""
-    app.until("the welcome page", lambda: app.shows("Welcome to the Azlin apps"))
+    open_install(app)
+    app.until("the welcome page", lambda: step(app) == "welcome")
     next_to(app, "package-manager")
     app.until("the choice", lambda: app.shows("(recommended)"))
     if app.last("AZWORKSPACE_THROUGH") not in (None, box.pm, "Homebrew", "apt"):
@@ -234,7 +249,7 @@ def through_package_manager(app, box, out):
     next_to(app, "ready")
     app.until("the command on the Ready page", lambda: app.shows("azlin-writer"))
     app.screenshot(os.path.join(out, "0b-ready-through-manager.png"))
-    next_to(app, "installing", label="Install")
+    next_to(app, "installing")
     app.until("the package manager to end", lambda: app.last("AZWORKSPACE_DONE"))
     if app.last("AZWORKSPACE_DONE") != "installed=1 failed=0":
         raise Failure("the package manager's run reported %r" % app.last("AZWORKSPACE_DONE"))
@@ -247,7 +262,8 @@ def through_package_manager(app, box, out):
 
 
 def walk_wizard(app, box, rel, out):
-    app.until("the welcome page", lambda: app.shows("Welcome to the Azlin apps"))
+    open_install(app)
+    app.until("the welcome page", lambda: step(app) == "welcome")
     app.screenshot(os.path.join(out, "1-welcome.png"))
     next_to(app, "package-manager")
     # Azlin's own way: the install folder, the channel and the update source come back.
@@ -267,8 +283,8 @@ def walk_wizard(app, box, rel, out):
     app.screenshot(os.path.join(out, "4-components.png"))
 
     # The package manager's command follows the ticks.
-    app.click(text="< Back")
-    app.click(text="< Back")
+    app.click(selector="#workspace-install-back")
+    app.click(selector="#workspace-install-back")
     app.until("the package manager's page again", lambda: step(app) == "package-manager")
     app.click(selector="#workspace-pm-copy")
     copied = app.last("AZWORKSPACE_COPIED") or ""
@@ -286,7 +302,7 @@ def walk_wizard(app, box, rel, out):
     if not app.shows(rel.url("{app}/{channel}.json")):
         raise Failure("the summary does not name the update source")
     app.screenshot(os.path.join(out, "6-ready.png"))
-    next_to(app, "installing", label="Install")
+    next_to(app, "installing")
     app.until("the install to end", lambda: app.last("AZWORKSPACE_DONE"))
     done = app.last("AZWORKSPACE_DONE")
     if done != "installed=3 failed=0":
@@ -294,8 +310,7 @@ def walk_wizard(app, box, rel, out):
     app.click(text="Show details")
     app.screenshot(os.path.join(out, "7-installed.png"))
     next_to(app, "finish")
-    app.until("the finish page", lambda: app.shows("The Azlin apps are installed"))
-    app.must("click", text="Finish")
+    app.must("click", selector="#workspace-install-finish")
     app.until("the apps", lambda: app.last("AZWORKSPACE_SCREEN") == "apps")
 
 
@@ -367,13 +382,13 @@ def table(app, box, rel, writer_bytes, out):
 
     # AzClock to beta: the beta's 0.3.0 at once, whatever the rollout.
     rel.publish("azclock", "beta", "0.3.0", b"clock 0.3.0", slow={"50": now + DAY, "100": now + 3 * DAY})
-    app.click(selector="#workspace-settings-open")
-    app.until("the settings", lambda: app.last("AZWORKSPACE_SCREEN") == "settings")
+    app.click(selector="#workspace-nav-updates-1")
+    app.until("the settings", lambda: app.last("AZWORKSPACE_TAB") == "updates 1")
     app.click_within("#workspace-channel-azclock", "Beta")
     app.until("the channel", lambda: app.last("AZWORKSPACE_SETTING") == "channel azclock beta")
     app.screenshot(os.path.join(out, "11-settings.png"))
-    app.click(selector="#workspace-settings-back")
-    app.until("the apps", lambda: app.last("AZWORKSPACE_SCREEN") == "apps")
+    app.click(selector="#workspace-nav-updates-0")
+    app.until("the apps", lambda: app.last("AZWORKSPACE_TAB") == "updates 0")
     check(app)
     wait_row(app, "azclock", "0.1.0 0.3.0 staged")
 
@@ -412,7 +427,7 @@ def banner(args, logs, out, box, rel, writer_bytes, manager_bin):
     rel.publish("azwriter", "stable", "0.1.3", writer_bytes)
     app = start_manager("stage", manager_bin, box, logs, args)
     try:
-        app.until("the apps", lambda: app.last("AZWORKSPACE_SCREEN") == "apps")
+        open_updates(app)
         first_check(app)
         wait_row(app, "azwriter", "0.1.0 0.1.3 staged")
     finally:
@@ -537,7 +552,7 @@ def body(args, logs, out):
         }))
         app = start_manager("signed", manager_bin, box, logs, args)
         try:
-            app.until("the apps", lambda: app.last("AZWORKSPACE_SCREEN") == "apps")
+            open_updates(app)
             first_check(app)
             result = app.last("AZWORKSPACE_CHECKED")
             if result != "available=0 failed=1":

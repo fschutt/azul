@@ -1,29 +1,14 @@
-//! The installed apps: the window of every run after the first. A table of every app with its
-//! installed version, the version available to this computer (a release the rollout has not
-//! brought here yet is not shown), its channel, its size and when it was last updated; per app
-//! Update, Revert (to the one previous version kept) and Uninstall; above them Check for updates
-//! and Update All. A copy someone else installed (Homebrew, apt, Flatpak, Snap, the Store) shows
-//! "Update through ..." with the command to copy instead of an Update button: the manager still
-//! checks it, it never touches it.
+//! What the buttons of the installed apps do (the Updates section draws them, `ws_updates`): Check for updates and
+//! Update all; per app Update, Revert (to the one previous version kept) and Uninstall, and for a copy someone else
+//! installed (Homebrew, apt, Flatpak, Snap, the Store) Copy of the command that updates it: the manager checks such a
+//! copy, it never touches it. Then what the worker reports back.
 
-use azul::{
-    callbacks::ButtonOnClickCallbackType,
-    dom::ClipboardContent,
-    file::DiskSpace,
-    option::OptionString,
-    prelude::*,
-    str::String as AzString,
-    vec::StyledTextRunVec,
-    widgets::{Button, ButtonType},
-};
-use azul_appkit::{
-    l10n::{date_text, t, t_args, Arg, DateStyle},
-    pieces,
-};
+use azul::{dom::ClipboardContent, option::OptionString, prelude::*, str::String as AzString, vec::StyledTextRunVec};
+use azul_appkit::l10n::{t, t_args, Arg};
 
 use crate::{
     jobs::{self, Job},
-    model::{self, AppEntry, Installed, Owner, Status},
+    model::{self, AppEntry, Installed, Status},
     Manager,
 };
 
@@ -38,267 +23,22 @@ fn s(text: &str) -> AzString {
     AzString::from(text)
 }
 
-/// The width of each column after the name, in order: installed, available, channel, size,
-/// last updated, the actions.
-const COLUMNS: [&str; 6] = ["90px", "150px", "70px", "80px", "130px", "250px"];
-
-fn cell(width: &str, child: Dom) -> Dom {
-    pieces::block(
-        &format!("width: {width}; flex-shrink: 0; padding: 0px 6px; overflow: hidden;"),
-        child,
-    )
-}
-
-fn small(text: String) -> Dom {
-    pieces::block("font-size: 11px; opacity: 0.7;", pieces::text(text))
-}
-
-fn header() -> Dom {
-    let titles = [
-        "azworkspace-column-installed",
-        "azworkspace-column-available",
-        "azworkspace-column-channel",
-        "azworkspace-column-size",
-        "azworkspace-column-updated",
-        "azworkspace-column-actions",
-    ];
-    let mut children = vec![pieces::block(
-        "flex-grow: 1; padding: 0px 6px;",
-        pieces::text(t("azworkspace-column-app")),
-    )];
-    children.extend(
-        titles
-            .iter()
-            .zip(COLUMNS)
-            .map(|(key, width)| cell(width, pieces::text(t(key)))),
-    );
-    pieces::flex_row(
-        "font-weight: bold; padding: 6px 0px; border-bottom: 1px solid rgba(127, 127, 127, 0.4);",
-        children,
-    )
-}
-
-/// The Available column: the newer version, or where the check stands.
-fn available(app: &Installed) -> Dom {
-    let (line, note) = match &app.status {
-        Status::Unchecked => ("-".to_string(), String::new()),
-        Status::Checking => (t("azworkspace-status-checking"), String::new()),
-        Status::Working => (t("azworkspace-status-working"), String::new()),
-        Status::UpToDate => (t("azworkspace-status-up-to-date"), String::new()),
-        Status::Available(r) => (r.version.clone(), t("azworkspace-status-available")),
-        Status::Staged(r) => (r.version.clone(), t("azworkspace-status-staged")),
-        Status::Skipped(v) => (v.clone(), t("azworkspace-status-skipped")),
-        Status::Failed(_) => (t("azworkspace-status-failed"), String::new()),
-    };
-    let mut children = vec![pieces::text(line)];
-    if !note.is_empty() {
-        children.push(small(note));
-    }
-    pieces::column("", children)
-}
-
-fn button(label: String, key: &'static str, id: String, app: &RefAny, busy: bool, cb: ButtonOnClickCallbackType) -> Dom {
-    let mut b = Button::create(s(&label)).with_on_click(
-        RefAny::new(RowAction {
-            app: app.clone(),
-            key,
-        }),
-        cb,
-    );
-    if busy {
-        b = b.with_disabled(s(&t("azworkspace-busy")));
-    }
-    b.dom().with_id(s(&id))
-}
-
-/// The actions of a row: Update / Revert / Uninstall for the manager's own copies, "Update
-/// through ..." with Copy for someone else's.
-fn actions(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
-    let key = a.entry.key;
-    let busy = m.busy || matches!(a.status, Status::Working | Status::Checking);
-    let mut children = Vec::new();
-    match &a.owner {
-        Owner::Manager => {
-            if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
-                let mut b = Button::create(s(&t("azworkspace-update")))
-                    .with_button_type(ButtonType::Primary)
-                    .with_on_click(
-                        RefAny::new(RowAction {
-                            app: app.clone(),
-                            key,
-                        }),
-                        on_update,
-                    );
-                if busy {
-                    b = b.with_disabled(s(&t("azworkspace-busy")));
-                }
-                children.push(b.dom().with_id(s(&format!("workspace-update-{key}"))));
-            }
-            if let Some(previous) = &a.previous {
-                children.push(button(
-                    t_args("azworkspace-revert-to", &[("version", Arg::from(previous.as_str()))]),
-                    key,
-                    format!("workspace-revert-{key}"),
-                    app,
-                    busy,
-                    on_revert,
-                ));
-            }
-            if !a.entry.is_runtime() {
-                children.push(button(
-                    t("azworkspace-uninstall"),
-                    key,
-                    format!("workspace-uninstall-{key}"),
-                    app,
-                    busy,
-                    on_ask_uninstall,
-                ));
-            }
-        }
-        owner => {
-            let line = match owner {
-                Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
-                Owner::ReadOnly => t("azworkspace-owner-readonly"),
-                other => t_args(
-                    "azworkspace-update-through",
-                    &[("manager", Arg::from(other.name()))],
-                ),
-            };
-            children.push(small(line));
-            if !owner.update_command(a.entry).is_empty() {
-                children.push(button(
-                    t("azworkspace-copy"),
-                    key,
-                    format!("workspace-copy-{key}"),
-                    app,
-                    false,
-                    on_copy_update_command,
-                ));
-            }
-        }
-    }
-    pieces::flex_row("gap: 4px; flex-wrap: wrap;", children)
-}
-
-fn row(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
-    let name = if a.entry.is_runtime() {
-        t("azworkspace-component-runtime")
-    } else {
-        a.entry.name.to_string()
-    };
-    let r = &a.registration;
-    let (year, month, day, weekday) = model::civil_date(r.updated_unix);
-    let updated = if r.updated_unix == 0 {
-        "-".to_string()
-    } else {
-        date_text(DateStyle::Date, year, month, day, weekday)
-    };
-    let channel = t(match a.channel {
-        azul_appkit::azlin_config::Channel::Stable => "azworkspace-channel-stable",
-        azul_appkit::azlin_config::Channel::Beta => "azworkspace-channel-beta",
-    });
-    let size = if r.size_bytes == 0 {
-        "-".to_string()
-    } else {
-        DiskSpace::format_bytes(r.size_bytes).as_str().to_string()
-    };
-    let name_cell = pieces::flex_row(
-        "flex-grow: 1; gap: 8px; padding: 0px 6px; min-width: 0px;",
-        vec![
-            Dom::create_icon(s(a.entry.icon)),
-            pieces::column("", vec![pieces::text(name), small(t(a.entry.summary_key))]),
-        ],
-    );
-    pieces::flex_row(
-        "padding: 6px 0px; border-bottom: 1px solid rgba(127, 127, 127, 0.18);",
-        vec![
-            name_cell,
-            cell(COLUMNS[0], pieces::text(r.version.clone())),
-            cell(COLUMNS[1], available(a)),
-            cell(COLUMNS[2], pieces::text(channel)),
-            cell(COLUMNS[3], pieces::text(size)),
-            cell(COLUMNS[4], pieces::text(updated)),
-            cell(COLUMNS[5], actions(m, a, app)),
-        ],
-    )
-    .with_id(s(&format!("workspace-row-{}", a.entry.key)))
+/// What a row's button carries: the manager's data and the app it acts on.
+pub(crate) fn row_ref(app: &RefAny, key: &'static str) -> RefAny {
+    RefAny::new(RowAction { app: app.clone(), key })
 }
 
 /// The apps that have something to update to (the manager's own copies).
-fn updatable(m: &Manager) -> Vec<&Installed> {
+pub(crate) fn updatable(m: &Manager) -> Vec<&Installed> {
     m.apps
         .iter()
         .filter(|a| a.is_managed() && matches!(a.status, Status::Available(_) | Status::Staged(_)))
         .collect()
 }
 
-/// The installed apps' screen.
-pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
-    let pending = updatable(m).len();
-    let mut check = Button::create(s(&t("azworkspace-check")))
-        .with_icon(s("refresh"))
-        .with_on_click(app.clone(), on_check);
-    let mut update_all = Button::create(s(&t_args(
-        "azworkspace-update-all",
-        &[("count", Arg::from(pending))],
-    )))
-    .with_button_type(ButtonType::Primary)
-    .with_icon(s("system_update_alt"))
-    .with_on_click(app.clone(), on_update_all);
-    if m.busy {
-        check = check.with_disabled(s(&t("azworkspace-busy")));
-    } else if !model::has_source(&m.updates) {
-        check = check.with_disabled(s(&t("azworkspace-source-unset-reason")));
-    }
-    if m.busy || pending == 0 {
-        update_all = update_all.with_disabled(s(&t("azworkspace-nothing-to-update")));
-    }
-    let toolbar = pieces::flex_row(
-        "gap: 8px; padding: 10px 12px;",
-        vec![
-            check.dom().with_id(s("workspace-check")),
-            update_all.dom().with_id(s("workspace-update-all")),
-            Button::create(s(&t("azworkspace-settings")))
-                .with_icon(s("settings"))
-                .with_on_click(app.clone(), on_settings)
-                .dom()
-                .with_id(s("workspace-settings-open")),
-            pieces::block("flex-grow: 1;", Dom::create_div()),
-            small(t_args(
-                "azworkspace-cohort",
-                &[("cohort", Arg::from(u64::from(m.cohort)))],
-            )),
-        ],
-    );
-    let mut rows = vec![header()];
-    if m.apps.is_empty() {
-        rows.push(pieces::block(
-            "padding: 16px 6px;",
-            pieces::text(t("azworkspace-no-apps")),
-        ));
-    }
-    rows.extend(m.apps.iter().map(|a| row(m, a, app)));
-    let table = pieces::column(
-        "flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 0px 12px;",
-        rows,
-    )
-    .with_id(s("workspace-table"));
-    let mut children = vec![toolbar];
-    if !model::has_source(&m.updates) {
-        // Without an update source nothing can be checked or updated: say so above the table.
-        children.push(
-            pieces::block("padding: 8px 12px;", pieces::text(t("azworkspace-source-none")))
-                .with_id(s("workspace-no-source")),
-        );
-    }
-    children.push(table);
-    if !m.notice.is_empty() {
-        children.push(
-            pieces::block("padding: 8px 12px;", pieces::text(m.notice.clone()))
-                .with_id(s("workspace-notice")),
-        );
-    }
-    pieces::column("flex-grow: 1; min-height: 0px;", children)
+/// How many apps have an update waiting: the Overview's card of Updates and its line.
+pub(crate) fn updatable_count(m: &Manager) -> usize {
+    updatable(m).len()
 }
 
 // ==== Callbacks ====
@@ -306,6 +46,12 @@ pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
 /// Starts checking every installed app (F5, Check for updates, the periodic check).
 pub(crate) fn check_all(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) {
     if m.busy || m.apps.is_empty() {
+        return;
+    }
+    if m.sample_apps {
+        // the invented apps of a scene were checked when they were made
+        m.last_check_unix = azul_appkit::update::unix_now();
+        check_finished(m);
         return;
     }
     m.busy = true;
@@ -319,7 +65,7 @@ pub(crate) fn check_all(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) 
     jobs::spawn(info, app, Job::Check { apps }, m.fetching());
 }
 
-extern "C" fn on_check(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_check(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
@@ -328,15 +74,7 @@ extern "C" fn on_check(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-extern "C" fn on_settings(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some(mut m) = data.downcast_mut::<Manager>() else {
-        return Update::DoNothing;
-    };
-    crate::settings::open(&mut m);
-    Update::RefreshDom
-}
-
-extern "C" fn on_update_all(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_update_all(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
@@ -357,11 +95,34 @@ extern "C" fn on_update_all(mut data: RefAny, mut info: CallbackInfo) -> Update 
     if apps.is_empty() {
         return Update::DoNothing;
     }
-    m.busy = true;
-    m.notice.clear();
-    let fetching = m.fetching();
-    jobs::spawn(&mut info, &app, Job::Update { apps }, fetching);
+    start_update(&mut m, &mut info, &app, apps);
     Update::RefreshDom
+}
+
+/// Updates `apps` on the worker, or at once for the invented apps of a scene.
+fn start_update(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, apps: Vec<(Installed, Option<azul_appkit::update::Release>)>) {
+    m.notice.clear();
+    if m.sample_apps {
+        sample_update(m, &apps);
+        return;
+    }
+    m.busy = true;
+    let fetching = m.fetching();
+    jobs::spawn(info, app, Job::Update { apps }, fetching);
+}
+
+/// The update of invented apps: each is on its new version at once, nothing is fetched (the scenes of the pictures
+/// and of the scenarios).
+pub(crate) fn sample_update(m: &mut Manager, apps: &[(Installed, Option<azul_appkit::update::Release>)]) {
+    let now = azul_appkit::update::unix_now();
+    for (a, release) in apps {
+        let Some(release) = release else { continue };
+        let mut registration = a.registration.clone();
+        registration.version = release.version.clone();
+        registration.updated_unix = now;
+        updated(m, a.entry.key, Ok(registration));
+    }
+    m.ws.updates_ready = updatable_count(m);
 }
 
 /// The manager's data and the app of a row's button.
@@ -370,7 +131,7 @@ fn row_target(data: &mut RefAny) -> Option<(RefAny, &'static AppEntry)> {
     Some((action.app.clone(), model::entry(action.key)?))
 }
 
-extern "C" fn on_update(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_update(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, entry)) = row_target(&mut data) else {
         return Update::DoNothing;
     };
@@ -388,14 +149,11 @@ extern "C" fn on_update(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Status::Available(r) | Status::Staged(r) => Some(r.clone()),
         _ => None,
     };
-    m.busy = true;
-    m.notice.clear();
-    let fetching = m.fetching();
-    jobs::spawn(&mut info, &app_ref, Job::Update { apps: vec![(a, release)] }, fetching);
+    start_update(&mut m, &mut info, &app_ref, vec![(a, release)]);
     Update::RefreshDom
 }
 
-extern "C" fn on_revert(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_revert(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, entry)) = row_target(&mut data) else {
         return Update::DoNothing;
     };
@@ -413,7 +171,7 @@ extern "C" fn on_revert(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-extern "C" fn on_ask_uninstall(mut data: RefAny, _info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_ask_uninstall(mut data: RefAny, _info: CallbackInfo) -> Update {
     let Some((mut app, entry)) = row_target(&mut data) else {
         return Update::DoNothing;
     };
@@ -442,7 +200,7 @@ pub(crate) fn uninstall_answered(m: &mut Manager, info: &mut CallbackInfo, app: 
     jobs::spawn(info, app, Job::Uninstall { entry }, fetching);
 }
 
-extern "C" fn on_copy_update_command(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_copy_update_command(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, entry)) = row_target(&mut data) else {
         return Update::DoNothing;
     };

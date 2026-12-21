@@ -1,35 +1,90 @@
-//! The screen a start opens: the choice on a computer and on a phone, and that `--screen` wins.
+//! Where a start opens: always the frame of the workspace, never the install by itself; the names of the old
+//! screens open the section that took their place; and the app starts in Flora with no settings file.
 
 use super::*;
+use crate::ws_nav::Section;
 
-#[test]
-fn a_computer_opens_the_wizard_on_a_first_run_the_apps_when_some_are_installed_and_the_workspace_once_started() {
-    assert_eq!(choose_screen(None, false, false, false, false), Screen::Wizard);
-    assert_eq!(choose_screen(Some("auto"), false, false, false, false), Screen::Wizard);
-    assert_eq!(choose_screen(None, false, true, false, false), Screen::Apps);
-    assert_eq!(choose_screen(None, false, false, true, false), Screen::Apps);
-    assert_eq!(choose_screen(None, true, true, false, false), Screen::Workspace);
-    assert_eq!(choose_screen(None, true, false, true, false), Screen::Workspace);
+fn manager() -> Manager {
+    Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
 }
 
+/// The case of a start: what is installed, whether an app asked for its update, whether the window is a phone's.
+struct Case {
+    name: &'static str,
+    apps: bool,
+    applying: bool,
+    phone: bool,
+    section: Section,
+    card: bool,
+}
+
+const CASES: [Case; 5] = [
+    Case { name: "fresh", apps: false, applying: false, phone: false, section: Section::Overview, card: true },
+    Case { name: "apps installed", apps: true, applying: false, phone: false, section: Section::Overview, card: false },
+    Case { name: "an app's update request", apps: true, applying: true, phone: false, section: Section::Updates, card: false },
+    Case { name: "phone", apps: false, applying: false, phone: true, section: Section::Overview, card: false },
+    Case { name: "phone with an update request", apps: false, applying: true, phone: true, section: Section::Updates, card: false },
+];
+
 #[test]
-fn a_phone_opens_the_workspace_on_every_start_and_never_the_install_wizard() {
-    for started_before in [false, true] {
-        for any_app in [false, true] {
-            for applying in [false, true] {
-                assert_eq!(choose_screen(None, started_before, any_app, applying, true), Screen::Workspace, "{started_before} {any_app} {applying}");
-                assert_eq!(choose_screen(Some("auto"), started_before, any_app, applying, true), Screen::Workspace);
-            }
+fn every_start_opens_the_frame_and_never_the_install_by_itself() {
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(0u8);
+    for case in &CASES {
+        let mut m = manager();
+        if case.apps {
+            m.apps = model::sample_installed(1_800_000_000);
         }
+        m.ws.set_phone(case.phone);
+        begin(&mut m, None, case.applying);
+        assert_eq!(shows(&m), Shows::Frame, "{}: the frame", case.name);
+        assert!(!m.install_open, "{}: the install waits for the card's button", case.name);
+        assert_eq!(m.ws.section, case.section, "{}", case.name);
+        if case.section == Section::Overview {
+            let page = crate::ws_overview::page(&m, &app, &m.ws.lines());
+            assert_eq!(has_id(&page, "workspace-install-card"), case.card, "{}: the card of no apps", case.name);
+        }
+        assert_ne!(place_name(&m), "wizard", "{}", case.name);
     }
 }
 
 #[test]
-fn the_screen_the_user_names_wins_on_both() {
-    for on_phone in [false, true] {
-        assert_eq!(choose_screen(Some("wizard"), true, true, true, on_phone), Screen::Wizard);
-        assert_eq!(choose_screen(Some("apps"), false, false, false, on_phone), Screen::Apps);
-        assert_eq!(choose_screen(Some("settings"), false, false, false, on_phone), Screen::Settings);
-        assert_eq!(choose_screen(Some("workspace"), false, false, false, on_phone), Screen::Workspace);
+fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
+    for applying in [false, true] {
+        assert_eq!(start_place(Some("apps"), applying), (Section::Updates, 0));
+        assert_eq!(start_place(Some("updates"), applying), (Section::Updates, 0));
+        assert_eq!(start_place(Some("settings"), applying), (Section::Updates, 1));
     }
+    assert_eq!(start_place(Some("wizard"), false), (Section::Overview, 0), "the install is never opened at the start");
+    assert_eq!(start_place(Some("auto"), false), (Section::Overview, 0));
+    assert_eq!(start_place(Some("workspace"), false), (Section::Overview, 0));
+    assert_eq!(start_place(None, false), (Section::Overview, 0));
+    assert_eq!(start_place(None, true), (Section::Updates, 0), "an app that asked for its update");
+    for name in SCREENS {
+        let (section, _) = start_place(Some(name), false);
+        assert!(matches!(section, Section::Overview | Section::Updates), "{name}");
+    }
+}
+
+#[test]
+fn the_card_opens_the_install_on_a_computer_and_finish_lands_in_updates() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    wizard::open(&mut m);
+    assert!(m.install_open);
+    assert_eq!(place_name(&m), "wizard");
+    wizard::cancel(&mut m);
+    assert!(!m.install_open, "Cancel on the first step closes it");
+    let mut phone = manager();
+    phone.ws.set_phone(true);
+    wizard::open(&mut phone);
+    assert!(!phone.install_open, "a phone installs no apps");
+}
+
+#[test]
+fn the_app_starts_in_flora_with_no_settings_file() {
+    let kit = azul_appkit::ui::create_kit_in(SPEC, ABOUT, &SHORTCUTS, &[], AppArgs::default(), &azul_appkit::ui::KitWorld::sandbox());
+    let mut kit = kit;
+    let theme = kit.downcast_ref::<azul_appkit::ui::Kit>().map(|k| k.effective().0);
+    assert_eq!(theme, Some(azul_appkit::args::Theme::Flora));
 }

@@ -146,43 +146,46 @@ fn sign_out_forgets_the_sign_in_and_the_next_start_shows_the_login() {
     assert!(Ws::open(dir.path().to_path_buf(), services).login.shown(), "the next start shows the login");
 }
 
-/// A manager of a real start on `dir`, on the screen `screen`.
-fn manager(dir: &TempDir, screen: crate::Screen) -> crate::Manager {
+/// A manager of a real start on `dir`, on the section `section` (or the install, opened from the Overview).
+fn manager(dir: &TempDir, section: crate::ws_nav::Section) -> crate::Manager {
     let mut m = crate::Manager::for_test(dir.path().join("config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
     let (services, _gate, _person, _timer) = counted();
     m.ws = Ws::open(dir.path().to_path_buf(), services);
-    m.screen = screen;
+    m.ws.open_section(section);
     m
 }
 
 #[test]
-fn every_screen_is_behind_the_one_gate_of_the_login() {
+fn every_page_is_behind_the_one_gate_of_the_login() {
     let _english = crate::l10n::in_english();
-    use crate::{shows, Screen, Shows};
-    for screen in [Screen::Workspace, Screen::Wizard, Screen::Apps, Screen::Settings] {
-        let dir = TempDir::new("login-gate");
-        let mut m = manager(&dir, screen);
-        assert_eq!(shows(&m), Shows::Login, "{} waits for the login", screen.name());
-        press(&mut m.ws, Act::Login(LoginAct::Create));
-        assert_eq!(shows(&m), Shows::Screen(screen), "signed in, {} is shown", screen.name());
-        press(&mut m.ws, Act::Login(LoginAct::SignOut));
-        assert_eq!(shows(&m), Shows::Login, "signed out, {} is behind the login again", screen.name());
+    use crate::{shows, Shows};
+    for section in crate::ws_nav::Section::all() {
+        for install_open in [false, true] {
+            let dir = TempDir::new("login-gate");
+            let mut m = manager(&dir, section);
+            m.install_open = install_open;
+            assert_eq!(shows(&m), Shows::Login, "{} waits for the login", section.name());
+            press(&mut m.ws, Act::Login(LoginAct::Create));
+            assert_eq!(shows(&m), Shows::Frame, "signed in, {} is shown in the frame", section.name());
+            press(&mut m.ws, Act::Login(LoginAct::SignOut));
+            assert_eq!(shows(&m), Shows::Login, "signed out, {} is behind the login again", section.name());
+        }
     }
 }
 
 #[test]
-fn a_sample_window_shows_its_screen_with_no_login() {
+fn a_sample_window_shows_its_frame_with_no_login() {
     let _english = crate::l10n::in_english();
-    use crate::{shows, Screen, Shows};
+    use crate::{shows, Shows};
     let m = crate::Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
-    assert_eq!(shows(&m), Shows::Screen(Screen::Wizard));
+    assert_eq!(shows(&m), Shows::Frame);
 }
 
 #[test]
 fn the_sidebar_names_the_account_and_offers_sign_out_after_a_sign_in() {
     let _english = crate::l10n::in_english();
     let dir = TempDir::new("login-settings");
-    let mut m = manager(&dir, crate::Screen::Workspace);
+    let mut m = manager(&dir, crate::ws_nav::Section::Overview);
     assert!(crate::ws_frame::user(&m.ws).is_empty(), "nobody signed in: the sidebar has no user area");
     press(&mut m.ws, Act::Login(LoginAct::Create));
     let user = crate::ws_frame::user(&m.ws);

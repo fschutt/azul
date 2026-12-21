@@ -1,0 +1,253 @@
+[
+  {
+    "name": "azworkspace_desktop_install_card",
+    "description": "No Azlin app on a desktop window (1280 x 800, flora): the Overview has the card No apps installed yet, its button starts the install in the frame, Back and Cancel lead back to the card.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "install-card"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-install-card"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-install-start"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.install_open",
+        "equals": false
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "overview"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Overview with no app installed: the card No apps installed yet and Install apps"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-install-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-install"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-install-step"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-storage-server"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.install_open",
+        "equals": true
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.install_step",
+        "equals": "welcome"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.place",
+        "equals": "wizard"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-install-back"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The install in the frame: step 1, the storage question, Next and Cancel"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-install-next"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.install_open",
+        "equals": true
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-install-back"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The install, step 2"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-install-back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.install_step",
+        "equals": "welcome"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-install-cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.install_open",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-install-card"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-install"
+      }
+    ]
+  }
+]

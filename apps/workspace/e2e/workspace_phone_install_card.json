@@ -1,0 +1,150 @@
+[
+  {
+    "name": "azworkspace_phone_install_card",
+    "description": "No Azlin app on the phone's layout (Pixel 8, 412 x 915, flora): a phone installs no apps, so the Overview has no install card and Updates offers no install.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "install-card"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-install-card"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-install-start"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Overview on a phone with no app installed: no install card"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "install-open"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.install_open",
+        "equals": false
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-install"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "updates-apps"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-updates-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-install-start"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Updates on a phone with no app installed"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

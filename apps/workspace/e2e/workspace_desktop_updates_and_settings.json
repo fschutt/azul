@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_updates_and_settings",
-    "description": "Updates and Settings on a desktop window (1280 x 800, flora): the apps and their versions as the old manager shows them, the channel choice, the storage question, what the app talks to, and the language.",
+    "description": "Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.",
     "only_on": [
       "linux",
       "windows",

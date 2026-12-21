@@ -76,10 +76,10 @@ The Mail section on a desktop window (1280 x 800, flora): the people with their 
 
 ## workspace_desktop_updates_and_settings
 
-Updates and Settings on a desktop window (1280 x 800, flora): the apps and their versions as the old manager shows them, the channel choice, the storage question, what the app talks to, and the language.
+Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.
 
 1. Updates: the installed apps and their versions
-2. Updates, Channel: stable or beta, and automatic updates
+2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
 3. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
 4. Settings, Services: what the app talks to, and why
 5. Settings, Language
@@ -398,10 +398,10 @@ The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people w
 
 ## workspace_phone_updates_and_settings
 
-Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the apps and their versions as the old manager shows them, the channel choice, the storage question, what the app talks to, and the language.
+Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.
 
 1. Updates: the installed apps and their versions
-2. Updates, Channel: stable or beta, and automatic updates
+2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
 3. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
 4. Settings, Services: what the app talks to, and why
 5. Settings, Language
@@ -1163,3 +1163,26 @@ The Databases section of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, 
 4. Three databases, one per site: each with its name, what speaks at its address and its host
 5. The question before a database leaves the list: it stays at its provider
 6. The same list in dark mode
+
+## workspace_desktop_install_card
+
+No Azlin app on a desktop window (1280 x 800, flora): the Overview has the card No apps installed yet, its button starts the install in the frame, Back and Cancel lead back to the card.
+
+1. Overview with no app installed: the card No apps installed yet and Install apps
+2. The install in the frame: step 1, the storage question, Next and Cancel
+3. The install, step 2
+
+## workspace_phone_install_card
+
+No Azlin app on the phone's layout (Pixel 8, 412 x 915, flora): a phone installs no apps, so the Overview has no install card and Updates offers no install.
+
+1. Overview on a phone with no app installed: no install card
+2. Updates on a phone with no app installed
+
+## workspace_desktop_updates_run
+
+Updates on a desktop window (1280 x 800, flora) with invented installed apps (nothing is fetched): a card per app, one app updated with its Update button, then Update all.
+
+1. Updates: the installed apps, four with a newer version
+2. AzSheets updated: Revert to the version before
+3. Update all: every app is up to date

@@ -1,13 +1,13 @@
-//! The first run: azul's wizard pages for the real install. Welcome; when the system has a
-//! package manager (brew, apt, dnf, pacman, flatpak, winget) the apps are installed through it
-//! (the manager is a window over it: it shows the command, runs it and shows its output)
-//! unless the user picks Azlin's own way on its page. Azlin's own way (the only one without a
-//! package manager): the install folder with the space needed and free; the apps (the runtime
-//! required, the apps in groups); the channel (stable or beta), auto-update and the update
-//! source; the summary; the install itself on a `Thread` (fetch, verify, put in place,
-//! shortcuts) with its log; the end, which shows the installed apps.
+//! The install of the Azlin apps, a flow in the frame of the workspace: the Overview's card starts it on a computer
+//! with no Azlin app (a phone installs none). Welcome; when the system has a package manager (brew, apt, dnf,
+//! pacman, flatpak, winget) the apps are installed through it (the manager shows the command, runs it and shows its
+//! output) unless the user picks Azlin's own way on its page. Azlin's own way (the only one without a package
+//! manager): the install folder with the space needed and free; the apps (the runtime required, the apps in
+//! groups); the channel (stable or beta), auto-update and the update source; the summary; the install itself on a
+//! `Thread` (fetch, verify, put in place, shortcuts) with its log; the end, whose Finish opens Updates.
 
 use azul::{
+    callbacks::ButtonOnClickCallbackType,
     dom::ClipboardContent,
     file::FilePath,
     option::OptionString,
@@ -15,11 +15,9 @@ use azul::{
     str::String as AzString,
     vec::{StringPairVec, StringVec, StyledTextRunVec, WizardComponentVec, WizardOptionVec},
     widgets::{
-        Button, RadioGroup, RadioGroupState, WizardComponent, WizardComponentsPage,
-        WizardDestinationPage,
-        WizardEvent, WizardEventKind, WizardFinishPage, WizardLayout, WizardLayoutStyle,
-        WizardOption, WizardOptionsPage, WizardPageEvent, WizardPageEventKind,
-        WizardProgressPage, WizardSummaryPage, WizardWelcomePage,
+        Button, ButtonType, RadioGroup, RadioGroupState, WizardComponent, WizardComponentsPage,
+        WizardDestinationPage, WizardOption, WizardOptionsPage, WizardPageEvent, WizardPageEventKind,
+        WizardProgressPage, WizardSummaryPage,
     },
 };
 use azul_appkit::{
@@ -31,7 +29,8 @@ use azul_appkit::{
 use crate::{
     jobs::{self, Job},
     model::{self, component_rows, needed_bytes, AppEntry, ComponentRow, PackageManager, Step},
-    Manager, Screen,
+    ws_look::{controls, frame_page, heading, muted, plain},
+    Manager,
 };
 
 /// The option rows of the channel page, in order: Stable is row 0, then these.
@@ -58,7 +57,6 @@ pub(crate) struct Wizard {
     pub(crate) rows: Vec<ComponentRow>,
     /// The channel radio pair and the auto-update box.
     pub(crate) options: WizardOptionsPage,
-    pub(crate) finish: WizardFinishPage,
     pub(crate) progress: InstallProgress,
     /// The progress page's log is open.
     pub(crate) show_log: bool,
@@ -113,7 +111,6 @@ impl Wizard {
             components: components_page(&rows),
             rows,
             options: options_page(),
-            finish: finish_page(),
             progress: InstallProgress::default(),
             show_log: false,
             copied: false,
@@ -208,18 +205,6 @@ fn options_page() -> WizardOptionsPage {
         WizardOption::create(s(&t("azworkspace-autoupdate")), true)
             .with_description(s(&t("azworkspace-autoupdate-help"))),
     ]))
-}
-
-fn finish_page() -> WizardFinishPage {
-    WizardFinishPage::create(
-        s(&t("azworkspace-finish-title")),
-        s(&t("azworkspace-finish-text")),
-    )
-    .with_logo(s("check_circle"))
-    .with_options(WizardOptionVec::from_vec(vec![WizardOption::create(
-        s(&t("azworkspace-finish-show-apps")),
-        true,
-    )]))
 }
 
 /// The free bytes on the drive the folder would be created on.
@@ -319,10 +304,15 @@ fn manager_summary(w: &Wizard, pm: PackageManager) -> Dom {
         .dom()
 }
 
-/// The welcome page's words: what Setup does and how the apps are checked (said only as far as it is
-/// true of this build).
+/// The welcome page's words: what the install does and how the apps are checked (said only as far as it is true of
+/// this build).
+fn welcome_lines(m: &Manager) -> [String; 2] {
+    [t("azworkspace-welcome-text"), t(model::Proof::of(m.keys, &m.updates).welcome_key())]
+}
+
+#[cfg(test)]
 fn welcome_text(m: &Manager) -> String {
-    format!("{}\n\n{}", t("azworkspace-welcome-text"), t(model::Proof::of(m.keys, &m.updates).welcome_key()))
+    welcome_lines(m).join("\n\n")
 }
 
 /// The current page and the reason Next is held on it (empty: it may go).
@@ -332,14 +322,11 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
         // What Setup does, then the storage question (skippable: both fields may stay empty).
         Step::Welcome => (
             pieces::column(
-                "flex-grow: 1; min-height: 0px;",
-                vec![
-                    WizardWelcomePage::create(s(&t("azworkspace-welcome-title")), s(&welcome_text(m)))
-                        .with_logo(s("install_desktop"))
-                        .dom()
-                        .with_css("flex-grow: 0; flex-shrink: 0;"),
-                    crate::storage::section(m, app),
-                ],
+                "gap: 8px; min-width: 0px;",
+                {
+                    let [what, proof] = welcome_lines(m);
+                    vec![plain(&what), muted(&proof), crate::storage::section(m, app)]
+                },
             ),
             String::new(),
         ),
@@ -461,49 +448,172 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
             };
             (p.dom(), reason)
         }
-        Step::Finish => (
-            w.finish.clone().with_on_event(app.clone(), on_page).dom(),
-            String::new(),
-        ),
+        Step::Finish => {
+            let done = w.progress.done - w.progress.failed;
+            let mut lines = vec![plain(&t_args(
+                "azworkspace-installed-status",
+                &[("count", Arg::from(done)), ("failed", Arg::from(w.progress.failed))],
+            ))];
+            lines.extend(w.progress.log.iter().map(|l| muted(l)));
+            (pieces::column("gap: 6px; min-width: 0px;", lines).with_id(s("workspace-install-done")), String::new())
+        }
     }
 }
 
-/// The wizard in its layout: the side panel on welcome and finish, the banner between.
-pub(crate) fn wizard(m: &Manager, app: &RefAny) -> Dom {
+/// What a button of the install does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Press {
+    Back,
+    Next,
+    Finish,
+    Cancel,
+}
+
+/// A button of the install: the manager's data and what it does.
+struct PressRef {
+    app: RefAny,
+    press: Press,
+}
+
+fn flow_button(app: &RefAny, label: &str, id: &str, press: Press, primary: bool, held: &str) -> Dom {
+    let mut b = Button::create(s(&t(label)))
+        .with_button_type(if primary { ButtonType::Primary } else { ButtonType::Default })
+        .with_on_click(RefAny::new(PressRef { app: app.clone(), press }), on_press as ButtonOnClickCallbackType);
+    if !held.is_empty() {
+        b = b.with_disabled(s(held));
+    }
+    b.dom().with_id(s(id))
+}
+
+/// The install, drawn in the frame as a page: the step and how far along, the page of the step, why Next waits,
+/// and the buttons. The pages are the wizard's; the frame, the look and the buttons are the workspace's.
+pub(crate) fn flow(m: &Manager, app: &RefAny) -> Dom {
     let w = &m.wizard;
     let (page, reason) = page(m, app);
-    let labels: Vec<AzString> = w.steps.iter().map(|st| s(&t(st.label_key()))).collect();
     let index = w.steps.iter().position(|st| *st == w.step).unwrap_or(0);
-    WizardLayout::create(s(&t("azworkspace-wizard-title")), StringVec::from_vec(labels))
-        .with_current_step(index)
-        .with_style(if w.step.is_outer() {
-            WizardLayoutStyle::SidePanel
-        } else {
-            WizardLayoutStyle::Banner
-        })
-        .with_icon(s("install_desktop"))
-        .with_labels(
-            s(&t("azworkspace-button-back")),
-            s(&t(if w.step == Step::Ready {
-                "azworkspace-button-install"
-            } else {
-                "azworkspace-button-next"
-            })),
-            s(&t("azworkspace-button-finish")),
-            s(&if w.step == Step::Finish {
-                String::new()
-            } else {
-                t("azworkspace-button-cancel")
-            }),
-        )
-        .with_validation(s(&reason))
-        .with_can_go_back(!matches!(
-            w.step,
-            Step::Welcome | Step::Installing | Step::Finish
-        ))
-        .with_page(page)
-        .with_on_event(app.clone(), on_wizard)
-        .dom()
+    let head = pieces::flex_row(
+        "gap: 10px; align-items: baseline;",
+        vec![
+            heading(&t(w.step.label_key())),
+            muted(&t_args("azworkspace-install-step", &[("step", Arg::from(index + 1)), ("steps", Arg::from(w.steps.len()))])),
+        ],
+    )
+    .with_id(s("workspace-install-step"));
+    let mut buttons = Vec::new();
+    if can_go_back(w.step) {
+        buttons.push(flow_button(app, "azworkspace-button-back", "workspace-install-back", Press::Back, false, ""));
+    }
+    let held = if m.busy && w.step != Step::Finish { t("azworkspace-busy") } else { reason.clone() };
+    match w.step {
+        Step::Finish => buttons.push(flow_button(app, "azworkspace-button-finish", "workspace-install-finish", Press::Finish, true, "")),
+        Step::Ready => buttons.push(flow_button(app, "azworkspace-button-install", "workspace-install-next", Press::Next, true, &held)),
+        _ => buttons.push(flow_button(app, "azworkspace-button-next", "workspace-install-next", Press::Next, true, &held)),
+    }
+    if !matches!(w.step, Step::Installing | Step::Finish) {
+        buttons.push(flow_button(app, "azworkspace-button-cancel", "workspace-install-cancel", Press::Cancel, false, ""));
+    }
+    let mut children = vec![head, pieces::column("flex-shrink: 0; min-width: 0px;", vec![page]).with_id(s("workspace-install-page"))];
+    if !reason.is_empty() {
+        children.push(muted(&reason).with_id(s("workspace-install-reason")));
+    }
+    children.push(controls(buttons));
+    frame_page("workspace-page-install", children)
+}
+
+/// Back goes to a step already passed, never once the install began.
+fn can_go_back(step: Step) -> bool {
+    !matches!(step, Step::Welcome | Step::Installing | Step::Finish)
+}
+
+/// Opens the install over the page: a new run of the wizard on its first step. Not on a phone, which installs no
+/// apps.
+pub(crate) fn open(m: &mut Manager) {
+    if !crate::can_install(m) || m.install_open {
+        return;
+    }
+    // an install that runs is shown again, not started over
+    if m.wizard.step == Step::Installing && !m.wizard.progress.finished {
+        m.install_open = true;
+        println!("AZWORKSPACE_SCREEN wizard");
+        return;
+    }
+    let package_manager = m.wizard.package_manager;
+    m.wizard = Wizard::new(m.places.install_dir.to_string_lossy().into_owned(), package_manager);
+    m.install_open = true;
+    m.notice.clear();
+    println!("AZWORKSPACE_SCREEN wizard");
+    m.wizard.announce();
+}
+
+/// Leaves the install: the page under it is back.
+pub(crate) fn close(m: &mut Manager) {
+    if !m.install_open {
+        return;
+    }
+    m.install_open = false;
+    println!("AZWORKSPACE_SCREEN {}", crate::place_name(m));
+}
+
+/// Cancel: on the first step the install closes, after it the question comes first.
+pub(crate) fn cancel(m: &mut Manager) {
+    match m.wizard.step {
+        Step::Welcome => close(m),
+        Step::Installing | Step::Finish => {}
+        _ => m.confirm_cancel = true,
+    }
+}
+
+extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, press)) = data.downcast_ref::<PressRef>().map(|r| (r.app.clone(), r.press)) else {
+        return Update::DoNothing;
+    };
+    let app_ref = app.clone();
+    let Some(mut m) = app.downcast_mut::<Manager>() else {
+        return Update::DoNothing;
+    };
+    pressed(&mut m, &mut info, &app_ref, press);
+    Update::RefreshDom
+}
+
+/// What a button of the install does.
+fn pressed(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, press: Press) {
+    match press {
+        Press::Next => {
+            if m.busy {
+                return;
+            }
+            let (_, reason) = page(m, app);
+            if !reason.is_empty() {
+                return;
+            }
+            match m.wizard.step {
+                Step::Ready => {
+                    start_install(m, info, app);
+                    m.wizard.step = Step::Installing;
+                }
+                Step::Installing if !m.wizard.progress.finished => return,
+                step => m.wizard.step = model::next_step(&m.wizard.steps, step),
+            }
+            if m.wizard.step == Step::Destination && m.wizard.available.is_none() {
+                m.wizard.available = free_space(&m.wizard.path);
+            }
+            m.wizard.announce();
+        }
+        Press::Back => {
+            if can_go_back(m.wizard.step) {
+                m.wizard.step = model::previous_step(&m.wizard.steps, m.wizard.step);
+                m.wizard.announce();
+            }
+        }
+        Press::Finish => {
+            // the installed apps are the Updates section
+            println!("AZWORKSPACE_FINISHED show_apps=true");
+            m.install_open = false;
+            m.ws.open_section(crate::ws_nav::Section::Updates);
+            println!("AZWORKSPACE_SCREEN apps");
+        }
+        Press::Cancel => cancel(m),
+    }
 }
 
 /// Starts the install of the ticked apps: the choices go into the config on the worker, the
@@ -544,65 +654,6 @@ fn start_install(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) {
     );
 }
 
-extern "C" fn on_wizard(mut data: RefAny, mut info: CallbackInfo, event: WizardEvent) -> Update {
-    let app = data.clone();
-    let Some(mut m) = data.downcast_mut::<Manager>() else {
-        return Update::DoNothing;
-    };
-    match event.kind {
-        WizardEventKind::Next => {
-            match m.wizard.step {
-                Step::Ready => {
-                    start_install(&mut m, &mut info, &app);
-                    m.wizard.step = Step::Installing;
-                }
-                Step::Installing if !m.wizard.progress.finished => return Update::DoNothing,
-                step => m.wizard.step = model::next_step(&m.wizard.steps, step),
-            }
-            if m.wizard.step == Step::Destination && m.wizard.available.is_none() {
-                m.wizard.available = free_space(&m.wizard.path);
-            }
-            m.wizard.announce();
-        }
-        WizardEventKind::Back => {
-            m.wizard.step = model::previous_step(&m.wizard.steps, m.wizard.step);
-            m.wizard.announce();
-        }
-        WizardEventKind::Finish => {
-            let show_apps = m
-                .wizard
-                .finish
-                .options
-                .as_ref()
-                .first()
-                .is_some_and(|o| o.checked);
-            println!("AZWORKSPACE_FINISHED show_apps={show_apps}");
-            if !show_apps {
-                info.close_window();
-                return Update::DoNothing;
-            }
-            m.screen = Screen::Apps;
-            m.load_apps(&mut info, &app);
-            // The table wants the room the wizard did not.
-            let mut window = info.get_current_window_state();
-            window.size.dimensions = LogicalSize::create(960.0, 620.0);
-            info.modify_window_state(window);
-            println!("AZWORKSPACE_SCREEN apps");
-        }
-        WizardEventKind::Cancel => m.confirm_cancel = true,
-        WizardEventKind::Step => {
-            // The side panel goes back to a step already passed, never forward.
-            let at = m.wizard.steps.iter().position(|st| *st == m.wizard.step).unwrap_or(0);
-            let back_allowed = !matches!(m.wizard.step, Step::Installing | Step::Finish);
-            if event.step < at && back_allowed {
-                m.wizard.step = m.wizard.steps[event.step];
-                m.wizard.announce();
-            }
-        }
-    }
-    Update::RefreshDom
-}
-
 extern "C" fn on_page(mut data: RefAny, _info: CallbackInfo, event: WizardPageEvent) -> Update {
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
@@ -620,16 +671,12 @@ extern "C" fn on_page(mut data: RefAny, _info: CallbackInfo, event: WizardPageEv
             println!("AZWORKSPACE_TOTAL {}", needed_bytes(&w.selected()));
         }
         WizardPageEventKind::OptionToggled => {
-            if w.step == Step::Finish {
-                w.finish.choose(event.index, event.checked);
-            } else {
-                w.options.choose(event.index, event.checked);
-                println!(
-                    "AZWORKSPACE_CHANNEL {} autoupdate={}",
-                    w.channel().name(),
-                    w.autoupdate()
-                );
-            }
+            w.options.choose(event.index, event.checked);
+            println!(
+                "AZWORKSPACE_CHANNEL {} autoupdate={}",
+                w.channel().name(),
+                w.autoupdate()
+            );
         }
         WizardPageEventKind::DetailsToggled => w.show_log = event.checked,
         WizardPageEventKind::LicenseAccepted => {}

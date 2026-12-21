@@ -1,8 +1,6 @@
-//! The update settings: auto-update and the channel for every app and per app, and what the
-//! manager works with (the install folder, the update source, the signature check, this
-//! computer's rollout group, the maintenance window). Every change goes into the shared config's
-//! `updates` section on the worker; the apps read it at their start and the update kit before
-//! every check.
+//! The controls of the update settings (the Updates section draws them, `ws_updates`): auto-update and the channel
+//! for every app and per app, and the update source. Every change goes into the shared config's `updates` section on
+//! the worker; the apps read it at their start and the update kit before every check.
 
 use azul::{
     callbacks::{
@@ -13,20 +11,20 @@ use azul::{
     prelude::*,
     str::String as AzString,
     widgets::{
-        Button, OnTextInputReturn, Segmented, SegmentedState, Switch, SwitchState, TextInput,
+        OnTextInputReturn, Segmented, SegmentedState, Switch, SwitchState, TextInput,
         TextInputState, TextInputValid,
     },
 };
 use azul_appkit::{
     azlin_config::Channel,
-    l10n::{labels, t, t_args, Arg},
+    l10n::{labels, t},
     pieces,
 };
 
 use crate::{
     jobs::{self, ConfigChange, Job},
     model::{self, AppEntry},
-    Manager, Screen,
+    Manager,
 };
 
 /// A setting's control: which app it is for (`None`: every app).
@@ -54,7 +52,7 @@ fn channel_index(channel: Channel) -> usize {
     }
 }
 
-fn channel_control(app: &RefAny, key: Option<&'static str>, channel: Channel, id: String) -> Dom {
+pub(crate) fn channel_control(app: &RefAny, key: Option<&'static str>, channel: Channel, id: String) -> Dom {
     Segmented::create(labels(&["azworkspace-channel-stable", "azworkspace-channel-beta"]))
         .with_selected_index(channel_index(channel))
         .with_on_change(target(app, key), on_channel as SegmentedOnChangeCallbackType)
@@ -62,33 +60,12 @@ fn channel_control(app: &RefAny, key: Option<&'static str>, channel: Channel, id
         .with_id(s(&id))
 }
 
-fn autoupdate_control(app: &RefAny, key: Option<&'static str>, on: bool, id: String) -> Dom {
+pub(crate) fn autoupdate_control(app: &RefAny, key: Option<&'static str>, on: bool, id: String) -> Dom {
     Switch::create(on)
         .with_accessibility_name(s(&t("azworkspace-autoupdate")))
         .with_on_toggle(target(app, key), on_autoupdate as SwitchOnToggleCallbackType)
         .dom()
         .with_id(s(&id))
-}
-
-fn line(label: String, control: Dom) -> Dom {
-    pieces::flex_row(
-        "gap: 12px; padding: 6px 0px;",
-        vec![
-            pieces::block("width: 280px; flex-shrink: 0;", pieces::text(label)),
-            control,
-        ],
-    )
-}
-
-fn heading(key: &str) -> Dom {
-    pieces::block(
-        "font-weight: bold; padding: 14px 0px 4px 0px; border-bottom: 1px solid rgba(127, 127, 127, 0.3);",
-        pieces::text(t(key)),
-    )
-}
-
-fn fact(label_key: &str, value: String) -> Dom {
-    line(t(label_key), pieces::text(value))
 }
 
 /// The update source: the address the apps' update manifests are fetched from, typed in and
@@ -182,108 +159,6 @@ fn keep_source(data: &mut RefAny, info: &mut CallbackInfo, text: &str) -> Update
     Update::RefreshDom
 }
 
-/// The settings screen.
-pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
-    let shared = m.updates.policy_for("");
-    let back = Button::create(s(&t("azworkspace-back-to-apps")))
-        .with_icon(s("arrow_back"))
-        .with_on_click(app.clone(), on_back)
-        .dom()
-        .with_id(s("workspace-settings-back"));
-    let mut children = vec![
-        pieces::flex_row("padding: 4px 0px 8px 0px;", vec![back]),
-        heading("azworkspace-settings-every-app"),
-        line(
-            t("azworkspace-autoupdate"),
-            autoupdate_control(app, None, shared.autoupdate, "workspace-autoupdate-all".into()),
-        ),
-        line(
-            t("azworkspace-settings-channel"),
-            channel_control(app, None, shared.channel, "workspace-channel-all".into()),
-        ),
-        heading("azworkspace-settings-each-app"),
-    ];
-    for a in m.apps.iter().filter(|a| !a.entry.is_runtime()) {
-        let key = a.entry.key;
-        children.push(pieces::flex_row(
-            "gap: 12px; padding: 4px 0px;",
-            vec![
-                pieces::block("width: 160px; flex-shrink: 0;", pieces::text(a.entry.name)),
-                channel_control(app, Some(key), a.channel, format!("workspace-channel-{key}")),
-                autoupdate_control(app, Some(key), a.autoupdate, format!("workspace-autoupdate-{key}")),
-            ],
-        ));
-    }
-    let signatures = t(model::Proof::of(m.keys, &m.updates).settings_key());
-    let window = m
-        .updates
-        .maintenance_window
-        .clone()
-        .filter(|w| !w.trim().is_empty())
-        .unwrap_or_else(|| t("azworkspace-settings-any-time"));
-    children.extend([
-        heading("azworkspace-settings-this-computer"),
-        fact(
-            "azworkspace-settings-folder",
-            m.places.install_dir.display().to_string(),
-        ),
-        source_section(m, app),
-        fact("azworkspace-settings-signatures", signatures),
-        fact(
-            "azworkspace-settings-group",
-            t_args(
-                "azworkspace-cohort",
-                &[("cohort", Arg::from(u64::from(m.cohort)))],
-            ),
-        ),
-        fact("azworkspace-settings-window", window),
-        pieces::block(
-            "padding: 10px 0px; font-size: 11px; opacity: 0.75;",
-            pieces::text(t_args(
-                "azworkspace-settings-config",
-                &[("path", Arg::from(m.places.config.display().to_string()))],
-            )),
-        ),
-    ]);
-    if !m.notice.is_empty() {
-        children.push(pieces::text(m.notice.clone()));
-    }
-    pieces::column(
-        "flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 16px;",
-        children,
-    )
-    .with_id(s("workspace-settings"))
-}
-
-/// Opens the settings.
-pub(crate) fn open(m: &mut Manager) {
-    if m.screen == Screen::Workspace {
-        // In the frame the update settings are a tab of Updates.
-        m.ws.open_section(crate::ws_nav::Section::Updates);
-        m.ws.tab = 1;
-        m.notice.clear();
-        return;
-    }
-    m.screen = Screen::Settings;
-    m.notice.clear();
-    println!("AZWORKSPACE_SCREEN settings");
-}
-
-extern "C" fn on_back(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some(mut m) = data.downcast_mut::<Manager>() else {
-        return Update::DoNothing;
-    };
-    if m.screen == Screen::Workspace {
-        m.ws.tab = 0;
-        m.notice.clear();
-        return Update::RefreshDom;
-    }
-    m.screen = Screen::Apps;
-    m.notice.clear();
-    println!("AZWORKSPACE_SCREEN apps");
-    Update::RefreshDom
-}
-
 /// The manager's data and the app of a setting's control.
 fn setting_target(data: &mut RefAny) -> Option<(RefAny, Option<&'static AppEntry>)> {
     let target = data.downcast_ref::<SettingTarget>()?;
@@ -370,11 +245,11 @@ mod tests {
     fn the_settings_offer_a_field_for_the_update_source_and_say_what_it_is_for() {
         let _words = crate::l10n::in_english();
         let m = manager(None);
-        let dom = screen(&m, &RefAny::new(0u8));
+        let dom = crate::ws_updates::settings_page(&m, &RefAny::new(0u8));
         assert!(crate::has_id(&dom, "workspace-source"), "a field for the update source");
         assert!(crate::has_id(&dom, "workspace-source-help"), "a line that explains it");
         let m = manager(Some("https://example.org/{app}/{channel}.json"));
-        let dom = screen(&m, &RefAny::new(0u8));
+        let dom = crate::ws_updates::settings_page(&m, &RefAny::new(0u8));
         assert!(crate::has_id(&dom, "workspace-source"), "the field holds the source");
     }
 }

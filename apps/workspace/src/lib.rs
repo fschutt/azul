@@ -1,10 +1,10 @@
-//! AzWorkspace: the first-run and update manager of the Azlin apps.
+//! AzWorkspace: the workspace of a company and the manager of the Azlin apps.
 //!
-//! On a computer the first run (no app installed yet, or `--screen wizard`) is the install wizard
-//! ([`wizard`]): it fetches each app the user picks from its update manifest, verifies the
-//! signature chain and puts it under `~/.azlin/apps` with the platform's shortcuts. Later runs
-//! show the installed apps. A phone installs no apps: it opens the workspace ([`choose_screen`]). The work runs on a `Thread` ([`jobs`]); what it does on disk is the
-//! [`model`]'s. The window is the utility shell with azul's `Titlebar` as its title row.
+//! Every start opens the frame of the workspace ([`ws_frame`]: the sidebar with its sections), on a computer and on
+//! a phone; the login stands before it while it is asked for. The installed apps are the Updates section
+//! ([`ws_updates`]): check, update, revert, uninstall, the channel and the update source. A computer with no Azlin
+//! app has a card on the Overview whose button starts the install ([`wizard`]); a phone installs no apps. The work
+//! runs on a `Thread` ([`jobs`]); what it does on disk is the [`model`]'s.
 //!
 //! A timer carries out the apps' "Update now" (an app writes its request, starts the manager
 //! with `--apply <key>` and quits; the manager installs the staged version once the app's
@@ -155,13 +155,12 @@ use azul::{
     dom::VirtualKeyCode,
     file::FilePath,
     prelude::*,
-    shells::{ShellThemeAccent, ShellThemeScope, UtilityShell},
     str::String as AzString,
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     widgets::{
         AboutDialog, FormFactor, MessageBox, MessageBoxKind, Modal, ModalState, StandardDialogEvent,
-        StandardDialogEventKind, WizardLayoutSize,
+        StandardDialogEventKind,
     },
 };
 use azul_appkit::{
@@ -179,10 +178,10 @@ use crate::{
     model::{Fetching, Installed, Os, Places},
 };
 
-/// The names `--screen` takes: `auto` (the workspace once it has been started, else the wizard
-/// until an app is installed, then the apps), the workspace, the wizard, the installed apps, the
-/// update settings.
-pub const SCREENS: [&str; 5] = ["auto", "workspace", "wizard", "apps", "settings"];
+/// The names `--screen` takes. Every start opens the frame of the workspace; the names of the old screens open
+/// the section that took their place (`apps` and `settings`: Updates; `wizard`: the Overview, whose card starts the
+/// install).
+pub const SCREENS: [&str; 6] = ["auto", "workspace", "wizard", "apps", "settings", "updates"];
 
 /// What azlin-appkit's switches know about AzWorkspace.
 pub const SPEC: AppSpec = AppSpec {
@@ -216,52 +215,37 @@ const POLL_MS: u64 = 3_000;
 /// How long the periodic check waits after the last one, with auto-update on.
 const CHECK_EVERY_SECS: u64 = 6 * 3600;
 
-/// What the window shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Screen {
-    /// The workspace: the first setup, then the sections of the frame.
-    Workspace,
-    Wizard,
-    Apps,
-    Settings,
-}
-
-impl Screen {
-    /// The name scripts know the screen by.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Screen::Workspace => "workspace",
-            Screen::Wizard => "wizard",
-            Screen::Apps => "apps",
-            Screen::Settings => "settings",
-        }
-    }
-}
-
-/// The screen a start opens.
+/// Where a start opens the frame: a section and its tab.
 ///
-/// `--screen` wins. A phone opens the workspace: it has no folder to install apps into and no table of
-/// installed apps, so the install wizard and the apps screen are not for it, and the first setup of the
-/// workspace is its first run. A computer opens the workspace once it was started before, the apps
-/// when some are installed (or an app asked for its update), and the install wizard on a first run.
-pub(crate) fn choose_screen(name: Option<&str>, started_before: bool, any_app: bool, applying: bool, on_phone: bool) -> Screen {
+/// Every start opens the frame of the workspace, on a computer and on a phone, and never the install by itself:
+/// the Overview's card starts it. `--screen` names a section (the names of the old screens open the one that took
+/// their place); an app that asked for its update opens Updates.
+pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Section, usize) {
+    use ws_nav::Section;
     match name {
-        Some("workspace") => Screen::Workspace,
-        Some("wizard") => Screen::Wizard,
-        Some("apps") => Screen::Apps,
-        Some("settings") => Screen::Settings,
-        _ if on_phone || started_before => Screen::Workspace,
-        _ if any_app || applying => Screen::Apps,
-        _ => Screen::Wizard,
+        Some("apps" | "updates") => (Section::Updates, 0),
+        Some("settings") => (Section::Updates, 1),
+        _ if applying => (Section::Updates, 0),
+        _ => (Section::Overview, 0),
     }
 }
 
-/// What the window shows: the login first, whatever screen was chosen, while the login is asked for and nobody
-/// signed in; then the chosen screen. This is the one gate of the window: no screen checks the login itself.
+/// Puts a start's window where [`start_place`] says: the frame on that section, the install closed.
+pub(crate) fn begin(m: &mut Manager, name: Option<&str>, applying: bool) {
+    let (section, tab) = start_place(name, applying);
+    m.install_open = false;
+    if section != m.ws.section || tab != m.ws.tab {
+        m.ws.open_section(section);
+        m.ws.tab = tab;
+    }
+}
+
+/// What the window shows: the login first while it is asked for and nobody signed in, then the frame. This is the
+/// one gate of the window: no page checks the login itself. There is no window other than these two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shows {
     Login,
-    Screen(Screen),
+    Frame,
 }
 
 /// What `m` shows now.
@@ -269,8 +253,31 @@ pub(crate) fn shows(m: &Manager) -> Shows {
     if m.ws.login.shown() {
         Shows::Login
     } else {
-        Shows::Screen(m.screen)
+        Shows::Frame
     }
+}
+
+/// The name scripts know the open place by (`AZWORKSPACE_SCREEN`): the install, the apps and the update settings
+/// keep the names of the screens they were, any other page is the workspace.
+pub(crate) fn place_name(m: &Manager) -> &'static str {
+    if m.install_open {
+        return "wizard";
+    }
+    match (m.ws.section, m.ws.view()) {
+        (ws_nav::Section::Updates, ws_nav::View::Channel) => "settings",
+        (ws_nav::Section::Updates, _) => "apps",
+        _ => "workspace",
+    }
+}
+
+/// Whether this window may install apps: a phone has no folder to install them into.
+pub(crate) fn can_install(m: &Manager) -> bool {
+    !m.ws.phone && !azul_appkit::form::touch_platform()
+}
+
+/// Whether an app of the catalog (not the runtime) is installed.
+pub(crate) fn any_app(m: &Manager) -> bool {
+    m.apps.iter().any(|a| !a.entry.is_runtime())
 }
 
 /// Everything the window shows.
@@ -287,7 +294,10 @@ pub(crate) struct Manager {
     pub(crate) keys: &'static [&'static str],
     /// The machine's rollout cohort (kept in the config).
     pub(crate) cohort: u8,
-    pub(crate) screen: Screen,
+    /// The install of apps is open over the page (the Overview's card started it).
+    pub(crate) install_open: bool,
+    /// The installed apps are the invented ones of a scene: Update finishes at once, nothing is fetched.
+    pub(crate) sample_apps: bool,
     pub(crate) wizard: wizard::Wizard,
     /// The installed apps: the table's rows.
     pub(crate) apps: Vec<Installed>,
@@ -349,7 +359,8 @@ impl Manager {
             updates,
             keys: &[],
             cohort: 1,
-            screen: Screen::Wizard,
+            install_open: false,
+            sample_apps: false,
             apps: Vec::new(),
             busy: false,
             polling: false,
@@ -404,7 +415,8 @@ fn places_for(config: PathBuf, updates: &UpdatesSection) -> Places {
 
 // ==== The window ====
 
-/// The About box and the wizard's exit question: modals the window always carries.
+/// The About box, the question before the install is left and the one before an app is removed: modals the window
+/// always carries.
 fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let question = MessageBox::create(
         MessageBoxKind::Question,
@@ -443,7 +455,7 @@ fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
     .dom();
     vec![
         Modal::create(question)
-            .with_title(AzString::from(t("azworkspace-wizard-title")))
+            .with_title(AzString::from(t("azworkspace-install-title")))
             .with_open(m.confirm_cancel)
             .with_on_close(app.clone(), on_modal_close)
             .dom(),
@@ -480,43 +492,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let m = &*guard;
-    let screen = match shows(m) {
-        Shows::Login => {
-            return ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key);
-        }
-        Shows::Screen(screen) => screen,
-    };
-    if screen == Screen::Workspace {
-        return ws_frame::window(m, &app, &info).with_callback(
-            EventFilter::Window(WindowEventFilter::VirtualKeyDown),
-            app,
-            on_key,
-        );
+    if shows(m) == Shows::Login {
+        return ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key);
     }
-    let (title, content) = match screen {
-        Screen::Workspace => (t("azworkspace-title"), Dom::create_div()),
-        Screen::Wizard => (t("azworkspace-wizard-title"), wizard::wizard(m, &app)),
-        Screen::Apps => (t("azworkspace-title"), apps::screen(m, &app)),
-        Screen::Settings => (t("azworkspace-settings"), settings::screen(m, &app)),
-    };
-    let shell = UtilityShell::create(content)
-        .with_title_row(kit::title_row(&title))
-        .with_label(AzString::from(title.as_str()))
-        .dom();
-    let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(shell);
-    for modal in modals(m, &app) {
-        column.add_child(modal);
-    }
-    ShellThemeScope::create(column)
-        .with_accent(ShellThemeAccent::Blue)
-        .body()
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::VirtualKeyDown),
-            app,
-            on_key,
-        )
+    ws_frame::window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key)
 }
 
 // ==== Callbacks ====
@@ -525,8 +504,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 pub(crate) extern "C" fn on_progress(
     mut data: RefAny,
     mut msg: RefAny,
-    _info: CallbackInfo,
+    mut info: CallbackInfo,
 ) -> Update {
+    let data_ref = data.clone();
     let Some(progress) = msg.downcast_ref::<Progress>().map(|p| Progress::clone(&p)) else {
         return Update::DoNothing;
     };
@@ -536,7 +516,7 @@ pub(crate) extern "C" fn on_progress(
     let m = &mut *guard;
     match progress {
         Progress::Started { key } => {
-            if m.screen == Screen::Wizard {
+            if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
                 wizard::started(&mut m.wizard, &key);
             } else {
                 apps::started(m, &key);
@@ -556,6 +536,7 @@ pub(crate) extern "C" fn on_progress(
                 println!("{}", model::row_line(a));
             }
             m.apps = apps;
+            m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::Requested { key, result } => {
             match &result {
@@ -563,13 +544,26 @@ pub(crate) extern "C" fn on_progress(
                 Err(why) => println!("AZWORKSPACE_REQUESTED {key} error: {why}"),
             }
             apps::updated(m, &key, result);
+            m.ws.updates_ready = apps::updatable_count(m);
         }
-        Progress::Checked { key, status } => apps::checked(m, &key, status),
+        Progress::Checked { key, status } => {
+            apps::checked(m, &key, status);
+            m.ws.updates_ready = apps::updatable_count(m);
+        }
         Progress::Configured { result } => settings::configured(m, result),
         Progress::StorageSaved { result } => storage::saved(m, result),
-        Progress::Updated { key, result } => apps::updated(m, &key, result),
-        Progress::Reverted { key, result } => apps::reverted(m, &key, result),
-        Progress::Uninstalled { key, result } => apps::uninstalled(m, &key, result),
+        Progress::Updated { key, result } => {
+            apps::updated(m, &key, result);
+            m.ws.updates_ready = apps::updatable_count(m);
+        }
+        Progress::Reverted { key, result } => {
+            apps::reverted(m, &key, result);
+            m.ws.updates_ready = apps::updatable_count(m);
+        }
+        Progress::Uninstalled { key, result } => {
+            apps::uninstalled(m, &key, result);
+            m.ws.updates_ready = apps::updatable_count(m);
+        }
         Progress::RanManager { command, result } => wizard::ran_manager(&mut m.wizard, &command, &result),
         Progress::Finished { kind } => {
             match kind {
@@ -581,8 +575,11 @@ pub(crate) extern "C" fn on_progress(
                 JobKind::Work => {}
             }
             m.busy = false;
-            if m.screen == Screen::Wizard && m.wizard.step == model::Step::Installing {
+            if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
                 wizard::finished(&mut m.wizard);
+                // the Overview's card goes and Updates lists the new apps
+                m.busy = true;
+                jobs::spawn(&mut info, &data_ref, Job::Load, m.fetching());
             }
             if m.checking {
                 apps::check_finished(m);
@@ -605,19 +602,21 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         let fetching = m.fetching();
         jobs::spawn(&mut info.callback_info, &app, Job::Requests, fetching);
     }
-    if m.screen == Screen::Workspace {
-        // The names page looks again every half minute while it is open: the lines the user
-        // adds at the provider turn green by themselves.
-        drop(guard);
-        return ws_actions::on_tick(&mut data, &mut info);
-    }
+    // with auto-update on for any app every app is checked once the last check is old enough, whatever page is open
     let due = update::unix_now().saturating_sub(m.last_check_unix) >= CHECK_EVERY_SECS;
     let wanted = m.apps.iter().any(|a| a.autoupdate && a.is_managed());
-    if m.screen == Screen::Apps && due && wanted && !m.busy {
+    let checks = due && wanted && !m.busy;
+    if checks {
         apps::check_all(m, &mut info.callback_info, &app);
+    }
+    drop(guard);
+    // The names page looks again every half minute while it is open: the lines the user adds at the provider turn
+    // green by themselves.
+    let after = ws_actions::on_tick(&mut data, &mut info);
+    if checks {
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
-    TimerCallbackReturn::continue_unchanged()
+    after
 }
 
 extern "C" fn on_confirm_uninstall(
@@ -636,7 +635,7 @@ extern "C" fn on_confirm_uninstall(
 
 extern "C" fn on_confirm(
     mut data: RefAny,
-    mut info: CallbackInfo,
+    _info: CallbackInfo,
     event: StandardDialogEvent,
 ) -> Update {
     let Some(mut m) = data.downcast_mut::<Manager>() else {
@@ -644,9 +643,11 @@ extern "C" fn on_confirm(
     };
     match (event.kind, event.index) {
         (StandardDialogEventKind::Button, 0) => {
+            // the install is left; the window stays
             println!("AZWORKSPACE_CANCELLED");
-            info.close_window();
-            Update::DoNothing
+            m.confirm_cancel = false;
+            wizard::close(&mut m);
+            Update::RefreshDom
         }
         _ => {
             m.confirm_cancel = false;
@@ -699,38 +700,20 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         info.prevent_default();
         return Update::RefreshDom;
     }
-    if m.screen == Screen::Workspace {
-        match key {
-            Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
-            Some(VirtualKeyCode::Escape) if m.about_open => m.about_open = false,
-            Some(VirtualKeyCode::Escape) if m.ws.sheet != ws::Sheet::None => m.ws.sheet = ws::Sheet::None,
-            Some(VirtualKeyCode::F5) => {
-                drop(guard);
-                return ws_actions::run(&mut data, &mut info, ws_actions::Act::CheckNow);
-            }
-            _ => return Update::DoNothing,
-        }
-        info.prevent_default();
-        return Update::RefreshDom;
-    }
     match key {
         Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
-        Some(VirtualKeyCode::F5) if m.screen == Screen::Apps => apps::check_all(m, &mut info, &app),
-        Some(VirtualKeyCode::Escape)
-            if m.about_open || m.confirm_cancel || m.confirm_uninstall.is_some() =>
-        {
+        Some(VirtualKeyCode::Escape) if m.about_open || m.confirm_cancel || m.confirm_uninstall.is_some() => {
             m.about_open = false;
             m.confirm_cancel = false;
             m.confirm_uninstall = None;
         }
-        Some(VirtualKeyCode::Escape) if m.screen == Screen::Settings => {
-            m.screen = Screen::Apps;
-            println!("AZWORKSPACE_SCREEN apps");
-        }
-        Some(VirtualKeyCode::Escape)
-            if m.screen == Screen::Wizard && m.wizard.step != model::Step::Finish =>
-        {
-            m.confirm_cancel = true;
+        Some(VirtualKeyCode::Escape) if m.ws.sheet != ws::Sheet::None => m.ws.sheet = ws::Sheet::None,
+        // Escape asks before the install is left, as its Cancel does
+        Some(VirtualKeyCode::Escape) if m.install_open => wizard::cancel(m),
+        Some(VirtualKeyCode::F5) if m.ws.section == ws_nav::Section::Updates && !m.install_open => apps::check_all(m, &mut info, &app),
+        Some(VirtualKeyCode::F5) => {
+            drop(guard);
+            return ws_actions::run(&mut data, &mut info, ws_actions::Act::CheckNow);
         }
         _ => return Update::DoNothing,
     }
@@ -745,13 +728,13 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     let kit_ref = m.kit.clone();
-    let screen = m.screen;
+    let place = place_name(&m);
     drop(m);
     kit::on_window_created(&kit_ref, &mut info);
     let timer = Timer::create(app, on_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(POLL_MS)));
     info.add_timer(TimerId::unique(), timer);
-    println!("AZWORKSPACE_SCREEN {}", screen.name());
+    println!("AZWORKSPACE_SCREEN {place}");
     Update::DoNothing
 }
 
@@ -844,12 +827,11 @@ pub fn start() {
     let apps = model::installed(&AzulEngine, &places, &updates);
     // The screenshots of the website: `--sample --screen apps` shows invented installed apps in
     // the table, so a picture does not depend on the machine it is taken on.
-    let apps = if args.sample && args.screen.as_deref() == Some("apps") && apply.is_none() {
+    let apps = if args.sample && matches!(args.screen.as_deref(), Some("apps" | "updates")) && apply.is_none() {
         model::sample_installed(update::unix_now())
     } else {
         apps
     };
-    let any_app = apps.iter().any(|a| !a.entry.is_runtime());
     // The workspace: read now, before a window exists. Its file is in the Azlin folder.
     let sample = args.sample;
     // `--sample`: the invented workspace of the core crate, in a folder of its own, nothing real asked.
@@ -865,9 +847,6 @@ pub fn start() {
         ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
-    let started_before = azworkspace_core::admin_model::path_in(&places.azlin_dir).exists();
-    let on_phone = azul_appkit::form::touch_platform() || ws.form == FormFactor::Phone;
-    let screen = choose_screen(args.screen.as_deref(), started_before, any_app, apply.is_some(), on_phone);
     let package_manager = model::detect_package_manager(
         &std::env::var("PATH").unwrap_or_default(),
         places.os,
@@ -879,7 +858,8 @@ pub fn start() {
         updates,
         keys: azul_appkit::anchors::UPDATE_ROOT_KEYS,
         cohort,
-        screen,
+        install_open: false,
+        sample_apps: false,
         apps,
         busy: false,
         polling: false,
@@ -895,26 +875,13 @@ pub fn start() {
         last_check_unix: if apply.is_some() { update::unix_now() } else { 0 },
         ws,
     };
-    if screen == Screen::Wizard {
-        println!("{}", model::step_line(&state.wizard.steps, state.wizard.step));
-    }
-    let phone_form = state.ws.form == FormFactor::Phone;
-    let (size, min) = if screen == Screen::Workspace && phone_form {
+    let mut state = state;
+    begin(&mut state, args.screen.as_deref(), apply.is_some());
+    let (size, min) = if state.ws.form == FormFactor::Phone {
         ((412.0, 915.0), (320.0, 480.0))
-    } else if screen == Screen::Workspace {
-        ((1180.0, 760.0), (720.0, 480.0))
-    } else if screen == Screen::Wizard {
-        (
-            (WizardLayoutSize::Classic.width(), WizardLayoutSize::Classic.height() + 34.0),
-            (WizardLayoutSize::Compact.width(), WizardLayoutSize::Compact.height() + 34.0),
-        )
     } else {
-        ((960.0, 620.0), (720.0, 420.0))
+        ((1180.0, 760.0), (720.0, 480.0))
     };
-    // The install wizard's pages are laid out for the classic size: it is never maximized.
-    if screen == Screen::Wizard {
-        kit::keep_default_size(&kit_ref);
-    }
     let mut window = azul_appkit::shell::for_the_phone(kit::window_options(&kit_ref, layout, size, min, on_window_created));
     window.window_state.title = AzString::from(t("azworkspace-title"));
     App::create(RefAny::new(state), config).run(window);

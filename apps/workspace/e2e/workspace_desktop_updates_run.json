@@ -1,0 +1,183 @@
+[
+  {
+    "name": "azworkspace_desktop_updates_run",
+    "description": "Updates on a desktop window (1280 x 800, flora) with invented installed apps (nothing is fetched): a card per app, one app updated with its Update button, then Update all.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "updates-installed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-updates"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-row-azsheets"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-update-azsheets"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "updates"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "apps"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.updatable",
+        "equals": 4
+      },
+      {
+        "op": "print",
+        "text": "SHOT Updates: the installed apps, four with a newer version"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-update-azsheets"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.updatable",
+        "equals": 3
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-revert-azsheets"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-update-azsheets"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-updates-notice"
+      },
+      {
+        "op": "print",
+        "text": "SHOT AzSheets updated: Revert to the version before"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-update-all"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.updatable",
+        "equals": 0
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-update-azmail"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Update all: every app is up to date"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

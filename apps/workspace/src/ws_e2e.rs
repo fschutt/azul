@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 283] = [
+pub(crate) static SCENES: [&str; 286] = [
     "overview",
     "servers",
     "server-detail",
@@ -94,6 +94,9 @@ pub(crate) static SCENES: [&str; 283] = [
     "sheet-drive-remove",
     "updates-apps",
     "updates-channel",
+    "updates-installed",
+    "install-card",
+    "install-open",
     "settings-storage",
     "settings-services",
     "settings-language",
@@ -1120,6 +1123,15 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.open_section(Section::Updates);
             ws.tab = 1;
         }
+        // the installed apps and the install are the manager's: `manager_scene` puts them in after this
+        "updates-installed" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Updates);
+        }
+        "install-card" | "install-open" => {
+            reset(ws, admin_model::sample());
+            ws.workspace.onboarding.finished = true;
+        }
         "settings-storage" | "settings-services" | "settings-language" => {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Settings);
@@ -1253,6 +1265,37 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         },
     }
     Ok(())
+}
+
+/// The part of a scene that is the manager's, not the workspace's: the invented installed apps of Updates (an update
+/// of them finishes at once, nothing is fetched), a computer with no app (the Overview's card), the install opened
+/// by that card.
+pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
+    match name {
+        "updates-installed" => {
+            m.apps = crate::model::sample_installed(azul_appkit::update::unix_now());
+            m.sample_apps = true;
+            m.notice.clear();
+            m.ws.updates_ready = crate::apps::updatable_count(m);
+        }
+        "install-card" | "install-open" => {
+            m.apps.clear();
+            m.ws.updates_ready = 0;
+            if name == "install-open" {
+                crate::wizard::open(m);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What the manager adds to the state op's answer: the install and the installed apps.
+pub(crate) fn manager_state(m: &Manager, state: &mut serde_json::Value) {
+    state["install_open"] = serde_json::json!(m.install_open);
+    state["install_step"] = serde_json::json!(m.wizard.step.name());
+    state["apps"] = serde_json::json!(m.apps.len());
+    state["updatable"] = serde_json::json!(crate::apps::updatable_count(m));
+    state["place"] = serde_json::json!(crate::place_name(m));
 }
 
 /// What the state op answers.
@@ -1413,11 +1456,20 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         };
         let m = &mut *guard;
         match name.as_str() {
-            STATE => return reply(&state_json(&m.ws)),
+            STATE => {
+                let mut state: serde_json::Value = serde_json::from_str(&state_json(&m.ws)).unwrap_or_default();
+                manager_state(m, &mut state);
+                return reply(&state.to_string());
+            }
             SCENE => {
                 let wanted = text_of(args.as_str(), "name");
-                m.screen = crate::Screen::Workspace;
-                match scene(&mut m.ws, &wanted) {
+                // every scene starts in the frame, with the apps of this computer
+                m.install_open = false;
+                if m.sample_apps {
+                    m.apps.clear();
+                    m.sample_apps = false;
+                }
+                match scene(&mut m.ws, &wanted).map(|()| manager_scene(m, &wanted)) {
                     Ok(()) => serde_json::json!({ "success": true, "scene": wanted }).to_string(),
                     Err(why) => failure(&why),
                 }

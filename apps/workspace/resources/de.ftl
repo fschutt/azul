@@ -8,12 +8,12 @@ azworkspace-about-summary = Installiert die Azlin-Apps und hält sie aktuell.
 azworkspace-version = Version
 azworkspace-yes = Ja
 azworkspace-no = Nein
-azworkspace-exit-title = Setup beenden?
-azworkspace-exit-text = Die Azlin-Apps sind noch nicht installiert.
+azworkspace-exit-title = Installation abbrechen?
+azworkspace-exit-text = Es ist noch keine App installiert.
 azworkspace-shortcuts = Azlin Workspace
 azworkspace-shortcut-about = Über Azlin Workspace
 azworkspace-shortcut-check = Nach Updates suchen
-azworkspace-shortcut-escape = Das offene Fenster schließen oder fragen, ob das Setup beendet werden soll
+azworkspace-shortcut-escape = Das offene Fenster schließen
 
 ## Die Schritte des Assistenten
 azworkspace-step-welcome = Willkommen
@@ -24,8 +24,8 @@ azworkspace-step-channel = Updates
 azworkspace-step-ready = Bereit zur Installation
 azworkspace-step-installing = Installation
 azworkspace-step-finish = Fertig
-azworkspace-button-back = < Zurück
-azworkspace-button-next = Weiter >
+azworkspace-button-back = Zurück
+azworkspace-button-next = Weiter
 azworkspace-button-install = Installieren
 azworkspace-button-finish = Fertigstellen
 azworkspace-button-cancel = Abbrechen
@@ -109,6 +109,17 @@ azworkspace-app-azdashboard = Bestellungen und Zahlen in Tabellen und Diagrammen
 azworkspace-app-azerp = Anlagen und Akten eines Unternehmens
 
 ## Die installierten Apps
+azworkspace-install-title = Apps installieren
+azworkspace-install-none = Noch keine Apps installiert
+azworkspace-install-start = Apps installieren
+azworkspace-install-step = Schritt { $step } von { $steps }
+azworkspace-app-checking = { $installed }, wird geprüft
+azworkspace-app-working = { $installed }, in Arbeit
+azworkspace-app-up-to-date = { $installed }, aktuell
+azworkspace-app-available = { $installed } → { $available }
+azworkspace-app-staged = { $installed } → { $available }, bereit
+azworkspace-app-skipped = { $installed }, { $available } übersprungen
+azworkspace-app-failed = { $installed }, Prüfung fehlgeschlagen
 azworkspace-check = Nach Updates suchen
 azworkspace-update-all = { $count ->
     [0] Alle aktualisieren
@@ -117,7 +128,7 @@ azworkspace-update-all = { $count ->
 azworkspace-busy = Warten, bis die laufende Arbeit erledigt ist.
 azworkspace-nothing-to-update = Alle installierten Apps sind auf dem neuesten Stand.
 azworkspace-cohort = Dieser Computer ist in Verteilungsgruppe { $cohort } von 100.
-azworkspace-no-apps = Es ist noch keine Azlin-App installiert. Das Setup mit --screen wizard starten, um welche zu installieren.
+azworkspace-no-apps = Keine Apps installiert
 azworkspace-column-app = App
 azworkspace-column-installed = Installiert
 azworkspace-column-available = Verfügbar

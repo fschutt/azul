@@ -1,9 +1,15 @@
 //! The Overview: how the whole stands in one line, the guide ("Set up your first ..."), a card per section, and the
 //! list of things to look at with a button on every line. The lines are the same lines every section shows.
 //!
-//! A card is a title, one status or number and one action, and nothing else (`apps/workspace/DASHBOARD.md`).
+//! A card is a title, one status or number and one action, and nothing else (`apps/workspace/DASHBOARD.md`). A
+//! computer with no Azlin app has one more card first: "No apps installed yet", whose button starts the install.
 
-use azul::prelude::*;
+use azul::{
+    callbacks::ButtonOnClickCallbackType,
+    prelude::*,
+    str::String as AzString,
+    widgets::{Button, ButtonType},
+};
 use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
@@ -59,6 +65,10 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     )
     .with_id("workspace-overview-status");
     let mut children = vec![status];
+    // a computer with no Azlin app: one card whose button starts the install (a phone installs none)
+    if crate::can_install(m) && !crate::any_app(m) && !m.ws.phone {
+        children.push(cards("workspace-install", vec![install_card(app)]));
+    }
     if !left.is_empty() {
         children.push(heading(&t("azworkspace-guide-title")));
         let steps: Vec<Dom> = left.iter().enumerate().map(|(place, step)| guide_card(app, *step, place == 0)).collect();
@@ -72,6 +82,29 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         children.push(pieces::column("gap: 8px;", rows).with_id("workspace-things"));
     }
     frame_page("workspace-page-overview", children)
+}
+
+/// The card of a computer with no Azlin app: what is missing and the button that installs apps.
+fn install_card(app: &RefAny) -> Dom {
+    pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t("azworkspace-install-none"))), install_button(app)])
+        .with_id("workspace-install-card")
+}
+
+/// The button that starts the install of apps (the Overview's card, an empty Updates).
+pub(crate) fn install_button(app: &RefAny) -> Dom {
+    Button::create(AzString::from(t("azworkspace-install-start")))
+        .with_button_type(ButtonType::Primary)
+        .with_on_click(app.clone(), on_install as ButtonOnClickCallbackType)
+        .dom()
+        .with_id(AzString::from("workspace-install-start"))
+}
+
+extern "C" fn on_install(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some(mut m) = data.downcast_mut::<Manager>() else {
+        return Update::DoNothing;
+    };
+    crate::wizard::open(&mut m);
+    Update::RefreshDom
 }
 
 /// One step of the guide: what to set up and the button that starts it. The next step's button is the page's main one.

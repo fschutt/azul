@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_updates_and_settings",
-    "description": "Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the apps and their versions as the old manager shows them, the channel choice, the storage question, what the app talks to, and the language.",
+    "description": "Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.",
     "only_on": [
       "linux",
       "windows",

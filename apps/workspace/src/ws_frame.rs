@@ -183,12 +183,17 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
         SidebarEventKind::StateChanged => None,
         _ => return Update::DoNothing,
     };
+    let chosen = act.is_some();
     let update = match act {
         Some(act) => ws_actions::run(&mut data, &mut info, act),
         None => Update::RefreshDom,
     };
     if let Some(mut m) = data.downcast_mut::<Manager>() {
         m.ws.sidebar = kit_sidebar::after_report(m.ws.sidebar, &event, m.ws.phone);
+        // a page chosen in the sidebar leaves the install (one that runs goes on, and its card shows it again)
+        if chosen && m.install_open {
+            crate::wizard::close(&mut m);
+        }
     }
     update
 }
@@ -238,10 +243,26 @@ fn header(ws: &Ws, strip: &Strip, info: &LayoutCallbackInfo) -> Dom {
 
 // ---- the page ----
 
-/// The page of the open view.
+/// The body: the page of the open view, or the install over it.
 fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
-    let page = match ws.view() {
+    // the install of apps lies over the page until it is finished or left
+    let page = if m.install_open { crate::wizard::flow(m, app) } else { page(m, app, lines) };
+    let mut column = vec![];
+    if let Some(words) = &ws.notice {
+        column.push(notice(app, &crate::ws_look::say(words)));
+    }
+    if ws.waits_for_keys() && !m.install_open {
+        column.push(keys_waiting(app));
+    }
+    column.push(page);
+    pieces::column("flex-grow: 1; min-height: 0px; min-width: 0px;", column).with_id(s("workspace-body"))
+}
+
+/// The page of the open view.
+fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
+    let ws = &m.ws;
+    match ws.view() {
         View::Overview => crate::ws_overview::page(m, app, lines),
         View::Servers | View::Keys | View::Activity => crate::ws_servers::page(m, app, lines),
         View::Versions => crate::ws_versions::page(m, app),
@@ -261,16 +282,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Graphs => crate::ws_graphs::page(m, app, lines),
         View::Alerts => crate::ws_alerts::page(m, app, lines),
         View::Networks => crate::ws_host_networks::page(m, app),
-    };
-    let mut column = vec![];
-    if let Some(words) = &ws.notice {
-        column.push(notice(app, &crate::ws_look::say(words)));
     }
-    if ws.waits_for_keys() {
-        column.push(keys_waiting(app));
-    }
-    column.push(page);
-    pieces::column("flex-grow: 1; min-height: 0px; min-width: 0px;", column).with_id(s("workspace-body"))
 }
 
 /// The last thing to tell: a line over the page with a way to dismiss it. It is no error style:
