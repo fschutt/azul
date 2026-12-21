@@ -105,7 +105,8 @@ Phase `crypto` (three devices in one encrypted chat room; CRYPTO.md):
 
 Every chat message of a call also travels over the call's connections (kind 8): the receiver
 prints AZMEET_PEER_CHAT for it before the meetings service brings it (ARCHITECTURE.md, "Chat
-over the peers").
+over the peers"). Not for a room's first message: its key is made with it and comes from the
+service.
 
 Phase `dial` (a direct call: no meetings service at any point, ARCHITECTURE.md "Direct calls"):
     1. starts Ada and Ben with a meetings service address nothing answers at and no relay;
@@ -655,13 +656,14 @@ def waiting_room(app, width, height, deadline, procs, here="Ada is in this meeti
     log("%s joined from the waiting room" % app.tag)
 
 
-def chat(sender, receiver, sender_name, text, use_enter, deadline, procs):
-    """`sender` opens the chat and sends `text`; `receiver` prints it, counts it, shows it.
+def chat(sender, receiver, sender_name, text, use_enter, deadline, procs, first=False):
+    """`sender` opens the chat and sends `text`; `receiver` prints it, counts it, shows it. `first`: the room's first message;
+    its key is made with it and comes from the meetings service, so what the peers brought waits for that.
 
     Every click goes through the shared `click`, which waits for the animations first: a
     rebuild (a tile coming in, the rejoin) slides the side panel's nodes, and a click at their
     layout rects missed the Chat tab (2026-10-06)."""
-    # the call's chat is the Preview: the panel is chosen by the op (the View tab's button has no id)
+    # the chat is a panel at the side of the call
     sender.op("azmeet_panel", panel="chat")
     sender.frame()
     sender.click(selector="#" + sender.id("chat-field"))
@@ -679,13 +681,12 @@ def chat(sender, receiver, sender_name, text, use_enter, deadline, procs):
           deadline, procs)
     log("%s printed AZMEET_CHAT %s: %s" % (receiver.tag, sender_name, text))
     # It came over the call's connections, before the meetings service brought it.
-    until("%s's message from the peers (AZMEET_PEER_CHAT) on %s's stdout" % (sender_name, receiver.tag),
-          lambda: "%s: %s" % (sender_name, text) in receiver.printed("AZMEET_PEER_CHAT"),
-          deadline, procs)
-    # the unread count is on the View tab's Chat button: that tab is shown to read it
-    receiver.op("azmeet_tab", index=3)
-    receiver.frame()
-    if not any(t.startswith("Chat (") for t in receiver.texts()):
+    if not first:
+        until("%s's message from the peers (AZMEET_PEER_CHAT) on %s's stdout" % (sender_name, receiver.tag),
+              lambda: "%s: %s" % (sender_name, text) in receiver.printed("AZMEET_PEER_CHAT"),
+              deadline, procs)
+    # the unread count is the mark on the Chat button beside the bar
+    if not any(t.strip().isdigit() for t in receiver.texts_within("#" + receiver.id("chat-button"))):
         # The receiver's chat may already be open (the answer goes to Ada, whose chat is open).
         if not any(text in t for t in receiver.texts()):
             raise Failure("%s's window neither counts the message unread nor shows it" % receiver.tag)
@@ -751,6 +752,27 @@ def see_each_other(ada, ben, args, deadline, procs):
             raise Failure("%s gets %s's camera as %s, not H.264" % (app.tag, other, got[0]))
 
 
+def wave(sender, receiver, sender_name, deadline, procs):
+    """`sender` raises the hand and sends a heart: `receiver` hears of the hand and shows the heart; the hand goes down again."""
+    def hand():
+        answer = receiver.value("azmeet_call_report")
+        answer = answer.get("result", answer) if isinstance(answer, dict) else {}
+        return [p.get("hand") for p in (answer.get("report") or {}).get("peers", []) if p.get("name") == sender_name]
+
+    def flying():
+        # the first reaction this window shows
+        return sender_name in receiver.texts_within("#" + receiver.id("reaction-1"))
+
+    sender.click(selector="#" + sender.id("hand"))
+    until("%s's raised hand at %s" % (sender_name, receiver.tag), lambda: hand() == [True], deadline, procs)
+    sender.click(selector="#" + sender.id("react"))
+    sender.click(selector="#" + sender.id("react-1"))
+    until("%s's heart in %s's window" % (sender_name, receiver.tag), flying, deadline, procs, 0.2)
+    sender.click(selector="#" + sender.id("hand"))
+    until("%s's hand down again" % sender_name, lambda: hand() == [False], deadline, procs)
+    log("%s saw %s's hand and heart" % (receiver.tag, sender_name))
+
+
 def check_announcements(db, ada, names):
     """The room's iroh announcements in the database are signed by a device and carry none of
     `names` (an announcement names nobody: the members' names are sealed, CRYPTO.md 10)."""
@@ -795,7 +817,7 @@ def direct_phase(args, binary, worker, logs, out, capped, skip, procs):
     check_announcements(args.db, ada, ("Ada", "Ben"))
 
     # Chat: Ada sends with Enter, Ben answers with the Send button.
-    chat(ada, ben, "Ada", MESSAGE, True, deadline, procs)
+    chat(ada, ben, "Ada", MESSAGE, True, deadline, procs, first=True)
     chat(ben, ada, "Ben", ANSWER, False, deadline, procs)
 
     # The invite link is behind the Preview's (?) in a call since the app frame (it was a column
@@ -827,6 +849,8 @@ def direct_phase(args, binary, worker, logs, out, capped, skip, procs):
         until("the first visit's chat in Ada's panel",
               lambda: MESSAGE in ada.texts() and ANSWER in ada.texts(), deadline, procs)
         log("Ada rejoined: the chat of her first visit is back")
+        # the connection to Ben is up again: without one the message goes by the service alone
+        until("Ada's path to Ben after the rejoin", lambda: ada.printed("AZMEET_PATH"), deadline, procs)
         chat(ada, ben, "Ada", AGAIN, True, deadline, procs)
 
         def all_three():
@@ -953,7 +977,7 @@ def relay_phase(args, binary, worker, logs, out, capped, skip, procs):
             raise Failure("%s's statistics do not say %r" % (app.tag, "Transport: %s" % expected))
         log("%s reaches %s through the relay (%s)" % (app.tag, other, "; ".join(app.printed("AZMEET_PATH"))))
 
-    chat(ada, ben, "Ada", RELAYED_MESSAGE, True, deadline, procs)
+    chat(ada, ben, "Ada", RELAYED_MESSAGE, True, deadline, procs, first=True)
     chat(ben, ada, "Ben", RELAYED_ANSWER, False, deadline, procs)
 
     for app in (ada, ben):
@@ -1380,19 +1404,17 @@ def dial_phase(args, binary, logs, out, capped, procs):
         until("%s's debug server" % app.tag, lambda app=app: app.op("wait_frame") is not None, deadline, procs)
         app.must("resize", width=args.width, height=args.height)
         app.frame()
-    # Ada: the Home tab, "Direct call": nothing is bound at launch, the endpoint binds here and its address is what the screen
+    # Ada: "Direct call" on the start page: nothing is bound at launch, the endpoint binds here and its address is what the screen
     # shows. Then Back: the call comes in on the start screen.
-    ada.click_exact("Home")
-    ada.click_exact("Direct call")
+    ada.click(selector="#" + ada.id("direct-open"))
     until("Ada's direct call screen", lambda: ada.node_rect(ada.id("direct-field"))[0] is not None, deadline, procs)
     address = until("Ada's address (AZMEET_DIRECT_ADDRESS)",
                     lambda: (ada.printed("AZMEET_DIRECT_ADDRESS") or [None])[-1], deadline, procs)
     log("Ada's address: %s..." % address[:24])
     ada.click(selector="#" + ada.id("direct-back"))
 
-    # Ben: the Home tab, "Direct call", Ada's address, Call.
-    ben.click_exact("Home")
-    ben.click_exact("Direct call")
+    # Ben: "Direct call", Ada's address, Call.
+    ben.click(selector="#" + ben.id("direct-open"))
     until("Ben's direct call screen", lambda: ben.node_rect(ben.id("direct-field"))[0] is not None,
           deadline, procs)
     ben.text_input("#" + ben.id("direct-field"), address)
@@ -1424,6 +1446,7 @@ def dial_phase(args, binary, logs, out, capped, procs):
         if not got.endswith(" " + other) or " ".join(got.split()[:WORDS_SHOWN]) != ada_words:
             raise Failure("%s's call line %r does not name %s with the words %r" % (app.tag, got, other, ada_words))
     see_each_other(ada, ben, args, deadline, procs)
+    wave(ben, ada, "Ben", deadline, procs)
     for app in apps:
         app.screenshot(os.path.join(out, "azmeet-%s.png" % app.tag))
     if ada.printed("AZMEET_ROOM") or ben.printed("AZMEET_ROOM"):

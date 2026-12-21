@@ -170,8 +170,10 @@ class Peer:
         return {p["name"]: p for p in self.report().get("peers", [])}
 
     def button(self, short):
-        self.app.op("azmeet_tab", index=2)
-        self.app.frame()
+        # deafen, the view and the debug button are rows of More; the others stand in the bar
+        if short in ("deafen", "view", "drop"):
+            self.app.click(selector="#" + self.app.id("more"))
+            self.app.frame()
         self.app.click(selector="#" + self.app.id(short))
         self.app.frame()
 

@@ -750,7 +750,7 @@ platform = "mobile"
 name = "Start"
 key = "start"
 strip = false
-alt = "The start screen on a phone with the buttons New meeting and Join, and the list of rooms."
+alt = "The start page on a phone with New meeting, a field for a code or a link, and the next meetings."
 env = { AZMEET_FORM = "phone" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
@@ -785,7 +785,7 @@ platform = "desktop"
 name = "Start"
 key = "start"
 strip = false
-alt = "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms."
+alt = "The start page with New meeting, a field for a code or a link, the next meetings and the rooms."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
@@ -796,7 +796,7 @@ platform = "desktop"
 name = "Room"
 key = "room"
 strip = false
-alt = "A meeting room with its chat, the people at the side and the buttons Join call and Leave room."
+alt = "A room with its chat, the button Join call, and at the side its link, its members and their safety codes."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
@@ -809,11 +809,12 @@ steps = [
 platform = "desktop"
 name = "Transcript question"
 key = "transcribe-ask"
-alt = "A call in which the room asks once whether the others may transcribe your voice, with the buttons Allow and Not now."
+alt = "A video call on a dark stage with four people, in which the room asks once whether the others may transcribe your voice, with the buttons Allow and Not now."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
   { op = "azmeet_demo_call", room = "release-night" },
+  { op = "azmeet_stage", cameras = ["Anna", "Bernd", "Dario"], speaking = ["Anna"], muted = ["Carla"] },
   { op = "wait_settled" },
 ]
 
@@ -821,11 +822,12 @@ steps = [
 platform = "desktop"
 name = "Transcript banner"
 key = "transcribe"
-alt = "A call with the banner that names the voices being transcribed: you, Anna and Bernd."
+alt = "A video call on a dark stage with four people and the banner that names the voices being transcribed: you, Anna and Bernd."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
   { op = "azmeet_demo_call", room = "release-night" },
+  { op = "azmeet_stage", cameras = ["Anna", "Bernd", "Dario"], speaking = ["Anna"], muted = ["Carla"] },
   { op = "wait_settled" },
   { op = "click", selector = "#__azmeet_transcribe_allow" },
   { op = "azmeet_transcript", agreed = ["Anna", "Bernd"], me = true, writing = true, problem = false },
@@ -836,7 +838,7 @@ steps = [
 platform = "desktop"
 name = "Notes"
 key = "notes"
-alt = "A room with the key sentences of the call written under the button Write notes."
+alt = "A room with the key sentences of the call written at its side, under the button Write notes."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
