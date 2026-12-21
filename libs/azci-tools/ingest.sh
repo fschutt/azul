@@ -170,6 +170,17 @@ def fix_times(folder):
     os.utime(folder, (NPM_TIME, NPM_TIME))
 
 
+def data_filter(member, path):
+    """tarfile.data_filter, with the target of a relative symlink read from the folder of the link. Python 3.10.12 (Ubuntu 22.04) reads it from the
+    folder it unpacks to, and refuses links that stay inside it (perl-cross: cnf/diffs/cperl-5.24.0/... -> ../perl5-5.22.3/...)."""
+    if not member.issym():
+        return tarfile.data_filter(member, path)
+    target = os.path.normpath(os.path.join(os.path.dirname(member.name), member.linkname))
+    if os.path.isabs(member.linkname) or os.path.isabs(target) or target.split(os.sep)[0] == "..":
+        raise RuntimeError(f"{member.name!r} links to {member.linkname!r}, which is outside of the unpacked folder")
+    return tarfile.tar_filter(member, path)
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -572,7 +583,7 @@ def build_webc(t):
     a = t["archive"]
     archive = download(a["url"], work / a["url"].rsplit("/", 1)[1], a.get("sha512") or a["sha256"])
     with tarfile.open(archive) as tar:
-        tar.extractall(work, filter="data")
+        tar.extractall(work, filter=data_filter)
     for added in t.get("added", []):  # a file of ours, as its sha384 pins it, goes to the place the manifest reads it from
         source = REPO / added["file"]
         got = hashlib.sha384(source.read_bytes()).hexdigest()
@@ -602,17 +613,17 @@ def build_perl_tree(t):
     cross = download(pins["cross_url"], work / "perl-cross.tar.gz", pins["cross_sha256"])
     src = work / ("perl-" + pins["perl_version"])
     with tarfile.open(perl) as tar:
-        tar.extractall(work, filter="data")
+        tar.extractall(work, filter=data_filter)
     with tarfile.open(cross) as tar:  # the folder of the archive is named after the commit: its content goes over the perl folder
         for member in tar.getmembers():
             member.name = member.name.split("/", 1)[1] if "/" in member.name else ""
             if member.name:
-                tar.extract(member, src, filter="data")
+                tar.extract(member, src, filter=data_filter)
     adds = []
     if "cpanm_url" in pins:
         cpanm = download(pins["cpanm_url"], work / "cpanm.tar.gz", pins["cpanm_sha256"])
         with tarfile.open(cpanm) as tar:
-            tar.extractall(work / "cpanm", filter="data")
+            tar.extractall(work / "cpanm", filter=data_filter)
         adds = ["--add", f"{work / 'cpanm' / ('App-cpanminus-' + pins['cpanm_version']) / 'bin' / 'cpanm'}=bin/cpanm"]
     stage = work / "stage"
     env = dict(os.environ, AZCI_STAGE=str(stage), AZCI_JOBS=os.environ.get("AZCI_JOBS") or str(os.cpu_count() or 2))
@@ -644,7 +655,7 @@ def pack_tree(t, work, tree, top, adds=()):
         shutil.rmtree(package)
     package.mkdir()
     with tarfile.open(archives[0]) as tar:
-        tar.extractall(package, filter="data")
+        tar.extractall(package, filter=data_filter)
     (package / "wasmer.toml").write_text("\n".join(t["manifest"]) + "\n")
     fix_times(package)
     path = OUT / "files" / f"{t['name']}-{t['version']}.webc"
@@ -668,7 +679,7 @@ def unpack_sources(t, work):
         archive = download(s["url"], work / s["url"].rsplit("/", 1)[1], s["sha256"])
         with tarfile.open(archive) as tar:
             top = next(n for n in tar.getnames() if n.strip("./"))  # the folder the archive unpacks to
-            tar.extractall(work, filter="data")
+            tar.extractall(work, filter=data_filter)
         folders.append(work / top.lstrip("./").split("/")[0])
     return folders
 
@@ -795,7 +806,7 @@ def smoke_build(t, path):
     smoke module passes; the other results are recorded."""
     unpacked = OUT / "tmp" / t["name"]
     with tarfile.open(path) as tar:
-        tar.extractall(unpacked, filter="data")
+        tar.extractall(unpacked, filter=data_filter)
     scratch = OUT / "tmp" / "guest-tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     mounts = ["--volume", f"{REPO}:{os.environ['AZCI_WORK']}", "--volume", f"{scratch}:/tmp"]
