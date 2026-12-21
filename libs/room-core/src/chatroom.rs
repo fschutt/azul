@@ -1319,9 +1319,9 @@ impl ChatRoom {
     }
 
     /// Member `device` has these records (its [`ChatGot`], or its list when it connected). True when one of them has arrived everywhere.
-    pub fn confirm(&mut self, me: &Identity, device: &str, ids: &[String], now_ms: u64) -> bool {
+    pub fn confirm(&mut self, me: &Identity, device: &str, ids: &[String]) -> bool {
         self.delivery.got(device, ids);
-        self.settle_delivered(me, now_ms).0
+        self.settle_delivered(me, None).0
     }
 
     /// The app has written everything it was given of this room to its disk. The service deletes a message once every member's device has
@@ -1346,7 +1346,7 @@ impl ChatRoom {
     }
 
     /// Takes the records every member has out of the outbox (true: there were some), and finds the oldest one the service must keep.
-    fn settle_delivered(&mut self, me: &Identity, now_ms: u64) -> (bool, Option<usize>) {
+    fn settle_delivered(&mut self, me: &Identity, now_ms: Option<u64>) -> (bool, Option<usize>) {
         let mut arrived = Vec::new();
         let mut for_the_service = None;
         for (at, out) in self.outbox.iter().enumerate() {
@@ -1449,7 +1449,7 @@ impl ChatRoom {
                 return Some(Work::Call(self.sync_call(me)));
             }
         }
-        if let Some(at) = self.settle_delivered(me, now_ms).1 {
+        if let Some(at) = self.settle_delivered(me, Some(now_ms)).1 {
             if let Some(call) = self.message_call(me, at) {
                 return Some(Work::Call(call));
             }

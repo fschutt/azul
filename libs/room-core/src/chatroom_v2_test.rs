@@ -887,12 +887,12 @@ fn a_record_without_a_key_is_given_up_after_three_quiet_answers() {
 }
 
 /// Hands what `from` wrote over a connection to `to`, and the word that it arrived back.
-fn hand_over(from: &mut Device, to: &mut Device, now: u64) {
+fn hand_over(from: &mut Device, to: &mut Device) {
     for record in from.room.peer_records(&from.me) {
         let id = record.id.clone();
         to.room.take_record(&to.me, record);
         assert!(to.room.holds(&id));
-        from.room.confirm(&from.me, to.me.device(), &[id], now);
+        from.room.confirm(&from.me, to.me.device(), &[id]);
     }
 }
 
@@ -911,7 +911,7 @@ fn a_message_every_member_confirms_never_reaches_the_service() {
     ada.room.set_linked(linked(&[&ben]));
     let sent = ada.room.send(&ada.me, "just us", service.now).unwrap();
     assert!(ada.room.is_sending(&sent), "nobody has it yet");
-    hand_over(&mut ada, &mut ben, service.now);
+    hand_over(&mut ada, &mut ben);
     assert!(!ada.room.is_sending(&sent));
     settle(&mut ada, &mut service);
     assert_eq!(service.messages.len(), 1, "only the first one");
@@ -960,7 +960,7 @@ fn a_member_who_is_away_gets_it_from_the_service_and_nobody_gets_it_twice() {
     // Cleo is offline: the service gets the message at once, Ben has it over the connection.
     ada.room.set_linked(linked(&[&ben]));
     ada.room.send(&ada.me, "for all three", service.now);
-    hand_over(&mut ada, &mut ben, service.now);
+    hand_over(&mut ada, &mut ben);
     let call = ada.room.next_call(&ada.me, service.now, WATCHED).unwrap();
     assert!(matches!(call.what, CallKind::PostMessage(_)), "without a wait");
     let (status, body) = service.handle(&ada.me, &call);
@@ -993,7 +993,7 @@ fn a_record_the_service_must_keep_does_not_wait_behind_one_that_waits_for_its_wo
     ada.room.peer_records(&ada.me);
     ada.room.next_call(&ada.me, service.now, WATCHED);
     // The second is confirmed, the first is not: it alone goes to the service.
-    ada.room.confirm(&ada.me, ben.me.device(), &[second.id.clone()], service.now);
+    ada.room.confirm(&ada.me, ben.me.device(), &[second.id.clone()]);
     assert!(!ada.room.is_sending(&second) && ada.room.is_sending(&first));
     let call = ada.room.next_call(&ada.me, service.now + crate::delivery::CONFIRM_MS, WATCHED).unwrap();
     assert_eq!(call.what, CallKind::PostMessage(first.id.clone()));

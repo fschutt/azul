@@ -85,15 +85,16 @@ impl Delivery {
     }
 
     /// What record `id` needs now. `others`: the members it is for. `handed_out`: it went out over the connections.
-    pub(crate) fn way<'a>(&mut self, id: &str, others: impl Iterator<Item = &'a str>, handed_out: bool, now: u64) -> Way {
+    /// Without `now` the time does not run.
+    pub(crate) fn way<'a>(&mut self, id: &str, others: impl Iterator<Item = &'a str>, handed_out: bool, now: Option<u64>) -> Way {
         let Some(linked) = &self.linked else {
             return Way::Service;
         };
         let sent = self.sent.entry(id.to_string()).or_default();
         if handed_out && sent.since.is_none() {
-            sent.since = Some(now);
+            sent.since = now;
         }
-        let late = sent.since.is_some_and(|since| now.saturating_sub(since) >= CONFIRM_MS);
+        let late = sent.since.zip(now).is_some_and(|(since, now)| now.saturating_sub(since) >= CONFIRM_MS);
         let mut way = Way::Done;
         let mut nobody = true;
         for device in others {
