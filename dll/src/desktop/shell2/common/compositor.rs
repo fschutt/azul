@@ -103,6 +103,16 @@ impl AzBackend {
         backend: Option<&str>,
         hw_accel: Option<azul_core::window::HwAcceleration>,
     ) -> Self {
+        Self::resolve_or(backend, hw_accel, Self::Cpu)
+    }
+
+    /// [`Self::resolve`] with the `default` of a shell: what it takes when neither the environment nor
+    /// the window asks for a renderer.
+    pub fn resolve_or(
+        backend: Option<&str>,
+        hw_accel: Option<azul_core::window::HwAcceleration>,
+        default: Self,
+    ) -> Self {
         // 1. AZ_BACKEND
         if let Some(val) = backend {
             if let Some(explicit) = render_backend_from_env(val) {
@@ -163,8 +173,9 @@ impl AzBackend {
             }
         }
 
-        // 3. Default: CPU software rendering across desktop platforms to match headless output.
-        AzBackend::Cpu
+        // 3. The default of the shell: CPU software rendering, to match headless output, but for the
+        //    windows of macOS (`MacOSWindow::determine_backend`).
+        default
     }
 }
 
@@ -438,6 +449,12 @@ mod render_selector_tests {
         use azul_core::window::HwAcceleration::{Disabled, Enabled};
 
         assert_eq!(AzBackend::resolve(None, None), AzBackend::Cpu);
+        // a shell with another default, only where neither asks for a renderer
+        let auto = |env, hw| AzBackend::resolve_or(env, hw, AzBackend::Auto);
+        assert_eq!(auto(None, None), AzBackend::Auto);
+        assert_eq!(auto(None, Some(Disabled)), AzBackend::Cpu);
+        assert_eq!(auto(Some("cpu"), None), AzBackend::Cpu);
+        assert_eq!(auto(Some("headless"), None), AzBackend::Headless);
         assert_eq!(AzBackend::resolve(None, Some(Enabled)), AzBackend::Gpu);
         assert_eq!(AzBackend::resolve(None, Some(Disabled)), AzBackend::Cpu);
         // the environment wins over the config, in any case
