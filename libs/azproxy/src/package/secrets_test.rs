@@ -179,8 +179,8 @@ fn a_plain_word_in_program_code_is_listed_and_not_refused() {
     let classes = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect::<Vec<_>>();
     let word = "geheimnisse";
     let cast = format!("'password' => '{word}',");
-    assert_eq!(classes("app/Models/User.php", &cast), [Class::Word]);
-    assert_eq!(classes("language/en/posting.php", "'TOKEN' => 'Tokens',"), [Class::Word]);
+    assert_eq!(classes("app/Models/User.php", &cast), [Class::Listed]);
+    assert_eq!(classes("language/en/posting.php", "'TOKEN' => 'Tokens',"), [Class::Listed]);
     assert_eq!(classes("config/database.php", &cast), [Class::Live], "a file of settings");
     assert_eq!(classes("config.inc.php", &cast), [Class::Live]);
     assert_eq!(classes("README.md", &format!("password: {word}")), [Class::Live]);

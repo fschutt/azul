@@ -34,9 +34,10 @@ pub enum Class {
     Live,
     /// Public by design (a browser key): a warning.
     Public,
-    /// A name that says password or token with a plain word in a file of program code (`'password' => 'hashed'`): listed, not
-    /// refused. A file of settings, or a line about a database or mail account, is [`Class::Live`] whatever the value.
-    Word,
+    /// Shown in the report, not refused: a name that says password or token with a plain word in a file of program code
+    /// (`'password' => 'hashed'`; a file of settings, or a line about a database or mail account, is [`Class::Live`] whatever the
+    /// value), and what is found in the code of a package manager or of the framework.
+    Listed,
 }
 
 /// One secret, by place and kind. It never holds the value.
@@ -248,7 +249,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         let line = &line[..line.len().min(limits.max_line_bytes)];
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         for (kind, class, span) in scan_line_spans(line, browser) {
-            let class = if class == Class::Live && code && BY_NAME.contains(&kind) && span.is_some_and(|(start, end)| is_word_of_code(line, &line[start..end])) { Class::Word } else { class };
+            let class = if class == Class::Live && code && BY_NAME.contains(&kind) && span.is_some_and(|(start, end)| is_word_of_code(line, &line[start..end])) { Class::Listed } else { class };
             if let (Some(values), Some((start, end)), Class::Live) = (values.as_deref_mut(), span, class) {
                 values.keep(&line[start..end], format!("{path}:{}", at + 1), limits.max_findings);
             }

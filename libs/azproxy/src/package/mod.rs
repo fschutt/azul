@@ -217,7 +217,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     for (path, why) in &tree.skipped {
         warnings.push(format!("{path}: left out, {why}"));
     }
-    let (secrets_found, history_scan, history_millis) = scan_secrets(request, &tree, overlay.as_ref(), &mut warnings);
+    let (mut secrets_found, history_scan, history_millis) = scan_secrets(request, &tree, overlay.as_ref(), &mut warnings);
     let detection = detect::detect(&tree, &overlay_paths);
     let mut refusals = detection.refusals.clone();
     // A file of a package manager (vendor/, node_modules/) is not the site's own: its findings (test keys of a library) are warnings.
@@ -232,8 +232,12 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     let third_party = |finding: &Finding| {
         finding.commit.is_none() && (finding.path.starts_with("vendor/") || finding.path.contains("/vendor/") || finding.path.contains("node_modules/") || own_code(finding) || kept_out.contains(&finding.path))
     };
-    let live: Vec<&Finding> = secrets_found.iter().filter(|finding| finding.class == SecretClass::Live && !finding.acked(request.secret_ok) && !third_party(*finding)).collect();
-    let vendored = secrets_found.iter().filter(|finding| finding.class == SecretClass::Live && third_party(*finding)).count();
+    let stock: Vec<usize> = secrets_found.iter().enumerate().filter(|(_, finding)| finding.class == SecretClass::Live && third_party(finding)).map(|(at, _)| at).collect();
+    let vendored = stock.len();
+    for at in stock {
+        secrets_found[at].class = SecretClass::Listed;
+    }
+    let live: Vec<&Finding> = secrets_found.iter().filter(|finding| finding.class == SecretClass::Live && !finding.acked(request.secret_ok)).collect();
     if vendored > 0 {
         warnings.push(format!("{vendored} secret-like findings in files of a package manager (vendor/, node_modules/), in the framework's own code or in a .env file that is not packaged: listed in the report, not refused"));
     }
