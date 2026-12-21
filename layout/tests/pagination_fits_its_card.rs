@@ -11,7 +11,6 @@ use azul_core::{
     dom::{Dom, DomId, NodeId},
     geom::LogicalSize,
     resources::RendererResources,
-    styled_dom::StyledDom,
 };
 use azul_layout::{
     callbacks::ExternalSystemCallbacks, widgets::pagination::Pagination, window::LayoutWindow,
@@ -48,13 +47,13 @@ fn a_single_digit_page_button_is_as_wide_as_its_min_width() {
 
     // The demo's `labelled()` wrapper: a column flex container, in which the
     // row's `align-self: start` hugs its content instead of stretching.
-    let mut dom = Dom::create_body().with_child(
+    let dom = Dom::create_body().with_css("margin: 0;").with_child(
         Dom::create_div()
             .with_css("display: flex; flex-direction: column;")
             .with_child(Pagination::create(0, 10).dom()),
     );
-    let (css, _) = azul_css::parser2::new_from_str("body { margin: 0; }");
-    let styled = StyledDom::create(&mut dom, css);
+    // through the window: it says the widget's words ("Next", "Mo") in place of their keys
+    let styled = lw.style_user_dom_for(dom, &window_state);
     let mut dbg = None;
     lw.layout_and_generate_display_list(
         styled,

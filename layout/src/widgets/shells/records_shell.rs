@@ -147,14 +147,14 @@ impl RecordsShell {
         .with_pane(
             ShellPane::create(AzString::from_const_str(TABLE_ID), main)
                 .with_kind(ShellPaneKind::Main)
-                .with_label(AzString::from_const_str("Records"))
+                .with_label(AzString::tr("azul-shell-records"))
                 .with_ratio(table_ratio),
         );
         if let Some(f) = form.into_option() {
             shell.add_pane(
                 ShellPane::create(AzString::from_const_str(FORM_ID), f)
                     .with_kind(ShellPaneKind::Side)
-                    .with_label(AzString::from_const_str("Record")),
+                    .with_label(AzString::tr("azul-shell-record")),
             );
         }
         shell

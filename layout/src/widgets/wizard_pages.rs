@@ -789,8 +789,8 @@ impl WizardLicensePage {
     pub fn create(text: AzString) -> Self {
         Self {
             text,
-            intro: AzString::from_const_str("Please read the following license agreement."),
-            accept_label: AzString::from_const_str("I accept the terms of the license agreement"),
+            intro: AzString::tr("azul-wizard-license-intro"),
+            accept_label: AzString::tr("azul-wizard-license-accept"),
             reason: AzString::from_const_str("Accept the license agreement to continue."),
             on_event: None.into(),
             theme: OptionUiTheme::None,
@@ -905,7 +905,7 @@ fn build_license(page: WizardLicensePage, look: &DialogKitLook) -> Dom {
             // A box that scrolls is a keyboard stop, so the arrows scroll it.
             .with_tab_index(TabIndex::Auto)
             .with_accessibility_info(AccessibilityInfo::named(
-                "License agreement",
+                AzString::tr("azul-wizard-license-label"),
                 AccessibilityRole::Document,
             ))
             .with_children(DomVec::from_vec(agreement)),
@@ -977,14 +977,12 @@ impl WizardDestinationPage {
     pub fn create(path: AzString, required_bytes: u64) -> Self {
         Self {
             path,
-            intro: AzString::from_const_str(
-                "Setup will install the program into the following folder.",
-            ),
-            field_label: AzString::from_const_str("Destination folder"),
-            browse_label: AzString::from_const_str("Browse..."),
-            dialog_title: AzString::from_const_str("Choose the destination folder"),
-            required_label: AzString::from_const_str("Space required:"),
-            available_label: AzString::from_const_str("Space available:"),
+            intro: AzString::tr("azul-wizard-folder-intro"),
+            field_label: AzString::tr("azul-wizard-folder-field"),
+            browse_label: AzString::tr("azul-action-browse"),
+            dialog_title: AzString::tr("azul-wizard-folder-title"),
+            required_label: AzString::tr("azul-wizard-space-required"),
+            available_label: AzString::tr("azul-wizard-space-available"),
             empty_reason: AzString::from_const_str("Choose a folder to install into."),
             short_reason: AzString::from_const_str("There is not enough free space on the drive."),
             required_bytes,
@@ -1157,7 +1155,11 @@ fn build_destination(page: WizardDestinationPage, look: &DialogKitLook) -> Dom {
     );
     let space = |label: &AzString, bytes: u64| {
         dialog_kit::line(
-            AzString::from(alloc::format!("{} {}", label.as_str(), crate::file::DiskSpace::format_bytes(bytes))),
+            crate::engine_words::say(&alloc::format!(
+                "{} {}",
+                crate::engine_words::part(label),
+                crate::engine_words::verbatim(crate::file::DiskSpace::format_bytes(bytes).as_str())
+            )),
             &[],
             &look.hint,
         )
@@ -1223,8 +1225,8 @@ impl WizardComponentsPage {
     pub fn create(components: WizardComponentVec) -> Self {
         Self {
             components,
-            intro: AzString::from_const_str("Select the components to install."),
-            total_label: AzString::from_const_str("Space required:"),
+            intro: AzString::tr("azul-wizard-components-intro"),
+            total_label: AzString::tr("azul-wizard-space-required"),
             reason: AzString::from_const_str("Choose at least one component."),
             on_event: None.into(),
             theme: OptionUiTheme::None,
@@ -1394,7 +1396,7 @@ fn component_row(
         .with_css_props(dialog_kit::part(ROW_MIDDLE_BASE, &row_skin))
         .with_accessibility_info(AccessibilityInfo {
             description: if c.required {
-                Some(AzString::from_const_str("Required")).into()
+                Some(AzString::tr("azul-wizard-component-required")).into()
             } else {
                 None.into()
             },
@@ -1421,7 +1423,7 @@ fn build_components(page: WizardComponentsPage, look: &DialogKitLook) -> Dom {
         Dom::create_div()
             .with_css_props(dialog_kit::part(SCROLL_BOX_BASE, &look.scroll_box))
             .with_accessibility_info(AccessibilityInfo::named(
-                "Components",
+                AzString::tr("azul-wizard-components-label"),
                 AccessibilityRole::List
             ))
             .with_children(DomVec::from_vec(rows)),
@@ -1470,7 +1472,7 @@ impl WizardOptionsPage {
     pub fn create(options: WizardOptionVec) -> Self {
         Self {
             options,
-            intro: AzString::from_const_str("Select the additional tasks Setup should perform."),
+            intro: AzString::tr("azul-wizard-tasks-intro"),
             on_event: None.into(),
             theme: OptionUiTheme::None,
         }
@@ -1570,9 +1572,7 @@ impl WizardSummaryPage {
     pub const fn create(rows: StringPairVec) -> Self {
         Self {
             rows,
-            intro: AzString::from_const_str(
-                "Setup is ready to install. Review the settings, then click Install.",
-            ),
+            intro: crate::engine_words::key("azul-wizard-ready-intro"),
             theme: OptionUiTheme::None,
         }
     }
@@ -1631,7 +1631,7 @@ fn build_summary(page: WizardSummaryPage, look: &DialogKitLook) -> Dom {
             .with_css_props(dialog_kit::part(SCROLL_BOX_BASE, &look.scroll_box))
             .with_tab_index(TabIndex::Auto)
             .with_accessibility_info(AccessibilityInfo::named(
-                "Summary",
+                AzString::tr("azul-wizard-summary-label"),
                 AccessibilityRole::Document
             ))
             .with_children(DomVec::from_vec(entries)),
@@ -1679,11 +1679,11 @@ impl WizardProgressPage {
     #[must_use]
     pub fn create(percent: f32) -> Self {
         Self {
-            status: AzString::from_const_str("Installing..."),
+            status: AzString::tr("azul-wizard-installing"),
             current_item: AzString::from_const_str(""),
             log: StringVec::from_const_slice(&[]),
-            show_label: AzString::from_const_str("Show details"),
-            hide_label: AzString::from_const_str("Hide details"),
+            show_label: AzString::tr("azul-wizard-details-show"),
+            hide_label: AzString::tr("azul-wizard-details-hide"),
             on_event: None.into(),
             percent,
             theme: OptionUiTheme::None,
@@ -1870,7 +1870,7 @@ fn build_progress(page: WizardProgressPage, look: &DialogKitLook) -> Dom {
                 .with_css_props(dialog_kit::part(SCROLL_BOX_BASE, &look.scroll_box))
                 .with_tab_index(TabIndex::Auto)
                 .with_accessibility_info(AccessibilityInfo::named(
-                    "Details",
+                    AzString::tr("azul-wizard-details-label"),
                     AccessibilityRole::List,
                 ))
                 .with_children(DomVec::from_vec(lines)),
@@ -2040,7 +2040,7 @@ mod wizard_pages_tests {
         fn walk(node: &Dom, out: &mut Vec<String>) {
             if let NodeType::Text(s) = node.root.get_node_type() {
                 if !s.as_str().is_empty() {
-                    out.push(s.as_ref().as_str().to_string());
+                    out.push(crate::engine_words::in_english(s.as_ref()));
                 }
             }
             for c in node.children.as_ref() {
@@ -2065,7 +2065,7 @@ mod wizard_pages_tests {
         let nodes = styled.node_data.as_ref();
         let text = nodes
             .iter()
-            .position(|n| matches!(n.get_node_type(), NodeType::Text(s) if s.as_str() == label))
+            .position(|n| matches!(n.get_node_type(), NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == label))
             .unwrap_or_else(|| panic!("no text {label:?}"));
         let mut node = NodeId::new(text);
         loop {

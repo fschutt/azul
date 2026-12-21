@@ -383,6 +383,7 @@ extern "C" fn on_tooltip_enter(mut data: RefAny, mut info: CallbackInfo) -> Upda
     if text.as_str().trim().is_empty() {
         return Update::DoNothing;
     }
+    let text = crate::widgets::said_by(&info, text);
     match info.get_hit_node_rect() {
         // The anchor grown by the gap on both sides, so the gap holds whichever
         // side of the anchor the tooltip opens on.

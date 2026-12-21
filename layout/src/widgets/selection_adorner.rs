@@ -558,7 +558,7 @@ impl SelectionAdorner {
             items: AdornerItemVec::from_const_slice(&[]),
             guides: AdornerGuideVec::from_const_slice(&[]),
             on_event: None.into(),
-            accessibility_name: AzString::from_const_str("Canvas"),
+            accessibility_name: AzString::tr("azul-canvas-label"),
             editing: OptionUsize::None,
             marquee: OptionAdornerFrame::None,
             width,
@@ -2250,7 +2250,14 @@ pub(crate) fn build(adorner: SelectionAdorner, look: &SelectionAdornerLook) -> D
         children.push(piece(MARQUEE_CLASS, ADORNER_PIECE_BASE, &look.marquee, &m, scale, None));
     }
 
-    let value = alloc::format!("{} of {} objects selected", selected.len(), items.len());
+    let value = {
+        use crate::engine_words::{say, word_with, WordArg};
+        let count = |n: usize| WordArg::Number(i64::try_from(n).unwrap_or(i64::MAX));
+        say(&word_with(
+            "azul-canvas-selected",
+            &[("selected", count(selected.len())), ("total", count(items.len()))],
+        ))
+    };
     let state = RefAny::new(AdornerState {
         items,
         on_event,
@@ -2300,7 +2307,7 @@ pub(crate) fn build(adorner: SelectionAdorner, look: &SelectionAdornerLook) -> D
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::Diagram,
             accessibility_name: Some(accessibility_name).into(),
-            accessibility_value: Some(AzString::from(value)).into(),
+            accessibility_value: Some(value).into(),
             ..Default::default()
         })
         .with_callbacks(callbacks.into())
@@ -2616,9 +2623,9 @@ mod dom_tests {
         assert_eq!(dom.root.get_tab_index(), Some(TabIndex::Auto));
         let info = dom.root.get_accessibility_info().expect("a11y");
         assert_eq!(info.role, AccessibilityRole::Diagram);
-        assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str().to_string()), Some(String::from("Slide 3")));
+        assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english), Some(String::from("Slide 3")));
         assert_eq!(
-            info.accessibility_value.as_ref().map(|n| n.as_str().to_string()),
+            info.accessibility_value.as_ref().map(crate::engine_words::in_english),
             Some(String::from("1 of 2 objects selected"))
         );
         let events: Vec<EventFilter> = dom.root.get_callbacks().as_ref().iter().map(|c| c.event).collect();

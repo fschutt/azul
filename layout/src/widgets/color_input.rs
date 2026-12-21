@@ -192,7 +192,7 @@ impl Default for ColorInputStateWrapper {
     fn default() -> Self {
         Self {
             inner: ColorInputState::default(),
-            title: AzString::from_const_str("Pick color"),
+            title: AzString::tr("azul-action-pick-color"),
             on_value_change: None.into(),
         }
     }
@@ -437,7 +437,7 @@ pub(crate) fn build(input: ColorInput, look: &ColorInputLook) -> Dom {
                 .with_material(azul_core::window::WindowBackgroundMaterial::Transparent),
         ));
         transient
-            .set_attributes(vec![azul_core::dom::AttributeType::Title("Colour".into())].into());
+            .set_attributes(vec![azul_core::dom::AttributeType::Title(AzString::tr("azul-color-window"))].into());
         transient.add_callback(
             EventFilter::Component(ComponentEventFilter::Dismissed),
             data.clone(),
@@ -1150,8 +1150,8 @@ fn picker_panel(
         .with_css_props(look.slider_focus.clone().into())
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Slider,
-            accessibility_name: Some("Saturation and brightness".into()).into(),
-            accessibility_value: Some(AzString::from(sv_a11y_value(hsv))).into(),
+            accessibility_name: Some(AzString::tr("azul-color-plane")).into(),
+            accessibility_value: Some(sv_a11y_value(hsv)).into(),
             ..Default::default()
         })
         .with_callbacks(
@@ -1184,7 +1184,7 @@ fn picker_panel(
         .with_css_props(look.slider_focus.clone().into())
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Slider,
-            accessibility_name: Some("Hue".into()).into(),
+            accessibility_name: Some(AzString::tr("azul-color-hue")).into(),
             accessibility_value: Some(AzString::from(format!("{}°", hsv.h.round()))).into(),
             ..Default::default()
         })
@@ -1224,7 +1224,7 @@ fn picker_panel(
         .with_css_props(look.slider_focus.clone().into())
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Slider,
-            accessibility_name: Some("Opacity".into()).into(),
+            accessibility_name: Some(AzString::tr("azul-color-opacity")).into(),
             accessibility_value: Some(AzString::from(alpha_a11y_value(color.a))).into(),
             ..Default::default()
         })
@@ -1246,7 +1246,7 @@ fn picker_panel(
         .with_css(look.preview_css)
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Graphic,
-            accessibility_name: Some("Current colour".into()).into(),
+            accessibility_name: Some(AzString::tr("azul-color-current")).into(),
             accessibility_value: Some(AzString::from(hex.clone())).into(),
             ..Default::default()
         });
@@ -1257,7 +1257,7 @@ fn picker_panel(
     )));
     let mut hex_field = TextInput::create()
         .with_text(hex.into())
-        .with_accessibility_name("Hex colour")
+        .with_accessibility_name(AzString::tr("azul-color-hex"))
         .with_container_style(field_container_style(96, true))
         .with_on_focus_lost(data.clone(), {
             let cb: crate::widgets::text_input::TextInputOnFocusLostCallbackType = on_hex_committed;
@@ -1278,7 +1278,7 @@ fn picker_panel(
         .with_css(look.eyedropper_css)
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::PushButton,
-            accessibility_name: Some("Pick a colour from the screen".into()).into(),
+            accessibility_name: Some(AzString::tr("azul-color-from-screen")).into(),
             ..Default::default()
         })
         .with_callbacks(
@@ -1314,12 +1314,12 @@ fn picker_panel(
 
     // R / G / B.
     let channel =
-        |name: &str,
+        |name: &'static str,
          short: &str,
          value: u8,
          cb: crate::widgets::number_input::NumberInputOnValueChangeCallbackType| {
             let mut field = NumberInput::create(f32::from(value))
-                .with_accessibility_name(name)
+                .with_accessibility_name(AzString::tr(name))
                 .with_container_style(field_container_style(44, false))
                 .with_on_value_change(data.clone(), cb);
             let mut label = Label::create(short.into());
@@ -1334,10 +1334,10 @@ fn picker_panel(
         };
     let rgb_row = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px;")
-        .with_child(channel("Red", "R", color.r, on_red_changed))
-        .with_child(channel("Green", "G", color.g, on_green_changed))
-        .with_child(channel("Blue", "B", color.b, on_blue_changed))
-        .with_child(channel("Opacity", "A", color.a, on_alpha_changed));
+        .with_child(channel("azul-color-red", "R", color.r, on_red_changed))
+        .with_child(channel("azul-color-green", "G", color.g, on_green_changed))
+        .with_child(channel("azul-color-blue", "B", color.b, on_blue_changed))
+        .with_child(channel("azul-color-opacity", "A", color.a, on_alpha_changed));
 
     // The grip: a drag region (`-azul-app-region: drag`). In the popup the
     // engine runs the tear-off drag on it; in the torn-off palette, a drag
@@ -1351,7 +1351,7 @@ fn picker_panel(
         )
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Separator,
-            accessibility_name: Some("Drag to tear off".into()).into(),
+            accessibility_name: Some(AzString::tr("azul-color-tear-off")).into(),
             ..Default::default()
         })
         .with_child(Dom::create_div().with_css(look.grip_handle_css));
@@ -1362,7 +1362,7 @@ fn picker_panel(
         .with_css(look.panel_css)
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Dialog,
-            accessibility_name: Some("Colour picker".into()).into(),
+            accessibility_name: Some(AzString::tr("azul-color-label")).into(),
             ..Default::default()
         })
         .with_child(grip)
@@ -1377,12 +1377,16 @@ fn alpha_a11y_value(a: u8) -> String {
     format!("{}%", (f32::from(a) / 255.0 * 100.0).round())
 }
 
-fn sv_a11y_value(hsv: Hsv) -> String {
-    format!(
-        "saturation {}%, brightness {}%",
-        (hsv.s * 100.0).round(),
-        (hsv.v * 100.0).round()
-    )
+fn sv_a11y_value(hsv: Hsv) -> AzString {
+    use crate::engine_words::{say, word_with, WordArg};
+
+    say(&word_with(
+        "azul-color-plane-value",
+        &[
+            ("saturation", WordArg::Float((hsv.s * 100.0).round())),
+            ("brightness", WordArg::Float((hsv.v * 100.0).round())),
+        ],
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1460,7 +1464,7 @@ fn publish(
             ) {
                 info.set_css_property(plane, prop);
             }
-            info.set_accessibility_value(plane, sv_a11y_value(hsv).into());
+            info.set_accessibility_value(plane, sv_a11y_value(hsv));
             if let Some(marker) = info.get_last_child(plane) {
                 info.set_css_property(
                     marker,
@@ -1983,7 +1987,7 @@ mod autotest_generated {
     const SIDE: f32 = 14.0;
 
     /// The widget's default title, as promised by `ColorInputStateWrapper::default`.
-    const DEFAULT_TITLE: &str = "Pick color";
+    const DEFAULT_TITLE: &str = "azul-action-pick-color";
 
     /// The color a freshly-defaulted `ColorInputState` holds: **opaque white**, which is
     /// deliberately *not* `ColorU::default()` (that one is opaque black). A swatch that

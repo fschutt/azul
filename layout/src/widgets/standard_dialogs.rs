@@ -824,7 +824,7 @@ impl AboutDialog {
             version,
             description: AzString::from_const_str(""),
             copyright: AzString::from_const_str(""),
-            credits_label: AzString::from_const_str("Credits"),
+            credits_label: AzString::tr("azul-about-credits"),
             close_label: AzString::from_const_str("OK"),
             credits: StringPairVec::from_const_slice(&[]),
             on_event: None.into(),
@@ -975,7 +975,10 @@ fn build_about(a: AboutDialog, look: &DialogKitLook) -> Dom {
         look,
     )];
     let a11y = AccessibilityInfo::named(
-        AzString::from(alloc::format!("About {}", a.name.as_str())),
+        crate::engine_words::say(&crate::engine_words::word_with(
+            "azul-about-of",
+            &[("name", crate::engine_words::WordArg::Text(a.name.as_str()))],
+        )),
         AccessibilityRole::Grouping,
     );
     body(ABOUT_CLASS, a11y, content, buttons, look)
@@ -1120,7 +1123,7 @@ impl ProgressDialog {
             title,
             text: AzString::from_const_str(""),
             detail: AzString::from_const_str(""),
-            cancel_label: AzString::from_const_str("Cancel"),
+            cancel_label: AzString::tr("azul-action-cancel"),
             on_event: None.into(),
             percent,
             theme: OptionUiTheme::None,
@@ -1311,14 +1314,14 @@ impl LoginDialog {
         Self {
             title,
             message: AzString::from_const_str(""),
-            user_label: AzString::from_const_str("User name"),
-            password_label: AzString::from_const_str("Password"),
+            user_label: AzString::tr("azul-sign-in-user"),
+            password_label: AzString::tr("azul-sign-in-password"),
             user: AzString::from_const_str(""),
             password: AzString::from_const_str(""),
             remember_label: AzString::from_const_str(""),
             error: AzString::from_const_str(""),
-            submit_label: AzString::from_const_str("Sign in"),
-            cancel_label: AzString::from_const_str("Cancel"),
+            submit_label: AzString::tr("azul-sign-in-submit"),
+            cancel_label: AzString::tr("azul-action-cancel"),
             on_event: None.into(),
             theme: OptionUiTheme::None,
             remember: false,
@@ -1555,15 +1558,15 @@ impl FindReplaceDialog {
             find,
             replace: AzString::from_const_str(""),
             status: AzString::from_const_str(""),
-            find_label: AzString::from_const_str("Find what:"),
-            replace_label: AzString::from_const_str("Replace with:"),
-            match_case_label: AzString::from_const_str("Match case"),
-            whole_word_label: AzString::from_const_str("Whole word"),
-            find_next_label: AzString::from_const_str("Find next"),
-            find_previous_label: AzString::from_const_str("Find previous"),
-            replace_button_label: AzString::from_const_str("Replace"),
-            replace_all_label: AzString::from_const_str("Replace all"),
-            close_label: AzString::from_const_str("Close"),
+            find_label: AzString::tr("azul-find-what"),
+            replace_label: AzString::tr("azul-find-replace-with"),
+            match_case_label: AzString::tr("azul-find-match-case"),
+            whole_word_label: AzString::tr("azul-find-whole-word"),
+            find_next_label: AzString::tr("azul-find-next"),
+            find_previous_label: AzString::tr("azul-find-previous"),
+            replace_button_label: AzString::tr("azul-find-replace"),
+            replace_all_label: AzString::tr("azul-find-replace-all"),
+            close_label: AzString::tr("azul-action-close"),
             on_event: None.into(),
             theme: OptionUiTheme::None,
             show_replace: false,
@@ -1719,11 +1722,11 @@ fn build_find_replace(f: FindReplaceDialog, look: &DialogKitLook) -> Dom {
         look,
     ));
     let name = if f.show_replace {
-        "Find and replace"
+        "azul-find-and-replace-label"
     } else {
-        "Find"
+        "azul-find-label"
     };
-    let a11y = AccessibilityInfo::named(name, AccessibilityRole::Grouping);
+    let a11y = AccessibilityInfo::named(AzString::tr(name), AccessibilityRole::Grouping);
     body(FIND_REPLACE_CLASS, a11y, content, buttons, look)
 }
 
@@ -1759,7 +1762,7 @@ mod standard_dialog_tests {
         tc::nodes(node)
             .into_iter()
             .filter_map(|(_, n)| match n.root.get_node_type() {
-                NodeType::Text(s) if !s.as_str().is_empty() => Some(s.as_str().to_string()),
+                NodeType::Text(s) if !s.as_str().is_empty() => Some(crate::engine_words::in_english(s.as_ref())),
                 _ => None,
             })
             .collect()
@@ -1829,7 +1832,7 @@ mod standard_dialog_tests {
                     let why = button
                         .root
                         .get_accessibility_info()
-                        .and_then(|a| a.description.as_ref().map(|d| d.as_str().to_string()))
+                        .and_then(|a| a.description.as_ref().map(crate::engine_words::in_english))
                         .unwrap_or_default();
                     assert!(!why.is_empty(), "{} {what}: says why", theme.name());
                 }
@@ -1855,7 +1858,7 @@ mod standard_dialog_tests {
         let nodes = styled.node_data.as_ref();
         let text = nodes
             .iter()
-            .position(|n| matches!(n.get_node_type(), NodeType::Text(s) if s.as_str() == label))
+            .position(|n| matches!(n.get_node_type(), NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == label))
             .unwrap_or_else(|| panic!("no text {label:?}"));
         let mut node = Some(NodeId::new(text));
         while let Some(n) = node {
@@ -1903,7 +1906,7 @@ mod standard_dialog_tests {
             let info = dom.root.get_accessibility_info().expect("a role");
             assert_eq!(info.role, AccessibilityRole::Alert);
             assert_eq!(
-                info.accessibility_name.as_ref().map(|s| s.as_str()),
+                info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
                 Some("Save changes to Report.docx?")
             );
             let glyph =
@@ -1983,7 +1986,7 @@ mod standard_dialog_tests {
     fn description_of(node: &Dom) -> Option<String> {
         node.root
             .get_accessibility_info()
-            .and_then(|a| a.description.as_ref().map(|d| d.as_str().to_string()))
+            .and_then(|a| a.description.as_ref().map(crate::engine_words::in_english))
     }
 
     #[test]
@@ -2025,7 +2028,7 @@ mod standard_dialog_tests {
                     let name = a
                         .accessibility_name
                         .as_ref()
-                        .map(|n| n.as_str().to_string())
+                        .map(crate::engine_words::in_english)
                         .unwrap_or_default();
                     (a.role, name)
                 })

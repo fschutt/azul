@@ -302,12 +302,12 @@ fn the_x_labels_of_a_time_chart_are_clock_times() {
 #[test]
 fn the_tooltip_of_a_time_chart_writes_the_whole_time_before_the_value() {
     with_state(cpu_over_ten_minutes(), |st| {
-        assert_eq!(st.tooltip_text(0, 3), "CPU, 2026-12-09 14:35: 40");
-        assert_eq!(st.tooltip_text(0, 0), "CPU, 2026-12-09 14:32: 10");
+        assert_eq!(st.tooltip_text(0, 3, "Other"), "CPU, 2026-12-09 14:35: 40");
+        assert_eq!(st.tooltip_text(0, 0, "Other"), "CPU, 2026-12-09 14:32: 10");
     });
     let plain = cpu_over_ten_minutes().with_x_time(false);
     with_state(plain, |st| {
-        assert_eq!(st.tooltip_text(0, 3), "CPU, 1,796,826,900: 40", "without x_time the number as it was");
+        assert_eq!(st.tooltip_text(0, 3, "Other"), "CPU, 1,796,826,900: 40", "without x_time the number as it was");
     });
 }
 
@@ -327,7 +327,7 @@ fn a_chart_with_categories_has_no_time_axis_whatever_x_time_says() {
         .with_added_series(series("CPU", &[1.0, 2.0, 3.0, 4.0]));
     let g = chart_geometry(&chart);
     assert!(g.time_ticks.is_none());
-    with_state(chart, |st| assert_eq!(st.tooltip_text(0, 2), "CPU, Mar: 3"));
+    with_state(chart, |st| assert_eq!(st.tooltip_text(0, 2, "Other"), "CPU, Mar: 3"));
 }
 
 #[test]
@@ -375,7 +375,7 @@ fn the_summary_and_the_table_of_a_time_chart_write_times() {
         summary.as_str()
     );
     let (head, rows) = table_rows(&chart.with_show_table(true));
-    assert_eq!(head, vec!["Series", "x", "y"]);
+    assert_eq!(head.iter().map(crate::engine_words::in_english).collect::<Vec<_>>(), vec!["Series", "x", "y"]);
     assert_eq!(rows[0], vec!["CPU", "2026-12-09 14:32", "10"]);
     assert_eq!(rows.len(), 10);
 }

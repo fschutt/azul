@@ -611,20 +611,20 @@ impl ShellSettingsDialog {
             category_icons: StringVec::from_const_slice(&[]),
             settings: ShellSettingVec::from_const_slice(&[]),
             search: AzString::from_const_str(""),
-            restore_label: AzString::from_const_str("Restore defaults"),
+            restore_label: AzString::tr("azul-settings-restore"),
             ok_label: AzString::from_const_str("OK"),
-            cancel_label: AzString::from_const_str("Cancel"),
-            apply_label: AzString::from_const_str("Apply"),
-            restart_label: AzString::from_const_str("Requires restart"),
-            restart_notice: AzString::from_const_str("Restart to apply some changes."),
-            empty_label: AzString::from_const_str("No settings match the search."),
-            search_placeholder: AzString::from_const_str("Search settings"),
-            browse_label: AzString::from_const_str("Browse..."),
-            browse_title: AzString::from_const_str("Choose a folder"),
-            color_title: AzString::from_const_str("Pick color"),
-            no_shortcut_label: AzString::from_const_str("None"),
-            shortcut_prompt: AzString::from_const_str("Press a shortcut..."),
-            modified_label: AzString::from_const_str("Modified"),
+            cancel_label: AzString::tr("azul-action-cancel"),
+            apply_label: AzString::tr("azul-action-apply"),
+            restart_label: AzString::tr("azul-settings-restart"),
+            restart_notice: AzString::tr("azul-settings-restart-notice"),
+            empty_label: AzString::tr("azul-settings-none"),
+            search_placeholder: AzString::tr("azul-action-search-settings"),
+            browse_label: AzString::tr("azul-action-browse"),
+            browse_title: AzString::tr("azul-action-choose-folder"),
+            color_title: AzString::tr("azul-action-pick-color"),
+            no_shortcut_label: AzString::tr("azul-state-none"),
+            shortcut_prompt: AzString::tr("azul-action-press-shortcut"),
+            modified_label: AzString::tr("azul-settings-modified"),
             apply_held_reason: AzString::from_const_str(APPLY_HELD_REASON),
             on_event: None.into(),
             active_category: 0,
@@ -1907,7 +1907,7 @@ mod settings_dialog_build_tests {
         tc::nodes(node)
             .into_iter()
             .filter_map(|(_, n)| match n.root.get_node_type() {
-                NodeType::Text(s) if !s.as_str().is_empty() => Some(s.as_str().to_string()),
+                NodeType::Text(s) if !s.as_str().is_empty() => Some(crate::engine_words::in_english(s.as_ref())),
                 _ => None,
             })
             .collect()
@@ -1920,7 +1920,7 @@ mod settings_dialog_build_tests {
                 s.root.get_accessibility_info().and_then(|i| {
                     i.accessibility_name
                         .as_ref()
-                        .map(|n| n.as_str().to_string())
+                        .map(crate::engine_words::in_english)
                 })
             })
             .collect()
@@ -1939,7 +1939,7 @@ mod settings_dialog_build_tests {
         let nodes = styled.node_data.as_ref();
         let text = nodes
             .iter()
-            .position(|n| matches!(n.get_node_type(), NodeType::Text(s) if s.as_str() == label))
+            .position(|n| matches!(n.get_node_type(), NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == label))
             .unwrap_or_else(|| panic!("no text {label:?}"));
         let mut node = NodeId::new(text);
         loop {
@@ -2166,7 +2166,7 @@ mod settings_dialog_build_tests {
             .iter()
             .position(|n| {
                 n.get_accessibility_info().is_some_and(|i| {
-                    i.accessibility_name.as_ref().map(|s| s.as_str())
+                    i.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref()
                         == Some("Reopen the last documents")
                 }) && n
                     .get_callbacks()

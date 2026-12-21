@@ -256,9 +256,9 @@ fn the_lanes_are_one_tab_stop_named_by_the_timeline_and_valued_by_the_playhead()
     assert_eq!(stops.len(), 1);
     let info = stops[0].1.root.get_accessibility_info().expect("a role");
     assert_eq!(info.role, AccessibilityRole::Slider);
-    assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str()), Some("Timeline"));
+    assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(), Some("Timeline"));
     assert_eq!(
-        info.accessibility_value.as_ref().map(|n| n.as_str()),
+        info.accessibility_value.as_ref().map(crate::engine_words::in_english).as_deref(),
         Some("00:00:02:10")
     );
 }
@@ -371,7 +371,7 @@ fn a_selected_clip_carries_its_class_and_state_and_every_clip_is_named() {
         let name = c
             .root
             .get_accessibility_info()
-            .and_then(|i| i.accessibility_name.as_ref().map(|n| n.as_str().to_string()))
+            .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english))
             .unwrap_or_default();
         assert!(!name.is_empty(), "a clip is named");
     }
@@ -379,7 +379,7 @@ fn a_selected_clip_carries_its_class_and_state_and_every_clip_is_named() {
     for c in &clips {
         for (_, n) in theme_checks::nodes(c) {
             if let azul_core::dom::NodeType::Text(s) = n.root.get_node_type() {
-                texts.push(s.as_ref().as_str().to_string());
+                texts.push(crate::engine_words::in_english(s.as_ref()));
             }
         }
     }

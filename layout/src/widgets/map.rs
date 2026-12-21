@@ -834,7 +834,7 @@ impl MapWidget {
             // The widget as a whole; the tile grid inside it is the part a
             // screen reader describes (see map_widget_render).
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo::named(
-                "Map",
+                AzString::tr("azul-map-label"),
                 azul_core::a11y::AccessibilityRole::Grouping,
             ))
             .with_dataset(OptionRefAny::Some(dataset.clone()))
@@ -4359,7 +4359,7 @@ extern "C" fn map_widget_render(data: RefAny, info: VirtualViewCallbackInfo) -> 
         .with_css(grid_css.as_str())
         .with_accessibility_info(
             azul_core::a11y::AccessibilityInfo::named(
-                "Map",
+                AzString::tr("azul-map-label"),
                 azul_core::a11y::AccessibilityRole::Graphic,
             )
             .with_value(map_viewport_description(&viewport)),
@@ -4388,7 +4388,7 @@ extern "C" fn map_widget_render(data: RefAny, info: VirtualViewCallbackInfo) -> 
             .as_str(),
         )
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo::named(
-            "Map",
+            AzString::tr("azul-map-label"),
             azul_core::a11y::AccessibilityRole::Grouping,
         ));
     {

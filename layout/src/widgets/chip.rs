@@ -639,7 +639,10 @@ pub(crate) fn build(chip: Chip, look: &ChipLook) -> Dom {
 
         // The remove button's name is built from the label before the label
         // text moves into its `<p>`: the cross is a glyph, not a name.
-        let remove_name = AzString::from(alloc::format!("Remove {}", chip.label.as_str()));
+        let remove_name = crate::engine_words::say(&crate::engine_words::word_with(
+            "azul-action-remove-of",
+            &[("name", crate::engine_words::WordArg::Text(chip.label.as_str()))],
+        ));
 
         // The label: its base first, then the theme's skin.
         let mut label_style = crate::widgets::themes::decl::on_base(CHIP_LABEL_STYLE, &look.label);
@@ -3174,7 +3177,7 @@ mod autotest_generated {
             .expect("the remove button declares accessibility");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::PushButton);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|s| s.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("Remove Rust")
         );
     }
@@ -3425,7 +3428,7 @@ mod theme_tests {
         assert!(
             x.root
                 .get_accessibility_info()
-                .and_then(|a| a.accessibility_name.as_ref().map(|n| n.as_str().to_string()))
+                .and_then(|a| a.accessibility_name.as_ref().map(crate::engine_words::in_english))
                 .is_some_and(|n| n == "Remove tag"),
             "named after the chip it removes"
         );

@@ -10,7 +10,6 @@ use azul_core::{
     dom::{Dom, DomId, NodeId},
     geom::LogicalSize,
     resources::RendererResources,
-    styled_dom::StyledDom,
 };
 use azul_layout::{
     callbacks::ExternalSystemCallbacks, widgets::date_picker::DatePicker, window::LayoutWindow,
@@ -46,15 +45,15 @@ fn laid_out(pane: f32) -> LayoutWindow {
     window_state.size.dimensions = LogicalSize::new(640.0, 480.0);
     lw.current_window_state = window_state.clone();
 
-    let mut dom = Dom::create_body().with_child(
+    let dom = Dom::create_body().with_css("margin: 0;").with_child(
         Dom::create_div()
             .with_css(&format!(
                 "display: flex; flex-direction: column; width: {pane}px;"
             ))
             .with_child(DatePicker::create(2026, 10, 3).with_inline(true).dom()),
     );
-    let (css, _) = azul_css::parser2::new_from_str("body { margin: 0; }");
-    let styled = StyledDom::create(&mut dom, css);
+    // through the window: it says the widget's words ("Next", "Mo") in place of their keys
+    let styled = lw.style_user_dom_for(dom, &window_state);
     let mut dbg = None;
     lw.layout_and_generate_display_list(
         styled,

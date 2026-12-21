@@ -62,7 +62,7 @@ impl PimShell {
             list,
             reading,
             todo_bar: OptionDom::None,
-            list_label: AzString::from_const_str("List"),
+            list_label: crate::engine_words::key("azul-shell-list"),
             navigation_ratio: 0.2,
             list_ratio: 0.4,
         }
@@ -144,7 +144,7 @@ impl PimShell {
         .with_pane(
             ShellPane::create(AzString::from_const_str(NAVIGATION_ID), navigation)
                 .with_kind(ShellPaneKind::Navigation)
-                .with_label(AzString::from_const_str("Navigation"))
+                .with_label(AzString::tr("azul-shell-navigation"))
                 .with_ratio(navigation_ratio),
         )
         .with_pane(
@@ -155,7 +155,7 @@ impl PimShell {
         .with_pane(
             ShellPane::create(AzString::from_const_str(READING_ID), reading)
                 .with_kind(ShellPaneKind::Main)
-                .with_label(AzString::from_const_str("Reading pane")),
+                .with_label(AzString::tr("azul-shell-reading-pane")),
         )
     }
 
@@ -232,7 +232,7 @@ mod pim_shell_tests {
         assert_eq!(
             list.root
                 .get_accessibility_info()
-                .and_then(|i| i.accessibility_name.as_ref().map(|s| s.as_str().to_string())),
+                .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english)),
             Some("Message list".to_string())
         );
         let cycle = full().cycle_ids();

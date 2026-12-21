@@ -79,7 +79,7 @@ impl UtilityShell {
             title_row: OptionDom::None,
             modes: OptionDom::None,
             content,
-            label: AzString::from_const_str("Content"),
+            label: crate::engine_words::key("azul-shell-content"),
             min_width: 0.0,
             min_height: 0.0,
             theme: OptionUiTheme::None,

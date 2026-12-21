@@ -1435,7 +1435,7 @@ fn a_tool_button_says_its_state_to_a_screen_reader_in_the_zone_too() {
     assert!(states(buttons[3]).contains(&AccessibilityState::Unavailable));
     assert!(click_event(buttons[3]).is_none(), "a disabled tool reports nothing");
     let zone = first(&dom, SIDEBAR_TOOLS_CLASS).expect("the zone");
-    assert_eq!(name_of(zone), "Tools");
+    assert_eq!(name_of(zone), "azul-sidebar-tools", "a word of the engine: \"Tools\"");
 }
 
 #[test]

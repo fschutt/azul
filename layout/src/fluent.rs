@@ -981,6 +981,13 @@ impl FluentLocalizerHandle {
     /// The translated string, or the message ID if not found.
     #[must_use]
     pub fn translate(&self, locale: AzString, message_id: AzString, args: FmtArgVec) -> AzString {
+        // A text the engine's widgets put together from words of theirs: each word is a message of its own.
+        let composed = crate::engine_words::compose(message_id.as_str(), |key, args| {
+            Some(translate_or_engine_word(self, locale.as_str(), key, fmt_args_of(args)).as_str().to_string())
+        });
+        if let Some(said) = composed {
+            return AzString::from(said);
+        }
         // A POSIX or Java spelling (`de_DE`) is the BCP 47 one (`de-DE`) for the lookup.
         let spelled_with_hyphens;
         let locale = if locale.as_str().contains('_') {
@@ -1375,6 +1382,27 @@ pub(crate) fn translate_or_engine_word(
         }
     }
     said
+}
+
+/// The arguments of a word of the engine as the arguments of a message: [`word_args_of`] the other way.
+fn fmt_args_of(args: &[(&str, crate::engine_words::WordArg<'_>)]) -> FmtArgVec {
+    use crate::{
+        engine_words::WordArg,
+        fmt::{FmtArg, FmtValue},
+    };
+
+    let args: std::vec::Vec<FmtArg> = args
+        .iter()
+        .map(|(name, value)| FmtArg {
+            key: AzString::from(*name),
+            value: match value {
+                WordArg::Text(text) => FmtValue::Str(AzString::from(*text)),
+                WordArg::Number(number) => FmtValue::Slong(*number),
+                WordArg::Float(fraction) => FmtValue::Float(*fraction),
+            },
+        })
+        .collect();
+    FmtArgVec::from_vec(args)
 }
 
 /// The arguments of a message as the engine's words fill them (`crate::engine_words::engine_text`): the texts and the numbers.

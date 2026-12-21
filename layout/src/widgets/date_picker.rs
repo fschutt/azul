@@ -83,6 +83,7 @@ use azul_css::{
     AzString, OptionString,
 };
 
+use crate::engine_words::{say, word, word_with, WordArg};
 use crate::{
     callbacks::{Callback, CallbackInfo},
     widgets::themes::system_palette as sys,
@@ -152,14 +153,15 @@ const DAY_CELL_KEY: &str = "__azul-native-date-picker-day";
 pub(crate) const PREV_ARROW: AzString = AzString::from_const_str("\u{2039}"); // ‹
 pub(crate) const NEXT_ARROW: AzString = AzString::from_const_str("\u{203A}"); // ›
 
-const WEEKDAY_NAMES: [AzString; 7] = [
-    AzString::from_const_str("Su"),
-    AzString::from_const_str("Mo"),
-    AzString::from_const_str("Tu"),
-    AzString::from_const_str("We"),
-    AzString::from_const_str("Th"),
-    AzString::from_const_str("Fr"),
-    AzString::from_const_str("Sa"),
+/// The keys of the short weekday names over the day grid, Sunday first (`crate::engine_words`).
+const WEEKDAY_NAMES: [&str; 7] = [
+    "azul-date-weekday-short-0",
+    "azul-date-weekday-short-1",
+    "azul-date-weekday-short-2",
+    "azul-date-weekday-short-3",
+    "azul-date-weekday-short-4",
+    "azul-date-weekday-short-5",
+    "azul-date-weekday-short-6",
 ];
 
 /// Callback type invoked when the selected day or displayed month/year changes.
@@ -455,21 +457,21 @@ pub(crate) fn weekday(year: u32, month: u32, day: u32) -> u32 {
     (((w % 7) + 7) % 7) as u32
 }
 
-/// English month name for a 1-based month index.
-pub(crate) const fn month_name(month: u32) -> &'static str {
+/// The key of a month's name in the engine's words (`crate::engine_words`), for a 1-based month index; empty for none.
+const fn month_key(month: u32) -> &'static str {
     const NAMES: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
+        "azul-date-month-1",
+        "azul-date-month-2",
+        "azul-date-month-3",
+        "azul-date-month-4",
+        "azul-date-month-5",
+        "azul-date-month-6",
+        "azul-date-month-7",
+        "azul-date-month-8",
+        "azul-date-month-9",
+        "azul-date-month-10",
+        "azul-date-month-11",
+        "azul-date-month-12",
     ];
     let idx = month.saturating_sub(1) as usize;
     if idx < 12 {
@@ -479,16 +481,22 @@ pub(crate) const fn month_name(month: u32) -> &'static str {
     }
 }
 
-/// English weekday name for `weekday()`'s `0 = Sunday .. 6 = Saturday`.
-const fn weekday_name(weekday: u32) -> &'static str {
+/// A month's name in English; empty for none.
+#[cfg(test)]
+fn month_name(month: u32) -> &'static str {
+    crate::engine_words::engine_word(month_key(month), "en").unwrap_or("")
+}
+
+/// The key of a weekday's name in the engine's words, for `weekday()`'s `0 = Sunday .. 6 = Saturday`; empty for none.
+const fn weekday_key(weekday: u32) -> &'static str {
     const NAMES: [&str; 7] = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
+        "azul-date-weekday-0",
+        "azul-date-weekday-1",
+        "azul-date-weekday-2",
+        "azul-date-weekday-3",
+        "azul-date-weekday-4",
+        "azul-date-weekday-5",
+        "azul-date-weekday-6",
     ];
     let idx = weekday as usize;
     if idx < 7 {
@@ -502,13 +510,28 @@ const fn weekday_name(weekday: u32) -> &'static str {
 /// ("Tuesday, 23 June 2026"), because the grid is ONE Tab stop and the arrow
 /// keys move within it, so a bare "23" would not say where focus landed.
 pub(crate) fn day_accessibility_name(year: u32, month: u32, day: u32) -> AzString {
-    AzString::from(format!(
-        "{}, {} {} {}",
-        weekday_name(weekday(year, month, day)),
-        day,
-        month_name(month),
-        year
+    say(&format!(
+        "{}, {} {} {year}",
+        word(weekday_key(weekday(year, month, day))),
+        day_word(day),
+        word(month_key(month)),
     ))
+}
+
+/// The month and the year over a calendar ("June 2026"), as the window's language writes them.
+pub(crate) fn month_label(year: u32, month: u32) -> AzString {
+    say(&format!("{} {year}", word(month_key(month))))
+}
+
+/// A day of the month in a date, as a part of a composed text: "23", in German "23.".
+fn day_word(day: u32) -> String {
+    word_with("azul-date-day", &[("day", WordArg::Number(i64::from(day)))])
+}
+
+/// A date with a short month ("4 Mar 2026"), as a part of a composed text.
+pub(crate) fn short_date_words(year: u32, month: u32, day: u32) -> String {
+    let index = month.saturating_sub(1) as usize;
+    format!("{} {} {year}", day_word(day), word(MONTH_ABBREVIATIONS.get(index).copied().unwrap_or("")))
 }
 
 // ---------------------------------------------------------------------------
@@ -628,9 +651,20 @@ pub(crate) fn format_value(state: &DatePickerState, mode: DatePickerMode) -> Str
     }
 }
 
-/// Short English month names for the month grid.
+/// The keys of the short month names of the month grid.
 const MONTH_ABBREVIATIONS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    "azul-date-month-short-1",
+    "azul-date-month-short-2",
+    "azul-date-month-short-3",
+    "azul-date-month-short-4",
+    "azul-date-month-short-5",
+    "azul-date-month-short-6",
+    "azul-date-month-short-7",
+    "azul-date-month-short-8",
+    "azul-date-month-short-9",
+    "azul-date-month-short-10",
+    "azul-date-month-short-11",
+    "azul-date-month-short-12",
 ];
 
 // ---- colours ----
@@ -1584,7 +1618,7 @@ fn build_header(year: u32, month: u32, shared: RefAny) -> Dom {
 /// The day grid's header: previous arrow / `Month YYYY` / next arrow,
 /// turning the MONTH.
 fn build_header_in(year: u32, month: u32, shared: RefAny, look: &DatePickerLook) -> Dom {
-    let label = AzString::from(format!("{} {}", month_name(month), year));
+    let label = month_label(year, month);
 
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(HEADER_CLASS))
@@ -1593,7 +1627,7 @@ fn build_header_in(year: u32, month: u32, shared: RefAny, look: &DatePickerLook)
             alloc::vec![
                 header_nav_button(
                     PREV_ARROW,
-                    "Previous month",
+                    "azul-date-previous-month",
                     on_prev_month as usize,
                     shared.clone(),
                     look
@@ -1603,7 +1637,7 @@ fn build_header_in(year: u32, month: u32, shared: RefAny, look: &DatePickerLook)
                     .with_css_props(CssPropertyWithConditionsVec::from_vec(
                         look.header_label.clone(),
                     )),
-                header_nav_button(NEXT_ARROW, "Next month", on_next_month as usize, shared, look),
+                header_nav_button(NEXT_ARROW, "azul-date-next-month", on_next_month as usize, shared, look),
             ]
             .into(),
         )
@@ -1627,7 +1661,7 @@ pub(crate) fn build_weekday_row_from(start: DatePickerWeekStart, look: &DatePick
         .skip(offset)
         .take(7)
         .map(|n| {
-            crate::widgets::widget_p_with_text(n.clone())
+            crate::widgets::widget_p_with_text(AzString::tr(n))
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(WEEKDAY_CELL_CLASS))
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(look.weekday.clone()))
         })
@@ -1820,7 +1854,7 @@ pub(crate) fn header_nav_button(
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::PushButton,
-            accessibility_name: Some(AzString::from_const_str(name)).into(),
+            accessibility_name: Some(AzString::tr(name)).into(),
             ..Default::default()
         })
 }
@@ -1835,7 +1869,7 @@ fn build_year_header(year: u32, shared: RefAny, look: &DatePickerLook) -> Dom {
             alloc::vec![
                 header_nav_button(
                     PREV_ARROW,
-                    "Previous year",
+                    "azul-date-previous-year",
                     on_prev_year as usize,
                     shared.clone(),
                     look
@@ -1845,7 +1879,7 @@ fn build_year_header(year: u32, shared: RefAny, look: &DatePickerLook) -> Dom {
                     .with_css_props(CssPropertyWithConditionsVec::from_vec(
                         look.header_label.clone(),
                     )),
-                header_nav_button(NEXT_ARROW, "Next year", on_next_year as usize, shared, look),
+                header_nav_button(NEXT_ARROW, "azul-date-next-year", on_next_year as usize, shared, look),
             ]
             .into(),
         )
@@ -1912,7 +1946,7 @@ fn build_month_cell(
         state: shared,
         faces,
     });
-    crate::widgets::widget_p_with_text(AzString::from(abbreviation))
+    crate::widgets::widget_p_with_text(AzString::tr(abbreviation))
         .with_ids_and_classes(IdOrClassVec::from_const_slice(DAY_CELL_CLASS))
         .with_css_props(style)
         .with_callbacks(
@@ -1938,11 +1972,7 @@ fn build_month_cell(
         )
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::PushButton,
-            accessibility_name: Some(AzString::from(alloc::format!(
-                "{} {year}",
-                month_name(month)
-            )))
-            .into(),
+            accessibility_name: Some(month_label(year, month)).into(),
             ..Default::default()
         })
 }
@@ -2923,7 +2953,10 @@ mod autotest_generated {
     fn text_of(dom: &Dom) -> Option<String> {
         match dom.root.get_node_type() {
             NodeType::P => match dom.children.as_ref() {
-                [only] => only.root.get_node_type().format(),
+                [only] => match only.root.get_node_type() {
+                    NodeType::Text(s) => Some(crate::engine_words::in_english(s.as_ref())),
+                    other => other.format(),
+                },
                 _ => None,
             },
             other => other.format(),
@@ -5619,7 +5652,7 @@ mod autotest_generated {
         dom.root
             .accessibility
             .as_ref()
-            .and_then(|info| info.accessibility_name.as_ref().map(|s| s.as_str().to_string()))
+            .and_then(|info| info.accessibility_name.as_ref().map(crate::engine_words::in_english))
     }
 
     /// Every day of the roving date grid is a button named by its FULL date.
@@ -6641,7 +6674,7 @@ mod inline_and_today_tests {
             let info = dom.root.get_accessibility_info().expect("a role");
             assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Grouping);
             assert_eq!(
-                info.accessibility_name.as_ref().map(|n| n.as_str()),
+                info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
                 Some("Calendar")
             );
             assert!(
@@ -6666,7 +6699,7 @@ mod inline_and_today_tests {
         let name = today[0]
             .root
             .get_accessibility_info()
-            .and_then(|i| i.accessibility_name.as_ref().map(|n| n.as_str().to_string()))
+            .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english))
             .unwrap_or_default();
         assert!(name.ends_with("today"), "{name}");
         let plain = theme_checks::nodes(&dom)

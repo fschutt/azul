@@ -644,7 +644,7 @@ mod dialog_kit_tests {
                 button
                     .root
                     .get_accessibility_info()
-                    .and_then(|a| a.description.as_ref().map(|d| d.as_str().to_string())),
+                    .and_then(|a| a.description.as_ref().map(crate::engine_words::in_english)),
                 Some(String::from(reason)),
                 "{theme:?}: described by its reason"
             );
@@ -696,7 +696,7 @@ mod dialog_kit_tests {
             button
                 .root
                 .get_accessibility_info()
-                .and_then(|a| a.description.as_ref().map(|d| d.as_str().to_string())),
+                .and_then(|a| a.description.as_ref().map(crate::engine_words::in_english)),
             Some(String::from(UNAVAILABLE_REASON))
         );
     }

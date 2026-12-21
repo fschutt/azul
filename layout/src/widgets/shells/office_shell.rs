@@ -396,7 +396,7 @@ impl OfficeShell {
             status_bar: OptionDom::None,
             on_pane_focus: None.into(),
             on_pane_resize: None.into(),
-            right_bar_label: AzString::from_const_str("To-Do bar"),
+            right_bar_label: AzString::tr("azul-todo-label"),
             theme: OptionUiTheme::None,
         }
     }
@@ -1200,7 +1200,7 @@ mod office_shell_tests {
         let info = nav.root.get_accessibility_info().expect("a11y");
         assert_eq!(info.role, AccessibilityRole::Pane);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|s| s.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("Navigation")
         );
         assert!(nav.root.get_tab_index().is_some(), "F6 needs a stop");

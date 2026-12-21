@@ -349,8 +349,8 @@ impl ToDoBar {
     pub fn create(year: u32, month: u32, day: u32) -> Self {
         Self {
             appointments: StringVec::from_const_slice(&[]),
-            appointments_empty: AzString::from_const_str("No upcoming appointments."),
-            task_placeholder: AzString::from_const_str("Type a new task"),
+            appointments_empty: AzString::tr("azul-todo-empty"),
+            task_placeholder: AzString::tr("azul-todo-new"),
             task_text: AzString::from_const_str(""),
             tasks: ToDoTaskVec::from_const_slice(&[]),
             accessibility_name: OptionString::None,
@@ -764,7 +764,7 @@ pub(crate) fn build(bar: ToDoBar, look: &ToDoBarLook) -> Dom {
     let mut picker = DatePicker::create(calendar.year, calendar.month, calendar.day)
         .with_inline(true)
         .with_week_start(week_start)
-        .with_accessibility_name("Calendar")
+        .with_accessibility_name(AzString::tr("azul-todo-calendar"))
         .with_on_change(shared.clone(), on_change);
     if let Some(t) = today.into_option() {
         picker = picker.with_today(t.year, t.month, t.day);
@@ -892,7 +892,7 @@ pub(crate) fn build(bar: ToDoBar, look: &ToDoBarLook) -> Dom {
             accessibility_name: Some(
                 accessibility_name
                     .into_option()
-                    .unwrap_or_else(|| AzString::from_const_str("To-Do bar")),
+                    .unwrap_or_else(|| AzString::tr("azul-todo-label")),
             )
             .into(),
             ..Default::default()
@@ -952,7 +952,7 @@ mod todo_bar_tests {
     /// Every text of the subtree, in document order.
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
-            out.push(s.as_ref().as_str().to_string());
+            out.push(crate::engine_words::in_english(s.as_ref()));
         }
         for c in node.children.as_ref() {
             texts(c, out);
@@ -1065,7 +1065,7 @@ mod todo_bar_tests {
         let info = dom.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Grouping);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|n| n.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("To-Do bar")
         );
         let named = bar(&log)
@@ -1076,7 +1076,7 @@ mod todo_bar_tests {
             named
                 .root
                 .get_accessibility_info()
-                .and_then(|i| i.accessibility_name.as_ref().map(|n| n.as_str().to_string())),
+                .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english)),
             Some("Aufgabenleiste".to_string())
         );
     }
@@ -1155,7 +1155,7 @@ mod todo_bar_tests {
     fn label_and_button<'a>(dom: &'a Dom, text: &str) -> Option<(&'a Dom, &'a Dom)> {
         for child in dom.children.as_ref() {
             let holds = child.children.as_ref().iter().any(|t| {
-                matches!(t.root.get_node_type(), NodeType::Text(s) if s.as_ref().as_str() == text)
+                matches!(t.root.get_node_type(), NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == text)
             });
             if holds {
                 return Some((child, dom));

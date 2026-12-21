@@ -291,7 +291,7 @@ impl ShellCommandPalette {
         Self {
             commands: ShellPaletteCommandVec::from_const_slice(&[]),
             query: AzString::from_const_str(""),
-            placeholder: AzString::from_const_str("Type a command"),
+            placeholder: AzString::tr("azul-palette-placeholder"),
             on_query: None.into(),
             on_run: None.into(),
             on_close: None.into(),
@@ -746,7 +746,7 @@ pub(crate) fn build(palette: ShellCommandPalette, look: &ShellLook) -> Dom {
     let mut field = TextInput::create_search()
         .with_text(query)
         .with_placeholder(placeholder)
-        .with_accessibility_name("Command")
+        .with_accessibility_name(AzString::tr("azul-palette-field"))
         .with_on_text_input(shared.clone(), on_text)
         .with_on_virtual_key_down(shared.clone(), on_key);
     if let Some(t) = inner {
@@ -768,7 +768,10 @@ pub(crate) fn build(palette: ShellCommandPalette, look: &ShellLook) -> Dom {
     let mut rows = rows;
     if hidden > 0 {
         rows.push(
-            text(AzString::from(alloc::format!("{hidden} more matches: type to narrow the list")))
+            text(crate::engine_words::say(&crate::engine_words::word_with(
+                "azul-palette-more",
+                &[("count", crate::engine_words::WordArg::Number(i64::try_from(hidden).unwrap_or(i64::MAX)))],
+            )))
                 .with_class(AzString::from_const_str(MORE_CLASS))
                 .with_css_props(part(LABEL_BASE, &look.palette_empty)),
         );
@@ -778,7 +781,7 @@ pub(crate) fn build(palette: ShellCommandPalette, look: &ShellLook) -> Dom {
             .with_class(AzString::from_const_str(LIST_CLASS))
             .with_css_props(part(SCROLL_COLUMN_BASE, &look.palette_list))
             .with_child(
-                text(AzString::from_const_str("No matching commands"))
+                text(AzString::tr("azul-palette-none"))
                     .with_class(AzString::from_const_str(EMPTY_CLASS))
                     .with_css_props(part(LABEL_BASE, &look.palette_empty)),
             )
@@ -786,14 +789,14 @@ pub(crate) fn build(palette: ShellCommandPalette, look: &ShellLook) -> Dom {
         Dom::create_div()
             .with_class(AzString::from_const_str(LIST_CLASS))
             .with_css_props(part(SCROLL_COLUMN_BASE, &look.palette_list))
-            .with_accessibility_info(AccessibilityInfo::named("Commands", AccessibilityRole::List))
+            .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-palette-list"), AccessibilityRole::List))
             .with_children(DomVec::from_vec(rows))
     };
 
     let panel = Dom::create_div()
         .with_class(AzString::from_const_str(PANEL_CLASS))
         .with_css_props(part(super::COLUMN_BASE, &look.palette_panel))
-        .with_accessibility_info(AccessibilityInfo::named("Command palette", AccessibilityRole::Dialog))
+        .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-palette-label"), AccessibilityRole::Dialog))
         .with_callbacks(
             alloc::vec![CoreCallbackData::create(
                 EventFilter::Hover(HoverEventFilter::Click),
@@ -897,7 +900,7 @@ mod command_palette_tests {
         let label = tc::find(rows[0], ROW_LABEL_CLASS).expect("label");
         assert!(matches!(
             label.children.as_ref()[0].root.get_node_type(),
-            NodeType::Text(s) if s.as_ref().as_str() == "Archive"
+            NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == "Archive"
         ));
         let none = command_palette()
             .with_query(AzString::from("zzz"))
@@ -920,7 +923,7 @@ mod command_palette_tests {
         let more = tc::find(&dom, MORE_CLASS).expect("the line about the rest");
         assert!(matches!(
             more.children.as_ref()[0].root.get_node_type(),
-            NodeType::Text(s) if s.as_ref().as_str() == "37 more matches: type to narrow the list"
+            NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == "37 more matches: type to narrow the list"
         ));
         // A query that leaves few matches shows all of them and no line.
         let narrow = ShellCommandPalette::create()
@@ -971,7 +974,7 @@ mod command_palette_tests {
         assert!(matches!(plain.root.get_node_type(), NodeType::P), "{:?}", plain.root.get_node_type());
         assert!(matches!(
             plain.children.as_ref()[0].root.get_node_type(),
-            NodeType::Text(s) if s.as_ref().as_str() == "Ctrl+N"
+            NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == "Ctrl+N"
         ));
         let keyed = shortcuts[1];
         let kinds: Vec<String> = keyed

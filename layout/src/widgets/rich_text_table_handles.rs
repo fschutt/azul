@@ -139,7 +139,7 @@ fn island(class: &str, id: String, name: &str, role: AccessibilityRole) -> Dom {
         .with_class(AzString::from(class))
         .with_attribute(AttributeType::ContentEditable(false))
         .with_accessibility_info(AccessibilityInfo {
-            accessibility_name: Some(AzString::from(name)).into(),
+            accessibility_name: Some(AzString::tr(name)).into(),
             role,
             ..AccessibilityInfo::default()
         })
@@ -178,7 +178,7 @@ pub(super) fn cell_handles(ctx: &RenderCtx<'_>, block: usize, table: &RichTable,
         let grip = island(
             TABLE_ROW_HANDLE_CLASS,
             format!("{host}-{block}-rowh-{row}"),
-            "Row",
+            "azul-editor-row",
             AccessibilityRole::Grip,
         )
         .with_css(
@@ -195,7 +195,7 @@ pub(super) fn cell_handles(ctx: &RenderCtx<'_>, block: usize, table: &RichTable,
         let strip = island(
             TABLE_COLUMN_BORDER_CLASS,
             format!("{host}-{block}-colb-{column}-{row}"),
-            "Resize column",
+            "azul-editor-column-resize",
             AccessibilityRole::Grip,
         )
         .with_css(&strip_css("right", "col-resize", "width: 10px;"));
@@ -205,7 +205,7 @@ pub(super) fn cell_handles(ctx: &RenderCtx<'_>, block: usize, table: &RichTable,
         let strip = island(
             TABLE_ROW_BORDER_CLASS,
             format!("{host}-{block}-rowb-{row}-{column}"),
-            "Resize row",
+            "azul-editor-row-resize",
             AccessibilityRole::Grip,
         )
         .with_css(&strip_css("bottom", "row-resize", "height: 10px;"));
@@ -217,7 +217,7 @@ pub(super) fn cell_handles(ctx: &RenderCtx<'_>, block: usize, table: &RichTable,
             block,
             HandleKind::AddColumn,
             columns - 1,
-            "Add column",
+            "azul-editor-column-add",
             TABLE_ADD_COLUMN_CLASS,
             "right: -26px; top: 50%; margin-top: -11px;", // 4 px right of the last column, inside ROOM_RIGHT_PX
             format!("{host}-{block}-addcol"),
@@ -229,7 +229,7 @@ pub(super) fn cell_handles(ctx: &RenderCtx<'_>, block: usize, table: &RichTable,
             block,
             HandleKind::AddRow,
             rows - 1,
-            "Add row",
+            "azul-editor-row-add",
             TABLE_ADD_ROW_CLASS,
             "left: 8px; bottom: -26px;", // 4 px under the last row, inside ROOM_BELOW_PX
             format!("{host}-{block}-addrow"),

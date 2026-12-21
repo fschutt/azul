@@ -1145,7 +1145,7 @@ impl Toast {
             // PushButton rather than the container's role.
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                 role: azul_core::a11y::AccessibilityRole::PushButton,
-                accessibility_name: Some(AzString::from_const_str("Close")).into(),
+                accessibility_name: Some(AzString::tr("azul-action-close")).into(),
                 ..Default::default()
             })
                 .with_callbacks(

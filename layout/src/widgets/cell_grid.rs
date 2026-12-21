@@ -845,7 +845,7 @@ impl CellGrid {
         Self {
             view: CellGridView::create(),
             id: AzString::from_const_str("cell-grid"),
-            accessibility_name: AzString::from_const_str("Grid"),
+            accessibility_name: AzString::tr("azul-cell-grid-label"),
             column_widths: CellGridSizeVec::from_const_slice(&[]),
             row_heights: CellGridSizeVec::from_const_slice(&[]),
             merges: CellGridRangeVec::from_const_slice(&[]),
@@ -5023,7 +5023,7 @@ mod cell_grid_tests {
         let dom = small().with_view(CellGridView::create().with_scroll(41, 0)).with_theme(UiTheme::Flat).dom();
         let info = dom.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Grid);
-        assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str()), Some("Sheet1"));
+        assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(), Some("Sheet1"));
         assert_eq!(dom.root.get_tab_index(), Some(azul_core::dom::TabIndex::Auto));
         // Row 0 of the children is the header row; row 1 the first data row
         // (sheet row 42, scrolled); its child 0 the row number, 1 the cell.
@@ -5046,12 +5046,12 @@ mod cell_grid_tests {
         // row number, child 2 column B.
         let cell = &dom.children.as_ref()[2].children.as_ref()[2];
         let info = cell.root.get_accessibility_info().expect("a cell role");
-        assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str()), Some("B2"));
-        assert_eq!(info.accessibility_value.as_ref().map(|v| v.as_str()), Some("11"));
+        assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(), Some("B2"));
+        assert_eq!(info.accessibility_value.as_ref().map(crate::engine_words::in_english).as_deref(), Some("11"));
         let empty = &dom.children.as_ref()[7].children.as_ref()[1];
         let info = empty.root.get_accessibility_info().expect("a cell role");
         assert_eq!(
-            info.accessibility_name.as_ref().map(|n| n.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("A7"),
             "an empty cell is named too"
         );
@@ -5081,7 +5081,7 @@ mod cell_grid_tests {
             .collect();
         assert_eq!(merged.len(), 1, "one cell over B2:C3");
         let info = merged[0].root.get_accessibility_info().expect("a cell role");
-        assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str()), Some("B2"));
+        assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(), Some("B2"));
         let mut seen = Vec::new();
         texts(merged[0], &mut seen);
         assert_eq!(seen, vec![String::from("11")], "B2's content");

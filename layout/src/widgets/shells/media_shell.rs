@@ -104,14 +104,14 @@ impl MediaShell {
             shell.add_pane(
                 ShellPane::create(AzString::from_const_str(SIDEBAR_ID), s)
                     .with_kind(ShellPaneKind::Navigation)
-                    .with_label(AzString::from_const_str("Library"))
+                    .with_label(AzString::tr("azul-shell-library"))
                     .with_ratio(sidebar_ratio),
             );
         }
         shell.add_pane(
             ShellPane::create(AzString::from_const_str(CONTENT_ID), content)
                 .with_kind(ShellPaneKind::Main)
-                .with_label(AzString::from_const_str("Content")),
+                .with_label(AzString::tr("azul-shell-content")),
         );
         shell
     }

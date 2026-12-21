@@ -355,7 +355,7 @@ fn present_one(dom: &mut Dom, anchor: TransientAnchor, skin: &DialogSkin) {
                 .with_tab_index(TabIndex::Auto)
                 .with_accessibility_info(AccessibilityInfo {
                     role: AccessibilityRole::PushButton,
-                    accessibility_name: Some(AzString::from_const_str("Close")).into(),
+                    accessibility_name: Some(AzString::tr("azul-action-close")).into(),
                     ..Default::default()
                 })
                 .with_callback(
@@ -376,11 +376,11 @@ fn present_one(dom: &mut Dom, anchor: TransientAnchor, skin: &DialogSkin) {
     if !has_own_dialog {
         card = card.with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Dialog,
-            accessibility_name: Some(AzString::from(if title.is_empty() {
-                String::from("Dialog")
+            accessibility_name: Some(if title.is_empty() {
+                AzString::tr("azul-dialog-label")
             } else {
-                title
-            }))
+                AzString::from(title)
+            })
             .into(),
             ..Default::default()
         });

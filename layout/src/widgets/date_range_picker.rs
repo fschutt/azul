@@ -168,7 +168,7 @@ pub enum DateRangePreset {
 }
 
 impl DateRangePreset {
-    /// The preset's name on its button.
+    /// The preset's name in English; its button says it in the window's language.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -182,6 +182,22 @@ impl DateRangePreset {
             Self::LastMonth => "Last month",
             Self::ThisYear => "This year",
             Self::LastYear => "Last year",
+        }
+    }
+
+    /// The key of the preset's name in the engine's words (`crate::engine_words`): [`Self::label`] in the window's language.
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Today => "azul-range-today",
+            Self::Yesterday => "azul-range-yesterday",
+            Self::Last7Days => "azul-range-last-7-days",
+            Self::Last30Days => "azul-range-last-30-days",
+            Self::ThisWeek => "azul-range-this-week",
+            Self::LastWeek => "azul-range-last-week",
+            Self::ThisMonth => "azul-range-this-month",
+            Self::LastMonth => "azul-range-last-month",
+            Self::ThisYear => "azul-range-this-year",
+            Self::LastYear => "azul-range-last-year",
         }
     }
 
@@ -626,28 +642,27 @@ pub(crate) fn shown_range(
     }
 }
 
-/// One day in words: "4 Mar 2026".
+/// One day in words, as a part of a composed text (`crate::engine_words::say`): "4 Mar 2026".
 fn day_text(d: DatePickerState) -> String {
-    let name = crate::widgets::date_picker::month_name(d.month);
-    format!("{} {} {}", d.day, name.get(..3).unwrap_or(name), d.year)
+    crate::widgets::date_picker::short_date_words(d.year, d.month, d.day)
 }
 
 /// The range in words: "4 Mar 2026 - 10 Mar 2026", one day alone as
 /// "4 Mar 2026".
 #[must_use]
-pub(crate) fn range_text(range: &DateRange) -> String {
-    if range.start == range.end {
+pub(crate) fn range_text(range: &DateRange) -> AzString {
+    crate::engine_words::say(&if range.start == range.end {
         day_text(range.start)
     } else {
         format!("{} \u{2013} {}", day_text(range.start), day_text(range.end))
-    }
+    })
 }
 
 /// The summary line under the calendar: the range shown, the first day alone while the last is still to be picked, and
 /// no words while no day is picked.
 #[must_use]
-pub(crate) fn summary_text(view: &DateRangePickerView, over: Option<DatePickerState>) -> String {
-    shown_range(view, over).map_or_else(String::new, |r| range_text(&r))
+pub(crate) fn summary_text(view: &DateRangePickerView, over: Option<DatePickerState>) -> AzString {
+    shown_range(view, over).map_or_else(|| AzString::from_const_str(""), |r| range_text(&r))
 }
 
 // ==== the look ====
@@ -864,11 +879,7 @@ impl DateRangePicker {
         let mut months: Vec<Dom> = Vec::with_capacity(1);
         {
             let (year, month) = (view.year, view.month);
-            let label = crate::widgets::widget_p_with_text(AzString::from(format!(
-                "{} {}",
-                crate::widgets::date_picker::month_name(month),
-                year
-            )))
+            let label = crate::widgets::widget_p_with_text(crate::widgets::date_picker::month_label(year, month))
             .with_ids_and_classes(IdOrClassVec::from_const_slice(HEADER_LABEL_CLASS))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(
                 look.header_label.clone(),
@@ -876,7 +887,7 @@ impl DateRangePicker {
             let header_kids = alloc::vec![
                 header_nav_button(
                     PREV_ARROW,
-                    "Previous month",
+                    "azul-date-previous-month",
                     on_range_prev as usize,
                     shared.clone(),
                     look
@@ -884,7 +895,7 @@ impl DateRangePicker {
                 label,
                 header_nav_button(
                     NEXT_ARROW,
-                    "Next month",
+                    "azul-date-next-month",
                     on_range_next as usize,
                     shared.clone(),
                     look
@@ -972,7 +983,7 @@ impl DateRangePicker {
             .with_children(months.into());
 
         // ---- the summary: the range in words, a live region ----
-        let summary = crate::widgets::widget_p_with_text(AzString::from(summary_text(&view, None)))
+        let summary = crate::widgets::widget_p_with_text(summary_text(&view, None))
             .with_ids_and_classes(decl::classes(&[DATE_RANGE_SUMMARY_CLASS]))
             .with_css_props(part_of(skins, |s| s.summary.clone()))
             .with_accessibility_info(AccessibilityInfo {
@@ -1008,7 +1019,7 @@ impl DateRangePicker {
                         preset: *preset,
                         shared: shared.clone(),
                     });
-                    crate::widgets::widget_p_with_text(AzString::from_const_str(preset.label()))
+                    crate::widgets::widget_p_with_text(AzString::tr(preset.key()))
                         .with_ids_and_classes(decl::classes(&[DATE_RANGE_PRESET_CLASS]))
                         .with_css_props(part_of(skins, |s| {
                             let mut v = alloc::vec![decl::simple(
@@ -1043,9 +1054,7 @@ impl DateRangePicker {
                         .with_tab_index(crate::widgets::roving::item_tab_index(position, preset_stop))
                         .with_accessibility_info(AccessibilityInfo {
                             role: AccessibilityRole::PushButton,
-                            accessibility_name: OptionString::Some(AzString::from_const_str(
-                                preset.label(),
-                            )),
+                            accessibility_name: OptionString::Some(AzString::tr(preset.key())),
                             ..Default::default()
                         })
                 })
@@ -1060,7 +1069,7 @@ impl DateRangePicker {
                     }))
                     .with_accessibility_info(AccessibilityInfo {
                         role: AccessibilityRole::List,
-                        accessibility_name: OptionString::Some(AzString::from_const_str("Presets")),
+                        accessibility_name: OptionString::Some(AzString::tr("azul-range-presets")),
                         ..Default::default()
                     })
                     .with_children(items.into()),
@@ -1085,7 +1094,7 @@ impl DateRangePicker {
             .with_accessibility_info(AccessibilityInfo {
                 role: AccessibilityRole::Grouping,
                 accessibility_name: name,
-                accessibility_value: OptionString::Some(AzString::from(summary_text(&view, None))),
+                accessibility_value: OptionString::Some(summary_text(&view, None)),
                 ..Default::default()
             })
             .with_children(row_kids.into())
@@ -1160,7 +1169,8 @@ fn repaint(
     }
     if let Some(summary) = info.get_next_sibling(months) {
         if let Some(text) = info.get_first_child(summary) {
-            info.change_node_text(text, AzString::from(summary_text(&shared.view, over)));
+            let words = crate::widgets::said_by(&info, summary_text(&shared.view, over));
+            info.change_node_text(text, words);
         }
     }
 }
@@ -1594,10 +1604,10 @@ mod range_tests {
     #[test]
     fn a_range_reads_as_its_two_days() {
         assert_eq!(
-            range_text(&DateRange::create(d(2026, 3, 4), d(2026, 3, 10))),
+            crate::engine_words::in_english(&range_text(&DateRange::create(d(2026, 3, 4), d(2026, 3, 10)))),
             "4 Mar 2026 \u{2013} 10 Mar 2026"
         );
-        assert_eq!(range_text(&DateRange::create(TODAY, TODAY)), "4 Mar 2026");
+        assert_eq!(crate::engine_words::in_english(&range_text(&DateRange::create(TODAY, TODAY))), "4 Mar 2026");
     }
 }
 
@@ -1715,7 +1725,7 @@ mod dom_tests {
         tc::nodes(dom)
             .into_iter()
             .filter_map(|(_, n)| match n.root.get_node_type() {
-                NodeType::Text(s) => Some(s.as_str().to_string()),
+                NodeType::Text(s) => Some(crate::engine_words::in_english(s.as_ref())),
                 _ => None,
             })
             .collect()
@@ -1732,7 +1742,7 @@ mod dom_tests {
         changes
             .iter()
             .filter_map(|c| match c {
-                CallbackChange::ChangeNodeText { text, .. } => Some(text.as_str().to_string()),
+                CallbackChange::ChangeNodeText { text, .. } => Some(crate::engine_words::in_english(text)),
                 _ => None,
             })
             .collect()
@@ -1954,13 +1964,13 @@ mod dom_tests {
         assert_eq!(
             info.accessibility_name
                 .as_ref()
-                .map(|n| n.as_str().to_string()),
+                .map(crate::engine_words::in_english),
             Some(String::from("Report period"))
         );
         assert_eq!(
             info.accessibility_value
                 .as_ref()
-                .map(|n| n.as_str().to_string()),
+                .map(crate::engine_words::in_english),
             Some(String::from("4 Mar 2026 \u{2013} 10 Mar 2026"))
         );
     }

@@ -2064,6 +2064,8 @@ pub(crate) struct FollowButton {
     /// The count of new lines once output came in below ("12,345 new lines"); empty on the round
     /// button, which is the arrow alone.
     pub label: String,
+    /// The label as the window says it (`crate::engine_words`), empty where `label` is.
+    pub words: AzString,
 }
 
 impl FollowButton {
@@ -2095,11 +2097,19 @@ pub(crate) fn follow_button(
     if ScrollPos::of(screen).following() {
         return None;
     }
-    let label = match screen.new_lines {
-        0 => String::new(),
-        1 => String::from("1 new line"),
-        n => alloc::format!("{} new lines", crate::widgets::data_table::grouped(n)),
+    let words = match screen.new_lines {
+        0 => AzString::from_const_str(""),
+        1 => AzString::tr("azul-terminal-new-line"),
+        n => crate::engine_words::say(&crate::engine_words::word_with(
+            "azul-terminal-new-lines",
+            &[("count", crate::engine_words::WordArg::Number(i64::from(n)))],
+        )),
     };
+    let label = crate::engine_words::in_english(&words);
+    // The button is as wide as the longer of the two languages: this place does not know which one the window speaks.
+    let longest = crate::engine_words::engine_text(words.as_str(), "de", &[])
+        .map_or(0, |german| german.chars().count())
+        .max(label.chars().count());
     let char_width = if char_width.is_finite() && char_width > 0.0 {
         char_width
     } else {
@@ -2110,13 +2120,14 @@ pub(crate) fn follow_button(
     } else {
         // The arrow and the gap before it count as two more characters. A little slack: the
         // face's advance was measured at another size.
-        2.0 * FOLLOW_PAD_PX + (label.chars().count() + 2) as f32 * char_width + 4.0
+        2.0 * FOLLOW_PAD_PX + (longest + 2) as f32 * char_width + 4.0
     };
     let x = text_width - FOLLOW_MARGIN_PX - width;
     let y = height - FOLLOW_MARGIN_PX - FOLLOW_SIZE_PX;
     (x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0).then_some(FollowButton {
         rect: (x, y, width, FOLLOW_SIZE_PX),
         label,
+        words,
     })
 }
 
@@ -2692,7 +2703,7 @@ fn follow_node(button: &FollowButton, palette: &TerminalPalette) -> Dom {
     if !button.is_round() {
         node = node.with_child(boxed_text(
             Vec::new(),
-            AzString::from(button.label.as_str()),
+            button.words.clone(),
         ));
     }
     node.with_child(
@@ -2703,7 +2714,7 @@ fn follow_node(button: &FollowButton, palette: &TerminalPalette) -> Dom {
         AzString::from_const_str(FOLLOW_CLASS_NAME)
     )]))
         .with_accessibility_info(AccessibilityInfo::named(
-            "Follow the output",
+            AzString::tr("azul-terminal-follow"),
             AccessibilityRole::PushButton,
         ))
 }
@@ -3015,7 +3026,7 @@ impl TerminalView {
             .into_option()
             .unwrap_or_else(TerminalPalette::of_app_theme);
         let name = if self.accessibility_name.as_str().is_empty() {
-            AzString::from_const_str("Terminal")
+            AzString::tr("azul-terminal-label")
         } else {
             self.accessibility_name.clone()
         };
@@ -3663,7 +3674,7 @@ mod build_tests {
     fn texts(dom: &Dom, out: &mut Vec<String>) {
         match dom.root.get_node_type() {
             azul_core::dom::NodeType::Icon(_) => return,
-            azul_core::dom::NodeType::Text(t) => out.push(String::from(t.as_ref().as_str())),
+            azul_core::dom::NodeType::Text(t) => out.push(crate::engine_words::in_english(t.as_ref())),
             _ => {}
         }
         for c in dom.children.as_ref() {

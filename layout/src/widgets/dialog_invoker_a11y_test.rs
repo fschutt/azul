@@ -15,7 +15,7 @@ fn the_wrapper_of_a_named_invoker_is_named_like_it() {
     let wrapper = wrapper_of(invoker);
     let info = wrapper.root.get_accessibility_info().expect("the wrapper declares its accessibility info");
     assert_eq!(info.role, AccessibilityRole::Grouping);
-    assert_eq!(info.accessibility_name.as_ref().map(|name| name.as_str()), Some("Sync status"));
+    assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(), Some("Sync status"));
     let inner = wrapper.children.as_ref()[0].root.get_accessibility_info().expect("the invoker keeps its own info");
     assert_eq!(inner.role, AccessibilityRole::PushButton);
 }

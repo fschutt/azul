@@ -112,6 +112,7 @@ use azul_css::{
 
 use crate::{
     callbacks::CallbackInfo,
+    engine_words::WordArg,
     widgets::themes::{OptionUiTheme, UiTheme},
 };
 
@@ -264,17 +265,17 @@ impl ChartKind {
         matches!(self, Self::Bar | Self::StackedBar)
     }
 
-    /// The chart's name, for the text summary ("line chart").
+    /// The key of the chart's name in the engine's words (`crate::engine_words`), for the text summary ("line chart").
     #[must_use]
     pub(crate) const fn noun(self) -> &'static str {
         match self {
-            Self::Line => "line chart",
-            Self::Area => "area chart",
-            Self::Bar => "bar chart",
-            Self::StackedBar => "stacked bar chart",
-            Self::Scatter => "scatter chart",
-            Self::Pie => "pie chart",
-            Self::Donut => "donut chart",
+            Self::Line => "azul-chart-line",
+            Self::Area => "azul-chart-area",
+            Self::Bar => "azul-chart-bar",
+            Self::StackedBar => "azul-chart-stacked-bar",
+            Self::Scatter => "azul-chart-scatter",
+            Self::Pie => "azul-chart-pie",
+            Self::Donut => "azul-chart-donut",
         }
     }
 }
@@ -2934,7 +2935,7 @@ impl Chart {
     /// Returns a spoken accessibility summary describing the chart type, series, and value ranges.
     #[must_use]
     pub fn summary(&self) -> AzString {
-        AzString::from(summary_text(self))
+        AzString::from(crate::engine_words::in_english(&crate::engine_words::say(&summary_text(self))))
     }
 }
 
@@ -2980,10 +2981,12 @@ fn pie_values(chart: &Chart) -> Vec<f64> {
 
 /// [`Chart::summary`].
 fn summary_text(chart: &Chart) -> String {
+    use crate::engine_words::{verbatim, word, word_with};
+
     let categories = chart.categories.as_slice();
     let mut out = String::new();
     if !chart.title.as_str().is_empty() {
-        out.push_str(chart.title.as_str());
+        out.push_str(&verbatim(chart.title.as_str()));
         out.push_str(": ");
     }
     let series = chart.series.as_slice();
@@ -2992,12 +2995,13 @@ fn summary_text(chart: &Chart) -> String {
         let values = pie_values(chart);
         let slices = pie_slices(&values);
         let total: f64 = slices.iter().map(|s| s.value).sum();
-        let _ = write!(out, "{} of {} categories", chart.kind.noun(), values.len());
+        out.push_str(&word(chart.kind.noun()));
+        out.push_str(&word_with("azul-chart-of-categories", &[("count", count_arg(values.len()))]));
         for s in slices.iter().filter(|s| s.value > 0.0) {
             let name = if s.other {
-                String::from("Other")
+                word("azul-chart-other")
             } else {
-                category_name(categories, s.index)
+                verbatim(&category_name(categories, s.index))
             };
             let share = if total > 0.0 {
                 s.value / total * 100.0
@@ -3007,22 +3011,25 @@ fn summary_text(chart: &Chart) -> String {
             let _ = write!(
                 out,
                 ". {name}: {} ({share:.0}%)",
-                format_with_unit(s.value, unit)
+                verbatim(&format_with_unit(s.value, unit))
             );
         }
         out.push('.');
         return out;
     }
     let data: Vec<&ChartSeries> = series.iter().filter(|s| !s.guide).collect();
-    let _ = write!(out, "{} of {} series", chart.kind.noun(), data.len());
+    out.push_str(&word(chart.kind.noun()));
+    out.push_str(&word_with("azul-chart-of-series", &[("count", count_arg(data.len()))]));
     let bands = band_count(chart);
     if bands > 0 {
-        let _ = write!(
-            out,
-            " over {bands} categories, {} to {}",
-            category_name(categories, 0),
-            category_name(categories, bands - 1)
-        );
+        out.push_str(&word_with(
+            "azul-chart-over-categories",
+            &[
+                ("count", count_arg(bands)),
+                ("first", WordArg::Text(&category_name(categories, 0))),
+                ("last", WordArg::Text(&category_name(categories, bands - 1))),
+            ],
+        ));
     } else if let Some((lo, hi)) = x_extent(chart) {
         let (lo, hi) = if chart.x_time {
             (
@@ -3032,47 +3039,52 @@ fn summary_text(chart: &Chart) -> String {
         } else {
             (format_value(lo), format_value(hi))
         };
-        let _ = write!(out, ", x from {lo} to {hi}");
+        out.push_str(&word_with("azul-chart-x-range", &[("first", WordArg::Text(&lo)), ("last", WordArg::Text(&hi))]));
     }
     for s in data.iter().take(PALETTE_LEN) {
         let points = s.points.as_slice();
-        let _ = write!(out, ". {}", s.name.as_str());
+        let _ = write!(out, ". {}", verbatim(s.name.as_str()));
         if s.hidden {
-            out.push_str(" (hidden)");
+            out.push_str(&word("azul-chart-hidden"));
         }
         out.push_str(": ");
         match y_stats(points) {
             Some((lo, hi, _, n, last)) => {
-                let _ = write!(
-                    out,
-                    "{} points, lowest {}, highest {}",
-                    format_value(n as f64),
-                    format_with_unit(lo, unit),
-                    format_with_unit(hi, unit)
-                );
+                out.push_str(&word_with(
+                    "azul-chart-stats",
+                    &[
+                        ("count", WordArg::Text(&format_value(n as f64))),
+                        ("low", WordArg::Text(&format_with_unit(lo, unit))),
+                        ("high", WordArg::Text(&format_with_unit(hi, unit))),
+                    ],
+                ));
                 if matches!(chart.kind, ChartKind::Line | ChartKind::Area) {
-                    let _ = write!(out, ", last {}", format_with_unit(last, unit));
+                    out.push_str(&word_with("azul-chart-last", &[("last", WordArg::Text(&format_with_unit(last, unit)))]));
                 }
             }
-            None => out.push_str("no values"),
+            None => out.push_str(&word("azul-chart-no-values")),
         }
     }
     if data.len() > PALETTE_LEN {
-        let _ = write!(out, ". And {} more series", data.len() - PALETTE_LEN);
+        out.push_str(&word_with("azul-chart-more-series", &[("count", count_arg(data.len() - PALETTE_LEN))]));
     }
     for g in series.iter().filter(|s| s.guide) {
-        let _ = write!(
-            out,
-            ". guide {} at {}",
-            g.name.as_str(),
-            guide_value(g).map_or_else(|| String::from("-"), |y| format_with_unit(y, unit))
-        );
+        let value = guide_value(g).map_or_else(|| String::from("-"), |y| format_with_unit(y, unit));
+        out.push_str(&word_with(
+            "azul-chart-guide",
+            &[("name", WordArg::Text(g.name.as_str())), ("value", WordArg::Text(&value))],
+        ));
         if g.hidden {
-            out.push_str(", hidden");
+            out.push_str(&word("azul-chart-hidden"));
         }
     }
     out.push('.');
     out
+}
+
+/// A count as the place of a word.
+fn count_arg(n: usize) -> WordArg<'static> {
+    WordArg::Number(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
 /// The table view's header and rows: a row per category (a pie: the
@@ -3080,7 +3092,7 @@ fn summary_text(chart: &Chart) -> String {
 /// or, past [`MAX_TABLE_ROWS`] points in a series, one summary row per
 /// series (its points, lowest, highest, mean and last value).
 #[must_use]
-pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
+pub(crate) fn table_rows(chart: &Chart) -> (Vec<AzString>, Vec<Vec<String>>) {
     let categories = chart.categories.as_slice();
     let unit = chart.y_unit.as_str();
     // The table is what the picture shows: no guide lines, no hidden series.
@@ -3107,21 +3119,21 @@ pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
             })
             .collect();
         let head = alloc::vec![
-            String::from("Category"),
+            AzString::tr("azul-chart-category"),
             chart
                 .series
                 .as_slice()
                 .iter()
                 .find(|s| !s.guide)
-                .map_or_else(|| String::from("Value"), |s| String::from(s.name.as_str())),
-            String::from("Share"),
+                .map_or_else(|| AzString::tr("azul-chart-value"), |s| s.name.clone()),
+            AzString::tr("azul-chart-share"),
         ];
         return (head, rows);
     }
     let bands = band_count(chart);
     if bands > 0 {
-        let mut head = alloc::vec![String::from("Category")];
-        head.extend(series.iter().map(|s| String::from(s.name.as_str())));
+        let mut head = alloc::vec![AzString::tr("azul-chart-category")];
+        head.extend(series.iter().map(|s| s.name.clone()));
         let mut grid =
             alloc::vec![alloc::vec![String::from("-"); series.len()]; bands.min(MAX_TABLE_ROWS)];
         for (s, ser) in series.iter().enumerate() {
@@ -3146,10 +3158,17 @@ pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
     }
     let big = series.iter().any(|s| s.points.len() > MAX_TABLE_ROWS);
     if big {
-        let head = ["Series", "Points", "Lowest", "Highest", "Mean", "Last"]
-            .iter()
-            .map(|s| String::from(*s))
-            .collect();
+        let head = [
+            "azul-chart-series",
+            "azul-chart-points",
+            "azul-chart-lowest",
+            "azul-chart-highest",
+            "azul-chart-mean",
+            "azul-chart-series-last",
+        ]
+        .iter()
+        .map(|key| AzString::tr(key))
+        .collect();
         let rows = series
             .iter()
             .map(|s| {
@@ -3176,10 +3195,11 @@ pub(crate) fn table_rows(chart: &Chart) -> (Vec<String>, Vec<Vec<String>>) {
             .collect();
         return (head, rows);
     }
-    let head = ["Series", "x", "y"]
-        .iter()
-        .map(|s| String::from(*s))
-        .collect();
+    let head = alloc::vec![
+        AzString::tr("azul-chart-series"),
+        AzString::from_const_str("x"),
+        AzString::from_const_str("y"),
+    ];
     let rows = series
         .iter()
         .flat_map(|s| {
@@ -3259,8 +3279,8 @@ const fn hidden() -> Decl {
 
 /// A widget-owned text line (a `<p>` without the UA margin, not
 /// selectable) with `class` and `style`.
-fn text_p(text: &str, class: &'static str, style: CssPropertyWithConditionsVec) -> Dom {
-    crate::widgets::widget_p_with_text(AzString::from(String::from(text)))
+fn text_p(text: impl Into<AzString>, class: &'static str, style: CssPropertyWithConditionsVec) -> Dom {
+    crate::widgets::widget_p_with_text(text.into())
         .with_ids_and_classes(classes(&[class]))
         .with_css_props(style)
 }
@@ -3616,11 +3636,11 @@ fn build(mut chart: Chart) -> Dom {
     } else {
         None
     };
-    let summary = summary_text(&chart);
+    let summary = crate::engine_words::say(&summary_text(&chart));
     let name = if chart.title.as_str().is_empty() {
-        String::from("Chart")
+        AzString::tr("azul-chart-label")
     } else {
-        String::from(chart.title.as_str())
+        chart.title.clone()
     };
 
     // ---- the overlay: the pointer's and the keyboard's state ----
@@ -3729,7 +3749,7 @@ fn build(mut chart: Chart) -> Dom {
     let overlay = part_div(OVERLAY_CLASS, overlay_style)
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_info(AccessibilityInfo {
-            description: azul_css::OptionString::Some(AzString::from(summary)),
+            description: azul_css::OptionString::Some(summary),
             ..AccessibilityInfo::named(name, AccessibilityRole::Chart)
         })
         .with_callbacks(callbacks.into())
@@ -3852,7 +3872,7 @@ fn legend_dom(
     let toggle = !chart.kind.is_round() && chart.on_legend.is_some();
     // `series` is the series' index and whether it is hidden, for a series'
     // entry; a pie's slices have none.
-    let item = |name: String,
+    let item = |name: AzString,
                 swatch: CssPropertyWithConditionsVec,
                 series: Option<(usize, bool)>| {
         let hidden = series.is_some_and(|(_, h)| h);
@@ -3884,17 +3904,18 @@ fn legend_dom(
         };
         let mut node = part_div(LEGEND_ITEM_CLASS, style)
             .with_child(part_div(SWATCH_CLASS, swatch))
-            .with_child(text_p(&name, LEGEND_LABEL_CLASS, label_style));
+            .with_child(text_p(name.clone(), LEGEND_LABEL_CLASS, label_style));
         if let Some((index, hidden)) = button {
             let state = RefAny::new(LegendState {
                 series: index,
                 on_legend: chart.on_legend.clone(),
             });
-            let state_word = if hidden { "hidden" } else { "shown" };
+            // a series is named by the app: what a press switches is told with the name
+            let state_word = if hidden { "azul-chart-legend-hidden" } else { "azul-chart-legend-shown" };
             node = node
                 .with_tab_index(TabIndex::Auto)
                 .with_accessibility_info(AccessibilityInfo::named(
-                    format!("{name}, {state_word}"),
+                    crate::engine_words::say(&crate::engine_words::word_with(state_word, &[("name", WordArg::Text(name.as_str()))])),
                     AccessibilityRole::PushButton,
                 ))
                 .with_callbacks(
@@ -3915,9 +3936,9 @@ fn legend_dom(
     if chart.kind.is_round() {
         for (k, sl) in slices.iter().enumerate() {
             let name = if sl.other {
-                String::from("Other")
+                AzString::tr("azul-chart-other")
             } else {
-                category_name(categories, sl.index)
+                AzString::from(category_name(categories, sl.index))
             };
             items.push(item(
                 name,
@@ -3934,7 +3955,7 @@ fn legend_dom(
             .filter(|(_, s)| !s.guide)
         {
             items.push(item(
-                String::from(s.name.as_str()),
+                s.name.clone(),
                 look.on_base(&swatch_base, |sk| fill_of(series_color(s, k, sk))),
                 Some((k, s.hidden)),
             ));
@@ -3959,9 +3980,9 @@ fn table_dom(chart: &Chart, look: &ChartLook) -> Dom {
     let (head, rows) = table_rows(chart);
     let head_style = look.part(|s| s.table_head.clone());
     let cell_style = look.part(|s| s.table_cell.clone());
-    let cell = |node: Dom, text: String, style: &CssPropertyWithConditionsVec| {
+    let cell = |node: Dom, text: AzString, style: &CssPropertyWithConditionsVec| {
         node.with_css_props(style.clone()).with_child(
-            Dom::create_text_do_not_use_without_block_level_wrapper(AzString::from(text)),
+            Dom::create_text_do_not_use_without_block_level_wrapper(text),
         )
     };
     let head_row = Dom::create_tr().with_children(
@@ -3975,16 +3996,19 @@ fn table_dom(chart: &Chart, look: &ChartLook) -> Dom {
         .map(|r| {
             Dom::create_tr().with_children(
                 r.into_iter()
-                    .map(|t| cell(Dom::create_td(), t, &cell_style))
+                    .map(|t| cell(Dom::create_td(), AzString::from(t), &cell_style))
                     .collect::<Vec<Dom>>()
                     .into(),
             )
         })
         .collect();
     let name = if chart.title.as_str().is_empty() {
-        String::from("Chart data")
+        AzString::tr("azul-chart-data-label")
     } else {
-        format!("{} data", chart.title.as_str())
+        crate::engine_words::say(&crate::engine_words::word_with(
+            "azul-chart-data-of",
+            &[("name", WordArg::Text(chart.title.as_str()))],
+        ))
     };
     let mut base = decl::margin(8, 8, 8, 8).to_vec();
     base.push(decl::no_shrink());
@@ -4187,14 +4211,14 @@ impl ChartState {
     /// The tooltip's text for a point: "North, Mar: 1,234" - or, on a pie,
     /// "Mar: 1,234 (25%)".
     #[must_use]
-    pub(crate) fn tooltip_text(&self, series: usize, index: usize) -> String {
+    pub(crate) fn tooltip_text(&self, series: usize, index: usize, other: &str) -> String {
         if self.kind.is_round() {
             let Some(sl) = self.slice_of(index) else {
                 return String::new();
             };
             let total: f64 = self.slices.iter().map(|s| s.value).sum();
             let name = if sl.other {
-                String::from("Other")
+                String::from(other)
             } else {
                 category_name(&self.categories, sl.index)
             };
@@ -4388,7 +4412,8 @@ fn show(st: &ChartState, info: &mut CallbackInfo, overlay: DomNodeId) {
         info.set_css_property(*m, opacity(k == s));
     }
     if let Some(t) = tooltip {
-        let text = st.tooltip_text(s, i);
+        let other = crate::widgets::said_by(info, AzString::tr("azul-chart-other"));
+        let text = st.tooltip_text(s, i, other.as_str());
         let (left, top) = tooltip_place(x, y, &text, st.frame.width);
         if let Some(node) = info.get_first_child(t) {
             info.change_node_text(node, AzString::from(text));
@@ -4916,7 +4941,7 @@ mod dom_tests {
         all_nodes(dom)
             .into_iter()
             .filter_map(|n| match n.root.get_node_type() {
-                NodeType::Text(t) => Some(t.as_str().to_string()),
+                NodeType::Text(t) => Some(crate::engine_words::in_english(t.as_ref())),
                 _ => None,
             })
             .collect()
@@ -5029,11 +5054,11 @@ mod dom_tests {
         assert_eq!(
             a11y.accessibility_name
                 .as_ref()
-                .map(|s| s.as_str().to_string()),
+                .map(crate::engine_words::in_english),
             Some("Revenue by month".to_string())
         );
         assert_eq!(
-            a11y.description.as_ref().map(|s| s.as_str().to_string()),
+            a11y.description.as_ref().map(crate::engine_words::in_english),
             Some(summary.as_str().to_string())
         );
         let tab_stops = all_nodes(&dom)
@@ -5351,13 +5376,13 @@ mod pointer_tests {
     #[test]
     fn the_tooltip_names_the_series_the_category_and_the_value() {
         with_state(chart(ChartKind::Line), |st| {
-            assert_eq!(st.tooltip_text(1, 2), "South, Mar: 35");
+            assert_eq!(st.tooltip_text(1, 2, "Other"), "South, Mar: 35");
         });
         let pie = Chart::create(ChartKind::Donut, 400.0, 300.0)
             .with_categories(months())
             .with_added_series(series("Share", &[1.0, 2.0, 3.0, 4.0]));
         with_state(pie, |st| {
-            assert_eq!(st.tooltip_text(0, 3), "Apr: 4 (40%)");
+            assert_eq!(st.tooltip_text(0, 3, "Other"), "Apr: 4 (40%)");
         });
     }
 

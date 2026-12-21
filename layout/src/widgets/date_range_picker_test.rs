@@ -32,13 +32,13 @@ fn a_range_picker_is_one_calendar_with_both_arrows_in_its_header() {
 #[test]
 fn nothing_picked_has_no_hint_and_one_day_picked_is_just_that_day() {
     let view = DateRangePickerView::create(2026, 3);
-    assert_eq!(summary_text(&view, None), "");
+    assert_eq!(summary_text(&view, None).as_str(), "");
     let day = DatePickerState { year: 2026, month: 3, day: 10 };
     let anchored = DateRangePickerView { anchor: OptionDatePickerState::Some(day), ..view };
-    assert_eq!(summary_text(&anchored, None), "10 Mar 2026");
+    assert_eq!(crate::engine_words::in_english(&summary_text(&anchored, None)), "10 Mar 2026");
     let range = DateRange::create(day, DatePickerState { year: 2026, month: 3, day: 14 });
     assert_eq!(
-        summary_text(&DateRangePickerView::with_range(range), None),
+        crate::engine_words::in_english(&summary_text(&DateRangePickerView::with_range(range), None)),
         "10 Mar 2026 \u{2013} 14 Mar 2026"
     );
 }

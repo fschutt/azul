@@ -950,6 +950,7 @@ struct Tip(AzString);
 
 extern "C" fn on_tip_show(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if let Some(tip) = data.downcast_ref::<Tip>().map(|t| t.0.clone()) {
+        let tip = crate::widgets::said_by(&info, tip);
         info.show_tooltip(tip);
     }
     Update::DoNothing
@@ -1135,7 +1136,10 @@ fn banner_dom(banner: PreviewBanner, anchor: TransientAnchor, theme: OptionUiThe
         ),
     ];
     if let Some(details) = details.into_option() {
-        kids.push(help_button(&AzString::from(format!("Details: {}", text.as_str())), "", details, anchor, theme, phone));
+        kids.push(help_button(&crate::engine_words::say(&crate::engine_words::word_with(
+                "azul-preview-details-of",
+                &[("name", crate::engine_words::WordArg::Text(text.as_str()))],
+            )), "", details, anchor, theme, phone));
     }
     styled(
         Dom::create_div().with_children(DomVec::from_vec(kids)),

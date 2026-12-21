@@ -602,7 +602,7 @@ impl Timeline {
             view_start: 0.0,
             tracks,
             on_event: None.into(),
-            accessibility_name: AzString::from_const_str("Timeline"),
+            accessibility_name: AzString::tr("azul-timeline-label"),
             pixels_per_second: 50.0,
             fps: 25.0,
             view_width: 1200.0,
@@ -1763,13 +1763,13 @@ fn toggle(
     track: usize,
     kind: TimelineEventKind,
     icon: &'static str,
-    name: String,
+    name: AzString,
     class: &'static str,
     theme: OptionUiTheme,
 ) -> Dom {
     let mut b = Button::with_type(AzString::from_const_str(""), ButtonType::Link)
         .with_icon(AzString::from_const_str(icon));
-    b.alt = AzString::from(name);
+    b.alt = name;
     let on_click: ButtonOnClickCallbackType = on_track_toggle;
     b.set_on_click(
         RefAny::new(ToggleData {
@@ -1792,6 +1792,8 @@ fn toggle(
 /// height), which is the same in every theme.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn build(t: Timeline, look: &TimelineLook) -> Dom {
+    use crate::engine_words::{say, word_with, WordArg};
+
     let part = |base: &[P], skin: &[P], place: &[P]| {
         let mut v = crate::widgets::themes::decl::on_base(base, skin);
         v.extend_from_slice(place);
@@ -1921,15 +1923,15 @@ pub(crate) fn build(t: Timeline, look: &TimelineLook) -> Dom {
         let height = track.lane_height();
         let name = track.name.as_str();
         let (mute_icon, mute_name) = match (track.kind, track.muted) {
-            (TimelineTrackKind::Video, true) => ("visibility_off", format!("Show {name}")),
-            (TimelineTrackKind::Video, false) => ("visibility", format!("Hide {name}")),
-            (_, true) => ("volume_off", format!("Unmute {name}")),
-            (_, false) => ("volume_up", format!("Mute {name}")),
+            (TimelineTrackKind::Video, true) => ("visibility_off", "azul-timeline-show"),
+            (TimelineTrackKind::Video, false) => ("visibility", "azul-timeline-hide"),
+            (_, true) => ("volume_off", "azul-timeline-unmute"),
+            (_, false) => ("volume_up", "azul-timeline-mute"),
         };
         let (lock_icon, lock_name) = if track.locked {
-            ("lock", format!("Unlock {name}"))
+            ("lock", "azul-timeline-unlock")
         } else {
-            ("lock_open", format!("Lock {name}"))
+            ("lock_open", "azul-timeline-lock")
         };
         headers.push(
             Dom::create_div()
@@ -1944,7 +1946,7 @@ pub(crate) fn build(t: Timeline, look: &TimelineLook) -> Dom {
                         index,
                         TimelineEventKind::ToggleMute,
                         mute_icon,
-                        mute_name,
+                        say(&word_with(mute_name, &[("name", WordArg::Text(name))])),
                         MUTE_CLASS,
                         theme,
                     ),
@@ -1953,7 +1955,7 @@ pub(crate) fn build(t: Timeline, look: &TimelineLook) -> Dom {
                         index,
                         TimelineEventKind::ToggleLock,
                         lock_icon,
-                        lock_name,
+                        say(&word_with(lock_name, &[("name", WordArg::Text(name))])),
                         LOCK_CLASS,
                         theme,
                     ),
@@ -2015,13 +2017,15 @@ pub(crate) fn build(t: Timeline, look: &TimelineLook) -> Dom {
             let on = |event: HoverEventFilter, cb: extern "C" fn(RefAny, CallbackInfo) -> Update| {
                 CoreCallbackData::create(EventFilter::Hover(event), data.clone(), cb as usize)
             };
-            let a11y_name = format!(
-                "{}, {} to {}, {}",
-                c.label.as_str(),
-                timecode(c.start, fps),
-                timecode(c.end(), fps),
-                name
-            );
+            let a11y_name = say(&word_with(
+                "azul-timeline-clip",
+                &[
+                    ("clip", WordArg::Text(c.label.as_str())),
+                    ("start", WordArg::Text(&timecode(c.start, fps))),
+                    ("end", WordArg::Text(&timecode(c.end(), fps))),
+                    ("track", WordArg::Text(name)),
+                ],
+            ));
             let states = crate::widgets::roving::selection_states(c.selected);
             clips.push(
                 Dom::create_div()
@@ -2038,7 +2042,7 @@ pub(crate) fn build(t: Timeline, look: &TimelineLook) -> Dom {
                     ))
                     .with_accessibility_info(AccessibilityInfo {
                         role: AccessibilityRole::ListItem,
-                        accessibility_name: Some(AzString::from(a11y_name)).into(),
+                        accessibility_name: Some(a11y_name).into(),
                         states,
                         ..Default::default()
                     })

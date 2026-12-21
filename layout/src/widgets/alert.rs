@@ -698,7 +698,7 @@ pub(crate) fn build(alert: Alert, look: &AlertLook) -> Dom {
                 // Alert role that belongs to the container.
                 .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                     role: azul_core::a11y::AccessibilityRole::PushButton,
-                    accessibility_name: Some(AzString::from_const_str("Close")).into(),
+                    accessibility_name: Some(AzString::tr("azul-action-close")).into(),
                     ..Default::default()
                 })
                 .with_callbacks(
@@ -2204,7 +2204,7 @@ mod theme_tests {
         assert!(x
             .root
             .get_accessibility_info()
-            .and_then(|a| a.accessibility_name.as_ref().map(|n| n.as_str().to_string()))
+            .and_then(|a| a.accessibility_name.as_ref().map(crate::engine_words::in_english))
             .is_some_and(|n| n == "Close"));
     }
 

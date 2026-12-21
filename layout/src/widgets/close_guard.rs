@@ -264,11 +264,14 @@ impl CloseGuard {
         Self {
             content,
             title: AzString::from_const_str(""),
-            question: AzString::from(format!("Save changes to \"{}\"?", document.as_str())),
-            text: AzString::from_const_str("Your changes will be lost if you don't save them."),
-            save_label: AzString::from_const_str("Save"),
-            discard_label: AzString::from_const_str("Don't Save"),
-            cancel_label: AzString::from_const_str("Cancel"),
+            question: crate::engine_words::say(&crate::engine_words::word_with(
+                "azul-close-guard-question",
+                &[("document", crate::engine_words::WordArg::Text(document.as_str()))],
+            )),
+            text: AzString::tr("azul-close-guard-text"),
+            save_label: AzString::tr("azul-action-save"),
+            discard_label: AzString::tr("azul-action-dont-save"),
+            cancel_label: AzString::tr("azul-action-cancel"),
             on_event: None.into(),
             dirty_check: None.into(),
             theme: OptionUiTheme::None,
@@ -690,7 +693,7 @@ mod close_guard_tests {
         tc::nodes(dom)
             .into_iter()
             .filter_map(|(_, n)| match n.root.get_node_type() {
-                NodeType::Text(s) if !s.as_str().is_empty() => Some(s.as_str().to_string()),
+                NodeType::Text(s) if !s.as_str().is_empty() => Some(crate::engine_words::in_english(s.as_ref())),
                 _ => None,
             })
             .collect()
@@ -702,7 +705,7 @@ mod close_guard_tests {
         let nodes = styled.node_data.as_ref();
         let text = nodes
             .iter()
-            .position(|n| matches!(n.get_node_type(), NodeType::Text(s) if s.as_str() == label))
+            .position(|n| matches!(n.get_node_type(), NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == label))
             .unwrap_or_else(|| panic!("no text {label:?}"));
         let mut at = Some(NodeId::new(text));
         while let Some(n) = at {

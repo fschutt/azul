@@ -3,62 +3,187 @@
 
 use super::*;
 
-/// The widgets whose sources name the keys of the table.
-static WIDGET_SOURCES: [&str; 14] = [
-    include_str!("widgets/alert.rs"),
-    include_str!("widgets/titlebar.rs"),
-    include_str!("widgets/tab_content_toggle.rs"),
-    include_str!("widgets/ribbon.rs"),
-    include_str!("widgets/sidebar.rs"),
-    include_str!("widgets/location_bar.rs"),
-    include_str!("widgets/action_sheet.rs"),
-    include_str!("widgets/preview.rs"),
-    include_str!("widgets/data_table.rs"),
-    include_str!("widgets/combobox.rs"),
-    include_str!("widgets/node_graph.rs"),
-    include_str!("widgets/thumbnail_strip.rs"),
-    include_str!("widgets/cell_grid.rs"),
-    include_str!("managers/a11y_snapshot.rs"),
-];
-
-/// The prefixes of the keys the widgets above say (each widget family has its own: a source holds other `azul-` literals, the
-/// keys of nodes and the names of classes among them).
-static KEY_PREFIXES: [&str; 14] = [
-    "azul-kind-",
-    "azul-csd-",
-    "azul-tabs-content-",
-    "azul-ribbon-reveal-",
-    "azul-sidebar-",
-    "azul-locbar-",
-    "azul-sheet-",
-    "azul-preview-",
-    "azul-table-",
-    "azul-combobox-",
-    "azul-graph-",
-    "azul-thumbnails-",
-    "azul-grid-",
-    "azul-a11y-",
-];
-
-/// The keys a source says: its literals that begin with one of [`KEY_PREFIXES`] (a widget hands the key to the helper that makes
-/// the declaration, or to `AzString::tr` in a declaration of its own).
-fn keys_said_by(source: &str) -> Vec<String> {
-    let mut keys = Vec::new();
-    for prefix in KEY_PREFIXES {
-        let needle = format!("\"{prefix}");
-        let mut rest = source;
-        while let Some(at) = rest.find(&needle) {
-            rest = &rest[at + 1..];
-            if let Some(end) = rest.find('"') {
-                keys.push(rest[..end].to_string());
+/// The sources of the widgets, and of the two parts of a window the engine draws itself.
+fn widget_sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).expect("a folder of sources").flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let name = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).expect("a file of this crate").display().to_string();
+                if !name.ends_with("_test.rs") && !name.ends_with("_tests.rs") {
+                    out.push((name, std::fs::read_to_string(&path).expect("a source file")));
+                }
             }
         }
     }
-    keys
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = Vec::new();
+    walk(&src.join("widgets"), &mut out);
+    for file in ["managers/a11y_snapshot.rs", "transient_overlay.rs", "view_bar.rs"] {
+        out.push((file.to_string(), std::fs::read_to_string(src.join(file)).expect("a source file")));
+    }
+    out
+}
+
+/// A string literal of a source that is part of the crate as it is shipped (no comment, no test).
+struct Literal {
+    line: usize,
+    text: String,
+    /// The code in front of it, without blanks; a literal in it is `"`.
+    before: String,
+}
+
+/// The string literals of `source` outside comments and tests.
+fn literals(source: &str) -> Vec<Literal> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut code = String::new(); // the code without comments and blanks, a literal as `"`
+    let mut found: Vec<(usize, Literal)> = Vec::new(); // with the place in `code`
+    let (mut i, mut line) = (0, 1);
+    let at = |i: usize| chars.get(i).copied().unwrap_or('\0');
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '/' && at(i + 1) == '/' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && at(i + 1) == '*' {
+            i += 2;
+            while i < chars.len() && !(chars[i] == '*' && at(i + 1) == '/') {
+                line += usize::from(chars[i] == '\n');
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        // a char literal, not a lifetime
+        if c == '\'' && (at(i + 1) == '\\' || at(i + 2) == '\'') {
+            i += if at(i + 1) == '\\' { 3 } else { 2 };
+            while i < chars.len() && chars[i] != '\'' {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        let hashes = (c == 'r' && !code.ends_with(|p: char| p.is_alphanumeric() || p == '_'))
+            .then(|| (i + 1..).take_while(|k| at(*k) == '#').count())
+            .filter(|n| at(i + 1 + n) == '"');
+        if c == '"' || hashes.is_some() {
+            let first = line;
+            let mut text = String::new();
+            i += hashes.map_or(1, |n| n + 2);
+            while i < chars.len() {
+                let end = chars[i] == '"' && hashes.is_none_or(|n| (1..=n).all(|k| at(i + k) == '#'));
+                if end {
+                    break;
+                }
+                line += usize::from(chars[i] == '\n');
+                if hashes.is_none() && chars[i] == '\\' {
+                    text.push(chars[i]);
+                    i += 1;
+                    line += usize::from(at(i) == '\n');
+                }
+                text.push(at(i));
+                i += 1;
+            }
+            i += 1 + hashes.unwrap_or(0);
+            let before = code.chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+            code.push('"');
+            found.push((code.len(), Literal { line: first, text, before }));
+            continue;
+        }
+        line += usize::from(c == '\n');
+        if !c.is_whitespace() {
+            code.push(c);
+        }
+        i += 1;
+    }
+
+    // the items that are only there in a test build: from the attribute to the end of the item
+    let mut tests: Vec<(usize, usize)> = Vec::new();
+    for marker in ["#[cfg(test)]", "#[cfg(all(test,", "#[test]"] {
+        for (start, _) in code.match_indices(marker) {
+            let (mut depth, mut end) = (0_i32, code.len());
+            for (k, c) in code[start..].char_indices() {
+                match c {
+                    '{' | '(' | '[' => depth += 1,
+                    '}' | ')' | ']' => {
+                        depth -= 1;
+                        if depth == 0 && c == '}' {
+                            end = start + k + 1;
+                            break;
+                        }
+                    }
+                    ';' if depth == 0 => {
+                        end = start + k + 1;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            tests.push((start, end));
+        }
+    }
+    found
+        .into_iter()
+        .filter(|(place, _)| !tests.iter().any(|(start, end)| place > start && place <= end))
+        .map(|(_, literal)| literal)
+        .collect()
+}
+
+/// Whether a widget says a key here: a literal of a word, in the hands of `AzString::tr`, of the helpers of a composed text, or of
+/// a table or a `match` that hands it to them. The other `azul-` literals are names of classes, of ids and of keys of nodes.
+fn is_key(text: &str) -> bool {
+    // the names of parts whose family has words too
+    const NAMES_OF_PARTS: [&str; 5] = ["azul-ribbon-body", "azul-map-tile", "azul-map-ground", "azul-map-marker", "azul-map-popup"];
+    if NAMES_OF_PARTS.contains(&text) {
+        return false;
+    }
+    let family = |key: &str| key.split('-').take(2).collect::<Vec<_>>().join("-");
+    text.starts_with("azul-")
+        && text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && ENGINE_WORDS.iter().any(|(key, _, _)| family(key) == family(text))
 }
 
 /// The keys whose word is the same in both languages (a name, a loan word): the placeholder of an empty filter.
-const SAME_IN_BOTH: [&str; 1] = ["azul-table-filter"];
+const SAME_IN_BOTH: &[&str] = &[
+    "azul-table-filter",
+    "azul-dialog-label",
+    "azul-statusbar-zoom",
+    "azul-tabs-overview",
+    "azul-tabs-overview-count",
+    "azul-wizard-details-label",
+    "azul-code-label",
+    "azul-icon-grid-name",
+    "azul-terminal-label",
+    "azul-media-pause",
+    "azul-editor-label",
+    "azul-editor-code",
+    "azul-shell-navigation",
+    "azul-shell-details",
+    "azul-shell-editor",
+    "azul-date-month-4",
+    "azul-date-month-8",
+    "azul-date-month-9",
+    "azul-date-month-11",
+    "azul-date-month-short-1",
+    "azul-date-month-short-2",
+    "azul-date-month-short-4",
+    "azul-date-month-short-6",
+    "azul-date-month-short-7",
+    "azul-date-month-short-8",
+    "azul-date-month-short-9",
+    "azul-date-month-short-11",
+    "azul-date-weekday-short-1",
+    "azul-date-weekday-short-5",
+    "azul-date-weekday-short-6",
+    "azul-time-minute",
+    "azul-preview-details-of",
+];
 
 #[test]
 fn every_word_is_said_in_english_and_in_german() {
@@ -115,20 +240,165 @@ fn a_key_the_engine_has_no_word_for_is_an_apps_own() {
 
 #[test]
 fn every_key_a_widget_says_is_a_word_of_the_table_and_every_word_is_said() {
-    let mut said = Vec::new();
-    for source in WIDGET_SOURCES {
-        said.extend(keys_said_by(source));
+    let said: Vec<(String, Literal)> = widget_sources()
+        .into_iter()
+        .flat_map(|(file, source)| literals(&source).into_iter().map(move |literal| (file.clone(), literal)))
+        .collect();
+    let mut keys = 0;
+    for (file, literal) in &said {
+        let declared = literal.before.ends_with("AzString::tr(");
+        if declared || is_key(&literal.text) {
+            keys += 1;
+            assert!(
+                engine_word(&literal.text, "en").is_some(),
+                "{file}:{}: a widget says `{}`, which the table has no word for",
+                literal.line,
+                literal.text
+            );
+        }
     }
-    assert!(!said.is_empty(), "the widgets say their words by key");
-    for key in &said {
-        assert!(engine_word(key, "en").is_some(), "a widget says `{key}`, which the table has no word for");
-    }
+    assert!(keys > 0, "the widgets say their words by key");
     for (key, _, _) in ENGINE_WORDS {
-        assert!(
-            WIDGET_SOURCES.iter().any(|source| source.contains(&format!("\"{key}\""))),
-            "`{key}` is a word of the table that no widget says"
-        );
+        assert!(said.iter().any(|(_, literal)| literal.text == *key), "`{key}` is a word of the table that no widget says");
     }
+}
+
+/// The literals of the widgets that read like words and are none a window shows: `(the file, how the literal begins)`.
+static NO_WORDS: &[(&str, &str)] = &[
+    // what the diagnostics say to the developer
+    ("widgets/action_sheet.rs", "ActionSheet: "),
+    ("widgets/capture_common.rs", "the bundle id "),
+    ("widgets/capture_common.rs", "more than {MAX_EXCLUDED_APPS}"),
+    ("widgets/combobox.rs", "ComboBox: "),
+    ("widgets/location_bar.rs", "LocationBar: "),
+    ("widgets/preview.rs", "Preview: "),
+    ("widgets/sidebar.rs", "Sidebar: "),
+    ("widgets/summary_list.rs", "SummaryList: "),
+    ("widgets/map.rs", "Ready"),
+    ("widgets/map.rs", "Failed"),
+    ("widgets/node_graph.rs", "Invalid node"),
+    ("widgets/node_graph.rs", "No root node found"),
+    // names: a font, two currencies, the makers of the map styles; the ends of a gradient
+    ("widgets/node_graph.rs", "Material Icons"),
+    ("widgets/money_input.rs", "Ft"),
+    ("widgets/money_input.rs", "Rp"),
+    ("widgets/map.rs", "Style: "),
+    ("widgets/ribbon.rs", "to right"),
+    ("widgets/ribbon.rs", "to left"),
+    // functions of the public API that answer an English text; the widget itself says the word by its key
+    ("widgets/date_range_picker.rs", "Today"),
+    ("widgets/date_range_picker.rs", "Yesterday"),
+    ("widgets/date_range_picker.rs", "Last "),
+    ("widgets/date_range_picker.rs", "This "),
+    ("widgets/summary_list.rs", "Unflag"),
+    ("widgets/summary_list.rs", "Flag"),
+    ("widgets/summary_list.rs", "Unpin"),
+    ("widgets/shells/settings_dialog.rs", "On"),
+    ("widgets/shells/settings_dialog.rs", "Off"),
+    ("widgets/shells/settings_dialog.rs", "None"),
+    // the default a label is compared with
+    ("widgets/sidebar.rs", "Sidebar"),
+    // why a button is disabled, and the name of the toolbar's overflow: the button's tooltip writes them as they are, so they become
+    // words with the button that says a key (`widgets/button.rs`, `show_disabled_reason`)
+    ("widgets/dialog_kit.rs", "Not available right now."),
+    ("widgets/shells/settings_dialog.rs", "There are no changes to apply."),
+    ("widgets/standard_dialogs.rs", "This cannot be undone."),
+    ("widgets/standard_dialogs.rs", "This task cannot be cancelled now."),
+    ("widgets/standard_dialogs.rs", "Enter your user name and password."),
+    ("widgets/standard_dialogs.rs", "Type the text to find."),
+    ("widgets/toolbar.rs", "More"),
+    ("widgets/wizard_layout.rs", "Complete this page to continue."),
+    ("widgets/wizard_layout.rs", "This is the first step."),
+    ("widgets/wizard_layout.rs", "You cannot go back from this step."),
+    ("widgets/wizard_pages.rs", "Accept the license agreement to continue."),
+    ("widgets/wizard_pages.rs", "Choose a folder to install into."),
+    ("widgets/wizard_pages.rs", "There is not enough free space on the drive."),
+    ("widgets/wizard_pages.rs", "Choose at least one component."),
+];
+
+/// No widget holds a text in English that a person reads or a screen reader says: it is a word of the table, so a German window says
+/// it in German. A literal reads like one when it begins with a capital and goes on in small letters, or is made of several words.
+#[test]
+fn no_widget_holds_an_english_text_outside_the_table() {
+    let reads_like_words = |text: &str| {
+        let mut chars = text.chars();
+        let capital = chars.next().is_some_and(char::is_uppercase) && chars.next().is_some_and(char::is_lowercase);
+        let name = capital && text.chars().skip(1).all(|c| c.is_lowercase());
+        let sentence = text.split(' ').count() > 1
+            && text.chars().next().is_some_and(char::is_alphabetic)
+            && text.split(' ').take(2).all(|word| word.starts_with('{') || word.chars().all(|c| c.is_alphabetic() || ",.:'?!".contains(c)));
+        let style = text.contains(';') || text.starts_with("color: ") || text.starts_with("etag ") || text.contains('<') || text.contains("px") || text.contains("rgb");
+        (name || sentence || (capital && text.contains(['.', '?']))) && !style
+    };
+    // what a panic, a check or an attribute of the code says is the developer's
+    let of_the_code = ["expect(", "assert", "panic!(", "unreachable!(", "eprintln!(", "reason=", "write!(f,"];
+    let mut left = Vec::new();
+    for (file, source) in widget_sources() {
+        if file.contains("/themes/") {
+            continue;
+        }
+        for literal in literals(&source) {
+            let known = NO_WORDS.iter().any(|(name, start)| file.ends_with(name) && literal.text.starts_with(start));
+            let call = literal.before.rfind(';').map_or(literal.before.as_str(), |k| &literal.before[k..]);
+            if reads_like_words(&literal.text) && !known && !of_the_code.iter().any(|macro_name| call.contains(macro_name)) {
+                left.push(format!("{file}:{}: {:?}", literal.line, literal.text));
+            }
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "an English text of a widget belongs into ENGINE_WORDS, with its German (see the head of engine_words.rs):\n{}",
+        left.join("\n")
+    );
+}
+
+// ---- a text made of several words -------------------------------------------------------------------
+
+#[test]
+fn a_composed_text_is_put_together_in_the_language_of_the_window() {
+    let day = say(&format!(
+        "{}, {} {} 2026",
+        word("azul-date-weekday-2"),
+        word_with("azul-date-day", &[("day", WordArg::Number(23))]),
+        word("azul-date-month-6")
+    ));
+    assert!(day.is_localizable(), "the window says it");
+    assert_eq!(engine_text(day.as_str(), "en-US", &[]).as_deref(), Some("Tuesday, 23 June 2026"));
+    assert_eq!(engine_text(day.as_str(), "de-DE", &[]).as_deref(), Some("Dienstag, 23. Juni 2026"));
+    assert_eq!(in_english(&day), "Tuesday, 23 June 2026");
+    assert_eq!(in_english(&azul_css::corety::AzString::from("azul-csd-close")), "azul-csd-close", "a text that is no key is itself");
+}
+
+#[test]
+fn what_the_app_wrote_stays_as_it_is_in_a_composed_text() {
+    for name in ["Q1 [draft]", "a|b=c", "\\", "]", "[azul-csd-close]", "\u{1F600} \u{645}", "", "=", "azul-say:[x"] {
+        let inside = say(&word_with("azul-action-close-of", &[("name", WordArg::Text(name))]));
+        assert_eq!(in_english(&inside), format!("Close {name}"), "in a word");
+        assert_eq!(in_english(&say(&verbatim(name))), name, "beside a word");
+    }
+}
+
+#[test]
+fn a_broken_composed_text_is_no_panic() {
+    for text in ["azul-say:", "azul-say:[", "azul-say:[azul-csd-close", "azul-say:\\", "azul-say:[a|", "azul-say:[a|=", "azul-say:]|["] {
+        let _ = engine_text(text, "de", &[]);
+    }
+    assert_eq!(engine_text("azul-say:[azul-csd-close", "de", &[]).as_deref(), Some("Schlie\u{DF}en"), "a word whose bracket is gone is said");
+    assert_eq!(engine_text("azul-say:[no-word] x", "de", &[]).as_deref(), Some("no-word x"), "a key without a word is itself");
+}
+
+#[cfg(feature = "fluent")]
+#[test]
+fn a_word_of_a_composed_text_is_the_apps_message_of_the_id_first() {
+    let localizer = FluentLocalizerHandle::default();
+    assert!(localizer.add_resource("de", "azul-action-close-of = { $name } zumachen\n"));
+    let close = say(&word_with("azul-action-close-of", &[("name", WordArg::Text("Bericht"))]));
+    let said = localizer.translate("de-DE".into(), close.clone(), Vec::new().into());
+    // Fluent isolates the argument (FSI, PDI) where the bundle asks for it
+    let plain: String = said.as_str().chars().filter(|c| !matches!(c, '\u{2068}' | '\u{2069}')).collect();
+    assert_eq!(plain, "Bericht zumachen");
+    let none = FluentLocalizerHandle::default();
+    assert_eq!(none.translate("de-DE".into(), close, Vec::new().into()).as_str(), "Bericht schlie\u{DF}en");
 }
 
 // ---- the DOM pass says the engine's words too -------------------------------------------------------

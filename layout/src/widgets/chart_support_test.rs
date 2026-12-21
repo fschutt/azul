@@ -60,7 +60,7 @@ pub(super) fn texts(dom: &Dom) -> Vec<String> {
     all_nodes(dom)
         .into_iter()
         .filter_map(|n| match n.root.get_node_type() {
-            NodeType::Text(t) => Some(t.as_str().to_string()),
+            NodeType::Text(t) => Some(crate::engine_words::in_english(t.as_ref())),
             _ => None,
         })
         .collect()

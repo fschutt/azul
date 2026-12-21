@@ -426,8 +426,8 @@ impl TabOverview {
             items,
             current,
             highlighted: usize::MAX,
-            title: AzString::from_const_str("Tabs"),
-            new_tab: AzString::from_const_str("New tab"),
+            title: AzString::tr("azul-tabs-overview"),
+            new_tab: AzString::tr("azul-tabs-new"),
             new_tab_key: AzString::from_const_str("\u{2303}T"),
             footer: AzString::from_const_str(""),
             theme: OptionUiTheme::None,
@@ -711,10 +711,12 @@ impl TabOverview {
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(x))
                 .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                     role: azul_core::a11y::AccessibilityRole::PushButton,
-                    accessibility_name: azul_css::OptionString::Some(AzString::from(alloc::format!(
-                        "Close {}",
-                        item.name.as_str()
-                    ))),
+                    accessibility_name: azul_css::OptionString::Some(crate::engine_words::say(
+                        &crate::engine_words::word_with(
+                            "azul-action-close-of",
+                            &[("name", crate::engine_words::WordArg::Text(item.name.as_str()))],
+                        ),
+                    )),
                     ..Default::default()
                 })
                 .with_callbacks(
@@ -873,10 +875,12 @@ impl TabOverviewButton {
             .with_tab_index(TabIndex::Auto)
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                 role: azul_core::a11y::AccessibilityRole::PushButton,
-                accessibility_name: azul_css::OptionString::Some(AzString::from(alloc::format!(
-                    "Tabs ({})",
-                    self.count
-                ))),
+                accessibility_name: azul_css::OptionString::Some(crate::engine_words::say(
+                    &crate::engine_words::word_with(
+                        "azul-tabs-overview-count",
+                        &[("count", crate::engine_words::WordArg::Number(i64::try_from(self.count).unwrap_or(i64::MAX)))],
+                    ),
+                )),
                 ..Default::default()
             })
             .with_child(Dom::create_icon(AzString::from_const_str("tab")));

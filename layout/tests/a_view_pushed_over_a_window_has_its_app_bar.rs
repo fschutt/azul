@@ -146,7 +146,10 @@ fn the_back_button_is_a_named_button_and_the_bar_a_toolbar() {
     let back = &nodes[node_with_class(&lw, VIEW_BAR_BACK_CLASS).expect("the back button")];
     let info = back.get_accessibility_info().expect("a button");
     assert!(matches!(info.role, AccessibilityRole::PushButton));
-    assert_eq!(info.accessibility_name.as_option().map(|n| n.as_str()), Some("Back"));
+    // a word of the engine: the window says "Back", in German "Zurück"
+    let name = info.accessibility_name.as_option().expect("a name");
+    assert!(name.is_localizable());
+    assert_eq!(name.as_str(), "azul-action-back");
 }
 
 /// The first window of the app, and a view that draws its own header, have no bar and the page

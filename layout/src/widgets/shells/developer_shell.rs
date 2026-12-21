@@ -129,24 +129,24 @@ impl DeveloperShell {
         let mut shell = OfficeShell::create().with_pane(
             ShellPane::create(AzString::from_const_str(ACTIVITY_BAR_ID), activity_bar)
                 .with_kind(ShellPaneKind::Navigation)
-                .with_label(AzString::from_const_str("Activity bar"))
+                .with_label(AzString::tr("azul-shell-activity-bar"))
                 .with_width(ACTIVITY_BAR_WIDTH),
         )
         .with_pane(
             ShellPane::create(AzString::from_const_str(SIDE_BAR_ID), side_bar)
                 .with_kind(ShellPaneKind::Navigation)
-                .with_label(AzString::from_const_str("Side bar"))
+                .with_label(AzString::tr("azul-shell-side-bar"))
                 .with_ratio(side_bar_ratio),
         )
         .with_pane(
             ShellPane::create(AzString::from_const_str(EDITOR_ID), editor)
                 .with_kind(ShellPaneKind::Main)
-                .with_label(AzString::from_const_str("Editor")),
+                .with_label(AzString::tr("azul-shell-editor")),
         );
         if let Some(p) = panel.into_option() {
             shell.set_bottom(
                 ShellPane::create(AzString::from_const_str(PANEL_ID), p)
-                    .with_label(AzString::from_const_str("Panel"))
+                    .with_label(AzString::tr("azul-shell-panel"))
                     .with_ratio(panel_ratio),
             );
         }

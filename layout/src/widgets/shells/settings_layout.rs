@@ -254,7 +254,7 @@ impl ShellSettingsLayout {
             categories,
             sections: ShellSettingsSectionVec::from_const_slice(&[]),
             search: AzString::from_const_str(""),
-            search_placeholder: AzString::from_const_str("Search settings"),
+            search_placeholder: AzString::tr("azul-action-search-settings"),
             on_category: None.into(),
             on_search: None.into(),
             category_icons: StringVec::from_const_slice(&[]),
@@ -620,7 +620,7 @@ pub(crate) fn build(layout: ShellSettingsLayout, look: &ShellLook) -> Dom {
     let mut field = TextInput::create_search()
         .with_text(search.clone())
         .with_placeholder(search_placeholder)
-        .with_accessibility_name("Search settings")
+        .with_accessibility_name(AzString::tr("azul-action-search-settings"))
         .with_on_text_input(RefAny::new(SearchRef { on_search }), on_text);
     if let Some(t) = inner {
         field = field.with_theme(t);
@@ -662,7 +662,7 @@ pub(crate) fn build(layout: ShellSettingsLayout, look: &ShellLook) -> Dom {
         .with_class(AzString::from_const_str(CATEGORIES_CLASS))
         .with_css_props(part(RAIL_BASE, &rail_skin))
         .with_accessibility_info(AccessibilityInfo::named(
-            "Settings categories",
+            AzString::tr("azul-settings-categories"),
             AccessibilityRole::PageTabList,
         ))
         .with_children(DomVec::from_vec(tabs));
@@ -789,7 +789,7 @@ mod settings_layout_tests {
             sections[0]
                 .root
                 .get_accessibility_info()
-                .and_then(|i| i.accessibility_name.as_ref().map(|s| s.as_str().to_string())),
+                .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english)),
             Some("Language".to_string())
         );
     }
@@ -859,7 +859,7 @@ mod settings_layout_tests {
             assert!(tc::find(cats[0], CATEGORY_BADGE_CLASS).is_none(), "an empty badge: none");
             let badge = tc::find(cats[1], CATEGORY_BADGE_CLASS).expect("Accounts' badge");
             let shown = tc::nodes(badge).into_iter().any(|(_, n)| {
-                matches!(n.root.get_node_type(), NodeType::Text(t) if t.as_str() == "3")
+                matches!(n.root.get_node_type(), NodeType::Text(t) if crate::engine_words::in_english(t.as_ref()) == "3")
             });
             assert!(shown, "{}: the badge says 3", theme.name());
             assert!(tc::find(cats[2], CATEGORY_BADGE_CLASS).is_none(), "past the badges: none");
@@ -903,7 +903,7 @@ mod settings_layout_tests {
                 .filter_map(|s| {
                     s.root
                         .get_accessibility_info()
-                        .and_then(|i| i.accessibility_name.as_ref().map(|n| n.as_str().to_string()))
+                        .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english))
                 })
                 .collect()
         };

@@ -633,7 +633,7 @@ pub(crate) fn build(shell: MobileShell, look: &ShellLook) -> Dom {
             Dom::create_div()
                 .with_class(AzString::from_const_str(BACK_CLASS))
                 .with_css_props(part(LABEL_BASE, &[]))
-                .with_child(back.dom().with_accessibility_name("Back")),
+                .with_child(back.dom().with_accessibility_name(AzString::tr("azul-action-back"))),
         );
     }
     bar_children.push(
@@ -698,7 +698,7 @@ pub(crate) fn build(shell: MobileShell, look: &ShellLook) -> Dom {
             Dom::create_node(NodeType::Nav)
                 .with_ids_and_classes(id_and_class(&AzString::from_const_str(TABS_ID), TABS_CLASS))
                 .with_css_props(part(TAB_BAR_BASE, &look.bottom_tabs))
-                .with_accessibility_info(AccessibilityInfo::named("Tabs", AccessibilityRole::PageTabList))
+                .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-tabs-overview"), AccessibilityRole::PageTabList))
                 .with_children(DomVec::from_vec(cells)),
         );
     }

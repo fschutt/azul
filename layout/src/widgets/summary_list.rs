@@ -350,6 +350,16 @@ impl SummaryListMark {
             (Self::Pin, false) | (Self::None, _) => "",
         }
     }
+
+    /// The key of [`Self::name`] in the engine's words (`crate::engine_words`): what the mark says in the window's language.
+    const fn key(self, on: bool) -> &'static str {
+        match (self, on) {
+            (Self::Flag, true) => "azul-list-unflag",
+            (Self::Flag, false) => "azul-list-flag",
+            (Self::Pin, true) => "azul-action-unpin",
+            (Self::Pin, false) | (Self::None, _) => "",
+        }
+    }
 }
 
 /// One row of the list: a message, or a group header.
@@ -803,10 +813,10 @@ impl SummaryList {
             scopes: StringVec::from_const_slice(&[]),
             group_slots: U64Vec::from_const_slice(&[]),
             search: AzString::from_const_str(""),
-            search_placeholder: AzString::from_const_str("Search"),
-            sort_label: AzString::from_const_str("Arrange by:"),
-            sort_field: AzString::from_const_str("Date"),
-            sort_direction_label: AzString::from_const_str("Newest on top"),
+            search_placeholder: AzString::tr("azul-action-search"),
+            sort_label: AzString::tr("azul-list-arrange"),
+            sort_field: AzString::tr("azul-list-date"),
+            sort_direction_label: AzString::tr("azul-list-newest"),
             on_select: None.into(),
             on_open: None.into(),
             on_flag: None.into(),
@@ -1634,7 +1644,7 @@ extern "C" fn on_sort_field(mut data: RefAny, info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let mut event = SummaryListEvent::create(SummaryListEventKind::Sort, 0, 0);
-    event.text = shared.sort_field.clone();
+    event.text = crate::widgets::said_by(&info, shared.sort_field.clone());
     fire(&shared.on_sort, info, event)
 }
 
@@ -2062,7 +2072,10 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
                 .with_icon(AzString::from_const_str(mark_icon))
                 .with_on_click(data.clone(), on_click);
             // The mark's name says what a press does.
-            flag.alt = AzString::from_const_str(mark.name(flagged));
+            flag.alt = match mark.key(flagged) {
+                "" => AzString::from_const_str(""),
+                key => AzString::tr(key),
+            };
             if let Some(theme) = theme {
                 flag = flag.with_theme(theme);
             }
@@ -2276,7 +2289,7 @@ mod summary_list_tests {
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
             if !s.as_ref().as_str().is_empty() {
-                out.push(s.as_ref().as_str().to_string());
+                out.push(crate::engine_words::in_english(s.as_ref()));
             }
         }
         for c in node.children.as_ref() {
@@ -2378,7 +2391,7 @@ mod summary_list_tests {
         let info = welcome.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::ListItem);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|n| n.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("Google Mail-Team: Welcome")
         );
         assert_eq!(
@@ -2745,7 +2758,7 @@ mod summary_list_tests {
             .first()
             .and_then(|button| {
                 button.root.attributes().as_ref().iter().find_map(|a| match a {
-                    azul_core::dom::AttributeType::Alt(s) => Some(s.as_str().to_string()),
+                    azul_core::dom::AttributeType::Alt(s) => Some(crate::engine_words::in_english(s)),
                     _ => None,
                 })
             })

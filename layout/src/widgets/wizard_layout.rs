@@ -374,10 +374,10 @@ impl WizardLayout {
             steps,
             page: OptionDom::None,
             title,
-            back_label: AzString::from_const_str("Back"),
-            next_label: AzString::from_const_str("Next"),
-            finish_label: AzString::from_const_str("Finish"),
-            cancel_label: AzString::from_const_str("Cancel"),
+            back_label: AzString::tr("azul-action-back"),
+            next_label: AzString::tr("azul-action-next"),
+            finish_label: AzString::tr("azul-action-finish"),
+            cancel_label: AzString::tr("azul-action-cancel"),
             on_event: None.into(),
             current_step: 0,
             subtitle: AzString::from_const_str(""),
@@ -905,7 +905,7 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
             .with_ids_and_classes(classes_of(SIDE_PANEL_CLASS))
             .with_css_props(part(WIZARD_LAYOUT_SIDE_PANEL_BASE, &look.side_panel))
             .with_accessibility_info(AccessibilityInfo::named(
-                AzString::from_const_str("Steps"),
+                AzString::tr("azul-wizard-steps"),
                 AccessibilityRole::List,
             ))
             .with_children(DomVec::from_vec(side));
@@ -1054,7 +1054,7 @@ mod wizard_layout_tests {
     /// Every text of the subtree, in document order.
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
-            out.push(s.as_ref().as_str().to_string());
+            out.push(crate::engine_words::in_english(s.as_ref()));
         }
         for c in node.children.as_ref() {
             texts(c, out);
@@ -1073,7 +1073,7 @@ mod wizard_layout_tests {
         let hierarchy = styled.node_hierarchy.as_ref();
         for (i, nd) in styled.node_data.as_ref().iter().enumerate() {
             if let NodeType::Text(s) = nd.get_node_type() {
-                if s.as_ref().as_str() == label {
+                if crate::engine_words::in_english(s.as_ref()) == label {
                     return hierarchy[i].parent_id().expect("a label sits in its block");
                 }
             }
@@ -1141,7 +1141,7 @@ mod wizard_layout_tests {
         let info = dom.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Grouping);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|n| n.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("Add account: step 2 of 3, Server")
         );
         assert!(dom.root.get_tab_index().is_none());
@@ -1316,7 +1316,7 @@ mod wizard_layout_tests {
                 theme.name()
             );
             assert_eq!(
-                info.description.as_ref().map(|d| d.as_str().to_string()),
+                info.description.as_ref().map(crate::engine_words::in_english),
                 Some(reason.to_string()),
                 "{}: a held Next is described by the reason",
                 theme.name()

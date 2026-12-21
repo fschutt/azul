@@ -398,7 +398,7 @@ fn office_shell_in(shell: CallShell, look: &ShellLook) -> OfficeShell {
                 // between its items. A shell cannot give the app's own buttons that: each keeps its own
                 // tab stop. Claiming the role made the a11y check of the Tab order fail for every call
                 // ("a Toolbar with 6 Tab stops inside it").
-                .with_accessibility_info(AccessibilityInfo::named("Call controls", AccessibilityRole::Grouping))
+                .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-shell-call-controls"), AccessibilityRole::Grouping))
                 .with_child(controls),
         ),
         theme,
@@ -407,7 +407,7 @@ fn office_shell_in(shell: CallShell, look: &ShellLook) -> OfficeShell {
     .with_pane(
         ShellPane::create(AzString::from_const_str(TILES_ID), main)
             .with_kind(ShellPaneKind::Main)
-            .with_label(AzString::from_const_str("Participants"))
+            .with_label(AzString::tr("azul-shell-participants"))
             .with_ratio(tiles_ratio),
     );
 
@@ -438,7 +438,7 @@ fn office_shell_in(shell: CallShell, look: &ShellLook) -> OfficeShell {
                     .with_children(DomVec::from_vec(side)),
             )
             .with_kind(ShellPaneKind::Side)
-            .with_label(AzString::from_const_str("Panel")),
+            .with_label(AzString::tr("azul-shell-panel")),
         );
     }
     office
@@ -498,7 +498,7 @@ mod call_shell_tests {
         // A labelled group: the buttons in it are the app's, each a tab stop. A Toolbar would be one
         // stop with arrow keys between its items.
         assert_eq!(
-            controls.root.get_accessibility_info().map(|i| (i.role, i.accessibility_name.as_ref().map(|n| n.as_str().to_string()))),
+            controls.root.get_accessibility_info().map(|i| (i.role, i.accessibility_name.as_ref().map(crate::engine_words::in_english))),
             Some((AccessibilityRole::Grouping, Some(String::from("Call controls"))))
         );
         // Three tiles: two columns, so every cell takes half the row.

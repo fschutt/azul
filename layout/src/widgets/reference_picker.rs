@@ -520,13 +520,16 @@ pub(crate) fn create_row(
 /// matches" when nothing is listed, "N more - type to narrow" when records
 /// were left out; `None` otherwise.
 #[must_use]
-pub(crate) fn status_line(loading: bool, listed: usize, more: usize) -> Option<String> {
+pub(crate) fn status_line(loading: bool, listed: usize, more: usize) -> Option<AzString> {
     if loading {
-        Some(String::from("Searching..."))
+        Some(AzString::tr("azul-reference-searching"))
     } else if listed == 0 {
-        Some(String::from("No matches"))
+        Some(AzString::tr("azul-reference-none"))
     } else if more > 0 {
-        Some(format!("{more} more - type to narrow"))
+        Some(crate::engine_words::say(&crate::engine_words::word_with(
+            "azul-reference-more",
+            &[("count", crate::engine_words::WordArg::Number(i64::try_from(more).unwrap_or(i64::MAX)))],
+        )))
     } else {
         None
     }
@@ -617,7 +620,7 @@ impl ReferencePicker {
             combo = combo.with_selected(row);
         }
         if let Some(status) = status {
-            combo = combo.with_status(AzString::from(status));
+            combo = combo.with_status(status);
         }
         if let Some(name) = self.accessibility_name.into_option() {
             combo = combo.with_accessibility_name(name);
@@ -681,7 +684,7 @@ fn clear_button(shared: RefAny) -> Dom {
         .with_tab_index(TabIndex::NoKeyboardFocus)
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::PushButton,
-            accessibility_name: OptionString::Some(AzString::from_const_str("Clear")),
+            accessibility_name: OptionString::Some(AzString::tr("azul-action-clear")),
             ..Default::default()
         })
         .with_callbacks(
@@ -940,10 +943,11 @@ mod list_tests {
 
     #[test]
     fn the_status_line_says_searching_nothing_or_how_many_more() {
-        assert_eq!(status_line(true, 3, 0).as_deref(), Some("Searching..."));
-        assert_eq!(status_line(false, 0, 0).as_deref(), Some("No matches"));
+        let said = |loading, listed, more| status_line(loading, listed, more).map(|line| crate::engine_words::in_english(&line));
+        assert_eq!(said(true, 3, 0).as_deref(), Some("Searching..."));
+        assert_eq!(said(false, 0, 0).as_deref(), Some("No matches"));
         assert_eq!(
-            status_line(false, 50, 12).as_deref(),
+            said(false, 50, 12).as_deref(),
             Some("12 more - type to narrow")
         );
         assert_eq!(status_line(false, 3, 0), None);
@@ -1055,7 +1059,7 @@ mod dom_tests {
         tc::nodes(dom)
             .into_iter()
             .filter_map(|(_, n)| match n.root.get_node_type() {
-                NodeType::Text(s) => Some(s.as_str().to_string()),
+                NodeType::Text(s) => Some(crate::engine_words::in_english(s.as_ref())),
                 _ => None,
             })
             .collect()

@@ -658,7 +658,7 @@ impl IconGrid {
             view: IconGridView::create(),
             data_source: OptionIconGridDataSource::None,
             on_event: OptionIconGridOnEvent::None,
-            accessibility_name: AzString::from_const_str("Items"),
+            accessibility_name: AzString::tr("azul-icon-grid-label"),
             id: AzString::from_const_str("icon-grid"),
             count,
             viewport_width: width.max(0.0),
@@ -2136,7 +2136,7 @@ fn rename_field(shared: &RefAny, index: usize, name: AzString, theme: OptionUiTh
     let on_blur: TextInputOnFocusLostCallbackType = on_rename_focus_lost;
     let mut input = TextInput::create()
         .with_text(name)
-        .with_accessibility_name(AzString::from_const_str("Name"))
+        .with_accessibility_name(AzString::tr("azul-icon-grid-name"))
         .with_on_virtual_key_down(data.clone(), on_key)
         .with_on_focus_lost(data, on_blur);
     if let Some(theme) = theme.into_option() {
@@ -3240,7 +3240,7 @@ mod icon_grid_tests {
         assert!(!theme_checks::has_class(items[0], ITEM_SELECTED_CLASS));
         let item = items[1].root.get_accessibility_info().cloned().unwrap_or_default();
         assert_eq!(item.role, AccessibilityRole::ListItem);
-        assert_eq!(item.accessibility_name.as_ref().map(|n| n.as_str().to_string()), Some(String::from("File 1")));
+        assert_eq!(item.accessibility_name.as_ref().map(crate::engine_words::in_english), Some(String::from("File 1")));
         assert!(item.states.as_ref().contains(&AccessibilityState::Selected));
         let unselected = items[0].root.get_accessibility_info().cloned().unwrap_or_default();
         assert_eq!(
@@ -3335,7 +3335,7 @@ mod icon_grid_tests {
     fn text_of(node: &Dom) -> Option<String> {
         match node.children.as_ref() {
             [only] => match only.root.get_node_type() {
-                azul_core::dom::NodeType::Text(s) => Some(s.as_str().to_string()),
+                azul_core::dom::NodeType::Text(s) => Some(crate::engine_words::in_english(s.as_ref())),
                 _ => None,
             },
             _ => None,

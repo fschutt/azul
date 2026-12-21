@@ -133,9 +133,9 @@ impl PathInput {
         Self {
             path,
             placeholder: AzString::from_const_str(""),
-            browse_label: AzString::from_const_str("Browse..."),
-            dialog_title: AzString::from_const_str("Choose a folder"),
-            accessibility_name: AzString::from_const_str("Folder"),
+            browse_label: AzString::tr("azul-action-browse"),
+            dialog_title: AzString::tr("azul-action-choose-folder"),
+            accessibility_name: AzString::tr("azul-path-label"),
             on_change: None.into(),
             theme: OptionUiTheme::None,
             directory: true,
@@ -339,7 +339,7 @@ extern "C" fn on_browse(mut data: RefAny, info: CallbackInfo) -> Update {
             };
             (r.dialog_title.clone(), start, r.directory)
         };
-        let _ = info;
+        let title = crate::widgets::said_by(&info, title);
         let resume = crate::callbacks::ResumeCallback::create(on_picked);
         let _request = if directory {
             FileDialog::open_directory(title, start, data.clone(), resume)
@@ -409,14 +409,14 @@ pub(crate) fn build(input: PathInput, look: &DialogKitLook) -> Dom {
         browse = browse.with_theme(t);
     }
     let describes: &'static str = if directory {
-        "Opens a folder picker"
+        "azul-path-opens-folder"
     } else {
-        "Opens a file picker"
+        "azul-path-opens-file"
     };
     let browse = browse
         .dom()
         .with_accessibility_assign(azul_core::a11y::AccessibilityInfo {
-            description: Some(AzString::from_const_str(describes)).into(),
+            description: Some(AzString::tr(describes)).into(),
             ..Default::default()
         });
 
@@ -464,7 +464,7 @@ mod path_input_tests {
 
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
-            out.push(s.as_ref().as_str().to_string());
+            out.push(crate::engine_words::in_english(s.as_ref()));
         }
         for c in node.children.as_ref() {
             texts(c, out);
@@ -485,7 +485,7 @@ mod path_input_tests {
             assert_eq!(button, vec!["Browse..."], "{}", theme.name());
             let named = tc::nodes(&kids[0]).into_iter().any(|(_, n)| {
                 n.root.get_accessibility_info().is_some_and(|i| {
-                    i.accessibility_name.as_ref().map(|s| s.as_str()) == Some("Destination folder")
+                    i.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref() == Some("Destination folder")
                 })
             });
             assert!(named, "{}: the field is named", theme.name());
@@ -513,7 +513,7 @@ mod path_input_tests {
             assert!(clicks, "Browse takes the click");
             let info = browse.root.get_accessibility_info().expect("a button");
             assert_eq!(
-                info.description.as_ref().map(|d| d.as_str()),
+                info.description.as_ref().map(crate::engine_words::in_english).as_deref(),
                 Some(says),
                 "directory = {directory}"
             );

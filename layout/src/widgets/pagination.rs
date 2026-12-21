@@ -68,8 +68,10 @@ static PAGINATION_NAV_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-pagination-nav",
 ))];
 
-const PREV_LABEL: AzString = AzString::from_const_str("Prev");
-const NEXT_LABEL: AzString = AzString::from_const_str("Next");
+/// The words of the two ends, keys of the engine's words (`crate::engine_words`).
+const PREV_LABEL: &str = "azul-action-previous";
+/// See [`PREV_LABEL`].
+const NEXT_LABEL: &str = "azul-action-next";
 
 /// Callback function type invoked when the current page changes.
 ///
@@ -641,7 +643,7 @@ impl Pagination {
 
         // Prev (first, left-rounded; disabled-look at page 1).
         children.push(make_button(
-            PREV_LABEL,
+            AzString::tr(PREV_LABEL),
             PAGINATION_NAV_CLASS,
             (skin.button)(PageFace::of(false, current <= 1), true, false),
         ));
@@ -657,7 +659,7 @@ impl Pagination {
 
         // Next (last, right-rounded; disabled-look at the final page).
         children.push(make_button(
-            NEXT_LABEL,
+            AzString::tr(NEXT_LABEL),
             PAGINATION_NAV_CLASS,
             (skin.button)(PageFace::of(false, current >= total), false, true),
         ));
@@ -892,11 +894,13 @@ mod autotest_generated {
     }
 
     fn text_of(node: &Dom) -> Option<&str> {
+        // a word of the engine is told in English
+        let said = |s: &'_ AzString| crate::engine_words::engine_word(s.as_str(), "en");
         match node.root.get_node_type() {
-            NodeType::Text(s) => Some(s.as_ref().as_str()),
+            NodeType::Text(s) => said(s.as_ref()).or_else(|| Some(s.as_ref().as_str())),
             NodeType::P => match node.children.as_ref() {
                 [only] => match only.root.get_node_type() {
-                    NodeType::Text(s) => Some(s.as_ref().as_str()),
+                    NodeType::Text(s) => said(s.as_ref()).or_else(|| Some(s.as_ref().as_str())),
                     _ => None,
                 },
                 _ => None,

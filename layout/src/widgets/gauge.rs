@@ -569,11 +569,23 @@ impl Gauge {
     /// band's word ("73% (warning)").
     #[must_use]
     pub fn summary(&self) -> AzString {
+        AzString::from(crate::engine_words::in_english(&self.summary_words()))
+    }
+
+    /// [`Self::summary`] as the window says it (`crate::engine_words`).
+    fn summary_words(&self) -> AzString {
         let shown = self.shown_value();
-        match band_of(self.bands.as_slice(), self.value).and_then(|b| b.kind.word()) {
-            Some(word) => AzString::from(format!("{} ({word})", shown.as_str())),
-            None => shown,
-        }
+        let key = match band_of(self.bands.as_slice(), self.value).map(|b| b.kind) {
+            Some(GaugeBandKind::Ok) => "azul-gauge-ok",
+            Some(GaugeBandKind::Warn) => "azul-gauge-warning",
+            Some(GaugeBandKind::Bad) => "azul-gauge-critical",
+            Some(GaugeBandKind::Neutral) | None => return shown,
+        };
+        crate::engine_words::say(&format!(
+            "{} ({})",
+            crate::engine_words::verbatim(shown.as_str()),
+            crate::engine_words::word(key)
+        ))
     }
 }
 
@@ -718,13 +730,13 @@ impl Gauge {
     fn a11y_info(&self) -> azul_core::a11y::AccessibilityInfo {
         let name = self.a11y_name();
         let mut info = azul_core::a11y::MeterAriaInfo::create(
-            name.unwrap_or_else(|| AzString::from_const_str("Gauge")),
+            name.unwrap_or_else(|| AzString::tr("azul-gauge-label")),
             self.value as f32,
             self.min as f32,
             self.max as f32,
         )
         .to_full_info();
-        info.accessibility_value = OptionString::Some(self.summary());
+        info.accessibility_value = OptionString::Some(self.summary_words());
         info
     }
 
@@ -1204,7 +1216,7 @@ mod dom_tests {
         tc::nodes(dom)
             .into_iter()
             .filter_map(|(_, n)| match n.root.get_node_type() {
-                NodeType::Text(s) => Some(s.as_str().to_string()),
+                NodeType::Text(s) => Some(crate::engine_words::in_english(s.as_ref())),
                 _ => None,
             })
             .collect()
@@ -1303,13 +1315,13 @@ mod dom_tests {
         assert_eq!(
             info.accessibility_name
                 .as_ref()
-                .map(|n| n.as_str().to_string()),
+                .map(crate::engine_words::in_english),
             Some(String::from("CPU"))
         );
         assert_eq!(
             info.accessibility_value
                 .as_ref()
-                .map(|n| n.as_str().to_string()),
+                .map(crate::engine_words::in_english),
             Some(String::from("73% (warning)"))
         );
         let named = sample().with_accessibility_name("Processor load").dom();
@@ -1317,7 +1329,7 @@ mod dom_tests {
         assert_eq!(
             info.accessibility_name
                 .as_ref()
-                .map(|n| n.as_str().to_string()),
+                .map(crate::engine_words::in_english),
             Some(String::from("Processor load"))
         );
     }

@@ -178,28 +178,28 @@ impl TimelineShell {
         }
         .with_pane(
             ShellPane::create(AzString::from_const_str(MEDIA_ID), media)
-                .with_label(AzString::from_const_str("Media"))
+                .with_label(AzString::tr("azul-shell-media"))
                 .with_ratio(0.22),
         )
         .with_pane(
             ShellPane::create(AzString::from_const_str(SOURCE_ID), source)
-                .with_label(AzString::from_const_str("Source"))
+                .with_label(AzString::tr("azul-shell-source"))
                 .with_ratio(0.35),
         )
         .with_pane(
             ShellPane::create(AzString::from_const_str(PROGRAM_ID), program)
                 .with_kind(ShellPaneKind::Main)
-                .with_label(AzString::from_const_str("Program"))
+                .with_label(AzString::tr("azul-shell-program"))
                 .with_ratio(0.6),
         )
         .with_pane(
             ShellPane::create(AzString::from_const_str(INSPECTOR_ID), inspector)
                 .with_kind(ShellPaneKind::Side)
-                .with_label(AzString::from_const_str("Inspector")),
+                .with_label(AzString::tr("azul-shell-inspector")),
         )
         .with_bottom(
             ShellPane::create(AzString::from_const_str(TIMELINE_ID), bottom)
-                .with_label(AzString::from_const_str("Timeline"))
+                .with_label(AzString::tr("azul-timeline-label"))
                 .with_ratio(timeline_ratio),
         )
     }

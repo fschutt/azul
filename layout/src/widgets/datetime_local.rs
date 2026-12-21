@@ -307,7 +307,7 @@ impl DateTimeLocalPicker {
         let on_date_change: DatePickerOnChangeCallbackType = on_date_part_change;
         let date = date_part
             .with_on_change(shared.clone(), on_date_change)
-            .with_accessibility_name(AzString::from_const_str("Date"))
+            .with_accessibility_name(AzString::tr("azul-date-label"))
             .dom();
         let mut time_part = TimePicker::create(0, 0);
         time_part.state.inner = inner.time;
@@ -317,7 +317,7 @@ impl DateTimeLocalPicker {
         let on_time_change: TimePickerOnChangeCallbackType = on_time_part_change;
         let time = time_part
             .with_on_change(shared.clone(), on_time_change)
-            .with_accessibility_name(AzString::from_const_str("Time"))
+            .with_accessibility_name(AzString::tr("azul-time-label"))
             .dom();
 
         let mut row = match theme.unwrap_or_else(UiTheme::current) {

@@ -396,7 +396,7 @@ impl ThumbnailStrip {
         Self {
             items,
             on_event: None.into(),
-            accessibility_name: AzString::from_const_str("Thumbnails"),
+            accessibility_name: AzString::tr("azul-thumbnails-label"),
             active: 0,
             thumb_width: 160.0,
             thumb_height: 90.0,
@@ -1748,13 +1748,13 @@ mod thumbnail_strip_tests {
         let dom = strip(&log).with_theme(UiTheme::Flat).dom();
         let info = dom.root.get_accessibility_info().expect("a11y");
         assert_eq!(info.role, AccessibilityRole::List);
-        assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str().to_string()), Some(String::from("Slides")));
+        assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english), Some(String::from("Slides")));
         let kids = dom.children.as_ref();
         assert!(theme_checks::has_class(&kids[2], ITEM_SELECTED_CLASS));
         assert!(theme_checks::has_class(&kids[3], ITEM_HIDDEN_CLASS));
         let item = kids[2].root.get_accessibility_info().expect("a11y");
         assert_eq!(item.role, AccessibilityRole::ListItem);
-        assert_eq!(item.accessibility_name.as_ref().map(|n| n.as_str().to_string()), Some(String::from("Slide 2")));
+        assert_eq!(item.accessibility_name.as_ref().map(crate::engine_words::in_english), Some(String::from("Slide 2")));
         assert!(item.states.as_ref().contains(&AccessibilityState::Selected));
         let other = kids[1].root.get_accessibility_info().expect("a11y");
         assert_eq!(

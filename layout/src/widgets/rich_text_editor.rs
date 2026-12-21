@@ -536,7 +536,7 @@ impl RichTextEditor {
     pub const fn create(state: RichTextEditorState) -> Self {
         Self {
             state,
-            accessibility_name: AzString::from_const_str("Text"),
+            accessibility_name: crate::engine_words::key("azul-editor-label"),
             images: RichImageSourceVec::from_const_slice(&[]),
             on_change: OptionRichTextEditorOnChange::None,
             on_link: OptionRichTextEditorOnLink::None,
@@ -1447,9 +1447,9 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
             // The box comes AFTER the runs (they keep their child indices),
             // out of the text flow and out of the editable text.
             let (icon, name) = if check.checked {
-                ("check_box", "Uncheck")
+                ("check_box", "azul-editor-uncheck")
             } else {
-                ("check_box_outline_blank", "Check")
+                ("check_box_outline_blank", "azul-editor-check")
             };
             let top = ((line - box_px) / 2.0).max(0.0);
             let mut check_box = Dom::create_div()
@@ -1469,7 +1469,7 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
                 // whether it is ticked. A name without a role reads as an
                 // unknown kind of thing.
                 .with_accessibility_info(AccessibilityInfo {
-                    accessibility_name: Some(AzString::from(name)).into(),
+                    accessibility_name: Some(AzString::tr(name)).into(),
                     role: AccessibilityRole::CheckButton,
                     states: AccessibilityStateVec::from_const_slice(if check.checked {
                         &[AccessibilityState::CheckedTrue]
@@ -1519,18 +1519,21 @@ fn block_dom_as(ctx: &RenderCtx<'_>, index: usize, block: &RichBlock, continued:
                          color: system:secondary-text; font-size: 13px;",
                     )
                     .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(
-                        format!(
-                            "Image: {}",
-                            if image.alt.as_str().is_empty() {
-                                image.src.as_str()
-                            } else {
-                                image.alt.as_str()
-                            }
-                        ),
+                        crate::engine_words::say(&crate::engine_words::word_with(
+                            "azul-editor-image-of",
+                            &[(
+                                "name",
+                                crate::engine_words::WordArg::Text(if image.alt.as_str().is_empty() {
+                                    image.src.as_str()
+                                } else {
+                                    image.alt.as_str()
+                                }),
+                            )],
+                        )),
                     )),
             };
             let name = if image.alt.as_str().is_empty() {
-                AzString::from_const_str("Image")
+                AzString::tr("azul-editor-image")
             } else {
                 image.alt.clone()
             };
@@ -1649,11 +1652,11 @@ fn toolbar_buttons(editor: &RichTextEditor, data: &RefAny) -> Vec<Dom> {
     let mut items: Vec<(&'static str, &'static str, RichTextCommand, bool)> = Vec::new();
     if bar.formats {
         for (icon, label, format) in [
-            ("format_bold", "Bold", RichFormat::Bold),
-            ("format_italic", "Italic", RichFormat::Italic),
-            ("format_underlined", "Underline", RichFormat::Underline),
-            ("format_strikethrough", "Strikethrough", RichFormat::Strike),
-            ("code", "Code", RichFormat::Code),
+            ("format_bold", "azul-editor-bold", RichFormat::Bold),
+            ("format_italic", "azul-editor-italic", RichFormat::Italic),
+            ("format_underlined", "azul-editor-underline", RichFormat::Underline),
+            ("format_strikethrough", "azul-editor-strike", RichFormat::Strike),
+            ("code", "azul-editor-code", RichFormat::Code),
         ] {
             items.push((
                 icon,
@@ -1677,50 +1680,50 @@ fn toolbar_buttons(editor: &RichTextEditor, data: &RefAny) -> Vec<Dom> {
     if bar.lists {
         items.push((
             "format_list_bulleted",
-            "Bullets",
+            "azul-editor-bullets",
             RichTextCommand::ToggleKind(RichBlockKind::Bullet(0)),
             matches!(kind, RichBlockKind::Bullet(_)),
         ));
         items.push((
             "format_list_numbered",
-            "Numbering",
+            "azul-editor-numbering",
             RichTextCommand::ToggleKind(RichBlockKind::Numbered(0)),
             matches!(kind, RichBlockKind::Numbered(_)),
         ));
         items.push((
             "checklist",
-            "Checklist",
+            "azul-editor-checklist",
             RichTextCommand::ToggleKind(RichBlockKind::Check(RichCheck::default())),
             matches!(kind, RichBlockKind::Check(_)),
         ));
     }
     if bar.blocks {
-        items.push(("format_quote", "Quote", RichTextCommand::ToggleQuote, quoted));
+        items.push(("format_quote", "azul-editor-quote", RichTextCommand::ToggleQuote, quoted));
         items.push((
             "data_object",
-            "Code block",
+            "azul-editor-code-block",
             RichTextCommand::ToggleKind(RichBlockKind::Code(AzString::from_const_str(""))),
             kind.is_code(),
         ));
-        items.push(("horizontal_rule", "Rule", RichTextCommand::InsertRule, false));
+        items.push(("horizontal_rule", "azul-editor-rule", RichTextCommand::InsertRule, false));
     }
     if bar.indent {
-        items.push(("format_indent_decrease", "Outdent", RichTextCommand::Outdent, false));
-        items.push(("format_indent_increase", "Indent", RichTextCommand::Indent, false));
+        items.push(("format_indent_decrease", "azul-editor-outdent", RichTextCommand::Outdent, false));
+        items.push(("format_indent_increase", "azul-editor-indent", RichTextCommand::Indent, false));
     }
     if bar.align {
         for (icon, label, a) in [
-            ("format_align_left", "Left", RichAlign::Left),
-            ("format_align_center", "Center", RichAlign::Center),
-            ("format_align_right", "Right", RichAlign::Right),
-            ("format_align_justify", "Justify", RichAlign::Justify),
+            ("format_align_left", "azul-editor-left", RichAlign::Left),
+            ("format_align_center", "azul-editor-center", RichAlign::Center),
+            ("format_align_right", "azul-editor-right", RichAlign::Right),
+            ("format_align_justify", "azul-editor-justify", RichAlign::Justify),
         ] {
             items.push((icon, label, RichTextCommand::SetAlign(a), align == a));
         }
     }
     if bar.history {
-        items.push(("undo", "Undo", RichTextCommand::Undo, false));
-        items.push(("redo", "Redo", RichTextCommand::Redo, false));
+        items.push(("undo", "azul-editor-undo", RichTextCommand::Undo, false));
+        items.push(("redo", "azul-editor-redo", RichTextCommand::Redo, false));
     }
     let on_click: ButtonOnClickCallbackType = on_toolbar_click;
     items
@@ -1731,7 +1734,9 @@ fn toolbar_buttons(editor: &RichTextEditor, data: &RefAny) -> Vec<Dom> {
             } else {
                 ButtonType::Default
             };
-            let mut button = Button::with_type(AzString::from_const_str(label), kind);
+            // "H1" is a mark, the others are keys of the engine's words
+            let label = if label.starts_with("azul-") { AzString::tr(label) } else { AzString::from_const_str(label) };
+            let mut button = Button::with_type(label, kind);
             if !icon.is_empty() {
                 button = button.with_icon(AzString::from_const_str(icon));
             }
@@ -3630,7 +3635,7 @@ mod tests {
                 .node_data
                 .as_ref()
                 .iter()
-                .position(|n| matches!(n.get_node_type(), NodeType::Text(t) if t.as_ref().as_str() == "world"))
+                .position(|n| matches!(n.get_node_type(), NodeType::Text(t) if crate::engine_words::in_english(t.as_ref()) == "world"))
                 .expect("the run's text");
             let props = crate::solver3::getters::get_style_properties(
                 &styled,
@@ -3866,7 +3871,7 @@ mod tests {
             .node_data
             .as_ref()
             .iter()
-            .position(|n| matches!(n.get_node_type(), NodeType::Text(t) if t.as_ref().as_str() == "marked"))
+            .position(|n| matches!(n.get_node_type(), NodeType::Text(t) if crate::engine_words::in_english(t.as_ref()) == "marked"))
             .expect("the run's text");
         let props = crate::solver3::getters::get_style_properties(
             &styled,

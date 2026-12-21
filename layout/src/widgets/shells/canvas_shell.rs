@@ -263,7 +263,7 @@ fn office_shell_in(shell: CanvasShell, look: &ShellLook) -> OfficeShell {
         Dom::create_div()
             .with_ids_and_classes(id_and_class(&AzString::from_const_str(TOOLBAR_ID), TOOLBAR_CLASS))
             .with_css_props(part(CHROME_ROW_BASE, &look.toolbar_row))
-            .with_accessibility_info(AccessibilityInfo::named("Tool options", AccessibilityRole::Toolbar))
+            .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-shell-tool-options"), AccessibilityRole::Toolbar))
             .with_child(t)
     });
     // The main pane: the document tabs over the canvas.
@@ -291,27 +291,27 @@ fn office_shell_in(shell: CanvasShell, look: &ShellLook) -> OfficeShell {
     if let Some(tools) = tool_palette.into_option() {
         office.add_pane(
             ShellPane::create(AzString::from_const_str(TOOLS_ID), tools)
-                .with_label(AzString::from_const_str("Tools"))
+                .with_label(AzString::tr("azul-shell-tools"))
                 .with_width(TOOLS_WIDTH),
         );
     }
     office.add_pane(
         ShellPane::create(AzString::from_const_str(CANVAS_ID), main)
             .with_kind(ShellPaneKind::Main)
-            .with_label(AzString::from_const_str("Canvas"))
+            .with_label(AzString::tr("azul-canvas-label"))
             .with_ratio(canvas_ratio),
     );
     if let Some(p) = panels.into_option() {
         office.add_pane(
             ShellPane::create(AzString::from_const_str(PANELS_ID), p)
                 .with_kind(ShellPaneKind::Side)
-                .with_label(AzString::from_const_str("Panels")),
+                .with_label(AzString::tr("azul-shell-panels")),
         );
     }
     if let Some(d) = drawer.into_option() {
         office.set_bottom(
             ShellPane::create(AzString::from_const_str(DRAWER_ID), d)
-                .with_label(AzString::from_const_str("Drawer"))
+                .with_label(AzString::tr("azul-shell-drawer"))
                 .with_ratio(drawer_ratio),
         );
     }

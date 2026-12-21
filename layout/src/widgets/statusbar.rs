@@ -2285,7 +2285,7 @@ fn zoom_dom(zoom: StatusBarZoom, style: &StatusBarStyle, theme: UiTheme) -> Dom 
     // The bar's own slider: the bar names it (a screen reader said "slider"
     // and nothing else).
     let mut slider =
-        Slider::create(percent, min, max).with_accessibility_name(AzString::from_const_str("Zoom"));
+        Slider::create(percent, min, max).with_accessibility_name(AzString::tr("azul-statusbar-zoom"));
     slider.track_style =
         OptionCssPropertyWithConditionsVec::Some(style.resolved_slider_track_style());
     slider.thumb_style = OptionCssPropertyWithConditionsVec::Some(thumb_style);
@@ -2991,7 +2991,7 @@ mod sync_tests {
         theme_checks::nodes(dom).into_iter().any(|(_, n)| {
             n.root
                 .get_accessibility_info()
-                .and_then(|i| i.accessibility_name.as_ref().map(|s| s.as_str() == name))
+                .and_then(|i| i.accessibility_name.as_ref().map(|s| crate::engine_words::in_english(s) == name))
                 .unwrap_or(false)
         })
     }
