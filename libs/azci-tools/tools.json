@@ -4012,6 +4012,45 @@
         "cases": "go-wasip1/exit-cases.json",
         "expect": " cases, 0 failed"
       }
+    },
+    {
+      "name": "wasix-gotestsum",
+      "version": "1.13.0",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      },
+      "needed_by": "Go projects that run their tests through gotestsum (JUnit XML reports, reruns of failed tests)",
+      "why": "--watch is not there: WASI has no file events and no terminal modes. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/gotestyourself/gotestsum",
+        "ref": "v1.13.0",
+        "commit": "c4a0df2e75a225d979a444342dd3db752b53619f"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/gotestsum/patches/0001-no-file-watcher-on-wasip1.patch",
+          "sha384": "c0f25e7780f7e46c1f049ad60152f1aa7b71f90e7c761ac992835ea14c3ca61dee1dc8faab5048b14bb527f33f5ce29c",
+          "upstream": null,
+          "why": "The file watcher of --watch needs termios and file events, which WASI does not have: the program uses the stub that it has for AIX."
+        }
+      ],
+      "go": {
+        "package": ".",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "gotestsum version "
+      }
     }
   ]
 }

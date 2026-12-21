@@ -1,0 +1,41 @@
+diff --git a/internal/filewatcher/term_unix.go b/internal/filewatcher/term_unix.go
+--- a/internal/filewatcher/term_unix.go
++++ b/internal/filewatcher/term_unix.go
+@@ -1,5 +1,5 @@
+-//go:build !windows && !aix
+-// +build !windows,!aix
++//go:build !windows && !aix && !wasip1
++// +build !windows,!aix,!wasip1
+ 
+ package filewatcher
+ 
+diff --git a/internal/filewatcher/watch.go b/internal/filewatcher/watch.go
+--- a/internal/filewatcher/watch.go
++++ b/internal/filewatcher/watch.go
+@@ -1,5 +1,5 @@
+-//go:build !aix
+-// +build !aix
++//go:build !aix && !wasip1
++// +build !aix,!wasip1
+ 
+ package filewatcher
+ 
+diff --git a/internal/filewatcher/watch_unsupported.go b/internal/filewatcher/watch_unsupported.go
+--- a/internal/filewatcher/watch_unsupported.go
++++ b/internal/filewatcher/watch_unsupported.go
+@@ -1,5 +1,5 @@
+-//go:build aix
+-// +build aix
++//go:build aix || wasip1
++// +build aix wasip1
+ 
+ package filewatcher
+ 
+@@ -11,6 +11,7 @@ import (
+ 
+ type Event struct {
+ 	PkgPath string
++	Args    []string
+ 	Debug   bool
+ }
+ 
