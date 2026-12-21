@@ -450,8 +450,18 @@ pub extern "C" fn on_city_query(mut data: RefAny, mut info: CallbackInfo, state:
 
 /// Escape in the city search empties the query, as typing it away does: the results go back to the hint.
 pub extern "C" fn on_city_query_key(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
-    let escape = info.get_current_keyboard_state().current_virtual_keycode.into_option() == Some(VirtualKeyCode::Escape);
+    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
+    let escape = key == Some(VirtualKeyCode::Escape);
     let mut update = Update::DoNothing;
+    // Enter takes the first city of the results.
+    if matches!(key, Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter)) {
+        let first = data
+            .downcast_ref::<ClockApp>()
+            .and_then(|s| world::search(s.city_search.as_deref()?, 1).into_iter().next());
+        if let Some(city) = first {
+            update = with_app(&mut data, &mut info, |s, info, _| run(s, info, Action::CityAdd(city.zone)));
+        }
+    }
     if escape {
         if let Some(mut s) = data.downcast_mut::<ClockApp>() {
             if s.city_search.is_some() {
@@ -511,8 +521,19 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     let mods = info.get_key_modifiers();
     let command = mods.primary_down();
-    // Space and single letters are the focused control's (a button, a field).
-    let free = info.get_focused_node().into_option().is_none();
+    // Space is the focused control's (a button, a switch), letters are a text field's.
+    let focus = info.get_focused_node().into_option();
+    let free = focus.is_none();
+    let typing = focus.is_some_and(|node| {
+        info.get_node_attribute(node, "contenteditable")
+            .into_option()
+            .is_some_and(|v| v.as_str() == "true")
+    });
+    let in_label = focus.is_some_and(|node| {
+        info.get_node_id(node)
+            .into_option()
+            .is_some_and(|id| id.as_str() == crate::ids::EDITOR_LABEL.as_str())
+    });
     let (ringing, dialog, screen, shown_timer) = match data.downcast_ref::<ClockApp>() {
         Some(s) => (
             !s.ringing.is_empty(),
@@ -533,7 +554,9 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         VirtualKeyCode::Escape if ringing => Some(Action::Dismiss),
         VirtualKeyCode::Space if ringing && free => Some(Action::Snooze),
         VirtualKeyCode::Escape if dialog => Some(Action::EditorCancel),
-        VirtualKeyCode::N if command => Some(Action::New),
+        VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter if in_label => Some(Action::EditorSave),
+        // (Not over an open editor: its alarm would be replaced by an empty one.)
+        VirtualKeyCode::N if command && !dialog => Some(Action::New),
         VirtualKeyCode::Key1 | VirtualKeyCode::Key2 | VirtualKeyCode::Key3 | VirtualKeyCode::Key4 if mods.alt => {
             let index = match key {
                 VirtualKeyCode::Key1 => 0,
@@ -545,7 +568,8 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             return with_app(&mut data, &mut info, |s, info, _| set_screen(s, info, Screen::ALL[index]));
         }
         VirtualKeyCode::C if command && screen == Screen::Stopwatch => Some(Action::CopyLaps),
-        _ if command || dialog || !free => None,
+        _ if command || dialog || typing => None,
+        VirtualKeyCode::Space if !free => None,
         VirtualKeyCode::Space if screen == Screen::Stopwatch => Some(Action::StopwatchToggle),
         VirtualKeyCode::L if screen == Screen::Stopwatch => Some(Action::StopwatchLap),
         VirtualKeyCode::R if screen == Screen::Stopwatch => Some(Action::StopwatchReset),

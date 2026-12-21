@@ -330,19 +330,42 @@ impl Alarm {
         if !self.enabled {
             return None;
         }
-        if let Some(at) = self.snoozed_until.map(instant).filter(|t| *t <= now) {
+        let earliest = now - Duration::minutes(LATE_RING_MINUTES);
+        if let Some(at) = self.snoozed_until.map(instant).filter(|t| *t <= now && *t >= earliest) {
             return Some(Ring {
                 at,
                 kind: RingKind::Snooze,
             });
         }
-        let earliest = now - Duration::minutes(LATE_RING_MINUTES);
         // `next_after` is strict: one millisecond back finds an occurrence AT `earliest`.
         let at = self.next_unrung(earliest - Duration::milliseconds(1), tz)?;
         (at <= now).then_some(Ring {
             at,
             kind: RingKind::Occurrence,
         })
+    }
+
+    /// Lets go what was missed for good at `now` (the computer slept, AzClock was closed): a snooze
+    /// that ended more than [`LATE_RING_MINUTES`] ago is over, and a one-time alarm whose moment is
+    /// past switches itself off instead of standing there switched on and never ringing. `true`
+    /// when it changed.
+    pub fn let_go<Tz: TimeZone>(&mut self, now: DateTime<Utc>, tz: &Tz) -> bool {
+        let earliest = now - Duration::minutes(LATE_RING_MINUTES);
+        let mut changed = false;
+        if self.snoozed_until.is_some_and(|ms| instant(ms) < earliest) {
+            self.snoozed_until = None;
+            changed = true;
+        }
+        if self.enabled
+            && !self.repeats()
+            && self.snoozed_until.is_none()
+            && self.due(now, tz).is_none()
+            && self.next_ring(now, tz).is_none()
+        {
+            self.enabled = false;
+            changed = true;
+        }
+        changed
     }
 
     /// Switches it on for the next time its time comes: a one-time alarm's
@@ -428,6 +451,10 @@ impl Alarm {
         t_said(&rule.description(self.first))
     }
 }
+
+#[cfg(test)]
+#[path = "alarm_missed_test.rs"]
+mod alarm_missed_test;
 
 #[cfg(test)]
 mod tests {

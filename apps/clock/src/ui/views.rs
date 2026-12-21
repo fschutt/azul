@@ -355,7 +355,9 @@ fn alarms_page(s: &ClockApp, app: &RefAny, now: DateTime<Utc>) -> Dom {
                             actions::on_alarm_switch as SwitchOnToggleCallbackType,
                         )
                         .dom()
-                        .with_class(ids::ALARM_SWITCH),
+                        .with_class(ids::ALARM_SWITCH)
+                        // in the middle of the row, beside the time it switches
+                        .with_css("align-self: center;"),
                 ),
         );
     }

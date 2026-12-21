@@ -58,15 +58,15 @@ use azul_appkit::{
     shortcuts::Shortcut,
     ui as kit,
 };
-use azul_pim::write_queue::{Write, WriteQueue};
+use azul_pim::write_queue::{CloseHold, MainClose, Write, WriteQueue};
 use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 
 use crate::{
-    alarm::{Alarm, Ring, RingKind},
+    alarm::{Alarm, Ring, RingKind, LATE_RING_MINUTES},
     schedule::{self, Payload, Plan},
     stopwatch::Stopwatch,
     store,
-    timer::CountdownTimer,
+    timer::{CountdownTimer, TimerState},
     tone::{self, Sound},
     world::{self, City, WorldFile},
 };
@@ -122,6 +122,8 @@ const TICK_MS: u64 = 1000;
 const FAST_TICK_MS: u64 = 33;
 /// How much tone is queued ahead of the speaker while something rings.
 const TONE_AHEAD_MS: i64 = 1500;
+/// Failed writes are tried again at every such second.
+const RETRY_SECONDS: i64 = 30;
 /// A ring stops by itself after this many minutes (settings: "Ring for").
 const DEFAULT_RING_MINUTES: u32 = 10;
 
@@ -221,6 +223,10 @@ pub struct ClockApp {
     /// Writes waiting for the file thread, and the batch in flight.
     pub queue: WriteQueue,
     pub in_flight: Vec<Write>,
+    /// The window's close, held while files are being written.
+    pub close_hold: CloseHold,
+    /// A button of a notification that started AzClock, pressed before the alarms were read.
+    pub early_answer: Option<(String, Payload)>,
     /// What the OS was handed last (`None`: nothing known yet).
     pub last_plan: Option<Plan>,
     pub editor: Option<AlarmDraft>,
@@ -333,6 +339,8 @@ impl ClockApp {
             stopwatch: Stopwatch::default(),
             queue: WriteQueue::new(),
             in_flight: Vec::new(),
+            close_hold: CloseHold::default(),
+            early_answer: None,
             last_plan: None,
             editor: None,
             city_search: None,
@@ -645,12 +653,23 @@ fn fast_tick(s: &mut ClockApp, info: &mut CallbackInfo, app: &RefAny) {
 
 // ==== Ringing ====
 
-/// The sound of what rings first.
+/// The sound to play: the first one of what rings that is not silent (a silent alarm nobody
+/// dismissed does not mute the next one), else Silent.
 fn current_sound(s: &ClockApp) -> Option<Sound> {
-    match s.ringing.first()? {
-        Ringing::Alarm { id, .. } => s.alarm_index(id).map(|i| s.alarms[i].sound),
-        Ringing::Timer { id } => s.timer_index(id).map(|i| s.timers[i].sound),
-    }
+    let sounds: Vec<Sound> = s
+        .ringing
+        .iter()
+        .filter_map(|r| match r {
+            Ringing::Alarm { id, .. } => s.alarm_index(id).map(|i| s.alarms[i].sound),
+            Ringing::Timer { id } => s.timer_index(id).map(|i| s.timers[i].sound),
+        })
+        .collect();
+    audible(&sounds)
+}
+
+/// The first sound that is not Silent, else the first.
+fn audible(sounds: &[Sound]) -> Option<Sound> {
+    sounds.iter().copied().find(|sound| *sound != Sound::Silent).or(sounds.first().copied())
 }
 
 /// One loop of a sound, in seconds (each pattern's own period).
@@ -718,10 +737,11 @@ pub(crate) fn start_ringing(s: &mut ClockApp, info: &mut CallbackInfo, item: Rin
         Ringing::Timer { .. } => "timer",
     };
     println!("AZCLOCK_RING {kind} {}", item.id());
-    if s.ringing.is_empty() {
-        s.ring_started = now_ms();
-    }
+    // Every ring lasts its whole "Ring for", also one that starts while another still rings.
+    s.ring_started = now_ms();
     s.ringing.push(item);
+    // The page with Snooze and Dismiss is the window's: the settings give way to it.
+    kit::close_settings(&s.kit);
     let mut state = info.get_current_window_state();
     if matches!(state.flags.frame, WindowFrame::Minimized) {
         state.flags.frame = WindowFrame::Normal;
@@ -800,18 +820,32 @@ fn check_due(s: &mut ClockApp, info: &mut CallbackInfo, now: DateTime<Utc>) -> b
             let id = s.alarms[i].id.clone();
             start_ringing(s, info, Ringing::Alarm { id, ring });
             any = true;
+        } else if s.alarms[i].let_go(now, &Local) {
+            save_alarm(s, i);
+            any = true;
         }
     }
     let now_ms = now.timestamp_millis();
     for i in 0..s.timers.len() {
         if s.timers[i].tick(now_ms) {
             save_timer(s, i);
-            let id = s.timers[i].id.clone();
-            start_ringing(s, info, Ringing::Timer { id });
+            // One that ended long ago (AzClock was closed) is done, and rings no more.
+            if !timer_is_stale(&s.timers[i], now_ms) {
+                let id = s.timers[i].id.clone();
+                start_ringing(s, info, Ringing::Timer { id });
+            }
             any = true;
         }
     }
     any
+}
+
+/// Whether a finished timer ended too long before `now_ms` to ring for it.
+fn timer_is_stale(timer: &CountdownTimer, now_ms: i64) -> bool {
+    match timer.state {
+        TimerState::Finished { at } => now_ms - at > LATE_RING_MINUTES * 60_000,
+        _ => false,
+    }
 }
 
 // ==== Ticks ====
@@ -856,6 +890,10 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         s.zone = zone;
         s.day = day;
         changed = true;
+    }
+    // What could not be written (a full disk) is tried again.
+    if now.timestamp() % RETRY_SECONDS == 0 && s.queue.is_idle() && !s.queue.failures().is_empty() {
+        s.queue.retry();
     }
     follow_up(s, cb, &app);
     let minute = now.timestamp().div_euclid(60);
@@ -954,8 +992,13 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
                 s.timers.len(),
                 s.cities.len()
             );
-            // A timer that ended while AzClock was closed rings now; an
-            // alarm missed by more than a few minutes does not.
+            // The button of the notification that started AzClock comes first: what the user
+            // dismissed there does not ring again here.
+            if let Some((action, payload)) = s.early_answer.take() {
+                answer(s, info, &action, &payload);
+            }
+            // What ended while AzClock was closed rings now, unless it was missed by more than
+            // half an hour.
             check_due(s, info, Utc::now());
             if s.armed() && s.can_notify && s.schedule_with_os() {
                 s.permission_asked = true;
@@ -976,6 +1019,16 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
         }
         s.queue.finish(failed);
         println!("AZCLOCK_SAVED {written}");
+        let failures = s.queue.failures().len();
+        match s.close_hold.landed(!s.queue.is_idle(), failures) {
+            Some(MainClose::Close) => {
+                s.quitting = true;
+                info.close_window();
+            }
+            // The notice says what was not saved; the next close goes ahead.
+            Some(_) => s.quitting = false,
+            None => {}
+        }
     })
 }
 
@@ -1005,43 +1058,66 @@ extern "C" fn on_notification(mut data: RefAny, mut info: CallbackInfo) -> Updat
         let Some(p) = Payload::parse(&payload) else {
             return;
         };
-        let ringing_now = s.ringing.first().is_some_and(|r| r.id() == p.id());
-        match (kind, action.as_str()) {
-            ("activated", _) => {
+        match kind {
+            "activated" => {
                 s.screen = match p {
                     Payload::Timer { .. } => Screen::Timer,
                     _ => Screen::Alarms,
                 };
             }
-            ("action", "snooze") if ringing_now => snooze(s),
-            ("action", "dismiss") if ringing_now => dismiss(s, info),
-            ("action", "snooze") => {
-                // It rang while AzClock was closed: snooze it from here.
-                if let Some(i) = s.alarm_index(p.id()) {
-                    if let Payload::Alarm { at_ms, .. } = p {
-                        s.alarms[i].rang(Ring {
-                            at: crate::alarm::instant(at_ms),
-                            kind: RingKind::Occurrence,
-                        });
-                    }
-                    let minutes = s.alarms[i].snooze_minutes;
-                    s.alarms[i].snooze(Utc::now(), minutes);
-                    save_alarm(s, i);
-                    println!("AZCLOCK_SNOOZED {} {minutes}", p.id());
-                }
-            }
-            ("action", "dismiss") => {
-                if let (Some(i), Payload::Alarm { at_ms, .. }) = (s.alarm_index(p.id()), &p) {
-                    s.alarms[i].rang(Ring {
-                        at: crate::alarm::instant(*at_ms),
-                        kind: RingKind::Occurrence,
-                    });
-                    save_alarm(s, i);
-                }
-            }
+            // The tap started AzClock: its alarms are still being read.
+            "action" if !s.loaded => s.early_answer = Some((action.clone(), p)),
+            "action" => answer(s, info, &action, &p),
             _ => {}
         }
     })
+}
+
+/// The Snooze or Dismiss button of a notification about `p`.
+fn answer(s: &mut ClockApp, info: &mut CallbackInfo, action: &str, p: &Payload) {
+    // It rings in the window as well: the same button there (the first of what rings).
+    if let Some(at) = s.ringing.iter().position(|r| r.id() == p.id()) {
+        s.ringing.swap(0, at);
+        match action {
+            "snooze" => snooze(s),
+            "dismiss" => dismiss(s, info),
+            _ => {}
+        }
+        return;
+    }
+    // It rang while AzClock was closed.
+    if let Payload::Timer { id } = p {
+        if let Some(i) = s.timer_index(id).filter(|_| action == "dismiss") {
+            s.timers[i].reset();
+            save_timer(s, i);
+        }
+        return;
+    }
+    let Some(i) = s.alarm_index(p.id()) else {
+        return;
+    };
+    let ring = match p {
+        Payload::Snooze { at_ms, .. } => Ring {
+            at: crate::alarm::instant(*at_ms),
+            kind: RingKind::Snooze,
+        },
+        Payload::Alarm { at_ms, .. } => Ring {
+            at: crate::alarm::instant(*at_ms),
+            kind: RingKind::Occurrence,
+        },
+        Payload::Timer { .. } => return,
+    };
+    match action {
+        "snooze" => {
+            s.alarms[i].rang(ring);
+            let minutes = s.alarms[i].snooze_minutes;
+            s.alarms[i].snooze(Utc::now(), minutes);
+            println!("AZCLOCK_SNOOZED {} {minutes}", p.id());
+        }
+        "dismiss" => s.alarms[i].rang(ring),
+        _ => return,
+    }
+    save_alarm(s, i);
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
@@ -1096,18 +1172,36 @@ fn env_of(info: &LayoutCallbackInfo) -> views::Env {
 /// cannot ring by itself: AzClock stays running, minimized (settings: "Keep
 /// running"), and says so. Mod+Q quits for real.
 extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<ClockApp>() else {
         return Update::DoNothing;
     };
     let s = &mut *guard;
     if s.quitting || s.os_rings.0 || !s.keep_running() || !s.armed() {
-        return Update::DoNothing;
+        // The window goes once the last change is in its file (`on_files_done` closes it).
+        let failures = s.queue.failures().len();
+        return match s.close_hold.request(!s.queue.is_idle(), failures) {
+            MainClose::Close => Update::DoNothing,
+            MainClose::Wait => {
+                flush(s, &mut info, &app);
+                info.prevent_window_close();
+                Update::DoNothing
+            }
+            MainClose::Tell => {
+                s.quitting = false;
+                let why = s.queue.failures().first().map(|(_, why)| why.clone()).unwrap_or_default();
+                s.notice = t_args("azclock-not-saved", &[("why", Arg::from(why))]);
+                info.prevent_window_close();
+                Update::RefreshDom
+            }
+        };
     }
     info.prevent_window_close();
     let mut state = info.get_current_window_state();
     state.flags.frame = WindowFrame::Minimized;
     info.modify_window_state(state);
-    s.notice = t("azclock-kept-running");
+    let keys = kit::spoken_keys("Mod+Q", cfg!(target_os = "macos"));
+    s.notice = t_args("azclock-kept-running", &[("keys", Arg::from(keys))]);
     println!("AZCLOCK_KEPT_RUNNING");
     Update::RefreshDom
 }
@@ -1148,6 +1242,10 @@ pub(crate) fn copy_laps(s: &ClockApp, info: &mut CallbackInfo) {
     });
     println!("AZCLOCK_COPIED {}", s.stopwatch.laps.len());
 }
+
+#[cfg(test)]
+#[path = "ring_test.rs"]
+mod ring_test;
 
 #[cfg(test)]
 #[path = "screen_test.rs"]
