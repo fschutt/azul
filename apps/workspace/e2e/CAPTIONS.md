@@ -1100,6 +1100,7 @@ Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop'
 8. After Try again: Registered and Certificate are green
 9. Registered: Already served (the network main has the site); every row green
 10. Registered is red: No owner key on this computer; the key field and Import key
+11. The proof over HTTP failed: Connect asks before the token goes to the servers, which would keep it
 
 ## workspace_phone_page_connect
 
@@ -1120,6 +1121,7 @@ Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom s
 3. The key on the device belongs to another account: the reason under the buttons
 4. Signed in: the workspace opens on Settings, the account is in the drawer of the sidebar
 5. The same login in dark mode
+16. The proof over HTTP failed: Connect asks before the token goes to the servers, which would keep it
 
 ## workspace_desktop_dashboard
 

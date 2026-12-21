@@ -8,7 +8,9 @@
 //! 3. [`Step::Resolves`]: DNS answers with exactly those addresses ([`resolves`]); asked again until [`RESOLVE_WAIT_SECONDS`].
 //! 4. [`Step::Registered`]: azproxy takes the site (`deploy LINK|FOLDER --site HOST --network NET`, [`deploy_args`]).
 //! 5. [`Step::Certificate`]: the proof over HTTP when port 80 of the servers is reached, else the DNS proof with the same token
-//!    ([`proof_for`], [`cert_args`]). The servers renew it by themselves; for the DNS proof they keep the token. The step is done
+//!    ([`proof_for`], [`cert_args`]). The servers renew it by themselves; for the DNS proof they keep the token, in a file that only
+//!    their service reads. So the step stops and asks before a token goes there ([`ConnectFix::SendToken`]), whatever the reason of
+//!    the HTTP proof was, and [`ConnectBackend::stop_renewal`] takes it away again. The step is done
 //!    when every server shows a certificate that browsers trust and that it renews ([`CertKind::Kept`]): what a server says of
 //!    itself is not enough, because one that holds a file of a person says "serving" too.
 //!
@@ -164,6 +166,8 @@ pub enum ConnectFix {
     TryAgain,
     /// This computer has no owner key: import it (into the keychain).
     ImportKey,
+    /// The DNS proof would put the token on the servers, where it stays: the person says yes, or opens port 80.
+    SendToken,
     /// A server holds a certificate of a person: replace it (the person says so).
     ReplaceCertificate,
 }
@@ -181,6 +185,7 @@ impl ConnectFix {
             ConnectFix::UseDnsProof => "azworkspace-connect-fix-dns-proof",
             ConnectFix::TryAgain => "azworkspace-connect-fix-try-again",
             ConnectFix::ImportKey => "azworkspace-connect-fix-import-key",
+            ConnectFix::SendToken => "azworkspace-connect-fix-send-token",
             ConnectFix::ReplaceCertificate => "azworkspace-connect-fix-replace-certificate",
         })
     }
@@ -649,7 +654,8 @@ pub fn manual_rows(plan: &Plan, zone: &str) -> (Vec<ChecklistRow>, String) {
 }
 
 /// Steps 4 and 5 on the machines: azproxy in the app, a stand-in in the tests and the sample run. A call blocks: only a job
-/// makes it. The token of the DNS proof is handed over in memory and never kept.
+/// makes it. The token of the DNS proof goes to the machines over SSH and stays there, so that they renew the certificate; on this
+/// computer it is handed over in memory.
 pub trait ConnectBackend: Send + Sync {
     /// Whether this is the stand-in.
     fn is_sample(&self) -> bool;
@@ -668,7 +674,7 @@ pub trait ConnectBackend: Send + Sync {
     /// The words of what failed.
     fn register(&self, serve: &Serve, host: &str, points: &Points) -> Result<(), Words>;
 
-    /// Gets the certificate of `host` with `proof`; the DNS proof needs `token`.
+    /// Gets the certificate of `host` with `proof`; the DNS proof needs `token`, and every machine keeps it.
     ///
     /// # Errors
     ///
@@ -681,6 +687,14 @@ pub trait ConnectBackend: Send + Sync {
     ///
     /// The words of what failed (the machines could not be asked).
     fn certificates(&self, serve: &Serve, host: &str) -> Result<Vec<(String, CertKind)>, Words>;
+
+    /// Every machine deletes what it keeps to renew the certificate of `host`, the token of the DNS proof with it. The certificate
+    /// serves until it ends.
+    ///
+    /// # Errors
+    ///
+    /// The words of what failed; a machine that did not answer keeps the token.
+    fn stop_renewal(&self, serve: &Serve, host: &str) -> Result<(), Words>;
 
     /// Keeps the owner key `text` (the text of a key file, as pasted) in the keychain: never a file. Answers [`NO_OWNER_KEY`]
     /// no more once it worked.
@@ -732,20 +746,30 @@ fn unfinished(kinds: &[(String, CertKind)]) -> Option<Stop> {
     Some(Stop::new(Step::Certificate, words, fix))
 }
 
+/// What the person said yes to on the Certificate row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Yes {
+    /// The certificate files that a person put on the machines go.
+    pub replace: bool,
+    /// The machines may keep the token of the DNS proof.
+    pub keep_token: bool,
+}
+
 /// Step 5 through the backend. A certificate that a person put on a machine stops it before anything is changed, until the person
-/// says to replace it. Then the HTTP proof when port 80 was reached; when it fails, or port 80 was not
-/// reached, the DNS proof with `token`. At the end every machine is looked at as a visitor sees it: the step is done only when each
+/// says to replace it. Then the HTTP proof when port 80 was reached; when it fails, or port 80 was not reached, the DNS proof with
+/// `token`, and only when the person said that the machines may keep it (`yes.keep_token`). At the end every machine is looked at as a visitor sees it: the step is done only when each
 /// one shows a certificate that browsers trust and that it renews. Returns the proof that worked and what each machine shows.
 ///
 /// # Errors
 ///
 /// A [`Stop`] on the Certificate row: [`ConnectFix::ReplaceCertificate`] for a file of a person, [`ConnectFix::ImportKey`] when there
-/// is no owner key, [`ConnectFix::UseDnsProof`] when the DNS proof is needed and there is no token, else [`ConnectFix::TryAgain`].
-pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_reached: bool, token: Option<&Secret>, replace: bool) -> Result<(Proof, Vec<(String, CertKind)>), Stop> {
+/// is no owner key, [`ConnectFix::UseDnsProof`] when the DNS proof is needed and there is no token, [`ConnectFix::SendToken`] when there
+/// is one and nobody was asked yet, else [`ConnectFix::TryAgain`].
+pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_reached: bool, token: Option<&Secret>, yes: Yes) -> Result<(Proof, Vec<(String, CertKind)>), Stop> {
     let refused = |words: Words| Stop::of_backend(Step::Certificate, words);
     let before = backend.certificates(serve, host).map_err(refused)?;
     let in_the_way = before.iter().any(|(_, kind)| kind.in_the_way());
-    if in_the_way && !replace {
+    if in_the_way && !yes.replace {
         return Err(unfinished(&before).unwrap_or_else(|| refused(Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", "?"))));
     }
     let order = |proof: Proof, token: Option<&Secret>| backend.certificate(serve, host, proof, token, in_the_way);
@@ -754,10 +778,11 @@ pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_
         Some(Ok(())) => Proof::Http,
         Some(Err(words)) if words.key == NO_OWNER_KEY => return Err(refused(words)),
         failed => {
-            let Some(token) = token else {
-                let words = failed.and_then(Result::err).unwrap_or_else(|| Words::new("azworkspace-connect-port-80-closed").arg("host", host));
-                return Err(Stop::new(Step::Certificate, words, ConnectFix::UseDnsProof));
-            };
+            let why = failed.and_then(Result::err).unwrap_or_else(|| Words::new("azworkspace-connect-port-80-closed").arg("host", host));
+            let Some(token) = token else { return Err(Stop::new(Step::Certificate, why, ConnectFix::UseDnsProof)) };
+            if !yes.keep_token {
+                return Err(Stop::new(Step::Certificate, why, ConnectFix::SendToken));
+            }
             order(Proof::Dns, Some(token)).map_err(refused)?;
             Proof::Dns
         }

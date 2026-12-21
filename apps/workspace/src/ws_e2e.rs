@@ -202,6 +202,7 @@ pub(crate) static SCENES: [&str; 308] = [
     "sheet-page-connect-provider-key",
     "sheet-page-connect-served",
     "sheet-page-connect-no-owner-key",
+    "sheet-page-connect-ask-token",
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",

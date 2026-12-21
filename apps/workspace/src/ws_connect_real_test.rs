@@ -158,3 +158,12 @@ fn what_a_server_says_of_a_certificate_is_read_from_its_own_row() {
     assert_eq!(said_of(one, "vps1", "wp.example.org"), Some(("serving".to_string(), true)));
     assert_eq!(said_of(b"nothing", "vps1", "wp.example.org"), None);
 }
+
+#[test]
+fn the_reason_of_a_certificate_that_did_not_come_is_what_the_server_said() {
+    let ran = |out: &str, why: &str| Ran { status: 1, out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string() };
+    let out = "account of main at acme-v02.api.letsencrypt.org: key abc\nvps1: can answer the authority on port 80\nvps1: no certificate: the authority says connection refused\nmain: 0 of 2 servers have their certificate; the others try again by themselves\nNext: azproxy status --network main\n";
+    assert_eq!(reason_of(&ran(out, "[3/4] vps1 orders the certificate")), "vps1: no certificate: the authority says connection refused");
+    assert_eq!(reason_of(&ran(out, "azproxy: cert: nothing was changed")), "azproxy: cert: nothing was changed");
+    assert_eq!(reason_of(&ran("", "[3/3] asking")), "[3/3] asking");
+}

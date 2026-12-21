@@ -111,7 +111,7 @@ fn kept() -> Vec<(String, CertKind)> {
 fn the_http_proof_comes_first() {
     let fake = FakeConnect::new();
     let token = Secret::new("zone-token-0000");
-    assert_eq!(certify(&fake, &network(), HOST, true, Some(&token), false), Ok((Proof::Http, kept())));
+    assert_eq!(certify(&fake, &network(), HOST, true, Some(&token), Yes::default()), Ok((Proof::Http, kept())));
     assert_eq!(fake.calls(), ["certificate www.example.org http"]);
 }
 
@@ -120,7 +120,8 @@ fn a_failed_http_proof_falls_back_to_the_dns_proof() {
     let fake = FakeConnect::new();
     fake.fail_http_proof();
     let token = Secret::new("zone-token-0000");
-    assert_eq!(certify(&fake, &network(), HOST, true, Some(&token), false), Ok((Proof::Dns, kept())));
+    let yes = Yes { keep_token: true, ..Yes::default() };
+    assert_eq!(certify(&fake, &network(), HOST, true, Some(&token), yes), Ok((Proof::Dns, kept())));
     assert_eq!(fake.calls(), ["certificate www.example.org http", "certificate www.example.org dns token"]);
     assert!(fake.calls().iter().all(|line| !line.contains("zone-token-0000")));
     assert_eq!(fake.certified(), [(HOST.to_string(), Proof::Dns)]);
@@ -136,11 +137,11 @@ fn the_file_of_a_person_stops_the_step_until_the_person_says_replace() {
     for (kind, key) in person {
         let fake = FakeConnect::new();
         fake.hold(kind);
-        let stop = certify(&fake, &network(), HOST, true, None, false).unwrap_err();
+        let stop = certify(&fake, &network(), HOST, true, None, Yes::default()).unwrap_err();
         assert_eq!((stop.step, stop.fix, stop.words.key.as_str()), (Step::Certificate, ConnectFix::ReplaceCertificate, key));
         assert_eq!(stop.words.get("server"), Some("main"));
         assert!(fake.calls().is_empty(), "nothing was ordered: {:?}", fake.calls());
-        assert_eq!(certify(&fake, &network(), HOST, true, None, true), Ok((Proof::Http, kept())));
+        assert_eq!(certify(&fake, &network(), HOST, true, None, Yes { replace: true, ..Yes::default() }), Ok((Proof::Http, kept())));
         assert_eq!(fake.calls(), ["certificate www.example.org http replace"]);
     }
 }
@@ -149,7 +150,7 @@ fn the_file_of_a_person_stops_the_step_until_the_person_says_replace() {
 fn a_server_that_only_says_it_has_a_certificate_is_not_done() {
     let fake = FakeConnect::new();
     fake.only_say();
-    let stop = certify(&fake, &network(), HOST, true, None, false).unwrap_err();
+    let stop = certify(&fake, &network(), HOST, true, None, Yes::default()).unwrap_err();
     assert_eq!((stop.step, stop.fix, stop.words.key.as_str()), (Step::Certificate, ConnectFix::TryAgain, "azworkspace-connect-cert-stand-in"));
 }
 
@@ -176,17 +177,39 @@ fn a_server_before_the_dns_proof_is_too_old() {
     }
 }
 
+/// Finding S1 of master-84fe32d905-sec: the machines keep the token, so it goes nowhere before the person said yes.
+#[test]
+fn the_token_goes_to_no_machine_before_the_person_says_yes() {
+    let token = Secret::new("zone-token-0000");
+    for port_80 in [true, false] {
+        let fake = FakeConnect::new();
+        fake.fail_http_proof();
+        let stop = certify(&fake, &network(), HOST, port_80, Some(&token), Yes::default()).unwrap_err();
+        assert_eq!((stop.step, stop.fix), (Step::Certificate, ConnectFix::SendToken));
+        assert_eq!(stop.words.key, if port_80 { "azworkspace-connect-cert-failed" } else { "azworkspace-connect-port-80-closed" }, "the reason is said");
+        assert!(!fake.calls().iter().any(|call| call.contains("dns")), "{:?}", fake.calls());
+    }
+}
+
+#[test]
+fn the_renewal_stops_and_the_certificate_is_one_that_nobody_renews() {
+    let fake = FakeConnect::new();
+    certify(&fake, &network(), HOST, true, None, Yes::default()).expect("a certificate");
+    fake.stop_renewal(&network(), HOST).expect("stopped");
+    assert_eq!(fake.certificates(&network(), HOST), Ok(vec![("main".to_string(), CertKind::ByHand { by: "Let's Encrypt".to_string() })]));
+}
+
 #[test]
 fn the_dns_proof_needs_the_token() {
     let fake = FakeConnect::new();
-    let closed = certify(&fake, &network(), HOST, false, None, false).unwrap_err();
+    let closed = certify(&fake, &network(), HOST, false, None, Yes::default()).unwrap_err();
     assert_eq!((closed.step, closed.fix), (Step::Certificate, ConnectFix::UseDnsProof));
     assert_eq!(closed.words.key, "azworkspace-connect-port-80-closed");
     fake.fail_http_proof();
-    let failed = certify(&fake, &network(), HOST, true, None, false).unwrap_err();
+    let failed = certify(&fake, &network(), HOST, true, None, Yes::default()).unwrap_err();
     assert_eq!(failed.fix, ConnectFix::UseDnsProof);
     fake.fail_dns_proof();
-    let both = certify(&fake, &network(), HOST, true, Some(&Secret::new("t")), false).unwrap_err();
+    let both = certify(&fake, &network(), HOST, true, Some(&Secret::new("t")), Yes { keep_token: true, ..Yes::default() }).unwrap_err();
     assert_eq!(both.fix, ConnectFix::TryAgain);
 }
 
@@ -228,7 +251,7 @@ fn no_owner_key_stops_with_the_import_and_never_falls_back() {
     let stop = register(&fake, &network(), HOST, &folder).unwrap_err();
     assert_eq!((stop.step, stop.fix, stop.words.key.as_str()), (Step::Registered, ConnectFix::ImportKey, NO_OWNER_KEY));
     // the certificate stops too, and does not try the DNS proof instead
-    let stop = certify(&fake, &network(), HOST, true, Some(&Secret::new("t")), false).unwrap_err();
+    let stop = certify(&fake, &network(), HOST, true, Some(&Secret::new("t")), Yes::default()).unwrap_err();
     assert_eq!((stop.step, stop.fix), (Step::Certificate, ConnectFix::ImportKey));
     assert!(fake.calls().is_empty(), "nothing was sent");
     assert!(fake.import_owner_key(&Secret::new("not a key")).is_err());

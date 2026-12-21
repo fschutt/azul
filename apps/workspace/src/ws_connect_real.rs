@@ -237,6 +237,17 @@ pub(crate) fn lists_host(json: &[u8], host: &str) -> Result<bool, String> {
     Ok(sites.iter().any(|site| site.get("host").and_then(serde_json::Value::as_str) == Some(host)))
 }
 
+/// Why a certificate did not come. While the servers order it, the last line of the error output only says which step runs; what each
+/// server reported at the end is a line of the output, with its name before it.
+pub(crate) fn reason_of(ran: &Ran) -> String {
+    if !ran.why.starts_with('[') {
+        return ran.why.clone();
+    }
+    let text = String::from_utf8_lossy(&ran.out);
+    let said = |line: &&str| line.contains(": ") && !["Next: ", "account of "].iter().any(|start| line.starts_with(start)) && !["have their certificate", "can answer the authority", "writes the DNS record itself"].iter().any(|part| line.contains(part));
+    text.lines().rev().find(said).map_or_else(|| ran.why.clone(), |line| line.trim().chars().take(MAX_WHY_CHARS).collect())
+}
+
 /// What the server at `server` shows for `host`; `None` when it shows no certificate or does not answer.
 fn look_at(server: &str, port: u16, host: &str) -> Option<Shown> {
     let address = (server, port).to_socket_addrs().ok()?.next()?;
@@ -285,8 +296,15 @@ impl ConnectBackend for AzproxyConnect {
             return Err(Words::new("azworkspace-connect-port-80-closed").arg("host", host));
         }
         let failed = |why: String| Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", why);
-        let keychain = self.keychain_with_key(&failed)?;
-        self.call(keychain, &cert_args(host, serve, proof, replace), token).map(|_| ()).map_err(failed)
+        let ran = self.run(self.keychain_with_key(&failed)?, &cert_args(host, serve, proof, replace), token);
+        if ran.status == 0 { Ok(()) } else { Err(failed(reason_of(&ran))) }
+    }
+
+    fn stop_renewal(&self, serve: &Serve, host: &str) -> Result<(), Words> {
+        let failed = |why: String| Words::new("azworkspace-connect-stop-failed").arg("host", host).arg("why", why);
+        let mut args = vec!["acme".to_string(), "off".to_string(), host.to_string()];
+        args.extend(serve.flag());
+        self.call(self.keychain()?, &args, None).map(|_| ()).map_err(failed)
     }
 
     fn certificates(&self, serve: &Serve, host: &str) -> Result<Vec<(String, CertKind)>, Words> {

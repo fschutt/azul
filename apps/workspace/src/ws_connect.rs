@@ -13,7 +13,8 @@
 //! order no certificate, so the sheet says "Update the servers first" and leads to the updates, and nothing is started.
 //!
 //! On this computer the token is in memory only: in the field, in the state of the open sheet and in the jobs, never in a file,
-//! an argument or a log. For the DNS proof the servers keep it, to renew the certificate; the sheet of the token says so. A typed token is
+//! an argument or a log. The DNS proof puts it on the servers, which keep it to renew the certificate: the flow stops and asks before
+//! that ([`ConnectAct::SendToken`]), and "Stop renewal" of the page card takes it away again. A typed token is
 //! kept in the keychain under the entry of its zone (`connect::zone_token_entry`) once the records were written with it; with no
 //! typed token, the Token step reads that entry. Both happen in a job that the person's press started, never at the start of the
 //! app. Closing the sheet forgets the token and stops the flow; what the servers showed for a page is kept for its card.
@@ -26,7 +27,7 @@ use azworkspace_core::{
     cloudflare::{Cloudflare, Endpoints},
     connect::{
         certify, clean_host, dc_apply_link, find_provider, manual_rows, provider_records, provider_token, register, resolves, too_old, zone_token_entry, CertKind, ConnectBackend, ConnectFix, Connector, Found,
-        Plan, Points, RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, ZoneFound,
+        Plan, Points, RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, Yes, ZoneFound,
     },
     dns::DnsLookup,
     domain_connect::{discover_pages, page_variables, Discovery, PagesDiscovery as DcDiscovery, TemplateState, UrlSigner},
@@ -199,8 +200,8 @@ pub(crate) struct ConnectUi {
     pub(crate) busy: bool,
     /// What the servers showed for each page when they were last looked at: by the certificate step, and by the button of the card.
     pub(crate) kinds: BTreeMap<Id, Kinds>,
-    /// The person said that the certificate files on the servers go.
-    pub(crate) replace_certificate: bool,
+    /// What the person said yes to on the Certificate row, in this run of the steps.
+    pub(crate) yes: Yes,
     /// The servers that "Connect" does not start on: each with its version when it is too old, or with why it did not say one.
     pub(crate) not_ready: Vec<(String, Result<String, Words>)>,
     /// The machines already served the site: the Registered row sent nothing.
@@ -241,6 +242,10 @@ pub(crate) enum ConnectAct {
     Replace,
     /// The certificate files on the servers go; the certificate step runs again.
     ReplaceCertificate,
+    /// The servers may keep the token of the DNS proof; the certificate step runs again.
+    SendToken,
+    /// "Stop renewal" of the page card, after its question: the servers delete what renews the certificate, a token with it.
+    StopRenewal { page: Id },
     /// The updates of the servers, from "Update the servers first".
     OpenUpdates,
     /// "Check certificate" of the page card: the servers of the page are looked at as a visitor sees them.
@@ -271,11 +276,13 @@ pub(crate) enum Work {
     /// Which azproxy the servers run, by the names of their proxies.
     Versions { proxies: Vec<String> },
     Look { page: Id, serve: Serve, host: String },
+    /// The servers stop renewing, and are looked at after it.
+    StopRenewal { page: Id, serve: Serve, host: String },
     Token { plan: Plan, way: Way, zone: String, token: Option<Secret> },
     Records { plan: Plan, way: Way, zone: ZoneFound, token: Option<Secret>, keep: bool, dc: Option<Discovery> },
     Resolves { plan: Plan, since: u64, now: u64 },
     Registered { serve: Serve, host: String, points: Points },
-    Certificate { serve: Serve, plan: Plan, token: Option<Secret>, replace: bool },
+    Certificate { serve: Serve, plan: Plan, token: Option<Secret>, yes: Yes },
     SaveKey { id: ProviderId, key: Secret },
     ImportKey { key: Secret },
 }
@@ -464,9 +471,10 @@ pub(crate) fn run(job: Job) -> Answer {
                 .collect(),
         ),
         Work::Look { page, serve, host } => Answer::Looked { page, result: world.backend.certificates(&serve, &host) },
-        Work::Certificate { serve, plan, token, replace } => {
+        Work::StopRenewal { page, serve, host } => Answer::Looked { page, result: world.backend.stop_renewal(&serve, &host).and_then(|()| world.backend.certificates(&serve, &host)) },
+        Work::Certificate { serve, plan, token, yes } => {
             let reached = plan.addresses.iter().all(|address| world.reach.can_connect(&address.to_string(), 80));
-            Answer::Certificate(certify(world.backend.as_ref(), &serve, &plan.host, reached, token.as_ref(), replace).map(|(_, shown)| shown))
+            Answer::Certificate(certify(world.backend.as_ref(), &serve, &plan.host, reached, token.as_ref(), yes).map(|(_, shown)| shown))
         }
     }
 }
@@ -576,7 +584,7 @@ fn job(st: &mut ConnectUi, work: Work, cmds: &mut Vec<Cmd>) {
     st.busy = true;
     let busy = match work {
         Work::Find { .. } => "azworkspace-busy-pageconnect-find",
-        Work::Look { .. } => "azworkspace-busy-pageconnect-look",
+        Work::Look { .. } | Work::StopRenewal { .. } => "azworkspace-busy-pageconnect-look",
         _ => "azworkspace-busy-pageconnect-step",
     };
     cmds.push(Cmd::Out(Out::Job { busy, work }));
@@ -637,7 +645,7 @@ fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) 
                 return;
             }
         },
-        Step::Certificate => Work::Certificate { serve, plan, token: st.token.clone(), replace: st.replace_certificate },
+        Step::Certificate => Work::Certificate { serve, plan, token: st.token.clone(), yes: st.yes },
     };
     st.rows[at] = Row::Running;
     job(st, work, cmds);
@@ -734,7 +742,7 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
         Way::Cloudflare | Way::Provider(_) => {}
     }
     st.not_ready.clear();
-    st.replace_certificate = false;
+    st.yes = Yes::default();
     let proxies = match &st.target {
         Some(Target::Network(id)) => model.network(id).map(|network| network.members.iter().map(|server| model.program_name(server, Program::Azproxy)).collect()).unwrap_or_default(),
         Some(Target::Server(id)) => vec![model.program_name(id, Program::Azproxy)],
@@ -816,13 +824,24 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
                 run_from(st, f, Step::Records, &mut cmds);
             }
         }
-        ConnectAct::ReplaceCertificate => {
-            st.replace_certificate = true;
+        ConnectAct::ReplaceCertificate | ConnectAct::SendToken => {
+            if act == ConnectAct::SendToken {
+                st.yes.keep_token = true;
+            } else {
+                st.yes.replace = true;
+            }
             if !st.busy {
                 run_from(st, f, Step::Certificate, &mut cmds);
             }
         }
         ConnectAct::OpenUpdates => cmds.push(Cmd::Out(Out::OpenUpdates)),
+        ConnectAct::StopRenewal { page } => {
+            if !f.may_manage_servers(model) {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-not-allowed"))));
+            } else if let (false, Some((serve, host))) = (st.busy, served(model, &page)) {
+                job(st, Work::StopRenewal { page, serve, host }, &mut cmds);
+            }
+        }
         ConnectAct::Look { page } => {
             if let (false, Some((serve, host))) = (st.busy, served(model, &page)) {
                 job(st, Work::Look { page, serve, host }, &mut cmds);
@@ -986,7 +1005,6 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
             if let Some(page) = st.page.clone() {
                 st.kinds.insert(page, shown);
             }
-            st.replace_certificate = false;
             if let Some(plan) = &st.plan {
                 cmds.push(Cmd::Log(f.now, Words::new("azworkspace-pageconnect-connected").arg("host", &plan.host)));
             }
