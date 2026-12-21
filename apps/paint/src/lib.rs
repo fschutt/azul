@@ -6,7 +6,7 @@ use azul::{
     css::PhysicalSizeU32,
     dialog::{FileDialog, FileOpenResult},
     dom::{LifecycleEvent, RenderImageCallback},
-    error::{ResultRawImageDecodeImageError, ResultU8VecEncodeImageError, ResultU8VecFileError},
+    error::{ResultU8VecEncodeImageError, ResultU8VecFileError},
     file::{FilePath, FileReadBytesResult},
     gl::{GlContextPtr, Texture},
     image::{Brush, ImageRef, RawImage, RawImageData, RawImageFormat},
@@ -20,12 +20,16 @@ use azul::{
         StandardDialogEvent, Titlebar,
     },
 };
+use picture::Ground;
+use std::sync::Arc;
+
 use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec},
     files::{FileJob, FileOutcome},
     history::UndoHistory,
     l10n::{label, t, t_args, Arg},
+    share::share_out,
     shortcuts::Shortcut,
     ui as kit,
 };
@@ -68,9 +72,12 @@ mod autosave_test;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
+mod picture;
 mod pointer;
 #[cfg(test)]
 mod pointer_test;
+#[cfg(test)]
+mod state_test;
 
 /// Every DOM id and marker AzPaint sets, defined ONCE with the app's prefix
 /// (`__azpaint_`, like the widgets' `__azul_`).
@@ -145,27 +152,35 @@ fn dbg_ms() -> u128 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PenHud {
-    rate_hz5: u16,
     tilt_x_deg: i8,
     tilt_y_deg: i8,
     twist_deg: i16,
     is_eraser: bool,
-    barrel: bool,
-    in_contact: bool,
-    device_id: u64,
+}
+
+/// What is on the canvas: a state of the history.
+#[derive(Clone)]
+struct Page {
+    strokes: Vec<Stroke>,
+    picture: Option<Arc<RawImage>>,
 }
 
 struct PaintState {
     strokes: Vec<Stroke>,
-    /// The strokes before each edit (a stroke, a Clear): azlin-appkit's undo
+    /// The page before each edit (a stroke, a picture, a Clear): azlin-appkit's undo
     /// stack, shared by every Azlin app.
-    history: UndoHistory<Vec<Stroke>>,
+    history: UndoHistory<Page>,
     current: Option<Stroke>,
     color: ColorU,
     hud: Option<PenHud>,
     device_line: Option<String>,
     metaball_mode: bool,
-    background: Option<RawImage>,
+    /// The picture under the strokes (straight RGBA8).
+    background: Option<Arc<RawImage>>,
+    /// What an import or an export came to, in the header until the next stroke.
+    notice: Option<String>,
+    /// The canvas's size as last drawn (logical px): an export while the settings cover it.
+    canvas: Option<(u32, u32)>,
     rev: u64,
     last_pressure: f32,
     /// azlin-appkit's kit: settings (theme and mode remembered), the
@@ -188,6 +203,9 @@ struct PaintState {
     /// The `edits` the last autosave holds: the app leaves the foreground without writing again while they are
     /// the drawing's.
     autosaved_edits: u64,
+    /// When the last autosave was written ([`pointer::now_ms`]), and whether one is on its way.
+    autosaved_ms: u64,
+    autosaving: bool,
     /// Which of the two pipes a phone's finger arrives in (touch, and the mouse the shell mirrors it into)
     /// owns the gesture in progress: the other one is its echo ([`pointer`]).
     gesture: pointer::Gesture,
@@ -209,6 +227,8 @@ impl PaintState {
             device_line: None,
             metaball_mode: true,
             background: None,
+            notice: None,
+            canvas: None,
             rev: 1,
             last_pressure: 0.0,
             kit: RefAny::new(()),
@@ -220,6 +240,8 @@ impl PaintState {
             close_after_export: false,
             picture_to_open: None,
             autosaved_edits: 0,
+            autosaved_ms: 0,
+            autosaving: false,
             gesture: pointer::Gesture::default(),
         }
     }
@@ -286,17 +308,52 @@ impl PaintState {
     }
 
     fn toggle_metaballs(&mut self) {
-        self.metaball_mode = !self.metaball_mode;
+        self.set_metaballs(!self.metaball_mode);
+    }
+
+    /// Metaballs or brush strokes: the canvas is drawn again.
+    fn set_metaballs(&mut self, on: bool) {
+        self.metaball_mode = on;
         self.rev += 1;
     }
 
-    fn set_background(&mut self, img: RawImage) {
-        self.background = Some(img);
+    fn page(&self) -> Page {
+        Page {
+            strokes: self.strokes.clone(),
+            picture: self.background.clone(),
+        }
+    }
+
+    fn show(&mut self, page: Page) {
+        self.strokes = page.strokes;
+        self.background = page.picture;
         self.rev += 1;
+        self.edits += 1;
+    }
+
+    /// A picture under the strokes: one History step. A picture on an empty canvas is no work to
+    /// lose yet; under strokes it changes the drawing.
+    fn set_background(&mut self, img: RawImage) {
+        self.commit_current();
+        self.history.checkpoint("Picture", self.page());
+        if !self.strokes.is_empty() || self.background.is_some() {
+            self.edits += 1;
+        }
+        self.background = Some(Arc::new(img));
+        self.rev += 1;
+    }
+
+    /// Whether the drawing is due to be written while the app runs: a crash loses the last
+    /// seconds, not the drawing.
+    fn autosave_due(&self, now_ms: u64) -> bool {
+        self.edits != self.autosaved_edits
+            && !self.autosaving
+            && now_ms.saturating_sub(self.autosaved_ms) >= AUTOSAVE_EVERY_MS
     }
 
     fn begin_stroke(&mut self, p: StrokePoint, is_eraser: bool) {
         self.commit_current();
+        self.notice = None;
         self.current = Some(Stroke {
             points: vec![p],
             color: self.color,
@@ -322,7 +379,7 @@ impl PaintState {
         if let Some(active) = self.current.take() {
             if !active.points.is_empty() {
                 let label = if active.is_eraser { "Erase" } else { "Stroke" };
-                self.history.checkpoint(label, self.strokes.clone());
+                self.history.checkpoint(label, self.page());
                 self.strokes.push(active);
                 self.edits += 1;
             }
@@ -332,20 +389,21 @@ impl PaintState {
     /// Back one step; whether there was one.
     fn undo(&mut self) -> bool {
         self.commit_current();
-        let undone = self.history.undo(&mut self.strokes);
+        let mut page = self.page();
+        let undone = self.history.undo(&mut page);
         if undone {
-            self.rev += 1;
-            self.edits += 1;
+            self.show(page);
         }
         undone
     }
 
     /// Forward one step; whether there was one.
     fn redo(&mut self) -> bool {
-        let redone = self.history.redo(&mut self.strokes);
+        self.commit_current();
+        let mut page = self.page();
+        let redone = self.history.redo(&mut page);
         if redone {
-            self.rev += 1;
-            self.edits += 1;
+            self.show(page);
         }
         redone
     }
@@ -353,8 +411,10 @@ impl PaintState {
     /// Clear the canvas: one History step (nothing for an empty canvas).
     fn clear_all(&mut self) {
         self.current = None;
-        if !self.strokes.is_empty() {
-            self.history.checkpoint("Clear", std::mem::take(&mut self.strokes));
+        if !self.strokes.is_empty() || self.background.is_some() {
+            self.history.checkpoint("Clear", self.page());
+            self.strokes.clear();
+            self.background = None;
             self.edits += 1;
         }
         self.rev += 1;
@@ -418,44 +478,10 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 fn composite_base(buf: &mut [u8], w: u32, h: u32, bg: ColorU, background: Option<&RawImage>) {
-    if let Some(img) = background {
-        if let RawImageData::U8(ref src) = img.pixels {
-            let bgr = matches!(img.data_format, RawImageFormat::BGRA8);
-            let ok = matches!(
-                img.data_format,
-                RawImageFormat::RGBA8 | RawImageFormat::BGRA8
-            );
-            if ok && img.width > 0 && img.height > 0 {
-                let src = src.as_ref();
-                let (sw, sh) = (img.width, img.height);
-                for y in 0..h as usize {
-                    let sy = (y * sh) / h as usize;
-                    for x in 0..w as usize {
-                        let sx = (x * sw) / w as usize;
-                        let si = (sy * sw + sx) * 4;
-                        let di = (y * w as usize + x) * 4;
-                        if si + 3 < src.len() && di + 3 < buf.len() {
-                            let (r, g, b) = if bgr {
-                                (src[si + 2], src[si + 1], src[si])
-                            } else {
-                                (src[si], src[si + 1], src[si + 2])
-                            };
-                            buf[di] = r;
-                            buf[di + 1] = g;
-                            buf[di + 2] = b;
-                            buf[di + 3] = 255;
-                        }
-                    }
-                }
-                return;
-            }
-        }
-    }
-    for px in buf.chunks_exact_mut(4) {
-        px[0] = bg.r;
-        px[1] = bg.g;
-        px[2] = bg.b;
-        px[3] = bg.a;
+    let ground = Ground::new(bg, background, w, h);
+    for (i, px) in buf.chunks_exact_mut(4).enumerate() {
+        let [r, g, b] = ground.rgb(i % w as usize, i / w as usize);
+        px.copy_from_slice(&[r, g, b, 255]);
     }
 }
 
@@ -498,6 +524,26 @@ fn cpu_raster(
     }
 }
 
+/// The drawing as an SVG: the strokes, over the picture as it lies on a canvas of `w` x `h`.
+/// `None` when the picture could not be encoded.
+fn drawing_to_svg(strokes: &[Stroke], metaball_mode: bool, picture: Option<&RawImage>, (w, h): (u32, u32)) -> Option<String> {
+    let Some(picture) = picture else {
+        return Some(strokes_to_svg(strokes, metaball_mode));
+    };
+    let address = picture::data_address(picture)?;
+    let (x, y, pw, ph) = picture::place(w as usize, h as usize, picture.width, picture.height);
+    let bg = canvas_bg();
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\">\
+         <rect width=\"{w}\" height=\"{h}\" fill=\"rgb({},{},{})\" />\
+         <image x=\"{x}\" y=\"{y}\" width=\"{pw}\" height=\"{ph}\" preserveAspectRatio=\"none\" href=\"{address}\" />",
+        bg.r, bg.g, bg.b
+    );
+    write_shapes(&mut out, strokes, metaball_mode);
+    out.push_str("</svg>");
+    Some(out)
+}
+
 fn strokes_to_svg(strokes: &[Stroke], metaball_mode: bool) -> String {
     use std::fmt::Write;
 
@@ -534,7 +580,16 @@ fn strokes_to_svg(strokes: &[Stroke], metaball_mode: bool) -> String {
         "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"rgb({},{},{})\" />",
         min_x, min_y, w, h, bg.r, bg.g, bg.b
     );
+    write_shapes(&mut out, strokes, metaball_mode);
+    out.push_str("</svg>");
+    out
+}
 
+/// The strokes as SVG shapes.
+fn write_shapes(out: &mut String, strokes: &[Stroke], metaball_mode: bool) {
+    use std::fmt::Write;
+
+    let bg = canvas_bg();
     for s in strokes {
         let col = if s.is_eraser { bg } else { s.color };
         let rgb = format!("rgb({},{},{})", col.r, col.g, col.b);
@@ -576,8 +631,6 @@ fn strokes_to_svg(strokes: &[Stroke], metaball_mode: bool) -> String {
             }
         }
     }
-    out.push_str("</svg>");
-    out
 }
 
 fn apply_metaball_dab(
@@ -633,36 +686,12 @@ fn composite_metaball_region(
 ) {
     let (x0, y0, x1, y1) = bx;
     let wu = w as usize;
-    let bg_img = background.and_then(|img| {
-        if let RawImageData::U8(ref src) = img.pixels {
-            let bgr = matches!(img.data_format, RawImageFormat::BGRA8);
-            let ok = matches!(
-                img.data_format,
-                RawImageFormat::RGBA8 | RawImageFormat::BGRA8
-            );
-            if ok && img.width > 0 && img.height > 0 {
-                return Some((src.as_ref(), img.width, img.height, bgr));
-            }
-        }
-        None
-    });
+    let ground = Ground::new(bg, background, w, h);
     for y in y0..y1 {
         for x in x0..x1 {
             let i = y * wu + x;
             let o = i * 4;
-            let (mut pr, mut pg, mut pb) = (bg.r, bg.g, bg.b);
-            if let Some((src, sw, sh, bgr)) = bg_img {
-                let sy = (y * sh) / h as usize;
-                let sx = (x * sw) / w as usize;
-                let si = (sy * sw + sx) * 4;
-                if si + 3 < src.len() {
-                    (pr, pg, pb) = if bgr {
-                        (src[si + 2], src[si + 1], src[si])
-                    } else {
-                        (src[si], src[si + 1], src[si + 2])
-                    };
-                }
-            }
+            let [pr, pg, pb] = ground.rgb(x, y);
             let f = field[i];
             let a = smoothstep(METABALL_ISO - METABALL_AA, METABALL_ISO + METABALL_AA, f);
             if a > 0.0 {
@@ -799,6 +828,12 @@ void main() {
     vec3 blob = (field > 0.0001) ? (col / field) : uBg;
     oFragColor = vec4(mix(uBg, blob, a), 1.0);
 }";
+
+/// Whether the shader has room for every point of the drawing. With more, the CPU draws it: the
+/// shader would leave the oldest strokes out.
+fn metaballs_fit_the_gpu(strokes: &[Stroke]) -> bool {
+    strokes.iter().map(|s| s.points.len()).sum::<usize>() <= MAX_GPU_BALLS
+}
 
 struct MetaballGpu {
     program: u32,
@@ -967,7 +1002,8 @@ fn render_canvas_inner(
     let cache = &mut *cache;
 
     let (rev, strokes, metaball_mode, background) = {
-        let paint = cache.paint.downcast_ref::<PaintState>()?;
+        let mut paint = cache.paint.downcast_mut::<PaintState>()?;
+        paint.canvas = Some((w, h));
         (
             paint.rev,
             paint.all_strokes(),
@@ -977,7 +1013,7 @@ fn render_canvas_inner(
     };
 
     let bg = canvas_bg();
-    let bg_ref = background.as_ref();
+    let bg_ref = background.as_deref();
 
     let gl = info.get_gl_context().into_option();
     let gl_usable = gl.as_ref().map_or(false, |g| g.is_gl_usable());
@@ -986,8 +1022,9 @@ fn render_canvas_inner(
             cache.metaball_gpu = compile_metaball_gpu(g);
         }
     }
-    let use_gpu =
-        background.is_none() && gl_usable && (!metaball_mode || cache.metaball_gpu.is_some());
+    let use_gpu = background.is_none()
+        && gl_usable
+        && (!metaball_mode || (cache.metaball_gpu.is_some() && metaballs_fit_the_gpu(&strokes)));
 
     if use_gpu {
         let gl = gl.unwrap();
@@ -1146,9 +1183,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         "azpaint-header",
         &[("count", Arg::from(n_strokes)), ("effect", Arg::from(mode_label))],
     );
-    let title = match device_line {
-        Some(dev) => format!("{strokes}  \u{b7}  {dev}"),
-        None => strokes,
+    let notice = data.downcast_ref::<PaintState>().and_then(|s| s.notice.clone());
+    let title = match (notice, device_line) {
+        (Some(notice), _) => notice,
+        (None, Some(dev)) => format!("{strokes}  \u{b7}  {dev}"),
+        (None, None) => strokes,
     };
     let mut header = Dom::create_div()
         .with_css(HEADER)
@@ -1158,24 +1197,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         // A phone says nothing of a pen that is not there (the sentence is longer than the screen).
         None if compact => {}
         Some(h) => {
-            header.add_child(Dom::create_p_with_text(
-                format!(
-                    "Pen {}  ·  {}Hz  ·  tilt {:+}° / {:+}°  twist {:+}°{}{}{}",
-                    h.device_id,
-                    h.rate_hz5,
-                    h.tilt_x_deg,
-                    h.tilt_y_deg,
-                    h.twist_deg,
-                    if h.in_contact {
-                        "  [contact]"
-                    } else {
-                        "  [hover]"
-                    },
-                    if h.is_eraser { "  [ERASER]" } else { "" },
-                    if h.barrel { "  [BARREL]" } else { "" },
-                )
-                .as_str(),
-            ));
+            header.add_child(Dom::create_p_with_text(pen_line(h)));
         }
         None => {
             header.add_child(Dom::create_p_with_text(label("azpaint-no-pen")));
@@ -1359,8 +1381,17 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
                 s.asking_close = false;
                 s.close_after_export = true;
             }
-            CloseGuardEventKind::Discard | CloseGuardEventKind::Cancel => s.asking_close = false,
+            CloseGuardEventKind::Discard => {
+                s.asking_close = false;
+                // Not wanted: the next start does not bring it back.
+                s.strokes.clear();
+                s.edits += 1;
+            }
+            CloseGuardEventKind::Cancel => s.asking_close = false,
         }
+    }
+    if matches!(kind, CloseGuardEventKind::Discard) {
+        autosave_now(&data, &mut info);
     }
     if matches!(kind, CloseGuardEventKind::Save) {
         export_png(&data, &mut info);
@@ -1524,14 +1555,10 @@ fn extract_point(info: &CallbackInfo) -> Option<(StrokePoint, bool)> {
 
 fn hud_from(info: &CallbackInfo) -> Option<PenHud> {
     info.get_pen_state().into_option().map(|p| PenHud {
-        rate_hz5: ((p.report_rate_hz / 5.0).round() * 5.0) as u16,
         tilt_x_deg: p.tilt.x_tilt.clamp(-90.0, 90.0).round() as i8,
         tilt_y_deg: p.tilt.y_tilt.clamp(-90.0, 90.0).round() as i8,
         twist_deg: p.barrel_roll_rad.to_degrees().round() as i16,
         is_eraser: p.is_eraser,
-        barrel: p.barrel_button_pressed,
-        in_contact: p.in_contact,
-        device_id: p.device_id,
     })
 }
 
@@ -1548,29 +1575,26 @@ fn tablet_device_line(info: &CallbackInfo) -> Option<String> {
     let devices = info.get_tablet_devices();
     let devices = devices.as_slice();
     let d = devices.iter().max_by_key(|d| d.capabilities.count_ones())?;
-    let vendor = d.vendor_name.as_str();
-    let vendor = if vendor.is_empty() {
-        format!("vendor {:04x}", d.vendor_id)
+    let name = d.name.as_str().trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The stylus's live values, in the window's language.
+fn pen_line(h: PenHud) -> String {
+    let degrees = |v: i32| Arg::from(format!("{v:+}"));
+    let line = t_args(
+        "azpaint-pen",
+        &[
+            ("x", degrees(i32::from(h.tilt_x_deg))),
+            ("y", degrees(i32::from(h.tilt_y_deg))),
+            ("twist", degrees(i32::from(h.twist_deg))),
+        ],
+    );
+    if h.is_eraser {
+        format!("{line}  \u{b7}  {}", t("azpaint-pen-eraser"))
     } else {
-        vendor.to_string()
-    };
-    let size = if d.physical_width_mm > 0.0 {
-        format!(
-            ", {:.0}x{:.0} mm",
-            d.physical_width_mm, d.physical_height_mm
-        )
-    } else {
-        String::new()
-    };
-    Some(format!(
-        "{} ({}{}, {} device(s), caps 0x{:x}, pmax {:.0})",
-        d.name.as_str(),
-        vendor,
-        size,
-        devices.len(),
-        d.capabilities,
-        d.pressure_max,
-    ))
+        line
+    }
 }
 
 fn push_pressure_to_meter(info: &mut CallbackInfo) -> Option<f32> {
@@ -1747,6 +1771,12 @@ fn pointer_up(mut data: RefAny, mut info: CallbackInfo, from: pointer::Source) -
             s.last_pressure = pct;
         }
     }
+    let due = data
+        .downcast_ref::<PaintState>()
+        .is_some_and(|s| s.autosave_due(pointer::now_ms()));
+    if due {
+        autosave_now(&data, &mut info);
+    }
     Update::RefreshDom
 }
 
@@ -1816,7 +1846,7 @@ extern "C" fn on_toggle_mode(mut data: RefAny, _info: CallbackInfo) -> Update {
 
 extern "C" fn on_set_metaballs(mut data: RefAny, _info: CallbackInfo) -> Update {
     match data.downcast_mut::<PaintState>() {
-        Some(mut s) => s.metaball_mode = true,
+        Some(mut s) => s.set_metaballs(true),
         None => return Update::DoNothing,
     }
     Update::RefreshDom
@@ -1824,7 +1854,7 @@ extern "C" fn on_set_metaballs(mut data: RefAny, _info: CallbackInfo) -> Update 
 
 extern "C" fn on_set_brush(mut data: RefAny, _info: CallbackInfo) -> Update {
     match data.downcast_mut::<PaintState>() {
-        Some(mut s) => s.metaball_mode = false,
+        Some(mut s) => s.set_metaballs(false),
         None => return Update::DoNothing,
     }
     Update::RefreshDom
@@ -1856,18 +1886,19 @@ extern "C" fn on_import_bytes(mut data: RefAny, _info: CallbackInfo, result: Ref
     let Some(read) = FileReadBytesResult::downcast(result).into_option() else {
         return Update::DoNothing;
     };
-    let bytes = match read.result {
-        ResultU8VecFileError::Ok(b) => b,
-        ResultU8VecFileError::Err(_) => return Update::DoNothing,
+    let picture = match read.result {
+        ResultU8VecFileError::Ok(bytes) => azul_appkit::picture::decode_upright(bytes.as_ref()),
+        ResultU8VecFileError::Err(_) => None,
     };
-    let decoded = RawImage::decode_image_bytes_any(U8VecRef::from(bytes.as_ref()));
-    let img = match decoded {
-        ResultRawImageDecodeImageError::Ok(ref img) => img.clone(),
-        _ => return Update::DoNothing,
+    let Some(mut s) = data.downcast_mut::<PaintState>() else {
+        return Update::DoNothing;
     };
-    match data.downcast_mut::<PaintState>() {
-        Some(mut s) => s.set_background(img),
-        None => return Update::DoNothing,
+    match picture {
+        Some((w, h, rgba)) => {
+            s.notice = None;
+            s.set_background(RawImage::create_rgba8(w, h, rgba, false));
+        }
+        None => s.notice = Some(t("azpaint-import-failed")),
     }
     Update::RefreshDom
 }
@@ -1909,36 +1940,53 @@ fn write_export(data: &RefAny, info: &mut CallbackInfo, key: String, bytes: Vec<
     );
 }
 
-/// The canvas's size (logical px), for the PNG export.
-fn canvas_size(info: &mut CallbackInfo) -> (u32, u32) {
+/// The canvas's size (logical px); `None` while the settings page covers it.
+fn canvas_size(info: &mut CallbackInfo) -> Option<(u32, u32)> {
     info.get_node_id_by_marker(ids::CANVAS)
         .into_option()
         .and_then(|node| info.get_node_size(node).into_option())
-        .map_or((1024, 720), |size| (size.width.max(1.0) as u32, size.height.max(1.0) as u32))
+        .map(|size| (size.width.max(1.0) as u32, size.height.max(1.0) as u32))
+}
+
+/// The size an export has: the canvas, and as much more as strokes reach over its edge (drawn in
+/// a larger window, or before the phone was turned). A picture is laid out on the canvas alone.
+fn export_size(canvas: (u32, u32), strokes: &[Stroke], picture: bool) -> (u32, u32) {
+    /// The most px of a side strokes make the export grow to.
+    const MAX_SIDE: f32 = 8192.0;
+    if picture {
+        return canvas;
+    }
+    let reach = |v: f32| (v + BASE_RADIUS * 2.0).ceil().clamp(1.0, MAX_SIDE) as u32;
+    strokes
+        .iter()
+        .flat_map(|s| &s.points)
+        .fold(canvas, |(w, h), p| (w.max(reach(p.x)), h.max(reach(p.y))))
 }
 
 /// File > Export PNG (Mod+S): the canvas as it is, into
 /// `paint/exports/canvas-*.png` in the data folder.
 extern "C" fn on_export(data: RefAny, mut info: CallbackInfo) -> Update {
     export_png(&data, &mut info);
-    Update::DoNothing
+    Update::RefreshDom
 }
 
 /// The canvas as a PNG into the data tree (File > Export PNG, the close guard's Save).
 fn export_png(data: &RefAny, info: &mut CallbackInfo) {
     let mut data = data.clone();
-    let (w, h) = canvas_size(info);
+    let shown = canvas_size(info);
     let (png, n) = {
         let Some(s) = data.downcast_ref::<PaintState>() else {
             return;
         };
+        let canvas = shown.or(s.canvas).unwrap_or((1024, 720));
+        let (w, h) = export_size(canvas, &s.all_strokes(), s.background.is_some());
         let img = cpu_raster(
             &mut MetaballField::default(),
             &s.all_strokes(),
             s.metaball_mode,
             w,
             h,
-            s.background.as_ref(),
+            s.background.as_deref(),
         );
         (img.encode_png(), s.exports.len())
     };
@@ -1946,19 +1994,62 @@ fn export_png(data: &RefAny, info: &mut CallbackInfo) {
         ResultU8VecEncodeImageError::Ok(bytes) => {
             write_export(&data, info, export_key("canvas", "png", n), bytes.as_ref().to_vec());
         }
-        _ => eprintln!("[azpaint] the canvas could not be encoded as PNG"),
+        _ => export_failed(&mut data),
+    }
+}
+
+/// The drawing could not be encoded: said in the header, and a close waiting for it stays open.
+fn export_failed(data: &mut RefAny) {
+    if let Some(mut s) = data.downcast_mut::<PaintState>() {
+        s.close_after_export = false;
+        s.notice = Some(t("azpaint-not-encoded"));
     }
 }
 
 /// File > Export SVG (Mod+Shift+S): the strokes as vector shapes, into
 /// `paint/exports/strokes-*.svg`.
 extern "C" fn on_export_svg(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let shown = canvas_size(&mut info);
     let (svg, n) = match data.downcast_ref::<PaintState>() {
-        Some(s) => (strokes_to_svg(&s.all_strokes(), s.metaball_mode), s.exports.len()),
+        Some(s) => {
+            let canvas = shown.or(s.canvas).unwrap_or((1024, 720));
+            let svg = drawing_to_svg(&s.all_strokes(), s.metaball_mode, s.background.as_deref(), canvas);
+            (svg, s.exports.len())
+        }
         None => return Update::DoNothing,
     };
-    write_export(&data, &mut info, export_key("strokes", "svg", n), svg.into_bytes());
-    Update::DoNothing
+    match svg {
+        Some(svg) => write_export(&data, &mut info, export_key("strokes", "svg", n), svg.into_bytes()),
+        None => export_failed(&mut data),
+    }
+    Update::RefreshDom
+}
+
+/// The least time between two autosaves of a drawing in work.
+const AUTOSAVE_EVERY_MS: u64 = 5_000;
+
+/// Write the drawing to the autosave (a Thread).
+fn autosave_now(data: &RefAny, info: &mut CallbackInfo) {
+    let mut handle = data.clone();
+    let Some(mut s) = handle.downcast_mut::<PaintState>() else {
+        return;
+    };
+    let Some(root) = s.kit.clone().downcast_ref::<kit::Kit>().map(|k| k.data_root.clone()) else {
+        return;
+    };
+    let bytes = autosave::encode(&s.strokes).into_bytes();
+    s.autosaved_edits = s.edits;
+    s.autosaved_ms = pointer::now_ms();
+    s.autosaving = true;
+    drop(s);
+    kit::spawn_file_jobs(
+        info,
+        &root,
+        vec![FileJob::Put { key: autosave::key(), bytes }],
+        data.clone(),
+        TAG_AUTOSAVE_WRITE,
+        on_files_done,
+    );
 }
 
 /// The app's life (`CallbackInfo::set_lifecycle_handler`): a phone ends a background process without another word,
@@ -1981,20 +2072,8 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if s.edits == s.autosaved_edits {
         return Update::DoNothing;
     }
-    let Some(root) = s.kit.clone().downcast_ref::<kit::Kit>().map(|k| k.data_root.clone()) else {
-        return Update::DoNothing;
-    };
-    let bytes = autosave::encode(&s.strokes).into_bytes();
-    s.autosaved_edits = s.edits;
     drop(s);
-    kit::spawn_file_jobs(
-        &mut info,
-        &root,
-        vec![FileJob::Put { key: autosave::key(), bytes }],
-        handle,
-        TAG_AUTOSAVE_WRITE,
-        on_files_done,
-    );
+    autosave_now(&handle, &mut info);
     Update::DoNothing
 }
 
@@ -2006,22 +2085,37 @@ extern "C" fn on_files_done(mut data: RefAny, mut msg: RefAny, mut info: Callbac
     let Some(mut s) = data.downcast_mut::<PaintState>() else {
         return Update::DoNothing;
     };
-    let mut restored = false;
+    let mut refresh = false;
     for outcome in reply.outcomes {
         match outcome {
-            FileOutcome::Put { key, result } if key == autosave::key() => match result {
-                Ok(()) => say(&format!("AZPAINT_AUTOSAVED {} strokes", s.strokes.len())),
-                Err(e) => {
-                    // The write did not land: the next time the app leaves the foreground writes again.
-                    s.autosaved_edits = s.edits.wrapping_sub(1);
-                    eprintln!("[azpaint] {key}: {e}");
+            FileOutcome::Put { key, result } if key == autosave::key() => {
+                s.autosaving = false;
+                match result {
+                    Ok(()) => say(&format!("AZPAINT_AUTOSAVED {} strokes", s.strokes.len())),
+                    Err(e) => {
+                        // The write did not land: the next stroke or the app leaving the foreground writes again.
+                        s.autosaved_edits = s.edits.wrapping_sub(1);
+                        eprintln!("[azpaint] {key}: {e}");
+                    }
                 }
-            },
+            }
             FileOutcome::Put { key, result } => {
                 let size = s.export_answered(&key, result.is_ok()).unwrap_or(0);
+                refresh = true;
                 match result {
-                    Ok(()) => say(&format!("AZPAINT_EXPORTED {key} {size}")),
-                    Err(e) => eprintln!("[azpaint] {key}: {e}"),
+                    Ok(()) => {
+                        say(&format!("AZPAINT_EXPORTED {key} {size}"));
+                        let root = s.kit.clone().downcast_ref::<kit::Kit>().map(|k| k.data_root.clone());
+                        // A close waits for this export: no share sheet over a window that goes.
+                        if let (Some(root), false) = (root, s.close_after_export) {
+                            let path = azul_appkit::data::local_path(&root, &key).display().to_string();
+                            s.notice = Some(share_out(&mut info, &path, &t("azpaint-drawing")));
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[azpaint] {key}: {e}");
+                        s.notice = Some(t_args("azpaint-export-failed", &[("why", Arg::from(e))]));
+                    }
                 }
             }
             // The drawing of the last run, back on a canvas nobody has drawn on yet.
@@ -2035,7 +2129,7 @@ extern "C" fn on_files_done(mut data: RefAny, mut msg: RefAny, mut info: Callbac
                         s.rev += 1;
                         say(&format!("AZPAINT_RESTORED {} strokes", s.strokes.len()));
                         say_strokes(&s);
-                        restored = true;
+                        refresh = true;
                     }
                     Some(_) => {}
                     None => eprintln!("[azpaint] {key}: not a drawing: the canvas starts empty"),
@@ -2043,9 +2137,6 @@ extern "C" fn on_files_done(mut data: RefAny, mut msg: RefAny, mut info: Callbac
             }
             _ => {}
         }
-    }
-    if restored {
-        return Update::RefreshDom;
     }
     if s.close_after_export && s.exports.is_empty() {
         s.close_after_export = false;
@@ -2057,7 +2148,11 @@ extern "C" fn on_files_done(mut data: RefAny, mut msg: RefAny, mut info: Callbac
         say("AZPAINT_CLOSED_AFTER_EXPORT");
         info.close_window();
     }
-    Update::DoNothing
+    if refresh {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
 }
 
 /// Starts AzPaint (`--help` for the switches): azlin-appkit's kit (the data
