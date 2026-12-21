@@ -8,7 +8,7 @@ use crate::job::{Job, Store};
 /// The length of the hour that a ledger counts, in milliseconds.
 pub const HOUR_MS: u64 = 3_600_000;
 const BUSY_MS: u64 = 5_000;
-const LOCK_WAIT: Duration = Duration::from_secs(1);
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The looks that were made in the last hour, in a folder: a file for each hour of the clock, a line (milliseconds) for each look. The
 /// global one is shared by all the watches of the store, the one of a watch is in its job folder.
@@ -80,7 +80,7 @@ impl Ledger {
         room_in(&self.recent(now), now, limit)
     }
 
-    /// The lock of the folder, waited for up to a second. The system drops it with the process, so a holder that died leaves it free.
+    /// The lock of the folder, waited for up to ten seconds, as every other lock of azci. The system drops it with the process, so a holder that died leaves it free.
     fn lock(&self) -> Option<fs::File> {
         fs::create_dir_all(&self.dir).ok()?;
         crate::fsio::lock_file_for(&self.dir.join("lock"), LOCK_WAIT).ok().flatten()

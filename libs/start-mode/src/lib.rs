@@ -47,7 +47,7 @@ pub enum Start {
 }
 
 /// The one line that says why no window opens.
-pub static NO_DISPLAY: &str = "No window can open here: DISPLAY and WAYLAND_DISPLAY are not set.";
+pub static NO_DISPLAY: &str = "A window opens where DISPLAY or WAYLAND_DISPLAY is set.";
 
 /// The exit code of a program that was asked for its window (`gui`) where none can open.
 pub const EXIT_NO_DISPLAY: i32 = 2;

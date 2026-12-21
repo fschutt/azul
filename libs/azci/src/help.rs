@@ -149,7 +149,7 @@ azci gui opens the window.
   azci status                       the jobs of this machine
   azci wait CODE                    wait for a job to end
   azci logs CODE                    the log of a job
-  azci check                        which jobs of your CI files azci can run
+  azci check                        which jobs of your CI files can run here
   azci help                         every command, one on each line",
     );
     if !display {
