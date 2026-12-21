@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # postgresql-wasix/build.sh <tools|configure|server|clients|install>: PostgreSQL as WASIX programs, run in the unpacked and patched PostgreSQL release
-# (row kind "tree"; one build line per step; the releases of zlib, bison and flex are unpacked next to it). The row mounts the tree at /postgresql.
+# (row kind "tree"; one build line per step; the releases of zlib, m4, bison and flex are unpacked next to it). The row mounts the tree at /postgresql.
 #   clients  psql, pg_dump, pg_dumpall, pg_restore, pg_isready, createdb, dropdb, createuser, dropuser, vacuumdb, reindexdb, clusterdb, pgbench
 #   server   postgres in single-user mode (postgres --single) and initdb. A postmaster needs memory that is shared over fork, which the engine does
 #            not have (ledger L-PG-SHM-FORK), so nothing connects to this server over a socket. plpgsql and dict_snowball are linked in (shim.c).
 # Exceptions are on: setjmp and longjmp, which PostgreSQL uses for every error, are then those of wasm. zlib is in; no OpenSSL, ICU or readline.
-# Needs: wasixcc on PATH with its pinned toolchain, a host gcc, make, m4, perl and zic (tzdata).
+# Needs: wasixcc on PATH with its pinned toolchain, a host gcc, make, perl and zic (tzdata).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC=$PWD; TOP="$(cd .. && pwd)"; NATIVE="$TOP/native"; J="${AZCI_JOBS:-2}"; PRE=/postgresql
@@ -22,7 +22,7 @@ wasm() { [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; }
 export WASIXCC_WASM_EXCEPTIONS=yes
 case "${1:-}" in
 tools)
-  for d in "$(folder bison-)" "$(folder flex-)"; do
+  for d in "$(folder m4-)" "$(folder bison-)" "$(folder flex-)"; do
     (cd "$d" && unset CC AR NM RANLIB && run "host-$(basename "$d")" ./configure --prefix="$NATIVE" --disable-nls && run "host-$(basename "$d")-make" make -j"$J" && run "host-$(basename "$d")-install" make install)
   done
   mkdir -p "$TOP/wbin"
