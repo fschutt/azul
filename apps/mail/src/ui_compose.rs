@@ -2125,6 +2125,19 @@ fn remove_draft(job: &OutgoingJob, store: &MailStore, draft: DraftNow, on_drive:
     Ok(())
 }
 
+/// The window's draft as it is now - a Send/Receive may have filed it on the server since it was saved - and its
+/// key in an Azlin account's drive.
+fn draft_now(job: &OutgoingJob, store: &MailStore) -> std::io::Result<(DraftNow, Option<String>)> {
+    let draft = compose::current_draft(store, job.draft_uid, &job.draft_message_id)?;
+    let key = match draft {
+        DraftNow::Here(uid) if job.azlin.is_some() => {
+            crate::azlin_sync::remote_of(store, compose::DRAFTS_FOLDER, uid)
+        }
+        _ => None,
+    };
+    Ok((draft, key))
+}
+
 /// Reads the attachments, then saves the draft or sends (blocking: DNS, SMTP, files).
 fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     let mut attachments = Vec::with_capacity(job.attachments.len());
@@ -2150,35 +2163,25 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     }
     // An Azlin account's local copy is one Thread's at a time (Send/Receive writes it too).
     let _cache = job.azlin.as_ref().map(|_| crate::azlin_sync::lock_cache());
-    // The draft as it is now: Send / Receive may have filed it on the server meanwhile.
-    let draft = match (compose::current_draft(&store, job.draft_uid, &job.draft_message_id), job.step) {
-        (Ok(draft), _) => draft,
-        // The mail goes all the same; its draft stays.
-        (Err(e), OutgoingStep::Send) => {
-            eprintln!("[azmail] the Drafts folder cannot be read: {e}");
-            DraftNow::Never
-        }
-        (Err(e), OutgoingStep::Save) => {
-            return OutgoingDone::Problem(
-                Phrase::new("azmail-compose-draft-not-saved").arg("why", e.to_string()).into(),
-            );
-        }
-        (Err(e), OutgoingStep::Discard) => {
-            return OutgoingDone::Problem(
-                Phrase::new("azmail-compose-draft-not-deleted").arg("why", e.to_string()).into(),
-            );
+    // Send asks for its draft once the Outbox has the mail (`kept` below).
+    let found = match job.step {
+        OutgoingStep::Send => Ok((DraftNow::Never, None)),
+        OutgoingStep::Save | OutgoingStep::Discard => draft_now(job, &store),
+    };
+    let (draft, replaced) = match found {
+        Ok(found) => found,
+        Err(e) => {
+            let key = match job.step {
+                OutgoingStep::Discard => "azmail-compose-draft-not-deleted",
+                _ => "azmail-compose-draft-not-saved",
+            };
+            return OutgoingDone::Problem(Phrase::new(key).arg("why", e.to_string()).into());
         }
     };
     let draft_uid = match draft {
         DraftNow::Here(uid) => Some(uid),
         DraftNow::Never | DraftNow::Away => None,
     };
-    // The draft this one replaces, in the drive.
-    let replaced = job
-        .azlin
-        .as_ref()
-        .and(draft_uid)
-        .and_then(|uid| crate::azlin_sync::remote_of(&store, compose::DRAFTS_FOLDER, uid));
     if job.step == OutgoingStep::Discard {
         return match remove_draft(job, &store, draft, replaced.as_deref()) {
             Ok(()) => OutgoingDone::Discarded,
@@ -2258,7 +2261,10 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     // leaves goes: a stop during the sending must not leave a draft of a mail that goes out by itself.
     let mut kept = || {
         job.recovery.clear();
-        if let Err(e) = remove_draft(job, &store, draft, replaced.as_deref()) {
+        // Asked now and not before: the wait for the Outbox can be long, and a Send/Receive files the draft
+        // meanwhile and gives its number to the next one.
+        let removed = draft_now(job, &store).and_then(|(draft, key)| remove_draft(job, &store, draft, key.as_deref()));
+        if let Err(e) = removed {
             eprintln!("[azmail] the draft of a mail that is sent could not be removed: {e}");
         }
     };
