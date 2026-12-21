@@ -49,7 +49,10 @@ KINDS = {
     "local_network": dict(ios=("NSLocalNetworkUsageDescription",), macos=("NSLocalNetworkUsageDescription",),
                           android=("ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE")),
     "motion": dict(ios=("NSMotionUsageDescription",), macos=(), android=("ACTIVITY_RECOGNITION",)),
-    "notifications": dict(ios=(), macos=(), android=("POST_NOTIFICATIONS",)),
+    # delivery times survive a restart of the phone (AzulAlarms.java)
+    "notifications": dict(ios=(), macos=(), android=("POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED")),
+    # to the minute, for calendars and alarm clocks only (the rule of Google Play); every other app's reminders may come some minutes late
+    "exact_alarm": dict(ios=(), macos=(), android=("USE_EXACT_ALARM",)),
     "screen_capture": dict(ios=(), macos=(), android=()),
 }
 BONJOUR_SERVICES = ("_irohv1._udp",)    # the service of the engine's local discovery (local_network)

@@ -112,6 +112,19 @@
             android:name="com.azul.notify.AzulNotifications$Receiver"
             android:exported="false" />
 
+        <!-- Notifications with a delivery time (AzulAlarms.java): the alarm's own broadcast, and the system's after a restart of the
+             phone or an update of the app, when the alarms are gone and are set again. The restart is told only to an app with
+             RECEIVE_BOOT_COMPLETED (the kind `notifications` of an app.toml). -->
+        <receiver
+            android:name="com.azul.notify.AzulAlarms$Receiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Sign-in sessions (AuthSession): the activity a provider's redirect to the app's
              own scheme lands in, injected here by build-android.sh from
              AZ_ANDROID_AUTH_SCHEME (e.g. "com.example.app" for the redirect URI
