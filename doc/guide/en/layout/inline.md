@@ -72,7 +72,7 @@ Set text and box properties via CSS on containers or text nodes; layout handles 
 
 `overflow-wrap`: `normal`, `anywhere`, or `break-word`.
 
-`hyphens: none | manual | auto` controls soft-hyphen and dictionary hyphenation. `auto` uses US English hyphenation patterns by default; enable the `text_layout_hyphenation_all` crate feature on `azul-layout` to bundle all 82 supported languages.
+`hyphens: none | manual | auto` controls soft-hyphen and dictionary hyphenation. `auto` hyphenates in the language of the nearest `lang` attribute; the library bundles the patterns of all 82 supported languages.
 
 ```css
 .code { white-space: pre; tab-size: 4em; }
