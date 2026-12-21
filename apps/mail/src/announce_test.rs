@@ -38,6 +38,15 @@ fn the_first_sync_says_nothing_and_every_later_message_is_said_once() {
 }
 
 #[test]
+fn a_message_that_left_and_came_back_is_no_news() {
+    let mut announcer = Announcer::default();
+    let inbox = [mail(1, "Ben <ben@example.org>", "Plan")];
+    announcer.learn("ada", &inbox);
+    assert!(announcer.fresh("ada", ADA, &[]).is_empty(), "moved to another folder");
+    assert!(announcer.fresh("ada", ADA, &inbox).is_empty(), "and back");
+}
+
+#[test]
 fn an_inbox_that_was_empty_is_known_too() {
     let mut announcer = Announcer::default();
     announcer.learn("ada", &[]);

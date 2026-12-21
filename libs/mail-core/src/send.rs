@@ -1524,7 +1524,9 @@ pub(crate) fn send_again_with(
         };
     }
     kept();
-    hand_over(root, account_id, &mut entry);
+    if let Err(e) = hand_over(root, account_id, &mut entry) {
+        return first_try_busy(&e);
+    }
     let attempted = attempt(
         root, account_id, settings, &mut entry, &bytes, now, transport,
     );
@@ -1629,12 +1631,19 @@ pub(crate) fn retry_outbox_with(
 ) -> Vec<(String, SendStatus)> {
     let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let outbox = MailStore::new(outbox_dir(root, account_id));
-    // A stop came before the refused recipients of an entry that was sent again were taken out of it.
-    for mut entry in outbox_entries(root, account_id) {
-        hand_over(root, account_id, &mut entry);
-    }
     let mut results = Vec::new();
+    // A stop came before the refused recipients of an entry that was sent again were taken out of it.
+    let mut blocked = Vec::new();
     for mut entry in outbox_entries(root, account_id) {
+        if let Err(e) = hand_over(root, account_id, &mut entry) {
+            results.push((entry.id.clone(), first_try_busy(&e)));
+            blocked.push(entry.id);
+        }
+    }
+    for mut entry in outbox_entries(root, account_id) {
+        if blocked.contains(&entry.id) {
+            continue;
+        }
         if entry.state != OutboxState::Queued || (!force && entry.next_attempt > now) {
             continue;
         }
@@ -1672,18 +1681,22 @@ pub(crate) fn retry_outbox_with(
 }
 
 /// Takes the refused recipients out of the entry that `entry` replaces: `entry` has them now
-/// ([`send_again`]). Runs once; one that fails is tried again by the next retry.
-fn hand_over(root: &DriveFolder, account_id: &str, entry: &mut OutboxEntry) {
+/// ([`send_again`]). Until that is done `entry` is not sent: both would offer the mail to them.
+fn hand_over(root: &DriveFolder, account_id: &str, entry: &mut OutboxEntry) -> std::io::Result<()> {
     let Some(again) = &entry.replaces else {
-        return;
+        return Ok(());
     };
-    match drop_refused(root, account_id, again) {
-        Ok(()) => {
-            entry.replaces = None;
-            // collapse-ok: written again it finds nothing left to take out.
-            let _ = write_entry(&MailStore::new(outbox_dir(root, account_id)), entry);
-        }
-        Err(e) => eprintln!("[azmail] the Outbox entry of a mail sent again stays: {e}"),
+    drop_refused(root, account_id, again)?;
+    entry.replaces = None;
+    // collapse-ok: a second time there is nothing left to take out.
+    let _ = write_entry(&MailStore::new(outbox_dir(root, account_id)), entry);
+    Ok(())
+}
+
+/// A mail that waits because the entry of its first try cannot be changed now.
+fn first_try_busy(why: &std::io::Error) -> SendStatus {
+    SendStatus::Queued {
+        reason: format!("Waiting to try again: the Outbox entry of the first try cannot be changed ({why})."),
     }
 }
 
@@ -1693,7 +1706,7 @@ fn hand_over(root: &DriveFolder, account_id: &str, entry: &mut OutboxEntry) {
 ///
 /// # Errors
 ///
-/// The entry or Sent cannot be read, or the entry cannot be written.
+/// The entry cannot be read, or cannot be written or removed.
 pub fn forget_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io::Result<()> {
     let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     drop_refused(root, account_id, again)
@@ -1709,8 +1722,10 @@ fn drop_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io:
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let mut entry: OutboxEntry = serde_json::from_slice(&text)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    // A damaged entry is not listed ([`outbox_entries`]): it offers the mail to nobody.
+    let Ok(mut entry) = serde_json::from_slice::<OutboxEntry>(&text) else {
+        return Ok(());
+    };
     let taken = |r: &RecipientState| {
         r.state == RecipientProgress::Failed
             && again.refused.iter().any(|a| a.eq_ignore_ascii_case(&r.address))
@@ -1721,8 +1736,9 @@ fn drop_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io:
     let nobody_left = entry.recipients.iter().all(|r| r.state == RecipientProgress::Sent || taken(r));
     let reached = entry.count(RecipientProgress::Sent) > 0;
     // The text is in the mail that took over, and in Sent when somebody got it: nothing is held. A copy
-    // that never came into Sent keeps its entry, the only one there is.
-    if nobody_left && (!reached || is_filed(root, account_id, &entry.message_id)?) {
+    // that never came into Sent, or a Sent that cannot be read, keeps the entry: it may be the only one.
+    let filed = || is_filed(root, account_id, &entry.message_id).unwrap_or(false);
+    if nobody_left && (!reached || filed()) {
         // ARCH30-4: Why::Superseded. The entry first: an orphan message file is garbage, never a lie.
         outbox.delete(&format!("{id}.json"))?;
         return outbox.delete(&format!("{id}.eml"));

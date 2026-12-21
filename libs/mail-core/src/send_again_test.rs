@@ -299,3 +299,39 @@ fn an_entry_of_an_older_version_is_read() {
     let written = serde_json::to_string(&entry).unwrap();
     assert!(!written.contains("reported") && !written.contains("replaces"), "{written}");
 }
+
+/// RED without the check of [`hand_over`]'s answer: the new mail went out and the old entry still offered
+/// the same recipient, so the next Send Again reached him twice.
+#[cfg(unix)]
+#[test]
+fn nothing_is_sent_again_while_the_first_entry_cannot_be_changed() {
+    let dir = TempDir::new("send-again-locked");
+    let root = dir.folder();
+    let settings = SendSettings::default();
+    let mut nobody = Fake::new(|_| refused());
+    let status = send_mail_with(&root, ACCOUNT, &settings, &letter(), OCT_1, &mut nobody);
+    let first = undelivered(&status);
+    let entry = outbox_dir(&root, ACCOUNT).path().join(format!("{}.json", first.entry));
+    crate::testutil::make_unreadable(&entry);
+
+    let again = OutgoingMail {
+        to: vec![CY.to_string()],
+        ..mail()
+    };
+    let mut never = Fake::new(|_| accepted());
+    let told = again_of(&first);
+    let status = send_again_with(&root, ACCOUNT, &settings, &again, Some(&told), &mut || {}, OCT_1 + 60, &mut never);
+    assert!(matches!(status, SendStatus::Queued { .. }), "{status:?}");
+    let results = retry_outbox_with(&root, ACCOUNT, &settings, true, OCT_1 + 120, &mut never);
+    assert!(never.calls.is_empty(), "{results:?}");
+
+    crate::testutil::make_readable(&entry);
+    let mut later = Fake::new(|_| accepted());
+    retry_outbox_with(&root, ACCOUNT, &settings, true, OCT_1 + 900, &mut later);
+    assert_eq!(later.calls, [(None, vec![CY.to_string()])]);
+    let left: Vec<String> = outbox_entries(&root, ACCOUNT)
+        .iter()
+        .flat_map(|entry| entry.refused().map(|r| r.address.clone()).collect::<Vec<_>>())
+        .collect();
+    assert!(!left.iter().any(|address| address == CY), "{left:?}");
+}
