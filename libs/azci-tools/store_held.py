@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""store_held.py: store-held.json, the record of what was uploaded and which build it came from.
+
+  store_held.py add --job JOB --host HOST --commit SHA LIST INGEST_JSON [STORE_HELD]
+      Puts the objects of LIST (upload.py --dry-run --list, made from the built files) into STORE_HELD. Each tool gets "build": the job, its host, the
+      commit it was built from, the sha256 of its ingest.json and the sha256 that ingest.json gives the file. A tool that INGEST_JSON does not name
+      as passed is refused.
+  store_held.py prove LIST_TEXT [--previous LIST_TEXT] [--held STORE_HELD]
+      Refuses the text of a tools list that names a tool nobody can trace. A tool or module of the previous list with the same digest is good (the
+      newest file of tools-list/ by default). Any other needs a row in STORE_HELD with that digest, and a tool also needs its build. The index of the
+      store proves nothing here: it says what is there, not where it came from.
+Exit codes: 0 good, 1 refused, 2 usage or an unreadable file.
+"""
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check_tools_list_signed as lists  # noqa: E402
+
+BUILD_KEYS = {"job", "host", "commit", "ingest_sha256", "file_sha256"}
+
+
+def totals(objects):
+    """(plain bytes, stored bytes) of the objects, each digest once, as upload.py --dry-run counts them."""
+    once = {o["digest"]: o for o in objects}.values()
+    return sum(o["size"] for o in once), sum(o["stored"] for o in once)
+
+
+def add(held, listed, ingest_bytes, job, host, commit):
+    """held with the objects of listed in it, or a ValueError."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", host):
+        raise ValueError("a job and a host are letters, digits, - and _")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError(f"{commit!r} is not a commit of 40 hex digits")
+    built = {(t["name"], t["version"]): t for t in json.loads(ingest_bytes)["tools"] if t["ok"]}
+    ingest = hashlib.sha256(ingest_bytes).hexdigest()
+    new = []
+    for o in listed["objects"]:
+        if o["key"][0] == "tools":
+            tool = built.get((o["key"][1], o["key"][2]))
+            if tool is None:
+                raise ValueError(f"{o['key'][1]} {o['key'][2]}: ingest.json does not say that it was built and passed its smoke test")
+            o = {**o, "build": {"job": job, "host": host, "commit": commit, "ingest_sha256": ingest, "file_sha256": tool["sha256"]}}
+        new.append(o)
+    keys = {tuple(o["key"]) for o in new}
+    objects = sorted(new + [o for o in held["objects"] if tuple(o["key"]) not in keys], key=lambda o: o["key"])
+    plain, stored = totals(objects)
+    return {**held, "objects": objects, "plain_bytes": plain, "stored_bytes": stored}
+
+
+def untraced(text, previous, held):
+    """One line for each tool or module of the list text that neither the previous list nor a build in held accounts for."""
+    _, tools, modules = lists.parse_tools_list(text)
+    _, old_tools, old_modules = lists.parse_tools_list(previous)
+    rows = {tuple(o["key"]): o for o in held["objects"]}
+    problems = []
+    for kind, now, before in (("tools", tools, old_tools), ("artifacts", modules, old_modules)):
+        for key, digest in sorted(now.items()):
+            if before.get(key) == digest:
+                continue
+            row, name = rows.get((kind, *key)), " ".join(key)
+            if row is None:
+                problems.append(f"{name}: no row in store-held.json, it is known from the index of the store only")
+            elif row["digest"] != digest:
+                problems.append(f"{name}: the list has {digest[:23]}..., store-held.json has {row['digest'][:23]}...")
+            elif kind == "tools" and not (isinstance(row.get("build"), dict) and BUILD_KEYS <= set(row["build"]) and all(row["build"].values())):
+                problems.append(f"{name}: store-held.json does not say which build made it")
+    return problems
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="The record of the uploaded tools and their builds.")
+    verbs = parser.add_subparsers(dest="verb", required=True)
+    one = verbs.add_parser("add")
+    for flag in ("--job", "--host", "--commit"):
+        one.add_argument(flag, required=True)
+    one.add_argument("list", type=pathlib.Path)
+    one.add_argument("ingest", type=pathlib.Path)
+    one.add_argument("held", type=pathlib.Path, nargs="?", default=HERE / "store-held.json")
+    two = verbs.add_parser("prove")
+    two.add_argument("text", type=pathlib.Path)
+    two.add_argument("--previous", type=pathlib.Path, default=None)
+    two.add_argument("--held", type=pathlib.Path, default=HERE / "store-held.json")
+    args = parser.parse_args(argv)
+    try:
+        held = json.loads(args.held.read_text())
+        if args.verb == "add":
+            now = add(held, json.loads(args.list.read_text()), args.ingest.read_bytes(), args.job, args.host, args.commit)
+            args.held.write_text(json.dumps(now, indent=1, sort_keys=True) + "\n")
+            print(f"{args.held}: {len(now['objects'])} objects, {len(now['objects']) - len(held['objects'])} new")
+            return 0
+        previous = args.previous or lists.latest_local_list(HERE / "tools-list")
+        problems = untraced(args.text.read_text(), previous.read_text(), held)
+    except (OSError, ValueError, KeyError, TypeError) as why:
+        print(f"store_held: {type(why).__name__}: {why}", file=sys.stderr)
+        return 1 if args.verb == "add" and isinstance(why, ValueError) and not isinstance(why, json.JSONDecodeError) else 2
+    if problems:
+        print(f"store_held: {len(problems)} of the list cannot be traced to a build, so it is not to be signed:", *problems, sep="\n  ", file=sys.stderr)
+        return 1
+    print(f"every new tool and module of {args.text} is traced to a build (against {previous.name})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
