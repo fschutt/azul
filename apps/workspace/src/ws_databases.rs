@@ -266,9 +266,10 @@ fn missed_of<T>(answers: Vec<(String, Result<T, Words>)>) -> Vec<(String, Words)
 /// The path of a typed file name: `~/` is the home folder.
 fn expanded(path: &str) -> std::path::PathBuf {
     let path = path.trim();
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => std::path::Path::new(&home).join(rest),
-        _ => std::path::PathBuf::from(path),
+    let home = || azul::file::FilePath::get_home_dir().into_option().map(|home| std::path::PathBuf::from(home.inner.as_str()));
+    match path.strip_prefix("~/").and_then(|rest| home().map(|home| home.join(rest))) {
+        Some(full) => full,
+        None => std::path::PathBuf::from(path),
     }
 }
 
