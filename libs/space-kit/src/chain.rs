@@ -2,14 +2,24 @@
 //! the space has. The rules are those of azlin-spaces (`admit`, `apply`); this module is the form of
 //! an entry on a drive and the facts the rules ask for.
 //!
-//! `s/<space>/c/<number>.json`. An entry names how many entries the people log had when it was
-//! signed. The rules judge the signer as of then, and that number never goes down along a chain.
+//! `s/<space>/c/<number>.json`. The people log names every space with the hash of the first entry of
+//! its chain, so nobody brings in a space by writing files. An entry names how many entries the
+//! people log had when it was signed. The rules judge the signer as of then, and that number never
+//! goes down along a chain.
 //!
-//! A device that is removed from the account could still sign an entry that names an older people log. It is refused as soon as
-//! the chain has an entry from after the removal. Removing a member writes one into every chain it
-//! had a role in. Removing a device, or a lockdown, writes one (the new key) into every space the
-//! remover manages, and into the others when one of their managers looks next. Until then a removed
-//! device of a manager that can write to the drive could add an entry there.
+//! A device that is removed from the account could still sign an entry that names an older people
+//! log. It is refused as soon as the chain has an entry from after the removal. So whoever removes a
+//! member or a device, or locks the account down, writes one into every chain where that device had a
+//! say: the end of a role, a new key, or `seen`, which says nothing else. A removal by an owner
+//! reaches every space. Between the entry of the removal and that pass (a moment, or until the next
+//! look of an owner or a manager when the program stopped in between) a removed device of an owner
+//! or a manager that can write to the drive could still add an entry. The audit shows it.
+//!
+//! | entry | what | rules |
+//! |---|---|---|
+//! | `create`, `grant`, `revoke`, `rekey` | roles and keys | azlin-spaces |
+//! | `sealed` | the index is sealed under the key of this epoch | here: a manager |
+//! | `seen` | nothing: the chain has an entry from after a removal | here: a manager, an owner |
 
 use std::collections::BTreeMap;
 
@@ -20,8 +30,8 @@ use azlin_seams::{
     KeyId, MemberId, MemberKind, MixedVerifier, RestoreEpoch, SpaceId, UnixTime, VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
-    admit, apply, entry_hash, verify_entry, AccountView, Grantee, HistoryMode, Payer, RekeyReason, SignerFacts,
-    SpaceEntry, SpaceKind, SpaceOp, SpaceRole, SpaceState, SPACE_CHAIN_DOMAIN,
+    admit, apply, entry_hash, role_caps, verify_entry, AccountView, Grantee, HistoryMode, Payer, RekeyReason,
+    SignerFacts, SpaceEntry, SpaceKind, SpaceOp, SpaceRole, SpaceState, SPACE_CHAIN_DOMAIN,
 };
 use azul_storage::Drive;
 use serde::{Deserialize, Serialize};
@@ -39,7 +49,10 @@ pub(crate) enum ChainOp {
     Create { manager: String, key: String, uploads: String },
     Grant { member: String, role: String },
     Revoke { member: String },
-    Rekey { epoch: u32, key: String, uploads: String, why: String },
+    /// `index` is the revision the index of the space had: an older one is not taken for it.
+    Rekey { epoch: u32, key: String, uploads: String, why: String, index: u64 },
+    Sealed { epoch: u32 },
+    Seen,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,13 +89,22 @@ pub(crate) struct Chain {
     pub(crate) space: SpaceId,
     pub(crate) next: u64,
     pub(crate) head: Hash32,
+    /// The hash of the first entry: what the people log calls this space.
+    pub(crate) first: Hash32,
     last_at: u64,
     last_people: u64,
     state: SpaceState,
+    /// The number and the hash before for the next entry the rules of azlin-spaces see. They number
+    /// their own entries and know nothing of `sealed` and `seen`.
+    rules: (u64, Hash32),
     /// The public key that uploads are sealed to, per epoch: signed with the epoch's entry.
     uploads: BTreeMap<u32, String>,
     /// How many entries the people log had when the newest key was signed.
     epoch_people: u64,
+    /// The newest epoch whose key the index is sealed under.
+    sealed: u32,
+    /// The revision the index had when the newest key was signed.
+    index: u64,
     pub(crate) done: Vec<Done>,
 }
 
@@ -168,9 +190,10 @@ pub(crate) fn member(id: MemberId) -> Grantee {
     Grantee::Member(id)
 }
 
-fn to_op(key: &str, op: &ChainOp) -> Result<SpaceOp> {
+/// The entry in the words of azlin-spaces; `None` for one those rules know nothing of.
+fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
     let member_of = |text: &str| id16(key, text).map(|id| Grantee::Member(MemberId::from_bytes(id)));
-    Ok(match op {
+    Ok(Some(match op {
         ChainOp::Create { manager, key: commitment, .. } => SpaceOp::Create {
             kind: SpaceKind::Shared,
             history: HistoryMode::Full,
@@ -189,7 +212,8 @@ fn to_op(key: &str, op: &ChainOp) -> Result<SpaceOp> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-    })
+        ChainOp::Sealed { .. } | ChainOp::Seen => return Ok(None),
+    }))
 }
 
 impl Chain {
@@ -202,11 +226,15 @@ impl Chain {
             space,
             next: 0,
             head: Hash32::ZERO,
+            first: Hash32::ZERO,
             last_at: 0,
             last_people: 0,
             state: SpaceState::new(space, account),
+            rules: (0, Hash32::ZERO),
             uploads: BTreeMap::new(),
             epoch_people: 0,
+            sealed: 0,
+            index: 0,
             done: Vec::new(),
         }
     }
@@ -252,38 +280,57 @@ impl Chain {
         if body.people > people.next || body.people < self.last_people {
             return Err(corrupt(&key, "it was signed against another state of the account"));
         }
-        let preimage = signing_input(&SPACE_CHAIN_DOMAIN, &raw);
-        let signed = SpaceEntry {
-            space: self.space,
-            seq: ChainSeq::new(body.seq),
-            prev: Hash32::from_bytes(unhex::<32>(&key, &body.prev)?),
-            hash: entry_hash(&preimage),
-            epoch: RestoreEpoch::ZERO,
-            signer: DeviceId::from_bytes(id16(&key, &body.by)?),
-            op: to_op(&key, &body.what)?,
-            sig: unb64(&key, &entry.sig)?,
-            cosigs: Vec::new(),
-            preimage,
-        };
-        let at = UnixTime::from_secs(body.at);
-        let refused = |why: azlin_spaces::SpaceRefusal| denied(why.to_string());
-        let proposal = verify_entry(&signed, &Directory(people), &MixedVerifier::new(policy()), at)
-            .map_err(|why| corrupt(&key, why.to_string()))?;
-        let view = View { people, len: body.people, policy: Policy::defaults(AccountKind::Team) };
-        let who = view.facts(&signed.signer).ok_or_else(|| corrupt(&key, "an unknown device signed it"))?;
-        let admitted = admit(&self.state, &proposal, &who, &view, at).map_err(refused)?;
-        let mut state = self.state.clone();
-        if !apply(&mut state, admitted).applied {
-            return Err(corrupt(&key, "it does not fit the chain"));
+        if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() || body.at < self.last_at {
+            return Err(corrupt(&key, "it does not follow the entry before it"));
         }
+        let preimage = signing_input(&SPACE_CHAIN_DOMAIN, &raw);
+        let hash = entry_hash(&preimage);
+        let signer = DeviceId::from_bytes(id16(&key, &body.by)?);
+        let sig = unb64(&key, &entry.sig)?;
         if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = &body.what {
             unb64(&key, uploads)?;
-            let epoch = state.key_epoch().map_or(1, Epoch::get);
-            self.uploads.insert(epoch, uploads.clone());
+        }
+        let view = View { people, len: body.people, policy: Policy::defaults(AccountKind::Team) };
+        let who = view.facts(&signer).ok_or_else(|| corrupt(&key, "an unknown device signed it"))?;
+        match to_op(&key, &body.what)? {
+            Some(op) => {
+                let (seq, prev) = self.rules;
+                let signed = SpaceEntry {
+                    space: self.space,
+                    seq: ChainSeq::new(seq),
+                    prev,
+                    hash,
+                    epoch: RestoreEpoch::ZERO,
+                    signer,
+                    op,
+                    sig,
+                    cosigs: Vec::new(),
+                    preimage,
+                };
+                self.by_the_rules(&key, &signed, &who, &view, UnixTime::from_secs(body.at))?;
+                self.rules = (seq + 1, hash);
+            }
+            None => {
+                self.own_entry(&key, &body.what, &who)?;
+                let device = people.devices.get(&signer).ok_or_else(|| corrupt(&key, "an unknown device signed it"))?;
+                device.keys.verify(&key, SPACE_CHAIN_DOMAIN, &raw, &sig)?;
+            }
+        }
+        // Nothing below fails: an entry is applied whole or not at all.
+        if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = &body.what {
+            self.uploads.insert(self.epoch(), uploads.clone());
             self.epoch_people = body.people;
         }
-        self.state = state;
-        self.head = signed.hash;
+        match &body.what {
+            ChainOp::Create { .. } => {
+                self.first = hash;
+                self.sealed = 1;
+            }
+            ChainOp::Rekey { index, .. } => self.index = *index,
+            ChainOp::Sealed { epoch } => self.sealed = *epoch,
+            _ => {}
+        }
+        self.head = hash;
         self.last_at = body.at;
         self.last_people = body.people;
         self.next += 1;
@@ -291,18 +338,52 @@ impl Chain {
         Ok(())
     }
 
+    /// Checks an entry with the rules of azlin-spaces and applies it.
+    fn by_the_rules(&mut self, key: &str, signed: &SpaceEntry, who: &SignerFacts, view: &View<'_>, at: UnixTime) -> Result<()> {
+        let proposal = verify_entry(signed, &Directory(view.people), &MixedVerifier::new(policy()), at)
+            .map_err(|why| corrupt(key, why.to_string()))?;
+        let admitted = admit(&self.state, &proposal, who, view, at).map_err(|why| denied(why.to_string()))?;
+        let mut state = self.state.clone();
+        if !apply(&mut state, admitted).applied {
+            return Err(corrupt(key, "it does not fit the chain"));
+        }
+        self.state = state;
+        Ok(())
+    }
+
+    /// The rules of the entries azlin-spaces does not know.
+    fn own_entry(&self, key: &str, what: &ChainOp, who: &SignerFacts) -> Result<()> {
+        if self.next == 0 {
+            return Err(corrupt(key, "a chain begins with the making of its space"));
+        }
+        if !who.device_active || !who.member_active {
+            return Err(corrupt(key, "a device that is not active signed it"));
+        }
+        let manages = self.role(&who.member) == Some(SpaceRole::Manager);
+        match what {
+            ChainOp::Sealed { epoch } if *epoch != self.epoch() || *epoch <= self.sealed => {
+                Err(corrupt(key, "the index is not sealed under this key"))
+            }
+            ChainOp::Sealed { .. } if manages => Ok(()),
+            ChainOp::Seen if manages || who.account_role == AccountRole::Owner => Ok(()),
+            _ => Err(denied("only a manager of the space does this")),
+        }
+    }
+
     /// Appends `what`, signed by `keys`. Checked here first with the rules every reader applies.
     /// `make` is called with the chain as it is, again when another device's entry came in between.
+    /// It answers `None` when there is nothing to add any more.
     pub(crate) fn append(
         &mut self,
         drive: &dyn Drive,
         people: &mut People,
         keys: &SecretKeys,
-        mut make: impl FnMut(&Chain, &People) -> Result<ChainOp>,
+        mut make: impl FnMut(&Chain, &People) -> Result<Option<ChainOp>>,
     ) -> Result<()> {
         for _ in 0..32 {
             people.refresh(drive)?;
             self.refresh(drive, people)?;
+            let Some(what) = make(self, people)? else { return Ok(()) };
             let body = Body {
                 v: 1,
                 space: hex(self.space.as_bytes()),
@@ -311,7 +392,7 @@ impl Chain {
                 at: now().max(self.last_at),
                 by: hex(keys.id.as_bytes()),
                 people: people.next,
-                what: make(self, people)?,
+                what,
             };
             let raw = serde_json::to_vec(&body).map_err(|e| corrupt("a new entry", e.to_string()))?;
             let sig = keys.sign_preimage(&signing_input(&SPACE_CHAIN_DOMAIN, &raw))?;
@@ -340,7 +421,7 @@ impl Chain {
         let mut chain = Chain::empty(space, people.account);
         chain.append(drive, people, keys, |chain, people| {
             if chain.next == 0 && people.next == sealed_for {
-                Ok(what.clone())
+                Ok(Some(what.clone()))
             } else {
                 Err(conflict("the space (it, or the account, changed just now)"))
             }
@@ -358,8 +439,52 @@ impl Chain {
         self.state.epoch_record(epoch).map(|record| *record.key_id.as_bytes())
     }
 
-    pub(crate) fn epoch_people(&self) -> u64 {
-        self.epoch_people
+    /// The newest epoch whose key the index is sealed under. Lower than [`Chain::epoch`] while a key
+    /// change is under way, or stopped.
+    pub(crate) fn sealed(&self) -> u32 {
+        self.sealed
+    }
+
+    /// The revision the index had when the newest key was signed.
+    pub(crate) fn index_floor(&self) -> u64 {
+        self.index
+    }
+
+    /// Whether somebody who must not read any more has the newest key:
+    ///
+    /// - a member whose role ended ([`SpaceState::rekey_due`]);
+    /// - a device that could read when the key was made, or was given a role since, and is removed or
+    ///   locked out now;
+    /// - whoever has a join code that was given the key and never used, and is closed or too old;
+    /// - whoever has a recovery code that was replaced since.
+    ///
+    /// Then a manager's device gives the space a new key, and nobody writes under the old one.
+    pub(crate) fn known_outside(&self, people: &People) -> bool {
+        let since = self.epoch_people;
+        let reads = |id: &MemberId| self.role(id).is_some_and(|role| role_caps(role).can_read());
+        self.state.rekey_due().is_some()
+            || people.code_replaced_since(since)
+            || people.unused_keys_since(since).any(|member| reads(&member))
+            || people
+                .devices
+                .iter()
+                .any(|(id, d)| reads(&d.member) && !people.is_active(id, people.next) && people.was_active_since(id, since))
+    }
+
+    /// Whether a device that may not act any more could still sign an entry here, as of when it could:
+    /// a device of an owner or a manager, and the chain has no entry from after its removal.
+    pub(crate) fn seen_due(&self, people: &People) -> bool {
+        people.devices.iter().any(|(id, d)| {
+            let owner = people.members.get(&d.member).is_some_and(|m| m.owner);
+            (owner || self.role(&d.member) == Some(SpaceRole::Manager))
+                && !people.is_active(id, people.next)
+                && people.was_active_since(id, self.last_people)
+        })
+    }
+
+    /// Whether the space has no manager that is a member of the account.
+    pub(crate) fn orphaned(&self, people: &People) -> bool {
+        !self.roles().iter().any(|(id, role)| *role == SpaceRole::Manager && people.is_member(id, people.next))
     }
 
     /// Whether `commitment` is the key a signed entry named for `epoch`.
@@ -387,9 +512,8 @@ impl Chain {
             })
             .collect()
     }
-
-    /// Whether a member that could read has left and the key is still the old one.
-    pub(crate) fn rekey_due(&self) -> Option<RekeyReason> {
-        self.state.rekey_due()
-    }
 }
+
+#[cfg(test)]
+#[path = "chain_test.rs"]
+pub(crate) mod chain_test;

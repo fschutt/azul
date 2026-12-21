@@ -88,17 +88,21 @@ fn a_lockdown_refuses_every_other_device_until_the_recovery_code_cancels_it() {
     let mine = laptop.space("notes", true).unwrap();
     mine.drive().unwrap().put("before.txt", b"1").unwrap();
     denied(laptop.lockdown());
-    let recovery = laptop.new_recovery_code(None).unwrap();
+    let recovery = Service::new_recovery_code().unwrap();
+    laptop.set_recovery_code(&recovery, None).unwrap();
     let phone = phone_pc.join(&laptop.invite_device().unwrap()).unwrap();
     let theirs = phone.space("notes", false).unwrap();
     assert_eq!(theirs.drive().unwrap().get("before.txt").unwrap(), b"1");
-    let (epoch, _) = mine.stamp().unwrap();
+    let epoch = mine.stamp().unwrap().epoch;
     let open_code = laptop.invite_device().unwrap();
 
-    laptop.lockdown().unwrap();
+    assert!(laptop.lockdown().unwrap().is_empty(), "no space waits");
     assert!(laptop.info().unwrap().locked_down);
-    assert!(matches!(laptop.lockdown(), Err(DriveError::Conflict { .. })));
-    assert!(mine.stamp().unwrap().0 > epoch, "the space has a new key");
+    // Again on the same device: it only goes on where it stopped.
+    let (entries, locked) = (people_entries(dir.path()), mine.stamp().unwrap());
+    laptop.lockdown().unwrap();
+    assert_eq!((people_entries(dir.path()), mine.stamp().unwrap()), (entries, locked));
+    assert!(mine.stamp().unwrap().epoch > epoch, "the space has a new key");
     mine.drive().unwrap().put("during.txt", b"2").unwrap();
     for refused in [denied(theirs.drive().map(|_| ())), denied(phone.invite_device()), denied(phone.space_names())] {
         assert!(refused.contains("locked down"), "{refused}");
@@ -107,31 +111,54 @@ fn a_lockdown_refuses_every_other_device_until_the_recovery_code_cancels_it() {
     denied(Computer::new(dir.path(), "late").join(&open_code));
 
     // The wrong code, then no code, then the right one, on the device that is locked out.
-    let other = folder();
-    let wrong = Computer::new(other.path(), "x").connect().unwrap().new_recovery_code(None).unwrap();
-    denied(phone.lockdown_cancel(&wrong));
+    denied(phone.lockdown_cancel(&Service::new_recovery_code().unwrap()));
     assert!(matches!(phone.lockdown_cancel("nonsense"), Err(DriveError::InvalidConfig(_))));
     phone.lockdown_cancel(&recovery).unwrap();
     assert!(!laptop.info().unwrap().locked_down);
     assert_eq!(theirs.drive().unwrap().get("during.txt").unwrap(), b"2");
     assert_eq!(theirs.drive().unwrap().get("before.txt").unwrap(), b"1");
-    assert!(matches!(phone.lockdown_cancel(&recovery), Err(DriveError::Conflict { .. })));
+    phone.lockdown_cancel(&recovery).unwrap();
     // The account goes on with both devices.
     theirs.drive().unwrap().put("after.txt", b"3").unwrap();
     assert_eq!(mine.drive().unwrap().get("after.txt").unwrap(), b"3");
 }
 
+fn people_entries(root: &Path) -> usize {
+    std::fs::read_dir(root.join("people")).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count()
+}
+
 #[test]
-fn a_recovery_code_is_replaced_only_with_the_old_one() {
+fn a_recovery_code_is_replaced_only_with_the_old_one_and_the_old_one_opens_nothing_new() {
     let dir = folder();
     let owner = Computer::new(dir.path(), "owner").connect().unwrap();
-    let first = owner.new_recovery_code(None).unwrap();
-    assert!(matches!(owner.new_recovery_code(None), Err(DriveError::Conflict { .. })));
-    let second = owner.new_recovery_code(Some(&first)).unwrap();
-    denied(owner.new_recovery_code(Some(&first)));
+    let space = owner.space("notes", true).unwrap();
+    space.drive().unwrap().put("a.txt", b"1").unwrap();
+    let (first, second) = (Service::new_recovery_code().unwrap(), Service::new_recovery_code().unwrap());
+    // A code that was shown and never confirmed is none: nothing is locked behind it.
+    denied(owner.lockdown());
+    assert!(matches!(owner.set_recovery_code("no code", None), Err(DriveError::InvalidConfig(_))));
+    owner.set_recovery_code(&first, None).unwrap();
+    owner.set_recovery_code(&first, None).unwrap();
+    assert!(matches!(owner.set_recovery_code(&second, None), Err(DriveError::Conflict { .. })));
+    denied(owner.set_recovery_code(&second, Some(&second)));
+    assert_eq!(space.stamp().unwrap().epoch, 1, "the first code changes no key");
+
+    owner.set_recovery_code(&second, Some(&first)).unwrap();
+    assert_eq!(space.stamp().unwrap().epoch, 2);
+    let old = crate::service::recovery_keys(&first).unwrap();
+    let new = crate::service::recovery_keys(&second).unwrap();
+    let boxes: Vec<_> = azul_storage::ops::list_all(space.bucket.as_ref(), "k/").unwrap();
+    let mine: Vec<_> = boxes.iter().filter(|o| o.key.ends_with("recovery.box")).collect();
+    assert_eq!(mine.len(), 1);
+    let sealed = space.bucket.get(&mine[0].key).unwrap();
+    let ctx = format!("space/{}/epoch/2/for/recovery", crate::util::hex(space.id.as_bytes()));
+    assert!(old.open("x", ctx.as_bytes(), &sealed).is_err());
+    assert!(new.open("x", ctx.as_bytes(), &sealed).is_ok());
+
     owner.lockdown().unwrap();
     denied(owner.lockdown_cancel(&first));
     owner.lockdown_cancel(&second).unwrap();
+    assert_eq!(space.drive().unwrap().get("a.txt").unwrap(), b"1");
 }
 
 #[test]
@@ -142,8 +169,15 @@ fn a_service_that_forgets_or_is_exchanged_is_refused() {
     owner.space("notes", true).unwrap();
     owner.invite_member("anna").unwrap();
     drop(owner);
+    let entry = |number| dir.path().join(format!("people/{number:012}.json"));
+    assert_eq!(people_entries(dir.path()), 3);
+    // An entry in the middle goes missing, and the newest one is still there.
+    let middle = std::fs::read(entry(1)).unwrap();
+    std::fs::remove_file(entry(1)).unwrap();
+    assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
+    std::fs::write(entry(1), middle).unwrap();
     // The newest entry of the account goes missing.
-    let newest = dir.path().join("people/000000000001.json");
+    let newest = entry(2);
     let kept = std::fs::read(&newest).unwrap();
     std::fs::remove_file(&newest).unwrap();
     assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
@@ -180,7 +214,7 @@ fn the_keyring_entry_fits_the_smallest_keyring_and_no_secret_is_in_a_file() {
 
 /// A folder that stops taking writes.
 struct Stops {
-    below: LocalDrive,
+    below: ServiceFolder,
 }
 
 impl Drive for Stops {
@@ -205,13 +239,16 @@ impl Drive for Stops {
     fn put_if(&self, _key: &str, _bytes: &[u8], _if: &azul_storage::Precondition) -> Result<Option<String>> {
         Err(DriveError::Transport("stopped".into()))
     }
+    fn conditional_writes(&self) -> bool {
+        true
+    }
 }
 
 #[test]
 fn a_first_connection_or_a_join_that_stopped_is_tried_again() {
     let dir = folder();
     let laptop = Computer::new(dir.path(), "laptop");
-    let stopped = |pc: &Computer| Host { drive: Arc::new(Stops { below: LocalDrive::new(dir.path()) }), ..pc.host() };
+    let stopped = |pc: &Computer| Host { drive: Arc::new(Stops { below: ServiceFolder::new(dir.path()) }), ..pc.host() };
     assert!(Service::connect(stopped(&laptop), "laptop").is_err());
     let owner = laptop.connect().unwrap();
     let phone = Computer::new(dir.path(), "phone");

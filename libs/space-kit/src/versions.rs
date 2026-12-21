@@ -12,8 +12,8 @@ use azul_storage::{
 };
 
 use crate::{
-    space::{Bucket, Ready, Role, Space},
-    util::{corrupt, denied, invalid, missing, Result},
+    space::{Bucket, Ready, Space},
+    util::{corrupt, invalid, missing, Result},
 };
 
 /// One version of a file.
@@ -42,9 +42,12 @@ pub struct Restored {
     pub missing: usize,
 }
 
+/// What a member that only reads hears.
+const NO_RESTORE: &str = "a viewer restores no files";
+
 type Repo = MetaRepo<DriveBucket<Bucket>, DriveKey>;
 
-fn of_meta(e: MetaError) -> DriveError {
+pub(crate) fn of_meta(e: MetaError) -> DriveError {
     match e {
         MetaError::Drive(e) => e,
         MetaError::Conflict { key } => DriveError::Conflict { key },
@@ -78,13 +81,6 @@ impl Space {
             &options,
         )
         .map_err(of_meta)
-    }
-
-    fn may_restore(&self, ready: &Ready) -> Result<()> {
-        match ready.role {
-            Role::Manager | Role::Editor => Ok(()),
-            _ => Err(denied("a viewer restores no files")),
-        }
     }
 
     /// The versions of the file `path` that can come back, and its deletes, newest first. The file
@@ -141,8 +137,7 @@ impl Space {
     /// write here.
     pub fn restore_version(&self, path: &str, id: &str) -> Result<()> {
         check_file(path)?;
-        let ready = self.ready()?;
-        self.may_restore(&ready)?;
+        let ready = self.ready_to_write(NO_RESTORE)?;
         let mut repo = self.repo(&ready)?;
         // Only a version of this very file: an id of another file would put its bytes here.
         let version = file_versions(&mut repo, path)
@@ -168,8 +163,7 @@ impl Space {
     /// `NotFound` when there was no such file or folder then, `Denied` for a member that does not
     /// write here.
     pub fn restore_as_of(&self, path: &str, time: i64) -> Result<Restored> {
-        let ready = self.ready()?;
-        self.may_restore(&ready)?;
+        let ready = self.ready_to_write(NO_RESTORE)?;
         let mut repo = self.repo(&ready)?;
         if path.ends_with('/') {
             azul_storage::key::check_prefix(path)?;

@@ -5,6 +5,11 @@
 //! in another member's name. A number is taken with "only when nothing is there", so the order is
 //! the drive's. What a server can do is keep the newest lines back.
 //!
+//! The key of a line never goes back to an older one along a log. A line under an older key than a line
+//! before it is of somebody who left the space and writes past its programs: it is passed over, and its
+//! number stays empty. Until the log has a line under the newest key such a line is taken for one from
+//! before the change.
+//!
 //! The audit of a space is a log nobody writes: it is read from the signed chain and the links.
 
 use azlin_seams::{hash32, DeviceId, Domain, Hash32};
@@ -76,6 +81,9 @@ pub struct Log<'a> {
     folder: String,
 }
 
+/// The newest epoch among the first lines of a log: the number of lines, and the epoch.
+pub(crate) type Reached = (u64, u32);
+
 fn line_key(ready: &Ready, epoch: u32) -> Result<zeroize::Zeroizing<[u8; 32]>> {
     let key = match ready.epoch.checked_sub(epoch) {
         Some(0) => Some(&ready.key),
@@ -116,12 +124,15 @@ impl Space {
             chain
                 .done
                 .iter()
+                // The entries that only finish a key change or a removal are no news.
+                .filter(|done| !matches!(done.what, ChainOp::Sealed { .. } | ChainOp::Seen))
                 .map(|done| {
                     let text = match &done.what {
                         ChainOp::Create { .. } => String::from("made the space"),
                         ChainOp::Grant { member, role } => format!("gave {} the role {role}", name(member)?),
                         ChainOp::Revoke { member } => format!("removed {}", name(member)?),
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
+                        ChainOp::Sealed { .. } | ChainOp::Seen => String::new(),
                     };
                     Ok((done.at, self.svc.name_of(people, &done.by)?, text))
                 })
@@ -204,16 +215,15 @@ impl Log<'_> {
         if text.len() > LINE_MAX {
             return Err(invalid(format!("a line has at most {LINE_MAX} bytes, this one has {}", text.len())));
         }
-        let ready = self.space.ready()?;
-        if !matches!(ready.role, Role::Manager | Role::Editor) {
-            return Err(denied("a viewer writes no log"));
-        }
         let keys = &self.space.svc.me.keys;
         let mut number = self.last()? + 1;
         for _ in 0..64 {
+            let ready = self.space.ready_to_write("a viewer writes no log")?;
             let prev = match number {
                 1 => Hash32::ZERO,
                 n => match self.load(n - 1)? {
+                    // Another device wrote under a newer key: a line under this one would not count.
+                    Some((_, _, before)) if before.epoch > ready.epoch => continue,
                     Some((_, raw, _)) => hash32(LINE_HASH, &[&raw]),
                     None => return Err(corrupt("a log", "a line is gone")),
                 },
@@ -253,20 +263,28 @@ impl Log<'_> {
             return Ok(self.space.audit()?.into_iter().filter(|l| l.number >= from).take(count).collect());
         }
         let ready = self.space.ready()?;
-        let mut before = match from {
-            1 => Hash32::ZERO,
+        let (mut before, mut reached) = match from {
+            1 => (Hash32::ZERO, 0),
             n => match self.load(n - 1)? {
-                Some((_, raw, _)) => hash32(LINE_HASH, &[&raw]),
+                Some((_, raw, _)) => (hash32(LINE_HASH, &[&raw]), self.reached(n - 1, ready.epoch)?),
                 None => return Ok(Vec::new()),
             },
         };
         let mut out = Vec::new();
-        for number in from..from.saturating_add(count as u64) {
+        for number in from.. {
+            if out.len() >= count {
+                break;
+            }
             let Some((entry, raw, body)) = self.load(number)? else { break };
             let key = self.key_of(number);
             if body.prev != hex(before.as_bytes()) {
                 return Err(corrupt(&key, "it does not follow the line before it"));
             }
+            before = hash32(LINE_HASH, &[&raw]);
+            if body.epoch < reached {
+                continue;
+            }
+            reached = body.epoch;
             let device = DeviceId::from_bytes(id16(&key, &body.by)?);
             let by = self.space.with_chain(|_, people| {
                 // A device that is gone now wrote its lines while it was here.
@@ -277,8 +295,30 @@ impl Log<'_> {
             let text = unseal(&key, &*line_key(&ready, body.epoch)?, &self.context(number), &unb64(&key, &body.text)?)?;
             let text = String::from_utf8(text.to_vec()).map_err(|_| corrupt(&key, "it is no text"))?;
             out.push(Line { number, at: body.at, by, text });
-            before = hash32(LINE_HASH, &[&raw]);
+            self.space.log_reached(&self.folder, (number, reached));
         }
         Ok(out)
     }
+
+    /// The newest epoch among the lines 1 to `number`. Their signatures are checked when they are read;
+    /// a line that names an epoch the space does not have yet is none.
+    fn reached(&self, number: u64, newest: u32) -> Result<u32> {
+        let (from, mut reached) = self.space.log_known(&self.folder).filter(|known| known.0 <= number).unwrap_or((0, 0));
+        for n in (from + 1..=number).rev() {
+            if reached >= newest {
+                break;
+            }
+            match self.load(n) {
+                Ok(Some((_, _, body))) if body.epoch <= newest => reached = reached.max(body.epoch),
+                Ok(_) | Err(azul_storage::DriveError::Corrupt { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.space.log_reached(&self.folder, (number, reached));
+        Ok(reached)
+    }
 }
+
+#[cfg(test)]
+#[path = "log_test.rs"]
+pub(crate) mod log_test;

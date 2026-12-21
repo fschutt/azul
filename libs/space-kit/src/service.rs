@@ -9,35 +9,42 @@ use std::{
 };
 
 use azlin_seams::{AccountId, DeviceId, Hash32, MemberId, SpaceId};
-use azul_crypto::{hash::blake3_256, kdf::blake3_keyed, recovery_code};
-use azul_storage::{keyring::{KeyringError, KeyringStore}, meta::RestoreSource, Drive, DriveError, Limit, ListRequest};
+use azul_crypto::{hash::blake3_256, recovery_code};
+use azul_storage::{
+    keyring::{KeyringError, KeyringStore},
+    lock::HeldLock,
+    meta::RestoreSource,
+    ops::list_all,
+    Drive, DriveError, Limit,
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
     keys::{id16, SecretKeys, StoredKeys},
-    people::{People, PeopleOp, INVITE_SECS},
+    people::{InviteState, People, PeopleOp, INVITE_SECS},
     space::{KeyNote, Space},
-    util::{b64, conflict, corrupt, denied, hex, invalid, missing, now, random, read, seal, unb64, unhex, unseal, Result},
+    util::{b64, conflict, corrupt, denied, hex, invalid, missing, random, read, seal, unb64, unhex, unseal, Result},
 };
 
 /// What a join code starts with.
 pub const JOIN_PREFIX: &str = "azlin-space-join:";
 /// The longest join code that is read.
 const JOIN_CODE_MAX: usize = 4096;
+/// The longest name of a space.
+pub const SPACE_NAME_MAX: usize = 255;
 /// The longest name of a member.
 pub const MEMBER_NAME_MAX: usize = 255;
 /// How often making a space starts over while other devices change the account.
 const CREATE_ATTEMPTS: usize = 8;
-/// The most spaces of an account that one device reads.
-pub const SPACES_MAX: usize = 100_000;
 /// The largest package of an invitation: some 250 bytes for each space.
 const INVITE_LIMIT: Limit = Limit::new("the keys of an invitation", 32 << 20);
 
 /// What the program gives: where the account is and where this device keeps what it knows.
 #[derive(Clone)]
 pub struct Host {
-    /// The drive the account lives on. It needs conditional writes (`put_if`).
+    /// The drive the account lives on. It needs conditional writes (`put_if`) that hold between
+    /// programs: a folder is a [`crate::ServiceFolder`], not a plain `LocalDrive`.
     pub drive: Arc<dyn Drive>,
     /// Where the keys of this device are kept: the keyring of the system.
     pub keyring: Arc<dyn KeyringStore>,
@@ -78,6 +85,9 @@ struct Seen {
     /// The same for the chain of each space.
     #[serde(default)]
     spaces: BTreeMap<String, (u64, String)>,
+    /// The newest epoch this device has read the index of a space in, sealed under its key.
+    #[serde(default)]
+    indexes: BTreeMap<String, u32>,
 }
 
 /// Who this device is.
@@ -116,6 +126,23 @@ pub struct MemberInfo {
     pub owner: bool,
     /// The ids of its devices that may act now.
     pub devices: Vec<String>,
+}
+
+/// A join code that nobody has used yet, as an app lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invitation {
+    /// Its id, for [`Service::withdraw`]. Not the code: nobody joins with it.
+    pub id: String,
+    /// The name of the member who joins with it.
+    pub member: String,
+    /// The name of the member who made it.
+    pub by: String,
+    /// The id of the device that made it.
+    pub device: String,
+    /// When it was made, in seconds since 1970.
+    pub made: u64,
+    /// Until when it can be used.
+    pub until: u64,
 }
 
 /// What the account says of itself.
@@ -183,6 +210,23 @@ fn load_seen(host: &Host) -> Result<Seen> {
     }
 }
 
+/// Keeps the other programs of this device from making or joining an account of the service at the same
+/// time: two that found no keys would both make some, and the second would write over the first.
+fn hold_connect(host: &Host) -> Result<HeldLock> {
+    host.keyring.hold(&format!("{}/connect", entry_of(&host.service))).map_err(keyring)
+}
+
+/// Refuses a drive that cannot keep two devices apart.
+fn check_drive(host: &Host) -> Result<()> {
+    if host.drive.conditional_writes() {
+        Ok(())
+    } else {
+        Err(DriveError::Unsupported(String::from(
+            "an account needs a drive that writes only when nothing else did in between",
+        )))
+    }
+}
+
 /// Changes what this device has seen, one process at a time.
 fn change_seen(host: &Host, change: impl FnOnce(&mut Seen)) -> Result<()> {
     let _held = host.keyring.hold(&entry_of(&host.service)).map_err(keyring)?;
@@ -228,19 +272,7 @@ impl Me {
     }
 
     fn open_name(&self, member: &MemberId, sealed: &str) -> Result<String> {
-        let what = "a member's name";
-        let plain = unseal(what, &self.names, member.as_bytes(), &unb64(what, sealed)?)?;
-        String::from_utf8(plain.to_vec()).map_err(|_| corrupt(what, "it is no text"))
-    }
-
-    /// The id of the space `name`: a keyed hash, so the drive does not learn the name.
-    pub(crate) fn space_id(&self, name: &str) -> SpaceId {
-        let mut input = b"azlin-space-kit space name v1\0".to_vec();
-        input.extend_from_slice(name.as_bytes());
-        let hash = blake3_keyed(&self.names, &input);
-        let mut id = [0u8; 16];
-        id.copy_from_slice(hash.get(..16).unwrap_or(&[0; 16]));
-        SpaceId::from_bytes(id)
+        open_name(&self.names, member, sealed)
     }
 }
 
@@ -248,11 +280,18 @@ fn seal_name(names: &[u8; 32], member: &MemberId, name: &str) -> Result<String> 
     seal("a member's name", names, member.as_bytes(), name.as_bytes()).map(|sealed| b64(&sealed))
 }
 
-/// The remembered head `(number, hash)` is still in the log on the drive: `found` is the hash the
-/// drive has at that number now.
-pub(crate) fn check_pin(what: &str, pin: &(u64, String), found: Option<Hash32>) -> Result<()> {
+fn open_name(names: &[u8; 32], member: &MemberId, sealed: &str) -> Result<String> {
+    let what = "a member's name";
+    let plain = unseal(what, names, member.as_bytes(), &unb64(what, sealed)?)?;
+    String::from_utf8(plain.to_vec()).map_err(|_| corrupt(what, "it is no text"))
+}
+
+/// The remembered head `(number, hash)` is still in the log on the drive: the log that was read has
+/// `len` entries, and `found` is the hash the drive has at that number now. Both are asked: a log with
+/// a gap before the number ends there for a reader.
+pub(crate) fn check_pin(what: &str, pin: &(u64, String), len: u64, found: Option<Hash32>) -> Result<()> {
     match found {
-        Some(hash) if hex(hash.as_bytes()) == pin.1 => Ok(()),
+        Some(hash) if pin.0 < len && hex(hash.as_bytes()) == pin.1 => Ok(()),
         _ => Err(corrupt(
             what,
             "the service shows an older or another state than this device has seen: it was rolled back or replaced",
@@ -270,6 +309,12 @@ impl Service {
     /// not hold the account this device knows, and what the drive or the keyring says.
     pub fn connect(host: Host, login: &str) -> Result<Service> {
         check_name(login)?;
+        check_drive(&host)?;
+        // A device that has joined makes nothing, and waits for nobody.
+        let _held = match load_stored(&host)? {
+            Some(stored) if !stored.account.is_empty() => None,
+            _ => Some(hold_connect(&host)?),
+        };
         let known = load_stored(&host)?;
         let people = People::load(host.drive.as_ref())?;
         match (known, people) {
@@ -286,21 +331,24 @@ impl Service {
                 }
                 stored.account = hex(people.account.as_bytes());
                 save_stored(&host, &stored)?;
-                Service::connect(host, login)
+                Service::known(host, &stored, people)
             }
             (Some(_), None) => Err(corrupt(&host.service, "the account this device knows is not there any more")),
-            (Some(stored), Some(people)) => {
-                if stored.account != hex(people.account.as_bytes()) {
-                    return Err(corrupt(&host.service, "it holds another account than the one this device joined"));
-                }
-                if let Some(pin) = &load_seen(&host)?.people {
-                    check_pin("the account", pin, People::hash_at(host.drive.as_ref(), pin.0)?)?;
-                }
-                let (keys, member, names) = stored.open()?;
-                let account = people.account;
-                Service::over(host, Me { keys, member, names, account }, people)
-            }
+            (Some(stored), Some(people)) => Service::known(host, &stored, people),
         }
+    }
+
+    /// The connection of a device that has the keys `stored`.
+    fn known(host: Host, stored: &Stored, people: People) -> Result<Service> {
+        if stored.account != hex(people.account.as_bytes()) {
+            return Err(corrupt(&host.service, "it holds another account than the one this device joined"));
+        }
+        if let Some(pin) = &load_seen(&host)?.people {
+            check_pin("the account", pin, people.next, People::hash_at(host.drive.as_ref(), pin.0)?)?;
+        }
+        let (keys, member, names) = stored.open()?;
+        let account = people.account;
+        Service::over(host, Me { keys, member, names, account }, people)
     }
 
     fn over(host: Host, me: Me, people: People) -> Result<Service> {
@@ -371,6 +419,8 @@ impl Service {
             return Err(invalid("this join code is of a newer version: update this program"));
         }
         let invite = SecretKeys::of_secret(&secret)?;
+        check_drive(&host)?;
+        let _held = hold_connect(&host)?;
         let mut people = People::load(host.drive.as_ref())?.ok_or_else(|| missing("the account"))?;
         if hex(people.account.as_bytes()) != text.account {
             return Err(denied("this code is of another account"));
@@ -401,6 +451,10 @@ impl Service {
         let names = Zeroizing::new(unhex::<32>(what, &package.names)?);
 
         let member = people.invited(&invite.id).ok_or_else(|| denied("this invitation is not of this account"))?;
+        // Anybody who writes to the drive can seal another package to this code. The name of the member
+        // is in the signed log: only the account's own key for names opens it.
+        let own_name = people.members.get(&member).ok_or_else(|| missing("the member"))?;
+        open_name(&names, &member, &own_name.name).map_err(|_| corrupt(what, "they are not of this account"))?;
         let keys = match &before {
             Some(stored) => stored.open()?.0,
             None => SecretKeys::generate()?,
@@ -432,17 +486,14 @@ impl Service {
         Service::over(host, Me { keys, member, names, account }, people)
     }
 
-    /// A code that adds one more device of this member. It works once, for seven days.
+    /// A code that adds one more device of this member. It works once, for seven days. It carries the keys
+    /// of the spaces the member reads: a code that ends without a device costs each of them a new key.
     ///
     /// # Errors
     ///
     /// `Denied` while this device may not act, and what the drive says.
     pub fn invite_device(&self) -> Result<Zeroizing<String>> {
         let inner = &self.inner;
-        let owner = {
-            let people = inner.people()?;
-            people.members.get(&inner.me.member).is_some_and(|m| m.owner)
-        };
         let mut spaces = BTreeMap::new();
         for id in self.space_ids()? {
             if let Some(space) = Space::open_id(self, id)? {
@@ -451,7 +502,7 @@ impl Service {
                 }
             }
         }
-        inner.invite(inner.me.member, None, owner, spaces)
+        inner.invite(inner.me.member, None, spaces)
     }
 
     /// A code for a new member of the account, called `name`. The member sees no space until a
@@ -465,7 +516,49 @@ impl Service {
         if self.members()?.iter().any(|m| m.name == name) {
             return Err(conflict(format!("the name \"{name}\"")));
         }
-        self.inner.invite(MemberId::from_bytes(random::<16>()?), Some(name), false, BTreeMap::new())
+        self.inner.invite(MemberId::from_bytes(random::<16>()?), Some(name), BTreeMap::new())
+    }
+
+    /// The join codes that can still be used.
+    ///
+    /// # Errors
+    ///
+    /// What the drive says.
+    pub fn invitations(&self) -> Result<Vec<Invitation>> {
+        let people = self.inner.people()?;
+        let now = people.time();
+        people
+            .invites
+            .iter()
+            .filter(|(_, i)| i.state == InviteState::Open && now <= i.until)
+            .map(|(id, i)| {
+                let maker = people.devices.get(&i.by).ok_or_else(|| missing("the device"))?.member;
+                Ok(Invitation {
+                    id: hex(id.as_bytes()),
+                    member: self.inner.name_of(&people, &i.member)?,
+                    by: self.inner.name_of(&people, &maker)?,
+                    device: hex(i.by.as_bytes()),
+                    made: i.made,
+                    until: i.until,
+                })
+            })
+            .collect()
+    }
+
+    /// Takes a join code back that nobody has used. Whoever has it does not join any more, and the spaces
+    /// whose keys it carries get new ones. Answers as [`Service::remove_member`].
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an id that is no invitation, `Conflict` for one that was used or is over,
+    /// `Denied` for a member that is no owner and neither made it nor joins with it.
+    pub fn withdraw(&self, id: &str) -> Result<Vec<String>> {
+        let device = DeviceId::from_bytes(id16("an invitation", id).map_err(|_| invalid("the id of an invitation has 32 hex digits"))?);
+        if self.inner.people()?.invited(&device).is_none() {
+            return Err(missing("the invitation"));
+        }
+        self.inner.append(&PeopleOp::Withdraw { invite: id.to_string() }, None)?;
+        self.settle()
     }
 
     /// The members of the account.
@@ -489,87 +582,131 @@ impl Service {
             .collect()
     }
 
-    /// Takes a member out of the account: its devices are refused, its roles end, and every space
-    /// it could read gets a new key.
+    /// Takes a member out of the account: its devices are refused, its roles and links end, the join codes
+    /// it made and those made for it are over, and every space it could read gets a new key.
+    ///
+    /// Answers the names of the spaces that did not get one yet, because this member does not manage them.
+    /// In those nobody writes until one of their managers has opened the space. An owner that finds a
+    /// space without any manager left becomes its manager.
+    ///
+    /// Called again for a member that is out already, it goes on where it stopped.
     ///
     /// # Errors
     ///
-    /// `NotFound` for a name that is no member, `Denied` for a device whose member is no owner.
-    pub fn remove_member(&self, name: &str) -> Result<()> {
-        let id = self.inner.member_named(name)?;
-        self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?;
-        // The role first, then the key: also where ending the role failed.
-        let ended = self.on_every_space(|space| space.end_role_of(&id));
-        self.settle().and(ended)
+    /// `NotFound` for a name that never was a member, `Denied` for a device whose member is no owner.
+    /// After any other error the member is out, and some spaces may be left: call it again.
+    pub fn remove_member(&self, name: &str) -> Result<Vec<String>> {
+        match self.inner.member_named(name) {
+            Ok(id) => self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?,
+            Err(DriveError::NotFound { .. }) if self.inner.was_member(name)? => {}
+            Err(e) => return Err(e),
+        }
+        self.settle()
     }
 
-    /// Takes one device out of the account, by its id, and gives every space it could read a new
-    /// key.
+    /// Takes one device out of the account, by its id, ends the join codes it made, and gives every space
+    /// it could read a new key. Answers as [`Service::remove_member`], and goes on as it does.
     ///
     /// # Errors
     ///
     /// `NotFound` for an id that is no device, `Denied` when this device may not remove it.
-    pub fn remove_device(&self, device: &str) -> Result<()> {
-        id16("a device id", device).map_err(|_| invalid("a device id has 32 hex digits"))?;
-        self.inner.append(&PeopleOp::RemoveDevice { device: device.to_string() }, None)?;
+    pub fn remove_device(&self, device: &str) -> Result<Vec<String>> {
+        let id = DeviceId::from_bytes(id16("a device id", device).map_err(|_| invalid("a device id has 32 hex digits"))?);
+        let out = self.inner.people()?.is_removed(&id);
+        if !out {
+            self.inner.append(&PeopleOp::RemoveDevice { device: device.to_string() }, None)?;
+        }
         self.settle()
     }
 
-    /// Brings every space this device can open up to date: a key that a device knows which may not
-    /// act any more is replaced.
-    fn settle(&self) -> Result<()> {
-        self.on_every_space(Space::settle)
+    /// Goes over every space after somebody went: a key that is known outside is replaced, and the chain of
+    /// each gets an entry from after the removal. A space that fails keeps nobody in the others; the first
+    /// error is the answer. Otherwise the names of the spaces that wait for one of their managers.
+    fn settle(&self) -> Result<Vec<String>> {
+        let mut first = self.inner.withdraw_old().and_then(|()| self.inner.clear_packages());
+        let mut waiting = Vec::new();
+        for id in self.space_ids()? {
+            match Space::open_any(self, id).and_then(|space| Ok((space.settle()?, space.name().to_string()))) {
+                Ok((true, name)) => waiting.push(name),
+                Ok((false, _)) => {}
+                Err(e) => first = first.and(Err(e)),
+            }
+        }
+        waiting.sort();
+        first.map(|()| waiting)
     }
 
-    /// Makes the recovery code of the account. It is shown once and kept nowhere. An account has one
-    /// code; `old` is the code it has, to replace it.
+    /// A new recovery code. It is nobody's yet: show it, let the user write it down and type it, and give
+    /// what was typed to [`Service::set_recovery_code`].
     ///
     /// # Errors
     ///
-    /// `Conflict` when there is a code and `old` is none, `Denied` for a wrong `old` or a device
-    /// whose member is no owner.
-    pub fn new_recovery_code(&self, old: Option<&str>) -> Result<Zeroizing<String>> {
-        let has = self.inner.people()?.recovery.clone();
-        let old = match (has, old) {
-            (Some(_), None) => return Err(conflict("the recovery code (the account has one: it is needed to replace it)")),
-            (Some(has), Some(old)) => {
-                let keys = recovery_keys(old)?;
-                if keys.public != has {
-                    return Err(denied("this is not the recovery code of the account"));
-                }
-                Some(keys)
-            }
-            (None, _) => None,
-        };
+    /// Without random bytes.
+    pub fn new_recovery_code() -> Result<Zeroizing<String>> {
         let code = Zeroizing::new(random::<{ recovery_code::CODE_BYTES }>()?);
-        let keys = SecretKeys::of_secret(&code)?;
-        self.inner.append(&PeopleOp::Recovery { keys: keys.public.clone() }, old.as_ref())?;
-        self.settle()?;
         Ok(recovery_code::code_to_text(&code))
     }
 
-    /// Refuses every device but this one until the recovery code cancels it, and gives every space
-    /// a new key that only this device and the recovery code open.
+    /// Makes `code` the recovery code of the account. An account has one; `old` is the code it has, to
+    /// replace it. Then every space gets a new key, which the old code does not open. Answers as
+    /// [`Service::remove_member`]. Called again with the same code, it goes on where it stopped.
+    ///
+    /// # Errors
+    ///
+    /// `Conflict` when there is another code and `old` is none, `Denied` for a wrong `old` or a device
+    /// whose member is no owner, `InvalidConfig` for a text that is no code.
+    pub fn set_recovery_code(&self, code: &str, old: Option<&str>) -> Result<Vec<String>> {
+        let keys = recovery_keys(code)?;
+        let has = self.inner.people()?.recovery.clone();
+        let old = match (has, old) {
+            (Some(has), _) if has == keys.public => return self.settle(),
+            (Some(_), None) => return Err(conflict("the recovery code (the account has one: it is needed to replace it)")),
+            (Some(has), Some(old)) => {
+                let old = recovery_keys(old)?;
+                if old.public != has {
+                    return Err(denied("this is not the recovery code of the account"));
+                }
+                Some(old)
+            }
+            (None, _) => None,
+        };
+        self.inner.append(&PeopleOp::Recovery { keys: keys.public.clone() }, old.as_ref())?;
+        self.settle()
+    }
+
+    /// Refuses every device but this one until the recovery code cancels it, ends every open join code,
+    /// and gives every space this member manages a new key that only this device and the recovery code open.
+    ///
+    /// Answers the names of the spaces it does not manage: those keep the key they have, and nobody writes
+    /// in them until one of their managers opened them after the lockdown. Called again on the same
+    /// device, it goes on where it stopped.
     ///
     /// # Errors
     ///
     /// `Denied` for a device whose member is no owner, and for an account without a recovery code:
-    /// nobody could cancel the lockdown. `Conflict` while one is on.
-    pub fn lockdown(&self) -> Result<()> {
-        if self.inner.people()?.recovery.is_none() {
+    /// nobody could cancel the lockdown.
+    pub fn lockdown(&self) -> Result<Vec<String>> {
+        let (locked, code) = {
+            let people = self.inner.people()?;
+            // This device may act, so a lockdown that is on is its own.
+            (people.locked_by().is_some(), people.recovery.is_some())
+        };
+        if !code {
             return Err(denied("make a recovery code first: only the code cancels a lockdown"));
         }
-        self.inner.append(&PeopleOp::Lockdown, None)?;
+        if !locked {
+            self.inner.append(&PeopleOp::Lockdown, None)?;
+        }
         self.settle()
     }
 
     /// Cancels the lockdown with the recovery code. Every device of the account that is not removed
-    /// may act again. Works on a device the lockdown refuses, too.
+    /// may act again. Works on a device the lockdown refuses, too. When no lockdown is on, it
+    /// finishes a cancel that stopped: it seals the keys to the devices that do not have them.
     ///
     /// # Errors
     ///
-    /// `Denied` for another code, `InvalidConfig` for a text that is no code, `Conflict` when the
-    /// account is not locked down.
+    /// `Denied` for another code, `InvalidConfig` for a text that is no code.
     pub fn lockdown_cancel(&self, code: &str) -> Result<()> {
         let keys = recovery_keys(code)?;
         let inner = &self.inner;
@@ -579,14 +716,18 @@ impl Service {
             if people.recovery.as_ref() != Some(&keys.public) {
                 return Err(denied("this is not the recovery code of the account"));
             }
-            let what = PeopleOp::LockdownCancel { device: hex(inner.me.keys.id.as_bytes()) };
-            people.append(inner.host.drive.as_ref(), &what, &keys, None)?;
+            if people.locked_by().is_some() {
+                let what = PeopleOp::LockdownCancel { device: hex(inner.me.keys.id.as_bytes()) };
+                people.append(inner.host.drive.as_ref(), &what, &keys, None)?;
+            }
         }
         inner.remember_people()?;
+        let mut first = Ok(());
         for id in self.space_ids()? {
-            Space::reopen_with(self, id, &keys)?;
+            let done = Space::open_any(self, id).and_then(|space| space.reopen_with(&keys));
+            first = first.and(done);
         }
-        Ok(())
+        first
     }
 
     /// What the account says of itself. Works on a device that may not act.
@@ -615,35 +756,30 @@ impl Service {
     ///
     /// `NotFound` when there is no such space for this member, `Denied` when it may make none.
     pub fn space(&self, name: &str, create: bool) -> Result<Space> {
-        let id = self.inner.me.space_id(name);
+        if name.is_empty() || name.len() > SPACE_NAME_MAX || name.chars().any(char::is_control) {
+            return Err(invalid(format!("a space has a name of 1 to {SPACE_NAME_MAX} bytes, without control characters")));
+        }
+        let tag = self.inner.space_tag(name);
         let mut last = missing(format!("the space {name}"));
         for _ in 0..CREATE_ATTEMPTS {
-            if let Some(space) = Space::open_id(self, id)? {
-                return Ok(space);
+            let there = self.inner.people()?.space_tagged(&tag);
+            if let Some(id) = there {
+                return match Space::open_id(self, id)? {
+                    Some(space) => Ok(space),
+                    None if create => Err(denied(format!("there is a space \"{name}\" and this member has no role in it"))),
+                    None => Err(last),
+                };
             }
             if !create {
                 return Err(last);
             }
-            match Space::create(self, id, name) {
+            match Space::create(self, name) {
                 // Another device made it, or the account changed under it: look again.
                 Err(e @ DriveError::Conflict { .. }) => last = e,
                 other => return other,
             }
         }
         Err(last)
-    }
-
-    /// Runs `f` on every space this member has a role in. A space that fails does not keep `f` from the
-    /// others: a removal or a lockdown reaches all it can. The first error is the answer.
-    fn on_every_space(&self, f: impl Fn(&Space) -> Result<()>) -> Result<()> {
-        let mut first = Ok(());
-        for id in self.space_ids()? {
-            let done = Space::open_id(self, id).and_then(|space| space.as_ref().map_or(Ok(()), &f));
-            if first.is_ok() {
-                first = done;
-            }
-        }
-        first
     }
 
     /// The names of the spaces this member has a role in, sorted.
@@ -662,35 +798,20 @@ impl Service {
         Ok(names)
     }
 
-    /// The ids of every space on the drive.
+    /// The ids of every space of the account.
     fn space_ids(&self) -> Result<Vec<SpaceId>> {
-        let mut ids = Vec::new();
-        let mut request = ListRequest::folder("s/");
-        loop {
-            let page = self.inner.host.drive.list(&request)?;
-            for folder in &page.folders {
-                let name = folder.trim_start_matches("s/").trim_end_matches('/');
-                // Something that is no space is none of ours.
-                if let Ok(id) = id16("a space", name) {
-                    ids.push(SpaceId::from_bytes(id));
-                }
-            }
-            if ids.len() > SPACES_MAX {
-                return Err(invalid(format!("the account has more than {SPACES_MAX} spaces")));
-            }
-            match page.next {
-                Some(next) => request = request.with_continuation(next),
-                None => return Ok(ids),
-            }
-        }
+        Ok(self.inner.people()?.spaces.keys().copied().collect())
     }
 }
 
+/// The folder of the packages of the join codes.
+const INVITES: &str = "people/i/";
+
 fn invite_key(id: &str) -> String {
-    format!("people/i/{id}.box")
+    format!("{INVITES}{id}.box")
 }
 
-fn recovery_keys(code: &str) -> Result<SecretKeys> {
+pub(crate) fn recovery_keys(code: &str) -> Result<SecretKeys> {
     let secret = recovery_code::code_from_text(code).map_err(|_| invalid("this is not a recovery code"))?;
     SecretKeys::of_secret(secret.expose())
 }
@@ -749,7 +870,67 @@ impl Inner {
         })
     }
 
-    fn append(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<()> {
+    /// The newest epoch in which this device has read the index of `space`; 0 for none.
+    pub(crate) fn index_seen(&self, space: &SpaceId) -> Result<u32> {
+        Ok(load_seen(&self.host)?.indexes.get(&hex(space.as_bytes())).copied().unwrap_or(0))
+    }
+
+    pub(crate) fn remember_index(&self, space: &SpaceId, epoch: u32) -> Result<()> {
+        if self.index_seen(space)? >= epoch {
+            return Ok(());
+        }
+        change_seen(&self.host, |seen| {
+            let have = seen.indexes.entry(hex(space.as_bytes())).or_default();
+            *have = epoch.max(*have);
+        })
+    }
+
+    /// Whether the member of this device is an owner of the account.
+    pub(crate) fn is_owner(&self) -> Result<bool> {
+        Ok(self.people()?.members.get(&self.me.member).is_some_and(|m| m.owner))
+    }
+
+    /// Whether somebody called `name` was a member and is out.
+    fn was_member(&self, name: &str) -> Result<bool> {
+        let people = self.people()?;
+        for (id, member) in &people.members {
+            if !people.is_member(id, people.next) && self.me.open_name(id, &member.name)? == name {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Ends the join codes that are too old, for good: until an entry says so, a clock that is set back
+    /// could still join with one.
+    pub(crate) fn withdraw_old(&self) -> Result<()> {
+        let old = self.people()?.too_old();
+        for id in old {
+            match self.append(&PeopleOp::Withdraw { invite: hex(id.as_bytes()) }, None) {
+                // Another device did it, or somebody joined in time.
+                Ok(()) | Err(DriveError::Conflict { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes the packages of the join codes that are over.
+    fn clear_packages(&self) -> Result<()> {
+        let packages = list_all(self.host.drive.as_ref(), INVITES)?;
+        // Read after the list: a package without an entry is of a code that is being made.
+        let people = self.people()?;
+        for object in packages {
+            let id = object.key.strip_prefix(INVITES).and_then(|k| k.strip_suffix(".box")).and_then(|id| id16("", id).ok());
+            let invite = id.and_then(|id| people.invites.get(&DeviceId::from_bytes(id)));
+            if invite.is_some_and(|i| i.state != InviteState::Open) {
+                self.host.drive.delete(&object.key)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn append(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<()> {
         let mut people = self.people()?;
         people.append(self.host.drive.as_ref(), what, &self.me.keys, second)?;
         self.remember(&people)
@@ -759,13 +940,13 @@ impl Inner {
         &self,
         member: MemberId,
         name: Option<&str>,
-        owner: bool,
         spaces: BTreeMap<String, KeyNote>,
     ) -> Result<Zeroizing<String>> {
         let secret = Zeroizing::new(random::<32>()?);
         let invite = SecretKeys::of_secret(&secret)?;
         let id = hex(invite.id.as_bytes());
         let at = invite_key(&id);
+        let with_keys = !spaces.is_empty();
         let package = Package { names: hex(self.me.names.as_slice()), spaces };
         let plain = serde_json::to_vec(&package).map(Zeroizing::new).map_err(|e| corrupt("an invitation", e.to_string()))?;
         let sealed = invite.public.seal("an invitation", at.as_bytes(), &plain)?;
@@ -774,8 +955,8 @@ impl Inner {
             invite: invite.public.clone(),
             member: hex(member.as_bytes()),
             name: name.map(|name| self.me.seal_name(&member, name)).transpose()?,
-            owner,
-            until: now() + INVITE_SECS,
+            until: self.people()?.time().saturating_add(INVITE_SECS),
+            with_keys,
         };
         if let Err(e) = self.append(&what, None) {
             // Nobody can use the package without the entry. The refusal is what matters.

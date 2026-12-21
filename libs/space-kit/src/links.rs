@@ -1,7 +1,8 @@
 //! Links: a part of a space for somebody who has a URL.
 //!
-//! `links/<id>.json` on the account's drive is a link: its options and counters, and the sealed key
-//! of its content. The rules of the options (who, when, how often) are azlin-links. The URL and the
+//! `links/<id>.json` on the account's drive is a link: its options and the sealed key of its content,
+//! signed by the device that made it, and beside them its counters. A link opens only while its maker
+//! may share in the space. The rules of the options (who, when, how often) are azlin-links. The URL and the
 //! keys are azlin-linkkit, the password is azlin-linkpass. The content of a link is a share of
 //! azlin-storage: a sealed list of files with a key for each, at `.azlin/shares/` of the space.
 //!
@@ -21,7 +22,10 @@
 //! | signed in, members of the space, dates, counts, devices, revoking | the desk: it hands nothing out. In a folder that a visitor can read past the desk, these do not hold |
 //! | preview only, no resharing, the watermark | the program of the visitor |
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use azlin_links::{
     apply_policy,
@@ -36,6 +40,7 @@ use azlin_linkkit::{open_key, LinkUrl};
 use azlin_linkpass::{answer, register, Challenge, GuessLedger, PassError, Record, COST_PHONE};
 use azlin_policy::LinkPolicy;
 use azlin_seams::{hash32, ByteCount, DeviceId, Domain, KeyId, MemberId, OsEntropy, SpaceId, Span, UnixTime};
+use azlin_spaces::role_caps;
 use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, rng::OsRng};
 use azul_storage::{
     crypto::{
@@ -61,9 +66,14 @@ use crate::{
 };
 
 const LINK_LIMIT: Limit = Limit::new("a link", 8 << 20);
+const LINK_DOMAIN: Domain = Domain::new("azlin-space-kit-link-v1");
 const CALLER_DOMAIN: Domain = Domain::new("azlin-space-kit-link-caller-v1");
 const NOTE_KEY: &str = "azlin-space-kit space key: link notes v1";
 const UPLOAD_KEY: &str = "azlin-space-kit link: upload proof v1";
+/// What a member that only reads hears.
+const NO_LINKS: &str = "a viewer makes no links";
+/// The most spaces a desk remembers the chain of.
+const CHAINS_KNOWN_MAX: usize = 1_000;
 /// The most opens and asks a link remembers.
 const EVENTS_MAX: usize = 1_000;
 /// How long a visit that used a one-time link up may fetch the rest of its files.
@@ -205,12 +215,15 @@ struct Event {
     who: Option<String>,
 }
 
+/// What the maker of a link decides. Its device signs it, and nobody changes it afterwards.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Doc {
-    v: u32,
+struct Made {
+    id: String,
     space: String,
+    /// The member, and its device that signs.
     by: String,
+    device: String,
     created: u64,
     audience: String,
     people: Vec<String>,
@@ -232,7 +245,6 @@ struct Doc {
     title: Option<String>,
     message: Option<String>,
     password: Option<String>,
-    guesses: (u64, u32),
     share: String,
     objects: Vec<String>,
     /// The key of the content, sealed under the key that opens the link.
@@ -240,6 +252,13 @@ struct Doc {
     /// What the space's members read: the key of the URL, the key of the content, the path.
     note: String,
     note_epoch: u32,
+}
+
+/// What the desk and the sharers write on a link: counters, requests, the end.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Marks {
+    guesses: (u64, u32),
     wraps: BTreeMap<String, PersonWrap>,
     waiting: Vec<String>,
     downloads: u64,
@@ -250,6 +269,25 @@ struct Doc {
     revoked: Option<u64>,
     visits: BTreeMap<String, u64>,
     opens: Vec<Event>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    v: u32,
+    made: String,
+    sig: String,
+    marks: Marks,
+}
+
+/// A link as it is stored.
+#[derive(Clone)]
+struct Doc {
+    made: Made,
+    /// The bytes of `made`, as they were signed, and the signature.
+    signed: Vec<u8>,
+    sig: Vec<u8>,
+    marks: Marks,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -269,17 +307,24 @@ fn parse_id(text: &str) -> Result<PublicLinkId> {
     text.parse().map_err(|_| missing(format!("the link {text}")))
 }
 
-fn parse_doc(at: &str, bytes: &[u8]) -> Result<Doc> {
-    let doc: Doc = serde_json::from_slice(bytes).map_err(|e| corrupt(at, e.to_string()))?;
-    if doc.v == 1 {
-        Ok(doc)
-    } else {
-        Err(corrupt(at, "it is of a newer version: update this program"))
+fn parse_doc(id: &PublicLinkId, bytes: &[u8]) -> Result<Doc> {
+    let at = at_of(id);
+    let bad = |e: serde_json::Error| corrupt(&at, e.to_string());
+    let stored: Stored = serde_json::from_slice(bytes).map_err(bad)?;
+    if stored.v != 1 {
+        return Err(corrupt(&at, "it is of a newer version: update this program"));
     }
+    let signed = unb64(&at, &stored.made)?;
+    let made: Made = serde_json::from_slice(&signed).map_err(bad)?;
+    if made.id != id.to_string() {
+        return Err(corrupt(&at, "it is the record of another link"));
+    }
+    Ok(Doc { made, signed, sig: unb64(&at, &stored.sig)?, marks: stored.marks })
 }
 
 fn to_bytes(doc: &Doc) -> Result<Vec<u8>> {
-    serde_json::to_vec(doc).map_err(|e| corrupt("a link", e.to_string()))
+    let stored = Stored { v: 1, made: b64(&doc.signed), sig: b64(&doc.sig), marks: doc.marks.clone() };
+    serde_json::to_vec(&stored).map_err(|e| corrupt("a link", e.to_string()))
 }
 
 fn stamp(secs: u64) -> UnixTime {
@@ -295,6 +340,30 @@ fn request_of(id: &PublicLinkId) -> RequestId {
 }
 
 impl Doc {
+    /// The device that made the link and its member, when the signature is that of the device.
+    fn maker(&self, people: &People) -> Result<(DeviceId, MemberId)> {
+        let what = "a link";
+        let device = DeviceId::from_bytes(id16(what, &self.made.device)?);
+        let known = people.devices.get(&device).ok_or_else(|| corrupt(what, "an unknown device made it"))?;
+        known.keys.verify(what, LINK_DOMAIN, &self.signed, &self.sig)?;
+        if hex(known.member.as_bytes()) != self.made.by {
+            return Err(corrupt(what, "it names another member than the one whose device made it"));
+        }
+        Ok((device, known.member))
+    }
+
+    /// Checks that a member who may share in the space now made the link. A link does not outlive the
+    /// role of its maker, whatever its record says. Answers the device that made it.
+    fn vouched(&self, people: &People, chain: &Chain) -> Result<DeviceId> {
+        let (device, member) = self.maker(people)?;
+        let shares = chain.role(&member).map(role_caps).is_some_and(|caps| caps.can_read() && caps.can_write());
+        if self.made.space == hex(chain.space.as_bytes()) && shares && people.is_member(&member, people.next) {
+            Ok(device)
+        } else {
+            Err(denied("whoever made this link does not share in its space any more"))
+        }
+    }
+
     fn sealed_option(what: &str, text: &Option<String>) -> Result<Option<Sealed>> {
         text.as_deref()
             .map(|text| Sealed::new(unb64(what, text)?).map_err(|e| corrupt(what, e.to_string())))
@@ -304,41 +373,42 @@ impl Doc {
     /// The options and parts in the words of azlin-links.
     fn options(&self) -> Result<LinkOptions> {
         let what = "a link";
-        let audience = match self.audience.as_str() {
+        let audience = match self.made.audience.as_str() {
             "anyone" => Who::Anyone,
             "signed_in" => Who::SignedIn,
             "members" => Who::Members { groups: Default::default() },
             "people" => Who::People {
-                people: self.people.iter().map(|p| id16(what, p).map(MemberId::from_bytes)).collect::<Result<_>>()?,
+                people: self.made.people.iter().map(|p| id16(what, p).map(MemberId::from_bytes)).collect::<Result<_>>()?,
             },
             "approval" => Who::Approval,
             other => return Err(corrupt(what, format!("\"{other}\" is no audience"))),
         };
-        let kind = if self.folder { LinkKind::FolderSnapshot } else { LinkKind::File };
+        let kind = if self.made.folder { LinkKind::FolderSnapshot } else { LinkKind::File };
         let mut o = LinkOptions::new(audience, kind);
-        o.password = self.password.is_some();
-        o.subfolders = self.folder;
-        o.not_before = self.not_before.map(stamp);
-        o.expires_at = self.expires_at.map(stamp);
-        o.expires_after_open = self.expires_after_open.map(Span::secs);
-        o.idle_expiry = self.idle_expiry.map(Span::secs);
-        o.one_time = self.one_time;
-        o.max_downloads = self.max_downloads;
-        o.bytes_cap = self.max_bytes.map(ByteCount::new);
-        o.max_devices = self.max_devices;
-        o.rights = if self.preview_only { Rights::PreviewOnly } else { Rights::Download };
-        o.allow_upload = self.write;
-        o.allow_reshare = self.allow_reshare;
-        o.watermark = self.watermark;
-        o.notify = self.notify.parse::<NotifyRule>().map_err(|_| corrupt(what, "its notices"))?;
-        o.open_log = self.open_log;
-        o.title = Doc::sealed_option(what, &self.title)?;
-        o.message = Doc::sealed_option(what, &self.message)?;
+        o.password = self.made.password.is_some();
+        o.subfolders = self.made.folder;
+        o.not_before = self.made.not_before.map(stamp);
+        o.expires_at = self.made.expires_at.map(stamp);
+        o.expires_after_open = self.made.expires_after_open.map(Span::secs);
+        o.idle_expiry = self.made.idle_expiry.map(Span::secs);
+        o.one_time = self.made.one_time;
+        o.max_downloads = self.made.max_downloads;
+        o.bytes_cap = self.made.max_bytes.map(ByteCount::new);
+        o.max_devices = self.made.max_devices;
+        o.rights = if self.made.preview_only { Rights::PreviewOnly } else { Rights::Download };
+        o.allow_upload = self.made.write;
+        o.allow_reshare = self.made.allow_reshare;
+        o.watermark = self.made.watermark;
+        o.notify = self.made.notify.parse::<NotifyRule>().map_err(|_| corrupt(what, "its notices"))?;
+        o.open_log = self.made.open_log;
+        o.title = Doc::sealed_option(what, &self.made.title)?;
+        o.message = Doc::sealed_option(what, &self.made.message)?;
         Ok(o)
     }
 
     fn grants(&self) -> Result<Grants> {
         let grants = self
+            .made
             .objects
             .iter()
             .map(|o| ObjectId::from_hex(o).ok_or_else(|| corrupt("a link", "an object id")).map(|id| object_ref(&id)))
@@ -350,40 +420,41 @@ impl Doc {
     fn record(&self, id: PublicLinkId) -> Result<LinkRecord> {
         let what = "a link";
         let mut wraps = BTreeMap::new();
-        for (member, wrap) in &self.wraps {
+        for (member, wrap) in &self.marks.wraps {
             let member = MemberId::from_bytes(id16(what, member)?);
             let sealed = Sealed::new(unb64(what, &wrap.sealed)?).map_err(|e| corrupt(what, e.to_string()))?;
             let key = KeyId::from_bytes(blake3_256(member.as_bytes()));
             wraps.insert(member, Wrap::new(member, key, sealed).map_err(|e| corrupt(what, e.to_string()))?);
         }
         let password = self
+            .made
             .password
             .as_deref()
             .map(|p| OpaqueRecord::new(unb64(what, p)?).map_err(|e| corrupt(what, e.to_string())))
             .transpose()?;
-        let asks = self.write || self.audience == "approval";
+        let asks = self.made.write || self.made.audience == "approval";
         let row = LinkRow {
             id,
-            space: SpaceId::from_bytes(id16(what, &self.space)?),
-            created_by: MemberId::from_bytes(id16(what, &self.by)?),
+            space: SpaceId::from_bytes(id16(what, &self.made.space)?),
+            created_by: MemberId::from_bytes(id16(what, &self.made.by)?),
             options: self.options()?,
-            manifest_object: ObjectRef::from_hash(hash32("azlin-space-kit share v1", &[self.share.as_bytes()])),
+            manifest_object: ObjectRef::from_hash(hash32("azlin-space-kit share v1", &[self.made.share.as_bytes()])),
             grants: self.grants()?,
             opaque_record: password,
             wraps,
             request_id: asks.then(|| request_of(&id)),
             comment_log: None,
             counters: Counters {
-                downloads: self.downloads,
-                bytes_served: ByteCount::new(self.bytes),
+                downloads: self.marks.downloads,
+                bytes_served: ByteCount::new(self.marks.bytes),
                 devices_seen: Default::default(),
-                first_open_at: self.first_open.map(stamp),
-                last_open_at: self.last_open.map(stamp),
+                first_open_at: self.marks.first_open.map(stamp),
+                last_open_at: self.marks.last_open.map(stamp),
             },
             pauses: Pauses::NONE,
-            revoked_at: self.revoked.map(stamp),
-            created_at: stamp(self.created),
-            keyed_at: stamp(self.created),
+            revoked_at: self.marks.revoked.map(stamp),
+            created_at: stamp(self.made.created),
+            keyed_at: stamp(self.made.created),
         };
         LinkRecord::from_row(row).map_err(|e| corrupt(what, e.to_string()))
     }
@@ -391,18 +462,18 @@ impl Doc {
     /// Takes the counters of `record` over.
     fn keep(&mut self, record: &LinkRecord) {
         let c = record.counters();
-        self.downloads = c.downloads;
-        self.bytes = c.bytes_served.get();
-        self.first_open = c.first_open_at.map(|t| t.as_secs());
-        self.last_open = c.last_open_at.map(|t| t.as_secs());
-        self.revoked = record.revoked_at().map(|t| t.as_secs());
+        self.marks.downloads = c.downloads;
+        self.marks.bytes = c.bytes_served.get();
+        self.marks.first_open = c.first_open_at.map(|t| t.as_secs());
+        self.marks.last_open = c.last_open_at.map(|t| t.as_secs());
+        self.marks.revoked = record.revoked_at().map(|t| t.as_secs());
     }
 
     fn event(&mut self, at: u64, who: Option<String>) {
-        if self.opens.len() >= EVENTS_MAX {
-            self.opens.remove(0);
+        if self.marks.opens.len() >= EVENTS_MAX {
+            self.marks.opens.remove(0);
         }
-        self.opens.push(Event { at, who });
+        self.marks.opens.push(Event { at, who });
     }
 }
 
@@ -460,18 +531,51 @@ pub struct LinkAnswer {
 /// What a server does for a link. It holds the account's drive and no key.
 pub struct LinkDesk {
     drive: Arc<dyn Drive>,
+    known: Mutex<Known>,
+}
+
+/// The logs the desk has read: the next look reads only what came since.
+#[derive(Default)]
+struct Known {
+    people: Option<People>,
+    chains: BTreeMap<SpaceId, Chain>,
 }
 
 impl LinkDesk {
-    /// The desk of the account on `drive`.
+    /// The desk of the account on `drive`, which is one that writes conditionally ([`crate::Host::drive`]).
     #[must_use]
     pub fn new(drive: Arc<dyn Drive>) -> LinkDesk {
-        LinkDesk { drive }
+        LinkDesk { drive, known: Mutex::default() }
     }
 
     fn doc(&self, id: &PublicLinkId) -> Result<Doc> {
-        let at = at_of(id);
-        read(self.drive.as_ref(), &at, LINK_LIMIT)?.ok_or_else(|| missing("the link")).and_then(|bytes| parse_doc(&at, &bytes))
+        read(self.drive.as_ref(), &at_of(id), LINK_LIMIT)?.ok_or_else(|| missing("the link")).and_then(|bytes| parse_doc(id, &bytes))
+    }
+
+    /// Runs `f` with the people and the chain of a space of the account as they are now.
+    fn with_space<T>(&self, space: &str, f: impl FnOnce(&People, &Chain) -> Result<T>) -> Result<T> {
+        let gone = || missing("the space of the link");
+        let id = SpaceId::from_bytes(id16("a link", space)?);
+        let drive = self.drive.as_ref();
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let Known { people, chains } = &mut *known;
+        if people.is_none() {
+            *people = People::load(drive)?;
+        }
+        let people = people.as_mut().ok_or_else(|| missing("the account"))?;
+        people.refresh(drive)?;
+        let first = people.spaces.get(&id).ok_or_else(gone)?.first;
+        let mut chain = match chains.remove(&id) {
+            Some(chain) => chain,
+            None => Chain::load(drive, people, id)?.filter(|chain| chain.first == first).ok_or_else(gone)?,
+        };
+        chain.refresh(drive, people)?;
+        let answer = f(people, &chain);
+        if chains.len() >= CHAINS_KNOWN_MAX {
+            chains.clear();
+        }
+        chains.insert(id, chain);
+        answer
     }
 
     /// What the password hash of a link needs; `None` for a link without a password.
@@ -481,37 +585,36 @@ impl LinkDesk {
     /// `NotFound` for an id that is no link.
     pub fn challenge(&self, id: &PublicLinkId) -> Result<Option<Challenge>> {
         self.doc(id)?
+            .made
             .password
             .map(|p| Record::from_bytes(&unb64("a link", &p)?).map(|r| r.challenge()).map_err(|e| corrupt("a link", e.to_string())))
             .transpose()
     }
 
-    /// Who the caller is, from its signature.
+    /// Who the caller is, from its signature. A link nobody vouches for opens for nobody.
     fn caller(&self, id: &PublicLinkId, doc: &Doc, proof: Option<&CallerProof>, now: u64) -> Result<(Caller, Option<MemberId>)> {
-        let Some(proof) = proof else { return Ok((Caller::Anonymous, None)) };
-        if proof.at.abs_diff(now) > CALLER_SECS {
-            return Err(denied("the clock of this device is wrong"));
-        }
-        let mut people = People::load(self.drive.as_ref())?.ok_or_else(|| missing("the account"))?;
-        let device = DeviceId::from_bytes(id16("a device", &proof.device)?);
-        let known = people
-            .devices
-            .get(&device)
-            .filter(|_| people.is_active(&device, people.next))
-            .cloned()
-            .ok_or_else(|| denied("this device is not one of the account"))?;
-        known.keys.verify("a caller", CALLER_DOMAIN, &caller_bytes(id, proof.at), &proof.sig)?;
-        let account = people.account;
-        let member = known.member;
-        // "Members" are those of the space the link is of. Anybody else is only signed in.
-        let space = SpaceId::from_bytes(id16("a link", &doc.space)?);
-        let in_space = Chain::load(self.drive.as_ref(), &mut people, space)?.is_some_and(|c| c.role(&member).is_some());
-        let caller = if in_space {
-            Caller::Member { account, member, groups: Default::default() }
-        } else {
-            Caller::SignedIn { account, member }
-        };
-        Ok((caller, Some(member)))
+        self.with_space(&doc.made.space, |people, chain| {
+            doc.vouched(people, chain)?;
+            let Some(proof) = proof else { return Ok((Caller::Anonymous, None)) };
+            if proof.at.abs_diff(now) > CALLER_SECS {
+                return Err(denied("the clock of this device is wrong"));
+            }
+            let device = DeviceId::from_bytes(id16("a device", &proof.device)?);
+            let known = people
+                .devices
+                .get(&device)
+                .filter(|_| people.is_active(&device, people.next))
+                .ok_or_else(|| denied("this device is not one of the account"))?;
+            known.keys.verify("a caller", CALLER_DOMAIN, &caller_bytes(id, proof.at), &proof.sig)?;
+            let (account, member) = (people.account, known.member);
+            // "Members" are those of the space the link is of. Anybody else is only signed in.
+            let caller = if chain.role(&member).is_some() {
+                Caller::Member { account, member, groups: Default::default() }
+            } else {
+                Caller::SignedIn { account, member }
+            };
+            Ok((caller, Some(member)))
+        })
     }
 
     /// One counted step on a link: loads it, asks the rules, runs `step`, and writes the counters.
@@ -524,20 +627,23 @@ impl LinkDesk {
     ) -> Result<T> {
         let at = at_of(id);
         let now = now();
-        let doc = self.doc(id)?;
-        let (caller, member) = self.caller(id, &doc, visit.caller.as_ref(), now)?;
+        let checked = self.doc(id)?;
+        let (caller, member) = self.caller(id, &checked, visit.caller.as_ref(), now)?;
         let answer = update(self.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
-            let mut doc = parse_doc(&at, bytes)?;
+            let mut doc = parse_doc(id, bytes)?;
+            if doc.signed != checked.signed {
+                return Err(conflict("the link (it was exchanged just now)"));
+            }
             let mut password_verified = false;
-            if let (Some(record), Some(proof)) = (&doc.password, &visit.proof) {
+            if let (Some(record), Some(proof)) = (&doc.made.password, &visit.proof) {
                 let record = Record::from_bytes(&unb64("a link", record)?).map_err(|e| corrupt(&at, e.to_string()))?;
-                let mut ledger = GuessLedger { from: doc.guesses.0, wrong: doc.guesses.1 };
+                let mut ledger = GuessLedger { from: doc.marks.guesses.0, wrong: doc.marks.guesses.1 };
                 if let Err(wait) = ledger.admit(now) {
                     return Err(denied(format!("too many wrong passwords: try again in {} minutes", wait.div_ceil(60))));
                 }
                 password_verified = record.verify(proof);
                 ledger.count(password_verified);
-                doc.guesses = (ledger.from, ledger.wrong);
+                doc.marks.guesses = (ledger.from, ledger.wrong);
                 if !password_verified {
                     return Ok((to_bytes(&doc)?, Err(denied("the password is wrong"))));
                 }
@@ -547,7 +653,7 @@ impl LinkDesk {
             let token = DeviceToken::from_bytes(visit.device);
             let ctx = ResolveCtx {
                 asked: Asked::Id(*id),
-                now: stamp(now.max(doc.created)),
+                now: stamp(now.max(doc.made.created)),
                 caller: caller.clone(),
                 device: Some(token),
                 blocks: &blocks,
@@ -559,12 +665,12 @@ impl LinkDesk {
             };
             // The rules count devices they can compare; the record in the drive keeps their hashes.
             let seen = hex(token.seen_by(id).as_bytes());
-            if let Some(max) = doc.max_devices {
-                if !doc.devices.contains(&seen) {
-                    if doc.devices.len() >= usize::from(max) {
+            if let Some(max) = doc.made.max_devices {
+                if !doc.marks.devices.contains(&seen) {
+                    if doc.marks.devices.len() >= usize::from(max) {
                         return Err(refusal(&ResolveRefusal::DeviceLimit));
                     }
-                    doc.devices.push(seen);
+                    doc.marks.devices.push(seen);
                 }
             }
             let out = step(&mut doc, &mut record, &ctx, member)?;
@@ -598,17 +704,17 @@ impl LinkDesk {
             Ok((doc.clone(), member))
         })?;
         Ok(LinkAnswer {
-            share: doc.share,
-            sealed: doc.sealed,
-            space: doc.space,
-            wrap: member.and_then(|m| doc.wraps.get(&hex(m.as_bytes())).cloned()),
-            title: doc.title,
-            message: doc.message,
-            folder: doc.folder,
-            write: doc.write,
-            preview_only: doc.preview_only,
-            allow_reshare: doc.allow_reshare,
-            watermark: doc.watermark,
+            share: doc.made.share,
+            sealed: doc.made.sealed,
+            space: doc.made.space,
+            wrap: member.and_then(|m| doc.marks.wraps.get(&hex(m.as_bytes())).cloned()),
+            title: doc.made.title,
+            message: doc.made.message,
+            folder: doc.made.folder,
+            write: doc.made.write,
+            preview_only: doc.made.preview_only,
+            allow_reshare: doc.made.allow_reshare,
+            watermark: doc.made.watermark,
         })
     }
 
@@ -618,7 +724,7 @@ impl LinkDesk {
         let doc = self.step(id, visit, |doc, record, ctx, _| {
             resolve(record, ctx).map_err(|why| refusal(&why)).map(|_| doc.clone())
         })?;
-        if doc.write {
+        if doc.made.write {
             self.uploads_key(&doc)
         } else {
             Err(denied("this link takes no files"))
@@ -626,12 +732,14 @@ impl LinkDesk {
     }
 
     fn uploads_key(&self, doc: &Doc) -> Result<(u32, String)> {
-        let mut people = People::load(self.drive.as_ref())?.ok_or_else(|| missing("the account"))?;
-        let space = SpaceId::from_bytes(id16("a link", &doc.space)?);
-        Chain::load(self.drive.as_ref(), &mut people, space)?
-            .and_then(|chain| chain.uploads_key())
-            .map(|(epoch, keys)| (epoch, keys.kem))
-            .ok_or_else(|| missing("the space of the link"))
+        self.with_space(&doc.made.space, |people, chain| {
+            // Somebody who is gone would open what is sealed now.
+            if chain.known_outside(people) {
+                return Err(denied("this link takes files again when a manager of its space has looked"));
+            }
+            let (epoch, keys) = chain.uploads_key().ok_or_else(|| missing("the space of the link"))?;
+            Ok((epoch, keys.kem))
+        })
     }
 
     fn bucket(&self, space: &str) -> Result<ScopedDrive<Arc<dyn Drive>>> {
@@ -653,18 +761,18 @@ impl LinkDesk {
     /// As [`LinkDesk::open`], and `NotFound` for an object the link does not hold.
     pub fn object(&self, id: &PublicLinkId, visit: &Visit, object: &str) -> Result<Vec<u8>> {
         let doc = self.doc(id)?;
-        if !doc.objects.iter().any(|o| o == object) {
+        if !doc.made.objects.iter().any(|o| o == object) {
             return Err(missing("the file of the link"));
         }
         let object_id = ObjectId::from_hex(object).ok_or_else(|| corrupt("a link", "an object id"))?;
-        let bucket = self.bucket(&doc.space)?;
+        let bucket = self.bucket(&doc.made.space)?;
         let key = object_id.bucket_key();
         let size = bucket.head(&key)?.size;
         self.step(id, visit, |doc, record, ctx, _| {
             let now = ctx.now.as_secs();
-            doc.visits.retain(|_, from| now.saturating_sub(*from) < VISIT_SECS);
+            doc.marks.visits.retain(|_, from| now.saturating_sub(*from) < VISIT_SECS);
             let this = hex(&blake3_256(&visit.visit));
-            let goes_on = doc.visits.contains_key(&this);
+            let goes_on = doc.marks.visits.contains_key(&this);
             match resolve(record, ctx) {
                 Ok(_) => {}
                 // Revoking a link ends its visits too, so a visit that is known goes on.
@@ -673,7 +781,7 @@ impl LinkDesk {
                 Err(why) => return Err(refusal(&why)),
             }
             let bytes = ByteCount::new(size);
-            if doc.max_bytes.is_some_and(|max| record.counters().bytes_served.saturating_add(bytes).get() > max) {
+            if doc.made.max_bytes.is_some_and(|max| record.counters().bytes_served.saturating_add(bytes).get() > max) {
                 return Err(refusal(&ResolveRefusal::BytesCapExhausted));
             }
             if goes_on {
@@ -682,7 +790,7 @@ impl LinkDesk {
             }
             match count_download_complete(record, bytes, ctx.now) {
                 Completed::Counted { .. } => {
-                    doc.visits.insert(this, now);
+                    doc.marks.visits.insert(this, now);
                     Ok(())
                 }
                 Completed::Refused(why) => Err(refusal(&why)),
@@ -702,12 +810,12 @@ impl LinkDesk {
         let member = member.map(|m| hex(m.as_bytes())).ok_or_else(|| denied("sign in to ask for this link"))?;
         let at = at_of(id);
         update(self.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
-            let mut doc = parse_doc(&at, bytes)?;
-            if doc.audience != "approval" || doc.revoked.is_some() {
+            let mut doc = parse_doc(id, bytes)?;
+            if doc.made.audience != "approval" || doc.marks.revoked.is_some() {
                 return Err(conflict("the link (nobody approves it)"));
             }
-            if !doc.waiting.contains(&member) && !doc.wraps.contains_key(&member) && doc.waiting.len() < EVENTS_MAX {
-                doc.waiting.push(member.clone());
+            if !doc.marks.waiting.contains(&member) && !doc.marks.wraps.contains_key(&member) && doc.marks.waiting.len() < EVENTS_MAX {
+                doc.marks.waiting.push(member.clone());
             }
             Ok((to_bytes(&doc)?, ()))
         })
@@ -737,7 +845,7 @@ fn note_key(ready: &Ready, epoch: u32) -> Result<Zeroizing<[u8; 32]>> {
 
 fn open_note(ready: &Ready, id: &PublicLinkId, doc: &Doc) -> Result<Note> {
     let what = "a link";
-    let plain = unseal(what, &*note_key(ready, doc.note_epoch)?, id.as_bytes(), &unb64(what, &doc.note)?)?;
+    let plain = unseal(what, &*note_key(ready, doc.made.note_epoch)?, id.as_bytes(), &unb64(what, &doc.made.note)?)?;
     serde_json::from_slice(&plain).map_err(|e| corrupt(what, e.to_string()))
 }
 
@@ -770,14 +878,6 @@ fn pass(e: PassError) -> DriveError {
 }
 
 impl Space {
-    fn may_share(&self, ready: &Ready) -> Result<()> {
-        if matches!(ready.role, Role::Manager | Role::Editor) {
-            Ok(())
-        } else {
-            Err(denied("a viewer makes no links"))
-        }
-    }
-
     /// The share of a file or folder (`path` ending in `/`), for a link.
     fn share_of(&self, ready: &Ready, path: &str) -> Result<NewShare> {
         if path.trim_matches('/').is_empty() {
@@ -797,8 +897,7 @@ impl Space {
     /// `NotFound` for a path that is not there, `Denied` for a member that does not write here,
     /// `InvalidConfig` naming what does not go together in `settings`.
     pub fn create_link(&self, path: &str, settings: &LinkSettings) -> Result<LinkInfo> {
-        let ready = self.ready()?;
-        self.may_share(&ready)?;
+        let ready = self.ready_to_write(NO_LINKS)?;
         let what = "a link";
         let id = new_id(&mut OsEntropy).map_err(|e| DriveError::Io(e.to_string()))?;
         let url_key = Zeroizing::new(random::<32>()?);
@@ -846,10 +945,11 @@ impl Space {
             path: path.to_string(),
         };
         let note = serde_json::to_vec(&note).map(Zeroizing::new).map_err(|e| corrupt(what, e.to_string()))?;
-        let doc = Doc {
-            v: 1,
+        let made = Made {
+            id: id.to_string(),
             space: hex(self.id.as_bytes()),
             by: hex(self.svc.me.member.as_bytes()),
+            device: hex(self.svc.device_id().as_bytes()),
             created,
             audience: match settings.audience {
                 Audience::Anyone => "anyone",
@@ -884,23 +984,15 @@ impl Space {
             title: sealed_text("title", &settings.title)?,
             message: sealed_text("message", &settings.message)?,
             password: password.as_ref().map(|(record, _)| b64(&record.to_bytes())),
-            guesses: (0, 0),
             share: shared.id.to_hex(),
             objects: shared.manifest.entries.iter().map(|e| e.object.to_hex()).collect(),
             sealed: b64(&seal(what, &opens, id.as_bytes(), shared.key.as_bytes())?),
             note: b64(&seal(what, &*note_key(&ready, ready.epoch)?, id.as_bytes(), &note)?),
             note_epoch: ready.epoch,
-            wraps,
-            waiting: Vec::new(),
-            downloads: 0,
-            bytes: 0,
-            devices: Vec::new(),
-            first_open: None,
-            last_open: None,
-            revoked: None,
-            visits: BTreeMap::new(),
-            opens: Vec::new(),
         };
+        let signed = serde_json::to_vec(&made).map_err(|e| corrupt(what, e.to_string()))?;
+        let sig = self.svc.me.keys.sign(LINK_DOMAIN, &signed)?;
+        let doc = Doc { made, signed, sig, marks: Marks { wraps, ..Marks::default() } };
         if let Err(e) = check_new(&doc, &id, created).and_then(|()| self.store_new(&id, &doc)) {
             // The refusal is what matters; a share without a link opens for nobody.
             let _ = revoke_share(self.bucket.as_ref(), &shared.id);
@@ -928,17 +1020,18 @@ impl Space {
         Ok(LinkInfo {
             id: id.to_string(),
             url: url.to_text(),
-            by: name(&doc.by)?,
-            write: doc.write,
-            created: doc.created,
-            expires_at: doc.expires_at,
-            downloads: doc.downloads,
+            by: name(&doc.made.by)?,
+            write: doc.made.write,
+            created: doc.made.created,
+            expires_at: doc.made.expires_at,
+            downloads: doc.marks.downloads,
             opens: doc
+                .marks
                 .opens
                 .iter()
                 .map(|e| Ok(LinkEvent { at: e.at, who: e.who.as_deref().map(name).transpose()? }))
                 .collect::<Result<_>>()?,
-            waiting: doc.waiting.iter().map(|m| name(m)).collect::<Result<_>>()?,
+            waiting: doc.marks.waiting.iter().map(|m| name(m)).collect::<Result<_>>()?,
         })
     }
 
@@ -949,11 +1042,16 @@ impl Space {
     /// `Denied` for a member that does not write here.
     pub fn links(&self) -> Result<Vec<LinkInfo>> {
         let ready = self.ready()?;
-        self.may_share(&ready)?;
+        if !matches!(ready.role, Role::Manager | Role::Editor) {
+            return Err(denied(NO_LINKS));
+        }
         let now = now();
         let mut out = Vec::new();
-        for (id, doc) in links_of(self)? {
-            if doc.revoked.is_none() && doc.expires_at.is_none_or(|end| end > now) {
+        // A record that nobody vouches for opens for nobody.
+        let mut all = links_of(self)?;
+        self.with_chain(|chain, people| Ok(all.retain(|(_, doc)| doc.vouched(people, chain).is_ok())))?;
+        for (id, doc) in all {
+            if doc.marks.revoked.is_none() && doc.made.expires_at.is_none_or(|end| end > now) {
                 out.push(self.info_of(&ready, &id, &doc)?);
             }
         }
@@ -968,16 +1066,16 @@ impl Space {
     /// `NotFound` for an id that is no link of this space, `Denied` for a member that is neither its
     /// maker nor a manager.
     pub fn revoke_link(&self, id: &str) -> Result<()> {
-        let ready = self.ready()?;
+        let role = self.role()?;
         let id = parse_id(id)?;
         let doc = LinkDesk::new(Arc::clone(&self.svc.host.drive)).doc(&id)?;
-        if doc.space != hex(self.id.as_bytes()) || doc.revoked.is_some() {
+        if doc.made.space != hex(self.id.as_bytes()) || doc.marks.revoked.is_some() {
             return Err(missing(format!("the link {id}")));
         }
         let actor = Actor::Member {
             member: self.svc.me.member,
-            write: matches!(ready.role, Role::Manager | Role::Editor),
-            manage: ready.role == Role::Manager,
+            write: matches!(role, Role::Manager | Role::Editor),
+            manage: role == Role::Manager,
         };
         end(self, &id, &actor)
     }
@@ -988,23 +1086,22 @@ impl Space {
     ///
     /// `NotFound` for a name that does not wait, `Denied` for a member that does not write here.
     pub fn approve(&self, id: &str, name: &str) -> Result<()> {
-        let ready = self.ready()?;
-        self.may_share(&ready)?;
+        let ready = self.ready_to_write(NO_LINKS)?;
         let id = parse_id(id)?;
         let member = self.svc.member_named(name)?;
         let devices = self.svc.people()?.active_devices(&member);
         let text = hex(member.as_bytes());
         let at = at_of(&id);
         update(self.svc.host.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
-            let mut doc = parse_doc(&at, bytes)?;
-            if doc.space != hex(self.id.as_bytes()) || doc.revoked.is_some() || !doc.waiting.contains(&text) {
+            let mut doc = parse_doc(&id, bytes)?;
+            if doc.made.space != hex(self.id.as_bytes()) || doc.marks.revoked.is_some() || !doc.marks.waiting.contains(&text) {
                 return Err(missing(format!("a request of {name} for this link")));
             }
             let note = open_note(&ready, &id, &doc)?;
             let person = note.person.ok_or_else(|| corrupt("a link", "it has no key for people"))?;
             let wrap = wrap_for(&id, &member, &devices, &unhex::<32>("a link", &person)?)?;
-            doc.waiting.retain(|m| *m != text);
-            doc.wraps.insert(text.clone(), wrap);
+            doc.marks.waiting.retain(|m| *m != text);
+            doc.marks.wraps.insert(text.clone(), wrap);
             doc.record(id)?;
             Ok((to_bytes(&doc)?, ()))
         })
@@ -1018,11 +1115,11 @@ fn text_context(id: &PublicLinkId, name: &str) -> Vec<u8> {
 /// The rules of azlin-links for a new link.
 fn check_new(doc: &Doc, id: &PublicLinkId, now: u64) -> Result<()> {
     let facts = Facts {
-        paired_request: doc.write || doc.audience == "approval",
+        paired_request: doc.made.write || doc.made.audience == "approval",
         comment_log: false,
-        opaque_record: doc.password.is_some(),
-        wraps: doc.wraps.len(),
-        grants: doc.objects.len(),
+        opaque_record: doc.made.password.is_some(),
+        wraps: doc.marks.wraps.len(),
+        grants: doc.made.objects.len(),
         now: stamp(now),
     };
     let validated = validate(&doc.options()?, &facts).map_err(|errors| {
@@ -1043,8 +1140,8 @@ fn links_of(space: &Space) -> Result<Vec<(PublicLinkId, Doc)>> {
         let Some(bytes) = read(drive, &object.key, LINK_LIMIT)? else { continue };
         // A record that cannot be read opens for nobody: the desk refuses it too. It must not keep a
         // member from being removed.
-        match parse_doc(&object.key, &bytes) {
-            Ok(doc) if doc.space == own => out.push((id, doc)),
+        match parse_doc(&id, &bytes) {
+            Ok(doc) if doc.made.space == own => out.push((id, doc)),
             Ok(_) | Err(DriveError::Corrupt { .. }) => {}
             Err(e) => return Err(e),
         }
@@ -1055,12 +1152,12 @@ fn links_of(space: &Space) -> Result<Vec<(PublicLinkId, Doc)>> {
 fn end(space: &Space, id: &PublicLinkId, actor: &Actor) -> Result<()> {
     let at = at_of(id);
     let share = update(space.svc.host.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
-        let mut doc = parse_doc(&at, bytes)?;
+        let mut doc = parse_doc(id, bytes)?;
         let mut record = doc.record(*id)?;
-        revoke(&mut record, actor, stamp(now().max(doc.created))).map_err(|e| denied(e.to_string()))?;
+        revoke(&mut record, actor, stamp(now().max(doc.made.created))).map_err(|e| denied(e.to_string()))?;
         doc.keep(&record);
-        doc.visits.clear();
-        Ok((to_bytes(&doc)?, doc.share.clone()))
+        doc.marks.visits.clear();
+        Ok((to_bytes(&doc)?, doc.made.share.clone()))
     })?;
     match ShareId::from_hex(&share) {
         Some(share) => revoke_share(space.bucket.as_ref(), &share),
@@ -1068,28 +1165,38 @@ fn end(space: &Space, id: &PublicLinkId, actor: &Actor) -> Result<()> {
     }
 }
 
-/// Ends the links a member made in the space: it holds their keys.
+/// Ends the links a member made in the space: it holds their keys. A record that is not signed by a
+/// device of the member, or that the rules cannot read, opens for nobody and is passed over.
 pub(crate) fn end_links_of(space: &Space, member: &MemberId) -> Result<()> {
     let by = hex(member.as_bytes());
     let actor = Actor::Member { member: *member, write: true, manage: true };
     for (id, doc) in links_of(space)? {
-        if doc.by == by && doc.revoked.is_none() {
-            end(space, &id, &actor)?;
+        if doc.made.by != by || doc.marks.revoked.is_some() || doc.maker(&*space.svc.people()?).is_err() {
+            continue;
+        }
+        match end(space, &id, &actor) {
+            Ok(()) | Err(DriveError::Corrupt { .. } | DriveError::Denied { .. } | DriveError::NotFound { .. }) => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(())
 }
 
 /// The key that proves an upload through the link `id`, and where the file `name` of a visitor goes,
-/// when the link lives and takes files.
+/// when the link lives and takes files. The device that made the link may act now: one that was removed
+/// could make a link for any path it knew the key of.
 pub(crate) fn upload_target(space: &Space, ready: &Ready, id: &str, name: &str) -> Result<(Zeroizing<[u8; 32]>, String)> {
     let id = parse_id(id)?;
     let doc = LinkDesk::new(Arc::clone(&space.svc.host.drive)).doc(&id)?;
-    if doc.space != hex(space.id.as_bytes()) || !doc.write || doc.revoked.is_some() {
+    let maker_acts = space.with_chain(|chain, people| {
+        let device = doc.vouched(people, chain)?;
+        Ok(people.is_active(&device, people.next))
+    })?;
+    if !maker_acts || !doc.made.write || doc.marks.revoked.is_some() {
         return Err(denied("this link takes no files"));
     }
     let note = open_note(ready, &id, &doc)?;
-    let path = if doc.folder { format!("{}{name}", note.path) } else { note.path.clone() };
+    let path = if doc.made.folder { format!("{}{name}", note.path) } else { note.path.clone() };
     azul_storage::key::check_key(&path)?;
     Ok((blake3_derive_key(UPLOAD_KEY, share_key(&note.share)?.as_bytes()), path))
 }

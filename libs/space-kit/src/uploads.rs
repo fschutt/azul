@@ -7,7 +7,8 @@
 //!
 //! - A member signs what it uploads. A box is taken only while that member has a role that writes.
 //! - A visitor proves the link with a MAC under a key that only the link opens. A box is taken only
-//!   while the link lives, and only under the path of the link.
+//!   while the link lives, only under the path of the link, and only when a device that may act now
+//!   signed the link and its member writes here.
 //! - An uploader never replaces a file: a taken name gets a number. A visitor of a link that takes
 //!   files makes a new version, and the version before it stays in the history.
 //! - A box that is not taken stays where it is.
@@ -24,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    space::{uploads_keys, Bucket, Files, Ready, Space},
+    space::{uploads_keys, waiting, Bucket, Files, Ready, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, random, unb64, unhex, Result},
 };
 
@@ -280,9 +281,14 @@ pub(crate) struct UploadDrive {
 }
 
 impl UploadDrive {
+    /// `Denied` while the space waits for a manager: somebody who is gone opens what is sealed now.
     pub(crate) fn of_member(space: &Space) -> Result<UploadDrive> {
-        let (epoch, to) =
-            space.with_chain(|chain, _| chain.uploads_key().ok_or_else(|| corrupt("the space", "it has no uploads key")))?;
+        let (epoch, to) = space.with_chain(|chain, people| {
+            if chain.known_outside(people) {
+                return Err(waiting(space.name()));
+            }
+            chain.uploads_key().ok_or_else(|| corrupt("the space", "it has no uploads key"))
+        })?;
         Ok(UploadDrive { bucket: Arc::clone(&space.bucket), space: space.id, epoch, to, keys: Arc::clone(&space.svc) })
     }
 

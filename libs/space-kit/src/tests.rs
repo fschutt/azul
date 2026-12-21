@@ -7,39 +7,67 @@ use azul_storage::{
     keyring::{KeyringStore, MemoryKeyring},
     meta::RestoreSource,
     testing::TempDir,
-    Drive, DriveError, ListRequest, LocalDrive,
+    Drive, DriveError, ListRequest,
 };
 
 use crate::*;
 
 mod links;
 mod people;
+mod removal;
 mod spaces;
+mod stops;
 
 /// A computer: its keyring outlives its connections.
 pub(crate) struct Computer {
     root: std::path::PathBuf,
+    /// The name of the service. It stays the same when a test copies the folder.
+    service: String,
     keyring: Arc<MemoryKeyring>,
     /// The state folder is the computer's own: not in the folder all of them share.
     state: Arc<TempDir>,
     name: &'static str,
+    /// Whether it keeps a copy of the indexes between runs.
+    caches: bool,
 }
 
 impl Computer {
     pub(crate) fn new(root: &Path, name: &'static str) -> Computer {
-        Computer { root: root.to_path_buf(), keyring: Arc::new(MemoryKeyring::new()), state: Arc::new(TempDir::new("space-kit-state")), name }
+        Computer {
+            root: root.to_path_buf(),
+            service: format!("folder:{}", root.display()),
+            keyring: Arc::new(MemoryKeyring::new()),
+            state: Arc::new(TempDir::new("space-kit-state")),
+            name,
+            caches: false,
+        }
+    }
+
+    fn with_cache(root: &Path, name: &'static str) -> Computer {
+        Computer { caches: true, ..Computer::new(root, name) }
+    }
+
+    /// This computer as it is now, at a copy of the service in `root`.
+    fn at_copy(&self, root: &Path) -> Computer {
+        let copy = Computer { service: self.service.clone(), caches: self.caches, ..Computer::new(root, self.name) };
+        let entry = crate::service::entry_of(&self.service);
+        if let Some(keys) = self.keyring.get(&entry).unwrap() {
+            copy.keyring.set(&entry, &keys).unwrap();
+        }
+        copy_tree(self.state.path(), copy.state.path());
+        copy
     }
 
     fn host(&self) -> Host {
         let keyring: Arc<dyn KeyringStore> = self.keyring.clone();
-        let service = format!("folder:{}", self.root.display());
+        let service = self.service.clone();
         Host {
-            drive: Arc::new(LocalDrive::new(&self.root)),
+            drive: Arc::new(ServiceFolder::new(&self.root)),
             keyring,
             state: self.state.path().to_path_buf(),
             service: service.clone(),
             device: self.name.to_string(),
-            cache: None,
+            cache: self.caches.then(|| self.state.path().join("index")),
             // gate:restore-none allow: a folder has no token server to ask [X-DELTA-AZDRIVE-SYNC-3]
             restore: RestoreSource::none("a test's folder has no token server to ask"),
             link_base: service,
@@ -62,6 +90,19 @@ impl Computer {
 
 pub(crate) fn folder() -> TempDir {
     TempDir::new("space-kit")
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }
 
 fn denied<T: std::fmt::Debug>(result: Result<T>) -> String {

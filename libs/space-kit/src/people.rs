@@ -1,5 +1,6 @@
 //! The people of an account: a log of signed entries that says who is a member, which devices each
-//! member has, whether the account is locked down, and which key the recovery code stands for.
+//! member has, which spaces there are, whether the account is locked down, and which key the recovery
+//! code stands for.
 //!
 //! `people/<number>.json`, one object per entry, numbered from 0. An entry is appended with "only
 //! when nothing is there", so two devices never write the same number, and it names the hash of the
@@ -10,15 +11,22 @@
 //! | `found` | the first device, about itself |
 //! | `invite` | an owner; a member for a further device of its own |
 //! | `join` | the new device, and the key of the invitation |
-//! | `remove_member` | an owner, never the last owner |
-//! | `remove_device` | an owner; a member for its own device |
+//! | `withdraw` | takes an invitation back: an owner, its maker, the member it is for; anyone when it is too old |
+//! | `space` | an owner: a space, with the hash of the first entry of its chain |
+//! | `remove_member` | an owner, never the last owner. Ends the open invitations it made and those for it |
+//! | `remove_device` | an owner; a member for its own device. Ends the open invitations the device made |
 //! | `recovery` | an owner, once; to change the code, the key of the old code too |
 //! | `lockdown` | an owner's device |
 //! | `lockdown_cancel` | the key of the recovery code |
+//!
+//! Entries are judged in the order of the log, so a device that was removed adds none: there is no
+//! older state it could name. A time in an entry is the clock of its signer, never lower than that of
+//! the entry before. So an invitation that is too old ends for good when a device says so
+//! (`withdraw`), which the next one that changes something does.
 
 use std::collections::BTreeMap;
 
-use azlin_seams::{hash32, AccountId, DeviceId, Domain, Hash32, MemberId};
+use azlin_seams::{hash32, AccountId, DeviceId, Domain, Hash32, MemberId, SpaceId};
 use azul_storage::Drive;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +43,8 @@ const ENTRIES_MAX: u64 = 100_000;
 const MEMBERS_MAX: usize = 10_000;
 /// The most devices of one member.
 const DEVICES_MAX: usize = 100;
+/// The most spaces of an account.
+pub const SPACES_MAX: usize = 100_000;
 /// How long an invitation can be used: 7 days.
 pub const INVITE_SECS: u64 = 7 * 86_400;
 
@@ -43,8 +53,13 @@ pub const INVITE_SECS: u64 = 7 * 86_400;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum PeopleOp {
     Found { member: String, name: String, keys: PublicKeys },
-    Invite { invite: PublicKeys, member: String, name: Option<String>, owner: bool, until: u64 },
+    /// `with_keys`: its package holds the keys of the spaces its member reads.
+    Invite { invite: PublicKeys, member: String, name: Option<String>, until: u64, with_keys: bool },
     Join { invite: String, keys: PublicKeys },
+    Withdraw { invite: String },
+    /// `tag` is the name under a keyed hash, `name` the name sealed, `first` the hash of the first entry
+    /// of the chain.
+    Space { space: String, tag: String, name: String, first: String },
     RemoveMember { member: String },
     RemoveDevice { device: String },
     Recovery { keys: PublicKeys },
@@ -91,12 +106,38 @@ pub(crate) struct Device {
     removed: Option<u64>,
 }
 
+/// An invitation.
 #[derive(Clone, Debug)]
-struct Invite {
-    keys: PublicKeys,
-    member: MemberId,
-    until: u64,
-    open: bool,
+pub(crate) struct Invite {
+    pub(crate) keys: PublicKeys,
+    /// Who joins with it.
+    pub(crate) member: MemberId,
+    /// The device that made it.
+    pub(crate) by: DeviceId,
+    pub(crate) made: u64,
+    pub(crate) until: u64,
+    /// The number of its entry.
+    seq: u64,
+    with_keys: bool,
+    pub(crate) state: InviteState,
+}
+
+/// What became of an invitation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InviteState {
+    Open,
+    Used,
+    /// Taken back, or ended with its maker, its member or a lockdown.
+    Closed,
+}
+
+/// A space of the account.
+#[derive(Clone, Debug)]
+pub(crate) struct SpaceRecord {
+    /// The name, sealed under the account's name key.
+    pub(crate) name: String,
+    /// The hash of the first entry of its chain.
+    pub(crate) first: Hash32,
 }
 
 /// A time the account was locked down: the entries `[from, to)`, and the one device that went on.
@@ -118,8 +159,13 @@ pub(crate) struct People {
     last_at: u64,
     pub(crate) members: BTreeMap<MemberId, Member>,
     pub(crate) devices: BTreeMap<DeviceId, Device>,
-    invites: BTreeMap<DeviceId, Invite>,
+    pub(crate) invites: BTreeMap<DeviceId, Invite>,
+    pub(crate) spaces: BTreeMap<SpaceId, SpaceRecord>,
+    /// The spaces by the keyed hash of their names.
+    tags: BTreeMap<String, SpaceId>,
     pub(crate) recovery: Option<PublicKeys>,
+    /// The number of the newest entry that put another recovery code in place of one.
+    code_replaced: Option<u64>,
     locks: Vec<Locked>,
 }
 
@@ -176,7 +222,10 @@ impl People {
             members: BTreeMap::from([(member_id, Member { name: name.clone(), owner: true, since: 0, removed: None })]),
             devices: BTreeMap::from([(device, Device { member: member_id, keys: keys.clone(), since: 0, removed: None })]),
             invites: BTreeMap::new(),
+            spaces: BTreeMap::new(),
+            tags: BTreeMap::new(),
             recovery: None,
+            code_replaced: None,
             locks: Vec::new(),
         })
     }
@@ -246,9 +295,13 @@ impl People {
         device.keys.verify(key, PEOPLE_DOMAIN, raw, sig)?;
         let owner = self.members.get(&device.member).is_some_and(|m| m.owner);
         let allowed = match &body.what {
-            PeopleOp::Invite { member, name, owner: as_owner, .. } => {
-                let own = *member == hex(device.member.as_bytes()) && name.is_none() && *as_owner == owner;
-                owner || own
+            PeopleOp::Invite { member, name, .. } => {
+                owner || (*member == hex(device.member.as_bytes()) && name.is_none())
+            }
+            PeopleOp::Withdraw { invite } => {
+                let invite = self.invite_of(invite)?;
+                let maker = self.devices.get(&invite.by).map(|d| d.member);
+                owner || invite.member == device.member || maker == Some(device.member) || body.at > invite.until
             }
             PeopleOp::RemoveDevice { device: other } => {
                 let other = DeviceId::from_bytes(id16(key, other)?);
@@ -274,11 +327,18 @@ impl People {
         self.invites.get(invite).map(|i| i.member)
     }
 
-    fn invite(&self, id: &str, at: u64) -> Result<&Invite> {
+    fn invite_of(&self, id: &str) -> Result<&Invite> {
         let id = DeviceId::from_bytes(id16("an invitation", id)?);
-        let invite = self.invites.get(&id).ok_or_else(|| denied("this invitation is not of this account"))?;
-        if !invite.open {
-            return Err(denied("this code was used already: a code adds one device"));
+        self.invites.get(&id).ok_or_else(|| denied("this invitation is not of this account"))
+    }
+
+    /// The invitation `id`, when a device can join with it at the time `at`.
+    fn invite(&self, id: &str, at: u64) -> Result<&Invite> {
+        let invite = self.invite_of(id)?;
+        match invite.state {
+            InviteState::Open => {}
+            InviteState::Used => return Err(denied("this code was used already: a code adds one device")),
+            InviteState::Closed => return Err(denied("this code was taken back: ask for a new one")),
         }
         if at > invite.until {
             return Err(denied("this code has expired: make a new one"));
@@ -290,25 +350,38 @@ impl People {
         let seq = self.next;
         match &body.what {
             PeopleOp::Found { .. } => {}
-            PeopleOp::Invite { invite, member, name, owner, until } => {
+            PeopleOp::Invite { invite, member, name, until, with_keys } => {
+                let invite_id = invite.id()?;
+                if self.invites.contains_key(&invite_id) || self.devices.contains_key(&invite_id) {
+                    return Err(corrupt(key, "the key of an invitation is used once"));
+                }
                 let id = MemberId::from_bytes(id16(key, member)?);
                 match (self.members.get(&id), name) {
-                    (Some(m), None) if m.removed.is_none() && m.owner == *owner => {}
+                    (Some(m), None) if m.removed.is_none() => {}
                     (None, Some(name)) if self.members.len() < MEMBERS_MAX => {
-                        let member = Member { name: name.clone(), owner: *owner, since: seq, removed: None };
+                        let member = Member { name: name.clone(), owner: false, since: seq, removed: None };
                         self.members.insert(id, member);
                     }
                     (None, Some(_)) => return Err(denied(format!("an account has at most {MEMBERS_MAX} members"))),
                     _ => return Err(corrupt(key, "an invitation for a member that is not there, or is there already")),
                 }
-                let entry = Invite { keys: invite.clone(), member: id, until: *until, open: true };
-                self.invites.insert(invite.id()?, entry);
+                let entry = Invite {
+                    keys: invite.clone(),
+                    member: id,
+                    by: DeviceId::from_bytes(id16(key, &body.by)?),
+                    made: body.at,
+                    until: *until,
+                    seq,
+                    with_keys: *with_keys,
+                    state: InviteState::Open,
+                };
+                self.invites.insert(invite_id, entry);
             }
             PeopleOp::Join { invite, keys } => {
                 let member = self.invite(invite, body.at)?.member;
                 let device = keys.id()?;
                 let count = self.devices.values().filter(|d| d.member == member && d.removed.is_none()).count();
-                if self.devices.contains_key(&device) || count >= DEVICES_MAX {
+                if self.devices.contains_key(&device) || self.invites.contains_key(&device) || count >= DEVICES_MAX {
                     return Err(denied(format!("a device joins once, and a member has at most {DEVICES_MAX} devices")));
                 }
                 if self.members.get(&member).is_none_or(|m| m.removed.is_some()) || self.locked_by().is_some() {
@@ -317,8 +390,30 @@ impl People {
                 self.devices.insert(device, Device { member, keys: keys.clone(), since: seq, removed: None });
                 let id = DeviceId::from_bytes(id16(key, invite)?);
                 if let Some(invite) = self.invites.get_mut(&id) {
-                    invite.open = false;
+                    invite.state = InviteState::Used;
                 }
+            }
+            PeopleOp::Withdraw { invite } => {
+                if self.invite_of(invite)?.state != InviteState::Open {
+                    return Err(conflict("this invitation (it is over)"));
+                }
+                let id = DeviceId::from_bytes(id16(key, invite)?);
+                if let Some(invite) = self.invites.get_mut(&id) {
+                    invite.state = InviteState::Closed;
+                }
+            }
+            PeopleOp::Space { space, tag, name, first } => {
+                let id = SpaceId::from_bytes(id16(key, space)?);
+                unhex::<32>(key, tag)?;
+                let record = SpaceRecord { name: name.clone(), first: Hash32::from_bytes(unhex::<32>(key, first)?) };
+                if self.tags.contains_key(tag) || self.spaces.contains_key(&id) {
+                    return Err(conflict("the space (another device made it just now)"));
+                }
+                if self.spaces.len() >= SPACES_MAX {
+                    return Err(denied(format!("an account has at most {SPACES_MAX} spaces")));
+                }
+                self.tags.insert(tag.clone(), id);
+                self.spaces.insert(id, record);
             }
             PeopleOp::RemoveMember { member } => {
                 let id = MemberId::from_bytes(id16(key, member)?);
@@ -335,7 +430,9 @@ impl People {
                 for device in self.devices.values_mut().filter(|d| d.member == id && d.removed.is_none()) {
                     device.removed = Some(seq);
                 }
-                self.close_invites(|invite| invite.member == id);
+                let devices = &self.devices;
+                let made_by = |device: &DeviceId| devices.get(device).is_some_and(|d| d.member == id);
+                close(&mut self.invites, |invite| invite.member == id || made_by(&invite.by));
             }
             PeopleOp::RemoveDevice { device } => {
                 let id = DeviceId::from_bytes(id16(key, device)?);
@@ -345,10 +442,14 @@ impl People {
                     .filter(|d| d.removed.is_none())
                     .ok_or_else(|| crate::util::missing("the device"))?;
                 device.removed = Some(seq);
+                // Whoever has the device has the codes it made, too.
+                close(&mut self.invites, |invite| invite.by == id);
             }
             PeopleOp::Recovery { keys } => {
                 keys.id()?;
-                self.recovery = Some(keys.clone());
+                if self.recovery.replace(keys.clone()).is_some() {
+                    self.code_replaced = Some(seq);
+                }
             }
             PeopleOp::Lockdown => {
                 if self.locked_by().is_some() {
@@ -356,7 +457,7 @@ impl People {
                 }
                 self.locks.push(Locked { from: seq, to: None, device: DeviceId::from_bytes(id16(key, &body.by)?) });
                 // A code made before the lockdown may be in the wrong hands.
-                self.close_invites(|_| true);
+                close(&mut self.invites, |_| true);
             }
             PeopleOp::LockdownCancel { .. } => match self.locks.last_mut().filter(|l| l.to.is_none()) {
                 Some(lock) => lock.to = Some(seq),
@@ -366,10 +467,36 @@ impl People {
         Ok(())
     }
 
-    fn close_invites(&mut self, which: impl Fn(&Invite) -> bool) {
-        for invite in self.invites.values_mut().filter(|i| which(i)) {
-            invite.open = false;
-        }
+    /// The space called what `tag` stands for.
+    pub(crate) fn space_tagged(&self, tag: &str) -> Option<SpaceId> {
+        self.tags.get(tag).copied()
+    }
+
+    /// The open invitations that are too old to join with.
+    pub(crate) fn too_old(&self) -> Vec<DeviceId> {
+        let now = self.time();
+        self.invites.iter().filter(|(_, i)| i.state == InviteState::Open && now > i.until).map(|(id, _)| *id).collect()
+    }
+
+    /// The members whose space keys went into an invitation from when the log had `len` entries on,
+    /// that nobody joined with and nobody can join with any more.
+    pub(crate) fn unused_keys_since(&self, len: u64) -> impl Iterator<Item = MemberId> + '_ {
+        let now = self.time();
+        self.invites
+            .values()
+            .filter(move |i| i.with_keys && i.seq >= len)
+            .filter(move |i| i.state == InviteState::Closed || (i.state == InviteState::Open && now > i.until))
+            .map(|i| i.member)
+    }
+
+    /// Whether a recovery code was replaced from when the log had `len` entries on.
+    pub(crate) fn code_replaced_since(&self, len: u64) -> bool {
+        self.code_replaced.is_some_and(|seq| seq >= len)
+    }
+
+    /// The time an entry made now carries: a clock that is behind the log does not go back.
+    pub(crate) fn time(&self) -> u64 {
+        now().max(self.last_at)
     }
 
     /// The device that locked the account down, while it is.
@@ -448,7 +575,7 @@ impl People {
                 v: 1,
                 seq: self.next,
                 prev: hex(self.head.as_bytes()),
-                at: now().max(self.last_at),
+                at: self.time(),
                 by: hex(keys.id.as_bytes()),
                 what: what.clone(),
             };
@@ -461,6 +588,13 @@ impl People {
             }
         }
         Err(conflict("the account (it kept changing)"))
+    }
+}
+
+/// Ends the open invitations `which` names.
+fn close(invites: &mut BTreeMap<DeviceId, Invite>, which: impl Fn(&Invite) -> bool) {
+    for invite in invites.values_mut().filter(|i| i.state == InviteState::Open && which(i)) {
+        invite.state = InviteState::Closed;
     }
 }
 

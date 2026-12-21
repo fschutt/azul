@@ -1,0 +1,29 @@
+use azlin_seams::signing_input;
+use azlin_spaces::SPACE_CHAIN_DOMAIN;
+use azul_storage::Drive;
+
+use super::{Body, Chain, ChainOp, Entry};
+use crate::{
+    keys::SecretKeys,
+    util::{b64, hex, now},
+};
+
+/// Writes the next entry of `chain` as somebody past every check of the program does: signed by
+/// `keys`, at the right number, after the right hash, naming a people log of `people` entries.
+pub(crate) fn forge(drive: &dyn Drive, chain: &Chain, keys: &SecretKeys, people: u64, what: ChainOp) -> String {
+    let body = Body {
+        v: 1,
+        space: hex(chain.space.as_bytes()),
+        seq: chain.next,
+        prev: hex(chain.head.as_bytes()),
+        at: now().max(chain.last_at),
+        by: hex(keys.id.as_bytes()),
+        people,
+        what,
+    };
+    let raw = serde_json::to_vec(&body).unwrap();
+    let sig = keys.sign_preimage(&signing_input(&SPACE_CHAIN_DOMAIN, &raw)).unwrap();
+    let key = Chain::key_of(&chain.space, chain.next);
+    drive.put(&key, &serde_json::to_vec(&Entry { body: b64(&raw), sig: b64(&sig) }).unwrap()).unwrap();
+    key
+}

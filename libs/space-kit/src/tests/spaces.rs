@@ -104,7 +104,7 @@ fn a_removed_member_opens_nothing_that_is_written_after() {
 
     space.revoke("anna").unwrap();
     space.drive().unwrap().put("new.txt", b"new").unwrap();
-    assert_eq!(space.stamp().unwrap().0, 2);
+    assert_eq!(space.stamp().unwrap().epoch, 2);
     denied(hers.drive().map(|_| ()));
     assert!(matches!(anna.space("books", false), Err(DriveError::NotFound { .. })));
 
@@ -174,7 +174,7 @@ fn removing_a_device_or_a_member_from_the_account_changes_every_key_it_knew() {
     let phone = phone_pc.join(&owner.invite_device().unwrap()).unwrap();
     phone.space("a", false).unwrap().drive().unwrap().put("x", b"1").unwrap();
     owner.remove_device(&phone.info().unwrap().device).unwrap();
-    assert_eq!((a.stamp().unwrap().0, b.stamp().unwrap().0), (2, 2));
+    assert_eq!((a.stamp().unwrap().epoch, b.stamp().unwrap().epoch), (2, 2));
     let refused = denied(phone.space("a", false).map(|_| ()));
     assert!(refused.contains("removed"), "{refused}");
     denied(phone_pc.connect().and_then(|s| s.space_names()));
@@ -188,9 +188,12 @@ fn removing_a_device_or_a_member_from_the_account_changes_every_key_it_knew() {
     let anna = Computer::new(dir.path(), "anna-pc").join(&owner.invite_member("anna").unwrap()).unwrap();
     a.grant("anna", Role::Viewer).unwrap();
     owner.remove_member("anna").unwrap();
-    assert_eq!((a.stamp().unwrap().0, b.stamp().unwrap().0), (3, 2), "she never had the key of b");
+    assert_eq!((a.stamp().unwrap().epoch, b.stamp().unwrap().epoch), (3, 2), "she never had the key of b");
     denied(anna.space_names());
-    assert!(matches!(owner.remove_member("anna"), Err(DriveError::NotFound { .. })));
+    let stamps = (a.stamp().unwrap(), b.stamp().unwrap());
+    assert!(owner.remove_member("anna").unwrap().is_empty(), "again changes nothing");
+    assert_eq!((a.stamp().unwrap(), b.stamp().unwrap()), stamps);
+    assert!(matches!(owner.remove_member("nobody"), Err(DriveError::NotFound { .. })));
 }
 
 #[test]
@@ -208,6 +211,12 @@ fn a_member_that_got_a_role_before_its_device_joined_reads_once_a_manager_looked
     assert_eq!(hers.drive().unwrap().get("a.txt").unwrap(), b"one");
 }
 
+/// The role of a member ends and the program stops before anything else.
+pub(super) fn end_role(space: &Space, name: &str) {
+    let id = space.svc.member_named(name).unwrap();
+    space.sign(&crate::chain::ChainOp::Revoke { member: crate::util::hex(id.as_bytes()) }).unwrap();
+}
+
 #[test]
 fn a_key_change_that_stopped_half_way_is_finished_by_the_next_manager() {
     let dir = folder();
@@ -219,13 +228,13 @@ fn a_key_change_that_stopped_half_way_is_finished_by_the_next_manager() {
     space.drive().unwrap().put("a.txt", b"one").unwrap();
     anna.space("books", false).unwrap().ready().unwrap();
     // The member goes; the process stops before the new key.
-    let id = owner.inner.member_named("anna").unwrap();
-    space.end_role_of(&id).unwrap();
-    assert_eq!(space.stamp().unwrap().0, 1);
+    end_role(&space, "anna");
+    assert_eq!(space.stamp().unwrap().epoch, 1);
+    assert!(space.stamp().unwrap().waits);
     let restarted = owner_pc.connect().unwrap();
     let again = restarted.space("books", false).unwrap();
     assert_eq!(again.drive().unwrap().get("a.txt").unwrap(), b"one");
-    assert_eq!(again.stamp().unwrap().0, 2);
+    assert_eq!(again.stamp().unwrap().epoch, 2);
     assert_eq!(space.drive().unwrap().get("a.txt").unwrap(), b"one", "the other window goes on");
 }
 
@@ -348,13 +357,13 @@ fn two_managers_that_look_after_a_removal_at_once_agree_on_one_key() {
     space.drive().unwrap().put("a.txt", b"one").unwrap();
     let hers = anna.space("books", false).unwrap();
     hers.ready().unwrap();
-    space.end_role_of(&owner.inner.member_named("ben").unwrap()).unwrap();
+    end_role(&space, "ben");
     std::thread::scope(|s| {
         for (who, name) in [(&space, "from me"), (&hers, "from anna")] {
             s.spawn(move || who.drive().unwrap().put(name, b"x").unwrap());
         }
     });
-    assert_eq!((space.stamp().unwrap().0, hers.stamp().unwrap().0), (2, 2));
+    assert_eq!((space.stamp().unwrap().epoch, hers.stamp().unwrap().epoch), (2, 2));
     for who in [&space, &hers] {
         assert_eq!(names(who.drive().unwrap().as_ref()), ["a.txt", "from anna", "from me"]);
         assert_eq!(who.drive().unwrap().get("a.txt").unwrap(), b"one");
@@ -374,11 +383,11 @@ fn a_damaged_space_does_not_keep_a_member_in_the_others() {
     // The spaces are looked at in the order of their ids: the first one is the damaged one.
     let first = spaces.iter().min_by_key(|s| *s.id.as_bytes()).unwrap().name().to_string();
     let damaged = spaces.iter().find(|s| s.name() == first).unwrap();
-    damaged.bucket.put("name", b"rubbish").unwrap();
+    damaged.bucket.put("c/000000000000.json", b"rubbish").unwrap();
     assert!(matches!(owner.remove_member("anna"), Err(DriveError::Corrupt { .. })), "the damage is said");
     for space in spaces.iter().filter(|s| s.name() != first) {
         assert_eq!(space.members().unwrap().len(), 1);
-        assert_eq!(space.stamp().unwrap().0, 2, "{} has a new key", space.name());
+        assert_eq!(space.stamp().unwrap().epoch, 2, "{} has a new key", space.name());
     }
     denied(anna.space_names());
 }
