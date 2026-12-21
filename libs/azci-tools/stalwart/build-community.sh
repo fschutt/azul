@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# build-community.sh VERSION CLI_VERSION OUT_DIR
+#
+# Builds the Community edition of Stalwart (AGPL-3.0, no enterprise code) for our store, on a Linux x86_64 host without root, and puts
+# the project's own CLI files beside it. README.md says why the project's own server file may not be in the store.
+#   OUT_DIR/stalwart-server-ARCH-linux.tar.gz   stalwart, LICENSE, NOTICE (static musl; ARCH: x86_64, aarch64)
+#   OUT_DIR/stalwart-tool-ARCH-linux.tar.xz     the CLI of the project as it is, its attested hash checked against TOOL_SHA below
+#   OUT_DIR/stalwart-source.tar.xz              the source of the server build and of the CLI, the forks, and this script
+#   OUT_DIR/built.txt                           versions, commits, and the SHA-256 and size of each file
+# WORK (default ~/warm/stalwart-release) keeps the build between runs; JOBS (default 4) is cargo's -j.
+set -euo pipefail
+export LC_ALL=C.UTF-8 GIT_TERMINAL_PROMPT=0
+die() { printf 'build-community.sh: %s\n' "$*" >&2; exit 2; }
+[ $# -eq 3 ] || die "usage: build-community.sh VERSION CLI_VERSION OUT_DIR"
+VERSION="$1" CLI="$2"
+[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || die "the build host must be Linux on x86_64"
+[ ! -e "$3/built.txt" ] || die "$3 holds a build already: give a new folder"
+
+# What is built, by commit: a tag can be moved.
+case "$VERSION" in v1.3.2) COMMIT=afc56f6ed00d7cf58a03fff6d44afeff26f24ce4 ;; *) die "no commit is pinned for $VERSION" ;; esac
+case "$CLI" in
+  v2.0.1) TOOL_COMMIT=d499065
+    TOOL_SHA_x86_64=c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827
+    TOOL_SHA_aarch64=50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f7 ;;
+  *) die "no hashes are pinned for the CLI $CLI" ;;
+esac
+# the project's own list of features (Dockerfile.build) without `enterprise`
+FEATURES="sqlite postgres mysql rocks foundationdb s3 redis keep azure nats exchange"
+ZIG=0.17.0 ZIG_SHA=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+ZIGBUILD=0.24.1 ZIGBUILD_SHA=3b86eef6428a2c4554e1ecdb8b193a698732f242bb15a245bf12c7935914802a
+
+mkdir -p "$3"; OUT="$(cd "$3" && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK="${WORK:-$HOME/warm/stalwart-release}"; JOBS="${JOBS:-4}"
+mkdir -p "$WORK/tools"
+[ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
+for tool in cargo rustup git clang curl python3 sha256sum xz; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
+[ "$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)" -ge 30000 ] || die "the build needs 30 GB free"
+exec 9> "$WORK/lock"; flock -n 9 || die "another build runs in $WORK"
+
+checked() { # FILE SHA URL
+  [ -f "$1" ] && echo "$2  $1" | sha256sum -c --quiet - 2> /dev/null && return 0
+  curl -fsSL --proto '=https' --retry 3 -o "$1.part" "$3"
+  echo "$2  $1.part" | sha256sum -c --quiet - || die "$3 is not the pinned file"
+  mv "$1.part" "$1"
+}
+checked "$WORK/tools/zig.tar.xz" "$ZIG_SHA" "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz"
+[ -x "$WORK/tools/zig-x86_64-linux-$ZIG/zig" ] || tar -xJf "$WORK/tools/zig.tar.xz" -C "$WORK/tools"
+export PATH="$WORK/tools/bin:$WORK/tools/zig-x86_64-linux-$ZIG:$PATH"
+export CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
+if [ ! -x "$WORK/tools/bin/cargo-zigbuild" ]; then
+  checked "$WORK/tools/zigbuild.crate" "$ZIGBUILD_SHA" "https://static.crates.io/crates/cargo-zigbuild/cargo-zigbuild-$ZIGBUILD.crate"
+  mkdir -p "$WORK/tools/zigbuild-src" && tar -xzf "$WORK/tools/zigbuild.crate" -C "$WORK/tools/zigbuild-src"
+  cargo install --locked -j "$JOBS" --root "$WORK/tools" --path "$WORK/tools/zigbuild-src/cargo-zigbuild-$ZIGBUILD" < /dev/null 9>&-
+fi
+
+fetch() { # DIR URL COMMIT TAG
+  [ -d "$1/.git" ] || git init -q "$1"
+  git -C "$1" fetch -q --depth 1 "$2" "refs/tags/$4" < /dev/null
+  case "$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}')" in "$3"*) ;; *) die "$4 of $2 is not the pinned commit $3" ;; esac
+  git -C "$1" checkout -q -f --detach 'FETCH_HEAD^{commit}' && git -C "$1" clean -q -ffdx
+}
+SRC="$WORK/stalwart-$VERSION-community" TOOL="$WORK/stalwart-cli-$CLI"
+fetch "$SRC" https://github.com/stalwartlabs/stalwart "$COMMIT" "$VERSION"
+fetch "$TOOL" https://github.com/stalwartlabs/cli "$TOOL_COMMIT" "$CLI"
+# the project's own script takes the code out that is only under its enterprise licence
+python3 -I "$SRC/resources/scripts/ossify.py" "$SRC/crates" > "$WORK/ossify.txt"
+left="$(grep -rlE 'SPDX-License-Identifier: *LicenseRef-SEL *$' "$SRC/crates" || true)"
+[ -z "$left" ] || die "enterprise code is left: $left"
+! grep -rlE 'SPDX-License-Identifier: *LicenseRef-SEL *$' "$TOOL/src" || die "the CLI holds enterprise code"
+
+export CARGO_TARGET_DIR="$WORK/target"
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
+machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
+TODAY="$(date -u +%Y-%m-%d)"
+for arch in x86_64 aarch64; do
+  (cd "$SRC" && nice -n 19 cargo zigbuild --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p stalwart --no-default-features --features "$FEATURES" < /dev/null 9>&-)
+  file="$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/stalwart"
+  want=62; [ "$arch" = x86_64 ] || want=183
+  [ "$(machine_of "$file")" = "$want" ] || die "$file is not a program for $arch"
+  if readelf -l "$file" | grep -q INTERP; then die "$file is not static"; fi
+  pack="$WORK/pack-$arch"; mkdir -p "$pack"
+  install -m 755 "$file" "$pack/stalwart"
+  install -m 644 "$SRC/LICENSES/AGPL-3.0-only.txt" "$pack/LICENSE"
+  cat > "$pack/NOTICE" << NOTICE
+Stalwart ${VERSION#v}, Community edition. Copyright (C) 2020 Stalwart Labs <hello@stalw.art>.
+License: GNU Affero General Public License, version 3 only (the file LICENSE).
+
+This file was built by Azlin on $TODAY from commit $COMMIT of
+https://github.com/stalwartlabs/stalwart. Changed on that day: the parts that are only under the Stalwart Enterprise License
+were taken out with the project's own script resources/scripts/ossify.py. Nothing else was changed.
+Stalwart Labs did not make this build and does not support it.
+
+The complete source of this build, at no charge: https://tools.azlin.io/install/stalwart/stalwart-source
+NOTICE
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "$SRC" log -1 --format=%ct)" -C "$pack" -cf - LICENSE NOTICE stalwart | gzip -n9 > "$OUT/stalwart-server-$arch-linux.tar.gz"
+  sha="TOOL_SHA_$arch"
+  checked "$OUT/stalwart-tool-$arch-linux.tar.xz" "${!sha}" "https://github.com/stalwartlabs/cli/releases/download/$CLI/stalwart-cli-$arch-unknown-linux-musl.tar.xz"
+done
+"$WORK/pack-x86_64/stalwart" --version | grep -qF "${VERSION#v}" || die "the build does not say ${VERSION#v}"
+
+# the source: both trees, the forks at the commits of the lock file, and how it was built
+offer="$WORK/stalwart-source"; mkdir -p "$offer/forks"
+while read -r url commit; do
+  name="$(basename "$url")"
+  [ -d "$WORK/fork-$name/.git" ] || git init -q "$WORK/fork-$name"
+  git -C "$WORK/fork-$name" fetch -q --depth 1 "$url" "$commit" < /dev/null
+  git -C "$WORK/fork-$name" checkout -q -f --detach "$commit"
+  git -C "$WORK/fork-$name" submodule -q update --init --recursive --depth 1 < /dev/null
+  ln -sfn "$WORK/fork-$name" "$offer/forks/$name-$commit"
+done < <(sed -n 's/^source = "git+\([^?"]*\)[^#]*#\([0-9a-f]*\)"$/\1 \2/p' "$SRC/Cargo.lock" | sort -u)
+ln -sfn "$SRC" "$offer/stalwart"; ln -sfn "$TOOL" "$offer/stalwart-cli"
+install -m 755 "${BASH_SOURCE[0]}" "$offer/build-community.sh"; install -m 644 "$HERE/README.md" "$offer/README.md"
+tar --sort=name --owner=0 --group=0 --numeric-owner --exclude=.git -h -C "$WORK" -cf - stalwart-source | xz -T2 -6 > "$OUT/stalwart-source.tar.xz"
+{
+  echo "version $VERSION"; echo "commit $COMMIT"; echo "tool $CLI"
+  for file in "$OUT"/stalwart-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done
+} > "$OUT/built.txt.part"
+mv "$OUT/built.txt.part" "$OUT/built.txt"; cat "$OUT/built.txt"

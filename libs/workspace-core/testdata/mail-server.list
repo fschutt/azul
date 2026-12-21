@@ -1,0 +1,12 @@
+azlin-mail-server 1
+program stalwart
+serial 2026122101
+issued 1797888824
+version v1.3.2
+tool v2.0.1
+file server x86_64-unknown-linux-musl 4013516dedf155dc5ca5d2e6e8c07fbd751211eea4d7ad0724417eacd5b04dd0 72787782 https://github.com/stalwartlabs/stalwart/releases/download/v1.3.2/stalwart-x86_64-unknown-linux-musl.tar.gz
+file server x86_64-unknown-linux-musl 1c41aa1303c8232778b82f95d1f446dd89d8c53327b46b8939110d048ff03f98 13 https://tools.azlin.io/install/stalwart/stalwart-server-x86_64-linux
+file tool x86_64-unknown-linux-musl c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827 3383924 https://github.com/stalwartlabs/cli/releases/download/v2.0.1/stalwart-cli-x86_64-unknown-linux-musl.tar.xz https://tools.azlin.io/install/stalwart/stalwart-tool-x86_64-linux
+file server aarch64-unknown-linux-musl 9f8ee51605dcea55e3bd881f462ef8a2d72bc67b74c7968bb8ef4eec288b127b 65916305 https://github.com/stalwartlabs/stalwart/releases/download/v1.3.2/stalwart-aarch64-unknown-linux-musl.tar.gz
+file server aarch64-unknown-linux-musl fc755c76d29dc90a17254b26140c57dbe3cdb5d1a10f85c50d1feecce7aad000 14 https://tools.azlin.io/install/stalwart/stalwart-server-aarch64-linux
+file tool aarch64-unknown-linux-musl 50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f7 2937592 https://github.com/stalwartlabs/cli/releases/download/v2.0.1/stalwart-cli-aarch64-unknown-linux-musl.tar.xz https://tools.azlin.io/install/stalwart/stalwart-tool-aarch64-linux

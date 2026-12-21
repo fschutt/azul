@@ -79,3 +79,19 @@ fn a_newer_list_wins_and_an_older_one_never_takes_the_app_back() {
     assert_eq!(older.release, own.release);
     assert_eq!(older.holes.len(), own.holes.len() + 1, "what an older list knows of holes still counts");
 }
+
+/// What `libs/azci-tools/stalwart/make-list.sh` wrote on 2026-12-21 (our build in it is a stand-in of a few bytes).
+#[test]
+fn the_list_the_release_script_writes_is_read() {
+    let read = parse(include_str!("../testdata/mail-server.list")).unwrap();
+    assert_eq!((read.serial, &read.release), (2_026_122_101, &Release::default()));
+    let own = Approved::default();
+    for triple in TRIPLES {
+        let builds = stalwart_files::find_all(&read.files, Program::Server, &read.release.stalwart, triple);
+        assert_eq!(builds.len(), 2, "the project's build, then ours");
+        assert_eq!(Some(builds[0]), stalwart_files::find(&own.files, Program::Server, &own.release.stalwart, triple));
+        assert!(builds[1].addresses[0].starts_with("https://tools.azlin.io/install/stalwart/stalwart-server-"));
+        let tool = stalwart_files::find(&read.files, Program::Tool, &read.release.cli, triple).unwrap();
+        assert_eq!(tool.addresses.len(), 2);
+    }
+}
