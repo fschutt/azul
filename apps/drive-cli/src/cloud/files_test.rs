@@ -103,3 +103,18 @@ fn down_saves_a_packed_file_and_a_segmented_one_of_an_encrypted_drive() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `cloud down` wrote over whatever had the name: a file changed on this computer was gone.
+#[test]
+fn a_download_never_goes_over_a_file_unless_it_is_told_to() {
+    let dir = std::env::temp_dir().join(format!("azcloud-down-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mine = dir.join("report.pdf");
+    std::fs::write(&mine, b"my changes").unwrap();
+    let why = refuse_a_file_that_is_there(&mine, false).unwrap_err().to_string();
+    assert!(why.contains("--yes"), "{why}");
+    refuse_a_file_that_is_there(&mine, true).unwrap();
+    refuse_a_file_that_is_there(&dir.join("new.pdf"), false).unwrap();
+    assert!(refuse_a_file_that_is_there(&dir, true).is_err(), "a folder is no file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
