@@ -223,6 +223,11 @@ crate-type = ["rlib"]
 # a no-op for compatibility with the documented `--features link-dynamic`.
 default = ["link-dynamic"]
 link-dynamic = []
+# Compiled into every published libazul: the names are accepted so that a manifest
+# written for the in-repo crate resolves here too.
+a11y = []
+logging = []
+telemetry = []
 "#
     )
 }
@@ -713,6 +718,34 @@ mod tests {
             "fn configure_dynamic_linking(target: &str, base_dir: &Path, local_dirs: &[PathBuf])"
         ));
         assert!(b.contains("fn emit_static_system_deps"));
+    }
+
+    /// A manifest that asks for a feature of the in-repo crate (`features = ["telemetry"]`, `["a11y"]`) resolves
+    /// against the published one. cargo reads the features of a registry crate from the INDEX, so the line
+    /// `build_cargo` writes has to name the same ones as the crate's manifest.
+    #[test]
+    fn the_published_crate_and_its_index_line_accept_the_same_features() {
+        let manifest = rust_crate_manifest("0.2.0");
+        let (_, features) = manifest.split_once("[features]").unwrap();
+        let of_the_crate: std::collections::BTreeSet<&str> = features
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split_once(" = "))
+            .map(|(name, _)| name)
+            .collect();
+        for name in ["a11y", "logging", "telemetry", "link-dynamic", "default"] {
+            assert!(of_the_crate.contains(name), "{name} is missing in {of_the_crate:?}");
+        }
+        let script = include_str!("../../../scripts/build_registry_mirrors.sh");
+        let line = script
+            .lines()
+            .find(|line| line.contains(r#""name":"azul","vers""#))
+            .expect("the index line of build_cargo");
+        let json = line.trim().trim_start_matches("printf '").split("\\n'").next().unwrap();
+        let index: serde_json::Value = serde_json::from_str(&json.replace("%s", "x")).unwrap();
+        let of_the_index: std::collections::BTreeSet<&str> =
+            index["features"].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(of_the_crate, of_the_index);
     }
 
     /// A crate from the registry builds in `~/.cargo/registry`. The libazul the
