@@ -181,6 +181,35 @@ fn show(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure>
     Ok(exit::OK)
 }
 
+/// What ends the summary line of a command for several proxies when some did not do it: `; it did not work for a, b`.
+pub const NOT_DONE: &str = "; it did not work for ";
+
+/// The end of a summary line: [`NOT_DONE`] and the names of the proxies that did not do it, or nothing when all did.
+#[must_use]
+pub fn not_done(failed: &[&str]) -> String {
+    if failed.is_empty() {
+        String::new()
+    } else {
+        format!("{NOT_DONE}{}", failed.join(", "))
+    }
+}
+
+/// The proxies that the summary lines of `text` (what a command for several proxies wrote) name as not done, each once, in the order
+/// they come. A program that calls the commands in its own process reads which machines took a call from it.
+#[must_use]
+pub fn missed_in(text: &str) -> Vec<String> {
+    let mut missed: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Some((_, names)) = line.split_once(NOT_DONE) else { continue };
+        for name in names.split(", ").map(str::trim).filter(|name| !name.is_empty()) {
+            if !missed.iter().any(|have| have == name) {
+                missed.push(name.to_string());
+            }
+        }
+    }
+    missed
+}
+
 /// The network `name`, which must have at least one proxy.
 ///
 /// # Errors
@@ -218,7 +247,7 @@ pub fn for_each(network: &Network, done: &str, out: &mut dyn Write, err: &mut dy
         }
     }
     let total = network.members.len();
-    let _ = writeln!(out, "network {}: {} of {total} {done}{}", network.name, total - failed.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) });
+    let _ = writeln!(out, "network {}: {} of {total} {done}{}", network.name, total - failed.len(), not_done(&failed));
     first_failure
 }
 
@@ -259,7 +288,7 @@ pub fn for_each_at_once(network: &Network, done: &str, out: &mut dyn Write, err:
         }
     }
     let total = network.members.len();
-    let _ = writeln!(out, "network {}: {} of {total} {done}{}", network.name, total - failed.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) });
+    let _ = writeln!(out, "network {}: {} of {total} {done}{}", network.name, total - failed.len(), not_done(&failed));
     first_failure
 }
 
