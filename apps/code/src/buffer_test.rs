@@ -161,3 +161,60 @@ fn consecutive_typing_is_one_undo_step_and_saving_marks_it_clean() {
     assert!(b.redo().is_none());
     assert!(b.is_dirty());
 }
+
+/// Typing goes on while a save is on its way to the disk: the keys join the undo step the save began at, and
+/// the file must still count as changed when the save is done (the window closed on it and the keys were lost).
+#[test]
+fn keys_typed_while_a_save_is_under_way_keep_the_file_changed() {
+    let mut b = TextBuffer::from_text("");
+    b.apply(&[Edit::new(Pos::new(0, 0), Pos::new(0, 0), "a")]);
+    let written = b.revision();
+    b.apply(&[Edit::new(Pos::new(0, 1), Pos::new(0, 1), "b")]);
+    b.mark_saved_at(written);
+    assert_eq!(b.text(), "ab");
+    assert!(b.is_dirty(), "the disk has \"a\"");
+}
+
+/// The same with an undo and another edit in between: as many undo steps, another text.
+#[test]
+fn an_undo_and_another_edit_while_a_save_is_under_way_keep_the_file_changed() {
+    let mut b = TextBuffer::from_text("x");
+    b.apply(&[Edit::new(Pos::new(0, 1), Pos::new(0, 1), "one")]);
+    let written = b.revision();
+    b.undo();
+    b.apply(&[Edit::new(Pos::new(0, 1), Pos::new(0, 1), "two")]);
+    b.mark_saved_at(written);
+    assert!(b.is_dirty(), "the disk has \"xone\", the window \"xtwo\"");
+}
+
+#[test]
+fn undo_goes_back_across_a_save_and_redo_comes_back_to_the_saved_text() {
+    let mut b = TextBuffer::from_text("x");
+    b.apply(&[Edit::new(Pos::new(0, 1), Pos::new(0, 1), "one")]);
+    b.mark_saved();
+    b.undo().expect("the edit before the save");
+    assert_eq!(b.text(), "x");
+    assert!(b.is_dirty());
+    b.redo().expect("the edit again");
+    assert_eq!(b.text(), "xone");
+    assert!(!b.is_dirty(), "this is the text on the disk");
+}
+
+#[test]
+fn the_line_endings_most_breaks_are_win() {
+    let mostly_lf = TextBuffer::from_text("a\r\nb\nc\nd\n");
+    assert_eq!(mostly_lf.line_ending(), LineEnding::Lf, "one stray CRLF does not turn the file into a CRLF one");
+    let mostly_crlf = TextBuffer::from_text("a\nb\r\nc\r\nd\r\n");
+    assert_eq!(mostly_crlf.line_ending(), LineEnding::CrLf);
+    assert_eq!(mostly_crlf.to_file_text(), "a\r\nb\r\nc\r\nd\r\n");
+}
+
+/// A search result or a typed `line:column` can name a byte inside a character: cutting there ended the program.
+#[test]
+fn a_position_inside_a_character_is_its_start() {
+    let mut b = TextBuffer::from_text("a\u{fc}b\nc");
+    assert_eq!(b.offset_of(Pos::new(0, 2)), 1, "byte 2 is the second byte of the u-umlaut");
+    b.apply(&[Edit::new(Pos::new(0, 2), Pos::new(0, 2), "x")]);
+    assert_eq!(b.text(), "ax\u{fc}b\nc");
+    assert_eq!(b.offset_of(Pos::new(0, 99)), 5, "past the line's end is its end");
+}

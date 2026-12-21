@@ -433,12 +433,12 @@ pub fn save(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         if st.saving.iter().any(|p| p.ident == doc.ident) || st.format.jobs.iter().any(|j| j.then_save && j.ident == doc.ident) {
             continue;
         }
-        let Some((bytes, depth)) = doc.file_bytes() else {
+        let Some((bytes, revision)) = doc.file_bytes() else {
             continue;
         };
         st.saving.push(PendingSave {
             ident: doc.ident.clone(),
-            depth,
+            revision,
         });
         let job = DriveJob::Write {
             key: doc.key.clone(),
@@ -1135,7 +1135,7 @@ fn start_format(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index:
     if st.format.jobs.iter().any(|j| j.ident == doc.ident) {
         return false;
     }
-    let Some((text, depth)) = doc.with_text(|t| (t.buffer.text(), t.buffer.depth())) else {
+    let Some((text, revision)) = doc.with_text(|t| (t.buffer.text(), t.buffer.revision())) else {
         return false;
     };
     if text.len() > FORMAT_MAX_INPUT {
@@ -1145,7 +1145,7 @@ fn start_format(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index:
     }
     st.format.next += 1;
     let generation = st.format.next;
-    st.format.jobs.push(FormatJob { generation, ident: doc.ident.clone(), name: doc.name.clone(), depth, then_save });
+    st.format.jobs.push(FormatJob { generation, ident: doc.ident.clone(), name: doc.name.clone(), revision, then_save });
     let request = Filter {
         program: plan.program,
         args: plan.args,
@@ -1222,7 +1222,7 @@ fn finish_format(
             Ok(text) => {
                 let index = st.tabs.docs.iter().position(|d| d.ident == job.ident);
                 match index.and_then(|i| st.tabs.docs.get_mut(i)) {
-                    Some(doc) if doc.with_text(|t| t.buffer.depth()) == Some(job.depth) => {
+                    Some(doc) if doc.with_text(|t| t.buffer.revision()) == Some(job.revision) => {
                         if doc.replace_text(&text) {
                             println!("AZCODE_FORMAT_DONE {}", job.name);
                         }
@@ -1702,7 +1702,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     Ok(()) => {
                         if let (Some(p), Some(i)) = (pending, st.tabs.find(&ident)) {
                             let doc = &mut st.tabs.docs[i];
-                            doc.with_text(|t| t.buffer.mark_saved_at(p.depth));
+                            doc.with_text(|t| t.buffer.mark_saved_at(p.revision));
                             doc.refresh();
                         }
                         wrote = true;

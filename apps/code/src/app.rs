@@ -401,10 +401,10 @@ impl Doc {
         )
     }
 
-    /// The file's bytes as they go to the disk, and the undo depth they are.
+    /// The file's bytes as they go to the disk, and the revision of the text they are.
     #[must_use]
-    pub fn file_bytes(&self) -> Option<(Vec<u8>, usize)> {
-        self.with_text(|t| (t.buffer.to_file_text().into_bytes(), t.buffer.depth()))
+    pub fn file_bytes(&self) -> Option<(Vec<u8>, u64)> {
+        self.with_text(|t| (t.buffer.to_file_text().into_bytes(), t.buffer.revision()))
     }
 }
 
@@ -562,12 +562,12 @@ pub struct FindState {
     pub current: Option<usize>,
 }
 
-/// A save in flight: the file ([`Doc::ident`]), and the undo depth its
+/// A save in flight: the file ([`Doc::ident`]), and the revision of the text its
 /// bytes are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSave {
     pub ident: String,
-    pub depth: usize,
+    pub revision: u64,
 }
 
 /// Where quick open's list of the workspace's files is.
@@ -724,9 +724,8 @@ pub struct FormatJob {
     /// The file (its `ident`) and its name for the words.
     pub ident: String,
     pub name: String,
-    /// The depth of the file's undo history when its text was handed over: a file that changed since is not
-    /// given the answer.
-    pub depth: usize,
+    /// The revision of the file's text that was handed over: a file that changed since is not given the answer.
+    pub revision: u64,
     /// The file is written when the formatter is done (format on save).
     pub then_save: bool,
 }

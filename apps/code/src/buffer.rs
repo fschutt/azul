@@ -12,8 +12,14 @@
 //! positions, several at once (one per cursor, last in the text first).
 //! One call is ONE undo step; consecutive typing (single characters, each
 //! after the last) merges into one step. Line endings are read as they
-//! are (LF or CRLF, the first break decides), kept as LF inside, written
-//! back as found; a UTF-8 byte-order mark is kept too.
+//! are (LF or CRLF, what most breaks are decides), kept as LF inside,
+//! written back as found; a UTF-8 byte-order mark is kept too.
+//!
+//! WHAT IS SAVED is told by a revision, not by how many undo steps there
+//! are: every step - and every key merged into one - gives the text a new
+//! revision, an undo gives the old one back. A key typed while a save is
+//! on its way to the disk is a text the disk does not have, whether it made
+//! a step of its own or joined the last one.
 
 /// How the file breaks its lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -99,6 +105,13 @@ struct Step {
     inserted: String,
 }
 
+/// One undo step: its replacements, and the revision of the text after them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Group {
+    steps: Vec<Step>,
+    revision: u64,
+}
+
 /// The text. See the module documentation.
 #[derive(Debug, Clone)]
 pub struct TextBuffer {
@@ -115,12 +128,14 @@ pub struct TextBuffer {
     breaks: usize,
     ending: LineEnding,
     bom: bool,
-    undo: Vec<Vec<Step>>,
-    redo: Vec<Vec<Step>>,
+    undo: Vec<Group>,
+    redo: Vec<Group>,
     /// The last undo step may take more typing.
     typing: bool,
-    /// `undo.len()` when the text was saved (`usize::MAX`: unreachable).
-    saved_depth: usize,
+    /// The revision given out last (0: the text as it was read).
+    last_revision: u64,
+    /// The revision that is on the disk.
+    saved: u64,
 }
 
 impl TextBuffer {
@@ -131,10 +146,7 @@ impl TextBuffer {
             Some(rest) => (true, rest),
             None => (false, text),
         };
-        let ending = match text.find('\n') {
-            Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => LineEnding::CrLf,
-            _ => LineEnding::Lf,
-        };
+        let ending = ending_of(text);
         let original = normalized(text);
         let original_breaks = break_offsets(&original, 0);
         let pieces = if original.is_empty() {
@@ -162,7 +174,8 @@ impl TextBuffer {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
-            saved_depth: 0,
+            last_revision: 0,
+            saved: 0,
         };
         b.reindex();
         b
@@ -189,6 +202,11 @@ impl TextBuffer {
     #[must_use]
     pub fn line_ending(&self) -> LineEnding {
         self.ending
+    }
+
+    /// The line endings the text is written with from now on (the file on the disk has these).
+    pub fn set_line_ending(&mut self, ending: LineEnding) {
+        self.ending = ending;
     }
 
     /// How many pieces the text is made of.
@@ -386,22 +404,23 @@ impl TextBuffer {
             && steps[0].removed.is_empty()
             && steps[0].inserted.chars().count() == 1
             && !steps[0].inserted.contains('\n');
-        if typing && self.typing && self.redo.is_empty() && self.undo.len() != self.saved_depth {
+        self.last_revision += 1;
+        let revision = self.last_revision;
+        if typing && self.typing && self.redo.is_empty() && self.is_dirty() {
             if let Some(group) = self.undo.last_mut() {
                 let follows = group
+                    .steps
                     .last()
                     .is_some_and(|prev| prev.offset + prev.inserted.len() == steps[0].offset);
                 if follows {
-                    group.append(&mut steps);
+                    group.steps.append(&mut steps);
+                    group.revision = revision;
                     return;
                 }
             }
         }
-        if self.saved_depth > self.undo.len() {
-            self.saved_depth = usize::MAX;
-        }
         self.redo.clear();
-        self.undo.push(steps);
+        self.undo.push(Group { steps, revision });
         self.typing = typing;
     }
 
@@ -446,11 +465,26 @@ impl TextBuffer {
         out
     }
 
-    /// The byte offset of `at` (clamped into the text).
+    /// The byte offset of `at` (clamped into the text, never inside a character: a column of another
+    /// text - an old search result, a typed `line:column` - may name the middle of one).
     #[must_use]
     pub fn offset_of(&self, at: Pos) -> usize {
         let (start, end) = self.line_range(at.line.min(self.breaks));
-        start + at.column.min(end - start)
+        let mut offset = start + at.column.min(end - start);
+        while offset > start && !self.is_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+
+    /// Whether a character starts at byte `offset` (or the text ends there).
+    fn is_boundary(&self, offset: usize) -> bool {
+        if offset >= self.len {
+            return true;
+        }
+        let i = self.piece_at(offset);
+        let p = self.pieces[i];
+        self.source(p.source).is_char_boundary(p.start + (offset - self.bytes_before[i]))
     }
 
     /// The position of byte `offset`.
@@ -496,7 +530,8 @@ impl TextBuffer {
 
     /// Takes back the last step; `None` when there is none.
     pub fn undo(&mut self) -> Option<Undone> {
-        let steps = self.undo.pop()?;
+        let group = self.undo.pop()?;
+        let steps = &group.steps;
         self.typing = false;
         let mut changes = Vec::with_capacity(steps.len());
         for s in steps.iter().rev() {
@@ -504,49 +539,70 @@ impl TextBuffer {
         }
         let first = steps.iter().min_by_key(|s| s.offset)?;
         let caret = self.pos_of(first.offset + first.removed.len());
-        self.redo.push(steps);
+        self.redo.push(group);
         Some(Undone { caret, changes })
     }
 
     /// Does again the last step taken back.
     pub fn redo(&mut self) -> Option<Undone> {
-        let steps = self.redo.pop()?;
+        let group = self.redo.pop()?;
+        let steps = &group.steps;
         self.typing = false;
         let mut changes = Vec::with_capacity(steps.len());
-        for s in &steps {
+        for s in steps {
             changes.push(self.replace_raw(s.offset, s.offset + s.removed.len(), &s.inserted));
         }
         let first = steps.iter().min_by_key(|s| s.offset)?;
         let caret = self.pos_of(first.offset + first.inserted.len());
-        self.undo.push(steps);
+        self.undo.push(group);
         Some(Undone { caret, changes })
     }
 
     /// The text differs from what was last saved (or read).
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.undo.len() != self.saved_depth
+        self.revision() != self.saved
     }
 
     /// The text as it is now was saved.
     pub fn mark_saved(&mut self) {
-        self.saved_depth = self.undo.len();
-        self.typing = false;
+        self.mark_saved_at(self.revision());
     }
 
-    /// How many undo steps lead here (what a save in flight remembers).
+    /// The revision of the text as it is now (what a save or a formatter in flight remembers): two
+    /// texts of one buffer with the same revision are the same text.
     #[must_use]
-    pub fn depth(&self) -> usize {
-        self.undo.len()
+    pub fn revision(&self) -> u64 {
+        self.undo.last().map_or(0, |group| group.revision)
     }
 
-    /// The text as it was at undo depth `depth` reached the disk (a save
-    /// that started there finished; edits made since keep it dirty).
-    pub fn mark_saved_at(&mut self, depth: usize) {
-        self.saved_depth = depth;
-        if depth == self.undo.len() {
+    /// The text as it was at `revision` reached the disk (a save that started
+    /// there finished; edits made since keep it dirty).
+    pub fn mark_saved_at(&mut self, revision: u64) {
+        self.saved = revision;
+        if revision == self.revision() {
             self.typing = false;
         }
+    }
+}
+
+/// The line endings most breaks of `text` are (LF when there are as many of each).
+fn ending_of(text: &str) -> LineEnding {
+    let bytes = text.as_bytes();
+    let (mut lf, mut crlf) = (0_usize, 0_usize);
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'\n' {
+            if i > 0 && bytes[i - 1] == b'\r' {
+                crlf += 1;
+            } else {
+                lf += 1;
+            }
+        }
+    }
+    if crlf > lf {
+        LineEnding::CrLf
+    } else {
+        LineEnding::Lf
     }
 }
 
