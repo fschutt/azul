@@ -51,7 +51,7 @@ const fixture = (name) => readFileSync(join(fileURLToPath(new URL("./check-fixtu
 const rows = (names) => ({ tools: names.map(([name, version]) => ({ name, version, target: "-" })), tables: { artifacts: { rows: [] } } });
 const store = storeOf(
   rows([
-    ["bash", "5.2.1"],
+    ["azci-bash", "5.2.1"],
     ["coreutils", "9.5"],
     ["grep", "3.11"],
     ["git", "2.51.0"],
