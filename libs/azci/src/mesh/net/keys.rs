@@ -1,6 +1,7 @@
 //! The device key of a machine, and what is signed with it.
 //!
-//! One file, `node.key` (mode 0600, made on the first use of a mesh command, never at program start):
+//! One text, made on the first use of a mesh command, never at program start. It is in the keyring of the computer, and the file
+//! `node.key` (mode 0600) refers to it; a machine without a keyring has the text in that file (`custody.rs`):
 //!
 //! ```text
 //! azci-node-key 1
@@ -15,9 +16,8 @@
 //! signatures go through `azul_crypto::sig`, the randomness through its `OsRng`.
 //!
 //! The owner of a mesh has a second key, `owner.key`, that only the founder holds: it signs the list of members and nothing
-//! else. It is a file of its own so that it can move to another machine one day without moving the identity of the first.
+//! else. It has a file of its own so that it can move to another machine one day without moving the identity of the first.
 
-use crate::fsio::write_private;
 use azul_crypto::{
     policy::Policy,
     registry::SUITE_STRONG_1024,
@@ -29,9 +29,14 @@ use iroh::{EndpointId, SecretKey};
 
 use crate::cache_trust::{parse_key_file, NODE_KEY_HEADER};
 use crate::clock::now_s;
-use crate::fsio::read_capped;
+use azul_storage::{key_file::{self, KeyName, NoKeyring, Peek}, secret::SecretText};
 
-use super::util::{check_private, hex, s, unhex, unhex32, Home};
+use crate::mesh::settings::KeysIn;
+
+use super::{
+    custody,
+    util::{hex, s, unhex, unhex32, Home},
+};
 
 /// The domain of the signature of a job. A signature of one domain never verifies in another.
 pub const DOMAIN_JOB: &str = "azci-mesh-job-v1";
@@ -98,19 +103,71 @@ impl Identity {
     }
 }
 
+/// The name of a machine's key in the keyring, from its text.
+fn identity_name(text: &str) -> Result<KeyName, String> {
+    let id = Identity::parse(text)?.id_hex();
+    Ok(custody::name("node", id))
+}
+
 /// The key of this machine: read, or made and kept on the first use.
 pub fn load_or_create(home: &Home) -> Result<Identity, String> {
     let path = home.key_file();
     home.ensure()?;
-    if path.is_file() {
-        check_private(&path)?;
-        let bytes = read_capped(&path, MAX_KEYS_BYTES)?;
-        let text = String::from_utf8(bytes).map_err(|_| format!("{} is not text", path.display()))?;
-        return Identity::parse(&text).map_err(|why| format!("{}: {why}", path.display()));
+    let read = || match custody::load(home, &path, &identity_name)? {
+        Some(text) => Identity::parse(text.expose()).map(Some),
+        None => Ok(None),
+    };
+    if let Some(identity) = read()? {
+        move_owner_keys_of_before(home);
+        return Ok(identity);
     }
     let identity = Identity::generate()?;
-    write_private(&path, identity.to_text().as_bytes())?;
-    Ok(identity)
+    if custody::create(home, &path, &SecretText::new(identity.to_text()), &identity_name)? {
+        return Ok(identity);
+    }
+    read()?.ok_or_else(|| format!("{} was there and is gone again", path.display()))
+}
+
+/// The owner keys of networks that ended (`owner-NAME-ID.key`). No command reads them, so they move with the key of the machine.
+/// One that cannot move stays where it is.
+fn move_owner_keys_of_before(home: &Home) {
+    if !home.moves_keys() {
+        return;
+    }
+    for path in crate::landlock::machine_keys_beside(&home.key_file()) {
+        if path != home.key_file() && path != home.owner_key_file() && matches!(key_file::peek(&path), Ok(Some(Peek::Key))) {
+            let _ = custody::load(home, &path, &owner_name);
+        }
+    }
+}
+
+/// `azci set keys`: starts the move of the keys of this machine into the keyring, or puts them back into their files.
+///
+/// The key of the machine goes last (`node.key` is the first name of the list), so that a refusal on the way leaves a machine that still
+/// says its keys are in the keyring.
+pub fn settle(home: &Home, place: KeysIn) -> Result<(), String> {
+    for path in crate::landlock::machine_keys_beside(&home.key_file()).into_iter().rev() {
+        let check: key_file::Check<'_> = if path == home.key_file() { &identity_name } else { &owner_name };
+        match place {
+            KeysIn::Keyring => custody::load(home, &path, check).map(|_| ())?,
+            KeysIn::File => custody::restore(home, &path, check).map(|_| ())?,
+        }
+    }
+    Ok(())
+}
+
+/// The id of this machine on the network, read without asking the keyring; `None` when it has no key yet.
+pub fn own_id(home: &Home) -> Result<Option<String>, String> {
+    let path = home.key_file();
+    match key_file::peek(&path).map_err(s)? {
+        None => Ok(None),
+        Some(Peek::Reference(name)) => Ok(Some(name.id)),
+        // read where it is: finding out the id moves nothing
+        Some(Peek::Key) => match key_file::load_in_place(&NoKeyring, &path, &identity_name).map_err(s)? {
+            Some(loaded) => Identity::parse(loaded.text.expose()).map(|identity| Some(identity.id_hex())),
+            None => Ok(None),
+        },
+    }
 }
 
 /// The policy of the mesh: the strongest suites only, the time of this machine.
@@ -165,18 +222,27 @@ pub fn load_owner(home: &Home) -> Result<Option<Owner>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    check_private(&path)?;
-    let bytes = read_capped(&path, MAX_KEYS_BYTES)?;
-    let text = String::from_utf8(bytes).map_err(|_| format!("{} is not text", path.display()))?;
-    Owner::parse(&text).map(Some).map_err(|why| format!("{}: {why}", path.display()))
+    match custody::load(home, &path, &owner_name)? {
+        Some(text) => Owner::parse(text.expose()).map(Some),
+        None => Ok(None),
+    }
 }
 
-/// Makes the owner key of a new mesh and keeps it (mode 0600).
+/// The name of an owner key in the keyring, from its text.
+fn owner_name(text: &str) -> Result<KeyName, String> {
+    Ok(custody::name("owner", Owner::parse(text)?.verify.bundle_id().to_hex()))
+}
+
+/// Makes the owner key of a new mesh and keeps it beside the key of this machine.
 pub fn create_owner(home: &Home) -> Result<Owner, String> {
     home.ensure()?;
     let owner = Owner::generate()?;
-    write_private(&home.owner_key_file(), owner.to_text().as_bytes())?;
-    Ok(owner)
+    let path = home.owner_key_file();
+    if custody::create(home, &path, &SecretText::new(owner.to_text()), &owner_name)? {
+        Ok(owner)
+    } else {
+        Err(format!("{} exists; an owner key is never overwritten", path.display()))
+    }
 }
 
 /// Whether `signature` is a good signature of `message` in `domain` by the owner of `keys`.
