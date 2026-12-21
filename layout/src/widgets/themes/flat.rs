@@ -3909,10 +3909,10 @@ pub fn datetime_local(date: Dom, time: Dom) -> Dom {
             LayoutPaddingRight::const_px(4),
         )),
         CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-            2,
+            0,
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-            LayoutPaddingBottom::const_px(2),
+            LayoutPaddingBottom::const_px(0),
         )),
     ]);
     style.extend(outline_pairs(LIGHT_BD, system_palette::SEPARATOR));

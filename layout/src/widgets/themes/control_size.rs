@@ -22,6 +22,9 @@ use super::decl;
 pub(crate) struct ControlStep {
     /// The height of the whole control, its border included.
     pub height: isize,
+    /// The room over and under the words: small, so that `height` sets the height of a control and not the line
+    /// height of the font it is set in.
+    pub pad_y: isize,
     /// The room left and right of a button's words.
     pub pad_x: isize,
     /// The room left and right of a field's value.
@@ -34,24 +37,20 @@ pub(crate) struct ControlStep {
     pub radius: isize,
 }
 
-/// The room over and under the words. Small, so that the floor sets the height of a control and not the line
-/// height of the font it is set in.
-pub(crate) const PAD_Y: isize = 2;
-
 /// The border of a control.
 pub(crate) const BORDER: isize = 1;
 
 /// A control inside another one: a chip, a key of a bar.
 pub(crate) const SMALL: ControlStep =
-    ControlStep { height: 22, pad_x: 8, field_pad_x: 5, font: 12, icon: 14, radius: 4 };
+    ControlStep { height: 20, pad_y: 0, pad_x: 8, field_pad_x: 5, font: 12, icon: 14, radius: 4 };
 
 /// Every control that says nothing else.
 pub(crate) const NORMAL: ControlStep =
-    ControlStep { height: 26, pad_x: 12, field_pad_x: 6, font: 13, icon: 16, radius: 4 };
+    ControlStep { height: 24, pad_y: 2, pad_x: 12, field_pad_x: 6, font: 13, icon: 16, radius: 4 };
 
 /// The one command a page is about (`ButtonType::Illuminated`).
 pub(crate) const PROMINENT: ControlStep =
-    ControlStep { height: 32, pad_x: 16, field_pad_x: 8, font: 14, icon: 18, radius: 4 };
+    ControlStep { height: 32, pad_y: 3, pad_x: 16, field_pad_x: 8, font: 14, icon: 18, radius: 4 };
 
 /// The text size of a button's label on Android and iOS, where the control is a finger tall.
 pub(crate) const TOUCH_FONT_PX: isize = 14;
@@ -80,16 +79,22 @@ impl ControlStep {
         CssPropertyWithConditions::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(self.height)))
     }
 
+    /// The padding of a button that shows an icon alone.
+    #[must_use]
+    pub(crate) const fn icon_padding(self) -> [CssPropertyWithConditions; 4] {
+        decl::padding(self.pad_y, self.icon_pad_x(), self.pad_y, self.icon_pad_x())
+    }
+
     /// The padding of a button with words.
     #[must_use]
     pub(crate) const fn button_padding(self) -> [CssPropertyWithConditions; 4] {
-        decl::padding(PAD_Y, self.pad_x, PAD_Y, self.pad_x)
+        decl::padding(self.pad_y, self.pad_x, self.pad_y, self.pad_x)
     }
 
     /// The padding of a field.
     #[must_use]
     pub(crate) const fn field_padding(self) -> [CssPropertyWithConditions; 4] {
-        decl::padding(PAD_Y, self.field_pad_x, PAD_Y, self.field_pad_x)
+        decl::padding(self.pad_y, self.field_pad_x, self.pad_y, self.field_pad_x)
     }
 
     /// The text size of a button's label: the step's, and [`TOUCH_FONT_PX`] on a phone.

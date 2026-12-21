@@ -357,8 +357,7 @@ fn build_button_container_style(button_type: ButtonType, icon_only: bool) -> Vec
     // The step's box: its height, the room beside the words (an icon alone is nearly square), its radius.
     let step = control_step(button_type);
     props.extend(step.floor());
-    let pad_x = if icon_only { step.icon_pad_x() } else { step.pad_x };
-    props.extend(crate::widgets::themes::decl::padding(control_size::PAD_Y, pad_x, control_size::PAD_Y, pad_x));
+    props.extend(if icon_only { step.icon_padding() } else { step.button_padding() });
     props.extend(crate::widgets::themes::decl::radius(step.radius));
 
     if button_type == ButtonType::Link {
@@ -1686,8 +1685,8 @@ mod autotest_generated {
                 "{ty:?}: container declares no `display`",
             );
             let (top, bottom) = padding_top_bottom_px(&v);
-            assert_eq!(top, Some(control_size::PAD_Y as f32), "{ty:?}: wrong padding-top");
-            assert_eq!(bottom, Some(control_size::PAD_Y as f32), "{ty:?}: wrong padding-bottom");
+            assert_eq!(top, Some(control_step(ty).pad_y as f32), "{ty:?}: wrong padding-top");
+            assert_eq!(bottom, Some(control_step(ty).pad_y as f32), "{ty:?}: wrong padding-bottom");
             assert_eq!(
                 top, bottom,
                 "{ty:?}: vertical padding is asymmetric — the label will not be centred"

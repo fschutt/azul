@@ -13,7 +13,7 @@ fn the_steps_are_in_the_range_of_a_native_desktop_app() {
 #[test]
 fn a_step_holds_a_line_of_its_text_and_its_icon() {
     for step in [SMALL, NORMAL, PROMINENT] {
-        let inner = step.height - 2 * (BORDER + PAD_Y);
+        let inner = step.height - 2 * (BORDER + step.pad_y);
         // The faces of the apps and of the desktops have lines of 1.2 to 1.31 of their size.
         assert!(step.font * 131 <= inner * 100, "{step:?}: a line of text is higher than {inner} px");
         assert!(step.icon <= inner, "{step:?}: the icon is higher than {inner} px");

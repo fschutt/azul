@@ -328,10 +328,10 @@ pub(crate) static READOUT_BASE: &[CssPropertyWithConditions] = &[
 /// Container: flat's frame, on [`CONTAINER_BASE`].
 pub(crate) static CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        1,
+        0,
     ))),
     CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(1),
+        LayoutPaddingBottom::const_px(0),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_left(
         LayoutPaddingLeft::const_px(6),

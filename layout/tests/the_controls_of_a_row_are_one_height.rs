@@ -1,8 +1,8 @@
 //! The controls that stand in one row of a desktop window are one height.
 //!
-//! The flat push button was 31 px tall in the apps' face (14 px text, 6 px over and under it) beside a text
-//! field of 22 px with 11 px text, a segment of 30 px, a page number of 30 px and a time picker of 38 px. They
-//! are one step of one scale now (`themes::control_size`): 26 px, in both themes, by day and by night, at every
+//! The flat push button was 30 px tall (14 px text, 6 px over and under it) beside a text field of 22 px with
+//! 11 px text, a drop-down of 24 px, a segment and a page number of 28 px and a time picker of 38 px. They are
+//! one step of one scale now (`themes::control_size`): 24 px, in both themes, by day and by night, at every
 //! pixel density. A phone keeps its finger-sized targets.
 
 use std::sync::Arc;
@@ -101,7 +101,7 @@ fn controls(t: UiTheme) -> Vec<(&'static str, Dom)> {
 }
 
 #[test]
-fn the_controls_of_a_desktop_row_are_26_px_tall() {
+fn the_controls_of_a_desktop_row_are_24_px_tall() {
     let desktops: [(&str, fn() -> SystemStyle); 6] = [
         ("macOS", defaults::macos_modern_light),
         ("macOS dark", defaults::macos_modern_dark),
@@ -116,14 +116,14 @@ fn the_controls_of_a_desktop_row_are_26_px_tall() {
             for theme in THEMES {
                 for (what, control) in controls(theme) {
                     let (w, h) = size_of(style(), dpi, control);
-                    if (h - 26.0).abs() > 0.5 {
+                    if (h - 24.0).abs() > 0.5 {
                         wrong.push(format!("{desktop} {dpi} dpi {theme:?} {what}: {w} x {h}"));
                     }
                 }
             }
         }
     }
-    assert!(wrong.is_empty(), "not 26 px tall:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "not 24 px tall:\n{}", wrong.join("\n"));
 }
 
 #[test]

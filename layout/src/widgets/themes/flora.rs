@@ -21,7 +21,7 @@ use azul_css::{
     *,
 };
 
-use super::control_size::{self, NORMAL, SMALL};
+use super::control_size::{NORMAL, SMALL};
 use crate::widgets::button::{Button, ButtonOnClick, OptionButtonOnClick};
 
 // Colors extracted from flora.css
@@ -2105,6 +2105,8 @@ pub fn button(mut btn: Button) -> Dom {
         // The house radius (`--fl-r`), and for a command with words the
         // specimen's box: 4px over and under the capitals, 12px either side.
         container_style.extend(super::decl::radius(3));
+        // One height for every command, the metal-edged one too.
+        container_style.extend(NORMAL.floor());
         if has_label {
             container_style.extend(super::decl::padding(4, 12, 4, 12));
         }
@@ -3489,7 +3491,7 @@ pub(crate) fn flora_dropdown_wrapper_style() -> Vec<CssPropertyWithConditions> {
     )));
     v.push(CssPropertyWithConditions::simple(CssProperty::const_font_family(font_caps())));
     v.extend(NORMAL.floor());
-    v.extend(super::decl::padding(control_size::PAD_Y, 6, control_size::PAD_Y, 8));
+    v.extend(super::decl::padding(NORMAL.pad_y, 6, NORMAL.pad_y, 8));
     v.extend(field_skin());
     v.extend(picker_field_states());
     v
@@ -5032,7 +5034,7 @@ pub(crate) fn time_picker_skin() -> crate::widgets::time_picker::TimePickerSkin 
     // `CLICKABLE_BASE`, `READOUT_BASE`: its structure), then flora's skin.
     let mut container = t::CONTAINER_BASE.to_vec();
     container.extend(NORMAL.floor());
-    container.extend(decl::padding(1, 6, 1, 6));
+    container.extend(decl::padding(0, 6, 0, 6));
     container.extend(decl::themed_border(decl::Edges::ALL, 1, LIGHT_BD2, DARK_BD2));
     container.extend(decl::radius(3));
     container.extend(decl::themed_fill(LIGHT_FLD, DARK_FLD));
@@ -5501,10 +5503,10 @@ pub fn datetime_local(date: Dom, time: Dom) -> Dom {
             LayoutPaddingRight::const_px(6),
         )),
         CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-            3,
+            0,
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-            LayoutPaddingBottom::const_px(3),
+            LayoutPaddingBottom::const_px(0),
         )),
         CssPropertyWithConditions::simple(CssProperty::const_border_top_left_radius(
             StyleBorderTopLeftRadius::const_px(6),
