@@ -828,7 +828,8 @@ impl Model {
         csv.push_str(HISTORY_CSV_HEADER);
         csv.push('\n');
         for i in 0..rows {
-            let ago = gaps.iter().skip(i + 1).sum::<f64>() / 1000.0;
+            // from 0.0 on: the `sum` of no gaps is -0.0, which would be written as "-0"
+            let ago = gaps.iter().skip(i + 1).fold(0.0, |sum, gap| sum + gap) / 1000.0;
             let ago = if ago.fract() == 0.0 {
                 format!("{ago:.0}")
             } else {
