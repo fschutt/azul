@@ -332,12 +332,12 @@ fn a_page_of_before_gets_its_azproxy_json_and_the_answer_says_so_once() {
     let folder = bench.drive_root.join("site");
     fs::remove_file(folder.join("azproxy.json")).unwrap();
     fs::write(folder.join("sdt.toml"), "format = 2\n[site]\nname = \"Site\"\nhosts = [\"site.test\"]\nkind = \"static\"\n").unwrap();
-    let keys = |made: &Made| made.text().keys();
+    let says_so = |made: &Made| made.text().keys().iter().any(|key| key == "azdrive-page-file-made");
     let first = package(&plan(&ask(&bench, false)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap();
-    assert!(keys(&first).contains(&"azdrive-page-file-made"), "{:?}", keys(&first));
+    assert!(says_so(&first), "{:?}", first.text());
     assert!(folder.join("azproxy.json").is_file() && folder.join("sdt.toml").is_file());
     let second = package(&plan(&ask(&bench, false)).unwrap(), &keyring, 1_800_000_100, &mut OsRng).unwrap();
-    assert!(!keys(&second).contains(&"azdrive-page-file-made"), "{:?}", keys(&second));
+    assert!(!says_so(&second), "{:?}", second.text());
 }
 
 #[test]
