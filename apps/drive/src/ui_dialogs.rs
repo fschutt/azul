@@ -359,6 +359,29 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
             )
         }
         Popup::Conflict { id, apply_all } => conflict_dialog(s, app, *id, *apply_all),
+        Popup::PickReplace { key } => {
+            let title = t("azdrive-pick-replace-title");
+            let question = t_args(
+                "azdrive-conflict-taken",
+                &[("name", Arg::from(key::last_segment(key)))],
+            );
+            (
+                title.clone(),
+                MessageBox::create(MessageBoxKind::Warning, title, question)
+                    .with_buttons(
+                        vec![
+                            l10n::label("kit-button-cancel"),
+                            l10n::label("azdrive-pick-replace-button"),
+                        ],
+                        DELETE_DEFAULT,
+                    )
+                    .with_on_event(
+                        app.clone(),
+                        on_pick_replace_event as StandardDialogOnEventCallbackType,
+                    )
+                    .dom(),
+            )
+        }
         Popup::Properties(props) => properties_dialog(s, app, props),
         Popup::ChooseLocation { kind, text, error } => {
             let moves = *kind == crate::fileops::TransferKind::Move;
@@ -975,6 +998,21 @@ extern "C" fn on_confirm_delete_event(
     with_state(&mut data, &mut info, |info, app, s| {
         if yes {
             actions::confirm_delete(info, app, s);
+        } else {
+            actions::close_popup(info, app, s);
+        }
+    })
+}
+
+extern "C" fn on_pick_replace_event(
+    mut data: RefAny,
+    mut info: CallbackInfo,
+    event: StandardDialogEvent,
+) -> Update {
+    let yes = confirmed(&event);
+    with_state(&mut data, &mut info, |info, app, s| {
+        if yes {
+            crate::picker::replace_confirmed(info, app, s);
         } else {
             actions::close_popup(info, app, s);
         }
