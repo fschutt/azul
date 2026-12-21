@@ -1,0 +1,35 @@
+# The signing service of Azlin Workspace (../README.md) at https://workspace.azlin.io. scripts/workers/deploy.sh deploys it.
+
+name = "azlin-workspace-signer"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "workspace.azlin.io", custom_domain = true }]
+logpush = false
+
+# No request logs: the query of a link holds the domain and the address of a customer's server.
+[observability]
+enabled = false
+
+# The logo, the return page and the front page, with the headers of site/_headers. Cloudflare serves them; every other path
+# reaches the Worker.
+[assets]
+directory = "../site"
+binding = "SITE"
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+
+# Signatures for one client address (an IPv6 client by its /64) and Cloudflare location, as in the program (--per-minute 30).
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "7701"
+simple = { limit = 30, period = 60 }
+
+# Secrets (never in this file):
+#   SIGNER_KEY_V1   the RSA key of the records _dcpubkeyv1.azlin.io, the base64 of its PKCS#8 bytes
+#   SIGNER_KEY_V2   the next one, while a key is being replaced (_dcpubkeyv2)
+
+[vars]
+# Which deploy this is. The deploy script sets it.
+RELEASE = ""
