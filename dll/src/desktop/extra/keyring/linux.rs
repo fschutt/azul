@@ -94,6 +94,34 @@ type ForAliasFn = unsafe extern "C" fn(
 type IsLockedFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type UnrefFn = unsafe extern "C" fn(*mut c_void);
 
+type SearchFn = unsafe extern "C" fn(
+    *mut c_void,
+    *const SecretSchema,
+    *mut c_void,
+    c_uint,
+    *mut c_void,
+    *mut *mut GError,
+) -> *mut GList;
+
+/// The head of a GLib list.
+#[allow(dead_code)] // `prev` is part of the C layout
+#[repr(C)]
+struct GList {
+    data: *mut c_void,
+    next: *mut GList,
+    prev: *mut GList,
+}
+
+/// `SECRET_SEARCH_ALL`. Without `SECRET_SEARCH_UNLOCK` a search lists locked items too and shows no dialog.
+const SECRET_SEARCH_ALL: c_uint = 1 << 1;
+
+/// Optional symbols to list the items that match, locked or not, without opening any of them.
+struct Listing {
+    search: SearchFn,
+    unref: UnrefFn,
+    list_free: UnrefFn,
+}
+
 /// Optional `libsecret` (>= 0.18) symbols to check whether the default collection is locked
 /// without unlocking it; older `libsecret` versions work without this probe.
 struct LockProbe {
@@ -106,6 +134,7 @@ struct SecretLib {
     _lib: Library,
     _glib: Library,
     probe: Option<LockProbe>,
+    listing: Option<Listing>,
     storev: StorevFn,
     lookupv: LookupvFn,
     clearv: ClearvFn,
@@ -142,8 +171,20 @@ impl SecretLib {
                 _ => None,
             }
         };
+        // SAFETY: as above; `g_list_free` is GLib's own.
+        let listing = unsafe {
+            match (
+                lib.get_symbol::<SearchFn>("secret_service_search_sync").ok(),
+                lib.get_symbol::<UnrefFn>("g_object_unref").ok(),
+                glib.get_symbol::<UnrefFn>("g_list_free").ok(),
+            ) {
+                (Some(search), Some(unref), Some(list_free)) => Some(Listing { search, unref, list_free }),
+                _ => None,
+            }
+        };
         Ok(Self {
             probe,
+            listing,
             storev: load_symbol!(lib, StorevFn, "secret_password_storev_sync"),
             lookupv: load_symbol!(lib, LookupvFn, "secret_password_lookupv_sync"),
             clearv: load_symbol!(lib, ClearvFn, "secret_password_clearv_sync"),
@@ -200,6 +241,30 @@ impl SecretLib {
             Collection::Locked
         } else {
             Collection::Unlocked
+        }
+    }
+
+    /// Whether an item with these attributes is there, locked or not; no dialog shows. `None`: this libsecret cannot tell.
+    unsafe fn lists(&self, sch: &SecretSchema, key_c: &CStr) -> Option<Result<bool, KeyringResult>> {
+        let listing = self.listing.as_ref()?;
+        let mut err: *mut GError = ptr::null_mut();
+        // SAFETY: libsecret's own call with the types it declares: the default service (NULL), the schema and the attributes of the
+        // lookup, no cancellable, an out-pointer for the error. The list and the items in it are ours: each is released once.
+        unsafe {
+            let ht = self.attrs(key_c);
+            let list = (listing.search)(ptr::null_mut(), sch, ht, SECRET_SEARCH_ALL, ptr::null_mut(), &mut err);
+            (self.ht_unref)(ht);
+            if !err.is_null() {
+                warn_gerror_and_free(self, "secret_service_search_sync", err);
+                return Some(Err(KeyringResult::Unavailable));
+            }
+            let mut at = list;
+            while !at.is_null() {
+                (listing.unref)((*at).data);
+                at = (*at).next;
+            }
+            (listing.list_free)(list.cast());
+            Some(Ok(!list.is_null()))
         }
     }
 
@@ -478,7 +543,8 @@ fn lookup_item(lib: &SecretLib, sch: &SecretSchema, key: &str) -> KeyringResult 
             return KeyringResult::Unavailable;
         }
         if p.is_null() {
-            return KeyringResult::NotFound;
+            // Nothing there, or a locked item whose dialog the person closed: libsecret answers both with NULL and no error.
+            return super::empty_lookup(lib.lists(sch, &key_c));
         }
         let s = CStr::from_ptr(p).to_string_lossy().into_owned();
         (lib.pw_free)(p);

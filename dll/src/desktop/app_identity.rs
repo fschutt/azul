@@ -11,7 +11,7 @@
 
 use std::sync::OnceLock;
 
-use azul_layout::managers::notification::wire::{AppIdentity, PlatformAppId};
+use azul_layout::managers::notification::wire::{AppIdSource, AppIdentity, PlatformAppId};
 
 /// The app's own id (`AppConfig::app_id`), as [`declare`] received it.
 static DECLARED: OnceLock<String> = OnceLock::new();
@@ -66,6 +66,51 @@ pub fn current() -> &'static AppIdentity {
     })
 }
 
+/// The names a release gives one program: the plain one (inside a package, or installed by AzWorkspace) and the file of each
+/// system's download.
+static STAGED_AS: [&str; 5] = ["", "-macos", "-macos-intel", "-linux", "-windows"];
+
+/// The Azlin apps that keep secrets under their own id: the id of today, the program the releases before it shipped, and the id the app
+/// gave itself then, if it did. The program is named here because the file may have any name by now ("AzMeet-linux (1)", "Meet.exe").
+static RELEASED_AS: [(&str, &str, &str); 7] = [
+    ("io.azlin.meet", "AzMeet", ""),
+    ("io.azlin.chat", "AzChat", ""),
+    ("io.azlin.pdf", "AzPdf", ""),
+    ("io.azlin.review", "AzReview", ""),
+    ("io.azlin.notes", "AzNotes", "org.azul.AzNotes"),
+    ("io.azlin.passwords", "AzPasswordManager", "org.azul.AzPasswordManager"),
+    ("io.azlin.selftest", "AzSelfTest", ""),
+];
+
+/// The ids this program ran under before it had the one of [`current`], the likeliest first: a program that names itself (or is put
+/// into a package) kept its secrets under the id derived from its file name. What is stored per id is looked for under these too
+/// (`extra::keyring`). None for a program that still runs under the derived id.
+#[must_use]
+pub fn earlier_ids() -> &'static [String] {
+    static EARLIER: OnceLock<Vec<String>> = OnceLock::new();
+    EARLIER.get_or_init(|| earlier_ids_of(current()))
+}
+
+/// [`earlier_ids`] of `identity`.
+pub(crate) fn earlier_ids_of(identity: &AppIdentity) -> Vec<String> {
+    if identity.source != AppIdSource::Declared {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    if !identity.exe_name.is_empty() {
+        ids.push(AppIdentity::from_executable(&identity.exe_name).id);
+    }
+    if let Some((_, program, own)) = RELEASED_AS.iter().find(|(id, ..)| *id == identity.id) {
+        if !own.is_empty() {
+            ids.push((*own).to_string());
+        }
+        ids.extend(STAGED_AS.iter().map(|ending| AppIdentity::from_executable(&format!("{program}{ending}")).id));
+    }
+    let mut seen = std::collections::BTreeSet::from([identity.id.clone()]);
+    ids.retain(|id| seen.insert(id.clone()));
+    ids
+}
+
 /// The bundle's `CFBundleIdentifier` - only when the process runs from a
 /// `.app` (an unbundled binary's main bundle is its directory, whose
 /// identifier nobody chose).
@@ -106,3 +151,7 @@ fn platform_app_id() -> Option<PlatformAppId> {
 fn platform_app_id() -> Option<PlatformAppId> {
     None
 }
+
+#[cfg(test)]
+#[path = "app_identity_test.rs"]
+mod tests;

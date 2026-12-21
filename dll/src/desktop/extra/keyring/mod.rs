@@ -7,7 +7,10 @@
 //! [`request_quietly_blocking`] (unprotected items only; protected ops return `WouldPrompt`).
 //!
 //! Entries are isolated by [`KeyringNamespace`] (defaulting to the app id, or shared namespaces
-//! such as `io.azlin.shared`); legacy `com.azul.keyring` entries migrate on first access.
+//! such as `io.azlin.shared`); legacy `com.azul.keyring` entries migrate on first access, and so do
+//! the entries an app kept under an id it had before ([`app_identity::earlier_ids`]).
+//!
+//! [`app_identity::earlier_ids`]: crate::desktop::app_identity::earlier_ids
 //! Debug builds and `test-hooks` headless/E2E runs route to the in-memory or `AZ_KEYRING_FILE`
 //! stand-in (`AZ_KEYRING` overrides); release builds without `test-hooks` ignore env switches.
 
@@ -209,6 +212,16 @@ pub fn service_of(namespace: &KeyringNamespace) -> String {
     }
 }
 
+/// The services of the app's own namespace before the app had the id it has now
+/// (`app_identity::earlier_ids`), none for a namespace the app names.
+fn earlier_services(namespace: &KeyringNamespace) -> &'static [String] {
+    if namespace.is_app() {
+        crate::desktop::app_identity::earlier_ids()
+    } else {
+        &[]
+    }
+}
+
 /// Dispatches one async keyring request in `namespace` and pushes its `KeyringResult` to `results`.
 ///
 /// Desktop backends (Apple Keychain, Windows Credential Manager, Linux libsecret) run on a spawned
@@ -221,12 +234,14 @@ pub fn request(
     user: &StandInUser,
 ) {
     let service = service_of(namespace);
+    let earlier = earlier_services(namespace);
     let backend = backend_of_run();
     crate::plog_info!("[keyring] a {} goes to the {} keyring", op_name(req), backend_name(&backend));
     match backend {
-        Backend::Platform => platform_request(service, req, results),
-        stand_in => results.push(answer_with(
+        Backend::Platform => platform_request(service, earlier, req, results),
+        stand_in => results.push(answer_as(
             &service,
+            earlier,
             req,
             &stand_in,
             Interaction::UserCheck,
@@ -255,11 +270,16 @@ const fn backend_name(backend: &Backend) -> &'static str {
 }
 
 /// [`request`] on the platform's keyring: answered through the result queue.
-fn platform_request(service: String, req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
+fn platform_request(
+    service: String,
+    earlier: &'static [String],
+    req: &KeyringRequest,
+    results: &SharedQueue<KeyringResult>,
+) {
     #[cfg(target_os = "android")]
     {
         // Android storage is already scoped to the app; namespace is unused.
-        let _ = service;
+        let _ = (service, earlier);
         android::request(req, results);
     }
     #[cfg(any(
@@ -272,8 +292,9 @@ fn platform_request(service: String, req: &KeyringRequest, results: &SharedQueue
         let req = req.clone();
         let results = results.clone();
         std::thread::spawn(move || {
-            results.push(answer_with(
+            results.push(answer_as(
                 &service,
+                earlier,
                 &req,
                 &Backend::Platform,
                 Interaction::UserCheck,
@@ -289,7 +310,7 @@ fn platform_request(service: String, req: &KeyringRequest, results: &SharedQueue
         target_os = "linux"
     )))]
     {
-        let _ = (service, req);
+        let _ = (service, earlier, req);
         results.push(KeyringResult::Unavailable);
     }
 }
@@ -300,8 +321,9 @@ fn platform_request(service: String, req: &KeyringRequest, results: &SharedQueue
 /// requiring user verification or protected items return `WouldPrompt`).
 #[must_use]
 pub fn request_blocking(namespace: &KeyringNamespace, req: &KeyringRequest) -> KeyringResult {
-    answer_with(
+    answer_as(
         &service_of(namespace),
+        earlier_services(namespace),
         req,
         &backend_of_run(),
         Interaction::Dialogs,
@@ -314,8 +336,9 @@ pub fn request_blocking(namespace: &KeyringNamespace, req: &KeyringRequest) -> K
 /// which must not raise a dialog the user did not ask for.
 #[must_use]
 pub fn request_quietly_blocking(namespace: &KeyringNamespace, req: &KeyringRequest) -> KeyringResult {
-    answer_with(
+    answer_as(
         &service_of(namespace),
+        earlier_services(namespace),
         req,
         &backend_of_run(),
         Interaction::Quiet,
@@ -340,7 +363,7 @@ fn process_user() -> StandInUser {
 /// sheet. See `azul_core::keyring::KeyringNeed`.
 #[must_use]
 pub fn need_for(namespace: &KeyringNamespace, key: &AzString) -> KeyringNeed {
-    need_in(&service_of(namespace), key.as_str(), &backend_of_run(), &process_user())
+    need_as(&service_of(namespace), earlier_services(namespace), key.as_str(), &backend_of_run(), &process_user())
 }
 
 /// What this device does for `protection`, asked quietly. See
@@ -357,11 +380,25 @@ pub(crate) fn answer_in(service: &str, req: &KeyringRequest, backend: &Backend) 
     answer_with(service, req, backend, Interaction::Dialogs, &StandInUser::new())
 }
 
-/// [`answer_in`] with what the op may show (`interaction`) and, for the stand-ins, the scripted
-/// user that answers a sheet. On the platform's keyring the move and the op run as one turn
-/// ([`platform_turn`]).
+/// [`answer_as`] of a service that had no other name before.
+#[cfg(test)]
 pub(crate) fn answer_with(
     service: &str,
+    req: &KeyringRequest,
+    backend: &Backend,
+    interaction: Interaction,
+    user: &StandInUser,
+) -> KeyringResult {
+    answer_as(service, &[], req, backend, interaction, user)
+}
+
+/// [`answer_in`] with what the op may show (`interaction`), for the stand-ins the scripted
+/// user that answers a sheet, and the services the app had before (`earlier`, see
+/// [`own_op`]). On the platform's keyring the move and the op run as one turn
+/// ([`platform_turn`]).
+pub(crate) fn answer_as(
+    service: &str,
+    earlier: &[String],
     req: &KeyringRequest,
     backend: &Backend,
     interaction: Interaction,
@@ -380,12 +417,209 @@ pub(crate) fn answer_with(
         if service != KeyringNamespace::LEGACY_SERVICE && namespaces_apply(backend) {
             fold_legacy(service, req.key(), backend, interaction);
         }
-        op_in(service, req, backend, interaction, user)
+        if earlier.is_empty() || !namespaces_apply(backend) {
+            op_in(service, req, backend, interaction, user)
+        } else {
+            own_op(service, earlier, req, backend, interaction, user)
+        }
     };
     match backend {
         Backend::Platform => platform_turn(interaction, run),
         _ => run(),
     }
+}
+
+/// The keyring as the search under the earlier ids of an app sees it ([`own_read`]): the platform's, a stand-in, or the one of a
+/// test that can be locked.
+struct Asked<'a> {
+    /// One op in a service, as the caller may ask it.
+    op: &'a dyn Fn(&str, &KeyringRequest) -> KeyringResult,
+    /// What a read of the key in a service needs ([`need_in`]).
+    need: &'a dyn Fn(&str) -> KeyringNeed,
+    /// Moves a protected entry from a service into the app's own without reading it; whether it is there now.
+    move_guarded: &'a dyn Fn(&str) -> bool,
+    /// Whether a key that is nowhere may be remembered: only of the platform's keyring, and only after a search that was allowed to
+    /// open a locked one.
+    remember: bool,
+}
+
+/// What the search under the earlier ids found ([`search_earlier`]).
+enum Earlier<'a> {
+    /// The answer of the read.
+    Answer(KeyringResult),
+    /// The entry is in the app's own service now: ask there.
+    Here,
+    /// A protected entry that this keyring cannot move: open it in this service of the app.
+    Stays(&'a str),
+}
+
+/// One op of an app in its own `service`, for an app that had other ids before (`earlier`).
+///
+/// - A read that finds nothing under the id of today looks under the earlier ones ([`own_read`]).
+/// - A delete takes the entry out of the earlier services as well: a secret the person removed
+///   does not come back with the next read.
+/// - A store writes under the id of today, which a read asks first.
+fn own_op(
+    service: &str,
+    earlier: &[String],
+    req: &KeyringRequest,
+    backend: &Backend,
+    interaction: Interaction,
+    user: &StandInUser,
+) -> KeyringResult {
+    let op = |service: &str, req: &KeyringRequest| op_in(service, req, backend, interaction, user);
+    match req {
+        KeyringRequest::Store { .. } => op(service, req),
+        KeyringRequest::Delete { .. } => {
+            // every service is asked, whatever the one before it said; the first refusal is the answer
+            let mut answer = op(service, req);
+            for old in earlier {
+                let there = op(old, req);
+                if answer == KeyringResult::Deleted {
+                    answer = there;
+                }
+            }
+            answer
+        }
+        KeyringRequest::Get { .. } | KeyringRequest::Unlock { .. } => {
+            let key = req.key();
+            let asked = Asked {
+                op: &op,
+                need: &|service| need_in(service, key.as_str(), backend, user),
+                move_guarded: &|old| move_guarded(key, old, service, backend),
+                remember: *backend == Backend::Platform && !interaction.quiet(),
+            };
+            own_read(service, earlier, req, &asked)
+        }
+    }
+}
+
+/// A read of an app in its own `service`. What is not there is looked for in the services of its `earlier` ids, in their order; the
+/// first entry found moves to the id of today. An entry that cannot move (a user check guards it, the system refuses) is read where
+/// it is.
+///
+/// The answer is `NotFound` only when a read of EACH service said so: an app takes that for a first start and makes a new identity
+/// over the old one. What a read needs ([`need_in`]) does not say where an entry is: a locked libsecret collection answers `Unlock`
+/// for every service and every key.
+fn own_read(service: &str, earlier: &[String], req: &KeyringRequest, asked: &Asked<'_>) -> KeyringResult {
+    let answer = (asked.op)(service, req);
+    if answer != KeyringResult::NotFound {
+        return answer;
+    }
+    match search_earlier(service, earlier, req.key(), asked) {
+        Earlier::Answer(answer) => answer,
+        Earlier::Here => (asked.op)(service, req),
+        // The sheet of an `Unlock` shows outside the lock of the search. The app's own service is asked first: a move that got half
+        // way (the entry, not its record) left the entry there; last, for one that another process of the app moved meanwhile.
+        Earlier::Stays(old) => [service, old, service]
+            .into_iter()
+            .map(|service| (asked.op)(service, req))
+            .find(|answer| *answer != KeyringResult::NotFound)
+            .unwrap_or(KeyringResult::NotFound),
+    }
+}
+
+/// `(service, key)` pairs of the platform's keyring that no earlier service of the app holds. The lock is held over each search and
+/// move: a second thread that asks for the same key waits, and then finds the entry where it was moved to.
+static NOWHERE_BEFORE: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+/// Looks for `key` in the services the app had `earlier`, for an app whose own `service` said that it has none.
+fn search_earlier<'a>(service: &str, earlier: &'a [String], key: &AzString, asked: &Asked<'_>) -> Earlier<'a> {
+    // Never an `Unlock`: no sheet shows while the lock is held.
+    let look = KeyringRequest::Get { key: key.clone() };
+    let marker = (service.to_string(), key.as_str().to_string());
+    let mut nowhere = NOWHERE_BEFORE.lock().unwrap_or_else(PoisonError::into_inner);
+    if nowhere.contains(&marker) {
+        return Earlier::Answer(KeyringResult::NotFound);
+    }
+    // another thread may have moved it while this one waited
+    if (asked.op)(service, &look) != KeyringResult::NotFound {
+        return Earlier::Here;
+    }
+    for old in earlier {
+        match (asked.op)(old, &look) {
+            KeyringResult::NotFound => {}
+            KeyringResult::Retrieved(secret) => {
+                move_plain(key, old, service, &secret, asked.op);
+                return Earlier::Answer(KeyringResult::Retrieved(secret));
+            }
+            refused => {
+                let guarded = matches!(
+                    (asked.need)(old),
+                    KeyringNeed::UserPresence | KeyringNeed::Biometric | KeyringNeed::Invalidated
+                );
+                return match (guarded, guarded && (asked.move_guarded)(old)) {
+                    (true, true) => Earlier::Here,
+                    (true, false) => Earlier::Stays(old),
+                    // there, and the system (or the person, in its dialog) did not hand it over: that is the answer
+                    (false, _) => Earlier::Answer(refused),
+                };
+            }
+        }
+    }
+    // another process of the app may have moved it between the two looks
+    if (asked.op)(service, &look) != KeyringResult::NotFound {
+        return Earlier::Here;
+    }
+    // Only an open keyring was read to the end: with a locked one the next read asks again.
+    if asked.remember && (asked.need)(service) == KeyringNeed::NotFound {
+        nowhere.insert(marker);
+    }
+    Earlier::Answer(KeyringResult::NotFound)
+}
+
+/// Moves an unprotected entry with its `secret` from `old` into `service`, which holds none. The copy is made first: a stop in
+/// between leaves the entry in both, and the one of today is read. One that could not be copied stays where it is, and the next read
+/// tries again.
+fn move_plain(
+    key: &AzString,
+    old: &str,
+    service: &str,
+    secret: &AzString,
+    op: &dyn Fn(&str, &KeyringRequest) -> KeyringResult,
+) {
+    let mut secret = secret.clone();
+    secret.set_secret(true);
+    let store = KeyringRequest::Store {
+        key: key.clone(),
+        secret,
+        protection: KeyringProtection::DeviceUnlocked,
+        prompt: KeyringPrompt::default(),
+    };
+    if op(service, &store) == KeyringResult::Stored {
+        let _ = op(old, &KeyringRequest::Delete { key: key.clone() });
+        crate::plog_info!("[keyring] an entry of this app moved from {old} to {service}");
+    }
+}
+
+/// Moves a protected entry from `old` into `service`: the Keychain changes the service of an entry without reading it. No other
+/// keyring does, so the entry stays there.
+fn move_guarded(key: &AzString, old: &str, service: &str, backend: &Backend) -> bool {
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    if *backend == Backend::Platform {
+        return apple::move_entry(key.as_str(), old, service);
+    }
+    let _ = (key, old, service, backend);
+    false
+}
+
+/// What a read of `key` needs in the app's own `service`, or in the first of the `earlier` ones that holds it.
+pub(crate) fn need_as(
+    service: &str,
+    earlier: &[String],
+    key: &str,
+    backend: &Backend,
+    user: &StandInUser,
+) -> KeyringNeed {
+    let need = need_in(service, key, backend, user);
+    if need != KeyringNeed::NotFound || !namespaces_apply(backend) {
+        return need;
+    }
+    earlier
+        .iter()
+        .map(|old| need_in(old, key, backend, user))
+        .find(|need| *need != KeyringNeed::NotFound)
+        .unwrap_or(KeyringNeed::NotFound)
 }
 
 /// Returns `true` if `backend` isolates namespaces (Android platform storage is already app-scoped).
@@ -427,6 +661,18 @@ pub(crate) enum Collection {
     Missing,
     /// Collection lock state unavailable (older libsecret or failed query); proceed normally.
     Unknown,
+}
+
+/// The answer of a libsecret lookup that gave no secret and no error, from what the listing of the matching items says (`None`:
+/// this libsecret cannot list). An item that is listed is there: the person closed the dialog that would have opened it. An app must
+/// not take that for a first start and store a new secret over the one it has.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn empty_lookup(listed: Option<Result<bool, KeyringResult>>) -> KeyringResult {
+    match listed {
+        Some(Ok(true)) => KeyringResult::Denied,
+        Some(Err(why)) => why,
+        Some(Ok(false)) | None => KeyringResult::NotFound,
+    }
 }
 
 /// Resolves a quiet operation from `state` without triggering libsecret prompts (`None` to continue).

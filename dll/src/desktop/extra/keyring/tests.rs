@@ -14,7 +14,7 @@ use azul_css::AzString;
 use azul_layout::managers::stand_in_user::{ScriptedOutcome, StandInUser};
 
 use super::{
-    answer_in, answer_with, blob_refusal, has_nul, need_in, quiet_verdict, service_of, support_in,
+    answer_as, answer_in, answer_with, blob_refusal, empty_lookup, has_nul, need_as, need_in, quiet_verdict, service_of, support_in,
     Backend, Collection, Interaction, CREDENTIAL_BLOB_MAX,
 };
 
@@ -845,4 +845,252 @@ fn a_protected_item_has_no_place_in_the_old_shared_service_of_a_keyring_file() {
         answer_in(KeyringNamespace::LEGACY_SERVICE, &store(&key, "plain"), &backend),
         KeyringResult::Stored
     );
+}
+
+/// The ids an app had before the one of today, as `app_identity::earlier_ids` gives them.
+fn before() -> [String; 2] {
+    ["com.azul.azmeet".to_string(), "com.azul.azmeet-macos".to_string()]
+}
+
+/// An op of an app that got a new id: the old ones are [`before`].
+fn renamed(req: &KeyringRequest, backend: &Backend, interaction: Interaction, user: &StandInUser) -> KeyringResult {
+    answer_as(TEST_SERVICE, &before(), req, backend, interaction, user)
+}
+
+/// The identity of a device was stored by the app of the last release. The next release has another id; a `NotFound` there makes
+/// the app draw a new identity over it, and every room of the old one is gone.
+#[test]
+fn an_app_with_a_new_id_finds_what_it_stored_under_each_of_the_old_ones() {
+    for backend in both_stand_ins() {
+        for old in before() {
+            for interaction in [Interaction::Dialogs, Interaction::Quiet, Interaction::UserCheck] {
+                let (key, user) = (unique("renamed"), StandInUser::new());
+                assert_eq!(answer_in(&old, &store(&key, "device-key"), &backend), KeyringResult::Stored);
+                assert_eq!(
+                    need_as(TEST_SERVICE, &before(), &key, &backend, &user),
+                    KeyringNeed::Nothing,
+                    "the probe sees it before the first read"
+                );
+                assert_eq!(renamed(&get(&key), &backend, interaction, &user), retrieved("device-key"));
+                assert_eq!(answer_in(TEST_SERVICE, &get(&key), &backend), retrieved("device-key"), "moved to the id of today");
+                assert_eq!(answer_in(&old, &get(&key), &backend), KeyringResult::NotFound, "moved, not copied");
+                assert_eq!(renamed(&get(&key), &backend, interaction, &user), retrieved("device-key"));
+            }
+        }
+    }
+}
+
+#[test]
+fn what_the_app_has_under_its_id_of_today_wins_and_the_old_one_stays_untouched() {
+    for backend in both_stand_ins() {
+        let (key, user) = (unique("both"), StandInUser::new());
+        answer_in(&before()[0], &store(&key, "old"), &backend);
+        answer_in(TEST_SERVICE, &store(&key, "new"), &backend);
+        assert_eq!(renamed(&get(&key), &backend, Interaction::Dialogs, &user), retrieved("new"));
+        assert_eq!(answer_in(&before()[0], &get(&key), &backend), retrieved("old"), "a program of the last release may still run");
+    }
+}
+
+#[test]
+fn a_deleted_secret_does_not_come_back_from_an_old_id() {
+    for backend in both_stand_ins() {
+        let (key, user) = (unique("deleted-everywhere"), StandInUser::new());
+        for old in before() {
+            answer_in(&old, &store(&key, "old"), &backend);
+        }
+        assert_eq!(renamed(&delete(&key), &backend, Interaction::Dialogs, &user), KeyringResult::Deleted);
+        assert_eq!(renamed(&get(&key), &backend, Interaction::Dialogs, &user), KeyringResult::NotFound);
+        assert_eq!(need_as(TEST_SERVICE, &before(), &key, &backend, &user), KeyringNeed::NotFound);
+    }
+}
+
+/// The vault key behind a fingerprint: it cannot be moved without the person, and it is not "not there" either.
+#[test]
+fn a_protected_entry_of_an_old_id_is_opened_where_it_is() {
+    for backend in both_stand_ins() {
+        let (key, user) = (unique("guarded"), enrolled_user());
+        let guarded = store_protected(&key, "vault-key", KeyringProtection::UserPresence);
+        assert_eq!(
+            answer_with(&before()[1], &guarded, &backend, Interaction::UserCheck, &user),
+            KeyringResult::Stored
+        );
+        assert_eq!(need_as(TEST_SERVICE, &before(), &key, &backend, &user), KeyringNeed::UserPresence);
+        assert_eq!(renamed(&get(&key), &backend, Interaction::Quiet, &user), KeyringResult::WouldPrompt, "never NotFound");
+        assert_eq!(renamed(&unlock(&key), &backend, Interaction::UserCheck, &user), retrieved("vault-key"));
+        assert_eq!(need_in(&before()[1], &key, &backend, &user), KeyringNeed::UserPresence, "its protection is what it was");
+    }
+}
+
+#[test]
+fn a_key_nobody_stored_is_not_there_and_a_shared_namespace_has_no_earlier_name() {
+    for backend in both_stand_ins() {
+        let (key, user) = (unique("nowhere"), StandInUser::new());
+        assert_eq!(renamed(&get(&key), &backend, Interaction::Dialogs, &user), KeyringResult::NotFound);
+        assert_eq!(renamed(&store(&key, "x"), &backend, Interaction::Dialogs, &user), KeyringResult::Stored);
+        assert_eq!(renamed(&get(&key), &backend, Interaction::Dialogs, &user), retrieved("x"));
+    }
+    assert!(super::earlier_services(&KeyringNamespace::create(AzString::from("io.azlin.shared"))).is_empty());
+}
+
+/// Two threads ask at the first start of the new version: each gets the secret, none is told that there is none.
+#[test]
+fn two_threads_that_ask_at_once_both_get_the_moved_secret() {
+    for _ in 0..50 {
+        let key = unique("raced");
+        answer_in(&before()[0], &store(&key, "device-key"), &Backend::Memory);
+        let asks: Vec<_> = (0..4)
+            .map(|_| {
+                let key = key.clone();
+                std::thread::spawn(move || renamed(&get(&key), &Backend::Memory, Interaction::Quiet, &StandInUser::new()))
+            })
+            .collect();
+        for ask in asks {
+            assert_eq!(ask.join().expect("no panic"), retrieved("device-key"));
+        }
+    }
+}
+
+/// A Secret Service whose one collection is locked: a read of an entry it holds opens it (the person types the password, or closes the
+/// dialog: `Denied`), a read of one it does not hold says so and leaves it locked, and the probe says `Unlock` for everything.
+struct LockedKeyring {
+    locked: std::cell::Cell<bool>,
+    person_opens_it: bool,
+    dialogs: std::cell::Cell<usize>,
+    held: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+}
+
+impl LockedKeyring {
+    fn holding(service: &str, secret: &str, person_opens_it: bool) -> Self {
+        Self {
+            locked: std::cell::Cell::new(true),
+            person_opens_it,
+            dialogs: std::cell::Cell::new(0),
+            held: std::cell::RefCell::new(std::collections::BTreeMap::from([(service.to_string(), secret.to_string())])),
+        }
+    }
+
+    /// Whether it is open, after the dialog when it was not.
+    fn open(&self) -> bool {
+        if self.locked.get() {
+            self.dialogs.set(self.dialogs.get() + 1);
+            self.locked.set(!self.person_opens_it);
+        }
+        !self.locked.get()
+    }
+
+    fn op(&self, service: &str, req: &KeyringRequest) -> KeyringResult {
+        match req {
+            KeyringRequest::Store { secret, .. } => {
+                if !self.open() {
+                    return KeyringResult::Unavailable;
+                }
+                self.held.borrow_mut().insert(service.to_string(), secret.as_str().to_string());
+                KeyringResult::Stored
+            }
+            KeyringRequest::Delete { .. } => {
+                self.held.borrow_mut().remove(service);
+                KeyringResult::Deleted
+            }
+            KeyringRequest::Get { .. } | KeyringRequest::Unlock { .. } => {
+                let held = self.held.borrow().get(service).cloned();
+                match held {
+                    Some(secret) if self.open() => retrieved(&secret),
+                    Some(_) => empty_lookup(Some(Ok(true))),
+                    None => empty_lookup(Some(Ok(false))),
+                }
+            }
+        }
+    }
+
+    fn need(&self, service: &str) -> KeyringNeed {
+        if self.locked.get() {
+            KeyringNeed::Unlock
+        } else if self.held.borrow().contains_key(service) {
+            KeyringNeed::Nothing
+        } else {
+            KeyringNeed::NotFound
+        }
+    }
+
+    fn read(&self, key: &str) -> KeyringResult {
+        super::own_read(
+            TEST_SERVICE,
+            &before(),
+            &get(key),
+            &super::Asked {
+                op: &|service, req| self.op(service, req),
+                need: &|service| self.need(service),
+                move_guarded: &|_| false,
+                remember: true,
+            },
+        )
+    }
+}
+
+/// After an automatic login the login keyring of a Linux desktop is locked. The app of the new version was told `NotFound`: the
+/// probe's `Unlock` was taken for "it is under the id of today".
+#[test]
+fn a_locked_keyring_gives_the_entry_of_every_old_id_and_asks_once() {
+    for old in before() {
+        let keyring = LockedKeyring::holding(&old, "device-key", true);
+        assert_eq!(keyring.read(&unique("locked")), retrieved("device-key"), "{old}");
+        assert_eq!(keyring.dialogs.get(), 1);
+        let held: Vec<(String, String)> = keyring.held.borrow().clone().into_iter().collect();
+        assert_eq!(held, [(TEST_SERVICE.to_string(), "device-key".to_string())], "moved");
+    }
+}
+
+/// The person closes the password dialog. The entry is there, under the id of today or an old one: the app is told that it was
+/// refused, writes nothing, and gets the secret at the next try.
+#[test]
+fn a_closed_password_dialog_is_a_refusal_and_never_not_found() {
+    for service in [TEST_SERVICE.to_string(), before()[0].clone(), before()[1].clone()] {
+        let key = unique("stays-locked");
+        let mut keyring = LockedKeyring::holding(&service, "device-key", false);
+        assert_eq!(keyring.read(&key), KeyringResult::Denied, "{service}");
+        assert_eq!(keyring.dialogs.get(), 1);
+        let held: Vec<(String, String)> = keyring.held.borrow().clone().into_iter().collect();
+        assert_eq!(held, [(service.clone(), "device-key".to_string())], "nothing is written or moved");
+        keyring.person_opens_it = true;
+        assert_eq!(keyring.read(&key), retrieved("device-key"), "{service}: not remembered as nowhere");
+    }
+}
+
+#[test]
+fn a_lookup_without_a_secret_asks_whether_the_item_is_there() {
+    assert_eq!(empty_lookup(Some(Ok(true))), KeyringResult::Denied);
+    assert_eq!(empty_lookup(Some(Ok(false))), KeyringResult::NotFound);
+    assert_eq!(empty_lookup(Some(Err(KeyringResult::Unavailable))), KeyringResult::Unavailable);
+    assert_eq!(empty_lookup(None), KeyringResult::NotFound, "an old libsecret cannot list: the answer it gave before");
+}
+
+#[test]
+fn a_locked_keyring_without_the_entry_opens_no_dialog() {
+    let keyring = LockedKeyring::holding("org.example.Other", "not ours", true);
+    assert_eq!(keyring.read(&unique("first-start")), KeyringResult::NotFound);
+    assert_eq!(keyring.dialogs.get(), 0);
+}
+
+/// The system does not hand an old entry over (the person says no in its dialog): it is there, and nothing is made in its place.
+#[test]
+fn an_old_entry_the_system_refuses_is_never_not_found() {
+    for refusal in [KeyringResult::WouldPrompt, KeyringResult::Unavailable, KeyringResult::Error] {
+        let old = before()[1].clone();
+        let answer = super::own_read(
+            TEST_SERVICE,
+            &before(),
+            &get(&unique("refused")),
+            &super::Asked {
+                op: &|service, req| match req {
+                    KeyringRequest::Get { .. } if service == old => refusal.clone(),
+                    KeyringRequest::Get { .. } => KeyringResult::NotFound,
+                    _ => panic!("nothing is written"),
+                },
+                need: &|_| KeyringNeed::Nothing,
+                move_guarded: &|_| panic!("it is not protected"),
+                remember: true,
+            },
+        );
+        assert_eq!(answer, refusal);
+    }
 }
