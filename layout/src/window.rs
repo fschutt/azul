@@ -25019,6 +25019,27 @@ impl LayoutWindow {
         self.cursor_rect_for(session_block, &cursor)
     }
 
+    /// The caret of `block` while it has no text, in its content box: one line high, as the
+    /// display list paints it.
+    fn empty_caret_rect(&self, block: TextBlock) -> Option<LogicalRect> {
+        let result = self.layout_results.get(&block.dom())?;
+        let styled_dom = &result.styled_dom;
+        let node = block.container();
+        let nodes = styled_dom.styled_nodes.as_container();
+        let state = &nodes.get(node)?.styled_node_state;
+        let font_size = solver3::getters::get_element_font_size(styled_dom, node, state);
+        let viewport = result.viewport.size;
+        let line_height = solver3::getters::get_used_line_height(
+            styled_dom,
+            node,
+            state,
+            font_size,
+            azul_css::props::basic::PhysicalSize::new(viewport.width, viewport.height),
+        )
+        .resolve(font_size, 0.0, 0.0, 0.0, 0);
+        Some(solver3::display_list::empty_editable_caret_rect(line_height))
+    }
+
     /// `get_focused_cursor_rect` for any caret: `cursor` in `block`'s inline
     /// layout, in layout coordinates (9b-ii-a-i-d-ii-c-ii).
     #[must_use]
@@ -25031,8 +25052,14 @@ impl LayoutWindow {
 
         let (inline_layout, origin) = self.block_inline_geometry(block)?;
 
-        // Get the cursor rect in node-relative coordinates
-        let mut cursor_rect = inline_layout.get_cursor_rect(&cursor)?;
+        // Get the cursor rect in node-relative coordinates. An editable without text has no
+        // cluster to stand at: the caret is where the display list paints it, so an input
+        // method's window opens at an empty field too.
+        let mut cursor_rect = match inline_layout.get_cursor_rect(&cursor) {
+            Some(rect) => rect,
+            None if inline_layout.items.is_empty() => self.empty_caret_rect(block)?,
+            None => return None,
+        };
 
         // Add layout position to cursor rect (both already in logical units)
         cursor_rect.origin.x += origin.x;
