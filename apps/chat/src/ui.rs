@@ -1304,10 +1304,9 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
 pub(crate) fn released(info: &CallbackInfo, wanted: &[azul::dom::VirtualKeyCode]) -> Option<(azul::dom::VirtualKeyCode, bool, bool)> {
     let before = info.get_previous_keyboard_state().into_option()?;
     let now = info.get_current_keyboard_state();
-    let held = |state: &azul::window::KeyboardState, key: azul::dom::VirtualKeyCode| state.pressed_virtual_keycodes.as_slice().contains(&key);
-    let key = wanted.iter().copied().find(|key| held(&before, *key))?;
+    let key = wanted.iter().copied().find(|key| before.pressed_virtual_keycodes.as_slice().contains(key))?;
     // Alt that goes up before the arrow ends the pair just as well
-    let ended = !held(&now, key) || (before.modifiers.alt && !now.modifiers.alt);
+    let ended = !now.pressed_virtual_keycodes.as_slice().contains(&key) || (before.modifiers.alt && !now.modifiers.alt);
     ended.then_some((key, before.modifiers.shift, before.modifiers.alt))
 }
 
