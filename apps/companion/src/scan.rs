@@ -7,9 +7,9 @@
 //! decoder works on, how many codes of one picture are read and how long a text may be. A text can be a pairing code, which is a secret: it
 //! is never logged.
 
-/// The longest side of the picture the decoder works on, px. The largest code AzReview draws has 57 modules: when it fills half of this
-/// side, a module is six pixels wide.
-pub const READ_SIDE: usize = 720;
+/// The longest side of the picture the decoder works on, px: the frame of 1280 x 720 the page asks for as it is. Half of that is too little:
+/// a code over two fifths of the width then has three pixels a module, and is not read.
+pub const READ_SIDE: usize = 1280;
 /// A frame with a side longer than this is no picture of a phone's preview.
 pub const FRAME_SIDE_MAX: usize = 8192;
 /// The smallest code has 21 modules, and a module needs a pixel.

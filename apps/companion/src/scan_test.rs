@@ -51,7 +51,7 @@ fn the_code_azreview_shows_is_read_upright_turned_and_at_an_angle() {
     let modules = QrCode::encode(text.as_bytes()).unwrap().size() as f32;
     let (width, height) = (720.0_f32, 1280.0_f32);
     // a module is `scale` pixels, the middle of the code is the middle of the frame, turned by `angle` and pushed over by `shear`
-    for (scale, angle, shear) in [(8.0_f32, 0.0_f32, 0.0_f32), (6.0, 0.0, 0.0), (8.0, 90.0, 0.0), (8.0, 180.0, 0.0), (7.0, 20.0, 0.0), (7.0, -33.0, 0.0), (8.0, 5.0, 0.15)] {
+    for (scale, angle, shear) in [(8.0_f32, 0.0_f32, 0.0_f32), (6.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.3, 11.0, 0.0), (8.0, 90.0, 0.0), (8.0, 180.0, 0.0), (7.0, 20.0, 0.0), (7.0, -33.0, 0.0), (8.0, 5.0, 0.15)] {
         let (sin, cos) = angle.to_radians().sin_cos();
         let bytes = frame(&text, width as usize, height as usize, |x, y| {
             let (dx, dy) = (x - width / 2.0, y - height / 2.0);
@@ -94,15 +94,16 @@ fn every_order_of_the_bytes_gives_the_same_picture_of_a_grey_frame_and_the_right
 #[test]
 fn a_large_frame_is_made_smaller_and_a_wrong_one_is_none() {
     let size = |w: usize, h: usize| Luma::of(&vec![200; w * h], w, h, Order::Grey).map(|l| l.size());
-    assert_eq!(size(720, 480), Some((720, 480)));
-    assert_eq!(size(1280, 720), Some((640, 360)));
-    assert_eq!(size(1441, 100), Some((480, 33)), "the rest that fills no square is left out");
+    assert_eq!(size(1280, 720), Some((1280, 720)));
+    assert_eq!(size(1920, 1080), Some((960, 540)));
+    assert_eq!(size(2561, 100), Some((853, 33)), "the rest that fills no square is left out");
     assert_eq!(size(FRAME_SIDE_MIN - 1, 100), None);
     assert_eq!(size(FRAME_SIDE_MAX, 21), None, "nothing is left of its height");
     assert_eq!(Luma::of(&[0; 100], FRAME_SIDE_MAX + 1, 100, Order::Grey).map(|l| l.size()), None);
     assert_eq!(Luma::of(&[0; 100], usize::MAX, usize::MAX, Order::Rgba).map(|l| l.size()), None);
     assert_eq!(Luma::of(&vec![0; 100 * 100 * 4 - 1], 100, 100, Order::Rgba).map(|l| l.size()), None, "a byte is missing");
     let mean = Luma::of(&[0, 255].repeat(1440 / 2 * 1440), 1440, 1440, Order::Grey).unwrap();
+    assert_eq!(mean.size(), (720, 720));
     assert!((0..720).all(|x| mean.at(x, 7) == 127), "stripes of a screen become a grey");
 }
 
