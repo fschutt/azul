@@ -82,7 +82,7 @@ fn drupal_7_with_its_code_in_other_endings() {
     assert_eq!(outcome.detection.php_files.len(), 6, "{:?}", outcome.detection.php_files);
     assert!(is_denied(&meta, "/includes/bootstrap.inc") && is_denied(&meta, "/sites/default/settings.php"));
     assert!(is_denied(&meta, "/install.php"), "a site with settings has its installer closed");
-    assert_eq!(meta.routes.preview_only, ["/update.php", "/authorize.php"]);
+    assert_eq!(meta.routes.preview_only, ["/update.php", "/update.php/*", "/authorize.php"]);
     assert_eq!(meta.routes.statics.iter().map(|route| route.prefix.as_str()).collect::<Vec<_>>(), ["/misc/"], "a folder with .inc files is no static folder");
     let settings = built(&outcome, "sites/default/settings.php");
     assert!(settings.contains("?>\n<?php\n// Added by azproxy package") && settings.contains("$conf['file_private_path'] = '/data/private';"), "{settings}");
@@ -106,7 +106,7 @@ fn drupal_11_as_a_composer_project_and_as_an_archive() {
         ],
     );
     assert_eq!(place_of(&outcome), ("Drupal 11.5.1".into(), "", "web"));
-    assert_eq!(meta.routes.preview_only, ["/update.php", "/core/authorize.php", "/core/rebuild.php", "/core/install.php"], "a site without settings can be installed by its owner");
+    assert_eq!(meta.routes.preview_only, ["/update.php", "/update.php/*", "/core/authorize.php", "/core/rebuild.php", "/core/install.php"], "a site without settings can be installed by its owner");
     let settings = built(&outcome, "web/sites/default/settings.php");
     assert!(settings.contains("'password' => getenv('DB_PASSWORD')") && settings.contains("$settings['hash_salt'] = getenv('APP_SECRET');") && settings.contains("'/data/private/php'"), "{settings}");
     let router = built(&outcome, "web/azrun-router.php");
@@ -212,7 +212,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
 
 #[test]
 fn a_rule_of_the_owner_in_the_stock_htaccess_is_still_refused() {
-    let repo = fixture("pkg-joomla-own", &[("index.php", "<?php\n"), ("administrator/index.php", "<?php\n"), ("libraries/src/Version.php", "<?php\n"), (".htaccess", "RewriteEngine On\nRewriteCond %{QUERY_STRING} ^id=7$\nRewriteRule ^old$ /new [R=301,L]\n")]);
+    let repo = fixture("pkg-joomla-own", &[("index.php", "<?php\n"), ("configuration.php", "<?php\nclass JConfig {}\n"), ("administrator/index.php", "<?php\n"), ("libraries/src/Version.php", "<?php\n"), (".htaccess", "RewriteEngine On\nRewriteCond %{QUERY_STRING} ^id=7$\nRewriteRule ^old$ /new [R=301,L]\n")]);
     let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-htaccess"]);

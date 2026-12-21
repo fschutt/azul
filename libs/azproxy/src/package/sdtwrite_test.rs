@@ -33,11 +33,12 @@ fn a_raw_php_site_with_translated_rules_is_a_valid_sdt_toml() {
     let mut rules = Rules::default();
     rules.read(".htaccess", "/", "ExpiresByType text/css \"access plus 1 year\"\nHeader set X-Frame-Options \"DENY\"\nRedirect 301 /old.php /new.php\nErrorDocument 404 /404.php\n");
     rules.read("php/.htaccess", "/php/", "Require local\n");
+    rules.finish();
     let found = detection(Framework::RawPhp, "", 3);
     let spec = Spec { name: "maps4print-old", host: "m4p-old.example.test", detection: &found, rules: &rules, statics: vec!["css".into(), "img".into()], health: "/index.php".into(), allow: Vec::new(), set_up: false };
     let text = sdt_toml(&spec);
     parses(&text);
-    assert!(text.contains("command = [\"php\", \"-c\", \"/app/azrun.ini\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\"]"), "{text}");
+    assert!(text.contains("command = [\"php\", \"-c\", \"/app/azrun.ini\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\", \"/app/azrun-router.php\"]"), "{text}");
     assert!(text.contains("\"/php/*\""));
     assert!(text.contains("\"/vendor/*\""));
     assert!(text.contains("ttl = \"365d\""));

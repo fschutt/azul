@@ -724,3 +724,6 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "router_test.rs"]
+mod router_tests;
