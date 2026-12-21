@@ -228,6 +228,8 @@ impl Facts {
             }
             match &token.tok {
                 Tok::Op("(") => calls.push((shape.pair[at].unwrap_or(tokens.len()), ident(tokens, before(at, 1)).is_some_and(|name| TAKE_NAMES.iter().any(|known| name.eq_ignore_ascii_case(known))))),
+                // `[$this, 'split']` is a method.
+                Tok::Op("[") => calls.push((shape.pair[at].unwrap_or(tokens.len()), false)),
                 Tok::Ident(name) => self.add_word(tokens, &shape, at, name, &guarded),
                 Tok::Var(name) if LONG_ARRAYS.iter().any(|(old, _)| old == name) => {
                     self.long_arrays.insert(name.clone());

@@ -169,7 +169,7 @@ fn lenient_calls_are_for_what_is_not_surely_a_list() {
 #[test]
 fn what_the_files_of_a_site_say() {
     let mut facts = Facts::default();
-    facts.add(b"<?php if (!function_exists('split')) { function split($a) {} } function ereg() {} \\mysql_query('x'); $o->each(); A\\each(); array_map('mysql_escape_string', $x); $g = 'spliti'; $g(1); $h = 'each'; $f = array('split' => 1); $HTTP_GET_VARS; mysqli_query($l, 'x');");
+    facts.add(b"<?php if (!function_exists('split')) { function split($a) {} } function ereg() {} \\mysql_query('x'); $o->each(); A\\each(); array_map('mysql_escape_string', $x); $g = 'spliti'; $g(1); array_map([$this, 'split'], $x); usort($x, array($o, 'eregi')); $h = 'each'; $f = array('split' => 1); $HTTP_GET_VARS; mysqli_query($l, 'x');");
     assert_eq!(facts.own_shims.iter().map(String::as_str).collect::<Vec<_>>(), ["ereg"], "split looks first");
     assert_eq!(facts.shims.iter().map(String::as_str).collect::<Vec<_>>(), ["mysql_escape_string", "mysql_query", "spliti"]);
     assert!(facts.long_arrays.contains("HTTP_GET_VARS") && facts.mysqli);
