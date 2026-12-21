@@ -61,6 +61,21 @@ const MAX_SCROLL_EVENTS_PER_TICK: usize = 100;
 /// Used both in wheel impulse conversion and friction decay so the two stay coupled.
 const ASSUMED_FPS: f32 = 60.0;
 
+/// The most one wheel event moves a view, px (a notch is some 20 to 120, a fast flick of a high-resolution wheel a few hundred).
+///
+/// A broken driver or a hostile event can say anything, infinity included; what it says is held at this
+/// ([`wheel_step`]), so the glide it starts has a length and an end.
+const MAX_WHEEL_STEP_PX: f32 = 10_000.0;
+
+/// One axis of a wheel event in px: a number that is none is no movement, one past [`MAX_WHEEL_STEP_PX`] is held at it.
+fn wheel_step(delta: f32) -> f32 {
+    if delta.is_nan() {
+        0.0
+    } else {
+        delta.clamp(-MAX_WHEEL_STEP_PX, MAX_WHEEL_STEP_PX)
+    }
+}
+
 /// Ticks without a delta after which a finger's raw accumulator is dropped
 /// (≈ 200 ms at the 16 ms tick; X11 synthesises its gesture end after
 /// 100 ms).
@@ -617,6 +632,10 @@ pub extern "C" fn scroll_physics_timer_callback(
                 // precision-touchpad fallback, X11 smooth scrolling) and
                 // test drivers keep the velocity model: their deltas are
                 // fine-grained and the momentum tail is correct for them.
+                let step = LogicalPosition {
+                    x: wheel_step(input.delta.x),
+                    y: wheel_step(input.delta.y),
+                };
                 let mut wheel_glided = false;
                 if matches!(
                     input.device,
@@ -638,9 +657,9 @@ pub extern "C" fn scroll_physics_timer_callback(
                         // (chaining to the parent scroller happens at
                         // hit-test time in the ScrollManager, per click).
                         let target = LogicalPosition {
-                            x: (base.x + input.delta.x * wheel_multiplier)
+                            x: (base.x + step.x * wheel_multiplier)
                                 .clamp(0.0, info.max_scroll_x.max(0.0)),
-                            y: (base.y + input.delta.y * wheel_multiplier)
+                            y: (base.y + step.y * wheel_multiplier)
                                 .clamp(0.0, info.max_scroll_y.max(0.0)),
                         };
                         physics.animate_targets.insert(key, (target, input.device));
@@ -661,8 +680,8 @@ pub extern "C" fn scroll_physics_timer_callback(
                         .or_insert_with(NodeScrollPhysics::default);
 
                     // Add impulse (delta is in pixels, convert to pixels/second)
-                    node_physics.velocity.x += input.delta.x * wheel_multiplier * ASSUMED_FPS;
-                    node_physics.velocity.y += input.delta.y * wheel_multiplier * ASSUMED_FPS;
+                    node_physics.velocity.x += step.x * wheel_multiplier * ASSUMED_FPS;
+                    node_physics.velocity.y += step.y * wheel_multiplier * ASSUMED_FPS;
 
                     // Clamp to max velocity
                     node_physics.velocity.x =
@@ -3166,6 +3185,31 @@ mod autotest_generated {
             );
             assert_eq!(device, ScrollInputDevice::MouseWheel);
         });
+    }
+
+    /// A wheel event that says a number no wheel turns by moves the view by the most one event may, and one that says none
+    /// moves nothing: the target is a place of the box, never NaN.
+    #[test]
+    fn one_wheel_event_moves_a_view_by_a_bounded_step() {
+        for (delta, wanted) in [
+            (f32::INFINITY, MAX_WHEEL_STEP_PX),
+            (f32::MAX, MAX_WHEEL_STEP_PX),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::NAN, 0.0),
+            (120.0, 120.0),
+        ] {
+            let (mut data, queue) = state_with(ScrollPhysics::default());
+            queue.push(input_dev(3, (0.0, delta), ScrollInputSource::WheelDiscrete, ScrollInputDevice::MouseWheel));
+            with_env(
+                |w| register_node(w, 3, (100.0, 100.0), (100.0, 1_000_000.0)),
+                |env| {
+                    let _ = env.tick(&data);
+                },
+            );
+            with_state(&mut data, |st| {
+                assert_eq!(st.animate_targets[&key(3)].0.y, wanted, "a wheel delta of {delta}");
+            });
+        }
     }
 
     #[test]
