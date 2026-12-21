@@ -14,7 +14,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_groups_ui::PICKED,
-    ws_look::{self, ago_seconds, button, card, code_block, controls, dot, frame_page, grey_dot, heading, idle_button, muted, plain, pressable},
+    ws_look::{self, ago_seconds, button, card, code_block, controls, dot, frame_page, grey_dot, heading, muted, plain, pressable},
     ws_runs::RunsAct,
     Manager,
 };
@@ -78,19 +78,14 @@ fn step_row(app: &RefAny, step: &RunStep, index: usize, picked: bool) -> Dom {
 }
 
 /// The head of the open run: what it is, how it stands, and Stop while it goes.
-fn run_head(ws: &Ws, app: &RefAny, run: &Run) -> Dom {
+fn run_head(app: &RefAny, run: &Run) -> Dom {
     let line = t_args(
         "azworkspace-runs-line",
         &[("state", Arg::from(word(run.state))), ("time", Arg::from(clock(run.seconds))), ("code", Arg::from(run.code.as_str()))],
     );
     let mut cells = vec![pieces::column("gap: 2px; flex-grow: 1; min-width: 0px;", vec![heading(&run.title), muted(&line).with_id("workspace-run-line")])];
     if run.state.is_going() {
-        let stop = act(RunsAct::Stop(run.code.clone()));
-        cells.push(if ws.workspace.may_manage_secrets(&ws.actor()).is_ok() {
-            button(app, "azworkspace-runs-stop", "workspace-run-stop", stop)
-        } else {
-            idle_button(app, "azworkspace-runs-stop", "workspace-run-stop", stop, "azworkspace-runners-not-allowed")
-        });
+        cells.push(button(app, "azworkspace-runs-stop", "workspace-run-stop", act(RunsAct::Stop(run.code.clone()))));
     }
     pieces::flex_row("gap: 12px; align-items: center; min-width: 0px;", cells)
 }
@@ -120,7 +115,7 @@ fn run_detail(ws: &Ws, app: &RefAny, run: &Run) -> Dom {
     let shown = seen.job.and_then(|i| run.jobs.get(i));
     // a command is a run of one job of the same name: its row would say the head once more
     let alone = run.jobs.len() == 1 && run.jobs[0].name == run.title;
-    let mut children = vec![run_head(ws, app, run)];
+    let mut children = vec![run_head(app, run)];
     if !alone {
         children.push(pieces::column("gap: 6px; min-width: 0px;", jobs).with_id("workspace-run-jobs"));
     }

@@ -3880,3 +3880,4 @@ azworkspace-runs-looking = Läufe werden gelesen …
 azworkspace-runs-empty = Noch keine Läufe.
 azworkspace-runs-log-empty = Keine Ausgabe.
 azworkspace-runs-failed = Die Läufe können nicht gelesen werden: { $why }
+azworkspace-runs-stop-failed = Der Lauf wurde nicht gestoppt: { $why }

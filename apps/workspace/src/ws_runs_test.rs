@@ -50,16 +50,17 @@ fn a_run_a_job_and_a_step_open_by_a_press_and_a_look_keeps_them() {
 }
 
 #[test]
-fn stop_ends_the_run_and_says_so_and_a_member_may_not() {
+fn stop_ends_the_run_and_says_so_or_why_not() {
     let (mut ws, fake) = window();
     go(&mut ws, RunsAct::Stop("84a-he6g-uqu".to_string()));
     assert_eq!(fake.calls(), ["stop 84a-he6g-uqu"]);
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-runs-stopped"));
     assert!(ws.runs_ui.seen.runs.iter().all(|r| !r.state.is_going()));
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
-    go(&mut ws, RunsAct::Stop("84a-he6g-uqu".to_string()));
-    assert_eq!(fake.calls().len(), 1);
-    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-runners-not-allowed"));
+    // the runs are this computer's: a workspace with nobody in it stops one too
+    ws.workspace.people.clear();
+    go(&mut ws, RunsAct::Stop("no-such-run".to_string()));
+    assert_eq!(fake.calls().len(), 2);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-runs-stop-failed"));
 }
 
 #[test]

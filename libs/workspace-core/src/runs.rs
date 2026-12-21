@@ -137,6 +137,15 @@ impl RunsError {
             RunsError::Failed(why) => Words::new("azworkspace-runs-failed").arg("why", why),
         }
     }
+
+    /// The words for a run that could not be stopped.
+    #[must_use]
+    pub fn stop_words(&self) -> Words {
+        match self {
+            RunsError::NotBuilt(_) => self.words(),
+            RunsError::Failed(why) => Words::new("azworkspace-runs-stop-failed").arg("why", why),
+        }
+    }
 }
 
 /// What the window asks of the runs. Every call may read the disk or wait: a worker makes it.

@@ -131,7 +131,7 @@ fn look(backend: &dyn RunsBackend, picked: &Picked) -> Result<Seen, Words> {
 pub(crate) fn run(job: Job) -> Answer {
     let backend = job.backend.as_ref();
     let stopped = job.stop.map(|code| {
-        let result = backend.stop(&code).map_err(|e| e.words());
+        let result = backend.stop(&code).map_err(|e| e.stop_words());
         (code, result)
     });
     let seen = look(backend, &job.picked);
@@ -171,12 +171,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: RunsAct, out: &mut Vec<Effect>) {
             ws.runs_ui.picked = Picked::default();
             return;
         }
+        // the person at this computer started the run: no role in the workspace is asked for, as `azci cancel` asks for none
         RunsAct::Stop(code) => {
-            // the runs are the work of the runners: who may change them may stop one
-            match ws.workspace.may_manage_secrets(&ws.actor()) {
-                Ok(()) => start(ws, Some(code), out),
-                Err(_) => ws.notice = Some(Words::new("azworkspace-runners-not-allowed")),
-            }
+            start(ws, Some(code), out);
             return;
         }
     }

@@ -115,3 +115,26 @@ fn a_log_that_was_removed_says_why() {
     let why = log(&store, &job.code.to_string(), 10).unwrap_err();
     assert!(why.contains("older than 30 days"), "{why}");
 }
+
+#[test]
+fn a_job_on_another_machine_whose_follower_ended_is_looked_at_and_nothing_is_started_for_it() {
+    let store = store("follower");
+    let job = store.create(&Spec { command: "cargo test".to_string(), ..Spec::default() }).expect("a job");
+    job.write_state(&State { started_ms: 1_000, ..State::new(Status::Running) }).expect("its state");
+    fs::write(job.log_path(), "so far\n").expect("its log");
+    remote::write(&job, &remote::Record { node: "build-1".to_string(), job: Some("k7m-q2xw-9bn".to_string()), ..remote::Record::default() }).expect("the record");
+    // the last word of the follower is long ago
+    fs::write(job.dir.join("alive"), "1000").expect("its last beat");
+
+    let code = job.code.to_string();
+    let row = runs(&store, 5).remove(0);
+    assert_eq!((row.standing, row.jobs[0].node.as_str()), (Standing::Lost, "build-1"));
+    assert_eq!(log(&store, &code, 100).unwrap(), "so far\n");
+    let why = stop(&store, &code).unwrap_err();
+    assert!(why.contains("azci cancel"), "{why}");
+    assert!(steps(&store, &code).is_empty());
+
+    assert_eq!(fs::read_to_string(job.dir.join("alive")).unwrap(), "1000", "nobody said that it goes on");
+    assert!(!job.dir.join("remote.err").exists(), "no program was started");
+    assert_eq!(runs(&store, 5)[0].standing, Standing::Lost, "and it was not ended here either");
+}

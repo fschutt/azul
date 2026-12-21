@@ -7,6 +7,10 @@
 //!
 //! Everything here is read from files that a job may have shaped, so every read has a cap and every text is plain. The values of
 //! secrets are not in a log: they are replaced while it is written ([`crate::secrets::mask`]).
+//!
+//! Nothing here starts a program. A command of azci that names a job starts the follower of a job on another machine again when it
+//! ended ([`crate::remote::revive`]), and it starts itself for that. Here "itself" would be the program with the window, so a job is
+//! only looked at ([`Store::look`]).
 
 use std::{
     collections::HashSet,
@@ -319,6 +323,10 @@ pub fn steps(store: &Store, code: &str) -> Vec<StepRow> {
         .collect()
 }
 
+fn job_of(store: &Store, code: Code) -> Result<Job, String> {
+    store.look(code).ok_or_else(|| format!("there is no job {code}"))
+}
+
 /// The end of the log of `code`, at most `most` bytes, as plain text. A log that left this computer for the storage location
 /// comes back first. Blocking.
 ///
@@ -326,7 +334,7 @@ pub fn steps(store: &Store, code: &str) -> Vec<StepRow> {
 ///
 /// There is no such job, or its log is gone, and why.
 pub fn log(store: &Store, code: &str, most: u64) -> Result<String, String> {
-    let job = store.job(Code::read(code)?)?;
+    let job = job_of(store, Code::read(code)?)?;
     log_keep::bring_back(store, &job)?;
     Ok(plain(&job.log_end(most.min(MOST_LOG_BYTES))))
 }
@@ -344,7 +352,12 @@ pub fn stop(store: &Store, code: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    runner::cancel(&store.job(code)?).map(drop)
+    let job = job_of(store, code)?;
+    if job.state().status == Status::Lost && remote::node_of(&job).is_some() {
+        // the machine may still work on it, and nobody is left here to tell it: an end written here would be a lie
+        return Err(format!("nothing follows this job any more. In a terminal, azci cancel {code} reaches the machine again"));
+    }
+    runner::cancel(&job).map(drop)
 }
 
 #[cfg(test)]
