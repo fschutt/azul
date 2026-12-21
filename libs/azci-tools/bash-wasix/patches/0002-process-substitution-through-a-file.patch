@@ -31,7 +31,7 @@
  /* Wait for all of the shell's children to exit.  Called by the `wait'
 --- a/subst.c
 +++ b/subst.c
-@@ -5855,8 +5855,56 @@
+@@ -5855,8 +5855,105 @@
  
    dev_fd_list[fd] = 1;		/* marker; updated later */
    nfds++;
@@ -62,6 +62,55 @@
 +  f->owner = getpid ();
 +  f->next = ps_files;
 +  ps_files = f;
++}
++
++/* The script ends with 2: without the file it would go on with nothing. */
++static void
++ps_give_up ()
++{
++  last_command_exit_value = EX_USAGE;
++  exp_jump_to_top_level (FORCE_EOF);
++}
++
++/* The output of the command goes into the file.  The files of the guest are
++   memory of the machine, so an output without end has to stop somewhere. */
++#define PS_LARGEST (256 * 1024 * 1024)
++
++static void
++ps_copy (
++     int from,
++     int to
++)
++{
++  char *buffer;
++  ssize_t n;
++  size_t total;
++
++  buffer = (char *)xmalloc (65536);
++  total = 0;
++  while ((n = zread (from, buffer, 65536)) > 0)
++    {
++      total += n;
++      if (total > PS_LARGEST)
++	{
++	  report_error (_("the output of <(...) is larger than 256 MiB: use a pipeline"));
++	  break;
++	}
++      if (zwrite (to, buffer, n) != n)
++	{
++	  sys_error ("%s", _("cannot write the output of <(...)"));
++	  total = PS_LARGEST + 1;
++	  break;
++	}
++    }
++  free (buffer);
++  if (n < 0)
++    sys_error ("%s", _("cannot read the output of <(...)"));
++  if (n < 0 || total > PS_LARGEST)
++    {
++      close (from);
++      ps_give_up ();
++    }
  }
  
 +static void
@@ -88,7 +137,7 @@
  int
  fifos_pending ()
  {
-@@ -5877,6 +5925,9 @@
+@@ -5877,6 +5974,9 @@
    if (dev_fd_list[fd])
      {
        close (fd);
@@ -98,51 +147,48 @@
        dev_fd_list[fd] = 0;
        nfds--;
      }
-@@ -6061,18 +6112,43 @@
+@@ -6060,17 +6160,40 @@
+ #endif /* HAVE_DEV_FD */
  #if defined (JOB_CONTROL)
    pid_t old_pipeline_pgrp;
- #endif
++#endif
 +#if defined (__wasm__)
 +  extern void wait_for_procsub PARAMS((pid_t));
 +  char *filename;
-+#endif
++  int file;
+ #endif
  
    if (!string || !*string || wordexp_only)
      return ((char *)NULL);
-+
+ 
 +#if defined (__wasm__)
 +  /* The guest has no /dev/fd.  The command of <(...) runs to its end and its
 +     output is a file.  The command of >(...) would have to run beside the one
 +     that writes: the script ends here, because going on without it lets a
 +     script pass that did not do its work. */
 +  filename = (char *)NULL;
-+  fildes[0] = fildes[1] = -1;
++  file = -1;
 +  if (open_for_read_in_child)
 +    report_error (_("process substitution >(...) is not supported here: use a pipeline or a file"));
-+  else if ((fildes[1] = sh_mktmpfd ("bash-ps", MT_USERANDOM|MT_USETMPDIR, &filename)) < 0 ||
-+	   (fildes[0] = open (filename, O_RDONLY)) < 0)
++  else if ((file = sh_mktmpfd ("bash-ps", MT_USERANDOM|MT_USETMPDIR, &filename)) < 0)
 +    sys_error ("%s", _("cannot make a file for process substitution"));
-+  if (fildes[0] < 0)
-+    {
-+      last_command_exit_value = EX_USAGE;
-+      exp_jump_to_top_level (FORCE_EOF);
-+    }
++  if (file < 0)
++    ps_give_up ();
 +#endif
- 
++
  #if !defined (HAVE_DEV_FD)
    pathname = make_named_pipe ();
  #else /* HAVE_DEV_FD */
-+#if !defined (__wasm__)
    if (pipe (fildes) < 0)
      {
        sys_error ("%s", _("cannot make pipe for process substitution"));
++#if defined (__wasm__)
++      ps_give_up ();
++#endif
        return ((char *)NULL);
      }
-+#endif
    /* If OPEN_FOR_READ_IN_CHILD == 1, we want to use the write end of
-      the pipe in the parent, otherwise the read end. */
-   parent_pipe_fd = fildes[open_for_read_in_child];
-@@ -6082,6 +6158,11 @@
+@@ -6082,6 +6205,11 @@
    parent_pipe_fd = move_to_high_fd (parent_pipe_fd, 1, 64);
  
    pathname = make_dev_fd_filename (parent_pipe_fd);
@@ -154,7 +200,7 @@
  #endif /* HAVE_DEV_FD */
  
    if (pathname == 0)
-@@ -6168,7 +6249,10 @@
+@@ -6168,7 +6296,10 @@
        procsub_add (last_procsub_child);
  #endif
  
@@ -166,11 +212,13 @@
        dev_fd_list[parent_pipe_fd] = pid;
  #else
        fifo_list[nfifo-1].proc = pid;
-@@ -6183,6 +6267,9 @@
+@@ -6183,6 +6314,11 @@
  #if defined (HAVE_DEV_FD)
        close (child_pipe_fd);
  #endif /* HAVE_DEV_FD */
 +#if defined (__wasm__)
++      ps_copy (parent_pipe_fd, file);
++      close (file);
 +      wait_for_procsub (pid);
 +#endif
  

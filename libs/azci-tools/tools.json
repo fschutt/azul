@@ -268,9 +268,21 @@
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0002-process-substitution-through-a-file.patch",
-          "sha384": "268b5f8257196b1e541c3e982d878e49fbeb41596c3747e8f9f6e632749b1819e92d3153976427b7b102bd2e03c14355",
+          "sha384": "a51a51296af39a416fd5a822ff9f4660073eb4a4a6b1da5606db551d923ed641668965d2ab78ad8a070be90989be4c5d",
           "upstream": null,
-          "why": "The guest has no /dev/fd, so <(cmd) named a file that is not there, and a script without set -e went on and ended with 0. The patch runs cmd to its end and hands over its output as a file in TMPDIR. >(cmd) cannot work that way: the shell refuses the line when it reads it and ends with 2."
+          "why": "The guest has no /dev/fd, so <(cmd) named a file that is not there, and a script without set -e went on and ended with 0. The patch runs cmd to its end and hands over its output as a file in TMPDIR, up to 256 MiB. >(cmd) cannot work that way: the shell refuses the line when it reads it and ends with 2."
+        },
+        {
+          "file": "libs/azci-tools/bash-wasix/patches/0003-background-commands-without-job-control.patch",
+          "sha384": "fee487cc25efa67b7daafa750fea71904dc7bf1fa2c3871e3375f6980fa7d6c618d6f192c9ba821d08287c70a755a575",
+          "upstream": null,
+          "why": "Three things let a script pass or hang. jobs, disown, wait -n and %1 were not there, so a loop over $(jobs -p) checked nothing. set -m was an error that took -e with it (set -em). And the shell asked for any ended child after each command; the engine blocks on that question, so a command after `server &` never ended and `for ... do cmd & done` ran one after the other. The patch keeps a list of the background commands and asks for each child by its pid."
+        },
+        {
+          "file": "libs/azci-tools/bash-wasix/patches/0004-a-descriptor-the-engine-keeps-ends-the-script.patch",
+          "sha384": "7fd585ae1fbb8985d49bc9873e1e1699e88cec9f45bfdf6a6a29a01426cc8c8b429b13dcd7d0022cd5d7ba0ef367808a",
+          "upstream": null,
+          "why": "The engine refuses dup2 onto the descriptors 3 to 5 (fschutt/wasmer#13). `exec 3< file` was an error the script went on after, and the loop that reads from 3 was skipped. The script ends with 2 instead."
         }
       ],
       "build": [
