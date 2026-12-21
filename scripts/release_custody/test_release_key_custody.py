@@ -730,14 +730,14 @@ class WithKey(unittest.TestCase):
         for a, b in ((first, other[0]), (first, other[1]), other):
             self.assertEqual(joined(a, b), self.secret)
 
-    def test_the_test_after_a_split_takes_no_older_set(self):
+    def test_the_reading_back_takes_no_older_set(self):
         self.store()
         _, old = made("old", self.key_id, self.secret)
         screen = self.start("split")
         screen.wait("Enter to read the key").type("\r")
         self.write_down(screen, 1)
-        self.type_lines(screen, old[0].lines()[:3])  # the key id fills the first lines, the set id is in line 3
-        screen.wait("Line 3 is not right").wait("It has to be").type("\r")
+        self.type_lines(screen, old[0].lines()[:2])  # line 1 is version, number and key id, the set id starts in line 2
+        screen.wait("Line 2 is not right").wait("It has to be").type("\r")
         screen.type("\x03")
         self.assertEqual(screen.end()[0], 130)
 
