@@ -163,8 +163,8 @@ const SYSTEM_UI_FAMILY: StyleFontFamilyVec =
 const LIST_OFFSET_Y: isize = 28;
 /// Minimum width of the field and the list.
 pub(crate) const MIN_WIDTH: isize = 160;
-const RADIUS: isize = 4;
-const ARROW_FONT_SIZE_PX: isize = 18;
+const RADIUS: isize = crate::widgets::themes::control_size::NORMAL.radius;
+const ARROW_FONT_SIZE_PX: isize = crate::widgets::themes::control_size::NORMAL.icon;
 
 // ---- colours ----
 static WHITE: ColorU = ColorU {
@@ -446,21 +446,8 @@ pub(crate) static COMBOBOX_OPTION_BASE: &[CssPropertyWithConditions] = &[
 ];
 
 /// The clickable, focusable, editable input field (text + arrow): flat's
-/// skin of it, after [`COMBOBOX_FIELD_BASE`].
+/// skin of it, after [`COMBOBOX_FIELD_BASE`]; its size is the theme's (`control_size::NORMAL`).
 pub(crate) static COMBOBOX_INPUT_STYLE: &[CssPropertyWithConditions] = &[
-    // padding: 3px 4px
-    CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        3,
-    ))),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(3),
-    )),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-        LayoutPaddingLeft::const_px(4),
-    )),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-        LayoutPaddingRight::const_px(4),
-    )),
     // border: 1px solid #acacac
     CssPropertyWithConditions::simple(CssProperty::const_border_top_width(
         LayoutBorderTopWidth::const_px(1),

@@ -194,7 +194,7 @@ static NEUTRAL_BG_ITEMS: &[StyleBackgroundContent] =
 const NEUTRAL_BG: StyleBackgroundContentVec =
     StyleBackgroundContentVec::from_const_slice(NEUTRAL_BG_ITEMS);
 
-const PAGE_RADIUS: isize = 6;
+const PAGE_RADIUS: isize = crate::widgets::themes::control_size::NORMAL.radius;
 
 /// Row container: a horizontal flex row that hugs its content.
 ///
@@ -260,24 +260,11 @@ fn build_button_style(
     };
 
     let mut v: Vec<CssPropertyWithConditions> = PAGINATION_BUTTON_BASE.to_vec();
+    // A control as tall as a button and at least as wide as tall.
+    v.extend(crate::widgets::themes::control_size::NORMAL.floor());
+    v.push(crate::widgets::themes::control_size::NORMAL.square_floor());
+    v.extend(crate::widgets::themes::control_size::SMALL.button_padding());
     v.extend([
-        // 36px for the whole button (the base's border-box).
-        CssPropertyWithConditions::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(
-            36,
-        ))),
-        // padding: 6px 12px
-        CssPropertyWithConditions::simple(CssProperty::const_padding_top(
-            LayoutPaddingTop::const_px(6),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-            LayoutPaddingBottom::const_px(6),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-            LayoutPaddingLeft::const_px(12),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-            LayoutPaddingRight::const_px(12),
-        )),
         // top/bottom/right borders (the left border is added only for the first
         // button, so adjacent buttons share a single 1px separator)
         CssPropertyWithConditions::simple(CssProperty::const_border_top_width(
@@ -320,7 +307,7 @@ fn build_button_style(
             },
         )),
         CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-            13,
+            crate::widgets::themes::control_size::NORMAL.font,
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
         CssPropertyWithConditions::simple(CssProperty::const_background_content(bg)),

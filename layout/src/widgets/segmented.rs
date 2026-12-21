@@ -170,7 +170,7 @@ static SEG_UNSELECTED_BG_ITEMS: &[StyleBackgroundContent] =
 const SEG_UNSELECTED_BG: StyleBackgroundContentVec =
     StyleBackgroundContentVec::from_const_slice(SEG_UNSELECTED_BG_ITEMS);
 
-const SEG_RADIUS: isize = 6;
+const SEG_RADIUS: isize = crate::widgets::themes::control_size::NORMAL.radius;
 
 /// Row container: a horizontal flex row that hugs its content.
 ///
@@ -227,20 +227,10 @@ fn build_segment_style(
     };
 
     let mut v: Vec<CssPropertyWithConditions> = SEGMENT_BASE.to_vec();
+    // As tall as the button beside it, with its room beside the words.
+    v.extend(crate::widgets::themes::control_size::NORMAL.floor());
+    v.extend(crate::widgets::themes::control_size::NORMAL.button_padding());
     v.extend([
-        // padding: 6px 12px
-        CssPropertyWithConditions::simple(CssProperty::const_padding_top(
-            LayoutPaddingTop::const_px(6,)
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-            LayoutPaddingBottom::const_px(6),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-            LayoutPaddingLeft::const_px(12),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-            LayoutPaddingRight::const_px(12),
-        )),
         // top/bottom/right borders (the left border is added only for the first segment,
         // so adjacent segments share a single 1px separator)
         CssPropertyWithConditions::simple(CssProperty::const_border_top_width(
@@ -283,7 +273,7 @@ fn build_segment_style(
             },
         )),
         CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-            13
+            crate::widgets::themes::control_size::NORMAL.font
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
         CssPropertyWithConditions::simple(CssProperty::const_background_content(bg)),
