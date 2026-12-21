@@ -296,6 +296,27 @@ pub(crate) extern "C" fn deafen_toggle(mut data: RefAny, _info: CallbackInfo) ->
     Update::RefreshDom
 }
 
+/// The devices close with the call or the waiting room, and nothing of it goes on in the next one: no screen share, nobody deafened.
+/// The test tone and the test pattern keep the state their switches gave them, as in [`apply_join_defaults`].
+pub(crate) fn close_devices(s: &mut MeetState) {
+    s.screen_on = false;
+    s.deafened = false;
+    if s.sound_check.records() {
+        s.sound_check.cancel();
+        stop_check_playback(s);
+    }
+    if !devices_allowed() {
+        return;
+    }
+    if !setting_on("AZMEET_TEST_TONE") {
+        s.mic_on = false;
+        sync_mic(s);
+    }
+    if !setting_on("AZMEET_TEST_PATTERN") {
+        s.cam_on = false;
+    }
+}
+
 /// Leaves the call: disconnects every peer, stops announcing and polling, and returns to the
 /// start screen, where the room stays in "Your rooms" (its chat goes on; "Leave room" in its view
 /// leaves the room itself). Returns the signed request that takes this endpoint off the room's
@@ -319,6 +340,7 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
         out.stop();
     }
     s.drop_video.clear();
+    close_devices(s);
     s.plan = routes::Plan::default();
     s.relay = Relaying::default();
     s.record = None;

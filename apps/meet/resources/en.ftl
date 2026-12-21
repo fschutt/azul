@@ -184,6 +184,7 @@ azmeet-not-a-link = Not a valid meeting link. Paste an azlin://meet/... link, me
 azmeet-looking-up = Looking up the meeting...
 azmeet-schedule-bad-start = Type the start as 2026-10-09 14:00 (your time).
 azmeet-schedule-bad-length = Type how long the meeting lasts, in minutes (1 to 10080).
+azmeet-schedule-past = This time is over. Type a start in the future.
 azmeet-preview-cannot-join = This meeting is made on this device: the meetings service does not answer, so nobody can join it. Settings > Meetings has its address.
 azmeet-asked-to-join = Asked to join: someone in the meeting lets you in. Compare your safety code with theirs.
 azmeet-preview-no-server = A preview of the waiting room: no meeting server is set.

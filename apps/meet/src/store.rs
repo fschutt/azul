@@ -262,6 +262,9 @@ struct ChatLine<'a> {
     text: &'a str,
     mine: bool,
     ts: u64,
+    /// This device's message that had not left it: a later visit sends it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unsent: bool,
 }
 
 /// The chat as `chat.jsonl`: one `{"id", "seq", "name", "text", "mine", "ts"}` object per message,
@@ -269,6 +272,12 @@ struct ChatLine<'a> {
 /// meeting server still has once.
 #[must_use]
 pub fn chat_lines(messages: &[RoomMessage]) -> String {
+    chat_file(messages, |_| false)
+}
+
+/// [`chat_lines`] with the messages that have not left this device marked (`"unsent": true`).
+#[must_use]
+pub fn chat_file(messages: &[RoomMessage], is_unsent: impl Fn(&RoomMessage) -> bool) -> String {
     let mut out = String::new();
     for m in messages {
         let line = ChatLine {
@@ -278,6 +287,7 @@ pub fn chat_lines(messages: &[RoomMessage]) -> String {
             text: &m.text,
             mine: m.mine,
             ts: m.ts,
+            unsent: is_unsent(m),
         };
         if let Ok(json) = serde_json::to_string(&line) {
             out.push_str(&json);
@@ -321,6 +331,23 @@ pub fn parse_chat(text: &str, me: &str) -> Vec<RoomMessage> {
             ts: l.ts,
             mine: l.mine,
         })
+        .collect()
+}
+
+/// The ids of the messages of a `chat.jsonl` that had not left this device when it was written.
+#[must_use]
+pub fn unsent_ids(text: &str) -> std::collections::BTreeSet<String> {
+    #[derive(Deserialize)]
+    struct Line {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        unsent: bool,
+    }
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Line>(line.trim()).ok())
+        .filter(|l| l.unsent && !l.id.is_empty())
+        .map(|l| l.id)
         .collect()
 }
 
@@ -649,6 +676,18 @@ mod tests {
         // A file from before the ids: each line gets one from its place.
         let old = parse_chat("{\"name\":\"Ada\",\"text\":\"hi\",\"mine\":true}\n", "device-a");
         assert_eq!((old[0].id.as_str(), old[0].seq), ("earlier-0", None));
+    }
+
+    #[test]
+    fn a_message_that_had_not_left_is_marked_in_the_file_and_known_again() {
+        let messages = [message("Ada", "sent", true), message("Ada", "waiting", true)];
+        let text = chat_file(&messages, |m| m.text == "waiting");
+        assert_eq!(text.matches("\"unsent\":true").count(), 1, "{text}");
+        assert!(!chat_lines(&messages).contains("unsent"));
+        assert_eq!(parse_chat(&text, "device-a").len(), 2, "both are listed");
+        let waiting: Vec<String> = unsent_ids(&text).into_iter().collect();
+        assert_eq!(waiting, vec![messages[1].id.clone()]);
+        assert!(unsent_ids("{\"name\":\"Ada\",\"text\":\"hi\",\"mine\":true}\n").is_empty(), "a file from before");
     }
 
     #[test]

@@ -184,6 +184,7 @@ azmeet-not-a-link = Kein gültiger Besprechungslink. Einen azlin://meet/...-Link
 azmeet-looking-up = Die Besprechung wird gesucht...
 azmeet-schedule-bad-start = Beginn als 2026-10-09 14:00 eingeben (Ortszeit).
 azmeet-schedule-bad-length = Dauer der Besprechung in Minuten eingeben (1 bis 10080).
+azmeet-schedule-past = Diese Zeit ist vorbei. Einen Beginn in der Zukunft eingeben.
 azmeet-preview-cannot-join = Diese Besprechung ist auf diesem Gerät angelegt: Der Besprechungsdienst antwortet nicht, darum kann niemand beitreten. Seine Adresse steht unter Einstellungen > Besprechungen.
 azmeet-asked-to-join = Beitritt angefragt: Jemand in der Besprechung lässt ein. Sicherheitscode mit dem der anderen vergleichen.
 azmeet-preview-no-server = Eine Vorschau des Warteraums: Kein Besprechungsserver ist festgelegt.
