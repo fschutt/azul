@@ -523,12 +523,19 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
                 if let Some(frame) = playback.frame(index) {
                     // Scale to the widget's requested size OFF this thread so the UI does
                     // no interpolation (the `<img>` shows it 1:1).
-                    let frame: VideoFrame = match requested.target_size {
+                    // The widget's size is the upright picture's, the decoder's frame lies as the
+                    // sensor did.
+                    let quarters = stream.index.quarters;
+                    let target = requested
+                        .target_size
+                        .map(|(tw, th)| azul_core::image_turn::turned_size(tw, th, quarters));
+                    let frame: VideoFrame = match target {
                         Some((tw, th)) if (tw, th) != (frame.width, frame.height) => {
                             scale_frame_bilinear(frame, tw, th)
                         }
                         _ => frame.clone(),
                     };
+                    let frame = azul_core::image_turn::turned_frame(frame, quarters, false);
                     let sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::new(
                         WriteBackCallback::new(video_writeback),
                         RefAny::new(frame),
