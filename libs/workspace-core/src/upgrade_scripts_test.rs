@@ -176,9 +176,12 @@ fn the_look_says_when_something_was_written_since_the_copy() {
     // the clock went back in the meantime: the file is older than the copy, and still it is new
     assert!(Command::new("touch").arg("-d").arg("2020-01-01").arg(bed.at("lib/data/d")).status().unwrap().success());
     assert!(newer(&bed));
+    // a file that came and went: something wrote there
     fs::remove_file(bed.at("lib/data/d")).unwrap();
-    assert!(!newer(&bed));
+    assert!(newer(&bed));
     // somebody deleted the copy to make room
+    let bed = Bed::copied();
+    assert!(!newer(&bed));
     fs::remove_dir_all(bed.at("backups").join(OLD)).unwrap();
     assert!(newer(&bed));
     bed.service("activating");
