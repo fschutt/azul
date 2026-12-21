@@ -113,20 +113,16 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         Call::Push { plan, file, network } => {
             // the servers are served at the same time, each from a thread of its own: their steps come through a channel
             let (say, heard) = std::sync::mpsc::channel::<(String, PushStep)>();
-            let say = std::sync::Mutex::new(say);
+            let (backend, sent) = (job.backend.as_ref(), &plan);
             let result = std::thread::scope(|scope| {
-                let sending = scope.spawn(|| {
-                    let done = job.backend.push_file(&plan, &|proxy: &str, step: PushStep| {
+                // the sender goes into the thread: however the thread ends, the listening ends with it
+                let sending = scope.spawn(move || {
+                    let say = std::sync::Mutex::new(say);
+                    backend.push_file(sent, &|proxy: &str, step: PushStep| {
                         let _ = say.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send((proxy.to_string(), step));
-                    });
-                    // the empty name ends the listening
-                    let _ = say.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send((String::new(), PushStep::Done));
-                    done
+                    })
                 });
-                while let Ok((proxy, step)) = heard.recv_timeout(std::time::Duration::from_secs(3600)) {
-                    if proxy.is_empty() {
-                        break;
-                    }
+                while let Ok((proxy, step)) = heard.recv() {
                     emit(Answer::Step { proxy, step });
                 }
                 sending.join().unwrap_or_else(|_| Err(PagesError::Failed("the push ended early".to_string())))
