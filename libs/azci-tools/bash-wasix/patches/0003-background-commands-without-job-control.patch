@@ -17,14 +17,14 @@
  
  /* Return values from find_status_by_pid */
  #define PROC_BAD	 -1
-@@ -158,8 +161,33 @@
+@@ -158,9 +161,32 @@
  static void pl_wait PARAMS((struct pipeline *));
  static int pl_finish PARAMS((struct pipeline *, int));
  static int pl_result PARAMS((struct pipeline *, int));
 +static struct pipeline *pl_in_background PARAMS((pid_t));
  static void pl_settle PARAMS((struct pipeline *));
  static struct pipeline *pl_ending_with PARAMS((pid_t));
-+
+ 
 +/* The commands in the background that nobody waited for yet, the newest first,
 +   for `jobs', `disown', `wait -n' and the words %1, %+ and so on. */
 +struct bgjob {
@@ -36,8 +36,6 @@
 +  struct bgjob *next;
 +};
 +
-+extern int startup_state;
-+
 +static struct bgjob *bg_jobs = (struct bgjob *)NULL;
 +static char *bg_command = (char *)NULL;		/* the one that is being started */
 +
@@ -48,10 +46,11 @@
 +static void bg_drop_ended PARAMS((pid_t));
 +static void bg_notified PARAMS((void));
 +static int bg_running PARAMS((struct bgjob *));
- 
++
  static void alloc_pid_list PARAMS((void));
  static int find_proc_slot PARAMS((pid_t));
-@@ -270,13 +298,14 @@
+ static int find_index_by_pid PARAMS((pid_t));
+@@ -270,13 +296,14 @@
  }
  
  /* When every process of a pipeline in the background has ended, PID_LIST gets
@@ -68,7 +67,7 @@
  
    if (pl->async == 0 || pl->stopped == 0 || pl->done)
      return;
-@@ -284,9 +313,29 @@
+@@ -284,11 +311,31 @@
      if (pl->procs[i].running)
        return;
    pl->done = 1;
@@ -82,8 +81,8 @@
 +      if (slot != NO_PID && (pid_list[slot].flags & PROC_RUNNING) == 0)
 +	pid_list[slot].status = result;
 +    }
-+}
-+
+ }
+ 
 +/* The pipeline in the background that PID belongs to, while it runs. */
 +static struct pipeline *
 +pl_in_background (
@@ -98,10 +97,12 @@
 +      if (pl->procs[i].pid == pid)
 +	return (pl);
 +  return ((struct pipeline *)NULL);
- }
- 
++}
++
  /* The completed pipeline whose last process is PID. */
-@@ -317,7 +366,7 @@
+ static struct pipeline *
+ pl_ending_with (
+@@ -317,7 +364,7 @@
      while (pl->procs[i].running)
        {
  	waiting_for_child = 1;
@@ -110,13 +111,12 @@
  	waiting_for_child = 0;
  	CHECK_TERMSIG;
  	if (pl->async)
-@@ -719,13 +768,20 @@
+@@ -719,13 +766,20 @@
  reap_zombie_children ()
  {
  #  if defined (WNOHANG)
 -  pid_t pid;
--  WAIT status;
-+  WAIT status;
+   WAIT status;
 +  int i;
  
    CHECK_TERMSIG;
@@ -135,7 +135,7 @@
  #  endif /* WNOHANG */
    CHECK_TERMSIG;
    CHECK_WAIT_INTR;
-@@ -768,14 +824,17 @@
+@@ -768,14 +822,17 @@
  )
  {
    pid_t pid;
@@ -156,7 +156,7 @@
    start_pipeline ();
  
  #if defined (BUFFERED_INPUT)
-@@ -855,6 +914,11 @@
+@@ -855,6 +912,11 @@
        /* The pipelines are the parent's. */
        pl_current = pl_list = (struct pipeline *)NULL;
        making_async_pipeline = 0;
@@ -168,7 +168,7 @@
      }
    else
      {
-@@ -943,9 +1007,9 @@
+@@ -943,9 +1005,9 @@
    int pstatus;
    struct pipeline *pl;
  
@@ -181,7 +181,7 @@
      {
        siginterrupt (SIGINT, 1);
        pl_wait (pl);
-@@ -954,6 +1018,8 @@
+@@ -954,6 +1016,8 @@
      }
  
    pstatus = find_status_by_pid (pid);
@@ -190,7 +190,7 @@
  
    if (pstatus == PROC_BAD)
      {
-@@ -965,6 +1031,7 @@
+@@ -965,6 +1029,7 @@
      {
        if (pstatus > 128)
  	last_command_exit_signal = find_termsig_by_pid (pid);
@@ -198,7 +198,7 @@
        return (pstatus);
      }
  
-@@ -973,9 +1040,11 @@
+@@ -973,9 +1038,11 @@
      {
        CHECK_TERMSIG;
        CHECK_WAIT_INTR;
@@ -211,7 +211,7 @@
  	    {
  	      siginterrupt (SIGINT, 0);
  	      sys_error ("wait");
-@@ -990,6 +1059,7 @@
+@@ -990,6 +1057,7 @@
      {
        set_pid_status (got_pid, status);
        set_pid_flags (got_pid, PROC_NOTIFIED);
@@ -219,7 +219,7 @@
      }
  
    siginterrupt (SIGINT, 0);
-@@ -1024,7 +1094,7 @@
+@@ -1024,7 +1092,7 @@
  
    reap_zombie_children ();
    for (i = 0; i < pid_list_size; i++)
@@ -228,7 +228,7 @@
        return (1);
    return (0);
  }
-@@ -1055,6 +1125,7 @@
+@@ -1055,6 +1123,7 @@
  {
    pid_t got_pid;
    WAIT status;
@@ -236,7 +236,7 @@
  
    /* If we aren't using job control, we let the kernel take care of the
       bookkeeping for us.  wait () will return -1 and set errno to ECHILD
-@@ -1063,27 +1134,27 @@
+@@ -1063,27 +1132,27 @@
  
    siginterrupt (SIGINT, 1);
  
@@ -285,7 +285,7 @@
  
    siginterrupt (SIGINT, 0);
    QUIT;
-@@ -1091,6 +1162,7 @@
+@@ -1091,6 +1160,7 @@
  
    mark_dead_jobs_as_notified (1);
    cleanup_dead_jobs ();
@@ -293,7 +293,7 @@
  }
  
  void
-@@ -1188,7 +1260,9 @@
+@@ -1188,7 +1258,9 @@
        pl_wait (pl);
        if (pstatus == PROC_BAD)
  	pstatus = pl->procs[pl->nprocs - 1].status;
@@ -304,7 +304,7 @@
      }
  
    if (pstatus == PROC_BAD)
-@@ -1209,24 +1283,20 @@
+@@ -1209,24 +1281,20 @@
  
    waiting_for_child = 1;  
    CHECK_WAIT_INTR;
@@ -336,7 +336,7 @@
        waiting_for_child = 1;
      }
    waiting_for_child = 0;
-@@ -1301,7 +1371,10 @@
+@@ -1301,7 +1369,10 @@
      get_new_window_size (0, (int *)0, (int *)0);
  
    if (pl)
@@ -348,7 +348,7 @@
  
    return (return_val);
  }
-@@ -1315,17 +1388,502 @@
+@@ -1315,14 +1386,498 @@
       int group
  )
  {
@@ -381,9 +381,9 @@
 +	}
 +    }
    result = group ? killpg (pid, signal) : kill (pid, signal);
-   return (result);
- }
- 
++  return (result);
++}
++
 +/* **************************************************************** */
 +/*								    */
 +/*	The commands in the background, without job control	    */
@@ -505,13 +505,12 @@
 +}
 +
 +/* A command in the foreground ended.  A shell with job control takes the jobs
-+   that are over from its table now, when it runs the text of -c; in a script
-+   they stay until somebody waits for them (jobs.c, notify_of_job_status). */
++   that are over from its table now, all but the one of $!: a loop that waits
++   until `jobs -p' prints less than N lines comes to an end. */
 +static void
 +bg_notified ()
 +{
-+  if (startup_state != 0)
-+    bg_drop_ended (last_asynchronous_pid);
++  bg_drop_ended (last_asynchronous_pid);
 +}
 +
 +/* The job of the word WORD: %N, %% and %+ (the newest), %- (the one before),
@@ -846,13 +845,10 @@
 +	bg_bad (list->word->word);
 +	result = EXECUTION_FAILURE;
 +      }
-+  return (result);
-+}
-+
- static TTYSTRUCT shell_tty_info;
- static int got_tty_state;
+   return (result);
+ }
  
-@@ -1394,6 +1952,7 @@
+@@ -1394,6 +1949,7 @@
        if (making_async_pipeline == 0)
  	pl_dispose (pl_current);	/* PID_LIST says everything about it */
        making_async_pipeline = 0;
