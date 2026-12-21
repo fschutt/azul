@@ -8,7 +8,10 @@
 //! to taffy. Percentages use the `basis` value provided by taffy (container width/height).
 
 use azul_css::props::{
-    basic::{pixel::PT_TO_PX, PixelValue, SizeMetric},
+    basic::{
+        pixel::{capped_length_px, PT_TO_PX},
+        PixelValue, SizeMetric,
+    },
     layout::dimensions::{CalcAstItem, CalcAstItemVec},
 };
 
@@ -61,7 +64,11 @@ enum CalcOp {
 // PC-dispatch loop that mis-delivers auto_w
 #[must_use]
 pub fn evaluate_calc(ctx: &CalcResolveContext, basis: f32) -> f32 {
-    evaluate_calc_ast(ctx.items.as_slice(), basis, ctx.em_size, ctx.rem_size)
+    // The result is one length like any other: what a multiplication made of it is held within the limit.
+    capped_length_px(
+        evaluate_calc_ast(ctx.items.as_slice(), basis, ctx.em_size, ctx.rem_size),
+        basis,
+    )
 }
 
 /// Stack-machine evaluator for a flat `CalcAstItem` slice.
@@ -186,9 +193,9 @@ pub fn resolve_pixel_value(pv: &PixelValue, basis: f32, em_size: f32, rem_size: 
         SizeMetric::In => pv.number.get() * PX_PER_INCH,
         SizeMetric::Cm => pv.number.get() * PX_PER_INCH / CM_PER_INCH,
         SizeMetric::Mm => pv.number.get() * PX_PER_INCH / MM_PER_INCH,
-        SizeMetric::Em => pv.number.get() * em_size,
-        SizeMetric::Rem => pv.number.get() * rem_size,
-        SizeMetric::Percent => basis * (pv.number.get() / 100.0),
+        SizeMetric::Em => capped_length_px(pv.number.get() * em_size, em_size),
+        SizeMetric::Rem => capped_length_px(pv.number.get() * rem_size, rem_size),
+        SizeMetric::Percent => capped_length_px(basis * (pv.number.get() / 100.0), basis),
         SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax => {
             // Viewport units: fallback — proper resolution requires viewport context
             pv.number.get()
@@ -210,10 +217,10 @@ pub fn resolve_pixel_value_with_viewport(
     viewport_height: f32,
 ) -> f32 {
     match pv.metric {
-        SizeMetric::Vw => pv.number.get() / 100.0 * viewport_width,
-        SizeMetric::Vh => pv.number.get() / 100.0 * viewport_height,
-        SizeMetric::Vmin => pv.number.get() / 100.0 * viewport_width.min(viewport_height),
-        SizeMetric::Vmax => pv.number.get() / 100.0 * viewport_width.max(viewport_height),
+        SizeMetric::Vw => capped_length_px(pv.number.get() / 100.0 * viewport_width, viewport_width),
+        SizeMetric::Vh => capped_length_px(pv.number.get() / 100.0 * viewport_height, viewport_height),
+        SizeMetric::Vmin => capped_length_px(pv.number.get() / 100.0 * viewport_width.min(viewport_height), viewport_width.min(viewport_height)),
+        SizeMetric::Vmax => capped_length_px(pv.number.get() / 100.0 * viewport_width.max(viewport_height), viewport_width.max(viewport_height)),
         _ => resolve_pixel_value(pv, basis, em_size, rem_size),
     }
 }
@@ -227,8 +234,8 @@ pub fn resolve_pixel_value_no_percent(pv: &PixelValue, em_size: f32, rem_size: f
         SizeMetric::In => Some(pv.number.get() * PX_PER_INCH),
         SizeMetric::Cm => Some(pv.number.get() * PX_PER_INCH / CM_PER_INCH),
         SizeMetric::Mm => Some(pv.number.get() * PX_PER_INCH / MM_PER_INCH),
-        SizeMetric::Em => Some(pv.number.get() * em_size),
-        SizeMetric::Rem => Some(pv.number.get() * rem_size),
+        SizeMetric::Em => Some(capped_length_px(pv.number.get() * em_size, em_size)),
+        SizeMetric::Rem => Some(capped_length_px(pv.number.get() * rem_size, rem_size)),
         SizeMetric::Percent
         | SizeMetric::Vw
         | SizeMetric::Vh
@@ -248,10 +255,10 @@ pub fn resolve_pixel_value_no_percent_with_viewport(
     viewport_height: f32,
 ) -> Option<f32> {
     match pv.metric {
-        SizeMetric::Vw => Some(pv.number.get() / 100.0 * viewport_width),
-        SizeMetric::Vh => Some(pv.number.get() / 100.0 * viewport_height),
-        SizeMetric::Vmin => Some(pv.number.get() / 100.0 * viewport_width.min(viewport_height)),
-        SizeMetric::Vmax => Some(pv.number.get() / 100.0 * viewport_width.max(viewport_height)),
+        SizeMetric::Vw => Some(capped_length_px(pv.number.get() / 100.0 * viewport_width, viewport_width)),
+        SizeMetric::Vh => Some(capped_length_px(pv.number.get() / 100.0 * viewport_height, viewport_height)),
+        SizeMetric::Vmin => Some(capped_length_px(pv.number.get() / 100.0 * viewport_width.min(viewport_height), viewport_width.min(viewport_height))),
+        SizeMetric::Vmax => Some(capped_length_px(pv.number.get() / 100.0 * viewport_width.max(viewport_height), viewport_width.max(viewport_height))),
         _ => resolve_pixel_value_no_percent(pv, em_size, rem_size),
     }
 }
@@ -521,6 +528,7 @@ mod autotest_generated {
 
     #[test]
     fn resolve_pixel_value_saturated_percent_of_huge_basis_overflows_to_inf_not_panic() {
+        // f32::MAX is an axis with no size, not a length: it is not cut to the longest one.
         // 100% of f32::MAX stays finite; 200% of it overflows.
         let hundred = resolve_pixel_value(&PixelValue::percent(100.0), f32::MAX, EM, REM);
         assert_eq!(hundred, f32::MAX);

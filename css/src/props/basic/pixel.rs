@@ -33,6 +33,101 @@ pub const CM_PER_IN: f32 = 2.54;
 /// Millimeters per inch (`1in = 25.4mm`).
 pub const MM_PER_IN: f32 = 25.4;
 
+/// The longest length the engine takes, in CSS px: 2^25, the limit the browsers clamp at.
+///
+/// A longer one is held at the limit, with its sign ([`PixelValue::from_metric`] for what a
+/// style sheet or an app writes, the resolvers for what a percentage or an `em` makes of it).
+/// Past it an `f32` no longer tells neighbouring pixels apart, and a page laid out with such
+/// numbers does not come to rest. The style sheet that wrote it is told once
+/// ([`crate::parser2::CssParseWarnMsgInner::LengthOverLimit`]).
+pub const MAX_LENGTH_PX: f32 = 33_554_432.0;
+
+/// `px`, a product of `reference` (a font size, a containing block, a viewport), held within
+/// [`MAX_LENGTH_PX`].
+///
+/// A reference past the limit is no length but an axis with no size (`f32::MAX`, infinity):
+/// what is resolved against it is the caller's to judge, and stays as it is.
+#[inline]
+#[must_use]
+pub fn capped_length_px(px: f32, reference: f32) -> f32 {
+    if reference.abs() <= MAX_LENGTH_PX {
+        px.clamp(-MAX_LENGTH_PX, MAX_LENGTH_PX)
+    } else {
+        px
+    }
+}
+
+/// The largest number a length in `metric` may hold: the one that is [`MAX_LENGTH_PX`] long in
+/// an absolute unit, and [`MAX_LENGTH_PX`] itself where the length depends on its context.
+const fn max_number_of(metric: SizeMetric) -> f32 {
+    match metric {
+        SizeMetric::Pt => MAX_LENGTH_PX / PT_TO_PX,
+        SizeMetric::In => MAX_LENGTH_PX / IN_TO_PX,
+        SizeMetric::Cm => MAX_LENGTH_PX / IN_TO_PX * CM_PER_IN,
+        SizeMetric::Mm => MAX_LENGTH_PX / IN_TO_PX * MM_PER_IN,
+        SizeMetric::Px
+        | SizeMetric::Em
+        | SizeMetric::Rem
+        | SizeMetric::Percent
+        | SizeMetric::Vw
+        | SizeMetric::Vh
+        | SizeMetric::Vmin
+        | SizeMetric::Vmax => MAX_LENGTH_PX,
+    }
+}
+
+/// Whether a declaration's value writes a length past [`MAX_LENGTH_PX`], which the engine holds
+/// at the limit: any number of it that has a length unit or a percent sign behind it.
+#[must_use]
+pub fn writes_length_over_limit(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let starts = bytes[at].is_ascii_digit()
+            && (at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'#')));
+        if !starts {
+            at += 1;
+            continue;
+        }
+        let from = at;
+        while at < bytes.len() && (bytes[at].is_ascii_digit() || bytes[at] == b'.') {
+            at += 1;
+        }
+        // an exponent, not the `e` of `em`
+        let sign = usize::from(matches!(bytes.get(at + 1), Some(b'+' | b'-')));
+        if matches!(bytes.get(at), Some(b'e' | b'E')) && bytes.get(at + 1 + sign).is_some_and(u8::is_ascii_digit) {
+            at += 1 + sign;
+            while at < bytes.len() && bytes[at].is_ascii_digit() {
+                at += 1;
+            }
+        }
+        let number = value[from..at].parse::<f32>();
+        let unit_from = at;
+        while at < bytes.len() && (bytes[at].is_ascii_alphabetic() || bytes[at] == b'%') {
+            at += 1;
+        }
+        let metric = match &value[unit_from..at] {
+            "px" => SizeMetric::Px,
+            "pt" => SizeMetric::Pt,
+            "em" => SizeMetric::Em,
+            "rem" => SizeMetric::Rem,
+            "in" => SizeMetric::In,
+            "cm" => SizeMetric::Cm,
+            "mm" => SizeMetric::Mm,
+            "%" => SizeMetric::Percent,
+            "vw" => SizeMetric::Vw,
+            "vh" => SizeMetric::Vh,
+            "vmin" => SizeMetric::Vmin,
+            "vmax" => SizeMetric::Vmax,
+            _ => continue,
+        };
+        if number.is_ok_and(|number| number > max_number_of(metric)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Converts an absolute CSS length unit (`in`, `cm`, `mm`, `pt`) to pixels per
 /// CSS Values 3 section 5.2, returning `None` for context-dependent units.
 ///
@@ -85,11 +180,11 @@ impl NormalizedPercentage {
         self.0
     }
 
-    /// Multiplies this normalized percentage by `containing_block_size`.
+    /// Multiplies this normalized percentage by `containing_block_size`, within [`MAX_LENGTH_PX`].
     #[inline]
     #[must_use]
     pub fn resolve(self, containing_block_size: f32) -> f32 {
-        self.0 * containing_block_size
+        capped_length_px(self.0 * containing_block_size, containing_block_size)
     }
 }
 
@@ -260,7 +355,7 @@ pub struct PixelValue {
 
 impl PixelValue {
     pub fn scale_for_dpi(&mut self, scale_factor: f32) {
-        self.number = FloatValue::new(self.number.get() * scale_factor);
+        *self = Self::from_metric(self.metric, self.number.get() * scale_factor);
     }
 
     /// Returns `true` if this value resolves to pixels without layout context (`px`, `pt`, `in`, `cm`, `mm`), and `false` for relative units (`em`, `rem`, `%`, viewport units).
@@ -483,13 +578,14 @@ impl PixelValue {
         Self::from_metric(SizeMetric::Rem, value)
     }
 
-    /// Creates a pixel value from a metric and value.
+    /// Creates a pixel value from a metric and value, held within [`MAX_LENGTH_PX`] (NaN is 0).
     #[inline]
     #[must_use]
     pub fn from_metric(metric: SizeMetric, value: f32) -> Self {
+        let max = max_number_of(metric);
         Self {
             metric,
-            number: FloatValue::new(value),
+            number: FloatValue::new(value.clamp(-max, max)),
         }
     }
 
@@ -549,8 +645,8 @@ impl PixelValue {
             SizeMetric::In => self.number.get() * 96.0,
             SizeMetric::Cm => self.number.get() * 96.0 / 2.54,
             SizeMetric::Mm => self.number.get() * 96.0 / 25.4,
-            SizeMetric::Em => self.number.get() * em_resolve,
-            SizeMetric::Rem => self.number.get() * rem_resolve,
+            SizeMetric::Em => capped_length_px(self.number.get() * em_resolve, em_resolve),
+            SizeMetric::Rem => capped_length_px(self.number.get() * rem_resolve, rem_resolve),
             SizeMetric::Percent => {
                 NormalizedPercentage::from_unnormalized(self.number.get()).resolve(percent_resolve)
             }
@@ -589,23 +685,32 @@ impl PixelValue {
                     // Em on other properties refers to element's own font-size (CSS 2.1 §10.5)
                     context.element_font_size
                 };
-                self.number.get() * reference_font_size
+                capped_length_px(self.number.get() * reference_font_size, reference_font_size)
             }
 
             // Rem units always refer to root font-size (CSS Values 3).
-            SizeMetric::Rem => self.number.get() * context.root_font_size,
+            SizeMetric::Rem => capped_length_px(
+                self.number.get() * context.root_font_size,
+                context.root_font_size,
+            ),
 
             // Viewport units - refer to viewport dimensions (CSS Values 3 §6.2)
             // 1vw = 1% of viewport width, 1vh = 1% of viewport height
-            SizeMetric::Vw => self.number.get() * context.viewport_size.width / 100.0,
-            SizeMetric::Vh => self.number.get() * context.viewport_size.height / 100.0,
+            SizeMetric::Vw => capped_length_px(
+                self.number.get() * context.viewport_size.width / 100.0,
+                context.viewport_size.width,
+            ),
+            SizeMetric::Vh => capped_length_px(
+                self.number.get() * context.viewport_size.height / 100.0,
+                context.viewport_size.height,
+            ),
             // vmin = smaller of vw or vh
             SizeMetric::Vmin => {
                 let min_dimension = context
                     .viewport_size
                     .width
                     .min(context.viewport_size.height);
-                self.number.get() * min_dimension / 100.0
+                capped_length_px(self.number.get() * min_dimension / 100.0, min_dimension)
             }
             // vmax = larger of vw or vh
             SizeMetric::Vmax => {
@@ -613,7 +718,7 @@ impl PixelValue {
                     .viewport_size
                     .width
                     .max(context.viewport_size.height);
-                self.number.get() * max_dimension / 100.0
+                capped_length_px(self.number.get() * max_dimension / 100.0, max_dimension)
             }
 
             // Percent units - reference depends on property type
@@ -1610,18 +1715,13 @@ mod autotest_generated {
         assert_eq!(parse_pixel_value("-0.0009px").unwrap(), PixelValue::px(-0.001));
         assert_eq!(parse_pixel_value("1e-40px").unwrap(), PixelValue::px(0.0));
 
-        // Values far past f32/isize range saturate; `get()` stays finite.
-        for huge in ["9223372036854775807", "1e40px", "3.5e38"] {
+        // Values past the longest length the engine takes are held at it, with their sign.
+        for huge in ["9223372036854775807", "1e40px", "3.5e38", "33554433px", "infinity"] {
             let v = parse_pixel_value(huge).unwrap();
-            assert!(
-                v.number.get().is_finite(),
-                "{huge:?} leaked a non-finite value: {}",
-                v.number.get()
-            );
-            assert!(v.number.get() > 0.0, "{huge:?} lost its sign");
+            assert_eq!(v.number.get(), MAX_LENGTH_PX, "{huge:?}");
         }
-        let neg = parse_pixel_value("-1e40px").unwrap();
-        assert!(neg.number.get().is_finite() && neg.number.get() < 0.0);
+        assert_eq!(parse_pixel_value("-1e40px").unwrap().number.get(), -MAX_LENGTH_PX);
+        assert_eq!(parse_pixel_value("33554430px").unwrap().number.get(), 33_554_430.0, "a length within the limit is its own");
     }
 
     #[test]
@@ -3072,3 +3172,7 @@ mod autotest_generated {
         assert!(parse_pixel_value("1.2.3ex").is_err());
     }
 }
+
+#[cfg(all(test, feature = "parser"))]
+#[path = "pixel_limit_test.rs"]
+mod pixel_limit_test;

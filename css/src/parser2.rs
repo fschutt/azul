@@ -1225,6 +1225,10 @@ pub enum CssParseWarnMsgInner<'a> {
     /// A `font-feature-settings` value that writes `count` distinct feature tags, more than the
     /// `MAX_FONT_FEATURES` a node keeps: the first ones are kept, the rest is dropped.
     TooManyFontFeatures { key: &'a str, count: usize },
+    /// A value that writes a length past the engine's limit
+    /// ([`MAX_LENGTH_PX`](crate::props::basic::pixel::MAX_LENGTH_PX)): it is held at the limit.
+    /// Said for the first such declaration of a style sheet.
+    LengthOverLimit { key: &'a str, value: &'a str },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1262,6 +1266,10 @@ pub enum CssParseWarnMsgInnerOwned {
     TooManyFontFeatures {
         key: String,
         count: usize,
+    },
+    LengthOverLimit {
+        key: String,
+        value: String,
     },
 }
 
@@ -1315,6 +1323,10 @@ impl CssParseWarnMsgInner<'_> {
                     count: *count,
                 }
             }
+            Self::LengthOverLimit { key, value } => CssParseWarnMsgInnerOwned::LengthOverLimit {
+                key: (*key).to_string(),
+                value: (*value).to_string(),
+            },
         }
     }
 }
@@ -1355,6 +1367,7 @@ impl CssParseWarnMsgInnerOwned {
             Self::TooManyFontFeatures { key, count } => {
                 CssParseWarnMsgInner::TooManyFontFeatures { key, count: *count }
             }
+            Self::LengthOverLimit { key, value } => CssParseWarnMsgInner::LengthOverLimit { key, value },
         }
     }
 }
@@ -1372,6 +1385,7 @@ impl_display! { CssParseWarnMsgInner<'a>, {
     TooManyShadows { key, value, count } => format!("'{}: {}' lists {} shadows: a node keeps the first {}, the rest is dropped", key, value, count, crate::props::style::box_shadow::MAX_BOX_SHADOWS),
     TooManyVariationAxes { key, count } => format!("'{}' lists {} axes: a node keeps the first {}, the rest is dropped", key, count, crate::props::basic::font_variation::MAX_VARIATION_AXES),
     TooManyFontFeatures { key, count } => format!("'{}' lists {} features: a node keeps the first {}, the rest is dropped", key, count, crate::props::basic::font::MAX_FONT_FEATURES),
+    LengthOverLimit { key, value } => format!("'{}: {}' is longer than a length may be: it is held at {} px", key, shown_value(value), crate::props::basic::pixel::MAX_LENGTH_PX),
 }}
 
 /// Parses @media conditions from the content following "@media"
@@ -2433,6 +2447,7 @@ fn css_blocks_to_stylesheet<'a>(
     let css_key_map = crate::props::property::css_key_map();
     let mut warnings = Vec::new();
     let mut parsed_css_blocks = Vec::new();
+    let mut said_length_over_limit = false;
 
     for unparsed_css_block in css_blocks {
         let mut declarations = Vec::<CssDeclaration>::new();
@@ -2489,6 +2504,19 @@ fn css_blocks_to_stylesheet<'a>(
                     {
                         warnings.push(CssParseWarnMsg { warning, location });
                     }
+                    // Said once for a style sheet: a hostile one would write thousands.
+                    if !said_length_over_limit
+                        && crate::props::basic::pixel::writes_length_over_limit(unparsed_css_value)
+                    {
+                        said_length_over_limit = true;
+                        warnings.push(CssParseWarnMsg {
+                            warning: CssParseWarnMsgInner::LengthOverLimit {
+                                key: unparsed_css_key,
+                                value: unparsed_css_value,
+                            },
+                            location,
+                        });
+                    }
                     declarations.extend(decls);
                 }
                 Err(e) => {
@@ -2513,6 +2541,12 @@ fn css_blocks_to_stylesheet<'a>(
     }
 
     (parsed_css_blocks, warnings)
+}
+
+/// `value` as a message shows it: its first characters, so a hostile one does not become a message of its own length.
+fn shown_value(value: &str) -> &str {
+    const SHOWN: usize = 64;
+    value.char_indices().nth(SHOWN).map_or(value, |(end, _)| &value[..end])
 }
 
 /// Emits a warning when a retained `box-shadow` list exceeds `MAX_BOX_SHADOWS` (excess shadows are dropped).
