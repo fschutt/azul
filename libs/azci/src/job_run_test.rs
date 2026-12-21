@@ -86,12 +86,14 @@ struct Fake {
     stop: Option<String>,
     /// The job of the store that holds the whole log of a failing run.
     log: Option<Code>,
+    /// The programs that every run does not find, as its shells note them.
+    missing: Vec<&'static str>,
 }
 
 impl Fake {
     fn new(name: &str, place: Place, answers: Vec<(i32, Vec<String>)>) -> Fake {
         let held = scratch(name);
-        Fake { work: held.to_path_buf(), _held: Some(held), place, commands: Vec::new(), answers, told: Vec::new(), stop: None, log: None }
+        Fake { work: held.to_path_buf(), _held: Some(held), place, commands: Vec::new(), answers, told: Vec::new(), stop: None, log: None, missing: Vec::new() }
     }
 }
 
@@ -106,6 +108,9 @@ impl Exec for Fake {
 
     fn run(&mut self, command: &str, _limit_s: u64) -> Result<Ran, String> {
         self.commands.push(command.to_string());
+        if !self.missing.is_empty() {
+            fs::write(self.work.join(missing_file(self.commands.len())), format!("{}\n", self.missing.join("\n"))).unwrap();
+        }
         let (exit, tail) = if self.answers.is_empty() { (0, Vec::new()) } else { self.answers.remove(0) };
         match (&self.stop, exit) {
             (Some(stopped), code) if code != 0 => Ok(Ran { exit: None, stopped: Some(stopped.clone()), ms: 1500, tail, log: self.log }),
@@ -571,8 +576,8 @@ fn the_wrapper_of_a_step_says_the_architecture_of_the_runner_the_job_names() {
     let (x64, arm) = (plan_of_first(&flow), plan(&flow, &flow.jobs[1], Unknown::Skip, Path::new("/there-is-none")).unwrap());
     assert_eq!((x64.arch, arm.arch), (Arch::X64, Arch::Arm64));
     let (x64_text, arm_text) = (
-        wrapper_text(x64.arch, &x64.job_env, 1, "bash", &[], None),
-        wrapper_text(arm.arch, &arm.job_env, 1, "bash", &[], None),
+        wrapper_text(x64.arch, Place::Native, &x64.job_env, 1, "bash", &[], None),
+        wrapper_text(arm.arch, Place::Native, &arm.job_env, 1, "bash", &[], None),
     );
     assert!(x64_text.contains("RUNNER_ARCH=X64 "), "{x64_text}");
     assert!(arm_text.contains("RUNNER_ARCH=ARM64 "), "{arm_text}");
@@ -752,7 +757,7 @@ fn plan_for_cache(root: &Path) -> (Workflow, Plan) {
 }
 
 fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, options: &Options) -> Report {
-    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None, log: None };
+    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None, log: None, missing: Vec::new() };
     run(plan, job_of(workflow, job), &ready::uploads(workflow), &mut exec, options, &[])
 }
 
@@ -806,7 +811,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let work = root.join("w");
     fs::create_dir_all(work.join("deps")).unwrap();
     fs::write(work.join("deps/a.txt"), "hello").unwrap();
-    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None, log: None };
+    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None, log: None, missing: Vec::new() };
     let options = Options { dircache: Some(cache.clone()), ..Options::default() };
     let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(report.steps[1].state, StepState::Failed);
@@ -1087,6 +1092,81 @@ fn a_step_with_a_multi_line_argument_stays_unrun_in_a_guest_and_runs_on_a_native
         let report = run(&plan, job_of(&workflow, job), &ready::uploads(&workflow), &mut native, &Options::default(), &[]);
         assert_eq!(report.steps[0].state, StepState::Passed, "{job}");
         assert_eq!(native.commands.len(), 1, "{job}");
+    }
+}
+
+const GUARD: &str = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: guard\n        run: if grep -q x y; then exit 1; fi\n      - name: after\n        run: echo after\n";
+
+#[test]
+fn a_step_that_ends_with_exit_0_without_a_program_of_it_fails_the_job_and_names_the_program() {
+    let workflow = of(GUARD);
+    let plan = plan_of_first(&workflow);
+    let mut exec = Fake::new("missing-guest", Place::Guest, Vec::new());
+    exec.missing = vec!["grep", "jq"];
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!((state_of(&report, "guard"), state_of(&report, "after")), (StepState::Failed, StepState::NotRun));
+    assert!(report.steps[0].reason.contains("the program grep is not in the guest"), "{}", report.steps[0].reason);
+    assert_eq!((report.result().as_str(), report.exit_code()), ("failed", 1));
+    assert_eq!(report.blockers[0].number, 1);
+    // the message alone, from a shell that lost the variables of the step
+    let mut exec = Fake::new("missing-tail", Place::Guest, vec![(0, vec!["x.sh: line 3: jq: command not found".to_string(), "done".to_string()])]);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert!(report.steps[0].reason.contains("the program jq is not in the guest"), "{}", report.steps[0].reason);
+    assert_eq!(report.exit_code(), 1);
+    // a native node is the machine the step was written for: its exit code stands
+    let mut exec = Fake::new("missing-native", Place::Native, Vec::new());
+    exec.missing = vec!["grep"];
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!((report.result().as_str(), report.exit_code()), ("passed", 0));
+}
+
+/// The bash of macOS is 3.2, which has no command_not_found_handle; the guest has 5.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_is_not_found_is_noted_when_the_script_hides_it() {
+    let hidden = [
+        "if azci-no-such-program -q x; then exit 1; fi",
+        "azci-no-such-program 2>/dev/null || true",
+        "x=$(azci-no-such-program 2>/dev/null || true)",
+        "bash -c 'azci-no-such-program 2>/dev/null; true'",
+        "cd /; azci-no-such-program 2>/dev/null || :",
+    ];
+    let plan = plan_of_first(&of(GUARD));
+    for (number, script) in hidden.iter().enumerate() {
+        let work = scratch(&format!("missing-{number}"));
+        fs::create_dir_all(work.join(WORK)).unwrap();
+        for (interpreter, step) in [("bash -eo pipefail", 1), ("sh -e", 2)] {
+            fs::write(work.join(WORK).join(format!("script.{step}.sh")), format!("{script}\n")).unwrap();
+            let step_file = format!("{WORK}/step.{step}.sh");
+            fs::write(work.join(&step_file), wrapper_text(plan.arch, Place::Guest, &plan.job_env, step, interpreter, &[], None)).unwrap();
+            let out = Command::new("bash").arg(&step_file).current_dir(&*work).output().unwrap();
+            assert!(out.status.success(), "{script}: {out:?}");
+            // `sh` is another shell on some systems, and has no such function there
+            if interpreter.starts_with("bash") {
+                assert_eq!(missing_program(&work, step, &[]).as_deref(), Some("azci-no-such-program"), "{script}");
+            }
+        }
+    }
+    let work = scratch("missing-none");
+    assert_eq!(missing_program(&work, 1, &["all is well".to_string()]), None);
+}
+
+#[test]
+fn a_checkout_of_another_repository_or_into_a_folder_could_not_run_and_is_never_provided() {
+    let flow = |with: &str| format!("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: other\n        uses: actions/checkout@v5\n        with:\n          {with}\n      - name: after\n        run: ls\n");
+    for (at, with) in ["repository: acme/docs", "repository: ${{ vars.DOCS }}", "path: .docs"].iter().enumerate() {
+        let workflow = of(&flow(with));
+        let plan = plan_of_first(&workflow);
+        for place in [Place::Guest, Place::Native] {
+            let mut exec = Fake::new(&format!("other-checkout-{at}-{}", place.word()), place, Vec::new());
+            let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+            assert_eq!((state_of(&report, "other"), state_of(&report, "after")), (StepState::NotRun, StepState::NotRun), "{with}");
+            assert_eq!(report.exit_code(), 2, "{with}");
+        }
+    }
+    for with in ["repository: ${{ github.repository }}", "path: .", "fetch-depth: 0"] {
+        let workflow = of(&flow(with));
+        assert!(matches!(plan_of_first(&workflow).steps[0].act, Act::Checkout { .. }), "{with}");
     }
 }
 

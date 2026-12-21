@@ -50,6 +50,8 @@ const WORK: &str = ".azci-job";
 /// An artifact larger than this is not copied.
 const MOST_ARTIFACT_BYTES: u64 = 4 << 30;
 const MOST_STEPS: usize = 500;
+/// A longer list of the programs that a step did not find is not read.
+const MOST_MISSING_BYTES: u64 = 1 << 20;
 /// The limit of a step when the job names none: what GitHub gives a job.
 pub(crate) const DEFAULT_LIMIT_S: u64 = 6 * 3600;
 const MOST_LINE: usize = 200;
@@ -225,11 +227,31 @@ fn cache_act(action: &str, with: &std::collections::BTreeMap<String, String>, li
     Act::Cache { key, restore_keys, paths, restore, save, left_out }
 }
 
+/// Why the files of an `actions/checkout` step are not there: they are of another repository, or go into a folder of their own. `None` for
+/// the files of this checkout at the top, which every job has.
+fn other_checkout(with: &std::collections::BTreeMap<String, String>, root: &Path) -> Option<String> {
+    let input = |name: &str| with.get(name).map_or("", |value| value.trim());
+    let (repository, path) = (input("repository"), input("path"));
+    if !matches!(path, "" | "." | "./") {
+        let of = if repository.is_empty() { "this repository" } else { repository };
+        return Some(format!("the checkout of {of} into the folder {path} is not made here"));
+    }
+    if repository.is_empty() || repository.replace(' ', "") == "${{github.repository}}" {
+        return None;
+    }
+    let origin = Command::new("git").arg("-C").arg(root).args(["remote", "get-url", "origin"]).stdin(Stdio::null()).output().ok();
+    let own = origin.filter(|out| out.status.success()).and_then(|out| crate::github::repository(String::from_utf8_lossy(&out.stdout).trim()));
+    (!own.is_some_and(|own| own.eq_ignore_ascii_case(repository))).then(|| format!("the checkout of {repository} is not made here"))
+}
+
 /// What a step that uses an action is.
 fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<String, String>, listing: &dircache::Listing) -> Act {
     let is = |name: &str| action == name || action.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'));
     if is("actions/checkout") {
         let sparse = with.get("sparse-checkout").map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+        if let Some(why) = other_checkout(with, listing.root()) {
+            return Act::NoRun(why);
+        }
         return Act::Checkout { sparse };
     }
     if is("actions/download-artifact") {
@@ -662,14 +684,43 @@ impl Exec for NativeExec {
     }
 }
 
+/// The file in the folder of the job where the shells of step `number` write the programs that they did not find.
+fn missing_file(number: usize) -> String {
+    format!("{WORK}/missing.{number}")
+}
+
+/// The lines of shell that note every program that a shell of the step does not find. A script can hide the message and the exit code
+/// (`if grep ...; then`, `x 2>/dev/null || true`, `$(x)`), so the name goes into a file. The function is exported: the shells that the step
+/// starts have it too.
+fn missing_handler(number: usize) -> String {
+    format!(
+        "export AZCI_MISSING=\"$PWD/{}\"\ncommand_not_found_handle() {{ [ -z \"${{AZCI_MISSING:-}}\" ] || printf '%s\\n' \"$1\" >> \"$AZCI_MISSING\"; printf '%s: %s: command not found\\n' \"$0\" \"$1\" >&2; return 127; }}\nexport -f command_not_found_handle\n",
+        missing_file(number)
+    )
+}
+
+/// The first program that the shells of step `number` did not find: from the file of [`missing_handler`], else from the last lines of
+/// the step (a shell that lost the variables of the step says it there only).
+fn missing_program(work: &Path, number: usize, tail: &[String]) -> Option<String> {
+    let noted = crate::fsio::read_text_capped(&work.join(missing_file(number)), MOST_MISSING_BYTES).ok();
+    let noted = noted.and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()).map(short_line));
+    noted.or_else(|| {
+        let head = tail.iter().find_map(|line| line.trim_end().strip_suffix(": command not found"))?;
+        head.rsplit([' ', ':']).next().filter(|word| !word.is_empty()).map(short_line)
+    })
+}
+
 /// The text of the script that runs one step: the variables of the job, what the earlier steps carried on, the variables of the
 /// step, its folder and its shell. The step's own script is a file next to it.
-fn wrapper_text(arch: Arch, job_env: &[(String, String)], number: usize, interpreter: &str, env: &[(String, String)], dir: Option<&str>) -> String {
+fn wrapper_text(arch: Arch, place: Place, job_env: &[(String, String)], number: usize, interpreter: &str, env: &[(String, String)], dir: Option<&str>) -> String {
     let mut text = String::from("#!/usr/bin/env bash\n");
     // the files are in the folder of the job, so that the steps after this one find what it wrote there
     text.push_str("export GITHUB_ENV=\"$PWD/.azci-github-env\" GITHUB_PATH=\"$PWD/.azci-github-path\" GITHUB_OUTPUT=\"$PWD/.azci-github-output\"\n");
     text.push_str(": >> \"$GITHUB_ENV\"; : >> \"$GITHUB_PATH\"; : >> \"$GITHUB_OUTPUT\"\n");
     text.push_str(&export::prelude(arch));
+    if place == Place::Guest {
+        text.push_str(&missing_handler(number));
+    }
     text.push_str("AZCI_ROOT=\"$PWD\"\n");
     for (key, value) in job_env {
         text.push_str(&format!("export {key}={}\n", shell::quote(value)));
@@ -1370,8 +1421,9 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
     if let Some(run) = &pending {
         step_env.push((crate::rustc_cache::PENDING_VARIABLE.to_string(), run.clone()));
     }
+    let _ = fs::remove_file(work.join(missing_file(number)));
     let written = fs::write(work.join(WORK).join(format!("script.{number}.sh")), format!("{script}\n"))
-        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(plan.arch, &plan.job_env, number, interpreter, &step_env, dir)));
+        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(plan.arch, exec.place(), &plan.job_env, number, interpreter, &step_env, dir)));
     if let Err(why) = written {
         report.state = StepState::NotRun;
         report.reason = format!("the script could not be written: {why}");
@@ -1381,10 +1433,15 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
         Ok(ran) => {
             report.ms = ran.ms;
             report.tail = ran.tail;
+            // a guest has fewer programs than the machine the step was written for: a step that went on without one has no result
+            let missing = if exec.place() == Place::Guest { missing_program(&work, number, &report.tail) } else { None };
             if let Some(run) = &pending {
                 crate::rustc_cache::settle(run, ran.exit == Some(0), script);
             }
-            if ran.exit == Some(0) {
+            if let (Some(0), Some(program)) = (ran.exit, &missing) {
+                report.state = StepState::Failed;
+                report.reason = format!("the program {program} is not in the guest, and the step ended with exit 0 without it: that is no result");
+            } else if ran.exit == Some(0) {
                 report.state = StepState::Passed;
             } else {
                 report.state = StepState::Failed;
