@@ -40,8 +40,9 @@ pub const DATABASE_BINDINGS_MAX: usize = 32;
 /// The name a website knows its database by. A site has one database.
 pub const MAIN: &str = "main";
 
-/// The name of the secret that holds the password on the servers.
-pub const PASSWORD_SECRET: &str = "DB_PASSWORD";
+/// The name of the secret that holds the password on the servers: the one that `relay unbind` takes away also when the settings of
+/// the website never arrived.
+pub const PASSWORD_SECRET: &str = "DB_URL";
 
 /// The longest certificate of an authority, in bytes of PEM text.
 pub const CA_MAX: usize = 64 * 1024;

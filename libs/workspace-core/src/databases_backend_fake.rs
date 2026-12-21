@@ -40,6 +40,8 @@ struct World {
     members: BTreeMap<String, Vec<String>>,
     /// The servers that do not answer.
     silent: Vec<String>,
+    /// The servers refuse the settings of a database (they took the password before).
+    no_bind: bool,
     /// The password the database takes; any one while there is none.
     password: Option<Zeroizing<String>>,
     calls: Vec<String>,
@@ -210,6 +212,13 @@ impl FakeDatabases {
         self
     }
 
+    /// The servers take a password and refuse the settings after it.
+    #[must_use]
+    pub fn refusing_settings(self) -> FakeDatabases {
+        self.world().no_bind = true;
+        self
+    }
+
     /// `server` does not answer (or does again).
     pub fn set_silent(&self, server: &str, silent: bool) {
         let mut world = self.world();
@@ -275,7 +284,11 @@ impl DatabasesBackend for FakeDatabases {
         if !plan.engine.served() {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-address-invalid")));
         }
+        let refused = self.world().no_bind;
         self.world().each(format!("bind {} {} {:?}", plan.site.host, plan.address, plan.access), &plan.site, |world, now| {
+            if refused {
+                return Err(DatabasesError::Failed("this proxy has no such site".to_string()));
+            }
             if world.bound.is_none() {
                 world.statements = sample_statements();
             }

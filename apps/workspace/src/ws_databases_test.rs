@@ -141,6 +141,17 @@ fn a_database_that_no_server_took_is_not_saved_and_the_form_keeps_what_was_typed
 }
 
 #[test]
+fn a_password_does_not_stay_on_servers_that_refused_the_database() {
+    let mut b = bench();
+    b.servers = Arc::new(FakeDatabases::sample(Stage::NOW).refusing_settings());
+    b.stage.backends.databases = b.servers.clone();
+    b.add(PASSWORD);
+    assert_eq!((b.key(), b.model.databases.list.len()), (Some("azworkspace-databases-missed"), 0));
+    assert!(b.said.as_ref().and_then(|w| w.get("why")).is_some_and(|why| why.contains("no such site")), "{:?}", b.said);
+    assert!(!b.servers.has_secret("pages-vm-1", SITE) && !b.servers.has_secret("pages-vm-2", SITE));
+}
+
+#[test]
 fn a_server_that_missed_it_is_named_on_the_row_until_it_has_it() {
     let mut b = bench();
     b.servers.set_silent("pages-vm-2", true);

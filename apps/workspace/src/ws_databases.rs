@@ -296,6 +296,10 @@ fn give(backend: &dyn DatabasesBackend, entry: &Entry, site: SiteOn, access: DbA
         missed.entry(server).or_insert(words);
     }
     let took: Vec<String> = servers.into_iter().filter(|server| !missed.contains_key(server)).collect();
+    // no server has the settings, but one may have the password already: a new database leaves nothing behind
+    if took.is_empty() && password.is_some() && entry.id.is_none() {
+        let _ = backend.unbind(&site);
+    }
     let health = if took.is_empty() { Vec::new() } else { words_of(backend.check(&site))? };
     Ok(Given { site, access, health: health.into_iter().filter(|(server, _)| took.contains(server)).collect(), took, missed: missed.into_iter().collect() })
 }
