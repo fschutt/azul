@@ -81,9 +81,9 @@ fn a_moved_occurrence_another_device_changed_is_not_written_over() {
 
     // The program goes on with its own version of it, also after a start of the bridge when it says
     // nothing new.
-    let later = WEEKLY.replace("Yoga (Friday)", "Yoga (Friday, late)");
+    let later = WEEKLY.replace("Yoga (Friday)", "Yoga (late Friday)");
     assert_eq!(ask(&f.pim, "PUT", href, &[], &later).status, Status::NO_CONTENT);
-    assert_eq!(friday().title, "Yoga (Friday, late)");
+    assert_eq!(friday().title, "Yoga (late Friday)");
     let restarted = Pim::new(f.contacts.clone(), f.calendar.clone(), Names::in_memory(), ADDRESS);
     restarted.names.set(Kind::Event, "yoga", &found("yoga@apple").id);
     assert_eq!(ask(&restarted, "PUT", href, &[], &later).status, Status::NO_CONTENT);
