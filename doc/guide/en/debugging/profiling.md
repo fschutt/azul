@@ -85,11 +85,11 @@ A leak in your code shows up in both. A leak that shows up only in RSS but not i
 `AZ_PROFILE=heap,jsonl` writes one line of JSONL per phase boundary inside the layout pass, with a monotonic `call` id grouping all labels from a single layout pass:
 
 ```jsonl
-{"ev":"phase","label":"start","heap":18874368,"call":42}
-{"ev":"phase","label":"styled_dom_built","heap":19135488,"call":42}
-{"ev":"phase","label":"layout_solved","heap":19921920,"call":42}
-{"ev":"phase","label":"display_list_built","heap":19987456,"call":42}
-{"ev":"phase","label":"end","heap":19135488,"call":42}
+{"ev":"phase","call":42,"label":"start","heap":18874368}
+{"ev":"phase","call":42,"label":"after_callback","heap":19135488}
+{"ev":"phase","call":42,"label":"before_layout_dl","heap":19921920}
+{"ev":"phase","call":42,"label":"after_layout_and_dl","heap":19987456}
+{"ev":"phase","call":42,"label":"end","heap":19135488}
 ```
 
 Heap delta between adjacent labels with the same `call` id is the bytes retained by that phase. If `start` and `end` differ, that frame leaked. Run a few hundred frames, group by label, and fit a linear trend per label — anything that climbs is a suspect.
@@ -126,8 +126,8 @@ Heap delta between adjacent labels with the same `call` id is the bytes retained
 `assert_growth_mib_max` is the per-run delta between baseline (after warmup) and the final RSS sample; `assert_absolute_mib_max` caps total RSS at any point. Either breach exits the process with code `1`. With `memory_breakdown: true` each probe also emits a flat `mem` event covering every measurable byte across the layout caches. Feed the JSONL to a regression analyzer and let it pick the field whose slope grew.
 
 ```bash
-cargo run --release --features e2e-test -- \
-  AZ_E2E_TEST=calc.json
+cargo build --release -p azul-dll --features build-dll,e2e-test   # libazul with the scenario runner
+AZ_E2E_TEST=calc.json ./my_app
 # → exit 0 (under cap) or 1 (growth/absolute breach)
 # → JSONL events in /tmp/calc.jsonl
 ```
