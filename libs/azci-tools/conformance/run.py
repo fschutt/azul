@@ -9,10 +9,12 @@ name, the files of the case in /work. Its exit code has to be the documented one
   FALSE PASS   a failure that ended with 0: the tool is not to be used and not to be uploaded
   WRONG CODE   a failure with another code than the documented one
   KNOWN GAP    the case names the gap; it is printed at every run and counted, and a gap that is closed is said (GAP CLOSED)
-  SKIP         a tool of the case is not there; never silent
+  NOT RUN      the guest did not start, or a program of the case is not in it. It fails the run: a case that wants 1 or 127 would count this as ok
+  SKIP         a tool of the case is not among the files; never silent
 DIR holds the tools as NAME.webc or NAME.wasm. --base holds bash.webc and coreutils.webc (default: DIR). --strict: a WRONG CODE fails the run too.
 FILE gets one record for each tool: its sha384, the engine, the cases and the verdict. upload.py asks for it (class.json says for which tools).
-Exit codes: 0 no false pass, 1 a false pass (or, with --strict, a wrong code), 2 usage.
+Before the script of a case, the guest prints a mark and looks for every program that the case needs ("programs").
+Exit codes: 0 no false pass, 1 a false pass or a case that did not run (or, with --strict, a wrong code), 2 usage.
 """
 import argparse
 import concurrent.futures
@@ -27,6 +29,8 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 # An engine without join-exit-code.patch gives a parent 79 for every exit code of a child from 80 to 255.
 ENGINE_GAP = "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
+STARTED = "azci-conformance: the guest runs"
+ABSENT = "azci-conformance: not in the guest: "
 MANIFEST = '[package]\nname = "azci/tool"\nversion = "0.1.0"\ndescription = "a tool"\n\n[[module]]\nname = "program"\nsource = "program.wasm"\n\n[[command]]\nname = "%s"\nmodule = "program"\nrunner = "wasi"\n'
 
 
@@ -40,7 +44,7 @@ def sha384(path):
 
 class Suite:
     def __init__(self, engine, files, base, work, timeout):
-        self.engine, self.files, self.work, self.timeout = engine, files, work, timeout
+        self.engine, self.files, self.work, self.timeout = engine, files.resolve(), work.resolve(), timeout
         self.registry = work / "registry"
         for name, version in (("bash", "1.0.26"), ("coreutils", "1.0.27")):
             place = self.registry / "wasmer" / name
@@ -86,7 +90,16 @@ class Suite:
                    "--env", "HOME=/tmp", "--env", "PWD=/work", *[w for e in case.get("env", []) for w in ("--env", e)]]
         for tool in tools:
             command += ["--use", str(self.packages[tool])]
-        command += ["--volume", f"{folder}:/work", "--cwd", "/work", "--", "-c", case["script"]]
+        if "entry" in case:  # the program itself, without a shell around it: a package whose programs the base has as well
+            at = command.index("wasmer/bash")
+            command = [*command[:at], str(self.packages[case["tools"][0]]), "--entrypoint", case["entry"], "--use", str(self.registry / "wasmer/bash/1.0.26.webc"),
+                       "--volume", f"{folder}:/work", "--cwd", "/work", "--env", "HOME=/tmp", "--", *case["args"]]
+            return self.judge(case, command, folder, marked=False)
+        look = "".join(f"command -v {p} >/dev/null || {{ echo '{ABSENT}{p}' >&2; exit 113; }}\n" for p in case["programs"])
+        command += ["--volume", f"{folder}:/work", "--cwd", "/work", "--", "-c", f"echo '{STARTED}' >&2\n{look}{case['script']}"]
+        return self.judge(case, command, folder, marked=True)
+
+    def judge(self, case, command, folder, marked):
         try:
             ran = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=case.get("timeout", self.timeout))
             code, said = ran.returncode, (ran.stdout + ran.stderr).decode("utf-8", "replace")
@@ -94,7 +107,9 @@ class Suite:
             code, said = "timeout", ""
         finally:
             shutil.rmtree(folder, ignore_errors=True)
-        last = next((line for line in reversed(said.splitlines()) if line.strip()), "")[:200]
+        last = next((line for line in reversed(said.splitlines()) if line.strip() and line != STARTED), "")[:200]
+        if code != "timeout" and (ABSENT in said or (STARTED not in said if marked else "failed to query package" in said or "Unable to" in said)):
+            return "NOT RUN", code, last
         want = case["want"] if isinstance(case["want"], list) else [case["want"]]
         good = code in want and case.get("says", "") in said
         if good:
@@ -148,11 +163,11 @@ def main(argv=None):
                 file = suite.file_of(tool)
                 if file is None and tool in ("bash", "coreutils"):
                     file = (args.base or args.files) / f"{tool}.webc"
-                proven = "ok" in by and "FALSE PASS" not in by and "SKIP" not in by
+                proven = "ok" in by and not {"FALSE PASS", "NOT RUN", "SKIP"} & set(by)
                 out["tools"][tool] = {"sha384": sha384(file) if file else None, "proven": proven, "cases": by}
             args.out.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
     print("SUMMARY | " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
-    return 1 if counts.get("FALSE PASS") or (args.strict and counts.get("WRONG CODE")) else 0
+    return 1 if counts.get("FALSE PASS") or counts.get("NOT RUN") or (args.strict and counts.get("WRONG CODE")) else 0
 
 
 if __name__ == "__main__":
