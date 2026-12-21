@@ -1,6 +1,7 @@
 //! The folders a version sees: the tree (the files of the version, read only), and the persistent folders of the site, which stay
-//! between versions. A preview runs on what each folder says it wants: a copy that is thrown away (`copy`), the live folder
-//! (`ro`), or an empty folder (`empty`). While no version of the site has been live or is announced as live, a preview uses the live
+//! between versions. A preview runs on what each folder says it wants: a copy that is thrown away (`copy`), an empty folder (`empty`), or
+//! an empty folder with the live one behind it (`ro`): the pictures of the live site are shown, and the app of the preview cannot reach them,
+//! since the engine has no folder that is read only. While no version of the site has been live or is announced as live, a preview uses the live
 //! folders, so that the work of the installer stays.
 //!
 //! The persistent folders are made with mode 0750 and files get 0640 from the umask of the service, so the proxy, which is in the
@@ -36,6 +37,9 @@ pub struct Persist {
     pub exclusive: bool,
     /// The live folder of the site, which the quota check looks at (a preview's own copy is not checked).
     pub live: bool,
+    /// The live folder behind the own one of a preview (`ro`): the static routes read from it what the own folder does not have. It is never
+    /// given to the engine.
+    pub behind: Option<PathBuf>,
 }
 
 /// Makes a folder with mode 0750 (and its parents).
@@ -107,25 +111,19 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
             MountSource::Persist { name, quota_mb, exclusive, preview, version_scope } => {
                 let live = live_folder(home, &plan.site, name, plan.version, *version_scope);
                 let preview_run = plan.mode == Mode::Preview && has_been_live;
-                let (host, is_live) = if preview_run {
-                    match preview {
-                        PreviewMode::ReadOnly => (live.clone(), false),
-                        PreviewMode::Empty => (preview_folder(home, &plan.site, plan.version, name), false),
-                        PreviewMode::Copy => (preview_folder(home, &plan.site, plan.version, name), false),
-                    }
-                } else {
-                    (live.clone(), true)
-                };
+                // Whatever a preview writes or deletes, it is in a folder of its own.
+                let host = if preview_run { preview_folder(home, &plan.site, plan.version, name) } else { live.clone() };
+                let behind = (preview_run && *preview == PreviewMode::ReadOnly).then(|| live.clone());
                 if preview_run && *preview == PreviewMode::Copy {
                     let _ = fs::remove_dir_all(&host);
                     if live.is_dir() {
                         copy_tree(&live, &host, quota_mb.saturating_mul(1024 * 1024), max_entries)?;
                     }
-                } else if preview_run && *preview == PreviewMode::Empty {
+                } else if preview_run {
                     let _ = fs::remove_dir_all(&host);
                 }
                 make_private_dir(&host).map_err(|error| format!("{}: {error}", host.display()))?;
-                paths.push(MountPath { guest: mount.guest.clone(), host, persist: Some(Persist { name: name.clone(), quota_mb: *quota_mb, exclusive: *exclusive, live: is_live }) });
+                paths.push(MountPath { guest: mount.guest.clone(), host, persist: Some(Persist { name: name.clone(), quota_mb: *quota_mb, exclusive: *exclusive, live: !preview_run, behind }) });
             }
         }
     }
