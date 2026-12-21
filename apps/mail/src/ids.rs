@@ -202,6 +202,8 @@ pub const COMPOSE_SUBJECT: AzString = AzString::from_const_str("__azmail_compose
 pub const COMPOSE_LINK: AzString = AzString::from_const_str("__azmail_compose_link");
 /// The big Send button.
 pub const COMPOSE_SEND: AzString = AzString::from_const_str("__azmail_compose_send");
+/// Who did not get the mail this window writes again.
+pub const COMPOSE_REFUSED: AzString = AzString::from_const_str("__azmail_compose_refused");
 /// A phone's message window: the tools at the top (Close, Attach, Save draft, Discard, Send).
 pub const COMPOSE_TOOLS: AzString = AzString::from_const_str("__azmail_compose_tools");
 /// A phone's message window: the formatting tools at the foot.

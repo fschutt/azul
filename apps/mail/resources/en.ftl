@@ -595,6 +595,21 @@ azmail-outbox-failed = Not sent ({ $attempts ->
     })
 azmail-outbox-next-sync = Goes with the next Send / Receive
 azmail-compose-account-gone = The account is gone.
+azmail-compose-refused = Not delivered to { $who }.
+azmail-compose-refused-waiting = Still trying { $who }.
+azmail-compose-refused-others = Everyone else has it.
+azmail-compose-send-again = Send Again
+azmail-compose-ask-discard = Delete this draft?
+azmail-compose-ask-discard-detail = The draft is removed from Drafts.
+azmail-compose-delete-draft = Delete Draft
+azmail-compose-draft-not-deleted = The draft could not be deleted: { $why }
+azmail-compose-not-attached = Not attached, the file cannot be read: { $files }
+azmail-sent-unfiled-notice = Sent, but the copy is not in Sent Items: { $subject } ({ $why })
+azmail-outbox-unfiled = Sent, copy missing
+azmail-outbox-refused = Not delivered to { $count ->
+        [one] { $who }
+       *[other] { $count } recipients
+    }
 azmail-compose-draft-not-saved = The draft could not be saved: { $why }
 azmail-compose-in-outbox = In the Outbox: { $subject }
 azmail-compose-draft-later = The draft is saved here; the next Send/Receive puts it into the Azlin drive ({ $why }).

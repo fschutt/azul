@@ -562,6 +562,8 @@ pub(crate) enum Action {
     Reply,
     ReplyAll,
     Forward,
+    /// An Outbox mail again, to the recipients that did not get it.
+    SendAgain,
     /// Into Deleted Items; there, for good (an Azlin account's: an IMAP account keeps the
     /// server's folders as they are).
     Delete,
@@ -1276,6 +1278,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
                 s.notice = t("azmail-notice-select-first");
             }
         }
+        Action::SendAgain => ui_compose::open_compose(s, info, app, ComposeKind::Again),
         Action::Delete => delete_messages(s, info, app),
         Action::Archive => move_to_role(s, info, app, Role::Archive),
         Action::ShareMessage => ui_share::share_message(s, info),
@@ -2335,6 +2338,8 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
                     && s.folder.as_deref() == Some(crate::compose::DRAFTS_FOLDER)
                 {
                     ui_compose::open_compose(s, &mut info, app, ComposeKind::Draft);
+                } else if opens && ui_compose::resend_of_open(s).is_some() {
+                    ui_compose::open_compose(s, &mut info, app, ComposeKind::Again);
                 }
             }
             SummaryListEventKind::LongPress => {

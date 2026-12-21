@@ -28,7 +28,7 @@ use azul_appkit::l10n::{t, t_args, Arg, Phrase};
 
 use crate::{
     message::MessageView,
-    send::{Attachment, OutgoingMail},
+    send::{Attachment, OutgoingMail, RecipientState},
     store::{self, DriveFolder, FolderState, IndexEntry, MailStore},
 };
 
@@ -43,11 +43,13 @@ pub enum ComposeKind {
     Forward,
     /// A saved draft, opened again.
     Draft,
+    /// A mail of the Outbox, for the recipients that did not get it.
+    Again,
 }
 
 impl ComposeKind {
     /// The word the window's title and the stdout line use ("new", "reply", "reply-all",
-    /// "forward", "draft").
+    /// "forward", "draft", "again").
     pub fn name(self) -> &'static str {
         match self {
             ComposeKind::New => "new",
@@ -55,6 +57,7 @@ impl ComposeKind {
             ComposeKind::ReplyAll => "reply-all",
             ComposeKind::Forward => "forward",
             ComposeKind::Draft => "draft",
+            ComposeKind::Again => "again",
         }
     }
 }
@@ -193,6 +196,57 @@ pub fn draft_fields(draft: &MessageView) -> StartFields {
         in_reply_to: Some(draft.in_reply_to.clone()).filter(|id| !id.is_empty()),
         references: draft.references.clone(),
     }
+}
+
+/// A mail of the Outbox opened again for the recipients in `refused`: the others are out of its
+/// address lines. One its header does not name was in Bcc.
+pub fn again_fields(mail: &MessageView, refused: &[String]) -> StartFields {
+    let to = only_these(&mail.to, refused);
+    let cc = only_these(&mail.cc, refused);
+    let named: Vec<String> = split_addresses(&to).into_iter().chain(split_addresses(&cc)).collect();
+    let bcc: Vec<&str> = refused
+        .iter()
+        .map(String::as_str)
+        .filter(|address| !named.iter().any(|entry| same_address(entry, address)))
+        .collect();
+    StartFields {
+        bcc: bcc.join(", "),
+        to,
+        cc,
+        ..draft_fields(mail)
+    }
+}
+
+/// The entries of the address line `line` that name one of `addresses`.
+pub fn only_these(line: &str, addresses: &[String]) -> String {
+    let mut entries = split_addresses(line);
+    entries.retain(|entry| addresses.iter().any(|address| same_address(entry, address)));
+    entries.join(", ")
+}
+
+/// What the window says of a mail that did not reach everyone: who will not get it, each with the
+/// server's answer, and what became of the others.
+pub fn refused_text(refused: &[RecipientState], waiting: &[RecipientState], reached: usize) -> String {
+    let with_reasons: Vec<String> = refused
+        .iter()
+        .map(|r| {
+            if r.reason.is_empty() {
+                r.address.clone()
+            } else {
+                format!("{} ({})", r.address, r.reason)
+            }
+        })
+        .collect();
+    let mut text = t_args("azmail-compose-refused", &[("who", Arg::from(with_reasons.join(", ")))]);
+    if !waiting.is_empty() {
+        let who: Vec<&str> = waiting.iter().map(|r| r.address.as_str()).collect();
+        text.push(' ');
+        text.push_str(&t_args("azmail-compose-refused-waiting", &[("who", Arg::from(who.join(", ")))]));
+    } else if reached > 0 {
+        text.push(' ');
+        text.push_str(&t("azmail-compose-refused-others"));
+    }
+    text
 }
 
 /// A paragraph of plain `text` at quote depth `depth`.
@@ -490,6 +544,22 @@ pub fn send_doubt(fields: &ComposeFields, attachments: usize, accepted: &[SendDo
         return Some(SendDoubt::NoAttachment);
     }
     None
+}
+
+/// Whether nothing was written: no recipient, no subject and no word of the user's own (the signature
+/// is not one). Quoted text counts as written.
+#[must_use]
+pub fn is_blank(fields: &ComposeFields) -> bool {
+    [&fields.to, &fields.cc, &fields.bcc, &fields.subject]
+        .iter()
+        .all(|line| line.trim().is_empty())
+        && fields
+            .body
+            .blocks
+            .iter()
+            .map(|block| block.get_text().as_str().trim().to_string())
+            .take_while(|line| line != "--")
+            .all(|line| line.is_empty())
 }
 
 /// Whether the user's own words name an attachment: not the quoted ones, nor what stands under the

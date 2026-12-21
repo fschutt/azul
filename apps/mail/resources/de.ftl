@@ -595,6 +595,21 @@ azmail-outbox-failed = Nicht gesendet ({ $attempts ->
     })
 azmail-outbox-next-sync = Geht mit dem nächsten Senden/Empfangen
 azmail-compose-account-gone = Das Konto gibt es nicht mehr.
+azmail-compose-refused = Nicht zugestellt an { $who }.
+azmail-compose-refused-waiting = Weitere Versuche an { $who }.
+azmail-compose-refused-others = Alle anderen haben die Nachricht erhalten.
+azmail-compose-send-again = Erneut senden
+azmail-compose-ask-discard = Diesen Entwurf löschen?
+azmail-compose-ask-discard-detail = Der Entwurf wird aus „Entwürfe“ entfernt.
+azmail-compose-delete-draft = Entwurf löschen
+azmail-compose-draft-not-deleted = Der Entwurf konnte nicht gelöscht werden: { $why }
+azmail-compose-not-attached = Nicht angehängt, die Datei ist nicht lesbar: { $files }
+azmail-sent-unfiled-notice = Gesendet, die Kopie fehlt in „Gesendete Elemente“: { $subject } ({ $why })
+azmail-outbox-unfiled = Gesendet, Kopie fehlt
+azmail-outbox-refused = Nicht zugestellt an { $count ->
+        [one] { $who }
+       *[other] { $count } Empfänger
+    }
 azmail-compose-draft-not-saved = Der Entwurf konnte nicht gespeichert werden: { $why }
 azmail-compose-in-outbox = Im Postausgang: { $subject }
 azmail-compose-draft-later = Der Entwurf ist hier gespeichert; das nächste Senden/Empfangen legt ihn ins Azlin-Laufwerk ({ $why }).

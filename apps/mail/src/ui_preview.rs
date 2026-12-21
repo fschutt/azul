@@ -20,7 +20,7 @@ use azul::{
     shells::ShellEmptyState,
     str::String as AzString,
     widgets::{
-        Button, ButtonType, Preview, PreviewBanner, PreviewBannerTone, PreviewDetail, PreviewEvent,
+        AlertKind, Button, ButtonType, InfoBar, Preview, PreviewBanner, PreviewBannerTone, PreviewDetail, PreviewEvent,
         PreviewEventKind,
     },
 };
@@ -92,7 +92,7 @@ pub(crate) fn docked(s: &MailApp, app: &RefAny, body: Dom) -> Dom {
 
 /// The Preview with `body` beside it.
 fn built(s: &MailApp, app: &RefAny, body: Dom) -> Preview {
-    let mut preview = Preview::create(body, pane(s))
+    let mut preview = Preview::create(body, pane(s, app))
         .with_title(title(s).as_str())
         .with_size(reading_size(s.preview_size, s.form == azul::widgets::FormFactor::Phone))
         .with_form(s.form)
@@ -143,7 +143,7 @@ fn title(s: &MailApp) -> String {
 }
 
 /// The pane: who the message is from and when, then the message. With none open, the empty state.
-fn pane(s: &MailApp) -> Dom {
+fn pane(s: &MailApp, app: &RefAny) -> Dom {
     let Some(open) = &s.open else {
         return ShellEmptyState::create(label("azmail-select-item"))
             .with_icon("mail")
@@ -162,8 +162,18 @@ fn pane(s: &MailApp) -> Dom {
         view.date.as_str()
     };
     let sent = message::short_date_in(date_source, &chrono::Local);
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: column; min-width: 0px;")
+    let mut column = Dom::create_div().with_css("display: flex; flex-direction: column; min-width: 0px;");
+    if let Some(resend) = crate::ui_compose::resend_of_open(s) {
+        column.add_child(
+            InfoBar::create(resend.said.as_str())
+                .with_kind(AlertKind::Danger)
+                .with_icon("error")
+                .with_action(label("azmail-compose-send-again"))
+                .with_on_action(action_ref(app, Action::SendAgain), on_action as ButtonOnClickCallbackType)
+                .dom(),
+        );
+    }
+    column
         .with_child(
             Dom::create_div()
                 .with_css(
