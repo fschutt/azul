@@ -6,8 +6,8 @@
 //! node that allows native steps), `missing` (there is no build for WASM) or `unsure` (the
 //! program is made up when the script runs). `unsure` is never turned into `ok`.
 //!
-//! A script a step calls (`./scripts/x.sh`, `bash x.sh`) is read in turn, five levels deep. A
-//! Python script is not read: what it starts is not known.
+//! A script a step calls (`./scripts/x.sh`, `bash x.sh`) is read in turn, five levels deep. Of a
+//! Python script the programs that it starts by a name in its text are read (`python_reads`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,7 +27,7 @@ use crate::{
     expr::Tri,
     kvm,
     lanes::Reason,
-    native_linux,
+    native_linux, python_reads,
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
@@ -1032,6 +1032,9 @@ impl Checker<'_> {
                 if matches!(name, "apt-get" | "apt") {
                     self.apt(site, command);
                 }
+                if matches!(name, "python" | "python3") {
+                    self.python(site, command);
+                }
                 if matches!(name, "bash" | "sh") {
                     let file = command
                         .args
@@ -1042,6 +1045,23 @@ impl Checker<'_> {
                         let file = file.clone();
                         self.script(site, &file, depth, seen);
                     }
+                }
+            }
+        }
+    }
+
+    /// The programs that a Python script of the checkout starts, as far as the tool list has them: the reading is a guess, so a program that
+    /// is not there is no blocker.
+    fn python(&mut self, site: &Site, command: &Command) {
+        let Some(root) = self.root else { return };
+        let words = command.args.iter().map(|word| shell::unquote(word));
+        let files: Vec<String> = words.filter(|word| word.ends_with(".py") && !word.contains('$')).map(|word| word.trim_start_matches("./").to_string()).collect();
+        for file in files {
+            let inner = Site { job: site.job.clone(), cell: site.cell.clone(), step: site.step, via: Some(file.clone()) };
+            for program in python_reads::programs(root, &file) {
+                let (verdict, note) = self.program_verdict(&program);
+                if verdict <= Verdict::Patched {
+                    self.add(&inner, Need::Program, &program, verdict, note);
                 }
             }
         }

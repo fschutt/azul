@@ -1191,6 +1191,19 @@ fn the_tools_of_a_job_are_the_ones_its_programs_and_actions_need_with_the_first_
     assert_eq!(action_tools("actions/setup-node"), ["node"]);
 }
 
+#[test]
+fn a_program_that_a_python_script_starts_is_a_tool_of_the_job_and_one_the_list_lacks_is_no_blocker() {
+    let root = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-check-python-{}", std::process::id())));
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::write(root.join("scripts/a.py"), "import subprocess\nsubprocess.run(['git', 'status'])\nsubprocess.run(['no-such-program-here'])\n").unwrap();
+    let text = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n      - run: python3 scripts/a.py --all\n";
+    let workflow = workflow::read(text, "t.yml", &Options::default()).unwrap();
+    let catalogue = sample();
+    let report = check(&workflow, &catalogue, Some(&root));
+    assert_eq!(tools_of_cell(&report, &catalogue, "j").get("git"), Some(&1));
+    assert!(report.findings.iter().all(|f| f.what != "no-such-program-here"), "{:?}", report.findings);
+}
+
 const MULTI_LINE_STEPS: &str = include_str!("../testdata/multi-line-steps.yml");
 
 fn script_finding<'a>(report: &'a Report, program: &str) -> &'a Finding {

@@ -117,6 +117,7 @@ pub mod private;
 #[cfg(feature = "gui")]
 mod password_vault;
 mod profile;
+mod python_reads;
 mod ready;
 mod regress;
 mod remote;
