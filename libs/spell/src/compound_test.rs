@@ -185,3 +185,18 @@ fn a_word_made_to_be_slow_is_not_judged_and_costs_little() {
     assert_ne!(verdict, Verdict::Right);
     assert_eq!(d.check(&"a".repeat(101)), Verdict::Unsure);
 }
+
+#[test]
+fn a_word_of_the_list_can_forbid_compounds_behind_it() {
+    let d = tiny("COMPOUNDFLAG C\nCOMPOUNDFORBIDFLAG N\n", "2\nfoo/CN\nbar/C\n");
+    expect(&d, &["barfoo", "barbar", "foo"], &["foobar", "barfoobar"]);
+}
+
+#[test]
+fn the_checks_hold_for_parts_of_one_letter() {
+    let d = tiny("COMPOUNDFLAG C\nCOMPOUNDMIN 1\nCHECKCOMPOUNDTRIPLE\n", "2\na/C\nb/C\n");
+    expect(&d, &["aa", "aab", "abba"], &["aaa", "baaab"]);
+    let aff = "COMPOUNDFLAG C\nCOMPOUNDMIN 1\nCHECKCOMPOUNDPATTERN 1\nCHECKCOMPOUNDPATTERN cd e\n";
+    let d = tiny(aff, "6\nx/C\nbcd/C\nxb/C\nc/C\nd/C\ne/C\n");
+    expect(&d, &["xbcde", "xbcd"], &["bcde"]);
+}

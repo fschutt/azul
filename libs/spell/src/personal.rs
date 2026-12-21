@@ -7,7 +7,7 @@
 //! ```
 //!
 //! A line is a word; behind a tab the time of the last change in milliseconds since 1970. A `-` before the word says that it was taken
-//! out. A line a person writes by hand needs no time. To merge two lists, each word keeps its later line (in a draw the word stays), so
+//! out. What a newer version writes behind the time stays there. A line a person writes by hand needs no time. To merge two lists, each word keeps its later line (in a draw the word stays), so
 //! any two copies give the same list in any order, and a removed word does not come back from an old copy.
 
 use std::{
@@ -35,12 +35,14 @@ const LAST_TIME: u64 = 253_402_300_799_999;
 /// How long a change waits for the other app.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Line {
     /// First, so that the later line is the greater one.
     time: u64,
     /// Then: in a draw the word stays.
     there: bool,
+    /// What stands behind the time: a newer version may write it. Kept as it is, until this version changes the word.
+    more: String,
 }
 
 /// A list of words with its history. Merging is commutative, associative and changes nothing the second time.
@@ -78,10 +80,11 @@ impl PersonalWords {
                 continue;
             }
             let (word, time) = line.split_once('\t').unwrap_or((line, ""));
+            let (time, more) = time.split_once('\t').unwrap_or((time, ""));
             let (word, there) = word.strip_prefix('-').map_or((word, true), |w| (w, false));
             let time = time.trim().parse().ok().filter(|t| *t <= LAST_TIME).unwrap_or(0);
             match tidy(word) {
-                Ok(word) if !line.starts_with('#') => out.put(word, Line { time, there }),
+                Ok(word) if !line.starts_with('#') => out.put(word, Line { time, there, more: more.to_string() }),
                 _ => {
                     out.other.insert(line.to_string());
                 }
@@ -108,9 +111,13 @@ impl PersonalWords {
                 out.push('-');
             }
             out.push_str(word);
-            if line.time > 0 {
+            if line.time > 0 || !line.more.is_empty() {
                 out.push('\t');
                 out.push_str(&line.time.to_string());
+            }
+            if !line.more.is_empty() {
+                out.push('\t');
+                out.push_str(&line.more);
             }
             out.push('\n');
         }
@@ -123,8 +130,9 @@ impl PersonalWords {
                 e.insert(line);
             }
             btree_map::Entry::Occupied(mut e) => {
-                let latest = line.max(*e.get());
-                e.insert(latest);
+                if line > *e.get() {
+                    e.insert(line);
+                }
             }
         }
     }
@@ -135,16 +143,16 @@ impl PersonalWords {
 
     fn change(&mut self, word: &str, time: u64, there: bool) -> Result<(), SpellError> {
         let word = tidy(word)?;
-        let before = self.lines.get(&word).copied();
+        let before = self.lines.get(&word).map(|l| (l.time, l.there));
         if before.is_none() && self.lines.len() + self.other.len() >= limits::PERSONAL_WORDS {
             return Err(SpellError::TooMany { what: "words of your own", max: limits::PERSONAL_WORDS });
         }
-        if before.is_some_and(|l| l.there == there) || (before.is_none() && !there) {
+        if before.is_some_and(|(_, was)| was == there) || (before.is_none() && !there) {
             return Ok(());
         }
         // later than the line before, also when the clock went back
-        let time = time.min(LAST_TIME).max(before.map_or(0, |l| l.time.saturating_add(1)));
-        self.lines.insert(word, Line { time, there });
+        let time = time.min(LAST_TIME).max(before.map_or(0, |(time, _)| time.saturating_add(1)));
+        self.lines.insert(word, Line { time, there, more: String::new() });
         self.index();
         Ok(())
     }
@@ -172,7 +180,7 @@ impl PersonalWords {
     pub fn merge(&mut self, other: &PersonalWords) -> Result<(), SpellError> {
         let mut all = self.clone();
         for (word, line) in &other.lines {
-            all.put(word.clone(), *line);
+            all.put(word.clone(), line.clone());
         }
         all.other.extend(other.other.iter().cloned());
         if all.lines.len() + all.other.len() > limits::PERSONAL_WORDS {

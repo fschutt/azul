@@ -9,7 +9,6 @@ use crate::{
     case::{cap_of, lower, title, Cap},
     error::SpellError,
     file::{self, mask, option, AffixRow, FlagSet, Meta, Parts, SetId, Tables},
-    hash::FastHash,
     limits,
     words::nfc,
 };
@@ -53,11 +52,11 @@ pub fn digest_text(bytes: &[u8]) -> String {
     out
 }
 
-/// Gives flags and flag sets their small numbers.
+/// Gives flags and flag sets their small numbers. The maps of this module take what a file says, so they have the keyed hash of std.
 struct Interner<'a> {
     aff: &'a Aff,
-    numbers: HashMap<u32, u16, FastHash>,
-    ids: HashMap<FlagSet, SetId, FastHash>,
+    numbers: HashMap<u32, u16>,
+    ids: HashMap<FlagSet, SetId>,
     sets: Vec<FlagSet>,
     /// Every meaning some set has.
     seen: u16,
@@ -69,7 +68,7 @@ impl<'a> Interner<'a> {
         Interner {
             aff,
             numbers: HashMap::default(),
-            ids: HashMap::from_iter([(empty.clone(), 0)]),
+            ids: HashMap::from([(empty.clone(), 0)]),
             sets: vec![empty],
             seen: 0,
         }
@@ -149,7 +148,7 @@ pub fn compile(source: &Source<'_>) -> Result<(Vec<u8>, Report), SpellError> {
     }
     let dic = aff.encoding.decode(source.dic, "word list")?;
     let mut sets = Interner::new(&aff);
-    let mut words: HashMap<String, Vec<SetId>, FastHash> = HashMap::default();
+    let mut words: HashMap<String, Vec<SetId>> = HashMap::default();
     let mut hidden: Vec<(String, SetId)> = Vec::new();
     let (mut entries, mut skipped) = (0usize, 0usize);
     for (at, line) in dic.lines().enumerate() {

@@ -129,7 +129,12 @@ pub fn words<'a>(text: &'a str, options: WordOptions, skip: &[Range<usize>]) -> 
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    let text = text.get(..end).unwrap_or_default();
+    let cut = end < text.len();
+    let mut text = text.get(..end).unwrap_or_default();
+    if cut {
+        // no half word at the end
+        text = text.rfind(char::is_whitespace).and_then(|at| text.get(..at)).unwrap_or_default();
+    }
     let mut skipped: Vec<Range<usize>> = quoted_code(text);
     skipped.extend(skip.iter().filter(|r| r.start < r.end).cloned());
     skipped.sort_unstable_by_key(|r| (r.start, r.end));

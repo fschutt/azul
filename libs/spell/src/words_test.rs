@@ -109,7 +109,10 @@ fn other_scripts_are_left_alone() {
 #[test]
 fn a_text_that_is_too_long_is_cut_at_a_letter() {
     let text = "ä".repeat(limits::PARAGRAPH_BYTES);
-    assert!(words(&text, WordOptions::default(), &[]).len() <= 1);
+    assert!(words(&text, WordOptions::default(), &[]).is_empty());
+    let text = "Wort ".repeat(limits::PARAGRAPH_BYTES / 5 + 9);
+    let all = words(&text, WordOptions::default(), &[]);
+    assert!(all.len() > limits::PARAGRAPH_BYTES / 5 - 2 && all.iter().all(|w| w.text == "Wort"));
     // no piece of text is slow: one long line of signs, of ticks, of hyphens
     crate::testkit::within(std::time::Duration::from_secs(20), || {
         for sign in ["`", "-", "'", "a-", "a'", "/", ".", "1-"] {

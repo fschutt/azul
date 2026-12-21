@@ -1,7 +1,10 @@
 //! The dictionaries on this computer: downloaded on the person's request, checked by their pins, compiled once, removed.
 //!
-//! `<root>/<id>/` holds the files as they were published, with their licence texts beside them, and `compiled.azspell`. The sources stay:
-//! a newer version of this crate compiles them again without a download, and whoever gets the compiled file has its source.
+//! `<root>/<id>/<version>/` holds the files as they were published, with their licence texts beside them, and `compiled.azspell`. The
+//! sources stay: a newer version of this crate compiles them again without a download, and whoever gets the compiled file has its source.
+//!
+//! `<version>` is 16 hex digits made of the version and the pins of the catalog entry. A new version is complete in its own folder before
+//! the old one goes, and an app whose catalog names a version that is not there takes the one that is.
 
 use std::{
     fs::File,
@@ -22,13 +25,15 @@ use azul_storage::{
 };
 
 use crate::{
-    build::{compile, Report, Source},
+    build::{compile, digest_text, Report, Source},
     dict::Dictionary,
     error::SpellError,
     limits,
 };
 
 const COMPILED: &str = "compiled.azspell";
+/// Digits of the name of a version's folder.
+const VERSION_CHARS: usize = 16;
 /// How long an install waits for one of another app.
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 
@@ -127,7 +132,9 @@ impl Fetch for TransportFetch<'_> {
 pub enum Status {
     Absent,
     Installed,
-    /// Something is there, but not all of it or another version: install again.
+    /// Another version is there and is used. This one can be installed.
+    Other,
+    /// Something is there, but not all of it: install again.
     Incomplete,
 }
 
@@ -161,6 +168,37 @@ fn fits(spec: &FileSpec, bytes: &[u8]) -> Result<bool, SpellError> {
     Ok(digest.iter().enumerate().all(|(i, b)| hex.get(2 * i..2 * i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()) == Some(*b)))
 }
 
+/// The folder of one version: the version and the pins, so that no two have the same.
+fn version_folder(spec: &DictSpec) -> String {
+    let text = format!("{}\n{}\n{}", spec.version, spec.aff.pin, spec.dic.pin);
+    digest_text(text.as_bytes()).split_once(':').and_then(|(_, hex)| hex.get(..VERSION_CHARS)).unwrap_or_default().to_string()
+}
+
+fn is_version_folder(name: &str) -> bool {
+    name.len() == VERSION_CHARS && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Removes a folder of a version with its files. A folder inside it is not ours: then both stay.
+fn clear(dir: &Path) -> std::io::Result<()> {
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    // the compiled file first: without it nobody takes the folder for a dictionary
+    gone(std::fs::remove_file(dir.join(COMPILED)))?;
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            gone(std::fs::remove_file(entry.path()))?;
+        }
+    }
+    gone(std::fs::remove_dir(dir))
+}
+
 /// The folder of the dictionaries.
 #[derive(Debug, Clone)]
 pub struct DictStore {
@@ -176,7 +214,22 @@ impl DictStore {
     }
 
     fn path(&self, spec: &DictSpec, name: &str) -> PathBuf {
-        self.root.join(spec.id).join(name)
+        self.root.join(spec.id).join(version_folder(spec)).join(name)
+    }
+
+    /// The folders of the other versions of this dictionary.
+    fn others(&self, spec: &DictSpec) -> Vec<PathBuf> {
+        let own = version_folder(spec);
+        let mut out: Vec<PathBuf> = std::fs::read_dir(self.root.join(spec.id))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| e.file_name().to_str().is_some_and(|n| is_version_folder(n) && n != own))
+            .map(|e| e.path())
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     fn lock(&self, spec: &DictSpec) -> Result<azul_storage::lock::HeldLock, SpellError> {
@@ -196,7 +249,9 @@ impl DictStore {
         let there = |f: &FileSpec| std::fs::metadata(self.path(spec, f.name)).is_ok_and(|m| m.is_file() && m.len() == f.bytes);
         if spec.files().all(there) {
             Status::Installed
-        } else if self.root.join(spec.id).exists() {
+        } else if self.others(spec).iter().any(|dir| dir.join(COMPILED).is_file()) {
+            Status::Other
+        } else if self.root.join(spec.id).join(version_folder(spec)).exists() {
             Status::Incomplete
         } else {
             Status::Absent
@@ -247,16 +302,28 @@ impl DictStore {
         let [aff, dic, ..] = files.as_slice() else { return Err(SpellError::NotInstalled) };
         let (bytes, report) = compile(&Source { lang: spec.id, version: spec.version, aff, dic })?;
         durable::replace_cache(&self.path(spec, COMPILED), &bytes).map_err(|e| SpellError::disk(&e))?;
+        // the new one is whole: the old ones go. One that stays costs room on the disk and nothing else
+        for dir in self.others(spec) {
+            let _ = clear(&dir);
+        }
         Ok(report)
     }
 
     /// Loads an installed dictionary. A compiled file that is damaged, missing or of another version is made again from the sources,
-    /// which are checked against their pins first. Not on the thread of a window.
+    /// which are checked against their pins first. When this version is not there or not whole, another one that is there is loaded:
+    /// [`Dictionary::meta`] says which. Not on the thread of a window.
     ///
     /// # Errors
     /// [`SpellError::NotInstalled`], [`SpellError::Mismatch`] for a source somebody changed, the compiler's and the disk's.
     pub fn open(&self, spec: &DictSpec) -> Result<Dictionary, SpellError> {
         spec.sound()?;
+        self.open_own(spec).or_else(|e| {
+            let other = |dir: &PathBuf| Dictionary::open(&dir.join(COMPILED)).ok().filter(|d| d.lang() == spec.id);
+            self.others(spec).iter().find_map(other).ok_or(e)
+        })
+    }
+
+    fn open_own(&self, spec: &DictSpec) -> Result<Dictionary, SpellError> {
         let current = |d: &Dictionary| {
             let m = d.meta();
             m.aff_digest == spec.aff.pin && m.dic_digest == spec.dic.pin && m.version == spec.version && m.lang == spec.id
@@ -282,18 +349,15 @@ impl DictStore {
         Dictionary::from_bytes(bytes)
     }
 
-    /// Removes a dictionary: its own files, nothing else that lies in the folder.
+    /// Removes a dictionary, every version of it. Nothing else that lies in the folder.
     ///
     /// # Errors
     /// The disk's.
     pub fn remove(&self, spec: &DictSpec) -> Result<(), SpellError> {
         spec.sound()?;
         let _held = self.lock(spec)?;
-        for name in spec.files().map(|f| f.name).chain([COMPILED]) {
-            match std::fs::remove_file(self.path(spec, name)) {
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(SpellError::disk(&e)),
-                _ => {}
-            }
+        for dir in self.others(spec).into_iter().chain([self.root.join(spec.id).join(version_folder(spec))]) {
+            clear(&dir).map_err(|e| SpellError::disk(&e))?;
         }
         // stays when something else is in it
         let _ = std::fs::remove_dir(self.root.join(spec.id));

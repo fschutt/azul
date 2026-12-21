@@ -1,5 +1,7 @@
 //! Every cap of the crate. A file or a text past one is refused or left alone; nothing ends the program.
 
+use std::time::Duration;
+
 /// The `.aff` file, bytes.
 pub const AFF_BYTES: usize = 8 * 1024 * 1024;
 /// The `.dic` file, bytes.
@@ -38,7 +40,7 @@ pub const MAP_MEMBERS: usize = 200;
 pub const PATTERNS: usize = 200;
 /// Elements of one `COMPOUNDRULE`.
 pub const RULE_ELEMENTS: usize = 64;
-/// Parts of a compound word.
+/// The greatest `COMPOUNDWORDMAX` that is read. Without that line only the length of the word limits its parts.
 pub const COMPOUND_PARTS: usize = 16;
 /// Looks into the dictionary for one word. A word that needs more is not judged ([`crate::Verdict::Unsure`]).
 pub const STEPS_PER_WORD: u32 = 20_000;
@@ -47,7 +49,9 @@ pub const REPORT_NOTES: usize = 100;
 /// `ss` pairs of a word in capitals that are tried as a sharp s.
 pub const SHARP_PAIRS: usize = 5;
 /// Bytes of one paragraph that are checked; the text behind them is not.
-pub const PARAGRAPH_BYTES: usize = 1024 * 1024;
+pub const PARAGRAPH_BYTES: usize = 256 * 1024;
+/// Time of one check of a paragraph, as long as the session is not told another: the next call goes on.
+pub const CHECK_TIME: Duration = Duration::from_millis(20);
 /// Marks of one paragraph.
 pub const PARAGRAPH_MARKS: usize = 5_000;
 /// Paragraphs a session remembers before it forgets them all.

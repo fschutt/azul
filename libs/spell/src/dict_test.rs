@@ -194,3 +194,22 @@ fn words_that_are_no_words_do_no_harm() {
         let _ = d.check_joined(word, true, true);
     }
 }
+
+#[test]
+fn break_lines_that_repeat_cost_a_word_little() {
+    let aff = format!("BREAK 200\n{}{}", "BREAK a\n".repeat(100), "BREAK b\n".repeat(100));
+    let dic: String = std::iter::once("50\n".to_string()).chain((1..=50).map(|n| format!("{}\n", "a".repeat(n)))).collect();
+    let d = tiny(&aff, &dic);
+    let word = format!("{}{}c", "a".repeat(50), "b".repeat(49));
+    assert_ne!(within(Duration::from_secs(2), || d.check(&word)), Verdict::Right);
+    // different lines, so that nothing is left out as equal
+    let lines: String = (1..=100).map(|n| format!("BREAK {}\nBREAK {}\n", "a".repeat(n), "b".repeat(n))).collect();
+    let d = tiny(&format!("BREAK 200\n{lines}"), &dic);
+    assert_ne!(within(Duration::from_secs(2), || d.check(&word)), Verdict::Right);
+}
+
+#[test]
+fn the_inner_suffix_is_the_affix_the_outer_one_needs() {
+    let d = tiny("NEEDAFFIX N\nSFX A Y 1\nSFX A 0 a/B .\nSFX B Y 1\nSFX B 0 b/N .\n", "1\nfoo/A\n");
+    expect(&d, &["fooa", "fooab"], &["foob"]);
+}

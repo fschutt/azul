@@ -99,7 +99,7 @@ impl Form<'_> {
         let needs = if self.prefix.is_none() && self.suffix.is_none() {
             self.root_mask & mask::NEED_AFFIX == 0
         } else {
-            free(self.prefix) || free(self.suffix)
+            free(self.prefix) || free(self.suffix) || free(self.inner)
         };
         needs && (self.prefix_mask() & mask::CIRCUMFIX) == (self.suffix_mask() & mask::CIRCUMFIX)
     }
@@ -266,12 +266,21 @@ impl Dictionary {
     /// `Haus- und Gartentür` and `Obstbäume und -sträucher`: half a compound is right there.
     #[must_use]
     pub fn check_joined(&self, word: &str, hyphen_before: bool, hyphen_after: bool) -> Verdict {
+        match self.hit_joined(word, hyphen_before, hyphen_after) {
+            Hit::Right { .. } => Verdict::Right,
+            Hit::Unsure => Verdict::Unsure,
+            Hit::No | Hit::Forbidden => Verdict::Wrong,
+        }
+    }
+
+    /// [`Dictionary::check_joined`], with the words the dictionary names as mistakes told from those it does not know.
+    pub(crate) fn hit_joined(&self, word: &str, hyphen_before: bool, hyphen_after: bool) -> Hit {
         if word.chars().count() > limits::WORD_CHARS {
-            return Verdict::Unsure;
+            return Hit::Unsure;
         }
         let mut steps = Steps::new();
         let hit = self.judge(word, &mut steps);
-        let hit = match hit {
+        match hit {
             Hit::No if hyphen_before || hyphen_after => {
                 let word = self.normal(word);
                 match self.half(&word, hyphen_before, hyphen_after, &mut steps) {
@@ -280,11 +289,6 @@ impl Dictionary {
                 }
             }
             hit => hit,
-        };
-        match hit {
-            Hit::Right { .. } => Verdict::Right,
-            Hit::Unsure => Verdict::Unsure,
-            Hit::No | Hit::Forbidden => Verdict::Wrong,
         }
     }
 
@@ -372,6 +376,7 @@ impl Dictionary {
         }
         cuts.retain(|(end, start)| *end > 0 && *start < word.len());
         cuts.sort_unstable();
+        cuts.dedup();
         // a part may start at each of these, and everything before it is right; whether one of those parts is never suggested
         let mut starts: Vec<(usize, bool)> = vec![(0, false)];
         let mut unsure = false;
@@ -379,6 +384,9 @@ impl Dictionary {
             let last = end == word.len();
             let mut good = None;
             for (start, hidden) in &starts {
+                if steps.out() {
+                    return Hit::Unsure;
+                }
                 // the whole word was looked at before
                 if *start == 0 && last && word.len() == typed.len() {
                     continue;

@@ -1,5 +1,6 @@
-//! The hash of the word table and a hasher for short keys. Not for secrets and not for digests: a table that a file fills on
-//! purpose with colliding words is refused when it is built (`file::MAX_PROBE`).
+//! The hash of the word table and a hasher for short keys. Not for secrets and not for digests, and words with the same hash are easy to
+//! make. The word table is refused when they are too many (`file::MAX_PROBE`); a map of std that a file or a text fills without a small
+//! cap has the keyed hash of std instead.
 
 use std::hash::{BuildHasherDefault, Hasher};
 

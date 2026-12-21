@@ -1,8 +1,15 @@
 use super::*;
 use crate::testkit::{english, german};
 
+/// Without a clock in the way: the tests are not optimised and the build host is busy.
+fn calm(dictionaries: Vec<Arc<Dictionary>>) -> Session {
+    let mut s = Session::new(dictionaries);
+    s.set_time(Duration::from_secs(60));
+    s
+}
+
 fn session() -> Session {
-    Session::new(vec![Arc::new(german()), Arc::new(english())])
+    calm(vec![Arc::new(german()), Arc::new(english())])
 }
 
 fn wrong(s: &mut Session, text: &str) -> Vec<String> {
@@ -41,7 +48,7 @@ fn a_paragraph_is_checked_in_the_language_that_knows_more_of_it() {
 
 #[test]
 fn only_what_changed_is_looked_up() {
-    let mut s = Session::new(vec![Arc::new(german())]);
+    let mut s = calm(vec![Arc::new(german())]);
     let _ = wrong(&mut s, "Die Haustür ist neu und die Arbeit ist gut");
     let before = s.looks();
     assert_eq!(before, 8, "nine words, one of them twice");
@@ -57,7 +64,7 @@ fn only_what_changed_is_looked_up() {
 
 #[test]
 fn a_mark_keeps_its_id_while_its_word_stays() {
-    let mut s = Session::new(vec![Arc::new(german())]);
+    let mut s = calm(vec![Arc::new(german())]);
     let first = ids(&mut s, "Hausstür und Kafeetasse und Hausstür");
     assert_eq!(first.len(), 3);
     assert!(first[0].1 != first[1].1 && first[0].1 != first[2].1);
@@ -77,7 +84,7 @@ fn a_mark_keeps_its_id_while_its_word_stays() {
 
 #[test]
 fn ids_are_never_given_twice() {
-    let mut s = Session::new(vec![Arc::new(german())]);
+    let mut s = calm(vec![Arc::new(german())]);
     let mut dice = crate::testkit::Dice(0x1d5);
     let pool = ["Hausstür", "Haus", "Kafee", "und", "Kafeetasse", "aaa", "aa"];
     for _ in 0..2_000 {
@@ -95,7 +102,7 @@ fn ids_are_never_given_twice() {
 
 #[test]
 fn a_word_is_not_marked_while_it_is_typed() {
-    let mut s = Session::new(vec![Arc::new(german())]);
+    let mut s = calm(vec![Arc::new(german())]);
     let text = "Die Hausst";
     let typing = Paragraph { key: 1, text, typing_at: Some(text.len()), ..Paragraph::default() };
     assert!(s.check(&typing).is_empty());
@@ -129,7 +136,7 @@ fn own_words_and_ignored_words_are_right_at_once() {
 
 #[test]
 fn abbreviations_names_of_code_and_skipped_parts() {
-    let mut s = Session::new(vec![Arc::new(german())]);
+    let mut s = calm(vec![Arc::new(german())]);
     assert!(wrong(&mut s, "Haus, Tür usw. und bzw. der Dr. und fileName").is_empty());
     assert_eq!(wrong(&mut s, "usw und so"), ["usw", "so"]);
     s.set_options(WordOptions { capitals: true });
@@ -155,10 +162,49 @@ fn a_mark_has_suggestions_of_its_paragraph_s_language() {
 
 #[test]
 fn another_dictionary_is_used_at_once() {
-    let mut s = Session::new(vec![Arc::new(german())]);
+    let mut s = calm(vec![Arc::new(german())]);
     assert_eq!(wrong(&mut s, "the kitchen"), ["the", "kitchen"]);
     s.set_dictionaries(vec![Arc::new(german()), Arc::new(english())]);
     assert!(wrong(&mut s, "the kitchen").is_empty());
     s.set_dictionaries(Vec::new());
     assert!(wrong(&mut s, "the kitchen").is_empty());
+}
+
+#[test]
+fn a_word_the_dictionary_names_as_a_mistake_is_marked_with_a_hyphen_too() {
+    let d = crate::testkit::tiny("FORBIDDENWORD F\n", "3\nfoo\nbar\nfoo-bar/F\n");
+    let mut s = calm(vec![Arc::new(d)]);
+    assert_eq!(wrong(&mut s, "foo foo-bar bar-foo bar"), ["foo-bar"]);
+}
+
+#[test]
+fn a_check_ends_with_its_time_and_goes_on_with_the_next_call() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    s.set_time(Duration::ZERO);
+    let text = "Haus Hausstür Tür Kafeetasse und";
+    let p = Paragraph { key: 1, text, ..Paragraph::default() };
+    // every call judges one word more
+    assert!(s.check(&p).is_empty());
+    assert!(!s.is_done(1));
+    let first = s.check(&p).to_vec();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let mut calls = 2;
+    while !s.is_done(1) {
+        let _ = s.check(&p);
+        calls += 1;
+        assert!(calls < 20);
+    }
+    assert_eq!(s.marks(1).len(), 2);
+    assert_eq!(s.marks(1)[0], first[0], "the mark that was there keeps its id");
+    let looks = s.looks();
+    let _ = s.check(&p);
+    assert_eq!(s.looks(), looks);
+}
+
+#[test]
+fn a_word_without_an_end_is_not_kept() {
+    let mut s = calm(vec![Arc::new(german())]);
+    let long = "a".repeat(200_000);
+    assert!(wrong(&mut s, &long).is_empty());
+    assert!(s.verdicts.is_empty() && s.is_done(1));
 }

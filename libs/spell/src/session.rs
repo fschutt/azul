@@ -9,6 +9,8 @@
 //!
 //! * A paragraph is checked in the language that knows more of its words.
 //! * A verdict is kept for each word, so a paragraph that changed by one word costs one look. Nothing is checked twice.
+//! * A call ends with its time ([`Session::set_time`]). Then [`Session::is_done`] is `false`, the marks are those found so far, and the
+//!   same call again goes on where it ended.
 //! * A mark keeps its id while its word stays, wherever the text around it moves.
 //!
 //! A session belongs to one thread; the dictionaries in it are shared.
@@ -17,10 +19,11 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use crate::{
-    dict::{Dictionary, Verdict},
+    dict::{Dictionary, Hit},
     hash::FastHash,
     limits,
     personal::PersonalWords,
@@ -63,25 +66,56 @@ struct State {
     marks: Vec<Mark>,
     /// The words and choices the marks were made with.
     generation: u64,
+    /// Every word was judged.
+    done: bool,
 }
 
 const UNKNOWN: u8 = 0;
 const RIGHT: u8 = 1;
 const WRONG: u8 = 2;
 const UNSURE: u8 = 3;
+/// The dictionary names it as a mistake: its parts do not make it right.
+const FORBIDDEN: u8 = 4;
 
 /// The checker of one document.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Session {
     dictionaries: Vec<Arc<Dictionary>>,
     personal: PersonalWords,
     ignored: PersonalWords,
     options: WordOptions,
     paragraphs: HashMap<u64, State, FastHash>,
-    verdicts: HashMap<String, [u8; limits::LANGUAGES], FastHash>,
+    /// With the keyed hash of std: a text fills it.
+    verdicts: HashMap<String, [u8; limits::LANGUAGES]>,
     next_id: u64,
     generation: u64,
     looks: u64,
+    time: Duration,
+    /// When the call that runs has to end, and whether it did.
+    until: Option<Instant>,
+    over: bool,
+    /// Looks of the call that runs.
+    new_looks: u64,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session {
+            dictionaries: Vec::new(),
+            personal: PersonalWords::default(),
+            ignored: PersonalWords::default(),
+            options: WordOptions::default(),
+            paragraphs: HashMap::default(),
+            verdicts: HashMap::new(),
+            next_id: 0,
+            generation: 0,
+            looks: 0,
+            time: limits::CHECK_TIME,
+            until: None,
+            over: false,
+            new_looks: 0,
+        }
+    }
 }
 
 impl Session {
@@ -120,6 +154,17 @@ impl Session {
         self.generation += 1;
     }
 
+    /// The most time one [`Session::check`] takes ([`limits::CHECK_TIME`] without this call), up to one look more.
+    pub fn set_time(&mut self, time: Duration) {
+        self.time = time;
+    }
+
+    /// Whether every word of the paragraph was judged. If not, call [`Session::check`] again, for example with the next frame.
+    #[must_use]
+    pub fn is_done(&self, key: u64) -> bool {
+        self.paragraphs.get(&key).is_none_or(|p| p.done)
+    }
+
     /// The paragraph is gone from the document.
     pub fn forget(&mut self, key: u64) {
         self.paragraphs.remove(&key);
@@ -148,7 +193,8 @@ impl Session {
     pub fn check(&mut self, paragraph: &Paragraph<'_>) -> &[Mark] {
         let key = paragraph.key;
         let same = self.paragraphs.get(&key).is_some_and(|p| {
-            p.generation == self.generation
+            p.done
+                && p.generation == self.generation
                 && p.typing_at == paragraph.typing_at
                 && p.text == paragraph.text
                 && p.skip == paragraph.skip
@@ -158,6 +204,9 @@ impl Session {
             if self.paragraphs.len() >= limits::PARAGRAPHS {
                 self.paragraphs.clear();
             }
+            self.over = false;
+            self.new_looks = 0;
+            self.until = Instant::now().checked_add(self.time);
             let new = self.fresh(paragraph, old);
             self.paragraphs.insert(key, new);
         }
@@ -172,7 +221,7 @@ impl Session {
             for word in &found {
                 // a word stays unmarked while it is typed
                 let typing = paragraph.typing_at.is_some_and(|at| word.range.start < at && at <= word.range.end);
-                if !typing && self.verdict(language, word) == Verdict::Wrong {
+                if !typing && self.is_wrong(language, word) {
                     wrong.push(word);
                     if wrong.len() == limits::PARAGRAPH_MARKS {
                         break;
@@ -188,6 +237,7 @@ impl Session {
             language,
             marks,
             generation: self.generation,
+            done: !self.over,
         }
     }
 
@@ -200,7 +250,7 @@ impl Session {
         let mut hits = vec![0usize; n];
         for word in found {
             for (language, hits) in hits.iter_mut().enumerate() {
-                if self.verdict(language, word) == Verdict::Right {
+                if self.verdict(language, word).is_right() {
                     *hits += 1;
                 }
             }
@@ -212,16 +262,21 @@ impl Session {
         hits.iter().position(|h| *h == best).unwrap_or(0)
     }
 
-    fn verdict(&mut self, language: usize, word: &Word<'_>) -> Verdict {
+    fn is_wrong(&mut self, language: usize, word: &Word<'_>) -> bool {
+        matches!(self.verdict(language, word), Hit::No | Hit::Forbidden)
+    }
+
+    fn verdict(&mut self, language: usize, word: &Word<'_>) -> Hit {
+        const RIGHT_WORD: Hit = Hit::Right { no_suggest: false };
         if self.personal.accepts(word.text) || self.ignored.accepts(word.text) {
-            return Verdict::Right;
+            return RIGHT_WORD;
         }
-        let verdict = self.look(language, word.text, word.hyphen_before, word.hyphen_after);
-        if verdict != Verdict::Wrong {
-            return verdict;
+        let hit = self.look(language, word.text, word.hyphen_before, word.hyphen_after);
+        if hit != Hit::No {
+            return hit;
         }
-        if word.dot_after && self.look(language, &format!("{}.", word.text), false, false) == Verdict::Right {
-            return Verdict::Right;
+        if word.dot_after && self.look(language, &format!("{}.", word.text), false, false).is_right() {
+            return RIGHT_WORD;
         }
         if word.text.contains('-') {
             // US-Exporte, E-Mail, AzWriter-Datei: every part is right or is left alone by itself
@@ -230,21 +285,25 @@ impl Session {
                 is_left_alone(part, self.options)
                     || self.personal.accepts(part)
                     || self.ignored.accepts(part)
-                    || self.look(language, part, false, i < last) != Verdict::Wrong
+                    || !matches!(self.look(language, part, false, i < last), Hit::No | Hit::Forbidden)
             });
             if good {
-                return Verdict::Right;
+                return RIGHT_WORD;
             }
         }
         if is_camel(word.text) {
             // fileName: code, or a name
-            return Verdict::Unsure;
+            return Hit::Unsure;
         }
-        verdict
+        hit
     }
 
-    /// The verdict of a dictionary, from memory when the word was there before.
-    fn look(&mut self, language: usize, word: &str, before: bool, after: bool) -> Verdict {
+    /// The answer of a dictionary, from memory when the word was there before.
+    fn look(&mut self, language: usize, word: &str, before: bool, after: bool) -> Hit {
+        // no dictionary judges it, and it would fill the memory at every key
+        if word.len() > 4 * limits::WORD_CHARS {
+            return Hit::Unsure;
+        }
         // half a word has a verdict of its own; no word has a line break in it
         let key = match (before, after) {
             (false, false) => word.to_string(),
@@ -254,25 +313,33 @@ impl Session {
         };
         let known = self.verdicts.get(&key).and_then(|v| v.get(language)).copied().unwrap_or(UNKNOWN);
         match known {
-            RIGHT => return Verdict::Right,
-            WRONG => return Verdict::Wrong,
-            UNSURE => return Verdict::Unsure,
+            RIGHT => return Hit::Right { no_suggest: false },
+            WRONG => return Hit::No,
+            UNSURE => return Hit::Unsure,
+            FORBIDDEN => return Hit::Forbidden,
             _ => {}
         }
-        let Some(dictionary) = self.dictionaries.get(language) else { return Verdict::Unsure };
-        let verdict = dictionary.check_joined(word, before, after);
+        // only a word that is not known yet costs time; each call judges at least one
+        self.over = self.over || (self.until.is_some_and(|until| Instant::now() >= until) && self.new_looks > 0);
+        if self.over {
+            return Hit::Unsure;
+        }
+        let Some(dictionary) = self.dictionaries.get(language) else { return Hit::Unsure };
+        let hit = dictionary.hit_joined(word, before, after);
         self.looks += 1;
+        self.new_looks += 1;
         if self.verdicts.len() >= limits::SESSION_WORDS && !self.verdicts.contains_key(&key) {
             self.verdicts.clear();
         }
         if let Some(slot) = self.verdicts.entry(key).or_insert([UNKNOWN; limits::LANGUAGES]).get_mut(language) {
-            *slot = match verdict {
-                Verdict::Right => RIGHT,
-                Verdict::Wrong => WRONG,
-                Verdict::Unsure => UNSURE,
+            *slot = match hit {
+                Hit::Right { .. } => RIGHT,
+                Hit::No => WRONG,
+                Hit::Unsure => UNSURE,
+                Hit::Forbidden => FORBIDDEN,
             };
         }
-        verdict
+        hit
     }
 
     /// The marks of `wrong`: a word that was marked before keeps its id.

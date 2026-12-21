@@ -77,9 +77,11 @@ fn a_dictionary_is_installed_loaded_and_removed() {
     assert_eq!(*fake.asked.borrow(), ["de.aff", "de.dic", "LICENSE.txt"]);
     // what is not ours stays
     let folder = dir.path().join("dictionaries/de_DE");
+    assert_eq!(std::fs::read_dir(folder.join(version_folder(&spec))).expect("the folder").count(), 4);
     std::fs::write(folder.join("mine.txt"), "x").expect("a file");
     store.remove(&spec).expect("a removal");
     assert_eq!(std::fs::read_dir(&folder).expect("the folder").count(), 1);
+    assert_eq!(store.status(&spec), Status::Absent, "a file of somebody else is no dictionary");
     std::fs::remove_file(folder.join("mine.txt")).expect("the file");
     store.remove(&spec).expect("a removal of nothing");
     assert_eq!(store.status(&spec), Status::Absent);
@@ -91,7 +93,7 @@ fn a_file_that_is_another_is_never_written() {
     let (store, spec) = (store(&dir), spec());
     let fake = Fake { changed: Some("de.dic"), ..Fake::default() };
     assert_eq!(store.install(&spec, &fake, &|_| {}, &|| false), Err(SpellError::Mismatch("de.dic".into())));
-    assert!(!dir.path().join("dictionaries/de_DE/de.dic").exists());
+    assert!(store.path(&spec, "de.aff").exists() && !store.path(&spec, "de.dic").exists());
     assert_eq!(store.status(&spec), Status::Incomplete);
     assert!(store.open(&spec).is_err());
     // the next try fetches only what is missing
@@ -105,19 +107,16 @@ fn a_damaged_compiled_file_is_made_again_from_the_sources() {
     let dir = TempDir::new("spell-damaged");
     let (store, spec) = (store(&dir), spec());
     store.install(&spec, &Fake::default(), &|_| {}, &|| false).expect("an install");
-    let compiled = dir.path().join("dictionaries/de_DE").join(COMPILED);
+    let compiled = store.path(&spec, COMPILED);
     let good = std::fs::read(&compiled).expect("the compiled file");
     for bad in [&b"nothing"[..], &good[..good.len() / 2]] {
         std::fs::write(&compiled, bad).expect("a file");
         assert_eq!(store.open(&spec).expect("the dictionary").check("Haustür"), Verdict::Right);
         assert_eq!(std::fs::read(&compiled).expect("the compiled file"), good);
     }
-    // a newer catalog entry with the same files compiles again too
-    let newer = DictSpec { version: "2", ..spec };
-    assert_eq!(store.open(&newer).expect("the dictionary").meta().version, "2");
     // a source somebody changed is not used
     std::fs::write(&compiled, b"nothing").expect("a file");
-    let dic = dir.path().join("dictionaries/de_DE/de.dic");
+    let dic = store.path(&spec, "de.dic");
     let mut bytes = DE_DIC.to_vec();
     bytes[9] ^= 1;
     std::fs::write(&dic, bytes).expect("a file");
@@ -205,4 +204,30 @@ fn every_error_has_a_key_the_apps_know() {
     ] {
         assert!(SpellError::KEYS.contains(&e.key()), "{e}");
     }
+}
+
+#[test]
+fn an_older_version_serves_until_the_new_one_is_whole() {
+    let dir = TempDir::new("spell-versions");
+    let (store, old) = (store(&dir), spec());
+    let new = DictSpec { version: "2", ..old };
+    store.install(&old, &Fake::default(), &|_| {}, &|| false).expect("an install");
+    // the app was updated, its catalog names version 2
+    assert_eq!(store.status(&new), Status::Other);
+    assert_eq!(store.open(&new).expect("the old one").meta().version, "1");
+    // an install that fails takes nothing away
+    let broken = Fake { changed: Some("de.dic"), ..Fake::default() };
+    assert!(store.install(&new, &broken, &|_| {}, &|| false).is_err());
+    assert_eq!(store.status(&new), Status::Other);
+    assert_eq!(store.open(&new).expect("the old one").meta().version, "1");
+    store.install(&new, &Fake::default(), &|_| {}, &|| false).expect("an install");
+    assert_eq!(store.status(&new), Status::Installed);
+    assert_eq!(store.open(&new).expect("the new one").meta().version, "2");
+    // the app that was not updated yet goes on with the new one
+    assert!(!store.path(&old, COMPILED).exists());
+    assert_eq!(store.status(&old), Status::Other);
+    assert_eq!(store.open(&old).expect("the new one").meta().version, "2");
+    // removed by either, it is gone for both
+    store.remove(&old).expect("a removal");
+    assert_eq!((store.status(&old), store.status(&new)), (Status::Absent, Status::Absent));
 }

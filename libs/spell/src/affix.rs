@@ -53,7 +53,8 @@ impl Affix {
 pub(crate) struct Affixes {
     pub list: Vec<Affix>,
     side: Side,
-    by_add: HashMap<Box<[u8]>, Vec<u32>, FastHash>,
+    /// With the keyed hash of std: a file fills it.
+    by_add: HashMap<Box<[u8]>, Vec<u32>>,
     by_flag: HashMap<u16, Vec<u32>, FastHash>,
     /// The lengths `add` has, in bytes.
     lens: Vec<usize>,

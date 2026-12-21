@@ -41,8 +41,8 @@ impl<'a> Walk<'a> {
         self.word.get(*self.cuts.get(from)?..*self.cuts.get(to)?)
     }
 
-    /// Whether two parts may stand side by side.
-    fn joint(&self, before: &str, after: &str) -> bool {
+    /// Whether two parts may stand side by side; `at` is the letter the second one starts with.
+    fn joint(&self, at: usize, before: &str, after: &str) -> bool {
         let d = self.dict;
         if d.option(option::CHECK_DUP) && before == after {
             return false;
@@ -52,8 +52,11 @@ impl<'a> Walk<'a> {
             return false;
         }
         if d.option(option::CHECK_TRIPLE) && a == b {
-            let more = |c: Option<char>| c == Some(a);
-            if more(before.chars().rev().nth(1)) || more(after.chars().nth(1)) {
+            // the third one may lie in a part further away: the parts can have one letter
+            let same = |at: Option<usize>| {
+                at.and_then(|at| self.piece(at, at + 1)).is_some_and(|c| c.chars().eq([a]))
+            };
+            if same(at.checked_sub(2)) || same(Some(at + 1)) {
                 return false;
             }
         }
@@ -70,7 +73,7 @@ impl<'a> Walk<'a> {
         }
         let key = (
             from,
-            if d.option(option::CHECK_DUP) { before.map_or(0, |b| b + 1) } else { 0 },
+            if d.option(option::CHECK_DUP) || !d.tables.compound_patterns.is_empty() { before.map_or(0, |b| b + 1) } else { 0 },
             if max == 0 { 0 } else { parts },
         );
         if self.failed.contains(&key) {
@@ -89,7 +92,7 @@ impl<'a> Walk<'a> {
             };
             let Some(piece) = self.piece(from, to) else { continue };
             if let Some(before) = before.and_then(|b| self.piece(b, from)) {
-                if !self.joint(before, piece) {
+                if !self.joint(from, before, piece) {
                     continue;
                 }
             }
@@ -132,6 +135,7 @@ impl Dictionary {
             if !form.sound(how)
                 || form.root_mask & (mask::FORBIDDEN | mask::CAPITALS_ONLY) != 0
                 || (prefix | suffix) & mask::NO_COMPOUND != 0
+                || (form.root_mask & mask::NO_COMPOUND != 0 && pos != Pos::End)
                 || form.all() & here == 0
                 || foreign(prefix)
                 || foreign(suffix)

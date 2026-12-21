@@ -164,3 +164,21 @@ fn nobody_else_reads_the_list() {
     let mode = std::fs::metadata(dir.path().join("sub/words.txt")).expect("the file").permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+#[test]
+fn what_a_newer_version_writes_behind_the_time_stays() {
+    let text = "# Azlin words 1\nbar\t0\tde\n-foo\t5\tx\ty\n";
+    let mut l = PersonalWords::read(text).expect("a list");
+    assert_eq!(l.write(), text);
+    // the time in front of it counts: the removed word does not come back
+    l.merge(&list(&[("foo", 4)])).expect("two lists");
+    assert!(!l.accepts("foo"));
+    assert_eq!(l.write(), text);
+    // two versions of it: the same one wins in any order
+    let read = |t: &str| PersonalWords::read(t).expect("a list");
+    let (a, b) = (read("foo\t5\ta\n"), read("foo\t5\tb\n"));
+    let (mut ab, mut ba) = (a.clone(), b.clone());
+    ab.merge(&b).expect("two lists");
+    ba.merge(&a).expect("two lists");
+    assert_eq!(ab, ba);
+}

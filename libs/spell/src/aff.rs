@@ -143,7 +143,7 @@ pub struct Aff {
     pub try_letters: String,
     pub key_rows: Vec<String>,
     pub compound_min: usize,
-    /// `None`: no maximum but [`limits::COMPOUND_PARTS`].
+    /// `None`: no maximum. At most [`limits::COMPOUND_PARTS`].
     pub compound_word_max: Option<usize>,
     pub check_dup: bool,
     pub check_rep: bool,

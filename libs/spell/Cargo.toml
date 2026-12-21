@@ -34,3 +34,7 @@ path = "src/lib.rs"
 # The numbers of STATE-spell.md: `cargo run --release -p azlin-spell --example bench`.
 [[example]]
 name = "bench"
+
+# One verdict for each word of the standard input, to compare with another program.
+[[example]]
+name = "words"
