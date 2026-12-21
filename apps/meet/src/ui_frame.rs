@@ -227,6 +227,10 @@ pub(crate) fn window(
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(frame(view, data, kit_ref, actions, info));
+    // The settings stand over a call: its microphone, camera and screen share go on behind them.
+    for media in ui::media_behind(view, data) {
+        column.add_child(media);
+    }
     // A direct call coming in rings over whatever shows: a dialog (a sheet on a phone).
     if let Some(call) = &view.incoming {
         column.add_child(incoming_dialog(call, data, actions));

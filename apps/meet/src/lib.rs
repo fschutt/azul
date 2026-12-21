@@ -1752,6 +1752,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         cam: s.cam_on,
         screen_on: s.screen_on,
         deafened: s.deafened,
+        in_call: accepts_peers(s),
         cam_culled: s.cam_on && !s.remotes.is_empty() && camera_renditions.is_empty(),
         speaker_view: s.view == ViewMode::Speaker,
         in_room: s.room.is_some(),

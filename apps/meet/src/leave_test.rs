@@ -109,3 +109,20 @@ fn a_meeting_in_the_past_is_not_scheduled() {
     assert_eq!(schedule_times("2001-01-01 10:00", "60"), Err(t("azmeet-schedule-past")));
     assert!(schedule_times("2090-01-01 10:00", "60").is_ok());
 }
+
+#[test]
+fn the_settings_over_a_call_keep_its_devices_and_open_none_outside_one() {
+    let mut s = state();
+    kit::open_settings(&s.kit, None);
+    s.mic_on = true;
+    s.cam_on = true;
+    let app = RefAny::new(());
+    assert!(ui::media_behind(&snapshot(&s), &app).is_empty(), "no call: the settings open no device");
+    everything_on(&mut s);
+    assert_eq!(ui::media_behind(&snapshot(&s), &app).len(), 3, "the microphone, the camera, the screen share");
+    s.mic_on = false;
+    s.screen_on = false;
+    assert_eq!(ui::media_behind(&snapshot(&s), &app).len(), 1);
+    kit::close_settings(&s.kit);
+    assert!(ui::media_behind(&snapshot(&s), &app).is_empty(), "the call's own screen has them");
+}
