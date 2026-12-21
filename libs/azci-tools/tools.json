@@ -4070,6 +4070,167 @@
         ],
         "expect": "gawk 42 C"
       }
+    },
+    {
+      "name": "autotools",
+      "version": "2.73",
+      "license": {
+        "spdx": "GPL-3.0-or-later AND GPL-2.0-or-later AND (Artistic-1.0-Perl OR GPL-1.0-or-later)",
+        "files": "COPYING of the autoconf release; the tree holds the COPYING files of automake, libtool, m4 and perl",
+        "sha256": {
+          "COPYING": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
+        }
+      },
+      "needed_by": "autoreconf -fi, autoconf, automake and libtoolize steps of CI jobs: autoconf 2.73, automake 1.20 and libtool 2.6.2 built by libs/azci-tools/autotools-wasix/build.sh into a tree that the package mounts at /autotools, with a perl (perl/bin/perl) and an m4 (bin/m4) of its own. The job adds a shell, coreutils, sed and grep. There is no autopoint: a project that uses gettext sets AUTOPOINT=true",
+      "get": "build",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.tar.xz",
+        "sha256": "9fd672b1c8425fac2fa67fa0477b990987268b90ff36d5f016dae57be0d6b52e"
+      },
+      "deps": [
+        {
+          "url": "https://ftp.gnu.org/gnu/automake/automake-1.20.tar.xz",
+          "sha256": "f6f34dad4cbe395715762b0710f7c511e39bd5cf777e6b95818ccbecf7714248"
+        },
+        {
+          "url": "https://ftp.gnu.org/gnu/libtool/libtool-2.6.2.tar.xz",
+          "sha256": "2ef1067c16c97db930fd740cc9bc3d3ba9a583804ae5ac42cc3e8719e49e191e"
+        },
+        {
+          "url": "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz",
+          "sha256": "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66"
+        },
+        {
+          "url": "https://www.cpan.org/src/5.0/perl-5.44.0.tar.gz",
+          "sha256": "3b855066b92491cb40e86affb1ca57d1a388aa43e51b91c7806a32c2f65f96c3"
+        },
+        {
+          "url": "https://codeload.github.com/arsv/perl-cross/tar.gz/ea2dbb7bd873c98fe4acd894d94f950eea56f513",
+          "sha256": "c963bc5c50f098cd302e1b7517374c7c296a9e3b9be0cec529862f3ae53498e6"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/autotools-wasix/build.sh\" native",
+        "bash \"$AZCI_TOOLS_DIR/autotools-wasix/build.sh\" perl",
+        "bash \"$AZCI_TOOLS_DIR/autotools-wasix/build.sh\" m4",
+        "bash \"$AZCI_TOOLS_DIR/autotools-wasix/build.sh\" tree"
+      ],
+      "build_timeout": 5400,
+      "tree": {
+        "top": "autotools"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/autotools\"",
+        "version = \"2.73.0\"",
+        "description = \"autoconf 2.73, automake 1.20 and libtool 2.6.2 as WebAssembly (WASIX) with their perl 5.44.0 and m4 1.4.21, built from the releases of ftp.gnu.org and cpan.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/autotools\" = \"autotools\"",
+        "",
+        "[[module]]",
+        "name = \"perl\"",
+        "source = \"autotools/perl/bin/perl\"",
+        "",
+        "[[command]]",
+        "name = \"autoconf\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/autoconf\"]",
+        "",
+        "[[command]]",
+        "name = \"autoheader\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/autoheader\"]",
+        "",
+        "[[command]]",
+        "name = \"autom4te\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/autom4te\"]",
+        "",
+        "[[command]]",
+        "name = \"autoreconf\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/autoreconf\"]",
+        "",
+        "[[command]]",
+        "name = \"autoscan\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/autoscan\"]",
+        "",
+        "[[command]]",
+        "name = \"autoupdate\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/autoupdate\"]",
+        "",
+        "[[command]]",
+        "name = \"ifnames\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/ifnames\"]",
+        "",
+        "[[command]]",
+        "name = \"aclocal\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/aclocal\"]",
+        "",
+        "[[command]]",
+        "name = \"automake\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/autotools/bin/automake\"]",
+        "",
+        "[[command]]",
+        "name = \"libtoolize\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"-e\", \"exec { q(/bin/sh) } q(sh), q(/autotools/bin/libtoolize), @ARGV or die qq(/bin/sh: $!\\\\n)\", \"--\"]"
+      ],
+      "commands": [
+        "autoconf",
+        "autoheader",
+        "autom4te",
+        "autoreconf",
+        "autoscan",
+        "autoupdate",
+        "ifnames",
+        "aclocal",
+        "automake",
+        "libtoolize"
+      ],
+      "smoke": {
+        "entrypoint": "automake",
+        "args": [
+          "--version"
+        ],
+        "expect": "automake (GNU automake) 1.20"
+      }
     }
   ]
 }
