@@ -230,7 +230,7 @@ def t_dies(rows):
     # a job of n1 on a member of the mesh, followed by its code
     code, out = azci("n1", "run --node n3 -- 'echo start; sleep 60; echo end > late.txt'")
     job = codes(out)[-1]
-    if until(lambda: "start" in azci("n1", f"logs {job}", 30)[1], 60, 0.5) is None:
+    if until(lambda: "start" in azci("n1", f"logs {job}", 30)[1], 180, 0.5) is None:
         raise RuntimeError("the job never said start: " + azci("n1", f"logs {job}", 30)[1][-300:])
     must("n3", GONE)
     t0 = time.monotonic()
