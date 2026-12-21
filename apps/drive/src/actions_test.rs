@@ -5,7 +5,7 @@ use azul_storage::testing::TempDir;
 
 use crate::{
     actions::{
-        drive_in_view, drive_of_root, forget_places, link_refusal, refused_read_only, refused_while_picking,
+        drive_in_view, drive_of_root, file_paths, forget_places, link_refusal, refused_read_only, refused_while_picking,
         Action,
     },
     browse::Place,
@@ -129,4 +129,14 @@ fn the_open_drive_is_the_one_meant_not_the_one_selected_before() {
     assert_eq!(drive_in_view(&s), azlin);
     s.place = Place::folder(crate::HOME_ID, "");
     assert_eq!(drive_in_view(&s), s.slot_index(crate::HOME_ID));
+}
+
+/// A copied file could be pasted in AzDrive alone: the system's clipboard gets its path.
+#[test]
+fn copied_items_are_offered_to_other_apps_by_their_paths() {
+    let root = PathBuf::from("/home/ada");
+    let paths = file_paths(&root, &[String::from("docs/a.txt"), String::from("Music/")]);
+    let want = [root.join("docs").join("a.txt"), root.join("Music")];
+    let want: Vec<String> = want.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    assert_eq!(paths, want);
 }

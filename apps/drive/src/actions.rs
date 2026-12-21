@@ -541,7 +541,10 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
     }
     match action {
         Action::Pin => toggle_pin(info, app, s),
-        Action::Copy => copy_selected(s, false),
+        Action::Copy => {
+            copy_selected(s, false);
+            offer_files(info, s);
+        }
         Action::Cut => copy_selected(s, true),
         Action::Paste => paste(info, app, s),
         Action::CopyPath => copy_path(info, s),
@@ -1940,6 +1943,42 @@ fn copy_selected(s: &mut DriveState, cut: bool) {
     };
     s.info(Phrase::new(said).arg("count", items.len()));
     s.clipboard = Some(ClipboardItems { drive, items, cut });
+}
+
+/// The paths of the items `keys` of the drive in the folder `root`, as the system's clipboard takes
+/// files.
+pub(crate) fn file_paths(root: &Path, keys: &[String]) -> Vec<String> {
+    keys.iter()
+        .map(|key| {
+            crate::jobs::path_in(root, key)
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .collect()
+}
+
+/// Copy of items on this computer: other apps can paste them too (a mail, Finder, Explorer). The
+/// items of a cloud drive have no file here, and a cut is this window's own.
+fn offer_files(info: &mut CallbackInfo, s: &DriveState) {
+    let Some(root) = s.current_drive().and_then(|index| s.local_root(index)) else {
+        return;
+    };
+    let keys: Vec<String> = s.selected_items().into_iter().map(|item| item.key).collect();
+    let paths = file_paths(&root, &keys);
+    if paths.is_empty() {
+        return;
+    }
+    let files: Vec<AzString> = paths.iter().map(|path| AzString::from(path.as_str())).collect();
+    info.set_clipboard_content(ClipboardContent {
+        plain_text: AzString::from(paths.join("\n")),
+        styled_runs: StyledTextRunVec::create(),
+        html: OptionString::None,
+        files: azul::vec::StringVec::from(files),
+        image: azul::option::OptionU8Vec::None,
+        link: azul::option::OptionString::None,
+        concealed: false,
+    });
 }
 
 /// Ctrl+V: the clipboard's items into the open folder (a cut moves them).
