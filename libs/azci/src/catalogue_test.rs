@@ -63,6 +63,51 @@ fn a_program_is_found_by_the_tool_that_installs_it() {
     assert_eq!(Catalogue::name_for("brew"), None);
 }
 
+/// The commands of the packages of the tool store, read from the packages of the signed list 2026122103; `null` is a file that is one program.
+fn packages() -> BTreeMap<String, Option<Vec<String>>> {
+    serde_json::from_str(include_str!("../testdata/tool-commands.json")).unwrap()
+}
+
+#[test]
+fn a_program_that_a_package_of_the_store_has_is_never_reported_as_missing() {
+    // names that no script calls: a second name of the package, its version, its inner programs
+    let inner = ["[", "coreutils", "edge", "edge-npm-internal", "edgejs", "clang-16", "python3.13"];
+    for (tool, commands) in packages() {
+        for command in commands.unwrap_or_default() {
+            assert!(command == tool || inner.contains(&command.as_str()) || Catalogue::name_for(&command).is_some(), "{command} of {tool} is not in PROVIDES");
+        }
+    }
+    for (program, tool) in [("strip", "binutils"), ("readelf", "binutils"), ("xmllint", "wasix-libxml2"), ("bc", "wasix-bc"), ("numfmt", "coreutils"), ("cksum", "coreutils"), ("chmod", "wasix-coreutils")] {
+        assert_eq!(Catalogue::name_for(program), Some(tool));
+    }
+}
+
+#[test]
+fn a_tool_is_not_said_to_have_a_program_that_its_package_lacks() {
+    let packages = packages();
+    for (tool, programs) in PROVIDES {
+        let Some(Some(commands)) = packages.get(tool) else { continue };
+        for program in programs {
+            assert!(commands.iter().any(|command| command == program), "{program} is not a command of the package {tool}");
+        }
+    }
+    for absent in ["cc", "gcc", "g++", "npx", "pip3", "egrep"] {
+        assert_eq!(Catalogue::name_for(absent), None, "{absent}");
+    }
+}
+
+#[test]
+fn the_commands_that_a_row_of_tools_json_names_are_in_the_table() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../azci-tools/tools.json");
+    let json: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    for row in json["tools"].as_array().unwrap().iter().filter(|row| row["get"] != "no") {
+        let name = row["name"].as_str().unwrap();
+        for command in row["commands"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            assert!(command == name || Catalogue::name_for(command).is_some(), "{command} of {name} is not in PROVIDES");
+        }
+    }
+}
+
 #[test]
 fn gem_comes_from_the_tool_ruby() {
     let text = r#"{"tools": [{"name": "ruby", "version": "4.0.0", "get": "build"}]}"#;

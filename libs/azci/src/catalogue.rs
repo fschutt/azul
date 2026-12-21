@@ -40,42 +40,97 @@ pub struct Catalogue {
     entries: BTreeMap<String, Entry>,
 }
 
-/// The tools a program of a script comes from. The programs of one tool are the ones it
-/// installs: `coreutils` is `ls`, `sort`, `tee` and the rest.
-static PROVIDES: [(&str, &[&str]); 22] = [
+/// The tools a program of a script comes from: a tool provides the programs that it installs. A program that several tools install
+/// (`diff` of diff and of diffutils) stands with the tool that a job takes it from. A row of `tools.json` that names its `commands`
+/// has them here (`catalogue_test.rs` compares the two).
+///
+/// The names are the commands of the packages as the store has them (`testdata/tool-commands.json`): the package clang has no `cc` and no
+/// `c++`, and the one of node no `npx`.
+///
+/// `coreutils` is the package of Wasmer that every job has; what it lacks (`chmod`, `stat`, `df`, `install`, ...) comes from the GNU
+/// coreutils of the store.
+static PROVIDES: [(&str, &[&str]); 62] = [
     ("azci-bash", &["bash", "sh"]),
     (
         "coreutils",
         &[
-            "ls", "cp", "mv", "rm", "mkdir", "rmdir", "cat", "head", "tail", "tee", "sort", "uniq",
-            "wc", "tr", "cut", "date", "env", "basename", "dirname", "readlink", "realpath",
-            "touch", "chmod", "chown", "ln", "du", "df", "sleep", "seq", "tac", "nl", "od",
-            "sha1sum", "sha256sum", "sha512sum", "md5sum", "b2sum", "base64", "expr", "uname",
-            "id", "whoami", "hostname", "mktemp", "stat", "split", "paste", "join", "comm",
-            "fold", "expand", "tsort", "yes", "nproc", "install", "truncate", "shuf", "timeout",
-            "printenv", "dd", "sync", "tty", "nice", "nohup", "groups", "link", "unlink",
+            "arch", "b2sum", "base32", "base64", "basename", "basenc", "cat", "cksum", "comm", "cp", "csplit", "cut", "date", "dd", "dir",
+            "dircolors", "dirname", "echo", "env", "expand", "expr", "factor", "false", "fmt", "fold", "head", "hostid", "join", "link", "ln",
+            "ls", "md5sum", "mkdir", "mktemp", "mv", "nice", "nl", "nohup", "nproc", "numfmt", "od", "paste", "pathchk", "pr", "printenv",
+            "printf", "ptx", "pwd", "readlink", "realpath", "rm", "rmdir", "seq", "sha1sum", "sha224sum", "sha256sum", "sha384sum",
+            "sha512sum", "shred", "shuf", "sleep", "sort", "split", "sum", "tac", "tail", "tee", "test", "touch", "tr", "true",
+            "truncate", "tsort", "tty", "uname", "unexpand", "uniq", "unlink", "vdir", "wc", "yes",
         ],
     ),
-    ("grep", &["grep", "egrep", "fgrep"]),
+    (
+        "wasix-coreutils",
+        &[
+            "chgrp", "chmod", "chown", "df", "du", "groups", "hostname", "id", "install", "kill", "logname", "mkfifo", "mknod", "pinky",
+            "stat", "stty", "sync", "uptime", "users", "who", "whoami",
+        ],
+    ),
+    ("timeout", &["timeout"]),
+    ("grep", &["grep"]),
     ("sed", &["sed"]),
     ("tar", &["tar"]),
-    ("find", &["find", "xargs"]),
-    ("awk", &["awk", "gawk", "mawk"]),
+    ("find", &["find", "xargs", "locate", "updatedb"]),
+    ("awk", &["awk"]),
+    ("gawk", &["gawk"]),
     ("jq", &["jq"]),
     ("diff", &["diff", "cmp"]),
+    ("diffutils", &["diff3", "sdiff"]),
     ("gzip", &["gzip", "gunzip", "zcat"]),
-    ("python", &["python", "python3", "pip", "pip3"]),
+    ("python", &["python", "python3", "pip"]),
     ("ruby", &["ruby", "gem"]),
     ("perl", &["perl", "cpanm"]),
-    ("node", &["node", "npm", "npx", "corepack"]),
+    ("node", &["node", "npm", "pnpm"]),
+    ("php", &["php"]),
+    ("go", &["go"]),
     ("git", &["git"]),
     ("curl", &["curl"]),
-    ("clang", &["clang", "clang++", "cc", "c++", "gcc", "g++", "ar", "ld", "ranlib", "nm"]),
+    ("wget", &["wget"]),
+    ("clang", &["clang", "lld", "wasm-ld", "llvm-ar", "llvm-nm"]),
+    ("wild", &["ld", "ld.lld", "ld.wild", "wild"]),
+    (
+        "binutils",
+        &["strings", "objdump", "readelf", "nm", "size", "strip", "objcopy", "ar", "ranlib", "addr2line", "c++filt", "elfedit"],
+    ),
     ("cargo", &["cargo"]),
-    ("rustc", &["rustc", "rustdoc"]),
+    ("rustc", &["rustc"]),
+    ("sqlite3", &["sqlite3", "sqlite"]),
+    ("lua", &["lua", "lua5.1"]),
+    ("luau", &["luau"]),
     ("luajit-syntax", &["luajit"]),
     ("gpg-sign", &["gpg", "gpg2"]),
     ("createrepo-c", &["createrepo_c", "createrepo"]),
+    ("make", &["make", "gmake"]),
+    ("m4", &["m4"]),
+    ("wasix-bison", &["bison"]),
+    ("wasix-flex", &["flex"]),
+    ("wasix-gperf", &["gperf"]),
+    ("wasix-nasm", &["nasm", "ndisasm"]),
+    ("wasix-re2c", &["re2c"]),
+    ("pkgconf", &["pkgconf", "pkg-config"]),
+    ("patch", &["patch"]),
+    ("bzip2", &["bzip2", "bunzip2", "bzcat", "bzip2recover"]),
+    ("xz", &["xz", "unxz", "xzcat", "lzma", "unlzma", "lzcat", "xzdec", "lzmainfo"]),
+    ("zip", &["zip", "zipcloak", "zipnote", "zipsplit"]),
+    ("unzip", &["unzip", "funzip", "unzipsfx"]),
+    ("zstd", &["zstd", "unzstd", "zstdcat"]),
+    ("wasix-cpio", &["cpio"]),
+    ("openssl", &["openssl"]),
+    ("wasix-libxml2", &["xmllint", "xmlcatalog"]),
+    ("wasix-bc", &["bc", "dc"]),
+    ("wasix-dash", &["dash"]),
+    ("wasix-ruff", &["ruff"]),
+    ("wasix-hyperfine", &["hyperfine"]),
+    ("wasix-tokei", &["tokei"]),
+    ("wasix-typos", &["typos"]),
+    ("wasix-stylua", &["stylua"]),
+    ("wasix-valkey", &["valkey-server"]),
+    ("rg", &["rg"]),
+    ("fd", &["fd"]),
+    ("wabt", &["wat2wasm", "wast2json", "wasm2wat", "wasm-interp", "wasm-validate", "wasm-strip"]),
 ];
 
 /// What the tool luajit-syntax takes of `luajit`.
