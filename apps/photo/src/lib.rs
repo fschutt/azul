@@ -441,6 +441,13 @@ pub fn first_screen(screen: Screen, has_doc: bool) -> AppScreen {
     }
 }
 
+/// The entry point of the Android build: the activity loads the library and this constructor starts the app.
+#[cfg(target_os = "android")]
+#[ctor::ctor(unsafe)]
+fn azul_android_init() {
+    start();
+}
+
 pub fn start() {
     let (app_args, args) = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,

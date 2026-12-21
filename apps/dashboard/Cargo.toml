@@ -24,6 +24,10 @@ azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The same features azul-layout and AzCalendar build chrono with (the order dates).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
+# The Android entry (`azul_android_init` in src/lib.rs): the library is loaded by the activity and its constructor starts the app.
+[target.'cfg(target_os = "android")'.dependencies]
+ctor = "1.0"
+
 [lib]
 name = "azdashboard"
 path = "src/lib.rs"

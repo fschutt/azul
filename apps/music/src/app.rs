@@ -338,6 +338,13 @@ pub fn go_forward(s: &mut Music) -> bool {
     true
 }
 
+/// The entry point of the Android build: the activity loads the library and this constructor starts the app.
+#[cfg(target_os = "android")]
+#[ctor::ctor(unsafe)]
+fn azul_android_init() {
+    start();
+}
+
 /// The app's start: switches, the kit (settings, data root), the window.
 pub fn start() {
     let args = match AppArgs::from_env(&SPEC) {

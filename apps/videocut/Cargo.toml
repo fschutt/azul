@@ -29,6 +29,10 @@ azlin-pim = { path = "../../libs/pim" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# The Android entry (`azul_android_init` in src/lib.rs): the library is loaded by the activity and its constructor starts the app.
+[target.'cfg(target_os = "android")'.dependencies]
+ctor = "1.0"
+
 [lib]
 name = "azvideocut"
 path = "src/lib.rs"

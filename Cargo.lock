@@ -1274,6 +1274,7 @@ dependencies = [
  "azlin-appkit",
  "azul-dll",
  "chrono",
+ "ctor",
 ]
 
 [[package]]
@@ -1714,6 +1715,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azul-dll",
+ "ctor",
  "serde",
  "serde_json",
 ]
@@ -1844,6 +1846,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-start-mode",
  "azul-dll",
+ "ctor",
  "serde",
  "serde_json",
 ]
@@ -1855,6 +1858,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-storage",
  "azul-dll",
+ "ctor",
  "serde",
  "serde_json",
 ]
@@ -2293,6 +2297,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azul-dll",
+ "ctor",
  "serde",
  "serde_json",
 ]

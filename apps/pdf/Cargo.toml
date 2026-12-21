@@ -27,10 +27,14 @@ serde_json = "1"
 # What a start does (the window, the short help or the command line): the one rule of the Azlin programs that have both.
 azlin-start-mode = { path = "../../libs/start-mode" }
 
+# The Android entry (`azul_android_init` in src/lib.rs): the library is loaded by the activity and its constructor starts the app.
+[target.'cfg(target_os = "android")'.dependencies]
+ctor = "1.0"
+
 [lib]
 name = "azpdf"
 path = "src/lib.rs"
-crate-type = ["rlib"]
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "AzPdf"

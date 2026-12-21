@@ -348,7 +348,8 @@ cargo_package = "azlin-dashboard"   # the cargo package; `package` stays the ide
 status = "demo"
 dir = "apps/dashboard"
 description = "500,000 orders in a sortable, filterable table, with charts"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+mobile_lib = "mobile"
 weight = 1
 
 [[app]]
@@ -436,7 +437,8 @@ cargo_package = "azlin-music"   # the cargo package; `package` stays the identit
 status = "demo"
 dir = "apps/music"
 description = "a music player: a library from a folder, album covers, gapless playback"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+mobile_lib = "mobile"
 weight = 2
 
 [[app]]
@@ -475,7 +477,8 @@ cargo_package = "azlin-pdf"   # the cargo package; `package` stays the identity 
 status = "demo"
 dir = "apps/pdf"
 description = "a PDF viewer with thumbnails, an outline, zoom and search"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+mobile_lib = "mobile"
 weight = 1
 
 [[app]]
@@ -484,7 +487,8 @@ cargo_package = "azlin-photo"   # the cargo package; `package` stays the identit
 status = "demo"
 dir = "apps/photo"
 description = "a photo editor on a tiled raster core with layers and blend modes"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+mobile_lib = "mobile"
 weight = 2
 
 [[app]]
@@ -564,7 +568,8 @@ cargo_package = "azlin-videocut"   # the cargo package; `package` stays the iden
 status = "demo"
 dir = "apps/videocut"
 description = "a video editor: media bin, monitors, a timeline and an MP4 export"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+mobile_lib = "mobile"
 weight = 2
 
 [[app]]

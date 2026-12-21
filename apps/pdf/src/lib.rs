@@ -554,6 +554,13 @@ impl AppState {
 
 // ==== Start ====
 
+/// The entry point of the Android build: the activity loads the library and this constructor starts the app.
+#[cfg(target_os = "android")]
+#[ctor::ctor(unsafe)]
+fn azul_android_init() {
+    run();
+}
+
 pub fn run() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let window_args = match start::start_here(&argv) {
