@@ -31,6 +31,7 @@ members = [
     "libs/tls", # azlin-tls: the TLS client policy of the Azlin programs (the hybrid groups for every host, a classical group only through a named, logged, expiring allowance of the caller, a refusal that names the host and the groups); the one place of the libs and apps that builds the TLS provider
     "libs/azlin-secrets", # azlin-secrets: the secret stores of AzCI and AzWorkspace (a local SQLite file, libsql, Vault), keys in the system keyring, sealing through azlin-crypto; no azul types
     "libs/readcode", # azlin-readcode: readable codes (abc-defg-hij): the alphabet without look-alikes, a generator with the group sizes as parameters, the reading of typed codes; AzMeet room codes and AzCI job codes; no dependencies
+    "libs/mesh-requests", # azlin-mesh-requests: the folder of the requests to join the AzCI mesh (open requests, decisions, answers), shared by AzCI and AzWorkspace
     "libs/azci", # azlin-azci: shell commands as CI jobs inside Wasmer/WASIX, window and command line, a splitter for parallel steps
     "libs/start-mode", # azlin-start-mode: the one rule that decides whether a start of a program with a window and a command line opens the window, prints the short help or runs the command line (terminal, the word `gui`, a display); no dependencies besides the console call of Windows
     "libs/agent-kit", # azlin-agent-kit: what every program an agent may call has the same (who calls, the hint once per session, the MCP server loop with its caps and token count, the skill verb); serde_json only, no window

@@ -900,6 +900,7 @@ dependencies = [
  "azlin-credits",
  "azlin-crypto",
  "azlin-fonts-calmet",
+ "azlin-mesh-requests",
  "azlin-password-core",
  "azlin-pay-sandbox",
  "azlin-readcode",
@@ -1673,6 +1674,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-mesh-requests"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-metrics"
 version = "0.1.0"
 dependencies = [
@@ -2308,6 +2316,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-azproxy",
  "azlin-deliver",
+ "azlin-mesh-requests",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",

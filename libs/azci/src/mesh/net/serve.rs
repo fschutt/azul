@@ -170,18 +170,15 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Writes the decision of a person about the request `handle`: `verb` is `accept`, `refuse` or `ask`, `from` is `cli` (the
-/// serving machine writes the outcome to `<handle>.result`), `window` (the same) or `console`.
+/// serving machine writes the outcome to `<handle>.result`), `window` (the same) or `console`. The folder's protocol is the one of
+/// `azlin-mesh-requests`, which AzWorkspace uses too.
 pub fn write_decision(home: &Home, handle: &str, verb: &str, from: &str, code: &str) -> Result<(), String> {
-    if !matches!(verb, "accept" | "refuse" | "ask") {
-        return Err(format!("no decision called {verb:?}"));
-    }
-    let file = home.requests_dir().join(format!("{}.{verb}", devices::clean_name(handle).replace('.', "-")));
-    write_private(&file, format!("{from}\n{}", digits_of(code)).as_bytes())
+    azlin_mesh_requests::Requests::of_mesh(&home.dir).write_decision(handle, verb, from, code)
 }
 
 /// The digits of a code as typed: `123 456` and `123456` are the same code.
 pub fn digits_of(code: &str) -> String {
-    code.chars().filter(char::is_ascii_digit).collect()
+    azlin_mesh_requests::digits_of(code)
 }
 
 impl Server {
@@ -464,17 +461,9 @@ impl Server {
     pub fn poll(self: &Arc<Self>) {
         self.expire();
         let handles: Vec<String> = locked(&self.requests).iter().map(|r| r.handle.clone()).collect();
+        let folder = azlin_mesh_requests::Requests::of_mesh(&self.home.dir);
         for handle in handles {
-            for verb in ["accept", "refuse", "ask"] {
-                let file = self.home.requests_dir().join(format!("{handle}.{verb}"));
-                if !file.is_file() {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&file).unwrap_or_default();
-                let _ = std::fs::remove_file(&file);
-                let (from, given) = text.split_once('\n').unwrap_or((text.as_str(), ""));
-                let from = from.to_string();
-                let given = given.to_string();
+            while let Some((verb, from, given)) = folder.take_decision(&handle) {
                 let me = self.clone();
                 let handle = handle.clone();
                 tokio::spawn(async move {
@@ -488,11 +477,7 @@ impl Server {
                     };
                     me.say(&line);
                     if matches!(from.trim(), "cli" | "window") {
-                        let text = match outcome {
-                            Ok(done) => format!("ok: {done}"),
-                            Err(why) => format!("error: {why}"),
-                        };
-                        let _ = write_private(&me.home.requests_dir().join(format!("{handle}.result")), text.as_bytes());
+                        let _ = azlin_mesh_requests::Requests::of_mesh(&me.home.dir).write_result(&handle, &outcome);
                     }
                 });
             }
