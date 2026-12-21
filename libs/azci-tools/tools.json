@@ -4072,6 +4072,12 @@
           "sha384": "ab0c08ca2e37b2c61f364f290bdd1bb71e331d9acd39aacefd6a9215764a49191cfaa1843461dd08e53566be1326368c",
           "upstream": "",
           "why": "the start code of WASIX calls a main of two arguments, and a main of three is not found by the linker"
+        },
+        {
+          "file": "libs/azci-tools/make-wasix/patches/0003-wasi-no-login-name.patch",
+          "sha384": "35cc0586d4a02452c9f670fdf39af2e70d943846eed00389dda50f779c6f6145e8af04696cfff877942c4d74e5426911",
+          "upstream": "",
+          "why": "WASIX has no user database and no getlogin: a ~ in a file name is HOME, or stays"
         }
       ]
     },

@@ -22,8 +22,8 @@ libs)
   cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
   cd "$(folder yaml-)"; CFLAGS="$OPT" run yaml ./configure --host=wasm32-wasmer-wasi --prefix="$L" --disable-shared --enable-static; run yaml-make make -j"$J" -C src; run yaml-src make -C src install; run yaml-inc make -C include install
   cd "$(folder openssl-)"
-  # linux-generic32: C code only; no-secure-memory: mlock and mprotect are missing; the CA files are read from /ruby/ssl or SSL_CERT_FILE
-  run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-ui-console \
+  # linux-generic32: C code only; no-secure-memory: mlock and mprotect are missing; no-dgram: so are the control messages of sockets; the CA files are read from /ruby/ssl or SSL_CERT_FILE
+  run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
     --prefix="$L" --libdir=lib --openssldir=/ruby/ssl CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT -D_GNU_SOURCE"
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
   ;;
