@@ -1701,8 +1701,13 @@ impl<'s, C: Conn> Session<'s, C> {
         // from since is kept. The next look at the mailbox tells this program.
         let marks = self.imap.store.marks().map_err(Some)?;
         doomed.retain(|&i| {
-            self.selected()
-                .is_some_and(|s| marks.get(&s.msgs[i].id).is_some_and(|now| now.deleted))
+            self.selected().is_some_and(|s| {
+                let id = &s.msgs[i].id;
+                // The marker is one for every copy: with a copy flagged in another mailbox it says
+                // nothing of this one, and what programs did here does.
+                marks.get(id).is_some_and(|now| now.deleted)
+                    && (self.imap.flagged_here(&path, id) || !self.imap.flagged_elsewhere(&path, id))
+            })
         });
         if doomed.is_empty() {
             return Ok(());
@@ -1716,8 +1721,19 @@ impl<'s, C: Conn> Session<'s, C> {
             .filter_map(|&i| self.selected().map(|s| s.msgs[i].id.clone()))
             .collect();
         self.imap.store.expunge(&path, &names).map_err(Some)?;
-        for id in &ids {
+        for (id, name) in ids.iter().zip(&names) {
             self.imap.note_deleted(&path, id, false);
+            // The store took the marker with this copy. One in another mailbox that is flagged too, and
+            // is there, keeps it: its own EXPUNGE asks for it.
+            for other in self.imap.also_flagged(&path, id) {
+                if self.imap.store.holds(&other, name).map_err(Some)? {
+                    self.imap
+                        .store
+                        .set_mark(id, Mark::Deleted, true)
+                        .map_err(Some)?;
+                    break;
+                }
+            }
         }
         self.imap.marks_changed();
         let qresync = self.qresync;

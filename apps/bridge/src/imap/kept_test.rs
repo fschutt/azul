@@ -33,6 +33,42 @@ fn a_mail_whose_mark_was_taken_back_is_not_expunged() {
     }
 }
 
+/// One mail in two mailboxes has one marker in the drive. Flagged in both and expunged in the one, the
+/// other stayed for ever; flagged in both and taken back in the one, EXPUNGE there removed it still.
+#[test]
+fn two_flagged_copies_of_one_mail_are_judged_each_for_itself() {
+    let both_flagged = || {
+        let drive = seeded();
+        let imap = bridge(drive.clone());
+        let mut inbox = Client::signed_in(imap.clone());
+        inbox.ok("a0", "SELECT INBOX");
+        inbox.ok("a1", "COPY 1 Archive");
+        inbox.ok("a2", "STORE 1 +FLAGS (\\Deleted)");
+        let mut archive = Client::signed_in(imap.clone());
+        archive.ok("b0", "SELECT Archive");
+        archive.ok("b1", "STORE 1 +FLAGS (\\Deleted)");
+        (drive, imap, inbox, archive)
+    };
+    let (drive, _imap, mut inbox, mut archive) = both_flagged();
+    inbox.ok("a3", "EXPUNGE");
+    assert_eq!((count(&drive, "Inbox"), count(&drive, "Archive")), (1, 1));
+    archive.ok("b2", "EXPUNGE");
+    assert_eq!(count(&drive, "Archive"), 0, "{:?}", drive.keys());
+    let marker = |k: &String| k.starts_with("mail/.state/") && k.ends_with("/deleted");
+    assert!(
+        !drive.keys().iter().any(marker),
+        "no marker is left: {:?}",
+        drive.keys()
+    );
+
+    let (drive, imap, mut inbox, _archive) = both_flagged();
+    let mut other = Client::signed_in(imap);
+    other.ok("c0", "SELECT INBOX");
+    other.ok("c1", "STORE 1 -FLAGS (\\Deleted)");
+    inbox.ok("a3", "EXPUNGE");
+    assert_eq!(count(&drive, "Inbox"), 2, "{:?}", drive.keys());
+}
+
 /// The program's own copy of a sent mail is answered "already filed" - also when the user had moved
 /// that copy out of Sent and dragged it back within a quarter of an hour: nothing was stored, the
 /// program dropped its own, and the mail was nowhere.
