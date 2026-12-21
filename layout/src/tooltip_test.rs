@@ -43,8 +43,9 @@ struct Bench {
     seen: Seen,
     /// `show <text>`, `hide`, with the time.
     log: Vec<(u64, String)>,
-    /// When the timer fires.
+    /// When the timer fires next, and how long after that again.
     due: Option<u64>,
+    every: u64,
     fired: u32,
     opacity: f32,
 }
@@ -67,6 +68,7 @@ impl Bench {
             },
             log: Vec::new(),
             due: None,
+            every: 0,
             fired: 0,
             opacity: 0.0,
         }
@@ -90,6 +92,7 @@ impl Bench {
         }
         if let Some(ms) = orders.wake_ms {
             self.due = Some(self.ms + ms);
+            self.every = ms;
         } else if orders.sleep {
             self.due = None;
         }
@@ -115,6 +118,7 @@ impl Bench {
         let end = self.ms + ms;
         while let Some(due) = self.due.filter(|due| *due <= end) {
             self.ms = due.max(self.ms);
+            self.due = Some(self.ms + self.every);
             self.fired += 1;
             assert!(self.fired < 10_000, "the timer never comes to rest");
             self.tips.note_timer();

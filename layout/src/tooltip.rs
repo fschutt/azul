@@ -621,12 +621,19 @@ impl TooltipManager {
         };
         // One that fires earlier may stay: the pointer on its way over an element moves the end of
         // the delay with every pixel, and the step at the early end starts the rest.
-        let kept = self.timer.as_ref().is_some_and(|timer| {
-            !timer.fired && timer.ms.saturating_sub(ms_between(&timer.since, now)) <= need
-        });
-        if !kept {
-            self.timer = Some(Armed { since: now.clone(), ms: need, fired: false });
-            orders.wake_ms = Some(need);
+        match self.timer.as_mut() {
+            Some(timer)
+                if !timer.fired
+                    && timer.ms.saturating_sub(ms_between(&timer.since, now)) <= need => {}
+            // It repeats: the next step of a fade comes by itself.
+            Some(timer) if timer.fired && timer.ms == need => {
+                timer.since = now.clone();
+                timer.fired = false;
+            }
+            _ => {
+                self.timer = Some(Armed { since: now.clone(), ms: need, fired: false });
+                orders.wake_ms = Some(need);
+            }
         }
     }
 
