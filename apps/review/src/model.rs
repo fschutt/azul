@@ -207,7 +207,7 @@ impl Note {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct VoiceClip {
     pub samples: Vec<f32>,
     pub sample_rate: u32,

@@ -359,7 +359,7 @@ fn archive_of(file: &str, strokes: Vec<Stroke>, notes: Vec<crate::model::Note>) 
         file: file.to_string(),
         strokes,
         notes,
-        slashes: Vec::new(),
+        ..session::Loaded::default()
     }
 }
 
