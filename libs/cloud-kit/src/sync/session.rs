@@ -1771,6 +1771,7 @@ impl SyncSession {
         // The base below is edited: the pass's turn first.
         let _single_flight = self.edit_lock()?;
         let index_path = self.index_path();
+        let _base = super::base_lock(&index_path)?;
         let mut index = LocalIndex::load(&index_path)?;
         // Each file is reached from the folder's root without a link: a delete never removes
         // a file in a folder a link below the synced folder points at.
@@ -1862,6 +1863,7 @@ impl SyncSession {
     pub fn send_kept(&self, keys: &[String]) -> CloudResult<()> {
         let _single_flight = self.edit_lock()?;
         let path = self.index_path();
+        let _base = super::base_lock(&path)?;
         let Some(mut index) = LocalIndex::load(&path)? else {
             return Ok(());
         };
@@ -1939,6 +1941,7 @@ impl SyncSession {
         }
         if !delete_too {
             let path = self.index_path();
+            let _base = super::base_lock(&path)?;
             if let Some(mut index) = LocalIndex::load(&path)? {
                 for key in &asked.keys {
                     let Some(entry) = index.files.get_mut(key) else {
@@ -2149,6 +2152,7 @@ impl SyncSession {
 
     fn set_base(&self, key: &str, entry: BaseEntry) -> CloudResult<()> {
         let path = self.index_path();
+        let _base = super::base_lock(&path)?;
         let Some(mut index) = LocalIndex::load(&path)? else {
             fail!("{} was never synced", self.setup.folder.display());
         };
