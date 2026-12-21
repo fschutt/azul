@@ -36,6 +36,7 @@ fn the_unit_runs_the_hidden_word_in_the_folder_of_the_jobs_with_both_folders() {
     assert_eq!(unit.env, [("AZCI_HOME".to_string(), "/home/me/.local/share/azci".to_string()), ("AZCI_NODE_HOME".to_string(), "/home/me/.azlin/ci".to_string())]);
     let text = service::unit_text(Manager::Systemd, &unit);
     assert!(text.contains("ExecStart=/home/me/.local/bin/azci __serve\n") && text.contains("Restart=on-failure"), "{text}");
+    assert!(text.contains("KillMode=process\n"), "the jobs it started go on when it is restarted: {text}");
 }
 
 #[test]
