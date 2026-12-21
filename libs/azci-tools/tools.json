@@ -3479,6 +3479,109 @@
         ],
         "expect": "cpio (GNU cpio) 2.15"
       }
+    },
+    {
+      "name": "wasix-dash",
+      "version": "0.5.13.6",
+      "license": {
+        "spdx": "BSD-3-Clause AND GPL-2.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "254a7894923ff62e69184a991dcbccae97edee58a1105e8efbe78caf10595d72"
+        }
+      },
+      "needed_by": "scripts that call #!/bin/sh and run on Debian-style dash (portability checks of CI shell scripts, faster sh for build steps): dash 0.5.13.6 (gondor.apana.org.au, 2026-11-11; the sha512sum next to it is PGP-signed) built by libs/azci-tools/dash-wasix/build.sh into a tree (bin/dash) that the package mounts at /dash",
+      "get": "build",
+      "source": {
+        "url": "http://gondor.apana.org.au/~herbert/dash/files/dash-0.5.13.6.tar.gz",
+        "sha256": "26aac476f476cef391c600cb064417d82a5465d8fc7c4fd56158c276e86538c1"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/dash-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "dash"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/dash\"",
+        "version = \"0.5.13\"",
+        "description = \"dash 0.5.13.6 as WebAssembly (WASIX), built from the release of gondor.apana.org.au with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/dash\" = \"dash\"",
+        "",
+        "[[module]]",
+        "name = \"dash\"",
+        "source = \"dash/bin/dash\"",
+        "",
+        "[[command]]",
+        "name = \"dash\"",
+        "module = \"dash\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "dash"
+      ],
+      "smoke": {
+        "entrypoint": "dash",
+        "args": [
+          "-c",
+          "echo $((6*7))"
+        ],
+        "expect": "42"
+      }
+    },
+    {
+      "name": "wasix-gperf",
+      "version": "3.3",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        }
+      },
+      "needed_by": "build steps that generate hash functions with gperf (Perl, Ruby, glibc-style tables, Mesa, systemd, fontconfig): GNU gperf 3.3 (ftp.gnu.org, signed by Bruno Haible) built by libs/azci-tools/gperf-wasix/build.sh into a tree (bin/gperf) that the package mounts at /gperf",
+      "get": "build",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/gperf/gperf-3.3.tar.gz",
+        "sha256": "fd87e0aba7e43ae054837afd6cd4db03a3f2693deb3619085e6ed9d8d9604ad8"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gperf-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "gperf"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/gperf\"",
+        "version = \"3.3.0\"",
+        "description = \"GNU gperf 3.3 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/gperf\" = \"gperf\"",
+        "",
+        "[[module]]",
+        "name = \"gperf\"",
+        "source = \"gperf/bin/gperf\"",
+        "",
+        "[[command]]",
+        "name = \"gperf\"",
+        "module = \"gperf\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "gperf"
+      ],
+      "smoke": {
+        "entrypoint": "gperf",
+        "args": [
+          "--version"
+        ],
+        "expect": "GNU gperf 3.3"
+      }
     }
   ]
 }
