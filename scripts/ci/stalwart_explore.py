@@ -6,7 +6,7 @@ the installer has to read them from the server. This job shows, on a runner, wha
 text the installer parses): the plan of the installer applied in recovery mode, then `query`, `get` and the help of
 the CLI. Nothing is asserted; every answer is printed.
 
-    python3 scripts/ci/stalwart_explore.py --dir DIR [--domain example.org] [--version v1.2.3]
+    python3 scripts/ci/stalwart_explore.py --dir DIR [--domain example.org] [--version v1.3.2]
 """
 import argparse
 import json
@@ -39,18 +39,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dir', required=True)
     ap.add_argument('--domain', default='example.org')
-    ap.add_argument('--version', default=os.environ.get('STALWART_VERSION', 'v1.2.3'))
+    ap.add_argument('--version', default=os.environ.get('STALWART_VERSION', S.VERSION))
     args = ap.parse_args()
     work = os.path.abspath(args.dir)
     os.makedirs(work, exist_ok=True)
     os.chmod(work, 0o755)
 
     tgz = os.path.join(work, 'stalwart.tar.gz')
-    S.checked_download('https://github.com/stalwartlabs/stalwart/releases/download/%s/stalwart-x86_64-unknown-linux-musl.tar.gz' % args.version, tgz)
+    S.checked_download('https://github.com/stalwartlabs/stalwart/releases/download/%s/stalwart-x86_64-unknown-linux-musl.tar.gz' % args.version, tgz, 'stalwart', args.version)
     with tarfile.open(tgz) as t:
         t.extractall(os.path.join(work, 'bin'))
     xz = os.path.join(work, 'stalwart-cli.tar.xz')
-    S.checked_download('https://github.com/stalwartlabs/cli/releases/download/%s/stalwart-cli-x86_64-unknown-linux-musl.tar.xz' % S.CLI_VERSION, xz)
+    S.checked_download('https://github.com/stalwartlabs/cli/releases/download/%s/stalwart-cli-x86_64-unknown-linux-musl.tar.xz' % S.CLI_VERSION, xz, 'stalwart-cli', S.CLI_VERSION)
     with tarfile.open(xz) as t:
         t.extractall(os.path.join(work, 'bin'))
     binary = cli = None
@@ -63,7 +63,7 @@ def main():
     os.chmod(binary, 0o755)
     os.chmod(cli, 0o755)
     say('+ %s' % subprocess.run([binary, '--version'], capture_output=True, text=True).stdout.strip())
-    say('+ sha256 of the archives was checked against the release files')
+    say('+ sha256 of the archives was checked against PINNED')
 
     os.makedirs(os.path.join(work, 'data'), exist_ok=True)
     with open(os.path.join(work, 'config.json'), 'w') as f:

@@ -5,7 +5,7 @@
 //!
 //! | scene | what it shows |
 //! |---|---|
-//! | `upgrade` | the Versions tab: 1.2.4 runs, 1.3.0 is out, the card offers "Upgrade" |
+//! | `upgrade` | the Versions tab: 1.2.4 runs, 1.3.2 is out, the card offers "Upgrade" |
 //! | `upgrade-pending` | the card of a server where an upgrade was begun and not ended |
 //! | `sheet-upgrade-list` | the look: what was found, the check of the room, "Continue" |
 //! | `sheet-upgrade-space` | the room is not enough: the line is red and there is no "Continue" |

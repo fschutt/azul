@@ -117,6 +117,8 @@ fn failure(step: StepId, output: &Output, secrets: &[&str], limits: &Limits) -> 
     let rest = redact_hex_runs(&redact(rest.trim(), secrets));
     match code {
         "checksum" => Words::new("azworkspace-install-checksum").arg("file", rest),
+        "download" => Words::new("azworkspace-install-download").arg("file", rest),
+        "not-checked" => Words::new("azworkspace-install-not-checked").arg("version", rest),
         "missing-tools" => Words::new("azworkspace-install-tools-missing").arg("tools", rest),
         "recovery-mode-not-up" => Words::new("azworkspace-install-recovery"),
         "archive" => Words::new("azworkspace-install-archive"),

@@ -8,7 +8,7 @@ const RSA_LINE: &str = r#"{"selector":"v1-rsa-20261209","stage":"active","public
 const ED_LINE: &str = r#"{"selector":"v1-ed25519-20261209","stage":"active","publicKey":"e4EJRGw57q5WFRZ9L9ruOYs3qfbptpUx3HC8KIYjUxA=","domainId":"b","id":"k2"}"#;
 
 const OLD: &str = "v1.2.0-v2.0.1";
-const NEW: &str = "v1.2.4-v2.0.1";
+const NEW: &str = "v1.3.2-v2.0.1";
 
 /// The marker file the stand-in keeps.
 #[derive(Clone, Debug, Default)]
@@ -297,7 +297,7 @@ fn target() -> Target {
 }
 
 fn to_spec() -> Spec {
-    Spec::new("example.org", Release { stalwart: "v1.2.4".to_string(), cli: "v2.0.1".to_string() }, &Limits::default()).unwrap()
+    Spec::new("example.org", Release { stalwart: "v1.3.2".to_string(), cli: "v2.0.1".to_string() }, &Limits::default()).unwrap()
 }
 
 fn answers() -> Answers {
@@ -348,7 +348,7 @@ fn a_good_upgrade_goes_through_every_step_in_order_and_opens_port_25_again() {
     let Finish::Upgraded { from, to, health, backup } = &finish else { panic!("{finish:?}") };
     assert_eq!((from.as_str(), to.as_str()), (OLD, NEW));
     assert_eq!(backup, "/var/backups/azlin/v1.2.0-v2.0.1");
-    assert_eq!(health.report.version, "stalwart 1.2.4");
+    assert_eq!(health.report.version, "stalwart 1.3.2");
     assert_eq!(
         started_steps(&events),
         [UpStep::Preflight, UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::Open]
@@ -453,7 +453,7 @@ fn a_server_that_does_not_stay_up_gets_its_old_data_back_and_the_failed_data_is_
     let Finish::RolledBack { why, back_at, kept } = &finish else { panic!("{finish:?}") };
     assert_eq!(why.key, "azworkspace-upgrade-differs-service");
     assert_eq!(back_at, "stalwart 1.2.0");
-    assert!(kept.contains("failed-v1.2.4-v2.0.1-"), "{kept}");
+    assert!(kept.contains("failed-v1.3.2-v2.0.1-"), "{kept}");
     assert_eq!(server.read(|s| (s.link.clone(), s.data_format.clone(), s.running, s.port25_open, s.marker.is_none(), s.mails)), (OLD.to_string(), OLD.to_string(), true, true, true, 42));
     assert_eq!(server.read(|s| s.kept.len()), 1);
     assert!(server.read(|s| s.scripts.iter().any(|t| t.contains("RESTORE=1"))));
@@ -689,13 +689,13 @@ fn the_room_needed_counts_two_copies_and_is_per_file_system() {
 fn a_marker_that_is_not_whole_is_unreadable_and_a_server_without_one_has_none() {
     let limits = Limits::default();
     assert_eq!(parse_marker("AZ-STATE=unchanged\n", &limits).unwrap(), None);
-    let whole = "M_AZ-UPGRADE=in-progress\nM_FROM=v1.2.0-v2.0.1\nM_TO=v1.2.4-v2.0.1\nM_STAGE=backed-up\nM_HELD=ufw\nM_STARTED=1700000000\nM_BASELINE={\"version\":\"x\",\"ports\":[25],\"domains\":[\"example.org\"],\"keys\":[]}\nM_BACKUP=/var/backups/azlin/v1.2.0-v2.0.1\n";
+    let whole = "M_AZ-UPGRADE=in-progress\nM_FROM=v1.2.0-v2.0.1\nM_TO=v1.3.2-v2.0.1\nM_STAGE=backed-up\nM_HELD=ufw\nM_STARTED=1700000000\nM_BASELINE={\"version\":\"x\",\"ports\":[25],\"domains\":[\"example.org\"],\"keys\":[]}\nM_BACKUP=/var/backups/azlin/v1.2.0-v2.0.1\n";
     let marker = parse_marker(whole, &limits).unwrap().unwrap();
     assert_eq!((marker.stage, marker.held.as_str(), marker.started, marker.rolling_back), (Stage::BackedUp, "ufw", 1_700_000_000, false));
     assert!(!marker.data_may_have_changed());
     for broken in [
         whole.replace("backed-up", "dancing"),
-        whole.replace("v1.2.4-v2.0.1", "../../etc"),
+        whole.replace("v1.3.2-v2.0.1", "../../etc"),
         whole.replace("M_BASELINE={", "M_BASELINE=not json {"),
     ] {
         assert_eq!(parse_marker(&broken, &limits).unwrap_err().key, "azworkspace-upgrade-marker-unreadable");
@@ -735,6 +735,16 @@ fn the_marker_is_written_before_the_firewall_is_touched_and_before_the_new_serve
     // the port is opened before the marker goes
     let open = Upgrade::script(OPEN, &[("RESULT", "'x'")]);
     assert!(open.find("ufw --force delete deny 25/tcp").unwrap() < open.find("rm -f \"$STATE\"").unwrap());
+}
+
+#[test]
+fn a_release_without_a_checked_file_is_refused_before_anything_is_stopped() {
+    let server = Server::healthy();
+    let (target, reach, limits) = (target(), answers(), Limits::default());
+    let newer = Spec::new("example.org", Release { stalwart: "v1.9.9".to_string(), cli: "v2.0.1".to_string() }, &limits).unwrap();
+    let error = Upgrade::new(&server, &target, &reach, &limits).run(&newer, &mut |_, _| {}).unwrap_err();
+    assert_eq!((error.key.as_str(), error.get("version")), ("azworkspace-install-not-checked", Some("v1.9.9")));
+    assert_eq!((server.count("hold"), server.count("stop"), server.count("download")), (0, 0, 0));
 }
 
 #[test]

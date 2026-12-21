@@ -434,11 +434,11 @@ fn the_download_checks_the_checksum_before_it_installs_anything() {
     let scripts = install_scripts(&spec(), "aarch64-unknown-linux-musl").unwrap();
     let download = scripts.iter().find(|s| s.id == StepId::Download).unwrap();
     let text = &download.script;
-    assert!(text.contains("VER='v1.2.4'") && text.contains("CLI_VER='v2.0.1'") && text.contains("TRIPLE='aarch64-unknown-linux-musl'"));
+    assert!(text.contains("VER='v1.3.2'") && text.contains("CLI_VER='v2.0.1'") && text.contains("TRIPLE='aarch64-unknown-linux-musl'"));
     let check = text.find("checksum:").expect("a checksum check");
     let install = text.find("install -m 0755").expect("an install");
     assert!(check < install);
-    assert!(text.contains(".sha256"));
+    assert!(text.contains("S_SHA='9f8ee51605dcea55e3bd881f462ef8a2d72bc67b74c7968bb8ef4eec288b127b'"), "the hash is in the script, not beside the file");
     assert!(text.contains("https://github.com/stalwartlabs/stalwart/releases/download/") && text.contains("https://github.com/stalwartlabs/cli/releases/download/"));
 }
 

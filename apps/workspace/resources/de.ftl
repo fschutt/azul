@@ -282,7 +282,7 @@ azworkspace-check-port-taken = Port { $port } wird von { $program } benutzt. Der
 azworkspace-check-installed = Der Mailserver ist installiert: { $version }.
 azworkspace-install-cpu = Dieser Server hat einen { $cpu }-Prozessor. Der Mailserver läuft auf x86_64 und aarch64.
 azworkspace-install-script-unsafe = Ein Text der Einrichtung lässt sich nicht sicher senden.
-azworkspace-install-version = { $version } ist keine Versionsnummer wie v1.2.4.
+azworkspace-install-version = { $version } ist keine Versionsnummer wie v1.3.2.
 
 ## Prüfungen des Verwaltungskerns: ein Server, der läuft
 azworkspace-check-service-running = Der Mailserver läuft ({ $version }).
@@ -420,6 +420,8 @@ azworkspace-groups-heal-cap-members = { $count } Mitgliedschaften über der Gren
 azworkspace-install-blocked = Die Installation kann nicht beginnen. Zuerst die Zeile "{ $why }" ansehen.
 azworkspace-install-failed = Der Schritt "{ $step }" endete mit Code { $code }. { $detail }
 azworkspace-install-checksum = Die Datei { $file } passt nicht zu ihrer Prüfsumme. Die Datei wurde nicht verwendet.
+azworkspace-install-download = Die Datei { $file } ließ sich nicht herunterladen. Später erneut versuchen.
+azworkspace-install-not-checked = Azlin hat die Version { $version } noch nicht geprüft und installiert sie nicht.
 azworkspace-install-tools-missing = Diese Programme fehlen auf dem Server und ließen sich nicht installieren: { $tools }.
 azworkspace-install-recovery = Der Mailserver ist für seine Einrichtung nicht gestartet. Ins Protokoll des Servers sehen.
 azworkspace-install-archive = Die heruntergeladene Datei enthielt den Mailserver nicht.

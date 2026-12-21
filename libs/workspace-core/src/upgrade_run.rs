@@ -541,6 +541,8 @@ impl<'a> Upgrade<'a> {
         let rest = redact_hex_runs(rest.trim());
         match code {
             "checksum" => Words::new("azworkspace-install-checksum").arg("file", rest),
+            "download" => Words::new("azworkspace-install-download").arg("file", rest),
+            "not-checked" => Words::new("azworkspace-install-not-checked").arg("version", rest),
             "missing-tools" => Words::new("azworkspace-install-tools-missing").arg("tools", rest),
             "archive" => Words::new("azworkspace-install-archive"),
             "stop" => Words::new("azworkspace-upgrade-stop"),
@@ -645,7 +647,8 @@ impl<'a> Upgrade<'a> {
         if pre.marker.is_some() {
             return Err(Words::new("azworkspace-upgrade-unfinished"));
         }
-        triple_for(&pre.arch)?;
+        // a release without checked files is refused here, before anything is stopped
+        to.files_for(triple_for(&pre.arch)?)?;
         let Some(from_release) = release_of_dir(&pre.current) else { return Err(Words::new("azworkspace-upgrade-no-install")) };
         if dir_of(&to.release) == pre.current {
             return Err(Words::new("azworkspace-upgrade-same").arg("version", &to.release.stalwart));

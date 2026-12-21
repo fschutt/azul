@@ -241,7 +241,7 @@ impl Transport for SampleHttp {
 }
 
 /// The tag of the newest release of a sample run (the sample server has the one before it).
-pub(crate) const SAMPLE_NEWEST: &str = "v1.3.0";
+pub(crate) const SAMPLE_NEWEST: &str = "v1.3.2";
 
 /// The `ETag` of the sample release list.
 const SAMPLE_ETAG: &str = "\"sample-release-list-1\"";
