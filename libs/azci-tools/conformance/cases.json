@@ -5299,6 +5299,67 @@
    "today": "keeps file descriptor 3 for itself"
   },
   {
+   "id": "bash-return-after-a-substitution",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash d.sh",
+   "want": 0,
+   "programs": [],
+   "files": {
+    "d.sh": "ex() { return $1; }\npr() { echo a; echo b; return $1; }\nfl() { cat; return $1; }\ndr() { cat >/dev/null; return $1; }\nf0() { local y=$( true | true && pr 3 | (dr 6); { ex 3; } | fl 7 | cat ); echo a | while read l; do echo $l; done; return $?; }\nf0; echo end $?\n"
+   },
+   "stdout": "a\nend 0\n"
+  },
+  {
+   "id": "bash-return-inside-c",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "ex() { return $1; }\npr() { echo a; echo b; return $1; }\nfl() { cat; return $1; }\ndr() { cat >/dev/null; return $1; }\nf0() { local y=$( true | true && pr 3 | (dr 6); { ex 3; } | fl 7 | cat ); echo a | while read l; do echo $l; done; return $?; }\nf0; echo end $?",
+   "want": 0,
+   "programs": [],
+   "stdout": "a\nend 0\n"
+  },
+  {
+   "id": "bash-killed-from-a-subshell",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "( kill -TERM $$ ); echo after; exit 0",
+   "want": [
+    143,
+    27,
+    127
+   ],
+   "programs": []
+  },
+  {
+   "id": "bash-die-in-a-substitution",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "die() { echo dead; kill $$; exit 1; }; x=$(die); echo after; exit 0",
+   "want": [
+    143,
+    27,
+    127
+   ],
+   "programs": []
+  },
+  {
    "id": "bash-two-heredocs",
    "judged": [
     "bash"

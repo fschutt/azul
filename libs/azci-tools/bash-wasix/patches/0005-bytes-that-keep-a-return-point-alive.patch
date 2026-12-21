@@ -1,61 +1,10 @@
 --- a/eval.c
 +++ b/eval.c
-@@ -58,6 +58,18 @@
+@@ -56,6 +56,7 @@
+ int
+ reader_loop ()
  {
++  STACK_MARK;
    int our_indirection_level;
    COMMAND * volatile current_command;
-+#if defined (__wasm__)
-+  /* The engine keeps the point of a setjmp () as a copy of the stack, and
-+     drops it, with all that came after it, when every byte of a part of the
-+     stack is another one than before.  The part of this function was 16
-+     bytes, which did happen: the next longjmp () (a `return') ended the
-+     shell with 79.  Bytes that never change prevent that. */
-+  volatile char same[64];
-+  int fill;
-+
-+  for (fill = 0; fill < sizeof (same); fill++)
-+    same[fill] = 's';
-+#endif
- 
-   USE_VAR(current_command);
- 
-@@ -189,6 +201,10 @@
- 	EOF_Reached = EOF;
-     }
-   indirection_level--;
-+#if defined (__wasm__)
-+  if (same[0] != 's')	/* read here, so the bytes live to the end */
-+    return (EXECUTION_FAILURE);
-+#endif
-   return (last_command_exit_value);
- }
- 
---- a/shell.c
-+++ b/shell.c
-@@ -1431,6 +1431,13 @@
- )
- {
-   int code;
-+#if defined (__wasm__)
-+  volatile char same[64];	/* as in reader_loop (), eval.c */
-+  int fill;
-+
-+  for (fill = 0; fill < sizeof (same); fill++)
-+    same[fill] = 's';
-+#endif
- 
-   code = setjmp_nosigs (top_level);
- 
-@@ -1453,7 +1460,12 @@
- 	  command_error ("run_one_command", CMDERR_BADJUMP, code, 0);
- 	}
-     }
-+#if defined (__wasm__)
-+   code = parse_and_execute (savestring (command), "-c", SEVAL_NOHIST|SEVAL_RESETLINE);
-+   return (same[0] == 's' ? code : EXECUTION_FAILURE);
-+#else
-    return (parse_and_execute (savestring (command), "-c", SEVAL_NOHIST|SEVAL_RESETLINE));
-+#endif
- }
- #endif /* ONESHOT */
  
