@@ -4,7 +4,8 @@
 // a path that is no file. `false` lets the server send the file or run the script by itself.
 //
 // $azSite: deny, preview (patterns of sdt.toml), access ([folder, regular expression or null, deny|allow|noscripts], in the order of
-// the .htaccess files), forbid ([folder, regular expression]), scripts (the only scripts to run; empty: all), pages, fronts.
+// the .htaccess files), forbid ([folder, regular expression, whether it is for every path
+// that it does not fit]), scripts (the only scripts to run; empty: all), pages, fronts.
 
 $azSay = static function (int $code): bool {
     http_response_code($code);
@@ -14,6 +15,10 @@ $azSay = static function (int $code): bool {
 };
 
 $azTarget = (string) $_SERVER['REQUEST_URI'];
+if (strpos($azTarget, '#') !== false) {
+    // The server ends the path there and this file does not; no browser sends one.
+    return $azSay(400);
+}
 $azPath = rawurldecode(strcspn($azTarget, '?') < strlen($azTarget) ? substr($azTarget, 0, strcspn($azTarget, '?')) : $azTarget);
 if ($azPath === '' || $azPath[0] !== '/' || strlen($azPath) > 8192 || strpbrk($azPath, "\0\\") !== false) {
     return $azSay(400);
@@ -114,8 +119,8 @@ foreach ([false, true] as $azByName) {
         }
     }
 }
-foreach ($azSite['forbid'] as [$azDir, $azName]) {
-    $azDenied = $azDenied || strncmp($azClean, $azDir, strlen($azDir)) === 0 && $azRegex($azName, substr($azClean, strlen($azDir)), true);
+foreach ($azSite['forbid'] as [$azDir, $azName, $azWhat]) {
+    $azDenied = $azDenied || (strncmp($azClean, $azDir, strlen($azDir)) === 0 && $azRegex($azName, substr($azClean, strlen($azDir)), !$azWhat) !== $azWhat);
 }
 // `/install.php/x`: the proxy did not see the page for the holder of a preview link in it.
 if ($azFile !== null && $azMatches($azSite['preview'], $azFile) && !$azMatches($azSite['preview'], $azClean)) {

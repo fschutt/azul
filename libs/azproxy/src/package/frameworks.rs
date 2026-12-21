@@ -498,6 +498,28 @@ pub fn fronts_in(tree: &Tree, detection: &Detection) -> Vec<(String, String)> {
     out
 }
 
+/// The front controllers of a site whose `.htaccess` is not there (it ran on another server, or the file was never committed): every address
+/// of WordPress goes to its `index.php`, and so it is for a composer app with a `public/` folder, and for a CMS in a folder of a site.
+#[must_use]
+pub fn fronts_without_rules(tree: &Tree, detection: &Detection) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let has = |script: &str| tree.has(&place(detection, script.trim_start_matches('/'), false));
+    let by_custom = detection.framework == Framework::WordPress || (detection.framework == Framework::ComposerApp && detection.docroot == "public");
+    if by_custom && has("/index.php") {
+        out.push(("/".to_string(), "/index.php".to_string()));
+    }
+    if let Some((dir, framework)) = &detection.inner {
+        let served = place(detection, "", false);
+        if let Some(folder) = dir.strip_prefix(&served) {
+            let scripts = framework.platform().map_or(&[("/", "/index.php")][..], |platform| platform.fronts);
+            for (under, script) in scripts.iter().filter(|(_, script)| has(&format!("/{folder}{script}"))) {
+                out.push((format!("/{folder}{under}"), format!("/{folder}{script}")));
+            }
+        }
+    }
+    out
+}
+
 /// The text of a settings file with the lines of the row at its end.
 #[must_use]
 pub fn with_tail(text: &[u8], tail: &str) -> Vec<u8> {

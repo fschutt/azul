@@ -50,8 +50,9 @@ pub struct Rules {
     pub ini: Vec<(String, String)>,
     /// Who may read or run what, folder by folder.
     pub access: Vec<Access>,
-    /// `RewriteRule ... [F]`: a folder and the regular expression for the path inside it.
-    pub forbid: Vec<(String, String)>,
+    /// `RewriteRule ... [F]`: a folder, the regular expression for the path inside it, and whether the rule is for every path that it does
+    /// not fit (`!^index\.php$`).
+    pub forbid: Vec<(String, String, bool)>,
     /// Texts of the stock `.htaccess` of the framework that its row covers, whole (`frameworks.rs`).
     pub known: Vec<&'static str>,
     pub dropped: Vec<Note>,
@@ -370,7 +371,7 @@ impl Rules {
             (Some(regex), Effect::Deny) => !self.is_known(regex) && is_for(regex),
         };
         !self.access.iter().any(|row| row.dir.starts_with(dir) || (dir.starts_with(&row.dir) && from_above(row)))
-            && !self.forbid.iter().any(|(from, regex)| from.starts_with(dir) || (dir.starts_with(from.as_str()) && !HIDDEN_FILES.contains(&regex.as_str())))
+            && !self.forbid.iter().any(|(from, regex, except)| from.starts_with(dir) || (dir.starts_with(from.as_str()) && (*except || !HIDDEN_FILES.contains(&regex.as_str()))))
     }
 
     fn add_cache(&mut self, pattern: String, seconds: u64) {
@@ -601,7 +602,9 @@ impl Rules {
         let forbids = flags.iter().any(|flag| ["F", "FORBIDDEN", "R=403", "R=404"].contains(&flag.as_str()));
         if forbids && conds.is_empty() && pattern.len() <= MAX_REGEX_BYTES {
             let any_case = flags.iter().any(|flag| flag == "NC" || flag == "NOCASE");
-            self.forbid.push((dir.to_string(), if any_case { format!("(?i){pattern}") } else { pattern.clone() }));
+            // `!` in front is no part of the regular expression: the rule is for all other paths.
+            let (regex, except) = pattern.strip_prefix('!').map_or((pattern.as_str(), false), |regex| (regex, true));
+            self.forbid.push((dir.to_string(), if any_case { format!("(?i){regex}") } else { regex.to_string() }, except));
             if let Some(path) = fixed_path(pattern) {
                 self.deny.push(format!("{dir}{path}"));
             }

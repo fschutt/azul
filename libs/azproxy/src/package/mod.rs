@@ -353,7 +353,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 note.text = "this line holds a secret (see Secrets); it is not shown and not translated".to_string();
             }
         }
-        for (dir, script) in frameworks::fronts_in(&tree, &detection) {
+        for (dir, script) in frameworks::fronts_in(&tree, &detection).into_iter().chain(frameworks::fronts_without_rules(&tree, &detection)) {
             if !rules.fronts.iter().any(|front| front.dir == dir) {
                 rules.fronts.push(Front { dir, script, param: None });
             }

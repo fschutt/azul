@@ -177,6 +177,14 @@ fn a_site_of_plain_php_is_served_as_its_htaccess_files_say() {
         assert_eq!(server.get(path).0, 404, "{path}");
     }
     assert_eq!(server.get("/a%00b").0, 400);
+    // The server ends the path at `#`: what comes after it must not make a closed path look like an open one.
+    let open = "img/a.png";
+    for path in ["/files/shell.php", "/pics/a.php", "/up/orders.txt", "/lib/db.inc", "/./secret.php"] {
+        for twisted in [format!("{path}#/../../{open}"), format!("{path}?a#/../../{open}"), format!("{path}#")] {
+            let (code, _, text) = server.get(&twisted);
+            assert!(code == 400 && !text.contains("RAN") && !text.contains("SECRET"), "{twisted}: {code} {text:.40?}");
+        }
+    }
     assert_eq!(server.get(&format!("/{}", "a/".repeat(5_000))).0, 400);
 }
 
@@ -248,4 +256,42 @@ fn a_laravel_with_a_router_of_its_own_gets_the_one_of_the_build() {
     let Some(server) = Server::start(&outcome, "public") else { return };
     check(&server, &[("/", 200, "RAN /index.php"), ("/shop/1", 200, "RAN /index.php"), ("/css/a.css", 200, "CSS"), ("/other.php", 403, ""), ("/uploads/a.php", 403, ""), ("/uploads//a.php/x", 403, "")]);
     assert!(Path::new(&outcome.build_dir).join("app/azrun-route.php").is_file());
+}
+
+#[test]
+fn a_rule_that_forbids_all_but_a_few_paths() {
+    let (outcome, _repo) = build(
+        "router-all-but",
+        &[
+            (".htaccess", "RewriteEngine On\nRewriteRule !^(index\\.php|ok\\.txt|img/.*)$ - [F]\n"),
+            ("index.php", SAY),
+            ("tool.php", SAY),
+            ("ok.txt", "OK"),
+            ("hidden.txt", "SECRET"),
+            ("img/a.png", "PNG"),
+        ],
+    );
+    let Some(server) = Server::start(&outcome, "") else { return };
+    check(&server, &[("/index.php", 200, "RAN /index.php"), ("/ok.txt", 200, "OK"), ("/img/a.png", 200, "PNG"), ("/hidden.txt", 403, ""), ("/tool.php", 403, ""), ("/./tool.php", 403, ""), ("/index.php/../tool.php", 403, "")]);
+}
+
+#[test]
+fn addresses_that_are_no_files_reach_the_site_without_a_htaccess() {
+    let wordpress = [("wp-load.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), ("index.php", SAY), ("wp-content/a.css", "CSS")];
+    let (outcome, _repo) = build("router-wordpress", &wordpress);
+    if let Some(server) = Server::start(&outcome, "") {
+        check(&server, &[("/", 200, "RAN /index.php"), ("/hallo-welt/", 200, "RAN /index.php"), ("/2026/12/hallo", 200, "RAN /index.php"), ("/wp-content/a.css", 200, "CSS"), ("/wp-content/", 403, "")]);
+    }
+    let (outcome, _repo) = build("router-slim", &[("composer.json", r#"{"require": {"slim/slim": "4.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("public/index.php", SAY)]);
+    if let Some(server) = Server::start(&outcome, "public") {
+        check(&server, &[("/", 200, "RAN /index.php"), ("/users/7", 200, "RAN /index.php")]);
+    }
+    // A blog in a folder of a site of plain PHP: its addresses are its own, and a missing page of the site is missing.
+    let mut files = vec![("index.php".to_string(), SAY), ("kontakt.php".to_string(), SAY)];
+    files.extend(wordpress.iter().map(|(path, text)| (format!("blog/{path}"), *text)));
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), *text)).collect();
+    let (outcome, _repo) = build("router-blog", &files);
+    if let Some(server) = Server::start(&outcome, "") {
+        check(&server, &[("/kontakt.php", 200, "RAN /kontakt.php"), ("/blog/2026/12/hallo", 200, "RAN /blog/index.php"), ("/blog/", 200, "RAN /blog/index.php"), ("/gone", 404, "")]);
+    }
 }

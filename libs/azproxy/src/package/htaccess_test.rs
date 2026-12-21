@@ -195,7 +195,7 @@ fn a_folder_without_scripts_and_rules_that_forbid() {
     assert!(rules.ini.is_empty(), "engine = off for one folder is no setting of the whole site");
     let rules = read("/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteCond %{REQUEST_URI} (.+)/$\nRewriteRule ^ %1 [L,R=301]\nRewriteRule ^secret\\.txt$ - [F]\nRewriteRule \\.sql\\.gz$ - [F,NC]\nRewriteRule (^\\.|/\\.) - [F]\n");
     assert_eq!(rules.refused, []);
-    assert_eq!(rules.forbid.iter().map(|(dir, regex)| (dir.as_str(), regex.as_str())).collect::<Vec<_>>(), [("/", "^secret\\.txt$"), ("/", "(?i)\\.sql\\.gz$"), ("/", "(^\\.|/\\.)")]);
+    assert_eq!(rules.forbid.iter().map(|(dir, regex, except)| (dir.as_str(), regex.as_str(), *except)).collect::<Vec<_>>(), [("/", "^secret\\.txt$", false), ("/", "(?i)\\.sql\\.gz$", false), ("/", "(^\\.|/\\.)", false)]);
     assert_eq!(rules.deny, ["/secret.txt"]);
     assert!(!rules.leaves_alone("/img/", &["a.png"]), "the proxy cannot say whether the regular expression is for a file in img/");
     assert!(read("/", "RewriteRule (^\\.|/\\.) - [F]\n").leaves_alone("/img/", &["a.png"]));
