@@ -19,6 +19,8 @@ default = ["install"]
 # `install` and `connect`: the commands that reach a server over ssh (the SSH layer of AzWorkspace). The program
 # that runs ON the server (`--no-default-features`) has `serve`, `sync`, `status`, `keygen`, `print-unit`, `probe`.
 install = ["dep:azlin-workspace-core"]
+# `real-bench`: the measurements of the SQL gate run as tests (in release mode); off, they are ignored.
+real-bench = []
 # The owner's keys in the system keyring (`keychain.rs`), through the gate of azlin-storage-azul. It links libazul, so the
 # build for a server never has it, and the tests of this crate run without it (they use a keyring in memory).
 keyring = ["dep:azlin-storage-azul", "azlin-storage-azul/link-dynamic"]
