@@ -86,7 +86,7 @@ install)
   done
   mkdir -p "$AZCI_STAGE/lib"
   cp -R "$D$PRE/bin" "$AZCI_STAGE/bin"; cp -R "$S" "$AZCI_STAGE/share"
-  rm -rf "$AZCI_STAGE/share/man" "$AZCI_STAGE/share/doc"
+  rm -rf "${AZCI_STAGE:?}/share/man" "${AZCI_STAGE:?}/share/doc"
   for l in plpgsql dict_snowball; do echo "linked into bin/postgres" > "$AZCI_STAGE/lib/$l.so"; done
   chmod 0755 "$AZCI_STAGE"/bin/*
   cp COPYRIGHT "$AZCI_STAGE/COPYRIGHT"; cp "$ZLIB/LICENSE" "$AZCI_STAGE/LICENSE.zlib"

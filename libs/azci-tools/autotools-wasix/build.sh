@@ -21,7 +21,7 @@ export PATH="$NATIVE/bin:$PATH"
 # in_copy: configure, make and install in a copy of the folder
 in_copy() { # <source> <copy> <destdir or ""> <configure args...>
   local src=$1 copy=$2 dest=$3; shift 3
-  rm -rf "$copy"; cp -Rp "$src" "$copy"
+  rm -rf "${copy:?}"; cp -Rp "$src" "$copy"
   (cd "$copy" && ./configure "$@" && make -j"$J" && make install DESTDIR="$dest") > "$copy.log" 2>&1 \
     || { tail -n 30 "$copy.log" >&2; echo "autotools: $(basename "$copy") failed" >&2; exit 3; }
 }
@@ -47,7 +47,7 @@ tree)
   in_copy "$AM" "$TOP/g-automake" "$G" --prefix=/autotools PERL="$HOSTPERL"
   in_copy "$LT" "$TOP/g-libtool" "$G" --prefix=/autotools CC=gcc --disable-ltdl-install
   A="$G/autotools"
-  rm -rf "$A/share/man" "$A/share/info" "$A/share/doc" "$A/bin/libtool" # bin/libtool is configured for the host
+  rm -rf "${A:?}/share/man" "${A:?}/share/info" "${A:?}/share/doc" "${A:?}/bin/libtool" # bin/libtool is configured for the host
   grep -q "^my \$flock_implemented = 'no';" "$A/bin/autom4te" || { echo "autotools: autom4te still locks" >&2; exit 4; }
   { grep -rlI -e "$NATIVE/bin/m4" -e "$HOSTPERL" "$A" || true; } | while read -r f; do
     sed -i -e "s#$NATIVE/bin/m4#/autotools/bin/m4#g" -e "s#$HOSTPERL#/autotools/perl/bin/perl#g" "$f"

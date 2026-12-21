@@ -9,7 +9,7 @@ set -euo pipefail
 : "${AZCI_STAGE:?}"
 SRC=$PWD
 HOST="$(mktemp -d "${TMPDIR:-/tmp}/ninja-host.XXXXXX")"
-trap 'rm -rf "$HOST"' EXIT
+trap 'rm -rf "${HOST:?}"' EXIT
 cp -R "$SRC/." "$HOST/"
 (cd "$HOST" && env -u AR -u CC CXX="${CXX_FOR_BUILD:-g++}" python3 -I configure.py --bootstrap) > host.log 2>&1 \
   || { tail -n 20 host.log >&2; echo "ninja: the host ninja was not built" >&2; exit 3; }
