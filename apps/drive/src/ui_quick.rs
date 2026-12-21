@@ -15,7 +15,7 @@ use azul::{
     str::String as AzString,
     widgets::{SidebarQuickAction, SidebarQuickState},
 };
-use azul_appkit::l10n::t;
+use azul_appkit::l10n::{t, t_label};
 
 use crate::{
     actions::{self, why_not, Action},
@@ -119,12 +119,12 @@ pub(crate) fn specs(whys: &Whys) -> Vec<(Quick, Option<String>)> {
 }
 
 /// A button's name as the widget shows it: the command's name, and while it cannot run, the reason
-/// after it.
+/// after it. [`actions::why_not`] gives a key of the resources (or a ban's words as they are).
 #[must_use]
 pub(crate) fn name_of(quick: Quick, why: Option<&str>) -> String {
     let name = t(quick.key());
     match why {
-        Some(why) => format!("{name}: {why}"),
+        Some(why) => format!("{name}: {}", t_label(why)),
         None => name,
     }
 }

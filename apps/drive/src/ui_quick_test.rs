@@ -81,3 +81,12 @@ fn a_dimmed_buttons_name_says_why() {
     let dimmed = name_of(Quick::Paste, Some("Nothing was copied."));
     assert_eq!(dimmed, format!("{plain}: Nothing was copied."));
 }
+
+/// The reason is a key of the resources: the tooltip said "Paste: azdrive-why-nothing-to-paste".
+#[test]
+fn a_dimmed_buttons_reason_is_said_in_words_not_as_its_key() {
+    let _words = crate::l10n::in_english();
+    let dimmed = name_of(Quick::Paste, Some("azdrive-why-nothing-to-paste"));
+    assert!(!dimmed.contains("azdrive-"), "{dimmed}");
+    assert!(dimmed.contains("Clipboard is empty"), "{dimmed}");
+}
