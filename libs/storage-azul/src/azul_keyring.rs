@@ -318,8 +318,9 @@ mod backing {
         AzulNamespace::create(namespace.as_str())
     }
 
-    /// The operating system's keyring.
-    pub(super) const PROTECTION: Protection = Protection::Os;
+    /// The operating system's keyring. A debug build of azul keeps its keyring in the memory of the process unless `AZ_KEYRING` says
+    /// otherwise, and an app and its azul are built alike: nobody moves a key into that one.
+    pub(super) const PROTECTION: Protection = if cfg!(debug_assertions) { Protection::Memory } else { Protection::Os };
 
     /// `keyring` with the folder of the locks every process of this user shares: its entries are
     /// changed in several steps under them, so two windows or two apps take turns.
@@ -367,6 +368,16 @@ mod backing {
             Keyring::get_blocking_in(service, key)
         };
         match answer {
+            // The Secret Service of Linux says "not there" for an entry of a locked collection whose dialog the
+            // person dismissed. A caller that took that for "no key yet" would make a second key, so the keyring is asked
+            // once more, quietly: a locked one says that it would have to ask.
+            KeyringResult::NotFound if !quiet => {
+                match Keyring::get_quietly_in(azul_namespace(namespace), key) {
+                    KeyringResult::Retrieved(secret) => Ok(Some(secret.as_str().to_string())),
+                    KeyringResult::NotFound => Ok(None),
+                    other => Err(error_of(&other)),
+                }
+            }
             KeyringResult::Retrieved(secret) => Ok(Some(secret.as_str().to_string())),
             KeyringResult::NotFound => Ok(None),
             other => Err(error_of(&other)),
