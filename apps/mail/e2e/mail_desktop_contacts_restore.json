@@ -109,7 +109,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-location-more"
+        "text": "File"
       },
       {
         "op": "wait_frame"
