@@ -113,7 +113,7 @@ pub fn stderr_writer_count(level: LogLevel) -> u8 {
 }
 
 /// `AZ_LOG_STDERR=0`-style opt-out, as the app's settings said ([`install`]).
-fn stderr_explicitly_disabled() -> bool {
+pub(crate) fn stderr_explicitly_disabled() -> bool {
     #[cfg(feature = "std")]
     {
         return STDERR_OFF.get().copied().unwrap_or(false);
@@ -572,7 +572,10 @@ mod tests {
         );
         settings.install_libraries();
         install(&settings.shell);
-        crate::desktop::logging::init_default_logger(settings.shell.no_color);
+        crate::desktop::logging::init_default_logger(
+            settings.shell.no_color,
+            settings.shell.rust_log.as_ref(),
+        );
     }
 
     /// Unique needle so the parent can count the child's lines without being
@@ -630,7 +633,7 @@ mod tests {
     #[test]
     fn at_most_one_stderr_writer_claims_a_record() {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        crate::desktop::logging::init_default_logger(false);
+        crate::desktop::logging::init_default_logger(false, None);
         log_filter::set_stderr_echo(true);
         for level in [
             LogLevel::Trace,
@@ -693,7 +696,7 @@ mod tests {
     #[test]
     fn a_record_is_handed_to_stderr_as_one_line() {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        crate::desktop::logging::init_default_logger(false);
+        crate::desktop::logging::init_default_logger(false, None);
         log_filter::set_min_level(Some(Level::Trace));
         log_filter::set_stderr_echo(true);
         let capture = stderr_capture::Capture::start();
@@ -793,6 +796,12 @@ mod tests {
             (&[("AZ_LOG_STDERR", "1")], &["debug", "info", "warn", "error"]),
             // Off is off.
             (&[("AZ_LOG", "off")], &[]),
+            // RUST_LOG where AZ_LOG says nothing, by target: the probe's is `azul::..`.
+            (&[("RUST_LOG", "warn")], &["warn", "error"]),
+            (&[("RUST_LOG", "turso=trace,azul=info")], &["info", "warn", "error"]),
+            (&[("RUST_LOG", "turso=trace")], &["error"]),
+            (&[("RUST_LOG", "off")], &[]),
+            (&[("RUST_LOG", "trace"), ("AZ_LOG", "warn")], &["warn", "error"]),
         ];
         for (env, want) in cases {
             let stderr = run(env);

@@ -230,6 +230,9 @@ pub struct ShellSettings {
     pub headless_snapshot_path: Option<String>,
     /// `NO_COLOR` is set: disable ANSI colors in the built-in stderr logger.
     pub no_color: bool,
+    /// `RUST_LOG` when `AZ_LOG` is unset: which targets the built-in stderr logger prints, and from
+    /// which level.
+    pub rust_log: Option<azul_core::rust_log::RustLog>,
     /// `AZ_LOG_STDERR` is negative (`0`, `off`, `false`, `no`, `none`): suppress stderr logging even with the debug server active.
     pub log_stderr_off: bool,
     /// `AZ_LOG_FILE`: the file the log gate writes every record to; `None` when it is unset or
@@ -329,6 +332,7 @@ impl ShellSettings {
             exit_after_first_frame: env.var(EXIT_AFTER_FIRST_FRAME).is_some(),
             headless_snapshot_path: env.var(HEADLESS_SNAPSHOT_PATH),
             no_color: env.is_set(NO_COLOR),
+            rust_log: azul_core::rust_log::RustLog::from_lookup(env),
             log_stderr_off: env.var(LOG_STDERR).is_some_and(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),

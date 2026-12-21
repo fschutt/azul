@@ -375,13 +375,18 @@ fn az_max_clipboard_text_is_a_byte_count_and_defaults_to_16_mib() {
     assert_eq!(clipboard_text_limit_from_value(Some(&"9".repeat(40))), 16 * MIB, "a number too big for usize is no number");
 }
 
-/// The shell's settings alone (a capability asked for before `App::create`) know `AZUL_HEADLESS` too.
+/// The shell's settings alone (a capability asked for before `App::create`) know `AZUL_HEADLESS` too, and
+/// `RUST_LOG` is kept only where `AZ_LOG` does not decide.
 #[test]
-fn the_second_name_of_the_backend_is_read() {
+fn the_second_names_of_the_backend_and_of_the_log_level_are_read() {
     let shell = |pairs: &[(&str, &str)]| {
         let env = pairs.iter().fold(MapEnv::new(), |env, (name, value)| env.with(name, value));
         ShellSettings::from_lookup(&env)
     };
     assert_eq!(shell(&[("AZUL_HEADLESS", "1")]).backend.as_deref(), Some("headless"));
     assert_eq!(shell(&[("AZUL_HEADLESS", "0")]).backend, None);
+    let filter = azul_core::rust_log::RustLog::parse("info,turso=off");
+    assert!(filter.is_some());
+    assert_eq!(shell(&[("RUST_LOG", "info,turso=off")]).rust_log, filter);
+    assert_eq!(shell(&[("RUST_LOG", "info"), ("AZ_LOG", "warn")]).rust_log, None);
 }

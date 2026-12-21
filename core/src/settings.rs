@@ -12,6 +12,7 @@ use crate::{
     log_filter::{Level, LogSettings},
     profile::{ProfileFlags, ProfileSettings},
     resources::{TextAntialiasMode, TextAntialiasing},
+    rust_log::RustLog,
     window::DebugState,
 };
 
@@ -26,6 +27,9 @@ pub static LOG_REQUEST_VARS: [&str; 6] = [
     "AZ_E2E",
     "AZ_RECORD",
 ];
+
+/// The filter string of the `log` crates, read when `AZ_LOG` is unset ([`crate::rust_log`]).
+const RUST_LOG_VAR: &str = "RUST_LOG";
 
 /// One-shot diagnostic tags silenced via `AZ_SUPPRESS` (or its `AZ_SUPRESS` alias),
 /// case-insensitive.
@@ -108,6 +112,18 @@ impl DiagSettings {
     }
 }
 
+impl RustLog {
+    /// The filter `RUST_LOG` asks for: `None` when it is unset or says nothing, and when `AZ_LOG` is
+    /// set, which decides alone.
+    #[must_use]
+    pub fn from_lookup(env: &dyn EnvSource) -> Option<Self> {
+        if env.is_set("AZ_LOG") {
+            return None;
+        }
+        Self::parse(&env.var(RUST_LOG_VAR)?)
+    }
+}
+
 impl LogSettings {
     /// Whether the environment asks for logs: one of [`LOG_REQUEST_VARS`] is set (to anything, an
     /// empty or a non-UTF-8 value included).
@@ -116,7 +132,7 @@ impl LogSettings {
         LOG_REQUEST_VARS.iter().any(|name| env.is_set(name))
     }
 
-    /// Parses log filter settings (`AZ_LOG`, `AZ_LOG_STDERR`, and [`LOG_REQUEST_VARS`]) from `env`.
+    /// Parses log filter settings (`AZ_LOG`, else `RUST_LOG`; `AZ_LOG_STDERR` and [`LOG_REQUEST_VARS`]) from `env`.
     ///
     /// An empty environment defaults to errors only ([`crate::log_filter::LEVEL_WHEN_NOT_ASKED`]) with echo disabled.
     #[must_use]
@@ -126,7 +142,11 @@ impl LogSettings {
         // (`log_gate` separately enables echo when an active debug server is present.)
         let mut stderr_echo = (!raw.trim().is_empty()).then_some(true);
         let (parsed, overrides) = crate::log_filter::parse(&raw);
-        let level = crate::log_filter::level_for(Self::asked(env), parsed);
+        let mut level = crate::log_filter::level_for(Self::asked(env), parsed);
+        if let Some(rust_log) = RustLog::from_lookup(env) {
+            // No echo here: with a logger of the host (`env_logger`) the records go there, once.
+            level = rust_log.engine_level();
+        }
         // Explicit override only; stderr echo defaults to enabled (see `LogFilter::stderr_echo`).
         if let Some(value) = env.var("AZ_LOG_STDERR") {
             let value = value.trim().to_ascii_lowercase();
