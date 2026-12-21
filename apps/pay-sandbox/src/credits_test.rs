@@ -1,3 +1,4 @@
+use azlin_credits::testlist::{self, World};
 use serde_json::Value;
 
 use super::*;
@@ -60,6 +61,35 @@ fn a_paid_top_up_redeems_once_into_the_balance() {
     // another account cannot take it
     let (code, _) = send(&mut fake, "POST", "/v1/credits/redeem", json!({"account": "net2", "code": format!("AZKT-{id}")}), Some("d1"));
     assert_eq!(code, 400);
+}
+
+/// The stand-in as the shared list sees it.
+struct Stand(FakeCredits);
+
+impl World for Stand {
+    fn call(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8], now_s: u64) -> (u16, Vec<u8>) {
+        let (path, query) = path.split_once('?').map_or((path, None), |(p, q)| (p, Some(q)));
+        let req = Request { method, path, query, headers, body };
+        let r = self.0.handle(&req, path, BASE, now_s as i64);
+        (r.status, r.body)
+    }
+    fn payment(&mut self, topup: &TopupAnswer, what: Payment, _now_s: u64) {
+        self.0.provider_says(&topup.id, what);
+    }
+    fn charges_succeed(&mut self, yes: bool) {
+        self.0.charges_succeed(yes);
+    }
+    fn tick(&mut self, now_s: u64) {
+        self.0.tick(now_s);
+    }
+    fn ticket_key(&self) -> (u16, String) {
+        self.0.ticket_public()
+    }
+}
+
+#[test]
+fn the_stand_in_answers_the_list_the_token_server_answers() {
+    testlist::run(&|config| Box::new(Stand(FakeCredits::new(config.clone(), Trust::Signature))));
 }
 
 #[test]

@@ -1,10 +1,12 @@
 //! What the token server and its stand-in in the payment sandbox share, so that the stand-in
 //! cannot drift from it: who signed a request ([`request`]), who belongs to an account
 //! ([`roster`]), the hold ticket ([`ticket`]), the stored form of a ledger ([`snapshot`]), the
-//! server's settings ([`config`]) and the answers ([`answer`]). No I/O and no clock.
+//! server's settings ([`config`]), what a body asks ([`orders`]) and the answers ([`answer`]). No
+//! I/O and no clock.
 
 pub mod answer;
 pub mod config;
+pub mod orders;
 pub mod request;
 pub mod roster;
 pub mod snapshot;
