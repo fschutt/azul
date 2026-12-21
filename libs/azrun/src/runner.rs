@@ -10,7 +10,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{atomic::AtomicU64, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -23,6 +23,7 @@ use azlin_sdt::{
 use serde_json::{json, Value};
 
 use crate::{
+    files::Folder,
     gate::Gate,
     instance::{Context, Instance, Refusal, SiteShared, State},
     jobs::{self, Schedule},
@@ -62,10 +63,19 @@ pub struct Runner {
     sites: Mutex<BTreeMap<String, Site>>,
     stopped: Mutex<bool>,
     wake: Condvar,
+    /// Numbers for the files that are being written ([`crate::files`]).
+    file_numbers: AtomicU64,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// When a folder was made (nanoseconds since 1970), where the file system says it; 0 else. Of two servers that both have a database for a
+/// site, the older folder is the one with the content.
+fn made(folder: &std::path::Path) -> u64 {
+    let since = std::fs::metadata(folder).and_then(|meta| meta.created()).ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    since.map_or(0, |since| u64::try_from(since.as_nanos()).unwrap_or(0))
 }
 
 fn running(instance: &Instance) -> bool {
@@ -77,7 +87,7 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, sites: Mutex::new(BTreeMap::new()), stopped: Mutex::new(false), wake: Condvar::new() });
+        let runner = Arc::new(Runner { ctx, sdt_mode, sites: Mutex::new(BTreeMap::new()), stopped: Mutex::new(false), wake: Condvar::new(), file_numbers: AtomicU64::new(0) });
         let housekeeping = Arc::clone(&runner);
         let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
         runner
@@ -300,7 +310,7 @@ impl Runner {
                     instance
                         .mounts()
                         .iter()
-                        .filter_map(|path| path.persist.as_ref().map(|persist| json!({ "name": persist.name, "path": path.host.display().to_string(), "quota_mb": persist.quota_mb, "exclusive": persist.exclusive })))
+                        .filter_map(|path| path.persist.as_ref().map(|persist| json!({ "name": persist.name, "path": path.host.display().to_string(), "quota_mb": persist.quota_mb, "exclusive": persist.exclusive, "made": made(&path.host) })))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -326,6 +336,40 @@ impl Runner {
             "ports": { "first": self.ctx.limits.port_first, "last": self.ctx.limits.port_last, "leased": self.ctx.ports.leased() },
             "sites": list,
         }))
+    }
+
+    /// The numbers for the files that are being written.
+    #[must_use]
+    pub fn file_numbers(&self) -> &AtomicU64 {
+        &self.file_numbers
+    }
+
+    /// A persistent folder of a site, as its live version (or else the newest that is no preview) has it.
+    ///
+    /// # Errors
+    ///
+    /// 404 for a site that is not announced or has no such folder.
+    pub fn folder(&self, site_name: &str, name: &str) -> Result<Folder, ApiError> {
+        let sites = locked(&self.sites);
+        let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        let live = site.live.and_then(|number| site.versions.get(&number));
+        let instances = live.into_iter().chain(site.versions.values().rev());
+        let found = instances.flat_map(|instance| instance.mounts()).find_map(|mount| mount.persist.as_ref().filter(|persist| persist.live && persist.name == name).map(|persist| Folder { path: mount.host.clone(), quota_mb: persist.quota_mb, exclusive: persist.exclusive }));
+        found.ok_or_else(|| ApiError::new(404, format!("{site_name} has no folder {name}")))
+    }
+
+    /// Leaves the jobs on a clock of a site to another server for `seconds` (0 takes them back; at most ten minutes are taken).
+    ///
+    /// # Errors
+    ///
+    /// 404 for a site that is not announced.
+    pub fn hold_jobs(&self, site_name: &str, seconds: u64) -> Result<Value, ApiError> {
+        let sites = locked(&self.sites);
+        let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        if let Some((_, schedule)) = &site.schedule {
+            schedule.hold(Duration::from_secs(seconds.min(600)));
+        }
+        Ok(json!({ "site": site_name, "held_seconds": seconds.min(600) }))
     }
 
     /// The last lines of the log of a site.

@@ -23,6 +23,7 @@ pub mod child;
 pub mod cli;
 pub mod client;
 pub mod engine;
+pub mod files;
 pub mod forward;
 pub mod gate;
 pub mod host_panic;

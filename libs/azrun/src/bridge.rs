@@ -321,6 +321,7 @@ fn drop_from_request(name: &str) -> bool {
         .contains(&lower.as_str())
         || lower.starts_with("x-forwarded-")
         || lower.starts_with("x-azrun-")
+        || lower.starts_with("x-azproxy-")
         || (lower.starts_with("if-") && lower != "if-none-match" && lower != "if-modified-since")
         || lower.starts_with("proxy-")
 }
@@ -421,28 +422,55 @@ fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u
 
 /// Passes one request of a visitor to the runner and writes the answer to `writer`. `reader` holds the body of the request.
 pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
+    relay_as(false, link, request, reader, writer, visit)
+}
+
+/// [`relay`] for a caller that can ask another server when this one refuses: an answer that the runner (or this function) made itself is
+/// plain text with the header `X-Azrun-Refusal`, never the page of the site, so the caller knows it by its head.
+pub fn relay_marked<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
+    relay_as(true, link, request, reader, writer, visit)
+}
+
+/// The answer for a visitor whose request no server could run: the page of the site for a 502, 503 or 504, else the text.
+pub fn refuse_visitor(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
+    refuse(writer, status, text, retry_after, visit)
+}
+
+fn refuse_as(marked: bool, writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
+    if !marked {
+        return refuse(writer, status, text, retry_after, visit);
+    }
+    let mut headers = vec![("Content-Type", "text/plain; charset=utf-8".to_string()), (REFUSAL_HEADER, "yes".to_string())];
+    if let Some(seconds) = retry_after {
+        headers.push(("Retry-After", seconds.to_string()));
+    }
+    let _ = http::write_answer(writer, status, &headers, text.as_bytes());
+    Relayed { status, bytes: 0, refused: true, body_read: false }
+}
+
+fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
     if !crate::plan::host_ok(visit.site) || request.target.bytes().any(|byte| byte <= b' ' || byte == 0x7f) || request.method.is_empty() || !request.method.bytes().all(|byte| byte.is_ascii_uppercase()) {
-        return refuse(writer, 400, "the request has a method, a target or a site that cannot be passed on", None, visit);
+        return refuse_as(marked, writer, 400, "the request has a method, a target or a site that cannot be passed on", None, visit);
     }
     let framing = match http::framing(&request.headers) {
         Ok(framing) => framing,
-        Err(why) => return refuse(writer, 400, why, None, visit),
+        Err(why) => return refuse_as(marked, writer, 400, why, None, visit),
     };
     if matches!(framing, Framing::Fixed(length) if length > visit.body_cap) {
-        return refuse(writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit);
+        return refuse_as(marked, writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit);
     }
     let Ok(stream) = UnixStream::connect(link.socket()) else {
-        return refuse(writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit);
+        return refuse_as(marked, writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit);
     };
     let _ = stream.set_read_timeout(Some(visit.wait));
     let _ = stream.set_write_timeout(Some(visit.wait));
-    let Ok(mut out) = stream.try_clone() else { return refuse(writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit) };
+    let Ok(mut out) = stream.try_clone() else { return refuse_as(marked, writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit) };
     if framing != Framing::None && request.header("Expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = writer.flush();
     }
     if out.write_all(runner_head(request, visit, &framing).as_bytes()).is_err() {
-        return refuse(writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit);
+        return refuse_as(marked, writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit);
     }
     let sent = match framing {
         Framing::None => Ok(()),
@@ -454,21 +482,23 @@ pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer:
     };
     match sent {
         Ok(()) => {}
-        Err(ReadError::BodyTooLarge) => return refuse(writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit),
-        Err(ReadError::Bad(why)) => return refuse(writer, 400, why, None, visit),
-        Err(error) if error.is_timeout() => return refuse(writer, 408, "the body of the request did not arrive in time", None, visit),
-        Err(_) => return refuse(writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit),
+        Err(ReadError::BodyTooLarge) => return refuse_as(marked, writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit),
+        Err(ReadError::Bad(why)) => return refuse_as(marked, writer, 400, why, None, visit),
+        Err(error) if error.is_timeout() => return refuse_as(marked, writer, 408, "the body of the request did not arrive in time", None, visit),
+        Err(_) => return refuse_as(marked, writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit),
     }
     let mut answers = BufReader::new(stream);
     let answer = match http::read_answer(&mut answers, 64 * 1024) {
         Ok(answer) => answer,
-        Err(error) if error.is_timeout() => return refuse(writer, 504, "the app did not answer in time", Some(30), visit),
-        Err(_) => return refuse(writer, 502, "the app runner gave no answer", Some(5), visit),
+        Err(error) if error.is_timeout() => return refuse_as(marked, writer, 504, "the app did not answer in time", Some(30), visit),
+        Err(_) => return refuse_as(marked, writer, 502, "the app runner gave no answer", Some(5), visit),
     };
     let refused = answer.header(REFUSAL_HEADER).is_some();
-    if refused && visit.error_page.is_some() && matches!(answer.status, 502..=504) {
+    if refused && (marked || (visit.error_page.is_some() && matches!(answer.status, 502..=504))) {
         let retry = answer.header("Retry-After").and_then(|value| value.parse().ok());
-        let mut relayed = refuse(writer, answer.status, "", retry, visit);
+        let mut text = String::new();
+        let _ = answers.take(4096).read_to_string(&mut text);
+        let mut relayed = refuse_as(marked, writer, answer.status, text.trim(), retry, visit);
         relayed.body_read = true;
         return relayed;
     }
