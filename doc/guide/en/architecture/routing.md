@@ -192,12 +192,12 @@ similar to modifying a paraemter. Here you can also provide the values for the U
 ```rust,ignore
 extern "C" 
 fn open_settings(_: RefAny, mut info: CallbackInfo) -> Update {
-    info.switch_route("/settings", StringPairVec::new());
+    info.switch_route("/settings", StringPairVec::create());
     Update::RefreshDom
 }
 
 extern "C" 
-fn open_user(data: RefAny, mut info: CallbackInfo) -> Update {
+fn open_user(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
     let id = match data.downcast_ref::<u64>() { 
         Some(i) => *i, 
@@ -235,7 +235,7 @@ struct AppModel {
 }
 
 extern "C" 
-fn layout_home(data: RefAny, info: LayoutCallbackInfo) -> Dom {
+fn layout_home(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let model = data.downcast_ref::<AppModel>().unwrap();
     Dom::create_body()
         .with_child(navbar(info.get_route_pattern()))
@@ -243,7 +243,7 @@ fn layout_home(data: RefAny, info: LayoutCallbackInfo) -> Dom {
 }
 
 extern "C" 
-fn layout_user(data: RefAny, info: LayoutCallbackInfo) -> Dom {
+fn layout_user(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let model = data.downcast_ref::<AppModel>().unwrap();
     let id = info.get_route_param("id");
     let user = model.users.iter().find(|u| u.id == id.as_str());
@@ -258,7 +258,7 @@ fn layout_user(data: RefAny, info: LayoutCallbackInfo) -> Dom {
 }
 
 extern "C" 
-fn layout_settings(data: RefAny, info: LayoutCallbackInfo) -> Dom {
+fn layout_settings(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let model = data.downcast_ref::<AppModel>().unwrap();
     Dom::create_body()
         .with_child(navbar(info.get_route_pattern()))
