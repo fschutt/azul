@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
     process::{Child, Command, Stdio},
@@ -31,18 +31,31 @@ impl Server {
             eprintln!("AZL_NO_PHP is set: the router was NOT run");
             return None;
         }
+        // Another test can take the port between the question and the start; that PHP server says that it could not listen.
+        (0..20).find_map(|_| Server::on_a_port(outcome, docroot)).or_else(|| panic!("php -S does not start"))
+    }
+
+    fn on_a_port(outcome: &Outcome, docroot: &str) -> Option<Server> {
         let root = outcome.build_dir.join("app").join(docroot);
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // Without the settings of the build: they name /app, which is the folder in the app runner only.
-        let child = Command::new("php")
+        let mut child = Command::new("php")
             .args(["-n", "-d", "display_errors=1", "-S", &format!("127.0.0.1:{port}"), "-t"])
             .arg(&root)
             .arg(root.join(ROUTER_NAME))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("php is on the machine that tests the router (or AZL_NO_PHP=1 says it is not)");
+        let mut said = BufReader::new(child.stderr.take()?);
         let server = Server { child, port };
+        let mut line = String::new();
+        while said.read_line(&mut line).unwrap_or(0) > 0 && !line.contains(") started") {}
+        if !line.contains(") started") {
+            return None;
+        }
+        // Its log is read to the end, so that it never waits for a reader.
+        std::thread::spawn(move || std::io::copy(&mut said, &mut std::io::sink()));
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
             assert!(started.elapsed() < Duration::from_secs(20), "php -S does not answer");

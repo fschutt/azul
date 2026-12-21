@@ -447,7 +447,12 @@ fn declarations(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut 
         }
         // `if (version_compare(...)) { function split() {...} }`: the build has it already when the block runs.
         let name = function.name.as_deref().unwrap_or("").to_ascii_lowercase();
-        if let (true, Some((_, close))) = (inner[function.word] && function.class.is_none() && !shape.namespaced && SHIMS.contains(&name.as_str()), function.body) {
+        // `if (!function_exists('split')) { function split`: says so itself.
+        let asked = before(function.word, 1).checked_sub(6).is_some_and(|from| {
+            let guard = &tokens[from..function.word];
+            word(guard, 1, "function_exists") && op(guard, 0, "!") && op(guard, 2, "(") && matches!(&guard[3].tok, Tok::Str(Some(text)) if text.eq_ignore_ascii_case(&name)) && op(guard, 4, ")") && op(guard, 5, ")") && op(guard, 6, "{")
+        });
+        if let (true, Some((_, close))) = (inner[function.word] && !asked && function.class.is_none() && !shape.namespaced && SHIMS.contains(&name.as_str()), function.body) {
             edits.push("if (...) { function split() }", tokens[function.word].start, tokens[function.word].start, format!("if (!function_exists('{name}')) {{ "));
             edits.part(tokens[close].end, tokens[close].end, " }");
         }

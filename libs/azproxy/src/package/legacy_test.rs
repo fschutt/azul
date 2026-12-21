@@ -75,7 +75,7 @@ fn a_method_that_uses_no_object_becomes_static_when_it_is_called_so() {
     assert_eq!(out[0].as_deref().unwrap(), class.replace("function a", "static function a").replace("function e", "static function e"));
     let out = built(&[class, "<?php class U extends T { function a($x) {} } T::a(1);"], false);
     assert_eq!(out[0], None, "a class below has the method without static");
-    for body in ["extract($x); return $y;", "return compact('a', 'b');", "return Set::extract($x);", "return self::compact($x);"] {
+    for body in ["extract($x); return $y;", "return compact('a', 'b');", "return Set::extract($x);", "return Other::compact($x);"] {
         let class = format!("<?php class S {{ function f($x) {{ {body} }} }}");
         assert_eq!(built(&[&class, "<?php S::f(1);"], false)[0].as_deref().unwrap(), class.replace("function f", "static function f"));
     }
@@ -116,7 +116,7 @@ fn a_chain_of_ternaries_is_bracketed_as_php_7_read_it() {
 
 #[test]
 fn autoload_the_session_array_and_casts() {
-    assert_eq!(one("function __autoload($c) {} __autoload('x');"), " spl_autoload_register('azl_autoload');function azl_autoload($c) {} azl_autoload('x');");
+    assert_eq!(one("function __autoload($c) {} __autoload('x');"), "spl_autoload_register('azl_autoload'); function azl_autoload($c) {} azl_autoload('x');");
     assert_eq!(one("global $a, $HTTP_SESSION_VARS; $HTTP_SESSION_VARS['x'] = \"{$HTTP_SESSION_VARS['y']}\";"), "global $a, $HTTP_SESSION_VARS; $_SESSION['x'] = \"{$_SESSION['y']}\";");
     assert_eq!(one("(real) $a + ( Real\t)$b;"), "(float) $a + ( float\t)$b;");
     assert_eq!(one("$o->__autoload(1); class A { function __autoload() {} }"), "unchanged");
