@@ -224,7 +224,7 @@ impl World {
         if !Path::new(&ledger.folder).is_dir() {
             return Err(Words::new("azworkspace-requests-err-folder").arg("folder", &ledger.folder));
         }
-        Ok(LocalDrive::new(&ledger.folder).contained())
+        Ok(LocalDrive::without_manifest(&ledger.folder).contained())
     }
 
     fn live(&self, host: &str) -> Option<u64> {
@@ -464,7 +464,7 @@ impl World {
         }
         let keys = self.control(true)?;
         let (card, text) = Card::sign(name, &keys, self.now, &mut OsRng).map_err(|refused| words(&refused))?;
-        let drive = LocalDrive::new(folder).contained();
+        let drive = LocalDrive::without_manifest(folder).contained();
         place::put_admin(&drive, &card, &text).map_err(|refused| words(&refused))?;
         self.change(|ledger| {
             ledger.name.clone_from(&card.name);

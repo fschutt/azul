@@ -95,7 +95,7 @@ fn statements_are_read_with_what_they_bind_and_a_list_that_is_none_is_refused() 
     // the same statement without its bind is a new ask
     let loose = Asks::from_list(statements(&STATEMENTS.replace("bind = { 1 = \"check:user.id\" }\n", "")).unwrap()).unwrap();
     assert_eq!(loose.new_over(&Asks::from_list(list).unwrap()).len(), 1);
-    for bad in ["", "format = \"other\"\n", &STATEMENTS.replace("0a1b2c3d4e5f", ""), &STATEMENTS.replace("0a1b2c3d4e5f", "a b"), &STATEMENTS.replace("\"read\"", "\"drop\""), "format = \"azl-statement-manifest\"\nstmt = 3\n"] {
+    for bad in ["", "format = \"other\"\n", &STATEMENTS.replace("0a1b2c3d4e5f", ""), &STATEMENTS.replace("0a1b2c3d4e5f", "a b"), &STATEMENTS.replace("\"read\"", "\"drop\""), &STATEMENTS.replace("kind = \"read\"\n", ""), "format = \"azl-statement-manifest\"\nstmt = 3\n"] {
         assert!(statements(bad).is_err(), "{bad:?}");
     }
     assert!(statements("format = \"azl-statement-manifest\"\nversion = 1\n").unwrap().is_empty());

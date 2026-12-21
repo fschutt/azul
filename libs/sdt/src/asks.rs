@@ -37,9 +37,9 @@ pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// The most characters of one word.
 pub const MAX_WORD_CHARS: usize = 300;
 /// The entry of a package that lists the statements a page proposes (`format = "azl-statement-manifest"`).
-pub const STATEMENTS_ENTRY: &str = "files/statements.toml";
+pub const STATEMENTS_ENTRY: &str = "files/_azl/statements.toml";
 /// The most bytes of the list of statements that are read.
-pub const MAX_STATEMENTS_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_STATEMENTS_BYTES: u64 = 1024 * 1024;
 /// The word for "any host".
 pub const ANY: &str = "*";
 
@@ -456,10 +456,7 @@ pub fn statements(text: &str) -> Result<Vec<Ask>> {
     for row in rows {
         let Value::Table(row) = row else { return Err(bad("a statement is no table".to_string())) };
         let handle = text_of(row, "handle").filter(|handle| !handle.is_empty() && handle.bytes().all(|b| b.is_ascii_alphanumeric())).ok_or_else(|| bad(format!("line {}: a statement has no handle", row.line)))?;
-        let kind = text_of(row, "kind").unwrap_or("read");
-        if !matches!(kind, "read" | "write" | "session") {
-            return Err(bad(format!("line {}: the kind {kind:?} is read, write or session", row.line)));
-        }
+        let kind = text_of(row, "kind").filter(|kind| matches!(*kind, "read" | "write" | "session")).ok_or_else(|| bad(format!("line {}: a statement says its kind: read, write or session", row.line)))?;
         let mut binds: Vec<String> = match row.get("bind") {
             Some(Value::Table(binds)) => binds.entries.iter().map(|bind| format!("{} {}", bind.key, if let Value::Str(rule) = &bind.value { rule.as_str() } else { "?" })).collect(),
             _ => Vec::new(),
