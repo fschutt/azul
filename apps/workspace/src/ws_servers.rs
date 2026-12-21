@@ -257,7 +257,8 @@ fn activity(ws: &Ws) -> Dom {
         children.push(muted(&t("azworkspace-activity-none")));
     }
     for (i, entry) in ws.activity.iter().enumerate() {
-        children.push(line_row(&format!("workspace-activity-{i}"), Level::Ok, &ago(entry.at), &ws_look::say(&entry.words), Vec::new()));
+        let level = if entry.words.key == "azworkspace-log-why" { Level::Warn } else { Level::Ok };
+        children.push(line_row(&format!("workspace-activity-{i}"), level, &ago(entry.at), &ws_look::say(&entry.words), Vec::new()));
     }
     frame_page("workspace-page-activity", children)
 }

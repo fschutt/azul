@@ -553,6 +553,7 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
                 st.bare.insert(server);
             }
             Ok(taken) => take_over(st, model, f, Some(&server), taken, at, &mut cmds),
+            Err(FleetError::Refused(words)) => cmds.push(Cmd::Notice(Some(words))),
             // the card goes on saying that nobody looked, and its button asks aloud
             Err(error) => cmds.extend(error.log_text().map(|why| Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)))),
         },
