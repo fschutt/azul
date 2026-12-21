@@ -5211,7 +5211,11 @@
    "programs": [],
    "says": "got a\nend",
    "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
-   "today": "keeps file descriptor 3 for itself"
+   "today": "keeps file descriptor 3 for itself",
+   "today_code": [
+    2,
+    127
+   ]
   },
   {
    "id": "bash-return-after-a-substitution",
@@ -5386,7 +5390,7 @@
    "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
    "today": "keeps file descriptor 3 for itself",
    "today_code": [
-    137,
+    2,
     127
    ]
   },
@@ -5401,7 +5405,9 @@
    "script": "SECONDS=0; read -r x < <(echo up; sleep 9 &); [ $SECONDS -lt 6 ] && echo $x",
    "want": 0,
    "programs": [],
-   "stdout": "up\n"
+   "stdout": "up\n",
+   "gap": "<( ) waits until the last process that holds its output has closed it; bash goes on when the reader has what it wants",
+   "today_code": 1
   },
   {
    "id": "bash-procsub-for-a-command-in-the-background",
@@ -5450,6 +5456,96 @@
     "s.sh": "n=0\nfor i in 1 2 3 4 5 6 7 8; do\n  sleep 0.2 &\n  while [ \"$(jobs -p | wc -l)\" -ge 3 ]; do sleep 0.1; n=$((n+1)); [ $n -lt 200 ] || exit 9; done\ndone\nwait\necho over\n"
    },
    "stdout": "over\n"
+  },
+  {
+   "id": "bash-jobs-p-in-a-subshell",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "( fail=0; (exit 3) & (exit 0) & for j in $(jobs -p); do wait $j || fail=1; done; exit $fail )",
+   "want": 1,
+   "programs": []
+  },
+  {
+   "id": "bash-jobs-p-in-a-background-function",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "fn() { fail=0; (sleep 0.1; exit 3) & (exit 0) & for j in $(jobs -p); do wait $j || fail=1; done; return $fail; }; fn & wait $!",
+   "want": 1,
+   "programs": []
+  },
+  {
+   "id": "bash-procsub-keeps-what-comes-late",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bad=0; while read -r r; do [ $r = ok ] || bad=$((bad+1)); done < <(for h in 1 2 3; do (sleep 0.$h; echo fail) & done); exit $bad",
+   "want": 3,
+   "programs": []
+  },
+  {
+   "id": "bash-refused-descriptor-in-a-nested-script",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash in.sh; echo $?",
+   "want": 0,
+   "programs": [],
+   "files": {
+    "in.sh": "echo a > l\nx=$( ( cat <&3 ) 3< l ) \necho reached > r\n"
+   },
+   "stdout": "0\n",
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
+   "today": "keeps file descriptor 3 for itself",
+   "today_code": 2
+  },
+  {
+   "id": "bash-refused-descriptor-in-a-pipeline",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash in.sh",
+   "want": 0,
+   "programs": [],
+   "files": {
+    "in.sh": "echo a > l\necho b | while read -r y; do while read -r x <&3; do echo $x; done 3< l; done\necho reached\n"
+   },
+   "stdout": "a\nreached\n",
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
+   "today": "keeps file descriptor 3 for itself",
+   "today_code": 2
+  },
+  {
+   "id": "bash-script-wait-n-finds-every-ended-job",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash s.sh",
+   "want": 0,
+   "programs": [],
+   "files": {
+    "s.sh": "(exit 3) & (exit 4) &\nsleep 0.3\nenv true\nn=0\nwait -n; n=$((n+$?))\nwait -n; n=$((n+$?))\necho $n\n"
+   },
+   "stdout": "7\n"
   },
   {
    "id": "bash-two-heredocs",

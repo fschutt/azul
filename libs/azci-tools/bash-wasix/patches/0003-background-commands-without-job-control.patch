@@ -111,7 +111,7 @@
  	waiting_for_child = 0;
  	CHECK_TERMSIG;
  	if (pl->async)
-@@ -719,13 +766,20 @@
+@@ -766,13 +813,21 @@
  reap_zombie_children ()
  {
  #  if defined (WNOHANG)
@@ -132,10 +132,11 @@
 +    if (pid_list[i].pid != NO_PID && (pid_list[i].flags & PROC_RUNNING) && (pid_list[i].flags & PROC_INHERITED) == 0)
 +      if (waitpid (pid_list[i].pid, (int *)&status, WNOHANG) == pid_list[i].pid)
 +	set_pid_status (pid_list[i].pid, status);
++  end_with_child ();
  #  endif /* WNOHANG */
    CHECK_TERMSIG;
    CHECK_WAIT_INTR;
-@@ -768,14 +822,17 @@
+@@ -815,14 +870,17 @@
  )
  {
    pid_t pid;
@@ -156,7 +157,7 @@
    start_pipeline ();
  
  #if defined (BUFFERED_INPUT)
-@@ -855,6 +912,11 @@
+@@ -902,6 +960,11 @@
        /* The pipelines are the parent's. */
        pl_current = pl_list = (struct pipeline *)NULL;
        making_async_pipeline = 0;
@@ -168,7 +169,7 @@
      }
    else
      {
-@@ -943,9 +1005,9 @@
+@@ -990,9 +1053,9 @@
    int pstatus;
    struct pipeline *pl;
  
@@ -181,7 +182,7 @@
      {
        siginterrupt (SIGINT, 1);
        pl_wait (pl);
-@@ -954,6 +1016,8 @@
+@@ -1001,6 +1064,8 @@
      }
  
    pstatus = find_status_by_pid (pid);
@@ -190,7 +191,7 @@
  
    if (pstatus == PROC_BAD)
      {
-@@ -965,6 +1029,7 @@
+@@ -1012,6 +1077,7 @@
      {
        if (pstatus > 128)
  	last_command_exit_signal = find_termsig_by_pid (pid);
@@ -198,7 +199,7 @@
        return (pstatus);
      }
  
-@@ -973,9 +1038,11 @@
+@@ -1020,9 +1086,11 @@
      {
        CHECK_TERMSIG;
        CHECK_WAIT_INTR;
@@ -211,15 +212,17 @@
  	    {
  	      siginterrupt (SIGINT, 0);
  	      sys_error ("wait");
-@@ -990,6 +1057,7 @@
+@@ -1037,7 +1105,9 @@
      {
        set_pid_status (got_pid, status);
        set_pid_flags (got_pid, PROC_NOTIFIED);
 +      bg_forget (got_pid);
      }
++  end_with_child ();
  
    siginterrupt (SIGINT, 0);
-@@ -1024,7 +1092,7 @@
+   QUIT;
+@@ -1072,7 +1142,7 @@
  
    reap_zombie_children ();
    for (i = 0; i < pid_list_size; i++)
@@ -228,7 +231,7 @@
        return (1);
    return (0);
  }
-@@ -1055,6 +1123,7 @@
+@@ -1087,6 +1157,7 @@
  {
    pid_t got_pid;
    WAIT status;
@@ -236,7 +239,7 @@
  
    /* If we aren't using job control, we let the kernel take care of the
       bookkeeping for us.  wait () will return -1 and set errno to ECHILD
-@@ -1063,27 +1132,27 @@
+@@ -1095,34 +1166,36 @@
  
    siginterrupt (SIGINT, 1);
  
@@ -285,16 +288,20 @@
  
    siginterrupt (SIGINT, 0);
    QUIT;
-@@ -1091,6 +1160,7 @@
+   CHECK_WAIT_INTR;
  
++  end_with_child ();
    mark_dead_jobs_as_notified (1);
    cleanup_dead_jobs ();
 +  bg_drop_ended (NO_PID);
  }
  
  void
-@@ -1188,7 +1258,9 @@
+@@ -1218,9 +1291,12 @@
+     {
+       /* It ended while the shell waited for another child. */
        pl_wait (pl);
++      end_with_child ();
        if (pstatus == PROC_BAD)
  	pstatus = pl->procs[pl->nprocs - 1].status;
 -      return (pl_finish (pl, pstatus));
@@ -304,7 +311,7 @@
      }
  
    if (pstatus == PROC_BAD)
-@@ -1209,24 +1281,20 @@
+@@ -1241,24 +1317,20 @@
  
    waiting_for_child = 1;  
    CHECK_WAIT_INTR;
@@ -336,7 +343,7 @@
        waiting_for_child = 1;
      }
    waiting_for_child = 0;
-@@ -1301,7 +1369,10 @@
+@@ -1334,7 +1406,10 @@
      get_new_window_size (0, (int *)0, (int *)0);
  
    if (pl)
@@ -348,7 +355,7 @@
  
    return (return_val);
  }
-@@ -1315,14 +1386,498 @@
+@@ -1348,17 +1423,524 @@
       int group
  )
  {
@@ -381,9 +388,9 @@
 +	}
 +    }
    result = group ? killpg (pid, signal) : kill (pid, signal);
-+  return (result);
-+}
-+
+   return (result);
+ }
+ 
 +/* **************************************************************** */
 +/*								    */
 +/*	The commands in the background, without job control	    */
@@ -505,12 +512,32 @@
 +}
 +
 +/* A command in the foreground ended.  A shell with job control takes the jobs
-+   that are over from its table now, all but the one of $!: a loop that waits
-+   until `jobs -p' prints less than N lines comes to an end. */
++   that are over from its table now, all but the one of $!, when it runs the
++   text of -c.  In a script they stay for `wait -n', and `jobs' does not show
++   them: a loop that waits until it prints less than N lines comes to an end. */
++extern int startup_state;
++
 +static void
 +bg_notified ()
 +{
-+  bg_drop_ended (last_asynchronous_pid);
++  if (startup_state != 0)
++    bg_drop_ended (last_asynchronous_pid);
++}
++
++static int
++bg_shown (
++     struct bgjob *job
++)
++{
++  return (startup_state != 0 || job->last == last_asynchronous_pid || bg_running (job));
++}
++
++/* A ( ... ) and a command in the background have no jobs yet. */
++void
++bg_start_empty ()
++{
++  while (bg_jobs)
++    bg_drop (bg_jobs);
 +}
 +
 +/* The job of the word WORD: %N, %% and %+ (the newest), %- (the one before),
@@ -697,14 +724,17 @@
 +  result = EXECUTION_SUCCESS;
 +  reap_zombie_children ();
 +
-+  /* $(jobs -p) and `jobs | wc -l' ask for the jobs of the shell; a ( ... ) has
-+     its own. */
++  if (startup_state == 0)
++    bg_drop_ended (last_asynchronous_pid);
++
++  /* $(jobs -p) and `jobs | wc -l' ask for the jobs of the shell above. */
 +  for (j = bg_jobs, n = 0; j; j = j->next)
-+    if (j->inherited == 0 || (subshell_environment & (SUBSHELL_PAREN|SUBSHELL_ASYNC)) == 0)
++    if (bg_shown (j))
 +      n++;
 +  all = (struct bgjob **)xmalloc ((n + 1) * sizeof (struct bgjob *));
-+  for (j = bg_jobs, i = n; j && i > 0; j = j->next)
-+    all[--i] = j;	/* the oldest first */
++  for (j = bg_jobs, i = n; j; j = j->next)
++    if (bg_shown (j))
++      all[--i] = j;	/* the oldest first */
 +
 +  do
 +    {
@@ -845,10 +875,13 @@
 +	bg_bad (list->word->word);
 +	result = EXECUTION_FAILURE;
 +      }
-   return (result);
- }
++  return (result);
++}
++
+ static TTYSTRUCT shell_tty_info;
+ static int got_tty_state;
  
-@@ -1394,6 +1949,7 @@
+@@ -1427,6 +2009,7 @@
        if (making_async_pipeline == 0)
  	pl_dispose (pl_current);	/* PID_LIST says everything about it */
        making_async_pipeline = 0;
@@ -888,6 +921,42 @@
  #endif /* JOB_CONTROL */
    { 'n', &read_but_dont_execute },
    { 'p', &privileged_mode },
+--- a/execute_cmd.c
++++ b/execute_cmd.c
+@@ -1473,6 +1473,9 @@
+   volatile int user_subshell, user_coproc, invert;
+   int return_code, function_value, should_redir_stdin, ois, result;
+   volatile COMMAND *tcom;
++#if !defined (JOB_CONTROL)
++  extern void bg_start_empty PARAMS((void));
++#endif
+ 
+   USE_VAR(user_subshell);
+   USE_VAR(user_coproc);
+@@ -1595,6 +1598,9 @@
+   /* Delete all traces that there were any jobs running.  This is
+      only for subshells. */
+   without_job_control ();
++#if !defined (JOB_CONTROL)
++  bg_start_empty ();
++#endif
+ 
+   if (fds_to_close)
+     close_fd_bitmap (fds_to_close);
+@@ -5288,6 +5294,13 @@
+ )
+ {
+   int result, r, funcvalue;
++#if !defined (JOB_CONTROL)
++  extern void bg_start_empty PARAMS((void));
++
++  /* Allow the output of `jobs' to be piped. */
++  if (builtin != jobs_builtin || ((subshell_environment & SUBSHELL_ASYNC) && pipe_out == NO_PIPE))
++    bg_start_empty ();
++#endif
+ #if defined (JOB_CONTROL)
+   int jobs_hack;
+ 
 --- a/builtins/set.c
 +++ b/builtins/set.c
 @@ -85,18 +85,14 @@

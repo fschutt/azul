@@ -268,13 +268,13 @@
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0002-process-substitution-through-a-file.patch",
-          "sha384": "1b837d3584ad3736db68a7853bc5d9f339ad29da3994cd2792ae9d29edd42eb702660764c841f8326da0f29916f9eaae",
+          "sha384": "a0feae28841a63abea9185daf9248012e018c1a500a2be8bb7157bbd5500cac2823d4bfce33b8106b1fd67789dacfaf9",
           "upstream": null,
           "why": "The guest has no /dev/fd, so <(cmd) named a file that is not there, and a script without set -e went on and ended with 0. The patch runs cmd to its end and hands over its output as a file in TMPDIR, up to 256 MiB. >(cmd) cannot work that way: the shell refuses the line when it reads it and ends with 2."
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0003-background-commands-without-job-control.patch",
-          "sha384": "b590ae49ab2c9d4aba81d2f739e2f72d216f1144e90f06f26d223e3aac4893f96b2c2b238aa0746795941ee901cdfc13",
+          "sha384": "d768047837afe45a47545cbe2a001c123be47a713e8fa1813ca58b875ef774c594ba585a8cc4dabd02b82c51403c0d6c",
           "upstream": null,
           "why": "Three things let a script pass or hang. jobs, disown, wait -n and %1 were not there, so a loop over $(jobs -p) checked nothing. set -m was an error that took -e with it (set -em). And the shell asked for any ended child after each command; the engine blocks on that question, so a command after `server &` never ended and `for ... do cmd & done` ran one after the other. The patch keeps a list of the background commands and asks for each child by its pid."
         },
@@ -286,7 +286,7 @@
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0005-bytes-that-keep-a-return-point-alive.patch",
-          "sha384": "374793d9f69ee3f692da019de1060337cc994f4842d5a9c0b01140c2741b6d02ac1e18503c429eba73d5788ceee37127",
+          "sha384": "a02cf11b7eb31973eb960f74d897fbd155e4a65bceab68bcd4bd59ba433f29ac9af76b8b90fc5eb2792b2c0e6c0ed6cc",
           "upstream": null,
           "why": "The engine drops a stored setjmp point when every byte of a short part of the stack has changed (thread.rs add_snapshot). The frames of the main loop and of parse_and_execute were 16 and 32 bytes, so a `return` or an `exit` in some scripts ended the shell with 79. The patch puts 64 zero bytes into the frame of each function that calls setjmp."
         }

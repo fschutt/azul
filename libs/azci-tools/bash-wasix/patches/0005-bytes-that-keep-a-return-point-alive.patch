@@ -67,7 +67,7 @@
    volatile int user_subshell, user_coproc, invert;
    int return_code, function_value, should_redir_stdin, ois, result;
    volatile COMMAND *tcom;
-@@ -4996,6 +4998,7 @@
+@@ -5002,6 +5004,7 @@
       int subshell
  )
  {
@@ -75,17 +75,17 @@
    int return_val, result;
    COMMAND *tc, *fc, *save_current;
    char *debug_trap, *error_trap, *return_trap;
-@@ -5287,6 +5290,7 @@
+@@ -5293,6 +5296,7 @@
       int flags
  )
  {
 +  STACK_MARK;
    int result, r, funcvalue;
- #if defined (JOB_CONTROL)
-   int jobs_hack;
+ #if !defined (JOB_CONTROL)
+   extern void bg_start_empty PARAMS((void));
 --- a/subst.c
 +++ b/subst.c
-@@ -6185,6 +6185,7 @@
+@@ -6190,6 +6190,7 @@
       int open_for_read_in_child
  )
  {
@@ -93,7 +93,7 @@
    char *pathname;
    int fd, result, rc, function_value;
    pid_t old_pid, pid;
-@@ -6639,6 +6640,7 @@
+@@ -6649,6 +6650,7 @@
       int flags
  )
  {
