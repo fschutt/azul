@@ -136,7 +136,7 @@ fn short(text: &str) -> String {
     if text.chars().count() <= MOST_TEXT {
         return text.to_string();
     }
-    text.chars().take(MOST_TEXT).chain(['…']).collect()
+    text.chars().take(MOST_TEXT).chain("...".chars()).collect()
 }
 
 /// A regular file of at most `most` bytes as text; empty when it is missing, too large or no file.

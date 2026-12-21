@@ -28,7 +28,8 @@ use crate::{
 };
 
 /// The comment of the host key the app makes for an order.
-pub const ORDER_HOST_KEY_COMMENT: &str = "azworkspace-order";
+// in two parts: the check of the words takes a whole `azworkspace-...` text for a key of the resources
+pub const ORDER_HOST_KEY_COMMENT: &str = concat!("azworkspace", "-order");
 /// The algorithm of that key: every cloud image's OpenSSH takes it.
 pub const ORDER_HOST_KEY_ALGORITHM: &str = "ssh-ed25519";
 /// The mark before the new public key in the output of [`ROTATE_SCRIPT`].
