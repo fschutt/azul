@@ -65,7 +65,7 @@ fn a_sample_room_opens_without_the_network_and_its_view_names_it() {
     assert!(s.endpoint.is_none(), "no endpoint is bound for a look at a room");
     let view = snapshot(&s);
     assert!(matches!(view.screen, ui::UiScreen::Room));
-    assert_eq!(view.selected_room.as_deref(), Some("design"));
+    assert_eq!(active_room_id(&s).as_deref(), Some("design"));
     let page = view.room_page.expect("the room's page");
     assert_eq!(page.members.len(), 4, "this device and Anna, Carla and Elif");
     assert!(page.can_call);
@@ -87,14 +87,30 @@ fn the_demo_call_is_the_call_screen_with_the_people_as_participants_and_a_direct
     assert!(names.contains(&"Anna") && names.contains(&"Bernd") && names.contains(&"Dario"), "{names:?}");
     assert!(view.people.iter().all(|p| p.presence.is_some()));
     assert_eq!((view.link_strength.percent, view.link_strength.tone), (100, nav::Tone::Good));
-    assert_eq!(view.selected_room.as_deref(), Some("release-night"));
+    assert_eq!(active_room_id(&s).as_deref(), Some("release-night"));
 }
 
 #[test]
-fn a_tab_is_named_by_its_place_and_the_ribbon_has_as_many_as_the_op_takes() {
-    // File, Home, Call and View: the op's limit is the ribbon's tab count
-    assert_eq!(TAB_COUNT, 4);
-    assert!(OPS.iter().any(|(name, _)| *name == OP_TAB));
+fn the_stage_op_puts_people_pictures_a_screen_and_menus_into_the_demo_call() {
+    let _words = crate::l10n::in_english();
+    let mut s = state();
+    s.identity = Some(crypto::Identity::from_seed([7u8; 32]));
+    load_sample(&mut s);
+    assert!(demo_call(&mut s, &SAMPLE[0]));
+    let args = serde_json::json!({
+        "people": 11, "cameras": ["Anna"], "screen": "Bernd", "speaking": ["Anna", "me"], "muted": ["Carla"], "hands": ["Dario", "me"],
+        "menu": "more", "react": ["Anna", 1], "captions": [["Anna", "Hello"]], "knock": "Cleo", "denied": ["microphone"],
+    });
+    assert_eq!(stage(&mut s, &args), Ok(11));
+    let view = snapshot(&s);
+    assert_eq!(view.people.len(), 12);
+    assert_eq!(view.stage.as_ref().map(|t| (t.kind(), t.name.as_str())), Some((tiles::TileKind::Screen, "Bernd")));
+    let tile = |name: &str| view.tiles.iter().find(|t| t.name == name).expect("a tile").clone();
+    assert!(tile("Anna").speaking && tile("Anna").still.is_some() && tile("Carla").muted && tile("Dario").hand);
+    assert!(view.call.hand && view.mic_denied && view.call.popup.is_some());
+    assert_eq!((view.call.reactions.len(), view.call.captions.len(), view.knocks.len()), (1, 1, 1));
+    assert!(stage(&mut s, &serde_json::json!({ "pinned": "Nobody" })).is_err());
+    assert_eq!(stage(&mut s, &serde_json::json!({ "people": 100_000 })), Ok(MAX_PEOPLE), "capped");
 }
 
 #[test]
@@ -102,27 +118,26 @@ fn a_panel_is_named_by_its_word_and_nothing_else_is_a_panel() {
     assert_eq!(panel_of("chat"), Some(SidePanel::Chat));
     assert_eq!(panel_of("people"), Some(SidePanel::People));
     assert_eq!(panel_of("statistics"), Some(SidePanel::Statistics));
+    assert_eq!(panel_of("tools"), Some(SidePanel::Tools));
     assert_eq!(panel_of("closed"), Some(SidePanel::Closed));
     assert_eq!(panel_of("Chat"), None);
     assert_eq!(panel_of(""), None);
 }
 
 #[test]
-fn a_reset_leaves_the_call_the_room_and_the_sheet_but_keeps_the_rooms() {
+fn a_reset_leaves_the_call_the_room_and_the_menu_but_keeps_the_rooms() {
     let _words = crate::l10n::in_english();
     let mut s = state();
     s.identity = Some(crypto::Identity::from_seed([7u8; 32]));
     load_sample(&mut s);
     assert!(demo_call(&mut s, &SAMPLE[0]));
-    s.sheet = Some(ui::SheetView::File);
-    s.ribbon_tab = 2;
+    s.call.popup = Some(call_ui::Popup::More);
     s.panel = SidePanel::Statistics;
-    s.show_preview = false;
     assert!(matches!(snapshot(&s).screen, ui::UiScreen::Call));
     reset(&mut s);
     let view = snapshot(&s);
     assert!(matches!(view.screen, ui::UiScreen::Lobby), "the start screen again");
-    assert!(s.sheet.is_none() && s.open_room.is_none() && s.remotes.is_empty());
-    assert_eq!((s.ribbon_tab, s.panel, s.show_preview), (0, SidePanel::Chat, true));
+    assert!(s.call.popup.is_none() && s.open_room.is_none() && s.remotes.is_empty());
+    assert_eq!(s.panel, SidePanel::Closed);
     assert_eq!(view.lobby.expect("the lobby").rooms.len(), 5, "the rooms stay");
 }

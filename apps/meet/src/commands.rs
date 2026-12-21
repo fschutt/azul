@@ -1,7 +1,7 @@
-//! The commands of AzMeet's search and command bar: row 3 of the Home tab (azlin-appkit's `command_bar`).
+//! The commands of AzMeet's search and command bar: in the row of the start page and of a room (azlin-appkit's `command_bar`).
 //!
-//! A leading `/` in the bar lists these commands. A command runs through the app's own action: the same callback as the button
-//! of the ribbon, so the two cannot drift apart. The bar calls [`BarHost::run`] while the window's state is borrowed, and the callbacks
+//! A leading `/` in the bar lists these commands. A command runs through the app's own action: the same callback as its button,
+//! so the two cannot drift apart. The bar calls [`BarHost::run`] while the window's state is borrowed, and the callbacks
 //! borrow it again, so a command is queued and a timer runs it a moment later ([`queue`]).
 //!
 //! The bar's search looks through the rooms of this device: a room is found by its title or by a line of its chat, and showing a
@@ -56,10 +56,7 @@ pub(crate) static COMMANDS: [Command; 11] = [
         .keywords(&["server", "relay"]),
 ];
 
-/// The ribbon's Home tab: the one that holds the bar.
-pub(crate) const HOME_TAB: usize = 1;
-
-/// The bar for the Home tab, built from the window's state; an empty DOM when the state cannot be read.
+/// The bar for the row at the top, built from the window's state; an empty DOM when the state cannot be read.
 pub(crate) fn bar_dom(app: &RefAny, width: f32) -> Dom {
     let mut app_ref = app.clone();
     let dom = match app_ref.downcast_ref::<MeetState>() {
@@ -111,7 +108,7 @@ fn callback_of(action: usize) -> Option<ButtonOnClickCallbackType> {
         action::LEAVE => room_view::on_leave,
         action::MIC => room_view::mic_toggle,
         action::CAMERA => room_view::cam_toggle,
-        action::SHARE => room_view::screen_toggle,
+        action::SHARE => call_ui::on_share,
         action::COPY_LINK => data_tree::on_copy_link,
         action::SETTINGS => controls::on_settings_open,
         action::DIRECT_CALL => direct_call::on_open,
@@ -119,6 +116,19 @@ fn callback_of(action: usize) -> Option<ButtonOnClickCallbackType> {
         _ => return None,
     };
     Some(callback)
+}
+
+/// The callback of `action` where the window is: with a room's view open its own link is the one that is copied, the call has none.
+pub(crate) fn callback_in(action: usize, room_view: bool) -> Option<ButtonOnClickCallbackType> {
+    if room_view && action == action::COPY_LINK {
+        return Some(room_view::on_room_copy);
+    }
+    callback_of(action)
+}
+
+/// Whether a room's view is open (outside a call).
+fn room_view_open(data: &mut RefAny) -> bool {
+    data.downcast_ref::<MeetState>().is_some_and(|s| s.open_room.is_some())
 }
 
 /// Queues the command and arms the timer that runs it.
@@ -144,7 +154,7 @@ extern "C" fn on_queued(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallb
         let mut callback_info = info.callback_info;
         let update = if command.action == action::JOIN {
             data_tree::begin_join(&mut data, &mut callback_info, &command.args, false)
-        } else if let Some(callback) = callback_of(command.action) {
+        } else if let Some(callback) = callback_in(command.action, room_view_open(&mut data)) {
             callback(data.clone(), callback_info)
         } else {
             Update::DoNothing
@@ -218,6 +228,10 @@ impl MeetState {
 
     /// Shows the hit `at` of the last search: the room's view opens.
     fn show_hit(&mut self, at: usize) {
+        // hits found before a call was entered: a call is not left for a room
+        if self.room.as_ref().is_some_and(|room| room.stage != Stage::Start) {
+            return;
+        }
         let Some(id) = self.search_hits.get(at).cloned() else {
             return;
         };
@@ -285,10 +299,8 @@ impl BarHost for MeetState {
     }
 
     fn reveal(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
-        // Ctrl / Cmd + F: the Home tab holds the bar
-        let changed = self.ribbon_tab != HOME_TAB;
-        self.ribbon_tab = HOME_TAB;
-        changed
+        // Ctrl / Cmd + F: the bar stands in the row of the start page and of a room; no other page is left for it
+        false
     }
 
     fn unavailable(&self, command: &Command) -> Option<String> {

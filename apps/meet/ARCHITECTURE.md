@@ -60,7 +60,7 @@ Everything a call carries goes between the devices over iroh, which encrypts eve
 
 - **Media**: each participant's audio (Opus or 16-bit PCM, 20 ms packets), camera and screen
   (H.264 where an encoder works, JPEG otherwise), in the renditions the viewers ask for.
-- **Presence inside a call**: mute and deafen, what each device can decode, its uplink and the
+- **Presence inside a call**: mute, deafen, the raised hand and the reactions, what each device can decode, its uplink and the
   tiles it shows (the capacity report every participant sends every two seconds and on every
   change). Who is in the call at all comes from the rendezvous tickets on the service.
 - **Chat**: in a call, each message also goes to the peers directly (kind `8`, passed on by
@@ -143,8 +143,9 @@ Built. One device writes the transcript of a call, on its own computer.
   Then the call says "No speech recognition engine available on this device" and goes on.
 - The call's timer takes the finished utterances out and writes `meet/<room id>/transcript.jsonl`
   whole on the save thread after each line. A call that goes on after a pause continues the file.
-- The banner under the tabs says that transcription is on and whose voices are in it. The call's
-  controls and the Preview have the button.
+- The banner at the top of the call says that transcription is on and whose voices are in it. The
+  captions button of the bar and the tools panel start and stop it; the last lines stand over the bar
+  as captions.
 - "Write notes" in a room's view reads the transcript and the chat on a thread, picks the key
   sentences (`notes.rs`) and writes `meet/<room id>/notes.md`. It runs after a call, never during
   one: while a call is live the button is off and says why. A call that begins stops a run that

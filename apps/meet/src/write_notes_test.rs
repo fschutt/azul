@@ -156,7 +156,7 @@ fn the_notes_are_written_after_a_call_so_a_live_call_turns_the_button_off() {
         assert_eq!(view(&s, "room-1").blocked, live, "{stage:?}");
     }
     assert_eq!(t("azmeet-write-notes"), "Write notes");
-    assert_eq!(t("azmeet-notes-after-call"), "Notes can be generated after the call ends, not during the call.");
+    assert_eq!(t("azmeet-notes-after-call"), "Written after the call, in the room.");
 }
 
 #[test]

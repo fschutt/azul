@@ -523,13 +523,14 @@ pub(crate) fn cannot_join_notice(_room: &RoomSession) -> Text {
 /// The room is gone from the server: back to the start screen, unless people are connected.
 pub(crate) fn meeting_gone(s: &mut MeetState) {
     let connected = !s.remotes.is_empty();
-    if let Some(room) = s.room.as_mut() {
-        if connected {
+    if connected {
+        if let Some(room) = s.room.as_mut() {
             room.stage = Stage::Ended;
             room.busy = false;
-        } else {
-            room.leave();
         }
+    } else {
+        // as Leave does (the devices close, the transcript ends); the server has nothing left to take this side off
+        let _ = leave_meeting(s);
     }
     s.notice = Text::key(if connected {
         "azmeet-link-expired"
