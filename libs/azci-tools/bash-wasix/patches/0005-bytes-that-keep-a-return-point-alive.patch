@@ -1,3 +1,26 @@
+--- a/include/posixjmp.h
++++ b/include/posixjmp.h
+@@ -43,4 +43,20 @@
+ #  define sh_longjmp(x, n)	longjmp((x), (n))
+ #endif
+ 
++/* At the head of each function that calls setjmp ().  The engine of the guest
++   keeps the point of a setjmp () as a copy of the stack, in parts, and drops a
++   part, with every point after it, when each byte of the part is another one
++   than before (thread.rs, add_snapshot).  The parts of the main loop and of
++   parse_and_execute () were 16 and 32 bytes, which did happen: the next
++   longjmp (), a `return' or an `exit', ended the shell with 79.  Zeros are in
++   every frame, so a part with 64 of them stays. */
++#if defined (__wasm__)
++#  define STACK_MARK \
++  volatile char stack_mark[64]; \
++  for (int stack_mark_n = 0; stack_mark_n < (int)sizeof (stack_mark); stack_mark_n++) \
++    stack_mark[stack_mark_n] = 0
++#else
++#  define STACK_MARK
++#endif
++
+ #endif /* _POSIXJMP_H_ */
 --- a/eval.c
 +++ b/eval.c
 @@ -56,6 +56,7 @@

@@ -286,7 +286,7 @@
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0005-bytes-that-keep-a-return-point-alive.patch",
-          "sha384": "ce30eb18f361cb9209deb26fdebf481601524a0ad86410f9d31e1fa2d9e2bb5564e3db3ee45a65e5b2c2fc86b50f93d6",
+          "sha384": "8dbb6746562ea849c061ae4da4a0ccc90c31ddd47d2949930cca0e94f5cddf8ee16e0eaef3756aed8de041e996cc6cc4",
           "upstream": null,
           "why": "The engine drops a stored setjmp point when every byte of a short part of the stack has changed (thread.rs add_snapshot). The frame of the main loop was 16 bytes, so a `return` in some scripts ended the shell with 79. The patch puts bytes that never change into the two small frames."
         }
