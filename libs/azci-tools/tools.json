@@ -54,9 +54,9 @@
     "patches": [
       {
         "file": "libs/azci-tools/go-wasip1/0001-wasix-std.patch",
-        "sha384": "01ebbcf55239df9ee8c70adfdfa86a86aba0a3e4c8901e314e9cc374e47c1413c62fca0e01aa24200d443a699597b767",
+        "sha384": "31087c23254a4e95eb945fcb55bbb29985b0e0f02f5e3074ffdfe2b21b4a99b133f654e41498aebcfba3e299d0c4b725",
         "upstream": null,
-        "why": "The standard library of Go has no child processes, no pipes and no outgoing sockets on wasip1. The patch adds them on the calls of WASIX. It started from the sources in the package icedcoffee/go 1.25.8 (BSD-3-Clause) and corrects them: the exit status of a child was always 0, cmd.Dir was ignored, an argument with a newline became two, a wait for a child stopped every goroutine, sockets were blocking and had no address, and debug text went to stdout."
+        "why": "The standard library of Go has no child processes, no pipes and no outgoing sockets on wasip1. The patch adds them on the calls of WASIX. It started from the sources in the package icedcoffee/go 1.25.8 (BSD-3-Clause) and corrects them: the exit status of a child was always 0, cmd.Dir was ignored, an argument with a newline became two, a wait for a child stopped every goroutine, a program that waits for signals read no pipe, sockets were blocking and had no address, and debug text went to stdout."
       }
     ]
   },

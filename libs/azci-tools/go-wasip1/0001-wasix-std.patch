@@ -328,6 +328,44 @@ diff --git a/src/os/exec_unix.go b/src/os/exec_unix.go
  	})
  	if err != nil {
  		return nil, NewSyscallError("wait", err)
+diff --git a/src/os/executable_wasip1.go b/src/os/executable_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/src/os/executable_wasip1.go
+@@ -0,0 +1,21 @@
++// Copyright 2025 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package os
++
++import "errors"
++
++// executable asks the host first. A host without /proc/self/exe leaves the
++// name that the program was started by: a child process gets it as a path.
++func executable() (string, error) {
++	if path, err := Readlink("/proc/self/exe"); err == nil {
++		return path, nil
++	}
++	if len(Args) > 0 && len(Args[0]) > 0 && Args[0][0] == '/' {
++		if info, err := Stat(Args[0]); err == nil && info.Mode().IsRegular() {
++			return Args[0], nil
++		}
++	}
++	return "", errors.New("the host does not tell the path of the executable")
++}
+diff --git a/src/os/executable_wasm.go b/src/os/executable_wasm.go
+--- a/src/os/executable_wasm.go
++++ b/src/os/executable_wasm.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm
++//go:build js && wasm
+ 
+ package os
+ 
 diff --git a/src/os/pipe_unix.go b/src/os/pipe_unix.go
 --- a/src/os/pipe_unix.go
 +++ b/src/os/pipe_unix.go
@@ -401,6 +439,47 @@ new file mode 100644
 +		pause = min(2*pause, 5*time.Millisecond)
 +	}
 +}
+diff --git a/src/runtime/lock_wasip1.go b/src/runtime/lock_wasip1.go
+--- a/src/runtime/lock_wasip1.go
++++ b/src/runtime/lock_wasip1.go
+@@ -90,18 +90,24 @@ func notetsleepg(n *note, ns int64) bool {
+ 		throw("notetsleepg on g0")
+ 	}
+ 
++	// The goroutine sleeps between two looks. If it only yielded, there would
++	// always be a goroutine to run, the scheduler would never poll the network,
++	// and a program that waits for signals (os/signal) would read no pipe.
+ 	deadline := nanotime() + ns
++	pause := int64(100 * 1000)
+ 	for {
+ 		if n.key != 0 {
+ 			return true
+ 		}
+-		if sched_yield() != 0 {
+-			throw("sched_yield failed")
+-		}
+-		Gosched()
+-		if ns >= 0 && nanotime() >= deadline {
+-			return false
++		if ns >= 0 {
++			left := deadline - nanotime()
++			if left <= 0 {
++				return false
++			}
++			pause = min(pause, left)
+ 		}
++		timeSleep(pause)
++		pause = min(2*pause, 20*1000*1000)
+ 	}
+ }
+ 
+@@ -110,6 +116,3 @@ func beforeIdle(int64, int64) (*g, bool) {
+ }
+ 
+ func checkTimeouts() {}
+-
+-//go:wasmimport wasi_snapshot_preview1 sched_yield
+-func sched_yield() errno
 diff --git a/src/runtime/netpoll_wasip1.go b/src/runtime/netpoll_wasip1.go
 --- a/src/runtime/netpoll_wasip1.go
 +++ b/src/runtime/netpoll_wasip1.go

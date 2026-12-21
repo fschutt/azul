@@ -125,6 +125,9 @@ if go_pins:
             fail(f"tools.json go_build: a patch has file, sha384, upstream and why: {sorted(p)}")
         if not f.exists() or hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
             fail(f"tools.json go_build: {p['file']} is missing or its sha384 differs")
+for t in tools["tools"]:
+    if "module_patches" in t and "go" not in t:
+        fail(f"tools.json {t['name']}: only a row with go has module_patches")
 for t in go_rows:
     g = t["go"]
     if t.get("get") != "build" or not re.fullmatch(r"[0-9a-f]{40}", t.get("base", {}).get("commit") or ""):
@@ -133,6 +136,16 @@ for t in go_rows:
             or not re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", str(g.get("dir", "x"))):
         fail(f"tools.json {t['name']}: go has package (. or ./folder) and may have flags and dir (a folder of the source)")
         continue
+    for m in t.get("module_patches", []):
+        if set(m) != {"module", "version", "file", "sha384", "upstream", "why"} or not re.fullmatch(r"v\d+\.\d+\.\d+[0-9A-Za-z.+-]*", str(m["version"])):
+            fail(f"tools.json {t['name']}: each module_patches entry has module, version (v1.2.3), file, sha384, upstream and why: {sorted(m)}")
+            continue
+        f = repo / m["file"]
+        n += 1
+        patch_paths.append(m["file"])
+        names.add(f.stem)
+        if not f.exists() or hashlib.sha384(f.read_bytes()).hexdigest() != m["sha384"]:
+            fail(f"tools.json {t['name']}: module patch {m['file']} is missing or its sha384 differs")
     for flag in g.get("flags", []):
         if not re.fullmatch(r"-tags=[A-Za-z0-9_,]+|-ldflags=(-s|-w|-X [A-Za-z0-9_./-]+=[A-Za-z0-9_.+:-]*)( (-s|-w|-X [A-Za-z0-9_./-]+=[A-Za-z0-9_.+:-]*))*", str(flag)):
             fail(f"tools.json {t['name']}: go.flags allows -tags=<names> and -ldflags= with -s, -w and -X <name>=<value>, not {flag!r}")
