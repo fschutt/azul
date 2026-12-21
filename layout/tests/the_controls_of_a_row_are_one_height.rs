@@ -21,12 +21,14 @@ use azul_layout::{
     callbacks::ExternalSystemCallbacks,
     widgets::{
         button::{Button, ButtonType},
+        check_box::CheckBox,
         combobox::ComboBox,
         date_picker::DatePicker,
         drop_down::DropDown,
         number_input::NumberInput,
         pagination::Pagination,
         segmented::Segmented,
+        switch::Switch,
         text_input::TextInput,
         themes::UiTheme,
         time_picker::TimePicker,
@@ -152,4 +154,16 @@ fn a_phone_keeps_every_control_a_finger_tall() {
         }
     }
     assert!(small.is_empty(), "smaller than a finger:\n{}", small.join("\n"));
+}
+
+#[test]
+fn a_check_box_and_a_switch_are_the_size_they_declare() {
+    for theme in THEMES {
+        let check = CheckBox::create(true).with_theme(theme).dom();
+        let (w, h) = size_of(defaults::macos_modern_light(), 96, check);
+        assert!((14.0..=15.0).contains(&w) && (w - h).abs() < 0.1, "{theme:?} check box: {w} x {h}");
+        let switch = Switch::create(true).with_theme(theme).dom();
+        let (w, h) = size_of(defaults::macos_modern_light(), 96, switch);
+        assert!((w - 36.0).abs() < 0.1 && (h - 20.0).abs() < 0.1, "{theme:?} switch: {w} x {h}");
+    }
 }

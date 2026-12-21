@@ -27,7 +27,7 @@ use azul_css::{
     props::{
         basic::{color::ColorU, FloatValue, StyleFontSize},
         layout::{
-            LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
+            LayoutAlignItems, LayoutAlignSelf, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
             LayoutFlexShrink, LayoutHeight, LayoutJustifyContent, LayoutMarginBottom,
             LayoutMarginLeft, LayoutMarginRight, LayoutWidth,
         },
@@ -192,6 +192,8 @@ pub(crate) const NO_SHRINK: CssPropertyWithConditions =
 /// theme too (`themes::theme_blocks`): outside every `@theme` block, so it
 /// holds under an app theme no widget knows.
 pub(crate) static RADIO_GROUP_CIRCLE_BASE: &[CssPropertyWithConditions] = &[
+    // The ring's border is part of its size.
+    CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_justify_content(

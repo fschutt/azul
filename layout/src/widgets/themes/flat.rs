@@ -1708,6 +1708,7 @@ pub fn text_area(mut ta: crate::widgets::text_area::TextArea) -> Dom {
     // Resolved before `ta.text_area_state` is moved out below, and through the
     // widget's resolver rather than a second copy of its default.
     let resolved_container_style = ta.resolved_container_style();
+    let owns_container = ta.container_style.as_ref().is_none();
 
     let label_text: String = ta
         .text_area_state
@@ -1732,6 +1733,11 @@ pub fn text_area(mut ta: crate::widgets::text_area::TextArea) -> Dom {
         resolved_container_style.as_slice().to_vec();
     super::decl::push_dark_twin(&mut container_style, system_palette::DARK_CONTROL_BACKGROUND);
     super::decl::push_dark_twin(&mut container_style, system_palette::DARK_TEXT);
+    if owns_container {
+        // The hairline and the corners of every flat control.
+        container_style.extend(super::decl::border(1));
+        container_style.extend(super::decl::radius(NORMAL.radius));
+    }
 
     let mut label_style: Vec<CssPropertyWithConditions> = match &ta.label_style {
         azul_css::dynamic_selector::OptionCssPropertyWithConditionsVec::Some(s) => {

@@ -2432,8 +2432,8 @@ pub fn check_box(cb: CheckBox) -> Dom {
         cb.resolved_container_style().as_slice().to_vec();
     if owns_container {
         container_style.push(decl::position(LayoutPosition::Relative));
-        container_style.push(decl::px_width(13.0));
-        container_style.push(decl::px_height(13.0));
+        container_style.push(decl::px_width(15.0));
+        container_style.push(decl::px_height(15.0));
         container_style.extend(decl::padding(0, 0, 0, 0));
         container_style.extend(decl::border(1));
         container_style.extend(decl::radius(3));
