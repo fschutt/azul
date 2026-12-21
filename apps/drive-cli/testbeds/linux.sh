@@ -241,7 +241,7 @@ bed_mongodb() {
   docker exec azd-mongo mongosh --quiet --eval 'db.getSiblingDB("shop").orders.insertMany(Array.from({length:5000},(_, i)=>({_id:i, note:"row "+i})))' >/dev/null 2>&1
   check "mongodb: backup db mongodb (mongodump --archive)" az backup db mongodb shop --set mongodb-shop --host 127.0.0.1
   verify_set mongodb-shop
-  note "mongodb: restore db is not in this version; the backup is read with get and given to mongorestore"
+  note "mongodb: restore db needs mongosh and is tested in restore.sh; here the backup is read with get and given to mongorestore"
   local key; key="$(az backup list mongodb-shop --json | head -1 | sed 's/.*"key":"\([^"]*\)".*/\1/')"
   check "mongodb: get - | mongorestore --archive restores it under another name" bash -c "'$AZDRIVE' get '$key' - --secret-file '$SECRET' | mongorestore --quiet --archive --host 127.0.0.1 --nsFrom 'shop.*' --nsTo 'shop_copy.*'"
   equal "mongodb: the new database holds the same documents" 5000 "$(docker exec azd-mongo mongosh --quiet --eval 'db.getSiblingDB("shop_copy").orders.countDocuments({})' 2>/dev/null)"
