@@ -1841,6 +1841,7 @@ azworkspace-runners-job-secret = Dieser Runner darf das Geheimnis { $name } nich
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
 azworkspace-section-runners = Runner
 azworkspace-view-runners = Runner
+azworkspace-view-runs = Läufe
 azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten
 azworkspace-view-compute = Rechnen
@@ -3857,3 +3858,24 @@ azworkspace-databases-stmt-disabled-done = Abfrage deaktiviert.
 azworkspace-databases-stmt-meta = { $alias } · { $kind } · { $hits } Aufrufe
 azworkspace-databases-stmt-pending = Ausstehend
 azworkspace-databases-unbind = Bindung lösen
+
+## Läufe von AzCI (runs.rs, ws_runs.rs)
+
+azworkspace-runs-state-waiting = Wartet
+azworkspace-runs-state-running = Läuft
+azworkspace-runs-state-passed = Bestanden
+azworkspace-runs-state-unchanged = Unverändert
+azworkspace-runs-state-failed = Fehlgeschlagen
+azworkspace-runs-state-cancelled = Gestoppt
+azworkspace-runs-state-skipped = Ausgelassen
+azworkspace-runs-state-blocked = Kann hier nicht laufen
+azworkspace-runs-state-lost = Keine Antwort
+# $state: der Zustand des Laufs; $time: wie lange er dauerte, als Uhr; $code: der Code des Laufs
+azworkspace-runs-line = { $state } · { $time } · { $code }
+azworkspace-runs-stop = Stoppen
+azworkspace-runs-stopped = Der Lauf { $code } wurde gestoppt.
+azworkspace-runs-back = Alle Läufe
+azworkspace-runs-looking = Läufe werden gelesen …
+azworkspace-runs-empty = Noch keine Läufe.
+azworkspace-runs-log-empty = Keine Ausgabe.
+azworkspace-runs-failed = Die Läufe können nicht gelesen werden: { $why }

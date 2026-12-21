@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     admin_model::{Action, Workspace},
+    cli_line::Line,
     limits::Limits,
     runners::{Runners, RunnersCtx},
     secret_stores::{
@@ -28,6 +29,9 @@ use crate::{
     secret_stores_fake::valid_target,
     words::{Outcome, Words},
 };
+
+/// The name AzCI gives this computer as a runner.
+const LOCAL_RUNNER: &str = "local";
 
 /// Overwrites a typed text with zeros and empties it: a token or a value that is no longer needed.
 pub fn wipe(text: &mut String) {
@@ -89,6 +93,22 @@ pub fn scope_words(scope: &Scope) -> Words {
         ScopeKind::Runner => "azworkspace-kept-scope-line-runner",
     })
     .arg("target", &scope.target)
+}
+
+/// The line that hands the secret to a job: `azci run --secret GH_TOKEN --repo me/ci -- 'COMMAND'`. AzCI takes it from the active
+/// store, so a secret of another store is named with its store. A secret of a runner goes to the jobs on that runner.
+#[must_use]
+pub fn job_line(store: &str, active: bool, info: &SecretInfo) -> String {
+    let line = Line::new("azci").word("run").flag("--secret", &info.name);
+    let line = match info.scope.kind {
+        ScopeKind::Org => line,
+        ScopeKind::Repo => line.flag("--repo", &info.scope.target),
+        ScopeKind::Env => line.flag("--env", &info.scope.target),
+        ScopeKind::Runner if info.scope.target == LOCAL_RUNNER => line,
+        ScopeKind::Runner => line.flag("--node", &info.scope.target),
+    };
+    let line = if active { line } else { line.flag("--store", store) };
+    line.word("--").word("'COMMAND'").finish()
 }
 
 // ---- who may ----
