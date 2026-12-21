@@ -11,14 +11,16 @@
 //! The mark is a hash and names nobody. The record is written after its backup: a backup without a
 //! record belongs to nobody, and so does one with the records of two servers. A run removes the
 //! backups of its own mark only ([`Whose`]), and each server's backups are counted apart, so the
-//! newest of one server never takes the place of another's.
+//! newest of one server never takes the place of another's. A cloned machine has the mark of the one it
+//! was made from: so the computer also keeps the names of what it made ([`Own`]), and counts and removes
+//! nothing else.
 //!
 //! The keep rules are restic's. Newest first: `last` keeps the newest N objects; `daily` keeps the
 //! newest object of each of the last N days that have one; `weekly` (ISO weeks), `monthly` and
 //! `yearly` likewise. An object any rule keeps stays. The newest object always stays. A policy
 //! with no rule is refused: it would remove everything.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -165,6 +167,10 @@ pub struct Candidate {
     pub created: u64,
     /// The mark of the server that made it; `None` when no record says it, or two say it differently.
     pub by: Option<String>,
+    /// Several servers left a record of it. It is one of theirs and nobody can say whose, so no rule
+    /// counts it or removes it: among the backups without a server it would push out, or be pushed out by,
+    /// those of all the others.
+    pub disputed: bool,
     /// The bytes on the drive.
     pub size: u64,
 }
@@ -268,6 +274,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
     let folder = format!("{}/", set.trim_end_matches('/'));
     check_key(&folder)?;
     let mut found = Vec::new();
+    // `None`: records with several marks.
     let mut marks: HashMap<String, Option<String>> = HashMap::new();
     for info in ops::list_all(drive, &folder)? {
         if let Some((backup, mark)) = parse_record(&info.key) {
@@ -285,12 +292,16 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
                 key: info.key,
                 created: name.created,
                 by: None,
+                disputed: false,
                 size: info.size,
             });
         }
     }
     for item in &mut found {
-        item.by = marks.remove(&item.key).flatten();
+        if let Some(mark) = marks.remove(&item.key) {
+            item.disputed = mark.is_none();
+            item.by = mark;
+        }
     }
     Ok(found)
 }
@@ -355,26 +366,49 @@ pub struct PruneReport {
     pub left_alone: Vec<String>,
     /// The bytes of those on the drive.
     pub left_bytes: u64,
+    /// How many of the kept and removed ones say no server ([`Whose::Everyone`]): they are counted as one
+    /// server's.
+    pub without_server: u64,
     /// Keys the drive refused to remove.
     pub failed: Vec<Failure>,
+}
+
+/// What a server knows as its own backups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Own {
+    /// The mark in their records.
+    pub mark: String,
+    /// Their keys, as the computer kept them. `None`: the user gave the server its mark and answers for
+    /// it, so the mark is enough (a container has no place to keep names).
+    pub made: Option<HashSet<String>>,
+}
+
+impl Own {
+    fn holds(&self, item: &Candidate) -> bool {
+        item.by.as_deref() == Some(self.mark.as_str()) && self.made.as_ref().is_none_or(|made| made.contains(&item.key))
+    }
 }
 
 /// Whose backups a prune looks at. The rest is left as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Whose<'a> {
     /// The backups of one server and of one kind: what the keep rules of a run may remove.
-    Run { mark: &'a str, kind: &'a str },
-    /// The backups of one server.
-    Server(&'a str),
-    /// Every backup, also one without a record: only when the user asks for it.
+    Run { own: &'a Own, kind: &'a str },
+    /// The backups that one of these holds: a computer may have several ids, one for each user.
+    These(&'a [Own]),
+    /// Every backup, also one without a record: only when the user asks for it. Not one that several
+    /// servers left a record of.
     Everyone,
 }
 
 impl Whose<'_> {
     fn holds(self, item: &Candidate, kind: &str) -> bool {
+        if item.disputed {
+            return false;
+        }
         match self {
-            Whose::Run { mark, kind: own } => item.by.as_deref() == Some(mark) && kind == own,
-            Whose::Server(mark) => item.by.as_deref() == Some(mark),
+            Whose::Run { own, kind: wanted } => kind == wanted && own.holds(item),
+            Whose::These(all) => all.iter().any(|own| own.holds(item)),
             Whose::Everyone => true,
         }
     }
@@ -400,10 +434,11 @@ pub fn prune(
     control: &Control<'_>,
 ) -> Result<PruneReport, OpsError> {
     let mut groups = Groups::new();
-    let (mut left_alone, mut left_bytes) = (Vec::new(), 0u64);
+    let (mut left_alone, mut left_bytes, mut without_server) = (Vec::new(), 0u64, 0u64);
     for item in list_backups(drive, set)? {
         let kind = parse_name(&item.key).map(|n| n.kind).unwrap_or_default();
         if whose.holds(&item, &kind) {
+            without_server += u64::from(item.by.as_deref().is_none_or(|by| by == NOBODY));
             groups.entry((item.by.clone(), kind)).or_default().push(item);
         } else {
             left_bytes = left_bytes.saturating_add(item.size);
@@ -430,6 +465,7 @@ pub fn prune(
         skipped_not_ours: Vec::new(),
         left_alone,
         left_bytes,
+        without_server,
         failed: Vec::new(),
     };
     control.set_total(doomed.len() as u64);

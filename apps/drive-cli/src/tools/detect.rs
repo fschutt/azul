@@ -384,7 +384,7 @@ fn container_line(engine: &Engine, container: &Container) -> String {
     match container.host_port {
         Some(port) => format!("azdrive {} --host 127.0.0.1 --port {port}", engine.backup),
         None => format!(
-            "no port is published. Put azdrive in a sidecar: azdrive hook print JOB --compose-sidecar -- {} --host {}",
+            "no port is published. Put azdrive in a sidecar: azdrive hook print JOB --compose-sidecar -- {} --host {} --set NAME",
             engine.backup, container.name
         ),
     }
