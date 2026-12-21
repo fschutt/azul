@@ -303,12 +303,21 @@ async function checkInstallFiles() {
     assert.ok((await whole(signature)).length > 0, `${program}/manifest.sig: empty`);
     for (const line of lines.filter((l) => l.startsWith("file "))) {
       const [, , name] = line.split(" ");
+      const before = new Set(cache.keys());
       const answer = await get(`/install/${program}/${name}`);
       assert.equal(answer.status, 200, `${program}/${name}: status`);
       const reader = answer.body.getReader();
       const first = await reader.read();
       assert.ok(first.value && first.value.length > 0, `${program}/${name}: no bytes`);
-      await reader.cancel();
+      // Cancel any newly cached tee branch too so Node 26 does not wait forever on reader.cancel().
+      const cancels = [];
+      for (const [k, v] of [...cache.entries()]) {
+        if (!before.has(k) && k.startsWith("https://tools.azlin.io/__file/")) {
+          cache.delete(k);
+          cancels.push(v?.body?.cancel());
+        }
+      }
+      await Promise.all([reader.cancel(), ...cancels]);
     }
     console.log(`install files: ${program}, serial ${highest}, manifest, signature and ${lines.filter((l) => l.startsWith("file ")).length} program file(s)`);
   }

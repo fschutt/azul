@@ -1714,7 +1714,7 @@
         {
           "file": "libs/azci-tools/valkey-wasix/patches/0001-static-lua-without-dlopen.patch",
           "sha384": "bcd2937f368a43bfca8c7ed58f3290150f4aa7a2afbcf17312eae0e81072c1a865209598fe9e222156572d29aada6766",
-          "upstream": "",
+          "upstream": null,
           "why": "The server aborted at start: it found the entry point of its static Lua module with dlopen(NULL), and a static WASIX program has no dynamic symbol table. Under __wasi__ the linker resolves the two entry points."
         }
       ],
@@ -1851,7 +1851,7 @@
         {
           "file": "libs/azci-tools/ruff/patches/0001-wasix-cfg-gates-as-on-unix.patch",
           "sha384": "f5246c98e9680c80c6a4ba14164939340e8f48030890796dee6a54fed50c35e877c616808fb5211a4038b66853289093",
-          "upstream": "",
+          "upstream": null,
           "why": "ruff's gates for the browser build test target_arch=\"wasm32\" or target_family=\"wasm\", which WASIX also matches: rayon was left out (E0599 par_iter), the cwd was \".\" (paths came out absolute), etcetera was missing and the cache had no permissions value. The gates now also need target_os=\"unknown\"."
         }
       ],
@@ -1861,7 +1861,7 @@
           "version": "0.4.33",
           "file": "libs/azci-tools/ruff/patches/ignore-0.4.33-entries-on-wasi.patch",
           "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
-          "upstream": "",
+          "upstream": null,
           "why": "ignore 0.4.33 returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so ruff found no file. The entry takes its type from the read_dir entry or from fs::metadata, as on windows without the stored metadata."
         }
       ],
@@ -1903,7 +1903,7 @@
       "get": "build",
       "source": {"url": "https://ftp.gnu.org/gnu/coreutils/coreutils-9.12.tar.xz", "sha256": "a480198559733e9b3da999e90543ac6f888a2caa544d8d664c5a1f17e528e210"},
       "wasixcc_pin": "azlin3",
-      "patches": [{"file": "libs/azci-tools/coreutils-wasix/patches/0001-gnulib-opendirat-rename.patch", "sha384": "74154e73d061291f1ed8e8ec48fc240c14427702cd39a0057da4a32aca6bfe74a0172cf62d7c24e8df75ac3e90c4869c", "upstream": "", "why": "gnulib's lib/opendirat.c defines opendirat, which clashes with wasix-libc's DIR *opendirat(int, const char *) in <dirent.h>, so libcoreutils.a did not build; it is renamed gl_opendirat."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0002-gnulib-mountlist-wasi-empty.patch", "sha384": "5481c5bfee48cf8a6ef100026e999500c34f42a4972bfa6f011c741bea0e43b994526e6e5c4ec6d1d5d88b7318d261af", "upstream": "", "why": "gnulib's lib/mountlist.c stops at #error on a platform without a mount-table method; on __wasi__ it gives an empty list (with azlin3's getmntent it is not reached)."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0003-gnulib-getlocalename-wasi.patch", "sha384": "a18a5096b0ff22c0d14108e083f8e2d6673813cf926e2ab173af139454d5c50919822359e848830faf41eecddd945d2b", "upstream": "", "why": "gnulib's lib/getlocalename_l-unsafe.c takes musl's branch only on __linux__ and stops at #error elsewhere; __wasi__ takes the same branch (nl_langinfo_l NL_LOCALE_NAME), or \"C\"."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0004-ls-iftodt-file-type-bits-only.patch", "sha384": "1c990069f1ccd19f9c8420469a97a00da2895354b802054c804aaf84f12fa23dbba492a54fea6e0328d43794246941f4", "upstream": "", "why": "wasix-libc's IFTODT compares the whole mode, so with the permission bits of the azlin sysroots it gave DT_UNKNOWN and ls never listed a directory; ls.c and file-has-acl.c pass st_mode & S_IFMT. It can go once the row pins an azlin line with the fixed __wasilibc_iftodt."}],
+      "patches": [{"file": "libs/azci-tools/coreutils-wasix/patches/0001-gnulib-opendirat-rename.patch", "sha384": "74154e73d061291f1ed8e8ec48fc240c14427702cd39a0057da4a32aca6bfe74a0172cf62d7c24e8df75ac3e90c4869c", "upstream": null, "why": "gnulib's lib/opendirat.c defines opendirat, which clashes with wasix-libc's DIR *opendirat(int, const char *) in <dirent.h>, so libcoreutils.a did not build; it is renamed gl_opendirat."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0002-gnulib-mountlist-wasi-empty.patch", "sha384": "5481c5bfee48cf8a6ef100026e999500c34f42a4972bfa6f011c741bea0e43b994526e6e5c4ec6d1d5d88b7318d261af", "upstream": null, "why": "gnulib's lib/mountlist.c stops at #error on a platform without a mount-table method; on __wasi__ it gives an empty list (with azlin3's getmntent it is not reached)."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0003-gnulib-getlocalename-wasi.patch", "sha384": "a18a5096b0ff22c0d14108e083f8e2d6673813cf926e2ab173af139454d5c50919822359e848830faf41eecddd945d2b", "upstream": null, "why": "gnulib's lib/getlocalename_l-unsafe.c takes musl's branch only on __linux__ and stops at #error elsewhere; __wasi__ takes the same branch (nl_langinfo_l NL_LOCALE_NAME), or \"C\"."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0004-ls-iftodt-file-type-bits-only.patch", "sha384": "1c990069f1ccd19f9c8420469a97a00da2895354b802054c804aaf84f12fa23dbba492a54fea6e0328d43794246941f4", "upstream": null, "why": "wasix-libc's IFTODT compares the whole mode, so with the permission bits of the azlin sysroots it gave DT_UNKNOWN and ls never listed a directory; ls.c and file-has-acl.c pass st_mode & S_IFMT. It can go once the row pins an azlin line with the fixed __wasilibc_iftodt."}],
       "build": ["bash \"$AZCI_TOOLS_DIR/coreutils-wasix/build.sh\""],
       "tree": {"top": "coreutils"},
       "manifest": [
@@ -3152,7 +3152,7 @@
         {
           "file": "libs/azci-tools/hyperfine/patches/0001-wasix-wait-without-wait4.patch",
           "sha384": "0a2129d6a59c03134b7b774fb2e03fd0e02375ebf2c8a61b8541dcc2f38374b7f396ac338b60e3981e7941acc7ee6bb8",
-          "upstream": "",
+          "upstream": null,
           "why": "hyperfine waits for its child with libc::wait4 and reads the resource usage from it; wasix-libc has no wait4, and the unix timer imports std::os::unix::process::ExitStatusExt, and the dry-run executor builds its exit status with it. On wasi the timer waits with Child::wait and reports no CPU times and no peak memory (wall-clock time and exit codes are measured)."
         }
       ]
@@ -3181,7 +3181,7 @@
           "version": "0.4.22",
           "file": "libs/azci-tools/ruff/patches/ignore-0.4.33-entries-on-wasi.patch",
           "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
-          "upstream": "",
+          "upstream": null,
           "why": "ignore returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so the program found no file. The entry takes its type from the read_dir entry or from fs::metadata (the patch of the ruff row, which applies to this version too)."
         },
         {
@@ -3189,7 +3189,7 @@
           "version": "0.5.9",
           "file": "libs/azci-tools/tokei/patches/home-0.5.9-home-dir-on-wasi.patch",
           "sha384": "6f4c9615ac602ded75684abad981cbd2b9faf217e8c67e38d8a4e0bd66c4d1370ae8f5990337d1db50bc63e6d98c24d6",
-          "upstream": "",
+          "upstream": null,
           "why": "the home crate has home_dir_inner only for unix, redox and windows (E0425 on WASIX). On wasi the home folder is the value of HOME."
         }
       ],
@@ -3235,7 +3235,7 @@
           "version": "0.4.34",
           "file": "libs/azci-tools/ruff/patches/ignore-0.4.33-entries-on-wasi.patch",
           "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
-          "upstream": "",
+          "upstream": null,
           "why": "ignore returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so the program found no file. The entry takes its type from the read_dir entry or from fs::metadata (the patch of the ruff row, which applies to this version too)."
         }
       ],
@@ -3282,7 +3282,7 @@
           "version": "0.4.22",
           "file": "libs/azci-tools/ruff/patches/ignore-0.4.33-entries-on-wasi.patch",
           "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
-          "upstream": "",
+          "upstream": null,
           "why": "ignore returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so the program found no file. The entry takes its type from the read_dir entry or from fs::metadata (the patch of the ruff row, which applies to this version too)."
         }
       ],

@@ -397,6 +397,8 @@ def provenance(t, label):
     for patch in p["patches"] + [{k: v for k, v in c.items() if k not in ("crate", "version")} for c in crates]:
         if not isinstance(patch, dict) or set(patch) != {"file", "sha384", "upstream", "why"}:
             refuse("a patch needs file, sha384, upstream and why")
+        if patch["upstream"] is not None and not (isinstance(patch["upstream"], str) and patch["upstream"] != ""):
+            refuse(f"{patch['file']}: upstream must be a non-empty URL or null")
         if not patch["why"] or "\n" in patch["why"]:
             refuse(f"{patch['file']}: why must be one line")
         file = REPO / patch["file"]
