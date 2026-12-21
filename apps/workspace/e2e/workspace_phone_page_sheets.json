@@ -138,12 +138,8 @@
         "selector": "#workspace-page-address-field"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Copy the .sdt file into ~/.azlin/pages first."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "op": "assert_exists",
+        "selector": "#workspace-page-file"
       },
       {
         "op": "azworkspace_state"
