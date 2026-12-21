@@ -1,0 +1,31 @@
+[package]
+name = "azlin-space-kit"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = "Azlin space-kit: members, roles, keys, versions, links and logs of spaces, over any azlin-storage drive"
+publish = false
+
+[dependencies]
+azlin-storage = { path = "../storage", features = ["encryption"] }
+azlin-cloud-kit = { path = "../cloud-kit", features = ["encryption"] }
+azlin-crypto = { path = "../crypto" }
+azlin-seams = { path = "../seams", features = ["os-rng"] }
+azlin-keys = { path = "../keys" }
+azlin-spaces = { path = "../spaces" }
+azlin-links = { path = "../links" }
+azlin-policy = { path = "../policy" }
+azlin-linkkit = { path = "../linkkit" }
+azlin-linkpass = { path = "../linkpass" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+zeroize = "1.8"
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["encryption", "testing"] }
+
+[lib]
+name = "azlin_space_kit"

@@ -142,6 +142,9 @@ tested: azlin-regbase        # dll_tests (registry vocabulary: ids, time, bytes,
 tested: azlin-reports        # dll_tests (content reports, the counting that pauses a link, decisions and their statements of reasons)
 tested: azlin-seams          # dll_tests (hashes, stamps, sizes, the signature verifier seam, mutation guards, the seeded simulation)
 tested: azlin-sim            # dll_tests (the seeded simulation: the directed scenarios, the canary seeds, the fast run of 200 seeds, the planted violations)
+tested: azlin-linkkit        # dll_tests (the URL of a link, the key that opens it)
+tested: azlin-linkpass       # dll_tests (the password of a link: proof, record, guess ledger)
+tested: azlin-space-kit      # dll_tests (members, roles, key changes, versions, links, logs on a folder, with two and three devices)
 tested: azlin-spaces         # dll_tests (space chains, grants, authorized key epochs)
 tested: azlin-sync-node           # dll_tests (space heads, compare-and-swap, append logs, the device's head guard)
 tested: azlin-teamlog        # dll_tests (ops, roles, groups, the permission check (admit), the deterministic apply)
@@ -160,7 +163,5 @@ no-tests: azlin-escalate-e2     # skeleton, lane W1-S47b: the recovery-path matr
 no-tests: azlin-escalate-e34    # skeleton, lane W1-S47c: the ID-token negatives and the restore announcements
 no-tests: azlin-escalate-e56    # skeleton, lane W1-S47d: commands before sign-in, hostile text and rows
 no-tests: azlin-idtoken         # skeleton, lane W1-S17g: ID-token checking for the key agent
-no-tests: azlin-linkkit         # skeleton, lane W1-S16d: the client side of links
-no-tests: azlin-linkpass        # skeleton, lane W1-S16e: link_login with OPAQUE and the guess ledger
 no-tests: azlin-requests        # skeleton, lane W1-S16f: requests and AZD2 drops
 no-tests: azlin-session         # skeleton, lane W1-S9h: the client's session

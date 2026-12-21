@@ -1,0 +1,284 @@
+//! The logs of a space: lines that are only added, in one order for everybody.
+//!
+//! `l/<log>/<number>.rec` is one line. It is sealed under the space key, signed by the device that
+//! wrote it, and names the hash of the line before it. Nobody can change a line, take one out of the middle or write one
+//! in another member's name. A number is taken with "only when nothing is there", so the order is
+//! the drive's. What a server can do is keep the newest lines back.
+//!
+//! The audit of a space is a log nobody writes: it is read from the signed chain and the links.
+
+use azlin_seams::{hash32, DeviceId, Domain, Hash32};
+use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
+use azul_storage::{Drive, Limit};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    chain::ChainOp,
+    keys::id16,
+    space::{Ready, Role, Space},
+    util::{b64, conflict, corrupt, create, denied, hex, invalid, now, read, seal, unb64, unseal, Result},
+};
+
+/// The longest line, in bytes.
+pub const LINE_MAX: usize = 64 * 1024;
+/// The most lines one read answers.
+pub const PAGE_MAX: usize = 10_000;
+/// The longest name of a log.
+pub const LOG_NAME_MAX: usize = 255;
+/// The name of the log that is the audit of the space.
+pub const AUDIT: &str = "audit";
+
+const LINE_LIMIT: Limit = Limit::new("a line of a log", 256 * 1024);
+const LINE_DOMAIN: Domain = Domain::new("azlin-space-kit-log-v1");
+const LINE_HASH: &str = "azlin-space-kit log line v1";
+const LINE_KEY: &str = "azlin-space-kit space key: logs v1";
+
+/// A line of a log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// Its number, from 1.
+    pub number: u64,
+    /// When it was written, in seconds since 1970, by the clock of the device that wrote it.
+    pub at: u64,
+    /// The name of the member who wrote it.
+    pub by: String,
+    /// The text.
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Body {
+    v: u32,
+    space: String,
+    log: String,
+    number: u64,
+    prev: String,
+    at: u64,
+    by: String,
+    epoch: u32,
+    text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    body: String,
+    sig: String,
+}
+
+/// A log of a space.
+pub struct Log<'a> {
+    space: &'a Space,
+    name: String,
+    /// The folder: a keyed hash of the name under the first key of the space, so the drive learns
+    /// no name and the folder stays the same when the key changes.
+    folder: String,
+}
+
+fn line_key(ready: &Ready, epoch: u32) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+    let key = match ready.epoch.checked_sub(epoch) {
+        Some(0) => Some(&ready.key),
+        Some(back) => ready.older.get(back as usize - 1),
+        None => None,
+    };
+    key.map(|key| blake3_derive_key(LINE_KEY, key.as_bytes())).ok_or_else(|| corrupt("a log", "the key of its epoch is gone"))
+}
+
+impl Space {
+    /// Opens the log `name`. A log begins with its first line. `audit` is the audit of the space.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidConfig` for a name that is none, `Denied` for a member that does not read.
+    pub fn log(&self, name: &str) -> Result<Log<'_>> {
+        if name.is_empty() || name.len() > LOG_NAME_MAX || name.chars().any(char::is_control) {
+            return Err(invalid(format!("a log has a name of 1 to {LOG_NAME_MAX} bytes")));
+        }
+        let ready = self.ready()?;
+        let folder = blake3_keyed(&*line_key(&ready, 1)?, name.as_bytes());
+        Ok(Log { space: self, name: name.to_string(), folder: hex(folder.get(..16).unwrap_or(&folder)) })
+    }
+
+    /// Who did what with the members, the keys and the links of the space, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` for a member that does not manage the space.
+    pub fn audit(&self) -> Result<Vec<Line>> {
+        if self.role()? != Role::Manager {
+            return Err(denied("only a manager reads the audit"));
+        }
+        let mut out: Vec<(u64, String, String)> = self.with_chain(|chain, people| {
+            let name = |text: &str| -> Result<String> {
+                self.svc.name_of(people, &azlin_seams::MemberId::from_bytes(id16("the audit", text)?))
+            };
+            chain
+                .done
+                .iter()
+                .map(|done| {
+                    let text = match &done.what {
+                        ChainOp::Create { .. } => String::from("made the space"),
+                        ChainOp::Grant { member, role } => format!("gave {} the role {role}", name(member)?),
+                        ChainOp::Revoke { member } => format!("removed {}", name(member)?),
+                        ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
+                    };
+                    Ok((done.at, self.svc.name_of(people, &done.by)?, text))
+                })
+                .collect::<Result<_>>()
+        })?;
+        for link in self.links()? {
+            out.push((link.created, link.by.clone(), format!("made the link {}", link.id)));
+            for open in link.opens {
+                out.push((open.at, open.who.unwrap_or_default(), format!("opened the link {}", link.id)));
+            }
+        }
+        out.sort_by_key(|(at, ..)| *at);
+        Ok(out
+            .into_iter()
+            .zip(1u64..)
+            .map(|((at, by, text), number)| Line { number, at, by, text })
+            .collect())
+    }
+}
+
+impl Log<'_> {
+    fn key_of(&self, number: u64) -> String {
+        format!("l/{}/{number:012}.rec", self.folder)
+    }
+
+    fn context(&self, number: u64) -> Vec<u8> {
+        format!("space/{}/log/{}/{number}", hex(self.space.id.as_bytes()), self.folder).into_bytes()
+    }
+
+    fn load(&self, number: u64) -> Result<Option<(Entry, Vec<u8>, Body)>> {
+        let key = self.key_of(number);
+        let Some(bytes) = read(self.space.bucket.as_ref(), &key, LINE_LIMIT)? else { return Ok(None) };
+        let entry: Entry = serde_json::from_slice(&bytes).map_err(|e| corrupt(&key, e.to_string()))?;
+        let raw = unb64(&key, &entry.body)?;
+        let body: Body = serde_json::from_slice(&raw).map_err(|e| corrupt(&key, e.to_string()))?;
+        if body.v != 1
+            || body.space != hex(self.space.id.as_bytes())
+            || body.log != self.folder
+            || body.number != number
+        {
+            return Err(corrupt(&key, "it is a line of another log"));
+        }
+        Ok(Some((entry, raw, body)))
+    }
+
+    /// The number of the last line. Numbers have no gaps, so it is found by halving.
+    fn last(&self) -> Result<u64> {
+        let there = |number: u64| match self.space.bucket.head(&self.key_of(number)) {
+            Ok(_) => Ok(true),
+            Err(azul_storage::DriveError::NotFound { .. }) => Ok(false),
+            Err(e) => Err(e),
+        };
+        let mut high = 1u64;
+        while there(high)? {
+            high = high.saturating_mul(2);
+        }
+        // `low` is there (or 0), `high` is not.
+        let mut low = high / 2;
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if there(middle)? {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(low)
+    }
+
+    /// Adds a line and answers its number.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` for a member that does not write here and for the audit, `InvalidConfig` for a line
+    /// that is too long.
+    pub fn append(&self, text: &str) -> Result<u64> {
+        if self.name == AUDIT {
+            return Err(denied("nobody writes the audit: it is read from what was done"));
+        }
+        if text.len() > LINE_MAX {
+            return Err(invalid(format!("a line has at most {LINE_MAX} bytes, this one has {}", text.len())));
+        }
+        let ready = self.space.ready()?;
+        if !matches!(ready.role, Role::Manager | Role::Editor) {
+            return Err(denied("a viewer writes no log"));
+        }
+        let keys = &self.space.svc.me.keys;
+        let mut number = self.last()? + 1;
+        for _ in 0..64 {
+            let prev = match number {
+                1 => Hash32::ZERO,
+                n => match self.load(n - 1)? {
+                    Some((_, raw, _)) => hash32(LINE_HASH, &[&raw]),
+                    None => return Err(corrupt("a log", "a line is gone")),
+                },
+            };
+            let sealed = seal("a line of a log", &*line_key(&ready, ready.epoch)?, &self.context(number), text.as_bytes())?;
+            let body = Body {
+                v: 1,
+                space: hex(self.space.id.as_bytes()),
+                log: self.folder.clone(),
+                number,
+                prev: hex(prev.as_bytes()),
+                at: now(),
+                by: hex(keys.id.as_bytes()),
+                epoch: ready.epoch,
+                text: b64(&sealed),
+            };
+            let raw = serde_json::to_vec(&body).map_err(|e| corrupt("a line of a log", e.to_string()))?;
+            let entry = Entry { body: b64(&raw), sig: b64(&keys.sign(LINE_DOMAIN, &raw)?) };
+            let bytes = serde_json::to_vec(&entry).map_err(|e| corrupt("a line of a log", e.to_string()))?;
+            if create(self.space.bucket.as_ref(), &self.key_of(number), &bytes)? {
+                return Ok(number);
+            }
+            number += 1;
+        }
+        Err(conflict(format!("the log {} (too many devices write it)", self.name)))
+    }
+
+    /// The lines from the number `from` on (the first is 1), at most `count` of them.
+    ///
+    /// # Errors
+    ///
+    /// `Corrupt` for a line that was changed, `Denied` for a member that does not read.
+    pub fn read(&self, from: u64, count: usize) -> Result<Vec<Line>> {
+        let from = from.max(1);
+        let count = count.min(PAGE_MAX);
+        if self.name == AUDIT {
+            return Ok(self.space.audit()?.into_iter().filter(|l| l.number >= from).take(count).collect());
+        }
+        let ready = self.space.ready()?;
+        let mut before = match from {
+            1 => Hash32::ZERO,
+            n => match self.load(n - 1)? {
+                Some((_, raw, _)) => hash32(LINE_HASH, &[&raw]),
+                None => return Ok(Vec::new()),
+            },
+        };
+        let mut out = Vec::new();
+        for number in from..from.saturating_add(count as u64) {
+            let Some((entry, raw, body)) = self.load(number)? else { break };
+            let key = self.key_of(number);
+            if body.prev != hex(before.as_bytes()) {
+                return Err(corrupt(&key, "it does not follow the line before it"));
+            }
+            let device = DeviceId::from_bytes(id16(&key, &body.by)?);
+            let by = self.space.with_chain(|_, people| {
+                // A device that is gone now wrote its lines while it was here.
+                let known = people.devices.get(&device).ok_or_else(|| corrupt(&key, "an unknown device wrote it"))?;
+                known.keys.verify(&key, LINE_DOMAIN, &raw, &unb64(&key, &entry.sig)?)?;
+                self.space.svc.name_of(people, &known.member)
+            })?;
+            let text = unseal(&key, &*line_key(&ready, body.epoch)?, &self.context(number), &unb64(&key, &body.text)?)?;
+            let text = String::from_utf8(text.to_vec()).map_err(|_| corrupt(&key, "it is no text"))?;
+            out.push(Line { number, at: body.at, by, text });
+            before = hash32(LINE_HASH, &[&raw]);
+        }
+        Ok(out)
+    }
+}

@@ -1,0 +1,1362 @@
+//! Links: a part of a space for somebody who has a URL.
+//!
+//! `links/<id>.json` on the account's drive is a link: its options and counters, and the sealed key
+//! of its content. The rules of the options (who, when, how often) are azlin-links. The URL and the
+//! keys are azlin-linkkit, the password is azlin-linkpass. The content of a link is a share of
+//! azlin-storage: a sealed list of files with a key for each, at `.azlin/shares/` of the space.
+//!
+//! The two halves are apart, so that a server can run the first one:
+//!
+//! - [`LinkDesk`] is what a server does: it checks the options, counts, and hands out sealed bytes.
+//!   It never sees the key of a link.
+//! - [`SharedLink`] is what the visitor's device does: it opens those bytes.
+//!
+//! On a folder that stands in for the service both run in the visitor's program.
+//!
+//! # Who enforces what
+//!
+//! | option | by |
+//! |---|---|
+//! | password, named people, approved people | the key: without it the bytes do not open |
+//! | signed in, members of the space, dates, counts, devices, revoking | the desk: it hands nothing out. In a folder that a visitor can read past the desk, these do not hold |
+//! | preview only, no resharing, the watermark | the program of the visitor |
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use azlin_links::{
+    apply_policy,
+    counters::{count_bytes_served, count_download_complete, count_open, Completed, OpenRefusal},
+    new_id,
+    resolve::{resolve, Asked, Caller, ResolveCtx, ResolveRefusal},
+    revoke, validate, Actor, Audience as Who, Counters, DeviceToken, Facts, Grant, Grants, LinkKind, LinkOptions,
+    LinkRecord, LinkRow, Notify as NotifyRule, ObjectRef, OpaqueRecord, Pauses, PublicLinkId, RequestId, Rights, Sealed,
+    Wrap,
+};
+use azlin_linkkit::{open_key, LinkUrl};
+use azlin_linkpass::{answer, register, Challenge, GuessLedger, PassError, Record, COST_PHONE};
+use azlin_policy::LinkPolicy;
+use azlin_seams::{hash32, ByteCount, DeviceId, Domain, KeyId, MemberId, OsEntropy, SpaceId, Span, UnixTime};
+use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, rng::OsRng};
+use azul_storage::{
+    crypto::{
+        share::{manifest_key, ShareEntry, ShareManifest},
+        KeyId as ShareId, ObjectId, ShareKey,
+    },
+    limits::named::SHARE_MANIFEST,
+    ops::list_all,
+    sharing::{open_shared_entry, revoke_share, share, NewShare, Presigner},
+    Drive, DriveError, Limit, ScopedDrive,
+};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::{
+    chain::Chain,
+    keys::{id16, policy, PublicKeys},
+    people::People,
+    service::{Inner, Service},
+    space::{Ready, Role, Space},
+    uploads::{leave, link_proof, Sender},
+    util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, missing, now, random, read, seal, unb64, unhex, unseal, update, Result},
+};
+
+const LINK_LIMIT: Limit = Limit::new("a link", 8 << 20);
+const CALLER_DOMAIN: Domain = Domain::new("azlin-space-kit-link-caller-v1");
+const NOTE_KEY: &str = "azlin-space-kit space key: link notes v1";
+const UPLOAD_KEY: &str = "azlin-space-kit link: upload proof v1";
+/// The most opens and asks a link remembers.
+const EVENTS_MAX: usize = 1_000;
+/// How long a visit that used a one-time link up may fetch the rest of its files.
+const VISIT_SECS: u64 = 15 * 60;
+/// How old a signed caller may be.
+const CALLER_SECS: u64 = 5 * 60;
+/// The longest title and message, in bytes.
+pub const TITLE_MAX: usize = 400;
+/// See [`TITLE_MAX`].
+pub const MESSAGE_MAX: usize = 4_000;
+
+/// Who may open a link.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Audience {
+    /// Anyone who has the URL.
+    #[default]
+    Anyone,
+    /// Anyone who is signed in to the service.
+    SignedIn,
+    /// The members of the space.
+    SpaceMembers,
+    /// The members named here. The URL alone opens nothing.
+    People(Vec<String>),
+    /// Whoever asks and is approved ([`Space::approve`]). The URL alone opens nothing.
+    Approval,
+}
+
+/// When the sharer is told of an open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Notify {
+    /// Never.
+    #[default]
+    Never,
+    /// The first time.
+    FirstOpen,
+    /// Every time.
+    EveryOpen,
+}
+
+/// The options of a new link. The default is a link for anyone, without an end.
+#[derive(Clone, Default)]
+pub struct LinkSettings {
+    /// Who may open it.
+    pub audience: Audience,
+    /// The password.
+    pub password: Option<Zeroizing<String>>,
+    /// Whether visitors add files: to a folder, or a new version of a file.
+    pub write: bool,
+    /// When it begins, in seconds since 1970.
+    pub not_before: Option<u64>,
+    /// When it ends.
+    pub expires_at: Option<u64>,
+    /// How many seconds after the first open it ends.
+    pub expires_after_open: Option<u64>,
+    /// After how many seconds without an open it ends.
+    pub idle_expiry: Option<u64>,
+    /// Whether the first complete download ends it.
+    pub one_time: bool,
+    /// How many downloads it serves.
+    pub max_downloads: Option<u32>,
+    /// How many bytes it serves.
+    pub max_bytes: Option<u64>,
+    /// On how many devices it opens.
+    pub max_devices: Option<u16>,
+    /// Shown in the app, not saved.
+    pub preview_only: bool,
+    /// Whether the app offers to pass it on.
+    pub allow_reshare: bool,
+    /// Whether previews carry the name of the visitor.
+    pub watermark: bool,
+    /// When the sharer is told.
+    pub notify: Notify,
+    /// Whether the sharer sees who opened it. Not for `Anyone`. Visitors are told first.
+    pub open_log: bool,
+    /// A title, sealed under the key of the link.
+    pub title: Option<String>,
+    /// A message, sealed under the key of the link.
+    pub message: Option<String>,
+}
+
+impl std::fmt::Debug for LinkSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LinkSettings({:?}, password: {})", self.audience, self.password.is_some())
+    }
+}
+
+/// One open of a link, or one person who asks for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkEvent {
+    /// When, in seconds since 1970.
+    pub at: u64,
+    /// Who, when the link keeps an open log.
+    pub who: Option<String>,
+}
+
+/// A link, as the space lists it.
+#[derive(Clone)]
+pub struct LinkInfo {
+    /// The id.
+    pub id: String,
+    /// The whole URL. A secret.
+    pub url: Zeroizing<String>,
+    /// The name of the member who made it.
+    pub by: String,
+    /// Whether visitors add files.
+    pub write: bool,
+    /// When it was made.
+    pub created: u64,
+    /// When it ends, when a date was set.
+    pub expires_at: Option<u64>,
+    /// The complete downloads.
+    pub downloads: u64,
+    /// The opens the sharer asked to be told of.
+    pub opens: Vec<LinkEvent>,
+    /// Who waits for an approval, by name.
+    pub waiting: Vec<String>,
+}
+
+impl std::fmt::Debug for LinkInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LinkInfo({}, {} downloads)", self.id, self.downloads)
+    }
+}
+
+// ==== The stored form ====
+
+/// A key sealed for one member: under a random key, which is sealed to each device of the member.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonWrap {
+    sealed: String,
+    boxes: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Event {
+    at: u64,
+    who: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Doc {
+    v: u32,
+    space: String,
+    by: String,
+    created: u64,
+    audience: String,
+    people: Vec<String>,
+    folder: bool,
+    write: bool,
+    not_before: Option<u64>,
+    expires_at: Option<u64>,
+    expires_after_open: Option<u64>,
+    idle_expiry: Option<u64>,
+    one_time: bool,
+    max_downloads: Option<u32>,
+    max_bytes: Option<u64>,
+    max_devices: Option<u16>,
+    preview_only: bool,
+    allow_reshare: bool,
+    watermark: bool,
+    notify: String,
+    open_log: bool,
+    title: Option<String>,
+    message: Option<String>,
+    password: Option<String>,
+    guesses: (u64, u32),
+    share: String,
+    objects: Vec<String>,
+    /// The key of the content, sealed under the key that opens the link.
+    sealed: String,
+    /// What the space's members read: the key of the URL, the key of the content, the path.
+    note: String,
+    note_epoch: u32,
+    wraps: BTreeMap<String, PersonWrap>,
+    waiting: Vec<String>,
+    downloads: u64,
+    bytes: u64,
+    devices: Vec<String>,
+    first_open: Option<u64>,
+    last_open: Option<u64>,
+    revoked: Option<u64>,
+    visits: BTreeMap<String, u64>,
+    opens: Vec<Event>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    url_key: String,
+    share: String,
+    person: Option<String>,
+    path: String,
+}
+
+fn at_of(id: &PublicLinkId) -> String {
+    format!("links/{id}.json")
+}
+
+fn parse_id(text: &str) -> Result<PublicLinkId> {
+    text.parse().map_err(|_| missing(format!("the link {text}")))
+}
+
+fn parse_doc(at: &str, bytes: &[u8]) -> Result<Doc> {
+    let doc: Doc = serde_json::from_slice(bytes).map_err(|e| corrupt(at, e.to_string()))?;
+    if doc.v == 1 {
+        Ok(doc)
+    } else {
+        Err(corrupt(at, "it is of a newer version: update this program"))
+    }
+}
+
+fn to_bytes(doc: &Doc) -> Result<Vec<u8>> {
+    serde_json::to_vec(doc).map_err(|e| corrupt("a link", e.to_string()))
+}
+
+fn stamp(secs: u64) -> UnixTime {
+    UnixTime::from_secs(secs)
+}
+
+/// The request id of a link that takes files or asks: the rules only want to know it is there.
+fn request_of(id: &PublicLinkId) -> RequestId {
+    let hash = hash32("azlin-space-kit link request v1", &[id.as_bytes()]);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(hash.as_bytes().get(..16).unwrap_or(&[0; 16]));
+    RequestId::from_bytes(out)
+}
+
+impl Doc {
+    fn sealed_option(what: &str, text: &Option<String>) -> Result<Option<Sealed>> {
+        text.as_deref()
+            .map(|text| Sealed::new(unb64(what, text)?).map_err(|e| corrupt(what, e.to_string())))
+            .transpose()
+    }
+
+    /// The options and parts in the words of azlin-links.
+    fn options(&self) -> Result<LinkOptions> {
+        let what = "a link";
+        let audience = match self.audience.as_str() {
+            "anyone" => Who::Anyone,
+            "signed_in" => Who::SignedIn,
+            "members" => Who::Members { groups: Default::default() },
+            "people" => Who::People {
+                people: self.people.iter().map(|p| id16(what, p).map(MemberId::from_bytes)).collect::<Result<_>>()?,
+            },
+            "approval" => Who::Approval,
+            other => return Err(corrupt(what, format!("\"{other}\" is no audience"))),
+        };
+        let kind = if self.folder { LinkKind::FolderSnapshot } else { LinkKind::File };
+        let mut o = LinkOptions::new(audience, kind);
+        o.password = self.password.is_some();
+        o.subfolders = self.folder;
+        o.not_before = self.not_before.map(stamp);
+        o.expires_at = self.expires_at.map(stamp);
+        o.expires_after_open = self.expires_after_open.map(Span::secs);
+        o.idle_expiry = self.idle_expiry.map(Span::secs);
+        o.one_time = self.one_time;
+        o.max_downloads = self.max_downloads;
+        o.bytes_cap = self.max_bytes.map(ByteCount::new);
+        o.max_devices = self.max_devices;
+        o.rights = if self.preview_only { Rights::PreviewOnly } else { Rights::Download };
+        o.allow_upload = self.write;
+        o.allow_reshare = self.allow_reshare;
+        o.watermark = self.watermark;
+        o.notify = self.notify.parse::<NotifyRule>().map_err(|_| corrupt(what, "its notices"))?;
+        o.open_log = self.open_log;
+        o.title = Doc::sealed_option(what, &self.title)?;
+        o.message = Doc::sealed_option(what, &self.message)?;
+        Ok(o)
+    }
+
+    fn grants(&self) -> Result<Grants> {
+        let grants = self
+            .objects
+            .iter()
+            .map(|o| ObjectId::from_hex(o).ok_or_else(|| corrupt("a link", "an object id")).map(|id| object_ref(&id)))
+            .map(|object| object.map(|object| Grant { object, range: None }))
+            .collect::<Result<Vec<_>>>()?;
+        Grants::new(grants).map_err(|e| invalid(e.to_string()))
+    }
+
+    fn record(&self, id: PublicLinkId) -> Result<LinkRecord> {
+        let what = "a link";
+        let mut wraps = BTreeMap::new();
+        for (member, wrap) in &self.wraps {
+            let member = MemberId::from_bytes(id16(what, member)?);
+            let sealed = Sealed::new(unb64(what, &wrap.sealed)?).map_err(|e| corrupt(what, e.to_string()))?;
+            let key = KeyId::from_bytes(blake3_256(member.as_bytes()));
+            wraps.insert(member, Wrap::new(member, key, sealed).map_err(|e| corrupt(what, e.to_string()))?);
+        }
+        let password = self
+            .password
+            .as_deref()
+            .map(|p| OpaqueRecord::new(unb64(what, p)?).map_err(|e| corrupt(what, e.to_string())))
+            .transpose()?;
+        let asks = self.write || self.audience == "approval";
+        let row = LinkRow {
+            id,
+            space: SpaceId::from_bytes(id16(what, &self.space)?),
+            created_by: MemberId::from_bytes(id16(what, &self.by)?),
+            options: self.options()?,
+            manifest_object: ObjectRef::from_hash(hash32("azlin-space-kit share v1", &[self.share.as_bytes()])),
+            grants: self.grants()?,
+            opaque_record: password,
+            wraps,
+            request_id: asks.then(|| request_of(&id)),
+            comment_log: None,
+            counters: Counters {
+                downloads: self.downloads,
+                bytes_served: ByteCount::new(self.bytes),
+                devices_seen: Default::default(),
+                first_open_at: self.first_open.map(stamp),
+                last_open_at: self.last_open.map(stamp),
+            },
+            pauses: Pauses::NONE,
+            revoked_at: self.revoked.map(stamp),
+            created_at: stamp(self.created),
+            keyed_at: stamp(self.created),
+        };
+        LinkRecord::from_row(row).map_err(|e| corrupt(what, e.to_string()))
+    }
+
+    /// Takes the counters of `record` over.
+    fn keep(&mut self, record: &LinkRecord) {
+        let c = record.counters();
+        self.downloads = c.downloads;
+        self.bytes = c.bytes_served.get();
+        self.first_open = c.first_open_at.map(|t| t.as_secs());
+        self.last_open = c.last_open_at.map(|t| t.as_secs());
+        self.revoked = record.revoked_at().map(|t| t.as_secs());
+    }
+
+    fn event(&mut self, at: u64, who: Option<String>) {
+        if self.opens.len() >= EVENTS_MAX {
+            self.opens.remove(0);
+        }
+        self.opens.push(Event { at, who });
+    }
+}
+
+fn object_ref(id: &ObjectId) -> ObjectRef {
+    ObjectRef::from_hash(hash32("azlin-space-kit shared object v1", &[&id.0]))
+}
+
+/// A refusal in the words a visitor reads.
+fn refusal(why: &ResolveRefusal) -> DriveError {
+    match why {
+        ResolveRefusal::NotFound => missing("the link"),
+        why => denied(why.to_string()),
+    }
+}
+
+// ==== The server's half ====
+
+/// Who asks, proven by the signature of its device.
+#[derive(Clone)]
+pub struct CallerProof {
+    device: String,
+    at: u64,
+    sig: Vec<u8>,
+}
+
+/// One visit: what a request of the visitor carries.
+#[derive(Clone)]
+pub struct Visit {
+    proof: Option<Zeroizing<[u8; 32]>>,
+    caller: Option<CallerProof>,
+    /// A random token this device keeps: what `max_devices` counts.
+    device: [u8; 16],
+    /// A random number of this visit.
+    visit: [u8; 16],
+    /// The visitor was told that its name is kept, and went on.
+    log_ok: bool,
+}
+
+/// What the desk hands out for an open link. All of it is sealed.
+#[derive(Clone)]
+pub struct LinkAnswer {
+    share: String,
+    sealed: String,
+    space: String,
+    wrap: Option<PersonWrap>,
+    title: Option<String>,
+    message: Option<String>,
+    folder: bool,
+    write: bool,
+    preview_only: bool,
+    allow_reshare: bool,
+    watermark: bool,
+}
+
+/// What a server does for a link. It holds the account's drive and no key.
+pub struct LinkDesk {
+    drive: Arc<dyn Drive>,
+}
+
+impl LinkDesk {
+    /// The desk of the account on `drive`.
+    #[must_use]
+    pub fn new(drive: Arc<dyn Drive>) -> LinkDesk {
+        LinkDesk { drive }
+    }
+
+    fn doc(&self, id: &PublicLinkId) -> Result<Doc> {
+        let at = at_of(id);
+        read(self.drive.as_ref(), &at, LINK_LIMIT)?.ok_or_else(|| missing("the link")).and_then(|bytes| parse_doc(&at, &bytes))
+    }
+
+    /// What the password hash of a link needs; `None` for a link without a password.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an id that is no link.
+    pub fn challenge(&self, id: &PublicLinkId) -> Result<Option<Challenge>> {
+        self.doc(id)?
+            .password
+            .map(|p| Record::from_bytes(&unb64("a link", &p)?).map(|r| r.challenge()).map_err(|e| corrupt("a link", e.to_string())))
+            .transpose()
+    }
+
+    /// Who the caller is, from its signature.
+    fn caller(&self, id: &PublicLinkId, doc: &Doc, proof: Option<&CallerProof>, now: u64) -> Result<(Caller, Option<MemberId>)> {
+        let Some(proof) = proof else { return Ok((Caller::Anonymous, None)) };
+        if proof.at.abs_diff(now) > CALLER_SECS {
+            return Err(denied("the clock of this device is wrong"));
+        }
+        let mut people = People::load(self.drive.as_ref())?.ok_or_else(|| missing("the account"))?;
+        let device = DeviceId::from_bytes(id16("a device", &proof.device)?);
+        let known = people
+            .devices
+            .get(&device)
+            .filter(|_| people.is_active(&device, people.next))
+            .cloned()
+            .ok_or_else(|| denied("this device is not one of the account"))?;
+        known.keys.verify("a caller", CALLER_DOMAIN, &caller_bytes(id, proof.at), &proof.sig)?;
+        let account = people.account;
+        let member = known.member;
+        // "Members" are those of the space the link is of. Anybody else is only signed in.
+        let space = SpaceId::from_bytes(id16("a link", &doc.space)?);
+        let in_space = Chain::load(self.drive.as_ref(), &mut people, space)?.is_some_and(|c| c.role(&member).is_some());
+        let caller = if in_space {
+            Caller::Member { account, member, groups: Default::default() }
+        } else {
+            Caller::SignedIn { account, member }
+        };
+        Ok((caller, Some(member)))
+    }
+
+    /// One counted step on a link: loads it, asks the rules, runs `step`, and writes the counters.
+    /// A refusal that has to be remembered (a wrong password) is written too.
+    fn step<T>(
+        &self,
+        id: &PublicLinkId,
+        visit: &Visit,
+        mut step: impl FnMut(&mut Doc, &mut LinkRecord, &ResolveCtx<'_>, Option<MemberId>) -> std::result::Result<T, DriveError>,
+    ) -> Result<T> {
+        let at = at_of(id);
+        let now = now();
+        let doc = self.doc(id)?;
+        let (caller, member) = self.caller(id, &doc, visit.caller.as_ref(), now)?;
+        let answer = update(self.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
+            let mut doc = parse_doc(&at, bytes)?;
+            let mut password_verified = false;
+            if let (Some(record), Some(proof)) = (&doc.password, &visit.proof) {
+                let record = Record::from_bytes(&unb64("a link", record)?).map_err(|e| corrupt(&at, e.to_string()))?;
+                let mut ledger = GuessLedger { from: doc.guesses.0, wrong: doc.guesses.1 };
+                if let Err(wait) = ledger.admit(now) {
+                    return Err(denied(format!("too many wrong passwords: try again in {} minutes", wait.div_ceil(60))));
+                }
+                password_verified = record.verify(proof);
+                ledger.count(password_verified);
+                doc.guesses = (ledger.from, ledger.wrong);
+                if !password_verified {
+                    return Ok((to_bytes(&doc)?, Err(denied("the password is wrong"))));
+                }
+            }
+            let mut record = doc.record(*id)?;
+            let blocks = std::collections::BTreeSet::new();
+            let token = DeviceToken::from_bytes(visit.device);
+            let ctx = ResolveCtx {
+                asked: Asked::Id(*id),
+                now: stamp(now.max(doc.created)),
+                caller: caller.clone(),
+                device: Some(token),
+                blocks: &blocks,
+                links_disabled: false,
+                served_today: ByteCount::ZERO,
+                daily_cap: ByteCount::MAX,
+                password_verified,
+                human_step: true,
+            };
+            // The rules count devices they can compare; the record in the drive keeps their hashes.
+            let seen = hex(token.seen_by(id).as_bytes());
+            if let Some(max) = doc.max_devices {
+                if !doc.devices.contains(&seen) {
+                    if doc.devices.len() >= usize::from(max) {
+                        return Err(refusal(&ResolveRefusal::DeviceLimit));
+                    }
+                    doc.devices.push(seen);
+                }
+            }
+            let out = step(&mut doc, &mut record, &ctx, member)?;
+            doc.keep(&record);
+            Ok((to_bytes(&doc)?, Ok(out)))
+        })?;
+        answer
+    }
+
+    /// Opens a link for a visitor: checks every option, counts the open, and answers with the sealed
+    /// key of the content.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an id that is no link, `Denied` with the reason for everything the options
+    /// refuse.
+    pub fn open(&self, id: &PublicLinkId, visit: &Visit) -> Result<LinkAnswer> {
+        let (doc, member) = self.step(id, visit, |doc, record, ctx, member| {
+            resolve(record, ctx).map_err(|why| refusal(&why))?;
+            let opened = count_open(record, ctx, visit.log_ok).map_err(|why| match why {
+                OpenRefusal::OpenLogNotAcknowledged => {
+                    denied("the sharer sees who opens this link: open it again and agree to that")
+                }
+                OpenRefusal::Link(why) => refusal(&why),
+                OpenRefusal::NotTheHumanStep => denied("this link opens only when somebody asks for it"),
+            })?;
+            if opened.log_entry.is_some() || opened.notify.is_some() {
+                let who = opened.log_entry.and(member).map(|m| hex(m.as_bytes()));
+                doc.event(ctx.now.as_secs(), who);
+            }
+            Ok((doc.clone(), member))
+        })?;
+        Ok(LinkAnswer {
+            share: doc.share,
+            sealed: doc.sealed,
+            space: doc.space,
+            wrap: member.and_then(|m| doc.wraps.get(&hex(m.as_bytes())).cloned()),
+            title: doc.title,
+            message: doc.message,
+            folder: doc.folder,
+            write: doc.write,
+            preview_only: doc.preview_only,
+            allow_reshare: doc.allow_reshare,
+            watermark: doc.watermark,
+        })
+    }
+
+    /// Whether the link still opens for this visit, and the key its uploads are sealed to. Counts
+    /// nothing.
+    fn uploads_now(&self, id: &PublicLinkId, visit: &Visit) -> Result<(u32, String)> {
+        let doc = self.step(id, visit, |doc, record, ctx, _| {
+            resolve(record, ctx).map_err(|why| refusal(&why)).map(|_| doc.clone())
+        })?;
+        if doc.write {
+            self.uploads_key(&doc)
+        } else {
+            Err(denied("this link takes no files"))
+        }
+    }
+
+    fn uploads_key(&self, doc: &Doc) -> Result<(u32, String)> {
+        let mut people = People::load(self.drive.as_ref())?.ok_or_else(|| missing("the account"))?;
+        let space = SpaceId::from_bytes(id16("a link", &doc.space)?);
+        Chain::load(self.drive.as_ref(), &mut people, space)?
+            .and_then(|chain| chain.uploads_key())
+            .map(|(epoch, keys)| (epoch, keys.kem))
+            .ok_or_else(|| missing("the space of the link"))
+    }
+
+    fn bucket(&self, space: &str) -> Result<ScopedDrive<Arc<dyn Drive>>> {
+        id16("a space", space)?;
+        ScopedDrive::new(Arc::clone(&self.drive), &format!("s/{space}/"), true)
+    }
+
+    /// The sealed list of the files of a link.
+    fn manifest(&self, answer: &LinkAnswer) -> Result<Vec<u8>> {
+        let id = ShareId::from_hex(&answer.share).ok_or_else(|| corrupt("a link", "its share"))?;
+        self.bucket(&answer.space)?.get_limited(&manifest_key(&id), SHARE_MANIFEST)
+    }
+
+    /// The sealed bytes of one file of a link. Every option is asked again. The first file of a visit
+    /// counts as a download; a visit that used the link up may fetch its other files for a while.
+    ///
+    /// # Errors
+    ///
+    /// As [`LinkDesk::open`], and `NotFound` for an object the link does not hold.
+    pub fn object(&self, id: &PublicLinkId, visit: &Visit, object: &str) -> Result<Vec<u8>> {
+        let doc = self.doc(id)?;
+        if !doc.objects.iter().any(|o| o == object) {
+            return Err(missing("the file of the link"));
+        }
+        let object_id = ObjectId::from_hex(object).ok_or_else(|| corrupt("a link", "an object id"))?;
+        let bucket = self.bucket(&doc.space)?;
+        let key = object_id.bucket_key();
+        let size = bucket.head(&key)?.size;
+        self.step(id, visit, |doc, record, ctx, _| {
+            let now = ctx.now.as_secs();
+            doc.visits.retain(|_, from| now.saturating_sub(*from) < VISIT_SECS);
+            let this = hex(&blake3_256(&visit.visit));
+            let goes_on = doc.visits.contains_key(&this);
+            match resolve(record, ctx) {
+                Ok(_) => {}
+                // Revoking a link ends its visits too, so a visit that is known goes on.
+                Err(ResolveRefusal::OneTimeUsed | ResolveRefusal::Revoked | ResolveRefusal::DownloadsExhausted)
+                    if goes_on => {}
+                Err(why) => return Err(refusal(&why)),
+            }
+            let bytes = ByteCount::new(size);
+            if doc.max_bytes.is_some_and(|max| record.counters().bytes_served.saturating_add(bytes).get() > max) {
+                return Err(refusal(&ResolveRefusal::BytesCapExhausted));
+            }
+            if goes_on {
+                count_bytes_served(record, bytes);
+                return Ok(());
+            }
+            match count_download_complete(record, bytes, ctx.now) {
+                Completed::Counted { .. } => {
+                    doc.visits.insert(this, now);
+                    Ok(())
+                }
+                Completed::Refused(why) => Err(refusal(&why)),
+            }
+        })?;
+        bucket.get_limited(&key, Limit::new("a shared file", size))
+    }
+
+    /// Leaves word that the caller asks for a link that is opened by approval.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` for a caller who is not signed in, `Conflict` for a link that is not of this kind.
+    pub fn ask(&self, id: &PublicLinkId, caller: &CallerProof) -> Result<()> {
+        let doc = self.doc(id)?;
+        let (_, member) = self.caller(id, &doc, Some(caller), now())?;
+        let member = member.map(|m| hex(m.as_bytes())).ok_or_else(|| denied("sign in to ask for this link"))?;
+        let at = at_of(id);
+        update(self.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
+            let mut doc = parse_doc(&at, bytes)?;
+            if doc.audience != "approval" || doc.revoked.is_some() {
+                return Err(conflict("the link (nobody approves it)"));
+            }
+            if !doc.waiting.contains(&member) && !doc.wraps.contains_key(&member) && doc.waiting.len() < EVENTS_MAX {
+                doc.waiting.push(member.clone());
+            }
+            Ok((to_bytes(&doc)?, ()))
+        })
+    }
+}
+
+fn caller_bytes(id: &PublicLinkId, at: u64) -> Vec<u8> {
+    format!("{id}\n{at}").into_bytes()
+}
+
+fn caller_proof(inner: &Inner, id: &PublicLinkId) -> Result<CallerProof> {
+    let at = now();
+    let sig = inner.me.keys.sign(CALLER_DOMAIN, &caller_bytes(id, at))?;
+    Ok(CallerProof { device: hex(inner.me.keys.id.as_bytes()), at, sig })
+}
+
+// ==== The sharer's half ====
+
+fn note_key(ready: &Ready, epoch: u32) -> Result<Zeroizing<[u8; 32]>> {
+    let key = match ready.epoch.checked_sub(epoch) {
+        Some(0) => Some(&ready.key),
+        Some(back) => ready.older.get(back as usize - 1),
+        None => None,
+    };
+    key.map(|key| blake3_derive_key(NOTE_KEY, key.as_bytes())).ok_or_else(|| corrupt("a link", "the key of its epoch is gone"))
+}
+
+fn open_note(ready: &Ready, id: &PublicLinkId, doc: &Doc) -> Result<Note> {
+    let what = "a link";
+    let plain = unseal(what, &*note_key(ready, doc.note_epoch)?, id.as_bytes(), &unb64(what, &doc.note)?)?;
+    serde_json::from_slice(&plain).map_err(|e| corrupt(what, e.to_string()))
+}
+
+fn share_key(text: &str) -> Result<ShareKey> {
+    Ok(ShareKey::from_bytes(unhex::<32>("the key of a link", text)?))
+}
+
+/// `person` sealed for `member`: under a random key that each of its devices opens.
+fn wrap_for(id: &PublicLinkId, member: &MemberId, devices: &[(DeviceId, PublicKeys)], person: &[u8; 32]) -> Result<PersonWrap> {
+    let what = "a link";
+    let key = Zeroizing::new(random::<32>()?);
+    let boxes = devices
+        .iter()
+        .map(|(device, keys)| {
+            let device = hex(device.as_bytes());
+            Ok((device.clone(), b64(&keys.seal(what, &person_context(id, &device), key.as_slice())?)))
+        })
+        .collect::<Result<_>>()?;
+    let mut ad = id.as_bytes().to_vec();
+    ad.extend_from_slice(member.as_bytes());
+    Ok(PersonWrap { sealed: b64(&seal(what, &key, &ad, person)?), boxes })
+}
+
+fn person_context(id: &PublicLinkId, device: &str) -> Vec<u8> {
+    format!("link/{id}/for/{device}").into_bytes()
+}
+
+fn pass(e: PassError) -> DriveError {
+    invalid(e.to_string())
+}
+
+impl Space {
+    fn may_share(&self, ready: &Ready) -> Result<()> {
+        if matches!(ready.role, Role::Manager | Role::Editor) {
+            Ok(())
+        } else {
+            Err(denied("a viewer makes no links"))
+        }
+    }
+
+    /// The share of a file or folder (`path` ending in `/`), for a link.
+    fn share_of(&self, ready: &Ready, path: &str, presign: Option<(&dyn Presigner, u64)>) -> Result<NewShare> {
+        if path.trim_matches('/').is_empty() {
+            return Err(invalid("a link is for a file or a folder of the space, not for the whole space"));
+        }
+        if !path.ends_with('/') {
+            ready.files.entry(path)?;
+        }
+        share(ready.files.as_ref(), &[path], None, presign.map(|(_, until)| until), presign.map(|(p, _)| p))
+    }
+
+    /// Makes a link to the file or the folder (ending in `/`) `path`. A link to a folder has the files
+    /// that are in it now.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a path that is not there, `Denied` for a member that does not write here,
+    /// `InvalidConfig` naming what does not go together in `settings`.
+    pub fn create_link(&self, path: &str, settings: &LinkSettings) -> Result<LinkInfo> {
+        let ready = self.ready()?;
+        self.may_share(&ready)?;
+        let what = "a link";
+        let id = new_id(&mut OsEntropy).map_err(|e| DriveError::Io(e.to_string()))?;
+        let url_key = Zeroizing::new(random::<32>()?);
+        let created = now();
+
+        let named = match &settings.audience {
+            Audience::People(names) => {
+                names.iter().map(|name| self.svc.member_named(name)).collect::<Result<std::collections::BTreeSet<_>>>()?
+            }
+            _ => Default::default(),
+        };
+        let needs_person = matches!(settings.audience, Audience::People(_) | Audience::Approval);
+        let person = needs_person.then(random::<32>).transpose()?.map(Zeroizing::new);
+        let mut wraps = BTreeMap::new();
+        if let Some(person) = &person {
+            let people = self.svc.people()?;
+            for member in &named {
+                let devices = people.active_devices(member);
+                wraps.insert(hex(member.as_bytes()), wrap_for(&id, member, &devices, person)?);
+            }
+        }
+        let password = settings
+            .password
+            .as_ref()
+            .map(|p| register(&policy(), p, &url_key, COST_PHONE, &mut OsRng).map_err(pass))
+            .transpose()?;
+
+        for (text, max, name) in [(&settings.title, TITLE_MAX, "title"), (&settings.message, MESSAGE_MAX, "message")] {
+            if text.as_ref().is_some_and(|t| t.len() > max) {
+                return Err(invalid(format!("the {name} of a link has at most {max} bytes")));
+            }
+        }
+        let shared = self.share_of(&ready, path, None)?;
+        let sealed_text = |name: &str, text: &Option<String>| -> Result<Option<String>> {
+            text.as_deref()
+                .map(|text| seal(what, shared.key.as_bytes(), &text_context(&id, name), text.as_bytes()).map(|s| b64(&s)))
+                .transpose()
+        };
+        let opens = open_key(&url_key, password.as_ref().map(|(_, a)| &*a.open_key), person.as_deref())
+            .map_err(|e| corrupt(what, e.to_string()))?;
+        let note = Note {
+            url_key: hex(url_key.as_slice()),
+            share: hex(shared.key.as_bytes()),
+            person: person.as_ref().map(|p| hex(p.as_slice())),
+            path: path.to_string(),
+        };
+        let note = serde_json::to_vec(&note).map(Zeroizing::new).map_err(|e| corrupt(what, e.to_string()))?;
+        let doc = Doc {
+            v: 1,
+            space: hex(self.id.as_bytes()),
+            by: hex(self.svc.me.member.as_bytes()),
+            created,
+            audience: match settings.audience {
+                Audience::Anyone => "anyone",
+                Audience::SignedIn => "signed_in",
+                Audience::SpaceMembers => "members",
+                Audience::People(_) => "people",
+                Audience::Approval => "approval",
+            }
+            .to_string(),
+            people: named.iter().map(|m| hex(m.as_bytes())).collect(),
+            folder: path.ends_with('/'),
+            write: settings.write,
+            not_before: settings.not_before,
+            expires_at: settings.expires_at,
+            expires_after_open: settings.expires_after_open,
+            idle_expiry: settings.idle_expiry,
+            one_time: settings.one_time,
+            max_downloads: settings.max_downloads,
+            max_bytes: settings.max_bytes,
+            max_devices: settings.max_devices,
+            preview_only: settings.preview_only,
+            allow_reshare: settings.allow_reshare,
+            watermark: settings.watermark,
+            notify: match settings.notify {
+                Notify::Never => NotifyRule::Never,
+                Notify::FirstOpen => NotifyRule::FirstOpen,
+                Notify::EveryOpen => NotifyRule::EveryOpen,
+            }
+            .as_str()
+            .to_string(),
+            open_log: settings.open_log,
+            title: sealed_text("title", &settings.title)?,
+            message: sealed_text("message", &settings.message)?,
+            password: password.as_ref().map(|(record, _)| b64(&record.to_bytes())),
+            guesses: (0, 0),
+            share: shared.id.to_hex(),
+            objects: shared.manifest.entries.iter().map(|e| e.object.to_hex()).collect(),
+            sealed: b64(&seal(what, &opens, id.as_bytes(), shared.key.as_bytes())?),
+            note: b64(&seal(what, &*note_key(&ready, ready.epoch)?, id.as_bytes(), &note)?),
+            note_epoch: ready.epoch,
+            wraps,
+            waiting: Vec::new(),
+            downloads: 0,
+            bytes: 0,
+            devices: Vec::new(),
+            first_open: None,
+            last_open: None,
+            revoked: None,
+            visits: BTreeMap::new(),
+            opens: Vec::new(),
+        };
+        if let Err(e) = check_new(&doc, &id, created).and_then(|()| self.store_new(&id, &doc)) {
+            // The refusal is what matters; a share without a link opens for nobody.
+            let _ = revoke_share(self.bucket.as_ref(), &shared.id);
+            return Err(e);
+        }
+        self.info_of(&ready, &id, &doc)
+    }
+
+    fn store_new(&self, id: &PublicLinkId, doc: &Doc) -> Result<()> {
+        if create(self.svc.host.drive.as_ref(), &at_of(id), &to_bytes(doc)?)? {
+            Ok(())
+        } else {
+            Err(conflict("the link id"))
+        }
+    }
+
+    fn info_of(&self, ready: &Ready, id: &PublicLinkId, doc: &Doc) -> Result<LinkInfo> {
+        let note = open_note(ready, id, doc)?;
+        let url = LinkUrl::new(&self.svc.host.link_base, *id, unhex::<32>("a link", &note.url_key)?)
+            .map_err(|e| invalid(e.to_string()))?;
+        let people = self.svc.people()?;
+        let name = |text: &str| -> Result<String> {
+            self.svc.name_of(&people, &MemberId::from_bytes(id16("a link", text)?))
+        };
+        Ok(LinkInfo {
+            id: id.to_string(),
+            url: url.to_text(),
+            by: name(&doc.by)?,
+            write: doc.write,
+            created: doc.created,
+            expires_at: doc.expires_at,
+            downloads: doc.downloads,
+            opens: doc
+                .opens
+                .iter()
+                .map(|e| Ok(LinkEvent { at: e.at, who: e.who.as_deref().map(name).transpose()? }))
+                .collect::<Result<_>>()?,
+            waiting: doc.waiting.iter().map(|m| name(m)).collect::<Result<_>>()?,
+        })
+    }
+
+    /// The links of this space that are not revoked and have not passed their end date.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` for a member that does not write here.
+    pub fn links(&self) -> Result<Vec<LinkInfo>> {
+        let ready = self.ready()?;
+        self.may_share(&ready)?;
+        let now = now();
+        let mut out = Vec::new();
+        for (id, doc) in links_of(self)? {
+            if doc.revoked.is_none() && doc.expires_at.is_none_or(|end| end > now) {
+                out.push(self.info_of(&ready, &id, &doc)?);
+            }
+        }
+        out.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        Ok(out)
+    }
+
+    /// Ends the link `id` at once: it is refused, and its list of files is gone.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an id that is no link of this space, `Denied` for a member that is neither its
+    /// maker nor a manager.
+    pub fn revoke_link(&self, id: &str) -> Result<()> {
+        let ready = self.ready()?;
+        let id = parse_id(id)?;
+        let doc = LinkDesk::new(Arc::clone(&self.svc.host.drive)).doc(&id)?;
+        if doc.space != hex(self.id.as_bytes()) || doc.revoked.is_some() {
+            return Err(missing(format!("the link {id}")));
+        }
+        let actor = Actor::Member {
+            member: self.svc.me.member,
+            write: matches!(ready.role, Role::Manager | Role::Editor),
+            manage: ready.role == Role::Manager,
+        };
+        end(self, &id, &actor)
+    }
+
+    /// Lets the member called `name` open the link `id`, which it asked for.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a name that does not wait, `Denied` for a member that does not write here.
+    pub fn approve(&self, id: &str, name: &str) -> Result<()> {
+        let ready = self.ready()?;
+        self.may_share(&ready)?;
+        let id = parse_id(id)?;
+        let member = self.svc.member_named(name)?;
+        let devices = self.svc.people()?.active_devices(&member);
+        let text = hex(member.as_bytes());
+        let at = at_of(&id);
+        update(self.svc.host.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
+            let mut doc = parse_doc(&at, bytes)?;
+            if doc.space != hex(self.id.as_bytes()) || doc.revoked.is_some() || !doc.waiting.contains(&text) {
+                return Err(missing(format!("a request of {name} for this link")));
+            }
+            let note = open_note(&ready, &id, &doc)?;
+            let person = note.person.ok_or_else(|| corrupt("a link", "it has no key for people"))?;
+            let wrap = wrap_for(&id, &member, &devices, &unhex::<32>("a link", &person)?)?;
+            doc.waiting.retain(|m| *m != text);
+            doc.wraps.insert(text.clone(), wrap);
+            doc.record(id)?;
+            Ok((to_bytes(&doc)?, ()))
+        })
+    }
+
+    /// A read-only link that a bucket serves by itself, without a desk: every request is signed in
+    /// advance, for at most seven days. No option but the end date can be kept that way.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` naming an option that needs a server.
+    pub fn create_presigned_link(&self, path: &str, until: u64, viewer: &str, bucket: &dyn Presigner) -> Result<(String, Zeroizing<String>)> {
+        struct InSpace<'a>(&'a dyn Presigner, String);
+        impl Presigner for InSpace<'_> {
+            fn presigned_get(&self, key: &str, expires_secs: u64) -> Result<String> {
+                self.0.presigned_get(&format!("{}{key}", self.1), expires_secs)
+            }
+        }
+        let ready = self.ready()?;
+        self.may_share(&ready)?;
+        let signer = InSpace(bucket, format!("s/{}/", hex(self.id.as_bytes())));
+        let shared = self.share_of(&ready, path, Some((&signer, until)))?;
+        let manifest = shared.manifest_url.as_deref().ok_or_else(|| corrupt("a link", "it was not signed"))?;
+        Ok((shared.id.to_hex(), azul_storage::sharing::share_link(viewer, manifest, &shared.key)))
+    }
+
+    /// The ids of the links of [`Space::create_presigned_link`].
+    ///
+    /// # Errors
+    ///
+    /// What the drive says.
+    pub fn presigned_links(&self) -> Result<Vec<String>> {
+        self.ready()?;
+        Ok(azul_storage::sharing::list_shares(self.bucket.as_ref())?.iter().map(ShareId::to_hex).collect())
+    }
+
+    /// Ends a link of [`Space::create_presigned_link`]: it opens nothing for a new visitor. A visitor
+    /// who has the list of files already can fetch them until the links in it end.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an id that is none.
+    pub fn revoke_presigned_link(&self, id: &str) -> Result<()> {
+        let ready = self.ready()?;
+        self.may_share(&ready)?;
+        let share = ShareId::from_hex(id).ok_or_else(|| missing(format!("the link {id}")))?;
+        self.bucket.head(&manifest_key(&share))?;
+        revoke_share(self.bucket.as_ref(), &share)
+    }
+}
+
+fn text_context(id: &PublicLinkId, name: &str) -> Vec<u8> {
+    format!("link/{id}/{name}").into_bytes()
+}
+
+/// The rules of azlin-links for a new link.
+fn check_new(doc: &Doc, id: &PublicLinkId, now: u64) -> Result<()> {
+    let facts = Facts {
+        paired_request: doc.write || doc.audience == "approval",
+        comment_log: false,
+        opaque_record: doc.password.is_some(),
+        wraps: doc.wraps.len(),
+        grants: doc.objects.len(),
+        now: stamp(now),
+    };
+    let validated = validate(&doc.options()?, &facts).map_err(|errors| {
+        let all: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        invalid(all.join("; "))
+    })?;
+    apply_policy(validated, &LinkPolicy::allow_all(), stamp(now)).map_err(|_| denied("the account allows no such link"))?;
+    doc.record(*id).map(|_| ())
+}
+
+fn links_of(space: &Space) -> Result<Vec<(PublicLinkId, Doc)>> {
+    let drive = space.svc.host.drive.as_ref();
+    let own = hex(space.id.as_bytes());
+    let mut out = Vec::new();
+    for object in list_all(drive, "links/")? {
+        let id = object.key.strip_prefix("links/").and_then(|k| k.strip_suffix(".json")).and_then(|k| k.parse().ok());
+        let Some(id) = id else { continue };
+        let Some(bytes) = read(drive, &object.key, LINK_LIMIT)? else { continue };
+        let doc = parse_doc(&object.key, &bytes)?;
+        if doc.space == own {
+            out.push((id, doc));
+        }
+    }
+    Ok(out)
+}
+
+fn end(space: &Space, id: &PublicLinkId, actor: &Actor) -> Result<()> {
+    let at = at_of(id);
+    let share = update(space.svc.host.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
+        let mut doc = parse_doc(&at, bytes)?;
+        let mut record = doc.record(*id)?;
+        revoke(&mut record, actor, stamp(now().max(doc.created))).map_err(|e| denied(e.to_string()))?;
+        doc.keep(&record);
+        doc.visits.clear();
+        Ok((to_bytes(&doc)?, doc.share.clone()))
+    })?;
+    match ShareId::from_hex(&share) {
+        Some(share) => revoke_share(space.bucket.as_ref(), &share),
+        None => Ok(()),
+    }
+}
+
+/// Ends the links a member made in the space: it holds their keys.
+pub(crate) fn end_links_of(space: &Space, member: &MemberId) -> Result<()> {
+    let by = hex(member.as_bytes());
+    let actor = Actor::Member { member: *member, write: true, manage: true };
+    for (id, doc) in links_of(space)? {
+        if doc.by == by && doc.revoked.is_none() {
+            end(space, &id, &actor)?;
+        }
+    }
+    Ok(())
+}
+
+/// The key that proves an upload through the link `id`, and where the file `name` of a visitor goes,
+/// when the link lives and takes files.
+pub(crate) fn upload_target(space: &Space, ready: &Ready, id: &str, name: &str) -> Result<(Zeroizing<[u8; 32]>, String)> {
+    let id = parse_id(id)?;
+    let doc = LinkDesk::new(Arc::clone(&space.svc.host.drive)).doc(&id)?;
+    if doc.space != hex(space.id.as_bytes()) || !doc.write || doc.revoked.is_some() {
+        return Err(denied("this link takes no files"));
+    }
+    let note = open_note(ready, &id, &doc)?;
+    let path = if doc.folder { format!("{}{name}", note.path) } else { note.path.clone() };
+    azul_storage::key::check_key(&path)?;
+    Ok((blake3_derive_key(UPLOAD_KEY, share_key(&note.share)?.as_bytes()), path))
+}
+
+// ==== The visitor's half ====
+
+/// A file of a link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedFile {
+    /// Its name; in a folder, with the folder in front.
+    pub name: String,
+    /// Its size.
+    pub size: u64,
+}
+
+/// A link that a visitor opened.
+pub struct SharedLink {
+    desk: LinkDesk,
+    id: PublicLinkId,
+    visit: Visit,
+    answer: LinkAnswer,
+    key: ShareKey,
+    manifest: ShareManifest,
+    title: Option<String>,
+    message: Option<String>,
+    who: Option<String>,
+}
+
+/// How a visitor opens a link.
+#[derive(Default)]
+pub struct Visitor<'a> {
+    /// The account of the visitor, for a link that is not for anyone.
+    pub service: Option<&'a Service>,
+    /// The password.
+    pub password: Option<&'a str>,
+    /// The random token this device keeps for links ([`SharedLink::new_device_token`]).
+    pub device: [u8; 16],
+    /// The visitor knows that the sharer sees its name.
+    pub log_ok: bool,
+}
+
+impl SharedLink {
+    /// A token for this device. The caller keeps it and gives it to every open.
+    ///
+    /// # Errors
+    ///
+    /// Without random bytes.
+    pub fn new_device_token() -> Result<[u8; 16]> {
+        random::<16>()
+    }
+
+    /// Opens the link `url` at `desk`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidConfig` for a text that is no link, `NotFound` for a link that is not there,
+    /// `Denied` with the reason for one that does not open for this visitor.
+    pub fn open(desk: LinkDesk, url: &str, visitor: &Visitor<'_>) -> Result<SharedLink> {
+        let what = "a link";
+        let url = LinkUrl::parse(url).map_err(|e| invalid(e.to_string()))?;
+        let id = url.id();
+        let pass_answer = match desk.challenge(&id)? {
+            None => None,
+            Some(challenge) => {
+                let password = visitor.password.ok_or_else(|| denied("this link needs its password"))?;
+                Some(answer(&policy(), password, url.key(), &challenge).map_err(pass)?)
+            }
+        };
+        let caller = visitor.service.map(|s| caller_proof(&s.inner, &id)).transpose()?;
+        let visit = Visit {
+            proof: pass_answer.as_ref().map(|a| a.proof.clone()),
+            caller,
+            device: visitor.device,
+            visit: random::<16>()?,
+            log_ok: visitor.log_ok,
+        };
+        let answer = desk.open(&id, &visit)?;
+        let person = match (&answer.wrap, visitor.service) {
+            (Some(wrap), Some(service)) => Some(open_wrap(&id, wrap, &service.inner)?),
+            _ => None,
+        };
+        let opens = open_key(url.key(), pass_answer.as_ref().map(|a| &*a.open_key), person.as_deref())
+            .map_err(|e| corrupt(what, e.to_string()))?;
+        let key = unseal(what, &opens, id.as_bytes(), &unb64(what, &answer.sealed)?)
+            .map_err(|_| denied("the key of this link does not open it: copy the whole link"))?;
+        let key = ShareKey::from_bytes(*key32(what, &key)?);
+        let manifest = ShareManifest::open(&desk.manifest(&answer)?, &key).map_err(|e| corrupt(what, e.to_string()))?;
+        let text = |name: &str, sealed: &Option<String>| -> Result<Option<String>> {
+            sealed
+                .as_deref()
+                .map(|s| {
+                    let plain = unseal(what, key.as_bytes(), &text_context(&id, name), &unb64(what, s)?)?;
+                    String::from_utf8(plain.to_vec()).map_err(|_| corrupt(what, "its text"))
+                })
+                .transpose()
+        };
+        let (title, message) = (text("title", &answer.title)?, text("message", &answer.message)?);
+        let who = visitor.service.map(|s| s.info().map(|i| i.member)).transpose()?;
+        Ok(SharedLink { desk, id, visit, answer, key, manifest, title, message, who })
+    }
+
+    /// The title.
+    #[must_use]
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// The message.
+    #[must_use]
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// The files.
+    #[must_use]
+    pub fn files(&self) -> Vec<SharedFile> {
+        self.manifest.entries.iter().map(|e| SharedFile { name: e.name.clone(), size: e.size }).collect()
+    }
+
+    /// Whether the program shows the files and does not save them.
+    #[must_use]
+    pub fn preview_only(&self) -> bool {
+        self.answer.preview_only
+    }
+
+    /// Whether the program offers to pass the link on.
+    #[must_use]
+    pub fn allow_reshare(&self) -> bool {
+        self.answer.allow_reshare
+    }
+
+    /// Whether the visitor may add files.
+    #[must_use]
+    pub fn takes_files(&self) -> bool {
+        self.answer.write
+    }
+
+    /// The text previews carry, when the link asks for one: the name of the visitor, else the id of
+    /// the link and the day.
+    #[must_use]
+    pub fn watermark(&self) -> Option<String> {
+        self.answer.watermark.then(|| match &self.who {
+            Some(name) => name.clone(),
+            None => {
+                let day = day_of(now());
+                format!("link {} · {day}", self.id)
+            }
+        })
+    }
+
+    fn entry(&self, name: &str) -> Result<&ShareEntry> {
+        self.manifest.entries.iter().find(|e| e.name == name).ok_or_else(|| missing(name))
+    }
+
+    /// The bytes of a file, to show. The options are asked again.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a name that is not in the link, `Denied` when the link ended meanwhile.
+    pub fn read(&self, name: &str) -> Result<Vec<u8>> {
+        let entry = self.entry(name)?;
+        let sealed = self.desk.object(&self.id, &self.visit, &entry.object.to_hex())?;
+        open_shared_entry(&sealed, entry, &self.key)
+    }
+
+    /// The bytes of a file, to keep.
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedLink::read`], and `Denied` for a link that is only shown.
+    pub fn download(&self, name: &str) -> Result<Vec<u8>> {
+        if self.preview_only() {
+            return Err(denied("the sharer allows a preview only"));
+        }
+        self.read(name)
+    }
+
+    /// Adds a file: under `name` in the folder of the link, or as the new version of its one file
+    /// (`name` is not used then). The space has it when one of its devices has looked.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` for a link that takes no files or has ended.
+    pub fn upload(&self, name: &str, data: &[u8]) -> Result<()> {
+        let (epoch, kem) = self.desk.uploads_now(&self.id, &self.visit)?;
+        // The device that takes the file in knows where the link is in the space; the visitor does not.
+        let name = if self.answer.folder { name } else { "file" };
+        if name.is_empty() || name.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            return Err(invalid("a file needs a name"));
+        }
+        let space = SpaceId::from_bytes(id16("a link", &self.answer.space)?);
+        let key = blake3_derive_key(UPLOAD_KEY, self.key.as_bytes());
+        let to = PublicKeys { sign: String::new(), kem };
+        let bucket = self.desk.bucket(&self.answer.space)?;
+        leave(&bucket, &space, (epoch, &to), name, data, Sender::Link { id: self.id.to_string() }, |raw| {
+            Ok(link_proof(&key, raw))
+        })
+    }
+
+    /// Asks the sharer for a link that opens by approval.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidConfig` for a text that is no link, `Conflict` for a link of another kind.
+    pub fn ask(desk: &LinkDesk, url: &str, service: &Service) -> Result<()> {
+        let url = LinkUrl::parse(url).map_err(|e| invalid(e.to_string()))?;
+        desk.ask(&url.id(), &caller_proof(&service.inner, &url.id())?)
+    }
+}
+
+fn open_wrap(id: &PublicLinkId, wrap: &PersonWrap, inner: &Inner) -> Result<Zeroizing<[u8; 32]>> {
+    let what = "a link";
+    let device = hex(inner.me.keys.id.as_bytes());
+    let sealed = wrap
+        .boxes
+        .get(&device)
+        .ok_or_else(|| denied("this link was made before this device joined: open it on another device of yours"))?;
+    let key = key32(what, &inner.me.keys.open(what, &person_context(id, &device), &unb64(what, sealed)?)?)?;
+    let mut ad = id.as_bytes().to_vec();
+    ad.extend_from_slice(inner.me.member.as_bytes());
+    key32(what, &unseal(what, &key, &ad, &unb64(what, &wrap.sealed)?)?)
+}
+
+/// The day of a time, as `2026-12-21`.
+fn day_of(secs: u64) -> String {
+    let text = azcloud_kit::rfc3339(i64::try_from(secs).unwrap_or(i64::MAX));
+    text.get(..10).unwrap_or(&text).to_string()
+}

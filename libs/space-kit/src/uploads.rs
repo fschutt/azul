@@ -1,0 +1,327 @@
+//! Files from someone who does not read the space: a member with the role uploader, or a visitor of
+//! a link that takes files.
+//!
+//! `d/<epoch>-<random>.box` is one file, sealed to the uploads key of the epoch (the public half is
+//! in the signed chain, the secret half comes from the space key). The next device that reads and
+//! writes takes it into the space ([`adopt`]) and deletes the box.
+//!
+//! - A member signs what it uploads. A box is taken only while that member has a role that writes.
+//! - A visitor proves the link with a MAC under a key that only the link opens. A box is taken only
+//!   while the link lives, and only under the path of the link.
+//! - An uploader never replaces a file: a taken name gets a number. A visitor of a link that takes
+//!   files makes a new version, and the version before it stays in the history.
+//! - A box that is not taken stays where it is.
+
+use std::{io::Read, sync::Arc};
+
+use azlin_seams::{DeviceId, Domain, SpaceId};
+use azlin_spaces::role_caps;
+use azul_crypto::{ct::ct_eq, hash::blake3_256, kdf::blake3_keyed};
+use azul_storage::{
+    key::check_key, ops::list_all, ByteRange, Drive, DriveError, Limit, ListPage, ListRequest, ObjectInfo, Precondition,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    keys::{id16, PublicKeys, SecretKeys},
+    space::{uploads_keys, Bucket, Files, Ready, Space},
+    util::{b64, conflict, corrupt, create, denied, hex, invalid, now, random, unb64, unhex, Result},
+};
+
+const UPLOAD_DOMAIN: Domain = Domain::new("azlin-space-kit-upload-v1");
+/// The largest file of one upload: it is sealed in memory.
+pub const UPLOAD_MAX: usize = 255 << 20;
+const BOX_LIMIT: Limit = Limit::new("an uploaded file", 257 << 20);
+/// The largest description in front of the bytes.
+const NOTE_MAX: usize = 64 * 1024;
+/// The most boxes one call takes in.
+const ADOPT_MAX: usize = 1_000;
+/// How many numbers a taken name tries.
+const NAMES_MAX: usize = 1_000;
+
+/// Who uploads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Sender {
+    Member { device: String },
+    Link { id: String },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    v: u32,
+    space: String,
+    path: String,
+    size: u64,
+    hash: String,
+    at: u64,
+    from: Sender,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proved {
+    note: String,
+    proof: String,
+}
+
+fn context(space: &SpaceId, name: &str) -> Vec<u8> {
+    format!("space/{}/upload/{name}", hex(space.as_bytes())).into_bytes()
+}
+
+/// Seals `data` for the space and leaves it in its box folder.
+pub(crate) fn leave(
+    bucket: &dyn Drive,
+    space: &SpaceId,
+    (epoch, to): (u32, &PublicKeys),
+    path: &str,
+    data: &[u8],
+    from: Sender,
+    prove: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<()> {
+    check_key(path)?;
+    if data.len() > UPLOAD_MAX {
+        return Err(invalid(format!("an upload has at most {UPLOAD_MAX} bytes, this one has {}", data.len())));
+    }
+    let note = Note {
+        v: 1,
+        space: hex(space.as_bytes()),
+        path: path.to_string(),
+        size: data.len() as u64,
+        hash: hex(&blake3_256(data)),
+        at: now(),
+        from,
+    };
+    let what = "an upload";
+    let raw = serde_json::to_vec(&note).map_err(|e| corrupt(what, e.to_string()))?;
+    let proved = Proved { note: b64(&raw), proof: b64(&prove(&raw)?) };
+    let head = serde_json::to_vec(&proved).map_err(|e| corrupt(what, e.to_string()))?;
+    let len = u32::try_from(head.len()).map_err(|_| invalid("the path is too long"))?;
+    let mut plain = Vec::with_capacity(4 + head.len() + data.len());
+    plain.extend_from_slice(&len.to_be_bytes());
+    plain.extend_from_slice(&head);
+    plain.extend_from_slice(data);
+    let name = format!("{epoch:08}-{}", hex(&random::<16>()?));
+    let sealed = to.seal(what, &context(space, &name), &plain)?;
+    if create(bucket, &format!("d/{name}.box"), &sealed)? {
+        Ok(())
+    } else {
+        Err(conflict("an upload"))
+    }
+}
+
+/// An opened box.
+struct Opened {
+    note: Note,
+    raw: Vec<u8>,
+    proof: Vec<u8>,
+    data: Vec<u8>,
+}
+
+fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<Opened> {
+    let what = "an upload";
+    let bad = |why: &str| corrupt(what, why);
+    let epoch: u32 = name.split('-').next().and_then(|e| e.parse().ok()).ok_or_else(|| bad("its name has no epoch"))?;
+    let back = ready.epoch.checked_sub(epoch).ok_or_else(|| bad("it is of a later epoch"))?;
+    let key = match back {
+        0 => &ready.key,
+        n => ready.older.get(n as usize - 1).ok_or_else(|| bad("the key of its epoch is gone"))?,
+    };
+    let plain = uploads_keys(key)?.open(what, &context(&space.id, name), sealed)?;
+    let (len, rest) = plain.split_at_checked(4).ok_or_else(|| bad("it is cut"))?;
+    let len = u32::from_be_bytes(len.try_into().map_err(|_| bad("it is cut"))?) as usize;
+    if len > NOTE_MAX {
+        return Err(bad("its description is too long"));
+    }
+    let (head, data) = rest.split_at_checked(len).ok_or_else(|| bad("it is cut"))?;
+    let proved: Proved = serde_json::from_slice(head).map_err(|e| bad(&e.to_string()))?;
+    let raw = unb64(what, &proved.note)?;
+    let note: Note = serde_json::from_slice(&raw).map_err(|e| bad(&e.to_string()))?;
+    if note.v != 1
+        || note.space != hex(space.id.as_bytes())
+        || note.size != data.len() as u64
+        || !ct_eq(&unhex::<32>(what, &note.hash)?, &blake3_256(data))
+    {
+        return Err(bad("its bytes are not the ones it describes"));
+    }
+    check_key(&note.path)?;
+    Ok(Opened { proof: unb64(what, &proved.proof)?, raw, data: data.to_vec(), note })
+}
+
+/// Where the file goes and whether it may replace one, when its sender may add it.
+fn target(space: &Space, ready: &Ready, opened: &Opened) -> Result<(String, bool)> {
+    match &opened.note.from {
+        Sender::Member { device } => {
+            let device = DeviceId::from_bytes(id16("an upload", device)?);
+            space.with_chain(|chain, people| {
+                let known = people
+                    .devices
+                    .get(&device)
+                    .filter(|_| people.is_active(&device, people.next))
+                    .ok_or_else(|| denied("the device of this upload is not one of the account"))?;
+                known.keys.verify("an upload", UPLOAD_DOMAIN, &opened.raw, &opened.proof)?;
+                let writes = chain.role(&known.member).is_some_and(|role| role_caps(role).can_write());
+                if writes { Ok((opened.note.path.clone(), false)) } else { Err(denied("the member of this upload does not write here any more")) }
+            })
+        }
+        Sender::Link { id } => {
+            let (key, path) = crate::links::upload_target(space, ready, id, &opened.note.path)?;
+            if ct_eq(&blake3_keyed(&key, &opened.raw), &opened.proof) {
+                Ok((path, true))
+            } else {
+                Err(denied("this upload is not of the link it names"))
+            }
+        }
+    }
+}
+
+/// `name.ext`, then `name (2).ext`, `name (3).ext` ...
+fn numbered(path: &str, n: usize) -> String {
+    if n < 2 {
+        return path.to_string();
+    }
+    let (folder, name) = path.rsplit_once('/').map_or(("", path), |(f, n)| (f, n));
+    let (stem, dot, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, ".", ext),
+        _ => (name, "", ""),
+    };
+    let slash = if folder.is_empty() { "" } else { "/" };
+    format!("{folder}{slash}{stem} ({n}){dot}{ext}")
+}
+
+fn holds(files: &Files, path: &str, hash: &[u8; 32]) -> Result<bool> {
+    match files.entry(path) {
+        Ok(entry) => Ok(entry.object.is_some_and(|object| object.blake3 == *hash)),
+        Err(DriveError::NotFound { .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn put(files: &Files, opened: &Opened, path: &str, replace: bool) -> Result<()> {
+    let hash = unhex::<32>("an upload", &opened.note.hash)?;
+    if replace {
+        // The same file again: a box whose delete failed.
+        if holds(files, path, &hash)? {
+            return Ok(());
+        }
+        return files.put(path, &opened.data);
+    }
+    for n in 1..=NAMES_MAX {
+        let path = numbered(path, n);
+        match files.put_if(&path, &opened.data, &Precondition::Absent) {
+            Ok(_) => return Ok(()),
+            Err(DriveError::Conflict { .. }) => {
+                if holds(files, &path, &hash)? {
+                    return Ok(());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(conflict(path))
+}
+
+/// Takes the uploads that wait into the space. A box that cannot be opened or that its sender may
+/// not leave stays, and does not stop the others.
+pub(crate) fn adopt(space: &Space, ready: &Ready) -> Result<()> {
+    for object in list_all(space.bucket.as_ref(), "d/")?.into_iter().take(ADOPT_MAX) {
+        let Some(name) = object.key.strip_prefix("d/").and_then(|rest| rest.strip_suffix(".box")) else { continue };
+        let sealed = match space.bucket.get_limited(&object.key, BOX_LIMIT) {
+            Ok(sealed) => sealed,
+            // Another device took it in.
+            Err(DriveError::NotFound { .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        let Ok(opened) = open(space, ready, name, &sealed) else { continue };
+        let Ok((path, replace)) = target(space, ready, &opened) else { continue };
+        put(&ready.files, &opened, &path, replace)?;
+        match space.bucket.delete(&object.key) {
+            Ok(()) | Err(DriveError::NotFound { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// The proof of a visitor's upload.
+pub(crate) fn link_proof(key: &[u8; 32], raw: &[u8]) -> Vec<u8> {
+    blake3_keyed(key, raw).to_vec()
+}
+
+/// The space as an uploader sees it: files go in, nothing comes out.
+pub(crate) struct UploadDrive {
+    bucket: Bucket,
+    space: SpaceId,
+    epoch: u32,
+    to: PublicKeys,
+    keys: Arc<crate::service::Inner>,
+}
+
+impl UploadDrive {
+    pub(crate) fn of_member(space: &Space) -> Result<UploadDrive> {
+        let (epoch, to) =
+            space.with_chain(|chain, _| chain.uploads_key().ok_or_else(|| corrupt("the space", "it has no uploads key")))?;
+        Ok(UploadDrive { bucket: Arc::clone(&space.bucket), space: space.id, epoch, to, keys: Arc::clone(&space.svc) })
+    }
+
+    fn keys(&self) -> &SecretKeys {
+        &self.keys.me.keys
+    }
+
+    fn refuse<T>(&self) -> Result<T> {
+        Err(denied("this member adds files to the space and reads none"))
+    }
+}
+
+impl Drive for UploadDrive {
+    fn list(&self, _request: &ListRequest) -> Result<ListPage> {
+        self.refuse()
+    }
+
+    fn get(&self, _key: &str) -> Result<Vec<u8>> {
+        self.refuse()
+    }
+
+    fn get_range(&self, _key: &str, _range: ByteRange) -> Result<Vec<u8>> {
+        self.refuse()
+    }
+
+    fn head(&self, _key: &str) -> Result<ObjectInfo> {
+        self.refuse()
+    }
+
+    fn delete(&self, _key: &str) -> Result<()> {
+        self.refuse()
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        let from = Sender::Member { device: hex(self.keys().id.as_bytes()) };
+        leave(self.bucket.as_ref(), &self.space, (self.epoch, &self.to), key, bytes, from, |raw| {
+            self.keys().sign(UPLOAD_DOMAIN, raw)
+        })
+    }
+
+    fn put_from(&self, key: &str, body: &mut dyn Read) -> Result<u64> {
+        let mut bytes = Vec::new();
+        body.take(UPLOAD_MAX as u64 + 1).read_to_end(&mut bytes)?;
+        self.put(key, &bytes)?;
+        Ok(bytes.len() as u64)
+    }
+
+    fn conditional_writes(&self) -> bool {
+        true
+    }
+
+    /// An uploader's file never replaces one, so "only when it is new" always holds.
+    fn put_if(&self, key: &str, bytes: &[u8], condition: &Precondition) -> Result<Option<String>> {
+        match condition {
+            Precondition::Absent => self.put(key, bytes).map(|()| None),
+            Precondition::Matches(_) => self.refuse(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "uploads_test.rs"]
+mod uploads_test;

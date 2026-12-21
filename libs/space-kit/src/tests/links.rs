@@ -1,0 +1,267 @@
+use zeroize::Zeroizing;
+
+use super::*;
+
+struct Lab {
+    dir: TempDir,
+    owner: Service,
+    space: Space,
+}
+
+impl Lab {
+    fn new() -> Lab {
+        let dir = folder();
+        let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+        let space = owner.space("books", true).unwrap();
+        let drive = space.drive().unwrap();
+        drive.put("out/report.pdf", b"the report").unwrap();
+        drive.put("out/data/table.csv", b"1,2,3").unwrap();
+        drive.put("private.txt", b"private").unwrap();
+        Lab { dir, owner, space }
+    }
+
+    fn member(&self, name: &'static str) -> Service {
+        Computer::new(self.dir.path(), name).join(&self.owner.invite_member(name).unwrap()).unwrap()
+    }
+
+    fn open(&self, link: &LinkInfo, visitor: &Visitor<'_>) -> Result<SharedLink> {
+        SharedLink::open(Computer::new(self.dir.path(), "visitor").desk(), &link.url, visitor)
+    }
+
+    fn link(&self, path: &str, settings: LinkSettings) -> LinkInfo {
+        self.space.create_link(path, &settings).unwrap()
+    }
+}
+
+fn anyone() -> Visitor<'static> {
+    Visitor { device: [1; 16], ..Visitor::default() }
+}
+
+fn as_member(service: &Service) -> Visitor<'_> {
+    Visitor { service: Some(service), device: [2; 16], log_ok: true, ..Visitor::default() }
+}
+
+fn refused(result: Result<SharedLink>) -> String {
+    denied(result.map(|_| ()))
+}
+
+#[test]
+fn a_link_to_a_file_opens_that_file_and_nothing_else() {
+    let lab = Lab::new();
+    let link = lab.link("out/report.pdf", LinkSettings::default());
+    let open = lab.open(&link, &anyone()).unwrap();
+    assert_eq!(open.files(), [SharedFile { name: "report.pdf".into(), size: 10 }]);
+    assert_eq!(open.download("report.pdf").unwrap(), b"the report");
+    assert!(matches!(open.read("private.txt"), Err(DriveError::NotFound { .. })));
+    denied(open.upload("x", b"x"));
+    let listed = lab.space.links().unwrap();
+    assert_eq!((listed.len(), listed[0].downloads, &listed[0].url), (1, 1, &link.url));
+
+    // The id without the key, and with another key.
+    let without = link.url.split('#').next().unwrap().to_string();
+    let desk = || Computer::new(lab.dir.path(), "x").desk();
+    assert!(matches!(SharedLink::open(desk(), &without, &anyone()), Err(DriveError::InvalidConfig(_))));
+    let other = lab.link("private.txt", LinkSettings::default());
+    let mixed = format!("{without}#{}", other.url.split('#').nth(1).unwrap());
+    refused(SharedLink::open(desk(), &mixed, &anyone()));
+}
+
+#[test]
+fn a_link_to_a_folder_is_the_folder_as_it_was() {
+    let lab = Lab::new();
+    let settings = LinkSettings {
+        title: Some("Numbers".into()),
+        message: Some("See the table.".into()),
+        watermark: true,
+        ..LinkSettings::default()
+    };
+    let link = lab.link("out/", settings);
+    lab.space.drive().unwrap().put("out/later.txt", b"later").unwrap();
+    let open = lab.open(&link, &anyone()).unwrap();
+    let names: Vec<_> = open.files().into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["out/data/table.csv", "out/report.pdf"]);
+    assert_eq!((open.title(), open.message()), (Some("Numbers"), Some("See the table.")));
+    assert!(open.watermark().unwrap().starts_with(&format!("link {} · 20", link.id)));
+    assert!(matches!(lab.space.create_link("none.txt", &LinkSettings::default()), Err(DriveError::NotFound { .. })));
+    assert!(lab.space.create_link("/", &LinkSettings::default()).is_err());
+}
+
+#[test]
+fn a_revoked_link_is_over_at_once_and_a_key_change_leaves_the_others() {
+    let lab = Lab::new();
+    let (gone, stays) = (lab.link("out/", LinkSettings::default()), lab.link("private.txt", LinkSettings::default()));
+    let open = lab.open(&gone, &anyone()).unwrap();
+    open.read("out/report.pdf").unwrap();
+    lab.space.revoke_link(&gone.id).unwrap();
+    denied(open.read("out/data/table.csv"));
+    refused(lab.open(&gone, &anyone()));
+    assert!(matches!(lab.space.revoke_link(&gone.id), Err(DriveError::NotFound { .. })));
+    assert!(matches!(lab.space.revoke_link("abcdefghijkl"), Err(DriveError::NotFound { .. })));
+
+    let anna = lab.member("anna");
+    lab.space.grant("anna", Role::Editor).unwrap();
+    let hers = anna.space("books", false).unwrap().create_link("private.txt", &LinkSettings::default()).unwrap();
+    lab.space.revoke("anna").unwrap();
+    refused(lab.open(&hers, &anyone()));
+    assert_eq!(lab.open(&stays, &anyone()).unwrap().read("private.txt").unwrap(), b"private");
+    let ids: Vec<_> = lab.space.links().unwrap().into_iter().map(|l| l.id).collect();
+    assert_eq!(ids, [stays.id]);
+}
+
+#[test]
+fn a_password_is_needed_and_guesses_are_counted() {
+    let lab = Lab::new();
+    let settings = LinkSettings { password: Some(Zeroizing::new("apfel baum".into())), ..LinkSettings::default() };
+    let link = lab.link("private.txt", settings);
+    assert!(refused(lab.open(&link, &anyone())).contains("password"));
+    let with = |password| Visitor { password: Some(password), ..anyone() };
+    assert_eq!(lab.open(&link, &with("apfel baum")).unwrap().read("private.txt").unwrap(), b"private");
+    for _ in 0..5 {
+        assert!(refused(lab.open(&link, &with("birne"))).contains("wrong"));
+    }
+    assert!(refused(lab.open(&link, &with("apfel baum"))).contains("too many"));
+    assert!(!anywhere(lab.dir.path(), b"apfel baum"));
+}
+
+#[test]
+fn dates_and_counts_end_a_link() {
+    let lab = Lab::new();
+    let now = crate::util::now();
+    let day = 86_400;
+    let ended = LinkSettings { expires_at: Some(now - 1), ..LinkSettings::default() };
+    assert!(matches!(lab.space.create_link("private.txt", &ended), Err(DriveError::InvalidConfig(_))));
+    let later = lab.link("private.txt", LinkSettings { not_before: Some(now + day), ..LinkSettings::default() });
+    assert!(refused(lab.open(&later, &anyone())).contains("opens later"));
+
+    let short = LinkSettings { expires_at: Some(now + 2), ..LinkSettings::default() };
+    let short = lab.link("private.txt", short);
+    let after_open = LinkSettings { expires_after_open: Some(1), ..LinkSettings::default() };
+    let after_open = lab.link("private.txt", after_open);
+    let idle = lab.link("private.txt", LinkSettings { idle_expiry: Some(1), ..LinkSettings::default() });
+    for link in [&short, &after_open, &idle] {
+        lab.open(link, &anyone()).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(3100));
+    for link in [&short, &after_open, &idle] {
+        assert!(refused(lab.open(link, &anyone())).contains("expired"));
+    }
+
+    let once = lab.link("out/", LinkSettings { one_time: true, ..LinkSettings::default() });
+    lab.open(&once, &anyone()).unwrap();
+    let open = lab.open(&once, &anyone()).unwrap();
+    open.download("out/report.pdf").unwrap();
+    open.download("out/data/table.csv").unwrap();
+    refused(lab.open(&once, &anyone()));
+
+    let twice = lab.link("private.txt", LinkSettings { max_downloads: Some(2), ..LinkSettings::default() });
+    for _ in 0..2 {
+        lab.open(&twice, &anyone()).unwrap().download("private.txt").unwrap();
+    }
+    refused(lab.open(&twice, &anyone()));
+
+    let devices = lab.link("private.txt", LinkSettings { max_devices: Some(1), ..LinkSettings::default() });
+    lab.open(&devices, &anyone()).unwrap();
+    lab.open(&devices, &anyone()).unwrap();
+    refused(lab.open(&devices, &Visitor { device: [9; 16], ..Visitor::default() }));
+
+    let bytes = lab.link("private.txt", LinkSettings { max_bytes: Some(10), ..LinkSettings::default() });
+    denied(lab.open(&bytes, &anyone()).unwrap().read("private.txt"));
+}
+
+#[test]
+fn a_link_for_some_people_opens_for_them_only() {
+    let lab = Lab::new();
+    let (anna, ben) = (lab.member("anna"), lab.member("ben"));
+    lab.space.grant("ben", Role::Viewer).unwrap();
+    let to = |audience| LinkSettings { audience, ..LinkSettings::default() };
+
+    let people = lab.link("private.txt", to(Audience::People(vec!["anna".into()])));
+    assert!(refused(lab.open(&people, &anyone())).contains("sign in"));
+    refused(lab.open(&people, &as_member(&ben)));
+    assert_eq!(lab.open(&people, &as_member(&anna)).unwrap().read("private.txt").unwrap(), b"private");
+
+    let signed_in = lab.link("private.txt", to(Audience::SignedIn));
+    refused(lab.open(&signed_in, &anyone()));
+    lab.open(&signed_in, &as_member(&anna)).unwrap();
+
+    let members = lab.link("private.txt", to(Audience::SpaceMembers));
+    refused(lab.open(&members, &as_member(&anna)));
+    lab.open(&members, &as_member(&ben)).unwrap();
+
+    let ask = lab.link("private.txt", to(Audience::Approval));
+    refused(lab.open(&ask, &as_member(&anna)));
+    let desk = Computer::new(lab.dir.path(), "x").desk();
+    SharedLink::ask(&desk, &ask.url, &anna).unwrap();
+    assert!(matches!(SharedLink::ask(&desk, &people.url, &anna), Err(DriveError::Conflict { .. })));
+    let waiting = lab.space.links().unwrap().into_iter().find(|l| l.id == ask.id).unwrap().waiting;
+    assert_eq!(waiting, ["anna"]);
+    assert!(matches!(lab.space.approve(&ask.id, "ben"), Err(DriveError::NotFound { .. })));
+    lab.space.approve(&ask.id, "anna").unwrap();
+    assert_eq!(lab.open(&ask, &as_member(&anna)).unwrap().read("private.txt").unwrap(), b"private");
+    refused(lab.open(&ask, &as_member(&ben)));
+
+    // A device that is out of the account is nobody.
+    lab.owner.remove_member("anna").unwrap();
+    refused(lab.open(&people, &as_member(&anna)));
+}
+
+#[test]
+fn the_sharer_hears_of_opens_and_visitors_know_it() {
+    let lab = Lab::new();
+    let anna = lab.member("anna");
+    let logged = LinkSettings { audience: Audience::SignedIn, open_log: true, ..LinkSettings::default() };
+    let link = lab.link("private.txt", logged);
+    let unaware = Visitor { log_ok: false, ..as_member(&anna) };
+    assert!(refused(lab.open(&link, &unaware)).contains("sees who"));
+    lab.open(&link, &as_member(&anna)).unwrap();
+    let first = lab.link("private.txt", LinkSettings { notify: Notify::FirstOpen, ..LinkSettings::default() });
+    lab.open(&first, &anyone()).unwrap();
+    lab.open(&first, &anyone()).unwrap();
+    let links = lab.space.links().unwrap();
+    let opens = |id: &str| links.iter().find(|l| l.id == id).unwrap().opens.clone();
+    assert_eq!(opens(&link.id)[0].who.as_deref(), Some("anna"));
+    assert_eq!(opens(&first.id).len(), 1);
+    assert_eq!(opens(&first.id)[0].who, None);
+    let anonymous = LinkSettings { open_log: true, ..LinkSettings::default() };
+    assert!(matches!(lab.space.create_link("private.txt", &anonymous), Err(DriveError::InvalidConfig(_))));
+    let audit: Vec<_> = lab.space.audit().unwrap().into_iter().map(|l| (l.by, l.text)).collect();
+    assert!(audit.contains(&("anna".into(), format!("opened the link {}", link.id))));
+}
+
+#[test]
+fn a_preview_is_shown_and_not_saved() {
+    let lab = Lab::new();
+    let link = lab.link("private.txt", LinkSettings { preview_only: true, ..LinkSettings::default() });
+    let open = lab.open(&link, &anyone()).unwrap();
+    assert!(open.preview_only() && !open.allow_reshare());
+    assert_eq!(open.read("private.txt").unwrap(), b"private");
+    denied(open.download("private.txt"));
+}
+
+#[test]
+fn a_link_that_takes_files_adds_to_its_folder_only() {
+    let lab = Lab::new();
+    let write = || LinkSettings { write: true, ..LinkSettings::default() };
+    let link = lab.link("out/", write());
+    let open = lab.open(&link, &anyone()).unwrap();
+    open.upload("from outside.txt", b"hello").unwrap();
+    open.upload("report.pdf", b"a new report").unwrap();
+    for bad in ["../private.txt", "", "a//b", "/x"] {
+        assert!(open.upload(bad, b"x").is_err(), "{bad}");
+    }
+    let drive = lab.space.drive().unwrap();
+    assert_eq!(drive.get("out/from outside.txt").unwrap(), b"hello");
+    assert_eq!(drive.get("out/report.pdf").unwrap(), b"a new report");
+    assert_eq!(drive.get("private.txt").unwrap(), b"private");
+    assert_eq!(lab.space.versions("out/report.pdf").unwrap().len(), 2, "what was there stays a version");
+
+    let file = lab.link("private.txt", write());
+    lab.open(&file, &anyone()).unwrap().upload("any name", b"changed").unwrap();
+    assert_eq!(lab.space.drive().unwrap().get("private.txt").unwrap(), b"changed");
+
+    // An upload that waits when the link ends is not taken.
+    open.upload("late.txt", b"late").unwrap();
+    lab.space.revoke_link(&link.id).unwrap();
+    denied(open.upload("later.txt", b"later"));
+    assert!(!names(lab.space.drive().unwrap().as_ref()).iter().any(|n| n.contains("late")));
+}
