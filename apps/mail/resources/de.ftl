@@ -215,7 +215,7 @@ azmail-contacts-more = { $count ->
 }
 azmail-held-title = E-Mails wiederherstellen
 azmail-info-restore-mail-what = Holt E-Mails zurück, die auf dem Server entfernt wurden.
-azmail-held-none = Keine entfernten E-Mails.
+azmail-held-none = Keine entfernten E-Mails
 azmail-held-pull = { $folder }, { $date } ({ $count })
 azmail-held-restore = Wiederherstellen
 azmail-held-restore-all = Alle wiederherstellen
@@ -633,7 +633,7 @@ azmail-compose-refused-waiting = Weitere Versuche an { $who }.
 azmail-compose-refused-others = Alle anderen haben die Nachricht erhalten.
 azmail-compose-send-again = Erneut senden
 azmail-compose-ask-discard = Diesen Entwurf löschen?
-azmail-compose-ask-discard-detail = Der Entwurf wird aus „Entwürfe“ entfernt.
+azmail-compose-ask-discard-detail = Das kann nicht rückgängig gemacht werden.
 azmail-compose-delete-draft = Entwurf löschen
 azmail-compose-draft-not-deleted = Der Entwurf konnte nicht gelöscht werden: { $why }
 azmail-compose-not-attached = Nicht angehängt, die Datei ist nicht lesbar: { $files }
