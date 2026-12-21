@@ -258,6 +258,11 @@ fn pinned_in(manifest: &str, target: &str) -> Option<String> {
     whole.then(|| format!("sha384:{hex}"))
 }
 
+/// The digest of the engine that is pinned for this machine.
+pub(crate) fn pin_here() -> Option<String> {
+    pinned_in(MANIFEST, target(std::env::consts::OS, std::env::consts::ARCH)?)
+}
+
 /// The version under which the store has that engine. A build with other patches has one of its own (`7.6.0-p24`): an azci from before asks
 /// for the version it knows and still finds the file that it pins.
 fn store_version_in(manifest: &str, target: &str) -> String {

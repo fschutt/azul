@@ -94,6 +94,18 @@ fn the_print_changes_with_the_files_the_tools_the_engine_and_the_jobs_it_needs()
 }
 
 #[test]
+fn a_pass_of_another_build_of_the_shell_or_the_engine_is_not_remembered() {
+    let mark = mark_of(Some("sha384:aaaaaaaaaaaaaaaaaaaa"), &["sha384:bbbbbbbbbbbbbbbbbbbb", "sha384:cccccccccccccccccccc"], "file");
+    assert_ne!(mark, mark_of(Some("sha384:aaaaaaaaaaaaaaaa0000"), &["sha384:bbbbbbbbbbbbbbb0bbbb", "sha384:cccccccccccccccccccc"], "file"), "the shell");
+    assert_ne!(mark, mark_of(Some("sha384:aaaaaaaaaaaaaaa0aaaa"), &["sha384:bbbbbbbbbbbbbbbbbbbb", "sha384:cccccccccccccccccccc"], "file"), "the engine");
+    assert_ne!(mark, mark_of(None, &["sha384:bbbbbbbbbbbbbbbbbbbb", "sha384:cccccccccccccccccccc"], "file"), "no engine is pinned");
+    // what a job runs with is in the mark of this program
+    for base in &crate::tool_use::BASE {
+        assert!(engine_mark().contains(&base.digest["sha384:".len()..][..16]), "{}", engine_mark());
+    }
+}
+
+#[test]
 fn a_job_that_may_not_be_left_out_has_no_print_and_neither_has_a_job_that_needs_it() {
     let mut publish = entry("publish", &[]);
     publish.cacheable = false;

@@ -244,6 +244,15 @@ fn files_under_an_output_path_are_left_out_of_the_dependencies_at_restore_and_at
 }
 
 #[test]
+fn the_platform_names_the_engine_and_the_shell_beside_the_machine() {
+    let here = platform_here();
+    assert!(here.starts_with(&format!("{}-{}-", std::env::consts::OS, std::env::consts::ARCH)), "{here}");
+    let guest = here.rsplit('-').next().unwrap_or_default();
+    assert!(guest.len() == 12 && guest.chars().all(|c| c.is_ascii_hexdigit()), "{here}");
+    assert!(!here.contains(char::is_whitespace), "{here}");
+}
+
+#[test]
 fn the_key_depends_on_the_bust_text_the_scope_the_platform_and_the_outputs() {
     let (root, cache) = (checkout("keys-root"), folder("keys-cache"));
     let (signer, trust) = node();

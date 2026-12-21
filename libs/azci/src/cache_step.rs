@@ -376,7 +376,7 @@ pub struct StepRun {
     pub scope: Scope,
     /// The repository: `GITHUB_REPOSITORY`, else the digest of the origin address.
     pub repo: String,
-    /// `os-arch-cpu_class` of this machine.
+    /// `os-arch-cpu_class-guest` of this machine.
     pub platform: String,
     /// Steps whose restore is a miss in this run: names, or `all`.
     pub busted: Vec<String>,
@@ -390,10 +390,13 @@ fn sanitize(text: &str) -> String {
     clean.chars().take(100).collect()
 }
 
-/// `os-arch-cpu_class` of this machine.
+/// `os-arch-cpu_class-guest` of this machine. The last part stands for the engine and the shell that run a job: an entry is saved once its job
+/// has passed, and what one shell calls a pass another one can call a failure.
 pub fn platform_here() -> String {
     let class: String = cache_meta::machine().2.chars().map(|c| if c.is_whitespace() { '-' } else { c }).collect();
-    format!("{}-{}-{}", std::env::consts::OS, std::env::consts::ARCH, class)
+    let id = cache::id_of(HashRole::Id, &[crate::ci_cache::engine_mark().as_bytes()]);
+    let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
+    format!("{}-{}-{}-{}", std::env::consts::OS, std::env::consts::ARCH, class, crate::textfmt::head(hex, 12))
 }
 
 fn repo_of(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> String {
