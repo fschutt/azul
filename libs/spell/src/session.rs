@@ -68,6 +68,8 @@ struct State {
     generation: u64,
     /// Every word was judged.
     done: bool,
+    /// It was checked before.
+    known: bool,
 }
 
 const UNKNOWN: u8 = 0;
@@ -91,11 +93,12 @@ pub struct Session {
     generation: u64,
     looks: u64,
     time: Duration,
-    /// When the call that runs has to end, and whether it did.
+    /// When the call that runs has to end: set at its first look into a dictionary, so that every call has its time for new words.
     until: Option<Instant>,
+    /// It ended before its last word.
     over: bool,
-    /// Looks of the call that runs.
-    new_looks: u64,
+    /// The word at hand was not judged to its end.
+    cut: bool,
 }
 
 impl Default for Session {
@@ -113,7 +116,7 @@ impl Default for Session {
             time: limits::CHECK_TIME,
             until: None,
             over: false,
-            new_looks: 0,
+            cut: false,
         }
     }
 }
@@ -154,7 +157,8 @@ impl Session {
         self.generation += 1;
     }
 
-    /// The most time one [`Session::check`] takes ([`limits::CHECK_TIME`] without this call), up to one look more.
+    /// The most time one [`Session::check`] gives to new words ([`limits::CHECK_TIME`] without this call), up to one look more. Going over
+    /// the text and the words it knows comes on top: that grows with the paragraph.
     pub fn set_time(&mut self, time: Duration) {
         self.time = time;
     }
@@ -205,8 +209,11 @@ impl Session {
                 self.paragraphs.clear();
             }
             self.over = false;
-            self.new_looks = 0;
-            self.until = Instant::now().checked_add(self.time);
+            self.until = None;
+            // never while a paragraph is on its way: its own words would be new again with every call
+            if self.verdicts.len() >= if old.known { limits::SESSION_WORDS_MOST } else { limits::SESSION_WORDS } {
+                self.verdicts.clear();
+            }
             let new = self.fresh(paragraph, old);
             self.paragraphs.insert(key, new);
         }
@@ -238,6 +245,7 @@ impl Session {
             marks,
             generation: self.generation,
             done: !self.over,
+            known: true,
         }
     }
 
@@ -268,6 +276,7 @@ impl Session {
 
     fn verdict(&mut self, language: usize, word: &Word<'_>) -> Hit {
         const RIGHT_WORD: Hit = Hit::Right { no_suggest: false };
+        self.cut = false;
         if self.personal.accepts(word.text) || self.ignored.accepts(word.text) {
             return RIGHT_WORD;
         }
@@ -291,8 +300,8 @@ impl Session {
                 return RIGHT_WORD;
             }
         }
-        if is_camel(word.text) {
-            // fileName: code, or a name
+        // fileName: code, or a name. And no mark for a word the time ended in: usw is wrong, usw. may be right
+        if self.cut || is_camel(word.text) {
             return Hit::Unsure;
         }
         hit
@@ -319,18 +328,18 @@ impl Session {
             FORBIDDEN => return Hit::Forbidden,
             _ => {}
         }
+        let Some(dictionary) = self.dictionaries.get(language) else { return Hit::Unsure };
         // only a word that is not known yet costs time; each call judges at least one
-        self.over = self.over || (self.until.is_some_and(|until| Instant::now() >= until) && self.new_looks > 0);
+        match self.until {
+            None => self.until = Instant::now().checked_add(self.time),
+            Some(until) => self.over = self.over || Instant::now() >= until,
+        }
         if self.over {
+            self.cut = true;
             return Hit::Unsure;
         }
-        let Some(dictionary) = self.dictionaries.get(language) else { return Hit::Unsure };
         let hit = dictionary.hit_joined(word, before, after);
         self.looks += 1;
-        self.new_looks += 1;
-        if self.verdicts.len() >= limits::SESSION_WORDS && !self.verdicts.contains_key(&key) {
-            self.verdicts.clear();
-        }
         if let Some(slot) = self.verdicts.entry(key).or_insert([UNKNOWN; limits::LANGUAGES]).get_mut(language) {
             *slot = match hit {
                 Hit::Right { .. } => RIGHT,

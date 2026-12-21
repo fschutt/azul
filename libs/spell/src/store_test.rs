@@ -77,7 +77,7 @@ fn a_dictionary_is_installed_loaded_and_removed() {
     assert_eq!(*fake.asked.borrow(), ["de.aff", "de.dic", "LICENSE.txt"]);
     // what is not ours stays
     let folder = dir.path().join("dictionaries/de_DE");
-    assert_eq!(std::fs::read_dir(folder.join(version_folder(&spec))).expect("the folder").count(), 4);
+    assert_eq!(std::fs::read_dir(folder.join(version_folder(&spec))).expect("the folder").count(), 5);
     std::fs::write(folder.join("mine.txt"), "x").expect("a file");
     store.remove(&spec).expect("a removal");
     assert_eq!(std::fs::read_dir(&folder).expect("the folder").count(), 1);
@@ -230,4 +230,47 @@ fn an_older_version_serves_until_the_new_one_is_whole() {
     // removed by either, it is gone for both
     store.remove(&old).expect("a removal");
     assert_eq!((store.status(&old), store.status(&new)), (Status::Absent, Status::Absent));
+}
+
+#[test]
+fn an_older_version_is_compiled_again_when_its_compiled_file_cannot_be_read() {
+    let dir = TempDir::new("spell-layout");
+    let (store, old) = (store(&dir), spec());
+    let new = DictSpec { version: "2", ..old };
+    store.install(&old, &Fake::default(), &|_| {}, &|| false).expect("an install");
+    // the compiled file has the layout of an older program (byte 8 is its version)
+    let compiled = store.path(&old, COMPILED);
+    let good = std::fs::read(&compiled).expect("the compiled file");
+    let mut layout = good.clone();
+    layout[8] = 0;
+    std::fs::write(&compiled, &layout).expect("a file");
+    assert_eq!(store.status(&new), Status::Other);
+    assert_eq!(store.open(&new).expect("the old one").meta().version, "1");
+    assert_eq!(std::fs::read(&compiled).expect("the compiled file"), good);
+    // an entry that does not belong to its folder is not believed
+    std::fs::write(&compiled, &layout).expect("a file");
+    let entry = store.path(&old, ENTRY);
+    let text = std::fs::read_to_string(&entry).expect("the entry");
+    for bad in [text.replacen('1', "7", 1), text.replace("de.aff", "../de.aff"), String::new()] {
+        assert_ne!(bad, text);
+        std::fs::write(&entry, bad).expect("a file");
+        assert_eq!(store.open(&new).expect_err("no entry"), SpellError::NotInstalled);
+        assert_eq!(store.status(&new), Status::Absent);
+    }
+}
+
+#[test]
+fn a_foreign_folder_does_not_keep_a_dictionary_installed() {
+    let dir = TempDir::new("spell-foreign");
+    let (store, old) = (store(&dir), spec());
+    let new = DictSpec { version: "2", ..old };
+    store.install(&old, &Fake::default(), &|_| {}, &|| false).expect("an install");
+    let foreign = store.path(&old, "mine");
+    std::fs::create_dir(&foreign).expect("a folder");
+    std::fs::write(foreign.join("x.txt"), "x").expect("a file");
+    store.install(&new, &Fake::default(), &|_| {}, &|| false).expect("an install");
+    store.remove(&new).expect("a removal");
+    assert!(foreign.join("x.txt").exists());
+    assert_eq!((store.status(&old), store.status(&new)), (Status::Absent, Status::Absent));
+    assert!(!store.path(&new, "de.dic").exists() && !store.path(&old, "de.dic").exists());
 }

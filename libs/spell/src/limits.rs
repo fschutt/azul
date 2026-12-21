@@ -50,14 +50,16 @@ pub const REPORT_NOTES: usize = 100;
 pub const SHARP_PAIRS: usize = 5;
 /// Bytes of one paragraph that are checked; the text behind them is not.
 pub const PARAGRAPH_BYTES: usize = 256 * 1024;
-/// Time of one check of a paragraph, as long as the session is not told another: the next call goes on.
+/// Time one check of a paragraph gives to new words, as long as the session is not told another: the next call goes on.
 pub const CHECK_TIME: Duration = Duration::from_millis(20);
 /// Marks of one paragraph.
 pub const PARAGRAPH_MARKS: usize = 5_000;
 /// Paragraphs a session remembers before it forgets them all.
 pub const PARAGRAPHS: usize = 100_000;
-/// Verdicts a session remembers before it forgets them all.
+/// Verdicts a session remembers before it forgets them all, at the next paragraph that is new.
 pub const SESSION_WORDS: usize = 50_000;
+/// The same for a paragraph that was checked before. More than the longest one can need ([`PARAGRAPH_BYTES`]).
+pub const SESSION_WORDS_MOST: usize = 400_000;
 /// Languages of one session.
 pub const LANGUAGES: usize = 8;
 /// Words of a personal list, the removed ones included.

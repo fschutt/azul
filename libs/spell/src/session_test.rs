@@ -208,3 +208,72 @@ fn a_word_without_an_end_is_not_kept() {
     assert!(wrong(&mut s, &long).is_empty());
     assert!(s.verdicts.is_empty() && s.is_done(1));
 }
+
+#[test]
+fn a_long_paragraph_gets_on_with_every_call() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    s.set_time(Duration::from_millis(5));
+    let mut text = "Haus und Haus ".repeat(4_000);
+    for i in 0..400u32 {
+        text.push_str(&format!("x{}{} ", char::from(b'a' + (i / 26) as u8), char::from(b'a' + (i % 26) as u8)));
+    }
+    let p = Paragraph { key: 1, text: &text, ..Paragraph::default() };
+    let mut calls = 0;
+    loop {
+        let _ = s.check(&p);
+        calls += 1;
+        if s.is_done(1) {
+            break;
+        }
+        assert!(calls < 100, "one word for each call");
+    }
+}
+
+#[test]
+fn a_paragraph_with_more_words_than_are_kept_comes_to_its_end() {
+    // two languages: with one the marks reach their cap first
+    let mut s = Session::new(vec![Arc::new(german()), Arc::new(english())]);
+    // slow enough for several calls, and the words of the first ones must still be known in the last
+    s.set_time(Duration::from_millis(100));
+    let letter = |n: usize| char::from(b'a' + (n % 26) as u8);
+    let text: String = (0..limits::SESSION_WORDS + 1_500).map(|i| format!("{}{}{}{} ", letter(i), letter(i / 26), letter(i / 676), letter(i / 17_576))).collect();
+    assert!(text.len() < limits::PARAGRAPH_BYTES);
+    let p = Paragraph { key: 1, text: &text, ..Paragraph::default() };
+    let start = std::time::Instant::now();
+    loop {
+        let _ = s.check(&p);
+        if s.is_done(1) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120));
+    }
+    assert!(s.verdicts.len() > limits::SESSION_WORDS);
+    assert_eq!(s.looks(), 2 * s.verdicts.len() as u64, "no word was looked up twice in a language");
+    // the next new paragraph makes room
+    let _ = s.check(&Paragraph { key: 2, text: "Haus", ..Paragraph::default() });
+    assert_eq!(s.verdicts.len(), 1);
+}
+
+#[test]
+fn an_abbreviation_is_not_marked_when_the_time_ends_in_it() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    s.set_time(Duration::ZERO);
+    let p = Paragraph { key: 1, text: "Haus usw. und", ..Paragraph::default() };
+    for _ in 0..10 {
+        assert!(s.check(&p).is_empty());
+    }
+    assert!(s.is_done(1));
+}
+
+#[test]
+fn a_known_mark_stays_when_the_time_ends_before_it() {
+    let mut s = Session::new(vec![Arc::new(german())]);
+    let mut check = |time: Duration, text: &str| {
+        s.set_time(time);
+        s.check(&Paragraph { key: 1, text, ..Paragraph::default() }).to_vec()
+    };
+    let before = check(Duration::from_secs(60), "Haus Hausstür");
+    assert_eq!(before.len(), 1);
+    let after = check(Duration::ZERO, "rot schön neu Hausstür");
+    assert_eq!(after.iter().map(|m| m.id).collect::<Vec<_>>(), [before[0].id]);
+}
