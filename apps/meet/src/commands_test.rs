@@ -65,3 +65,22 @@ fn an_empty_needle_and_a_word_nobody_wrote_find_nothing() {
     assert!(matching(&rooms, "zebra").is_empty());
     assert!(matching(&[], "hello").is_empty());
 }
+
+#[test]
+fn copy_link_copies_the_link_of_the_room_on_the_screen() {
+    let (view, call) = (callback_in(action::COPY_LINK, true), callback_in(action::COPY_LINK, false));
+    assert!(view.is_some() && call.is_some());
+    assert_ne!(view.map(|f| f as usize), call.map(|f| f as usize), "a room's view has a link of its own");
+    assert_eq!(callback_in(action::MIC, true).map(|f| f as usize), callback_in(action::MIC, false).map(|f| f as usize));
+}
+
+#[test]
+fn a_hit_found_before_a_call_does_not_open_a_room_in_the_call() {
+    let mut s = MeetState::new("Ada", make_kit());
+    let mut room = RoomSession::new(String::new(), rooms::Relay::Default);
+    room.stage = Stage::InRoom;
+    s.room = Some(room);
+    s.search_hits = vec![String::from("a-room")];
+    s.show_hit(0);
+    assert_eq!((s.search_shown, s.open_room), (None, None));
+}
