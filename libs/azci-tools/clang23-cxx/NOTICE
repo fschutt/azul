@@ -1,4 +1,0 @@
-bin/clang and lib/clang: LLVM 23 (clang, lld), https://github.com/msorvig/llvm-project-wasi, from the package icedcoffee/cc 23.0.1 of
-wasmer.io. Apache-2.0 WITH LLVM-exception, https://llvm.org/LICENSE.txt
-sysroot: wasix-libc v2026-10-02.1 with the patches of libs/azci-tools/wasix-libc of azul (wasi-libc and musl: MIT; libc++, libc++abi, libunwind
-and compiler-rt of LLVM: Apache-2.0 WITH LLVM-exception).
