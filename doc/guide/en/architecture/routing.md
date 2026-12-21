@@ -192,7 +192,7 @@ similar to modifying a paraemter. Here you can also provide the values for the U
 ```rust,ignore
 extern "C" 
 fn open_settings(_: RefAny, mut info: CallbackInfo) -> Update {
-    info.switch_route("/settings", StringPairVec::new());
+    info.switch_route("/settings", StringPairVec::create());
     Update::RefreshDom
 }
 
