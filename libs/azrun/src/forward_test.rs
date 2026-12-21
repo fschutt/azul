@@ -83,6 +83,38 @@ fn a_file_of_a_mount_route_is_answered_by_the_runner_and_the_app_is_not_asked() 
     runner.shutdown();
 }
 
+/// `preview = "ro"`: the visitor of a preview sees the pictures of the live site, and the app of the preview is not given their folder, so it
+/// cannot delete them.
+#[test]
+fn a_preview_shows_the_live_files_that_its_app_cannot_reach() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    std::fs::write(files_folder(&rig).join("old.png"), b"live").unwrap();
+    std::fs::write(files_folder(&rig).join("both.png"), b"live").unwrap();
+    let mut plan = plan_with_toml(&rig, 2, "memory_mb = 64", FILES_ROUTE);
+    plan.mode = crate::plan::Mode::Preview;
+    for mount in &mut plan.run.mounts {
+        if let azlin_sdt::sitemeta_run::MountSource::Persist { preview, .. } = &mut mount.source {
+            *preview = azlin_sdt::sitemeta_run::PreviewMode::ReadOnly;
+        }
+    }
+    runner.add(plan).unwrap();
+    let preview = runner.lookup("blog.test", Some(2)).unwrap();
+    preview.wait_ready(Duration::from_secs(30)).unwrap();
+    let own = preview.mounts().iter().find(|mount| mount.persist.is_some()).unwrap().host.clone();
+    assert_ne!(own, files_folder(&rig));
+    std::fs::write(own.join("both.png"), b"preview").unwrap();
+    std::fs::write(own.join("new.png"), b"preview").unwrap();
+    let ask = |target: &str, version: &str| visit(&runner, &request("GET", target, &[("X-Azrun-Version", version)]), b"");
+    for (target, version, wanted) in [("/files/old.png", "2", "live"), ("/files/both.png", "2", "preview"), ("/files/new.png", "2", "preview"), ("/files/both.png", "1", "live")] {
+        let (head, body, _) = ask(target, version);
+        assert!(status_of(&head) == 200 && body == wanted.as_bytes(), "{target} of {version}: {head} {}", String::from_utf8_lossy(&body));
+    }
+    let (head, body, _) = ask("/files/new.png", "1");
+    assert!(status_of(&head) == 404 && body == b"no such path", "what a preview writes is not on the live site: {head}");
+    runner.shutdown();
+}
+
 #[test]
 fn a_file_has_an_etag_and_a_visitor_that_has_it_gets_a_304() {
     let rig = rig(test_limits());

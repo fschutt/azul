@@ -62,14 +62,20 @@ fn a_preview_copies_the_live_folder_and_the_copy_is_thrown_away() {
 }
 
 #[test]
-fn a_preview_with_empty_gets_an_empty_folder_and_with_ro_the_live_one() {
+fn a_preview_with_empty_or_ro_gets_a_folder_of_its_own_and_never_the_live_one() {
     let scratch = Scratch::new("mounts3");
     let live = prepare(&home(&scratch), &plan(&scratch, Mode::Live, PreviewMode::Copy), false, 1000).unwrap();
     fs::write(live[1].host.join("a"), b"x").unwrap();
     let empty = prepare(&home(&scratch), &plan(&scratch, Mode::Preview, PreviewMode::Empty), true, 1000).unwrap();
     assert!(empty[1].host.is_dir() && fs::read_dir(&empty[1].host).unwrap().next().is_none());
     let read_only = prepare(&home(&scratch), &plan(&scratch, Mode::Preview, PreviewMode::ReadOnly), true, 1000).unwrap();
-    assert_eq!(read_only[1].host, live[1].host);
+    assert!(read_only[1].host.is_dir() && read_only[1].host != live[1].host && fs::read_dir(&read_only[1].host).unwrap().next().is_none());
+    let behind = |paths: &[MountPath]| paths[1].persist.as_ref().unwrap().behind.clone();
+    assert_eq!((behind(&read_only), behind(&empty), behind(&live)), (Some(live[1].host.clone()), None, None), "the static routes read the live folder, and no app is given it");
+    fs::write(read_only[1].host.join("b"), b"from the preview").unwrap();
+    drop_preview(&home(&scratch), "blog.test", 2);
+    assert_eq!(fs::read(live[1].host.join("a")).unwrap(), b"x");
+    assert!(!live[1].host.join("b").exists());
 }
 
 #[test]
