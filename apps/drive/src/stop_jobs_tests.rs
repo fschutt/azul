@@ -312,3 +312,42 @@ fn x_delta_struct4_4_stops_sends_every_conditional_write_down_with_its_condition
         "nothing reached the drive below"
     );
 }
+
+/// A transfer cancelled while it was planned left its notice "Copying a.txt to docs…" standing:
+/// its action never heard of the end.
+#[test]
+fn a_transfer_stopped_before_it_ran_ends_its_actions_notice() {
+    let tmp = TempDir::new("stopped-notice");
+    let mut s = crate::scene::DriveScene {
+        sandbox: Some(tmp.path().join("sandbox").to_string_lossy().into_owned()),
+        ..crate::scene::DriveScene::default()
+    }
+    .into_state()
+    .expect("an empty scene makes a state");
+    let action = s.actions.begin();
+    let items = [crate::fileops::SourceItem {
+        key: String::from("a.txt"),
+        is_folder: false,
+        size: None,
+    }];
+    let notice = s.actions.queued(action, TransferKind::Copy, &items, "docs");
+    s.toasts.report(action, notice);
+    let id = s.queue.push(azul_appkit::l10n::Text::plain("copy"));
+    let mut transfer = job("home", "home");
+    transfer.action = action;
+    s.transfers.insert(id, transfer);
+    s.queue.start(id, 1);
+    s.queue.cancel(id);
+
+    crate::actions::transfer_stopped(&mut s, id);
+    assert!(s.queue.is_idle());
+    assert!(s.transfers.is_empty());
+    assert!(!s.actions.is_open(action));
+    let said: Vec<&str> = s
+        .toasts
+        .list
+        .iter()
+        .flat_map(|n| n.message.text.keys())
+        .collect();
+    assert_eq!(said, ["azdrive-transfer-cancelled"]);
+}

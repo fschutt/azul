@@ -148,3 +148,62 @@ fn the_dialogs_that_show_a_secret_only_once_must_be_seen() {
     assert!(!message("Done").must_be_seen());
     assert!(!Popup::Transfers { auto: true }.must_be_seen());
 }
+
+fn conflict(id: u64) -> Popup {
+    Popup::Conflict {
+        id,
+        apply_all: false,
+    }
+}
+
+fn asks_about(slot: &PopupSlot) -> Option<u64> {
+    match slot.as_ref() {
+        Some(Popup::Conflict { id, .. }) => Some(*id),
+        _ => None,
+    }
+}
+
+/// A transfer's plan is back while the user fills in a form: the question waits for the form
+/// instead of taking its place (what was typed there was lost).
+#[test]
+fn a_conflict_waits_for_the_dialog_that_shows_and_comes_after_it() {
+    let mut slot = PopupSlot::default();
+    slot.open(message("A form"));
+    slot.open_when_free(conflict(7));
+    assert_eq!(title_of(&slot), Some("A form"));
+    slot.user_closed();
+    assert!(slot.show_waiting());
+    assert_eq!(asks_about(&slot), Some(7));
+}
+
+/// Another dialog opened over the question brings it back when it closes: without an answer its
+/// transfer ran for ever and the ones behind it never started.
+#[test]
+fn a_conflict_replaced_by_another_dialog_comes_back() {
+    let mut slot = PopupSlot::default();
+    slot.open(conflict(7));
+    slot.open(message("Restored"));
+    assert_eq!(title_of(&slot), Some("Restored"));
+    slot.close();
+    assert!(slot.show_waiting());
+    assert_eq!(asks_about(&slot), Some(7));
+    // The next question of the same transfer takes the place of the one before it.
+    slot.open(conflict(7));
+    slot.close();
+    assert!(!slot.show_waiting());
+}
+
+#[test]
+fn a_cancelled_transfers_question_goes_whether_it_shows_or_waits() {
+    let mut slot = PopupSlot::default();
+    slot.open(message("A form"));
+    slot.open_when_free(conflict(7));
+    assert!(!slot.drop_conflict(8), "another transfer's");
+    assert!(slot.drop_conflict(7));
+    assert_eq!(title_of(&slot), Some("A form"), "the dialog showing stays");
+    slot.user_closed();
+    assert!(!slot.show_waiting());
+    slot.open(conflict(9));
+    assert!(slot.drop_conflict(9));
+    assert!(slot.is_none());
+}

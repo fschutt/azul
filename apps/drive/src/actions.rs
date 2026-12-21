@@ -2173,8 +2173,7 @@ pub(crate) fn transfer_planned(
 ) {
     if is_cancelled(s, id) {
         // Told to stop while it was planned: no thread runs for it any more.
-        s.transfers.remove(&id);
-        s.queue.stopped(id);
+        transfer_stopped(s, id);
         pump_queue(info, app, s);
         return;
     }
@@ -2218,7 +2217,8 @@ pub(crate) fn transfer_planned(
     } else if conflicts > 0 {
         println!("AZDRIVE_TRANSFER {id} conflict {conflicts}");
         s.popups_opened += 1;
-        s.popup.open(Popup::Conflict {
+        // Never in place of the dialog the user is in (a form, a question): after it.
+        s.popup.open_when_free(Popup::Conflict {
             id,
             apply_all: false,
         });
@@ -2281,8 +2281,7 @@ pub(crate) fn cancel_transfer(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
     if let Some(job) = s.transfers.get(&id) {
         job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    let asking =
-        matches!(s.popup.as_ref(), Some(Popup::Conflict { id: asked, .. }) if *asked == id);
+    let asking = s.popup.drop_conflict(id);
     let waiting = s
         .queue
         .jobs()
@@ -2292,16 +2291,21 @@ pub(crate) fn cancel_transfer(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
     if asking || waiting {
         // No thread runs for it (it waits, or waits for the answer of a conflict): it is
         // cancelled now.
-        s.queue.stopped(id);
-        if asking {
-            s.popup.close();
-        }
-        let job = s.transfers.remove(&id);
-        println!("AZDRIVE_TRANSFER {id} cancelled 0");
-        if let Some(job) = job {
-            action_ended(s, job.action, transfer_actions::Ended::Cancelled);
-        }
+        transfer_stopped(s, id);
         pump_queue(info, app, s);
+        // A close that waited for it alone goes on: no job's answer comes to do it.
+        crate::closing::after_job(info, s);
+    }
+}
+
+/// Transfer `id` is cancelled and no thread runs for it (any more): it leaves the queue, and its
+/// action's notice says so instead of "Copying …".
+pub(crate) fn transfer_stopped(s: &mut DriveState, id: u64) {
+    s.queue.stopped(id);
+    let job = s.transfers.remove(&id);
+    println!("AZDRIVE_TRANSFER {id} cancelled 0");
+    if let Some(job) = job {
+        action_ended(s, job.action, transfer_actions::Ended::Cancelled);
     }
 }
 
