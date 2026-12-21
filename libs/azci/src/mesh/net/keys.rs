@@ -191,20 +191,20 @@ pub fn load_owner(home: &Home) -> Result<Option<Owner>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    match custody::load(home, &path, &owner_name_in(home)?)? {
+    match custody::load(home, &path, &owner_name_in(home))? {
         Some(text) => Owner::parse(text.expose()).map(Some),
         None => Ok(None),
     }
 }
 
 /// The name of an owner key in the keyring, from its text: it is in the entry of the machine that holds it.
-fn owner_name_in(home: &Home) -> Result<impl Fn(&str) -> Result<KeyName, String>, String> {
-    let machine = own_id(home)?;
-    Ok(move |text: &str| {
+fn owner_name_in(home: &Home) -> impl Fn(&str) -> Result<KeyName, String> {
+    // a machine whose own key is not there or not readable holds the owner key in an entry of that name
+    let machine = own_id(home).ok().flatten();
+    move |text: &str| {
         let id = Owner::parse(text)?.verify.bundle_id().to_hex();
-        // a machine without a key of its own holds the owner key in an entry of that name
         Ok(custody::name(machine.as_deref().unwrap_or(&id), &format!("owner-{id}"), id.clone()))
-    })
+    }
 }
 
 /// Makes the owner key of a new mesh and keeps it beside the key of this machine.
@@ -212,7 +212,7 @@ pub fn create_owner(home: &Home) -> Result<Owner, String> {
     home.ensure()?;
     let owner = Owner::generate()?;
     let path = home.owner_key_file();
-    if custody::create(home, &path, &SecretText::new(owner.to_text()), &owner_name_in(home)?)? {
+    if custody::create(home, &path, &SecretText::new(owner.to_text()), &owner_name_in(home))? {
         Ok(owner)
     } else {
         Err(format!("{} exists; an owner key is never overwritten", path.display()))
