@@ -28,6 +28,8 @@ OUT="$(cd "$2" && pwd)"
 WORK="${WORK:-$HOME/warm/azproxy-release}"
 JOBS="${JOBS:-4}"
 mkdir -p "$WORK/deb"
+# a script over ssh has no login shell: the tools of rustup are named here
+[ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
 for tool in cargo rustup git clang curl dpkg-deb sha256sum; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
 [ "$FREE" -ge 6000 ] || die "$FREE MiB are free; the build needs 6000"
