@@ -297,7 +297,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn is_tls(&self) -> bool {
+    pub(crate) fn is_tls(&self) -> bool {
         matches!(self, Mode::Tls { .. })
     }
 }
