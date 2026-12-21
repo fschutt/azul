@@ -18,7 +18,7 @@ publish = false
 default = ["install"]
 # `install` and `connect`: the commands that reach a server over ssh (the SSH layer of AzWorkspace). The program
 # that runs ON the server (`--no-default-features`) has `serve`, `sync`, `status`, `keygen`, `print-unit`, `probe`.
-install = ["dep:azlin-workspace-core", "dep:azlin-tls", "dep:webpki-roots"]
+install = ["dep:azlin-workspace-core"]
 # `real-bench`: the measurements of the SQL gate run as tests (in release mode); off, they are ignored.
 real-bench = []
 # The owner's keys in the system keyring (`keychain.rs`), through the gate of azlin-storage-azul. It links libazul, so the
@@ -69,10 +69,10 @@ azlin-workspace-core = { path = "../workspace-core", optional = true }
 # provider of the tree, has classical groups only: ring is not part of this program. Only tls.rs names these two crates.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
-# The look at the certificate that a visitor is shown (`certlook.rs`, the owner's side only): the client policy of the tree and
-# the Mozilla roots, both in Cargo.lock already.
-azlin-tls = { path = "../tls", optional = true }
-webpki-roots = { version = "1.0", optional = true }
+# The look at the certificate that a visitor is shown (`certlook.rs`: the owner's side, and `probe --tls` on the server): the client
+# policy of the tree and the Mozilla roots, both in the program already (its calls over https).
+azlin-tls = { path = "../tls" }
+webpki-roots = "1.0"
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 

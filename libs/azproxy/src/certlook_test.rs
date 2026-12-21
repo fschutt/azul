@@ -117,3 +117,23 @@ fn a_server_on_the_net() {
     let (host, address) = asked.split_once(' ').expect("HOST ADDRESS:PORT");
     println!("{:?}", shown(host, address.parse().expect("an address"), browser_roots(), WAIT));
 }
+
+/// Finding 16 of the review of 22 December: the wait was the one of a read, so a server that sent a byte now and then held the look.
+#[test]
+fn a_server_that_drips_does_not_hold_the_look() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _ = socket.write_all(&[0x16, 0x03, 0x03, 0x40, 0x00]);
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(100));
+            if socket.write_all(&[2]).is_err() {
+                break;
+            }
+        }
+    });
+    let start = Instant::now();
+    assert_eq!(shown(HOST, address, browser_roots(), Duration::from_millis(500)).unwrap(), None);
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}

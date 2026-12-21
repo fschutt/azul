@@ -338,16 +338,20 @@ pub fn program(source: &ServerSource, release: &Release, part: Part, triple: &st
     keep(source, file, &format!("{}-{triple}", part.bin()))
 }
 
-/// The program for a server of `triple`: the kept one when the manifest names its SHA-256, else fetched and kept.
+/// The program for a server of `triple`: the kept one when the manifest names its SHA-256, else fetched and kept. The manifest passes
+/// the checks of [`newest`]: an install takes no release that an update refuses.
 ///
 /// # Errors
 ///
-/// (2) no release key in this build, a triple that has no server program, no program for it in the manifest; (75) the source
-/// cannot be reached; (78) a manifest or a program that fails a check (nothing is kept then); (74) the disk.
+/// (2) no release key in this build, a triple that has no server program, no program for it in the manifest, a release that needs a
+/// newer program here (`needs-newer`); (75) the source cannot be reached; (78) a manifest or a program that fails a check, or a
+/// manifest that is older than one that was seen (nothing is kept then); (74) the disk.
 pub fn fetch(source: &ServerSource, triple: &str) -> Result<PathBuf, Failure> {
-    let platform = platform_of(triple).ok_or_else(|| refused("no-server-build", format!("there is no program of azproxy for a server of {triple}")))?;
-    let file = listed(&signed_manifest(source)?, platform, source.now)?;
-    keep(source, &file, &format!("azproxy-{triple}"))
+    let release = newest(source)?;
+    if release.needs_newer() {
+        return Err(refused("needs-newer", format!("the release {} needs a newer azproxy on this computer: update this program first", release.version)));
+    }
+    program(source, &release, Part::Proxy, triple)
 }
 
 /// The file `file` of the source, kept under `name` in the folder of the programs.

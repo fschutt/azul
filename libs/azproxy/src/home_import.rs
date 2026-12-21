@@ -1,10 +1,10 @@
 //! Taking over the folder of another azproxy home (`azproxy install` run with another `AZPROXY_HOME`, or on another computer):
 //! the proxies, the networks, the places, the ids of the sites, the counters of the records, the signed server lists and the
-//! confirmed host keys come into this home; the owner key and the control key go into the keyring. The folder it is read from
-//! stays as it is.
+//! confirmed host keys of these servers come into this home; the owner key and the control key go into the keyring. The folder it is
+//! read from stays as it is.
 //!
-//! Everything is looked at before anything is written: a proxy or a network that this home has under the same name and with
-//! other contents, or a key that is not the one of the keyring, refuses the whole import.
+//! Everything is read and compared before anything is written (`plan`): a proxy or a network that this home has under the same name
+//! and with other contents, a key that is not the one of the keyring, or a damaged file refuses the whole import.
 
 use std::{
     fs,
@@ -16,6 +16,10 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::network::Network;
+use azworkspace_core::{
+    ssh::{known_host_name, pin, pinned_fingerprints, HostKey},
+    ssh_keys::fingerprint_of_line,
+};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -23,7 +27,6 @@ use crate::{
     home::{valid_name, Home, ProxyRecord},
     keychain::Keychain,
     proxylist::saved,
-    strict::MAX_BYTES,
 };
 
 /// The most files of one folder that are read.
@@ -64,18 +67,64 @@ fn taken(what: &str, name: &str) -> Failure {
     Failure::new(exit::REFUSED, "name-taken", format!("this computer has another {what} {name:?} already: nothing was imported"))
 }
 
-fn text_of(file: &Path) -> Result<Zeroizing<String>, Failure> {
-    let bytes = perm::read_capped(file, MAX_BYTES as u64)?;
-    String::from_utf8(bytes).map(Zeroizing::new).map_err(|_| Failure::config("not-text", format!("{} is not text", file.display())))
+/// The text of a key file: a file of its own, which nobody else can read.
+fn key_text(file: &Path) -> Result<Zeroizing<String>, Failure> {
+    // a link leaves the key where it is: nobody could say later that it was deleted
+    if !fs::symlink_metadata(file).is_ok_and(|kind| kind.is_file()) {
+        return Err(Failure::config("key-file-link", format!("{} is a link: take the key file itself", file.display())));
+    }
+    crate::keychain::read_text(file)
 }
 
-/// Brings the home in `folder` into `to`, and its keys into the keyring `keychain`.
-///
-/// # Errors
-///
-/// (2) a folder that is no azproxy home, a name that is another proxy or network here; (78) a file that is damaged, or a key
-/// that is not the one the keyring holds; the keyring (1, 77), the disk (74). Nothing is written before all of it was read.
-pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported, Failure> {
+/// A file of this home that the import writes, with its text.
+struct Write {
+    /// The folder in the home.
+    folder: &'static str,
+    name: String,
+    bytes: Vec<u8>,
+}
+
+/// All that an import does, read and checked, before the first byte is written.
+struct Planned {
+    done: Imported,
+    owner: Option<Zeroizing<String>>,
+    control: Option<Zeroizing<String>>,
+    files: Vec<Write>,
+    /// The counters of the records: the file name with the higher numbers of both homes.
+    counters: Vec<(String, Seen)>,
+    /// The confirmed host keys of the servers that come over and have none here.
+    hosts: Vec<HostKey>,
+}
+
+/// The host keys that `from` confirmed for the servers of `records` and `to` has none for: one line for each key, with the name of that
+/// one server. Any other line stays where it is, so that no pattern, no second name and no certificate authority comes over.
+fn host_keys(from: &Home, to: &Home, records: &[ProxyRecord]) -> Vec<HostKey> {
+    let text = perm::read_capped(&from.known_hosts(), FILE_MAX).map(|bytes| String::from_utf8_lossy(&bytes).to_string()).unwrap_or_default();
+    let mut keys: Vec<HostKey> = Vec::new();
+    for record in records {
+        let Some((_, host)) = record.login.split_once('@') else { continue };
+        if !pinned_fingerprints(&to.known_hosts(), host, record.ssh_port).is_empty() {
+            continue;
+        }
+        let name = known_host_name(host, record.ssh_port);
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let (Some(hosts), Some(algorithm), Some(blob)) = (words.next(), words.next(), words.next()) else { continue };
+            if hosts != name {
+                continue;
+            }
+            let line = format!("{name} {algorithm} {blob}");
+            let Ok(fingerprint) = fingerprint_of_line(&line) else { continue };
+            if !keys.iter().any(|key| key.line == line) {
+                keys.push(HostKey { line, algorithm: algorithm.to_string(), fingerprint });
+            }
+        }
+    }
+    keys
+}
+
+/// Reads the home in `folder` completely and compares it with `to` and the keyring. Nothing is written.
+fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failure> {
     let dir = crate::fleet::home_in(folder).ok_or_else(|| Failure::new(exit::REFUSED, "no-home", format!("{} is not a folder of azproxy: it has no folder proxies", folder.display())))?;
     if dir.canonicalize().ok().is_some_and(|dir| to.dir().canonicalize().ok() == Some(dir)) {
         return Err(Failure::new(exit::REFUSED, "same-home", "this is the folder that is in use already"));
@@ -100,43 +149,33 @@ pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported,
         }
         done.networks.push(network);
     }
-    // the keys first: with another owner key in the keyring nothing else is of use
-    for (file, control) in [(from.owner_key_file(), false), (from.control_key_file(), true)] {
-        if file.is_file() {
-            let text = text_of(&file)?;
-            if control {
-                keychain.import_control_key(&text)?;
-            } else {
-                keychain.import_owner_key(&text)?;
-            }
-            done.key_files.push(file);
-        }
+    // both keys are compared before one of them is kept
+    let (mut owner, mut control) = (None, None);
+    if fs::symlink_metadata(from.owner_key_file()).is_ok() {
+        let text = key_text(&from.owner_key_file())?;
+        owner = keychain.new_owner_key(&text)?.map(|_| text);
+        done.key_files.push(from.owner_key_file());
     }
-    perm::make_private_dir(to.dir())?;
-    for record in &done.proxies {
-        to.save_record(record)?;
+    if fs::symlink_metadata(from.control_key_file()).is_ok() {
+        let text = key_text(&from.control_key_file())?;
+        control = keychain.is_new_control_key(&text)?.then_some(text);
+        done.key_files.push(from.control_key_file());
     }
-    for network in &done.networks {
-        to.save_network(network)?;
-    }
-    let _lock = to.lock()?;
+    let mut found = Vec::new();
     for sub in PLAIN {
         for (name, file) in files(&dir.join(sub)) {
             // a page as a file can be large, and is made again by the next deploy
-            if name.ends_with(".sdt") || to.dir().join(sub).join(&name).exists() {
-                continue;
+            if !name.ends_with(".sdt") && !to.dir().join(sub).join(&name).exists() {
+                found.push(Write { folder: sub, name, bytes: perm::read_capped(&file, FILE_MAX)? });
             }
-            perm::make_private_dir(&to.dir().join(sub))?;
-            perm::write_file(&to.dir().join(sub).join(&name), &perm::read_capped(&file, FILE_MAX)?, 0o600, true)?;
         }
     }
-    // a record with a number that a proxy has seen is refused by it: the higher counter of both homes counts
+    let mut counters = Vec::new();
     for (name, file) in files(&dir.join("issued")) {
-        let target = to.dir().join("issued").join(&name);
-        let (theirs, mut mine) = (Seen::load_file(&file)?, Seen::load_file(&target)?);
+        // a record with a number that a proxy has seen is refused by it: the higher counter of both homes counts
+        let (theirs, mut mine) = (Seen::load_file(&file)?, Seen::load_file(&to.dir().join("issued").join(&name))?);
         mine.raise(&theirs);
-        perm::make_private_dir(&to.dir().join("issued"))?;
-        mine.save_file(&target)?;
+        counters.push((name, mine));
     }
     for network in &done.networks {
         let newer = match (saved(&from, &network.name)?, saved(to, &network.name)?) {
@@ -145,46 +184,69 @@ pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported,
         };
         if newer {
             let name = format!("{}.txt", network.name);
-            perm::make_private_dir(&to.dir().join("lists"))?;
-            perm::write_file(&to.dir().join("lists").join(&name), &perm::read_capped(&dir.join("lists").join(&name), FILE_MAX)?, 0o600, true)?;
+            let bytes = perm::read_capped(&dir.join("lists").join(&name), FILE_MAX)?;
+            found.push(Write { folder: "lists", name, bytes });
         }
     }
-    let known = fs::read_to_string(to.known_hosts()).unwrap_or_default();
-    if let Ok(theirs) = perm::read_capped(&from.known_hosts(), FILE_MAX) {
-        let mut text = known.clone();
-        for line in String::from_utf8_lossy(&theirs).lines().map(str::trim).filter(|line| !line.is_empty()) {
-            // a host that has a confirmed key here keeps it
-            let host = line.split_whitespace().next();
-            if !known.lines().any(|have| have.split_whitespace().next() == host) {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                text.push_str(line);
-                text.push('\n');
-            }
-        }
-        if text != known {
-            perm::write_file(&to.known_hosts(), text.as_bytes(), 0o600, true)?;
-        }
-    }
-    debug_assert!(done.proxies.iter().all(|record| valid_name(&record.name)));
-    Ok(done)
+    let hosts = host_keys(&from, to, &done.proxies);
+    Ok(Planned { done, owner, control, files: found, counters, hosts })
 }
 
-/// Deletes the key files that [`import`] put into the keyring. Each one is compared with the keyring once more: a file that is
-/// not in it stays.
+/// Brings the home in `folder` into `to`, and its keys into the keyring `keychain`.
 ///
 /// # Errors
 ///
-/// (78) a key that the keyring does not hold; the keyring, the disk (74).
+/// (2) a folder that is no azproxy home, a name that is another proxy or network here; (78) a file that is damaged, a key file that is
+/// a link or open to others, or a key that is not the one the keyring holds; the keyring (1, 77), the disk (74). All of it is read and
+/// compared before anything is written, the keys are kept first, and the same import again finishes one that was cut off.
+pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported, Failure> {
+    let plan = plan(folder, to, keychain)?;
+    if let Some(text) = &plan.owner {
+        keychain.import_owner_key(text)?;
+    }
+    if let Some(text) = &plan.control {
+        keychain.import_control_key(text)?;
+    }
+    perm::make_private_dir(to.dir())?;
+    for record in &plan.done.proxies {
+        to.save_record(record)?;
+    }
+    for network in &plan.done.networks {
+        to.save_network(network)?;
+    }
+    let _lock = to.lock()?;
+    for file in &plan.files {
+        let sub = to.dir().join(file.folder);
+        perm::make_private_dir(&sub)?;
+        perm::write_file(&sub.join(&file.name), &file.bytes, 0o600, true)?;
+    }
+    for (name, counters) in &plan.counters {
+        perm::make_private_dir(&to.dir().join("issued"))?;
+        counters.save_file(&to.dir().join("issued").join(name))?;
+    }
+    for key in &plan.hosts {
+        pin(&to.known_hosts(), key).map_err(|words| crate::remote::failure_of(&words))?;
+    }
+    debug_assert!(plan.done.proxies.iter().all(|record| valid_name(&record.name)));
+    Ok(plan.done)
+}
+
+/// Deletes the key files that [`import`] put into the keyring. Each one is compared with the keyring once more: a file that is
+/// not in it stays, and so does a link (the key would stay behind it).
+///
+/// # Errors
+///
+/// (78) a key that the keyring does not hold, a file that is a link; the keyring, the disk (74).
 pub fn delete_key_files(key_files: &[PathBuf], keychain: &Keychain) -> Result<(), Failure> {
-    for file in key_files.iter().filter(|file| file.is_file()) {
-        let text = text_of(file)?;
-        // the import of a key that is there already changes nothing, and says so when it is another one
-        match file.file_name().and_then(|name| name.to_str()) {
-            Some("owner.key") => keychain.import_owner_key(&text)?,
-            Some("control.key") => keychain.import_control_key(&text)?,
+    for file in key_files.iter().filter(|file| fs::symlink_metadata(file).is_ok()) {
+        let text = key_text(file)?;
+        let kept = match file.file_name().and_then(|name| name.to_str()) {
+            Some("owner.key") => keychain.new_owner_key(&text)?.is_none(),
+            Some("control.key") => !keychain.is_new_control_key(&text)?,
             _ => continue,
+        };
+        if !kept {
+            return Err(Failure::config("key-not-kept", format!("the keyring does not hold the key of {}: the file stays", file.display())));
         }
         fs::remove_file(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?;
     }

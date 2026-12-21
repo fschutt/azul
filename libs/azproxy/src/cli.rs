@@ -273,6 +273,11 @@ fn serve_file(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Wri
 fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     let port: u16 = parsed.value("port").and_then(|port| port.parse().ok()).filter(|port| *port != 0).ok_or_else(|| Failure::usage("probe: --port is needed, from 1 to 65535"))?;
     let wait = seconds_of(parsed, "probe", 5, commands::PROBE_WAIT_MAX)?;
+    if parsed.has("tls") {
+        let site = parsed.value("site").ok_or_else(|| Failure::usage("probe: --tls needs --site HOST"))?;
+        commands::probe_tls(parsed.value("host").unwrap_or("127.0.0.1"), port, site, wait, out)?;
+        return Ok(exit::OK);
+    }
     commands::probe_site(parsed.value("host").unwrap_or("127.0.0.1"), port, parsed.value("path").unwrap_or("/"), parsed.value("site"), wait, out)?;
     Ok(exit::OK)
 }

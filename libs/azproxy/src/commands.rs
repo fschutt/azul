@@ -98,6 +98,22 @@ pub fn probe_site(host: &str, port: u16, path: &str, site: Option<&str>, wait: u
     say(out, &format!("AZ-HTTP={code}"))
 }
 
+/// Shakes hands with the HTTPS listener on `host:port` for `site`, as a visitor does, and prints `AZ-TLS=trusted` (a certificate that
+/// browsers trust), `AZ-TLS=shown` (any other one) or `AZ-TLS=none`. Nothing is asked after the handshake.
+///
+/// # Errors
+///
+/// A usage failure (64) for a site that is no host name; a failure (75) when nothing answers there.
+pub fn probe_tls(host: &str, port: u16, site: &str, wait: u64, out: &mut dyn Write) -> Result<(), Failure> {
+    if !crate::store::valid_site_name(site) {
+        return Err(Failure::usage("probe: --site is a host name in lower case letters, digits, - and ."));
+    }
+    let nothing = |why: String| Failure::new(exit::TRY_LATER, "no-answer", format!("nothing answers on {host}:{port}: {why}"));
+    let address = (host, port).to_socket_addrs().map_err(|error| nothing(error.to_string()))?.next().ok_or_else(|| nothing("no address".to_string()))?;
+    let shown = crate::certlook::shown(site, address, crate::certlook::browser_roots(), Duration::from_secs(wait.clamp(1, PROBE_WAIT_MAX)))?;
+    say(out, &format!("AZ-TLS={}", shown.map_or("none", |shown| if shown.trusted { "trusted" } else { "shown" })))
+}
+
 /// The time since `then` in words.
 #[must_use]
 pub fn ago(now: u64, then: u64) -> String {

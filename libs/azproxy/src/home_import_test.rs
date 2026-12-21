@@ -3,7 +3,7 @@ use std::sync::Arc;
 use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
 
 use super::*;
-use crate::unit::Mode;
+use crate::{scripted::ed25519_line, unit::Mode};
 
 fn record(name: &str, public: u8) -> ProxyRecord {
     ProxyRecord { name: name.to_string(), login: "root@203.0.113.7".to_string(), ssh_port: 22, key: "/home/me/.ssh/key".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![public; 32], version: "azproxy 0.2.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System }
@@ -24,7 +24,7 @@ fn old_home(dir: &TempDir) -> Home {
     fs::create_dir_all(home.dir().join("builds")).unwrap();
     fs::write(home.dir().join("builds/wp.example.org.txt"), "x").unwrap();
     fs::write(home.dir().join("builds/wp.example.org.sdt"), "large").unwrap();
-    fs::write(home.known_hosts(), "203.0.113.7 ssh-ed25519 AAAA\n").unwrap();
+    fs::write(home.known_hosts(), format!("{}\n", ed25519_line("203.0.113.7", 22, 1))).unwrap();
     home
 }
 
@@ -42,7 +42,7 @@ fn a_home_comes_over_with_its_keys_and_stays_where_it_was() {
     assert_eq!(new.network("mesh").unwrap().members, ["vps1", "vps2"]);
     assert_eq!(Seen::load_file(&new.issued_file("ab")).unwrap().get("site wp.example.org"), 7);
     assert!(new.dir().join("builds/wp.example.org.txt").is_file() && !new.dir().join("builds/wp.example.org.sdt").exists());
-    assert!(fs::read_to_string(new.known_hosts()).unwrap().contains("203.0.113.7"));
+    assert_eq!(fs::read_to_string(new.known_hosts()).unwrap(), format!("{}\n", ed25519_line("203.0.113.7", 22, 1)));
     let held = new.clone().with_keychain(keychain.clone());
     assert_eq!(*held.owner_keys(false).unwrap().to_text(), *Home::new(old.dir()).owner_keys(false).unwrap().to_text());
     assert!(!new.owner_key_file().exists() && !new.control_key_file().exists(), "no key in a file of this home");
@@ -86,4 +86,74 @@ fn another_proxy_of_the_name_or_another_owner_key_refuses_before_anything_is_wri
     assert_eq!(import(old.dir(), &fresh, &keychain).unwrap_err().code, "owner-key-twice");
     assert!(fresh.record("vps1").is_err());
     assert_eq!(import(dir.path(), &fresh, &keychain).unwrap_err().code, "no-home");
+}
+
+/// Finding 12 of the review of 22 December: the window said "Nothing was imported", and the owner key of the folder signed the next page.
+#[test]
+fn a_refused_import_leaves_the_keyring_as_it_was() {
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    let new = Home::new(dir.path().join("new"));
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    // a computer that installed a server and packaged no page has a control key and no owner key
+    new.clone().with_keychain(keychain.clone()).control_keys(true).unwrap();
+    assert_eq!(import(old.dir(), &new, &keychain).unwrap_err().code, "control-key-twice");
+    assert!(!keychain.has_owner_key(&new).unwrap() && new.names().is_empty());
+}
+
+/// Finding 12: a damaged file in the middle left half an import.
+#[test]
+fn a_damaged_file_refuses_the_import_before_anything_is_written() {
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    fs::write(old.issued_file("cd"), "no counters\n").unwrap();
+    let new = Home::new(dir.path().join("new"));
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    import(old.dir(), &new, &keychain).unwrap_err();
+    assert!(!keychain.has_owner_key(&new).unwrap() && !new.dir().exists());
+}
+
+/// Finding 12: a stale or prepared `known_hosts` added keys for hosts that had a confirmed one, and for every host.
+#[test]
+fn only_the_host_keys_of_the_servers_that_come_over_come_over() {
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    let line = |name: &str, seed: u8| ed25519_line("h", 22, seed).replacen("h ", &format!("{name} "), 1);
+    let theirs = [line("203.0.113.7,x", 9), line("*", 8), format!("@cert-authority {}", line("*", 7)), line("198.51.100.1", 6), line("203.0.113.7", 5)];
+    fs::write(old.known_hosts(), theirs.join("\n") + "\n").unwrap();
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    let new = Home::new(dir.path().join("new"));
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(fs::read_to_string(new.known_hosts()).unwrap(), format!("{}\n", ed25519_line("203.0.113.7", 22, 5)));
+    // a server whose key was confirmed here keeps that one
+    let mine = Home::new(dir.path().join("mine"));
+    fs::create_dir_all(mine.dir()).unwrap();
+    fs::write(mine.known_hosts(), format!("{}\n", ed25519_line("203.0.113.7", 22, 1))).unwrap();
+    import(old.dir(), &mine, &keychain).unwrap();
+    assert_eq!(fs::read_to_string(mine.known_hosts()).unwrap(), format!("{}\n", ed25519_line("203.0.113.7", 22, 1)));
+}
+
+/// Finding 12: a key file that was a link was "deleted", and the key stayed where it was. One that others can read was taken.
+#[cfg(unix)]
+#[test]
+fn a_key_file_is_a_file_of_its_own_that_nobody_else_reads() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    let real = dir.path().join("elsewhere.key");
+    fs::rename(old.owner_key_file(), &real).unwrap();
+    symlink(&real, old.owner_key_file()).unwrap();
+    let new = Home::new(dir.path().join("new"));
+    assert_eq!(import(old.dir(), &new, &keychain).unwrap_err().code, "key-file-link");
+    assert_eq!(delete_key_files(&[old.owner_key_file()], &keychain).unwrap_err().code, "key-file-link");
+    fs::remove_file(old.owner_key_file()).unwrap();
+    fs::rename(&real, old.owner_key_file()).unwrap();
+    fs::set_permissions(old.owner_key_file(), fs::Permissions::from_mode(0o644)).unwrap();
+    import(old.dir(), &new, &keychain).unwrap_err();
+    assert!(!keychain.has_owner_key(&new).unwrap());
+    // and a key that the keyring does not hold is not deleted
+    fs::set_permissions(old.owner_key_file(), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(delete_key_files(&[old.owner_key_file()], &keychain).unwrap_err().code, "key-not-kept");
+    assert!(old.owner_key_file().is_file());
 }

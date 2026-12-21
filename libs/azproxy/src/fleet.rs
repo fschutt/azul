@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azrun::unit::Names;
+use azul_crypto::sig::VerifyKeys;
 use azworkspace_core::{
+    fleet::newer,
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{triple_for, values},
 };
@@ -17,20 +19,21 @@ use azworkspace_core::{
 use crate::{
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     install::default_name,
-    proxylist::{ProxyList, MAX_LISTS, MAX_PROXIES},
+    proxylist::{self, ProxyList, MAX_LISTS, MAX_PROXIES},
+    records::MAX_SIGNATURE_HEX,
     remote::{pick, pick_key, trust_host, Remote, SCRIPT_SECONDS},
     server_program::{Part, Release},
     unit::{Instance, Mode},
 };
 
 /// The most sites of one server that are read and asked.
-pub const SITES_MOST: usize = 64;
+pub const SITES_MOST: usize = 128;
 
 /// The most proxies that are looked for on one server.
 pub const FOUND_MOST: usize = 16;
 
-/// The longest line of a proxy list that a script hands back.
-const LIST_LINE_MAX: usize = 1024;
+/// The longest line of a proxy list that a script hands back: the signature.
+const LIST_LINE_MAX: usize = MAX_SIGNATURE_HEX + 8;
 
 /// A program on a server.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,6 +61,8 @@ pub struct Seen {
     pub lists: Vec<(String, u64)>,
     /// The sites of the proxy.
     pub sites: Vec<String>,
+    /// The serial of the release it was updated to; none before the first update that wrote it.
+    pub serial: Option<u128>,
 }
 
 /// How a program stands against the release.
@@ -67,6 +72,9 @@ pub enum Standing {
     Current,
     /// It is another one.
     Outdated,
+    /// It is another one, and the release is the older of the two: the server was updated to a higher serial, or its program says a
+    /// higher version. An update never goes backwards.
+    Newer,
     /// The program is not on the server.
     Absent,
     /// The release has no program for this server, or the server did not say what it runs.
@@ -89,8 +97,11 @@ impl Seen {
         let Some(running) = self.part(part) else { return Standing::Absent };
         match release.file(part, &self.triple) {
             Some(file) if running.sha256.len() == 64 => {
+                let here = running.version.rsplit(' ').next().unwrap_or_default();
                 if file.sha256 == running.sha256 {
                     Standing::Current
+                } else if self.serial.is_some_and(|serial| serial > release.serial) || (part == Part::Proxy && newer(here, &release.version)) {
+                    Standing::Newer
                 } else {
                     Standing::Outdated
                 }
@@ -161,6 +172,7 @@ az_program AZPROXY {binary} {service}
     break
   fi
 done
+echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
 $SUDO ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
 for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
   echo "LIST=${{F%.txt}} $($SUDO sed -n 's/^serial //p' "$ROOT/proxylist/$F" | head -n 1)"
@@ -192,7 +204,7 @@ pub fn parse_look(output: &Output) -> Seen {
     let triple = pick(output, "ARCH").and_then(|arch| triple_for(&arch).ok()).unwrap_or_default().to_string();
     let lists = values(&output.stdout, "LIST", 120).into_iter().take(MAX_LISTS).filter_map(|line| line.split_once(' ')).filter(|(name, _)| valid_name(name)).filter_map(|(name, serial)| Some((name.to_string(), serial.parse().ok()?))).collect();
     let sites = values(&output.stdout, "SITE", 260).into_iter().filter(|site| crate::store::valid_site_name(site)).take(SITES_MOST).map(str::to_string).collect();
-    Seen { triple, azproxy: running_in(output, "AZPROXY"), azrun: running_in(output, "AZRUN"), azci: running_in(output, "AZCI"), lists, sites }
+    Seen { triple, azproxy: running_in(output, "AZPROXY"), azrun: running_in(output, "AZRUN"), azci: running_in(output, "AZCI"), lists, sites, serial: pick(output, "SERIAL").filter(|text| text.len() <= 20).and_then(|text| text.parse().ok()) }
 }
 
 /// The login of the proxy `record`, with its host key checked against the one that was confirmed. Nothing is confirmed here.
@@ -308,7 +320,8 @@ pub enum Owner {
 pub struct Adopted {
     pub record: ProxyRecord,
     pub owner: Owner,
-    /// The server lists the proxy holds: the networks it is in, with the other servers of each.
+    /// The server lists the proxy holds that the control key of this computer signed: the networks it is in, with the other servers of
+    /// each. A list of any other signature is a claim of the server about itself and is left out.
     pub networks: Vec<ProxyList>,
 }
 
@@ -321,25 +334,29 @@ pub fn adopt_script(instance: &Instance) -> String {
 BIN={binary}
 CONF={config}
 if ! $SUDO test -x "$BIN" || ! $SUDO test -f "$CONF" || ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
+# keygen makes a key where there is none, and nothing is made here
+if ! $SUDO test -f "$ROOT/bridge.key"; then echo 'AZ-ERROR=no-key' >&2; exit 45; fi
 echo "VERSION=$("$BIN" version | head -n 1)"
 for K in bind port https-bind redirect-port; do echo "$K=$($SUDO sed -n "s/^$K //p" "$CONF" | head -n 1)"; done
 $AS "$BIN" keygen --root "$ROOT" | grep '^BRIDGE_PUBLIC='
 $SUDO cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
 echo
 for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
-  $SUDO sed -n '/^sig /q;s/^/LISTED=/p' "$ROOT/proxylist/$F" | head -n {lines}
+  $SUDO sed 's/^/LISTED=/' "$ROOT/proxylist/$F" | head -n {lines}
 done
 "#,
         privilege = instance.privilege(),
         root = instance.root_word(),
         binary = instance.binary(),
         config = instance.config_path(),
-        lines = MAX_PROXIES + 4,
+        lines = MAX_PROXIES + 5,
     )
 }
 
-/// The lists in the answer of [`adopt_script`]; one that is no list is left out.
-fn lists_in(output: &Output) -> Vec<ProxyList> {
+/// The lists in the answer of [`adopt_script`] that `owner` signed. A list says who is in a network and gets its pages, its records in
+/// DNS and its token: the word of a server about itself is worth nothing. One that is no list is left out.
+fn lists_in(output: &Output, owner: Option<&VerifyKeys>, now: u64) -> Vec<ProxyList> {
+    let Some(owner) = owner else { return Vec::new() };
     let mut texts: Vec<String> = Vec::new();
     for line in values(&output.stdout, "LISTED", LIST_LINE_MAX) {
         if line == crate::proxylist::LIST_HEADER {
@@ -350,27 +367,38 @@ fn lists_in(output: &Output) -> Vec<ProxyList> {
             text.push('\n');
         }
     }
-    texts.iter().take(MAX_LISTS).filter_map(|text| ProxyList::parse_body(text).ok()).collect()
+    texts.iter().take(MAX_LISTS).filter_map(|text| proxylist::open(owner, text, now).ok()).collect()
 }
 
 /// Makes the record of a proxy that is on a server already: it is not installed again, and nothing on the server changes. The
-/// proxy is called as the lists it holds call it, else `name`, else as an install would call it.
+/// proxy is called as the lists that this computer signed call it, else `name`, else as an install would call it.
 ///
 /// # Errors
 ///
 /// A connection that does not work, a server without that proxy (1, `not-installed`), a name another proxy has here (2,
-/// `name-taken`), the disk (74).
+/// `name-taken`), a proxy that this computer reaches at another address already (2, `other-address`: a server only says which key it
+/// has, so its word moves no record), the disk (74).
 pub fn adopt(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &Instance, name: Option<&str>) -> Result<Adopted, Failure> {
+    adopt_at(ssh, home, address, instance, name, crate::clock::now())
+}
+
+/// [`adopt`] with the time handed in.
+fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &Instance, name: Option<&str>, now: u64) -> Result<Adopted, Failure> {
     let remote = address.remote(ssh, home)?;
     let output = remote.run_ok(&adopt_script(instance), SCRIPT_SECONDS, "reading the proxy")?;
     let bridge_public = pick_key(&output, "BRIDGE_PUBLIC").and_then(|text| azlin_sdt::keys::public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the public key of the proxy"))?;
-    let networks = lists_in(&output);
+    let mine = home.control_keys(false).ok().map(|held| held.keys.verify_keys());
+    let networks = lists_in(&output, mine.as_ref(), now);
     let id = crate::records::fingerprint(&bridge_public);
     let listed = networks.iter().find_map(|list| list.member(&id)).map(|member| member.name.clone());
     let host = split_login(&address.login)?.1;
     let name = listed.or_else(|| name.map(str::to_string)).unwrap_or_else(|| default_name(host, instance));
     if !valid_name(&name) {
         return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})")));
+    }
+    let same_proxy = home.names().iter().filter_map(|name| home.record(name).ok()).find(|record| record.bridge_public == bridge_public);
+    if let Some(there) = same_proxy.filter(|there| (there.login.as_str(), there.ssh_port) != (address.login.as_str(), address.ssh_port)) {
+        return Err(Failure::new(exit::REFUSED, "other-address", format!("{} says that it is the proxy {}, which this computer reaches at {}: remove that one first if the server moved", address.login, there.name, there.login)));
     }
     let known = home.record(&name).ok();
     if known.as_ref().is_some_and(|known| known.bridge_public != bridge_public) {
@@ -396,7 +424,7 @@ pub fn adopt(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &
     };
     home.save_record(&record)?;
     let trusted = values(&output.stdout, "OWNER", 32 * 1024).into_iter().next().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
-    let mine = home.control_keys(false).ok().map(|held| crate::records::public_text(&held.keys.verify_keys()));
+    let mine = mine.map(|keys| crate::records::public_text(&keys));
     let same = |left: &str, right: &str| left.split_whitespace().eq(right.split_whitespace());
     let owner = match (trusted, mine) {
         (None, _) => Owner::Nobody,
