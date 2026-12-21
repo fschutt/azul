@@ -129,6 +129,8 @@ pub struct PageRule {
     pub on_write: Option<bool>,
     pub runs: Option<Runs>,
     pub pick: Option<Pick>,
+    /// The names of the query that make a page of their own (`/shop?page=2`). A query with another name is no page that is kept.
+    pub query: Vec<String>,
 }
 
 /// Who may call a function or open a target. A list of these: one that holds is enough.
@@ -465,13 +467,14 @@ pub(crate) static WEB_KEYS: [(&str, &str); 10] = [
     ("line", "line = { mail = { to = [\"self\"] } }"),
 ];
 static PHP_KEYS: [(&str, &str); 1] = [("runs", "runs = \"browser\"")];
-static PAGE_KEYS: [(&str, &str); 6] = [
+static PAGE_KEYS: [(&str, &str); 7] = [
     ("match", "match = \"/blog/*\""),
     ("render", "render = \"1h\""),
     ("on_write", "on_write = true"),
     ("runs", "runs = \"server\""),
     ("paths", "paths = [\"/blog/first\"]"),
     ("from", "from = \"sitemap\""),
+    ("query", "query = [\"page\"]"),
 ];
 static FUNCTION_KEYS: [(&str, &str); 8] = [
     ("name", "name = \"checkout.begin\""),
@@ -799,7 +802,19 @@ fn parse_page(rd: &Rd<'_>) -> Result<PageRule> {
     if render == Some(Render::Never) && on_write == Some(true) {
         return Err(rd.fail("sdt-toml-value", "on_write", "on_write makes a kept page again, and render = \"never\" keeps none: remove one of the two"));
     }
-    Ok(PageRule { pattern: text.to_string(), render, on_write, runs, pick })
+    let query = rd.strs_opt("query", 16, 64)?.unwrap_or_default();
+    for (at, name) in query.iter().enumerate() {
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'[' | b']')) {
+            return Err(rd.fail("sdt-toml-value", "query", format!("{name:?} in query is the name of a part of the query: letters, digits, _, -, . and [] (example: query = [\"page\"])")));
+        }
+        if query[..at].contains(name) {
+            return Err(rd.fail("sdt-toml-value", "query", format!("{name} is written twice in query")));
+        }
+    }
+    if !query.is_empty() && render == Some(Render::Never) {
+        return Err(rd.fail("sdt-toml-value", "query", "query says which addresses are pages of their own, and render = \"never\" keeps none: remove one of the two"));
+    }
+    Ok(PageRule { pattern: text.to_string(), render, on_write, runs, pick, query })
 }
 
 /// `input` and `output`: the fields in the order they are written.

@@ -119,7 +119,7 @@ The keys of `azproxy.json`. A key that is not known is refused, with the line, t
 - `min_azproxy`: the oldest azproxy that may serve the site. `azproxy package` raises it when the file uses a newer key.
 - `site`: `name`, `hosts` (lower case), `kind` (`static`, `php`, `wasix` or `app`), `php` with `runs` (`browser` or `server`), `title`, `icon`, `languages`.
 - `package`: `root` (the folder inside this one that holds the site, `.` by default), `exclude` (patterns left out), `allow` (paths that look like a secret and stay in).
-- `pages`: `match`, `render` (a time from `1s`, `deploy` or `never`), `on_write`, `runs`, and for a pattern the pages that a deploy renders: `paths` (a list) or `from` (`sitemap` or `links`).
+- `pages`: `match`, `render` (a time from `1s`, `deploy` or `never`), `on_write`, `runs`, `query` (the names of the query that make a page of their own), and for a pattern the pages that a deploy renders: `paths` (a list) or `from` (`sitemap` or `links`).
 - `prerender` (`auto`, `listed` or `off`) and `prerender_max` (200): which pages a deploy renders before it goes live.
 - `server_functions`: PHP that a page in the browser calls and that runs on the server: `name`, `code`, `who`, `input`, `bind`, `output`, `reach`, `limits`.
 - `line`: what a page in the browser may open through the server: `tcp`, `udp` and `mail`. Everything else is closed.

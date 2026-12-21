@@ -101,13 +101,14 @@ static PACKAGE: [Key; 6] = [
     key("busy_banner", "false leaves out the bar that shows while the database is busy.", Shape::Flag(false)),
 ];
 
-static PAGE: [Key; 6] = [
+static PAGE: [Key; 7] = [
     key("match", "A page (/imprint), everything below a path (/blog/*) or a path with names (/shop/:item). The pattern with the most literal parts shows an address, on a tie the first one.", Shape::Text("/blog/*")).needed(),
     key("render", "How long a rendered page is good: a time from 1s, deploy (made once for each version) or never (not kept). The pages of an app are always deploy.", Shape::TimeOr(&["deploy", "never"], "1h")),
     key("on_write", "true makes the page again when an approved statement writes to a table that it reads.", Shape::Flag(true)),
     key("runs", "Where the PHP of these pages runs, above site.php.runs. With server and no render the pages are not kept.", Shape::Word(&["browser", "server"])),
     key("paths", "The pages of this pattern that a deploy renders.", Shape::Texts("/blog/first")),
     key("from", "Where the pages of this pattern are found that a deploy renders: sitemap (/sitemap.xml) or links (what the front page links to).", Shape::Word(&["sitemap", "links"])),
+    key("query", "The names of the query that make a page of their own, such as page in /blog?page=2.", Shape::Texts("page")),
 ];
 
 static FUNCTION_LIMITS: [Key; 5] = [

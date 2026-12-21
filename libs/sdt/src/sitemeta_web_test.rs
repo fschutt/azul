@@ -37,7 +37,7 @@ fn the_example_of_the_contract_is_read_in_full() {
     assert_eq!(web.php, Some(Php { runs: Runs::Browser }));
     assert_eq!((web.prerender, web.prerender_max, web.app), (Prerender::Auto, 200, false));
     assert_eq!(web.pages.len(), 5);
-    assert_eq!(web.pages[1], PageRule { pattern: "/blog/*".to_string(), render: Some(Render::Every(3600)), on_write: Some(true), runs: None, pick: None });
+    assert_eq!(web.pages[1], PageRule { pattern: "/blog/*".to_string(), render: Some(Render::Every(3600)), on_write: Some(true), runs: None, pick: None, query: Vec::new() });
     let function = web.function("checkout.begin").unwrap();
     assert_eq!(function.code, Code::Method { class: "Shop\\Checkout".to_string(), method: "begin".to_string() });
     assert_eq!(function.who, [Who::User]);
@@ -145,6 +145,10 @@ fn a_wrong_page_entry_is_refused_at_its_key() {
     refused(&page(r#"{ "match": "/first" }"#), value, "pages[1].match", "written twice (pages[0]");
     refused(&page(r#"{ "match": "/a", "paths": ["/a"] }"#), value, "pages[1].paths", "names its one page itself");
     refused(&page(r#"{ "match": "/a", "from": "links" }"#), value, "pages[1].from", "names its one page itself");
+    refused(&page(r#"{ "match": "/a", "query": ["a b"] }"#), value, "pages[1].query", "the name of a part");
+    refused(&page(r#"{ "match": "/a", "query": ["s", "s"] }"#), value, "pages[1].query", "twice");
+    refused(&page(r#"{ "match": "/a", "query": ["s"], "render": "never" }"#), value, "pages[1].query", "keeps none");
+    assert_eq!(web(&page(r#"{ "match": "/a", "query": ["page", "f[x]"] }"#)).pages[1].query, ["page", "f[x]"]);
     refused(&page(r#"{ "match": "/a/*", "from": "menu" }"#), value, "pages[1].from", "sitemap");
     refused(&page(r#"{ "match": "/a/*", "from": "links", "paths": ["/a/b"] }"#), value, "pages[1].from", "both written");
     refused(&page(r#"{ "match": "/a/*", "paths": ["/b"] }"#), value, "pages[1].paths", "is no page of \"/a/*\"");
