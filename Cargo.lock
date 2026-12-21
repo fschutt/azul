@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "azlin-drive-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "azlin-appkit-config",
@@ -1594,6 +1594,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit",
  "azlin-cloud-kit",
+ "azlin-contacts-core",
  "azlin-localai",
  "azlin-mail-core",
  "azlin-pim",

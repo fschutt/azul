@@ -50,6 +50,7 @@ fn denies_by_folder_and_by_files() {
     let mut rules = Rules::default();
     rules.read("php/.htaccess", "/php/", "Require local\n");
     rules.read(".htaccess", "/", "<Files \"config.php\">\n  Order allow,deny\n  Deny from all\n</Files>\n<FilesMatch \"\\.(ini|log|sql)$\">\n  Require all denied\n</FilesMatch>\nRequire all granted\n");
+    rules.finish();
     assert_eq!(rules.deny, ["/php/*", "/config.php", "*.ini", "*.log", "*.sql"]);
     assert_eq!(rules.refused, []);
 }
@@ -115,25 +116,98 @@ fn durations_and_ttl_texts() {
     assert_eq!(ttl_text(90), "90s");
 }
 
-#[test]
-fn a_folder_that_allows_some_files_of_a_denied_folder_denies_its_scripts() {
+/// The rows of one file, and the patterns for the proxy.
+fn read(dir: &str, text: &str) -> Rules {
     let mut rules = Rules::default();
-    rules.read("plugins/a/.htaccess", "/plugins/a/", "Order Deny,Allow\nDeny from all\n<FilesMatch \"^(form(-x)?\\.js|a\\.css)$\">\n<IfModule !mod_authz_core.c>\nAllow from all\n</IfModule>\n<IfModule mod_authz_core.c>\nRequire all granted\n</IfModule>\n</FilesMatch>\n");
-    assert_eq!((rules.refused.len(), rules.deny.len(), rules.quiet.as_slice()), (0, 0, &["/plugins/a/".to_string()][..]), "{rules:?}");
-    let mut rules = Rules::default();
-    rules.read(".htaccess", "/", "<FilesMatch \"(a|b)+c\">\nRequire all denied\nRequire all denied\n</FilesMatch>\n");
-    assert_eq!(rules.refused.len(), 1, "a pattern that denies files and is not read is refused once");
-    assert!(rules.deny.is_empty() && rules.refused[0].place == ".htaccess:1");
+    rules.read(&format!("{}.htaccess", &dir[1..]), dir, text);
+    rules.finish();
+    rules
+}
+
+fn rows(rules: &Rules) -> Vec<(&str, Option<&str>, Effect)> {
+    rules.access.iter().map(|row| (row.dir.as_str(), row.files.as_deref(), row.effect)).collect()
 }
 
 #[test]
-fn a_folder_without_scripts_and_lines_that_do_nothing() {
-    let mut rules = Rules::default();
-    rules.read("files/.htaccess", "/files/", "SetHandler Drupal_Security_Do_Not_Remove_See_SA_2006_006\nOptions None\nphp_flag engine off\n<IfModule !mod_rewrite.c>\nRedirectMatch 302 ^/$ /index.php/\n</IfModule>\nRequestHeader unset Proxy\nHeader onsuccess unset X-Content-Type-Options\n");
-    assert_eq!(rules.refused, [], "{rules:?}");
-    assert!(rules.quiet.iter().all(|dir| dir == "/files/") && !rules.quiet.is_empty() && rules.ini.is_empty(), "engine = off for one folder is no setting of the whole site");
-    let mut rules = Rules::default();
-    rules.read(".htaccess", "/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteCond %{REQUEST_URI} (.+)/$\nRewriteRule ^ %1 [L,R=301]\nRewriteRule ^secret\\.txt$ - [F]\nRewriteRule (^\\.|/\\.) - [F]\nRewriteCond %{QUERY_STRING} evil\nRewriteRule .* - [F]\n");
-    assert_eq!(rules.refused.len(), 1, "a check of the query text of the owner is not lost without a word: {rules:?}");
-    assert!(rules.hidden && rules.deny == ["/secret.txt"]);
+fn a_denied_folder_with_exceptions_keeps_its_rule_and_the_router_knows_both() {
+    let rules = read("/up/", "Order Deny,Allow\nDeny from all\n<FilesMatch \"\\.(jpe?g|png)$\">\n<IfModule !mod_authz_core.c>\nAllow from all\n</IfModule>\n<IfModule mod_authz_core.c>\nRequire all granted\n</IfModule>\n</FilesMatch>\n");
+    assert_eq!(rules.refused, []);
+    assert_eq!(rows(&rules), [("/up/", Some("\\.(jpe?g|png)$"), Effect::Allow), ("/up/", None, Effect::Deny)]);
+    assert!(rules.deny.is_empty(), "the proxy has no exceptions, so it says nothing here: {:?}", rules.deny);
+    assert!(!rules.leaves_alone("/up/", &["a.jpg"]) && rules.leaves_alone("/img/", &["a.jpg"]));
+}
+
+#[test]
+fn the_rows_follow_order_allow_deny_and_require() {
+    for (text, effect) in [
+        ("Deny from all", Some(Effect::Deny)),
+        ("Order allow,deny", Some(Effect::Deny)),
+        ("Order allow,deny\nAllow from 10.0.0.1", Some(Effect::Deny)),
+        ("Order allow,deny\nAllow from all", Some(Effect::Allow)),
+        ("Order deny,allow\nDeny from all\nAllow from 10.0.0.1", Some(Effect::Deny)),
+        ("Order deny,allow\nDeny from all\nAllow from all", Some(Effect::Allow)),
+        ("Order allow,deny\nAllow from all\nDeny from 1.2.3.4", Some(Effect::Allow)),
+        ("Require local", Some(Effect::Deny)),
+        ("Require ip 10.0.0.0/8", Some(Effect::Deny)),
+        ("Require all granted", Some(Effect::Allow)),
+        ("Require all denied\nAllow from all", Some(Effect::Deny)),
+        ("Options -Indexes", None),
+    ] {
+        let rules = read("/a/", text);
+        assert_eq!(rules.access.first().map(|row| row.effect), effect, "{text}");
+        assert_eq!(rules.refused, [], "{text}");
+        assert_eq!(rules.deny.contains(&"/a/*".to_string()), effect == Some(Effect::Deny), "{text}");
+    }
+    assert!(read("/", "Deny from 1.2.3.4").dropped[0].text.contains("NOT kept out"));
+}
+
+#[test]
+fn files_by_name_by_regular_expression_and_with_endings_of_archives() {
+    let rules = read("/", "<FilesMatch \"\\.(bak|sql|ini|tar\\.gz)$\">\nDeny from all\n</FilesMatch>\n<Files ~ \"\\.(inc|log)$\">\nDeny from all\n</Files>\n<Files *.cfg>\nDeny from all\n</Files>\n<Files xmlrpc.php>\nDeny from all\n</Files>\n");
+    assert_eq!(rules.refused, []);
+    assert_eq!(rows(&rules).iter().map(|(_, files, _)| files.unwrap()).collect::<Vec<_>>(), ["\\.(bak|sql|ini|tar\\.gz)$", "\\.(inc|log)$", "^.*\\.cfg$", "^xmlrpc\\.php$"]);
+    assert_eq!(rules.deny, ["*.inc", "*.log", "/xmlrpc.php"], "what the proxy can say; the router has all four");
+    let rules = read("/up/", "<FilesMatch \"\\.php$\">\nDeny from all\n</FilesMatch>\n");
+    assert!(rules.deny.is_empty(), "*.php would be for the whole site: {:?}", rules.deny);
+    assert_eq!(read("/up/", "<FilesMatch \"\\.(php|phtml)$\">\nSetHandler none\n</FilesMatch>\n").access[0].effect, Effect::NoScripts);
+    assert_eq!(read("/", "<Files a.php>\nDeny from all\n").refused.len(), 1, "a block without its end");
+}
+
+#[test]
+fn what_would_be_lost_is_refused() {
+    for text in [
+        "AuthType Basic\nAuthName x\nAuthUserFile /srv/x\nRequire valid-user",
+        "Require user anna",
+        "Require not ip 1.2.3.4",
+        "AddType application/x-httpd-php .html",
+        "RewriteEngine On\nRewriteCond %{QUERY_STRING} evil\nRewriteRule .* - [F]",
+        "<FilesMatch \"(a|b)+c\">\nHeader set X-Frame-Options DENY\n</FilesMatch>",
+    ] {
+        assert!(!read("/admin/", text).refused.is_empty(), "{text}");
+    }
+    assert_eq!(read("/", "AddHandler php5-script .php .phtml\n").refused, []);
+}
+
+#[test]
+fn a_folder_without_scripts_and_rules_that_forbid() {
+    let rules = read("/files/", "SetHandler Drupal_Security_Do_Not_Remove_See_SA_2006_006\nOptions None\nphp_flag engine off\n<IfModule !mod_rewrite.c>\nRedirectMatch 302 ^/$ /index.php/\n</IfModule>\nRequestHeader unset Proxy\nHeader onsuccess unset X-Content-Type-Options\n");
+    assert_eq!((rules.refused.len(), rows(&rules)), (0, vec![("/files/", None, Effect::NoScripts)]), "{rules:?}");
+    assert!(rules.ini.is_empty(), "engine = off for one folder is no setting of the whole site");
+    let rules = read("/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteCond %{REQUEST_URI} (.+)/$\nRewriteRule ^ %1 [L,R=301]\nRewriteRule ^secret\\.txt$ - [F]\nRewriteRule \\.sql\\.gz$ - [F,NC]\nRewriteRule (^\\.|/\\.) - [F]\n");
+    assert_eq!(rules.refused, []);
+    assert_eq!(rules.forbid.iter().map(|(dir, regex, except)| (dir.as_str(), regex.as_str(), *except)).collect::<Vec<_>>(), [("/", "^secret\\.txt$", false), ("/", "(?i)\\.sql\\.gz$", false), ("/", "(^\\.|/\\.)", false)]);
+    assert_eq!(rules.deny, ["/secret.txt"]);
+    assert!(!rules.leaves_alone("/img/", &["a.png"]), "the proxy cannot say whether the regular expression is for a file in img/");
+    assert!(read("/", "RewriteRule (^\\.|/\\.) - [F]\n").leaves_alone("/img/", &["a.png"]));
+}
+
+#[test]
+fn the_stock_text_counts_as_a_whole() {
+    let stock = "\\.(engine|inc)$";
+    let with = |text: &str| {
+        let mut rules = Rules { known: vec![stock], ..Rules::default() };
+        rules.read(".htaccess", "/", &format!("<FilesMatch \"{text}\">\nRequire all denied\n</FilesMatch>\n"));
+        rules.leaves_alone("/img/", &["list.csv"])
+    };
+    assert!(with(stock) && !with("\\.(engine|inc|csv)$") && !with("\\.(engine|inc)$|^list.*"));
 }

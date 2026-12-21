@@ -415,7 +415,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_accessibility_name("Password")
                 .with_on_text_input(data.clone(), on_password)
                 .with_theme(theme)
-                .dom(),
+                .dom()
+                .with_id("form-password"),
         ),
         field(
             "Search",
@@ -427,7 +428,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_accessibility_name("Search")
                 .with_on_text_input(data.clone(), on_query)
                 .with_theme(theme)
-                .dom(),
+                .dom()
+                .with_id("form-search"),
         ),
         field(
             "E-mail",
@@ -439,7 +441,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_accessibility_name("E-mail")
                 .with_on_text_input(data.clone(), on_email)
                 .with_theme(theme)
-                .dom(),
+                .dom()
+                .with_id("form-email"),
         ),
         field(
             "Phone",
@@ -452,7 +455,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_accessibility_name("Phone")
                 .with_on_text_input(data.clone(), on_phone)
                 .with_theme(theme)
-                .dom(),
+                .dom()
+                .with_id("form-phone"),
         ),
         field(
             "Website",
@@ -464,7 +468,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_accessibility_name("Website")
                 .with_on_text_input(data.clone(), on_website)
                 .with_theme(theme)
-                .dom(),
+                .dom()
+                .with_id("form-website"),
         ),
         field(
             "Postcode",
@@ -477,7 +482,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_accessibility_name("Postcode")
                 .with_on_text_input(data.clone(), on_postcode)
                 .with_theme(theme)
-                .dom(),
+                .dom()
+                .with_id("form-postcode"),
         ),
         field(
             "Notes",
@@ -489,6 +495,7 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_on_text_input(data.clone(), on_notes)
                 .with_theme(theme)
                 .dom()
+                .with_id("form-notes")
                 .with_attribute(AttributeType::name("notes")),
         ),
         // ComboBox has no widget theme (yet): the same look in both.
@@ -501,7 +508,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                     .with_text(v.browser.clone())
                     .with_accessibility_name("Browser")
                     .with_on_select(data.clone(), on_browser)
-                    .dom(),
+                    .dom()
+                    .with_id("form-browser"),
                 "browser",
                 v.browser.as_str(),
             ),
@@ -532,6 +540,7 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_on_value_change(data.clone(), on_quantity)
                 .with_theme(theme)
                 .dom()
+                .with_id("form-quantity")
                 .with_attribute(AttributeType::name("quantity")),
         ),
         field(

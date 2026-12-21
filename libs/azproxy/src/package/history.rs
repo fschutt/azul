@@ -18,7 +18,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use super::secrets::{scan_bytes, scan_name, Finding, ScanLimits, Seen, Values, MAX_SEEN};
+use super::secrets::{scan_bytes, scan_name, Class, Finding, ScanLimits, Seen, Values, MAX_SEEN};
 
 /// What the history scan found and how much it read.
 #[derive(Debug, Default)]
@@ -27,6 +27,8 @@ pub struct History {
     /// The values of the live findings, for the replace file of the rewrite. Never printed.
     pub values: Values,
     /// A cap was reached: findings, blobs, bytes or refs. The report says which in `notes`.
+    /// The scan ended at the cap of findings: later blobs were not read.
+    pub stopped: bool,
     pub capped: bool,
     pub notes: Vec<String>,
     /// The commits of all refs.
@@ -293,7 +295,7 @@ fn refs_holding(repo: &Path, wanted: &HashSet<String>, limits: ScanLimits, histo
 /// # Errors
 ///
 /// A sentence when git is not on this computer or fails. A folder that is no git repository has no history: no error.
-pub fn scan_history(repo: &Path, limits: ScanLimits) -> Result<History, String> {
+pub fn scan_history(repo: &Path, limits: ScanLimits, stock: &dyn Fn(&Finding) -> bool) -> Result<History, String> {
     let limits = limits.capped();
     let mut history = History::default();
     if !repo.join(".git").exists() {
@@ -327,13 +329,26 @@ pub fn scan_history(repo: &Path, limits: ScanLimits) -> Result<History, String> 
         history.notes.push(format!("{over_budget} blobs were not read: the history is larger than the cap of {} bytes", limits.max_history_bytes));
     }
     let mut found: Vec<(Finding, usize)> = Vec::new();
+    // What is refused counts to the cap; what is only shown (words, the code of the framework) is kept up to the cap and never ends the scan.
+    let (mut live, mut others) = (0usize, 0usize);
+    let mut take = |mut finding: Finding, at: usize, found: &mut Vec<(Finding, usize)>| {
+        if finding.class == Class::Live && stock(&finding) {
+            finding.class = Class::Listed;
+        }
+        let count = if finding.class == Class::Live { &mut live } else { &mut others };
+        *count += 1;
+        if *count <= limits.max_findings {
+            found.push((finding, at));
+        }
+        live > limits.max_findings
+    };
     // A blob that is read gets the name of its first path judged by the scan of its bytes. Its other paths, and every path of a
     // blob that is not read, are judged here by name.
     let read_set: HashSet<usize> = chosen.iter().copied().collect();
     for (at, blob) in blobs.iter().enumerate() {
         for path in blob.paths.iter().skip(usize::from(read_set.contains(&at))) {
             if let Some(finding) = scan_name(path) {
-                found.push((finding, at));
+                let _ = take(finding, at, &mut found);
             }
         }
     }
@@ -358,8 +373,12 @@ pub fn scan_history(repo: &Path, limits: ScanLimits) -> Result<History, String> 
         history.blobs_read += 1;
         history.bytes_read += size as u64;
         let Some(path) = blobs[at].paths.first() else { continue };
-        found.extend(scan_bytes(path, &bytes, limits, Some(&mut history.values)).into_iter().map(|finding| (finding, at)));
-        if found.len() > limits.max_findings {
+        let mut over = false;
+        for finding in scan_bytes(path, &bytes, limits, Some(&mut history.values)) {
+            over |= take(finding, at, &mut found);
+        }
+        if over {
+            history.stopped = true;
             history.capped = true;
             history.notes.push(format!("more than {} findings in the history: the rest were not listed", limits.max_findings));
             break;
@@ -369,7 +388,6 @@ pub fn scan_history(repo: &Path, limits: ScanLimits) -> Result<History, String> 
     let _ = child.kill();
     let _ = writer.join();
     let _ = child.wait();
-    found.truncate(limits.max_findings);
     let wanted: HashSet<String> = found.iter().map(|(_, at)| blobs[*at].oid.clone()).collect();
     let holding = if wanted.is_empty() { HashMap::new() } else { refs_holding(repo, &wanted, limits, &mut history) };
     for (mut finding, at) in found {

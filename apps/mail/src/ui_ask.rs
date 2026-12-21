@@ -34,6 +34,8 @@ pub(crate) enum Ask {
         uids: Vec<u32>,
         in_trash: bool,
     },
+    /// "Delete the chosen messages for good?" (Delete in the Trash).
+    DeleteForGood { folder: String, uids: Vec<u32> },
     /// A name for a new folder (`rename`: `None`) or for the folder `rename` (its local key).
     Name { rename: Option<String>, text: String },
 }
@@ -126,6 +128,11 @@ pub(crate) fn delete_all(s: &mut MailApp) {
     });
 }
 
+/// Delete in the Trash: the messages `uids` go for good, asks first.
+pub(crate) fn delete_for_good(s: &mut MailApp, folder: String, uids: Vec<u32>) {
+    s.ask = Some(Ask::DeleteForGood { folder, uids });
+}
+
 /// The dialog over the main window, when the window asks something.
 pub(crate) fn dialog(s: &MailApp, app: &RefAny) -> Option<Dom> {
     let ask = s.ask.as_ref()?;
@@ -151,6 +158,11 @@ pub(crate) fn dialog(s: &MailApp, app: &RefAny) -> Option<Dom> {
             } else {
                 "azmail-ask-delete-all-to-trash"
             }),
+        ),
+        Ask::DeleteForGood { uids, .. } => confirm(
+            app,
+            t_args("azmail-ask-delete-chosen", &[("count", Arg::from(uids.len()))]),
+            t("azmail-ask-delete-chosen-detail"),
         ),
         Ask::Name { rename, text } => name_box(app, rename.is_some(), text),
     })
@@ -208,7 +220,7 @@ fn action_of(ask: &Ask) -> Option<ImapAction> {
         Ask::DeleteFolder { folder, .. } => Some(ImapAction::DeleteFolder {
             folder: folder.clone(),
         }),
-        Ask::DeleteAll { folder, uids, .. } => Some(ImapAction::Delete {
+        Ask::DeleteAll { folder, uids, .. } | Ask::DeleteForGood { folder, uids } => Some(ImapAction::Delete {
             folder: folder.clone(),
             uids: uids.clone(),
         }),
@@ -239,8 +251,17 @@ extern "C" fn on_confirm(mut data: RefAny, mut info: CallbackInfo, event: Standa
     );
     with_app(&mut data, |s, app| {
         let ask = s.ask.take();
-        if let Some(action) = ask.as_ref().filter(|_| yes).and_then(action_of) {
-            crate::spawn_imap(s, &mut info, app, action);
+        match (ask, yes) {
+            // An Azlin account's Trash is in its drive.
+            (Some(Ask::DeleteForGood { folder, uids }), true) if ui_main::shows_azlin(s) => {
+                crate::spawn_azlin(s, &mut info, app, crate::AzlinAction::Delete { folder, uids });
+            }
+            (Some(ask), true) => {
+                if let Some(action) = action_of(&ask) {
+                    crate::spawn_imap(s, &mut info, app, action);
+                }
+            }
+            _ => {}
         }
         Update::RefreshDom
     })

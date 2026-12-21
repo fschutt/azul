@@ -558,7 +558,7 @@ fn step_words(step: Step) -> &'static str {
         Step::Kept => "azworkspace-sync-step-kept",
         Step::Skipped => "azworkspace-sync-step-skipped",
         Step::Failed => "azworkspace-sync-step-failed",
-        Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone => "azworkspace-sync-step-seen",
+        Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone | Step::Account => "azworkspace-sync-step-seen",
     }
 }
 
@@ -588,6 +588,7 @@ fn step_name(step: Step) -> &'static str {
         Step::Cursor => "cursor",
         Step::Bpos => "bpos",
         Step::Bdone => "bdone",
+        Step::Account => "account",
     }
 }
 

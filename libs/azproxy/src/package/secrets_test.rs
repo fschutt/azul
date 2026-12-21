@@ -175,15 +175,40 @@ fn acks_name_a_path_a_line_or_a_commit() {
 
 
 #[test]
-fn a_plain_word_in_program_code_is_listed_and_not_refused() {
+fn a_word_of_the_program_is_listed_and_every_other_word_is_a_password() {
     let classes = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect::<Vec<_>>();
-    let word = "geheimnisse";
-    let cast = format!("'password' => '{word}',");
-    assert_eq!(classes("app/Models/User.php", &cast), [Class::Listed]);
-    assert_eq!(classes("language/en/posting.php", "'TOKEN' => 'Tokens',"), [Class::Listed]);
-    assert_eq!(classes("config/database.php", &cast), [Class::Live], "a file of settings");
-    assert_eq!(classes("config.inc.php", &cast), [Class::Live]);
-    assert_eq!(classes("README.md", &format!("password: {word}")), [Class::Live]);
-    assert_eq!(classes("lib/Shop.php", &format!("$db_password = '{word}';")), [Class::Live], "a line about the database");
+    for line in ["'password' => 'hashed',", "'token' => 'X-CSRF-Token',", "'password' => 'new-password',", "{token: \"keyword.operator\", regex: 1}", "'TOKEN' => 'Tokens',"] {
+        assert_eq!(classes("app/Models/User.php", line), [Class::Listed], "{line}");
+        assert_eq!(classes("config/database.php", line), [Class::Live], "a file of settings: {line}");
+        assert_eq!(classes("notes.txt", line), [Class::Live], "no program code: {line}");
+    }
+    let words = [joined(&["Sommer", "urlaub!"]), joined(&["qwmzkf", "jxtrplvbna"]), joined(&["geheimes", "-passwort"])];
+    for word in &words {
+        assert_eq!(classes("contact.php", &format!("$password = '{word}';")), [Class::Live]);
+        assert_eq!(classes("contact.php", &format!("$token = '{}';", word.repeat(2))), [Class::Live], "a long token without a digit");
+    }
+    assert_eq!(classes("contact.php", "$mail->Password = 'new-password';"), [Class::Live], "a line about a mail account");
     assert_eq!(classes("lib/Shop.php", &format!("$password = '{}';", body(8))), [Class::Live], "a value with digits");
+}
+
+#[test]
+fn harmless_words_hide_no_secret_and_the_worst_of_a_line_counts() {
+    let limits = ScanLimits { max_findings: 10, ..ScanLimits::default() };
+    let mut text = "{token: \"keyword.operator\"}\n".repeat(500);
+    text.push_str(&format!("password = '{}'\n", body(9)));
+    let found = scan_file("ace/modes.js", text.as_bytes(), limits);
+    assert_eq!(found.iter().filter(|finding| finding.class == Class::Listed).count(), 10, "the words are kept up to the cap");
+    assert_eq!(found.last().map(|finding| (finding.line, finding.class)), Some((501, Class::Live)));
+    let both = format!("a('password' => 'hashed', 'password' => '{}');", body(9));
+    assert_eq!(scan_file("a.php", both.as_bytes(), limits), [Finding::new("a.php", 1, "password", Class::Live)]);
+    let many = format!("password = '{}'\n", body(9)).repeat(50);
+    assert_eq!(scan_file("a.php", many.as_bytes(), limits).len(), 10);
+}
+
+#[test]
+fn a_long_line_full_of_words_is_read_once() {
+    let line = "token:\"keyword\",".repeat(60_000);
+    let started = std::time::Instant::now();
+    assert_eq!(scan_file("ace.js", line.as_bytes(), ScanLimits::default()).len(), 1);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }

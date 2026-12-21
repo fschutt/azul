@@ -150,6 +150,14 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
         s.category = None;
         s.reload_messages();
     }
+    s.announcer.hide_content = !view(crate::announce::SET_NOTIFY_CONTENT, true);
+    s.announcer.off = s
+        .accounts
+        .iter()
+        .filter(|account| !view(&crate::announce::setting(&account.id), true))
+        .map(|account| account.id.clone())
+        .collect();
+    s.app_ids = crate::ui_migrate::app_ids_setting(settings);
     s.migration_method = crate::ui_migrate::method_setting(settings.get(crate::ui_migrate::SET_MIGRATION_METHOD));
     s.window = window_setting(
         view(SET_RECENT_ONLY, true),
@@ -531,11 +539,48 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 check("azmail-option-isp-database", s.isp_database, Action::IspDatabase, ids::OPTION_ISP_DATABASE),
                 check("azmail-option-chips", s.show_chips, Action::ToggleChips, ids::OPTION_CHIPS),
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
+                azul_appkit::look::section("azmail-option-notify", notify_options(s, app)),
                 azul_appkit::ui::row("azmail-option-migration-method", crate::ui_migrate::method_picker(s, app)),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
     }, ai]
+}
+
+/// Whose new mail the system announces, and how much a notification says.
+fn notify_options(s: &MailApp, app: &RefAny) -> Dom {
+    let check = |label: &str, on: bool, action: Action, id: AzString| {
+        azul_appkit::ui::row(
+            label,
+            CheckBox::create(on)
+                .with_on_toggle(
+                    action_ref(app, action),
+                    on_option_toggle as CheckBoxOnToggleCallbackType,
+                )
+                .dom()
+                .with_id(id),
+        )
+    };
+    let mut rows: Vec<Dom> = s
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(index, account)| {
+            check(
+                &account.email,
+                !s.announcer.off.contains(&account.id),
+                Action::ToggleNotify(index),
+                ids::option_notify(index),
+            )
+        })
+        .collect();
+    rows.push(check(
+        "azmail-option-notify-content",
+        !s.announcer.hide_content,
+        Action::ToggleNotifyContent,
+        ids::OPTION_NOTIFY_CONTENT,
+    ));
+    azul_appkit::pieces::column("", rows)
 }
 
 /// A check box of File > Options' Mail page: the View tab's action of the same name - the main
@@ -555,6 +600,30 @@ extern "C" fn on_option_toggle(mut data: RefAny, mut info: CallbackInfo, _state:
 
 // ==== Actions (the ribbon, the backstage's buttons, the window's keys) ====
 
+/// Opens the message `uid` of the shown folder as a click on its row does; a message that has no row (a
+/// folded conversation) opens all the same.
+pub(crate) fn open_uid(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, uid: u32) {
+    let row = s
+        .rows
+        .iter()
+        .position(|row| matches!(row, ListRow::Message(message) if *message == uid));
+    if let Some(index) = row {
+        if index < s.first_row || index >= s.first_row + LIST_WINDOW {
+            s.first_row = index.saturating_sub(LIST_WINDOW / 4);
+        }
+        choose_row(s, info, app, index, uid);
+        return;
+    }
+    s.selection = azul::widgets::ListSelection::create();
+    stop_pictures(s, info);
+    let flags = s.open_message(uid);
+    show_own_pictures(s, info, app);
+    crate::fetch_if_needed(s, info, app.clone());
+    if let Some(flags) = flags {
+        crate::save_flags(s, info, app.clone(), flags);
+    }
+}
+
 /// What a ribbon button, a backstage button or a key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -562,6 +631,8 @@ pub(crate) enum Action {
     Reply,
     ReplyAll,
     Forward,
+    /// An Outbox mail again, to the recipients that did not get it.
+    SendAgain,
     /// Into Deleted Items; there, for good (an Azlin account's: an IMAP account keeps the
     /// server's folders as they are).
     Delete,
@@ -608,6 +679,8 @@ pub(crate) enum Action {
     Rules,
     /// File > Info > Spam check: a second look at the Inbox and the Junk folder.
     SpamCheck,
+    /// File > Info > Restore Mail: mail removed on the server and held here.
+    RestoreMail,
     /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
     /// File's pages (`nav::back_target`); the open drawer of a phone closes itself (`AppFrame`).
     Back,
@@ -664,6 +737,10 @@ pub(crate) enum Action {
     /// Folder > Open conversation: all messages of the conversation of the selected message have a row, or
     /// are folded to the newest again.
     ToggleConversation,
+    /// The Mail options' switches of the notifications: new mail of the n-th account, and whether a
+    /// notification names the sender and the subject.
+    ToggleNotify(usize),
+    ToggleNotifyContent,
     /// The Mail options' switch: download only recent mail at the first Send/Receive of a folder.
     RecentOnly,
     /// Folder > Load older mail: the next messages the first Send/Receive left on the server.
@@ -938,6 +1015,11 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
             s.notice = t("azmail-notice-select-first");
             return;
         }
+        // In the Trash it is for good, on the server too: asked first.
+        if s.folder.as_deref() == Role::Trash.key() {
+            ui_ask::delete_for_good(s, folder, uids);
+            return;
+        }
         crate::spawn_imap(s, info, app, crate::ImapAction::Delete { folder, uids });
         return;
     }
@@ -952,7 +1034,7 @@ fn delete_messages(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
         s.notice = t("azmail-notice-select-first");
         return;
     }
-    crate::spawn_azlin(s, info, app, crate::AzlinAction::Delete { folder, uids });
+    ui_ask::delete_for_good(s, folder, uids);
 }
 
 /// A Move menu entry's data: the app and the local folder it moves into.
@@ -1219,6 +1301,7 @@ fn load_older(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
 /// Sets AzMail's read mark of `uids` (all read, or all unread) and saves the folder's marks.
 fn mark_read(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, uids: &[u32], read: bool) {
     if uids.is_empty() {
+        s.notice = t("azmail-notice-select-first");
         return;
     }
     for uid in uids {
@@ -1270,6 +1353,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
                 s.notice = t("azmail-notice-select-first");
             }
         }
+        Action::SendAgain => ui_compose::open_compose(s, info, app, ComposeKind::Again),
         Action::Delete => delete_messages(s, info, app),
         Action::Archive => move_to_role(s, info, app, Role::Archive),
         Action::ShareMessage => ui_share::share_message(s, info),
@@ -1283,7 +1367,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         }
         Action::Move => s.notice = t(READ_ONLY),
         Action::Done => {
-            let uids = selected_uids(s);
+            let uids = action_uids(s);
             mark_read(s, info, app, &uids, true);
         }
         // No account shown (none at all, or Local Folders): their Outbox goes out.
@@ -1293,7 +1377,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::SendReceive => crate::start_sync(s, info, app),
         Action::CancelSendReceive => crate::stop_sync(s, info),
         Action::ToggleRead => {
-            let uids = selected_uids(s);
+            let uids = action_uids(s);
             let all_read = uids.iter().all(|uid| {
                 s.entries
                     .iter()
@@ -1303,7 +1387,10 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             mark_read(s, info, app, &uids, !all_read);
         }
         Action::ToggleFlag => {
-            let uids = selected_uids(s);
+            let uids = action_uids(s);
+            if uids.is_empty() {
+                s.notice = t("azmail-notice-select-first");
+            }
             for uid in &uids {
                 let flagged = s
                     .entries
@@ -1393,6 +1480,22 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
                 None => s.notice = t("azmail-notice-select-first"),
             }
         }
+        Action::ToggleNotify(index) => {
+            let Some(id) = s.accounts.get(index).map(|account| account.id.clone()) else {
+                return Update::DoNothing;
+            };
+            let on = s.announcer.off.remove(&id);
+            if on {
+                info.request_notification_permission();
+            } else {
+                s.announcer.off.insert(id.clone());
+            }
+            remember(s, info, &crate::announce::setting(&id), on);
+        }
+        Action::ToggleNotifyContent => {
+            s.announcer.hide_content = !s.announcer.hide_content;
+            remember(s, info, crate::announce::SET_NOTIFY_CONTENT, !s.announcer.hide_content);
+        }
         Action::RecentOnly => {
             let on = s.window.is_none();
             s.window = window_setting(on, None, None);
@@ -1433,6 +1536,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::MoveMail => crate::ui_migrate::open(s),
         Action::Rules => crate::ui_rules::open(s),
         Action::SpamCheck => crate::ui_spam::open(s, info, app),
+        Action::RestoreMail => crate::ui_held::open(s, info, app),
         Action::Back => back(s),
         Action::Print => ui_backstage::print_now(s, info, app),
         Action::Shortcuts | Action::Options => {
@@ -1529,7 +1633,10 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             s.first_row = 0;
             s.rebuild_view();
         }
-        Action::AddressBook => s.module = 2,
+        Action::AddressBook => {
+            s.module = crate::ui_contacts::MODULE;
+            crate::ui_contacts::read(s, info, app);
+        }
         Action::ShowProgress => {
             s.notice = match &s.sync {
                 SyncState::Running {
@@ -2164,6 +2271,9 @@ pub(crate) fn display_name(entries: &str) -> String {
 }
 
 pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
+    if s.module == crate::ui_contacts::MODULE {
+        return crate::ui_contacts::place(s, app);
+    }
     if s.module != 0 {
         return module_placeholder(s.module);
     }
@@ -2274,11 +2384,10 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
         .with_id(ids::MESSAGE_LIST)
 }
 
-/// Calendar, Contacts and Tasks are other apps.
+/// Calendar and Tasks are other apps.
 fn module_placeholder(module: usize) -> Dom {
     let (title, detail, icon) = match module {
         1 => ("azmail-module-calendar", "azmail-module-calendar-detail", "calendar_month"),
-        2 => ("azmail-module-contacts", "azmail-module-contacts-detail", "contacts"),
         _ => ("azmail-module-tasks", "azmail-module-tasks-detail", "task_alt"),
     };
     ShellEmptyState::create(label(title))
@@ -2318,11 +2427,16 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
                         crate::save_flags(s, &mut info, app.clone(), flags);
                     }
                 }
-                // A draft opens in a compose window again.
-                if event.kind == SummaryListEventKind::Open
+                // A draft opens in a compose window again: by a double click, on a phone by a tap (there
+                // is nothing else to do with it, and nobody finds a double tap).
+                let opens = event.kind == SummaryListEventKind::Open
+                    || (ui_frame::phone_now(s) && !event.shift && !event.ctrl);
+                if opens
                     && s.folder.as_deref() == Some(crate::compose::DRAFTS_FOLDER)
                 {
                     ui_compose::open_compose(s, &mut info, app, ComposeKind::Draft);
+                } else if opens && ui_compose::resend_of_open(s).is_some() {
+                    ui_compose::open_compose(s, &mut info, app, ComposeKind::Again);
                 }
             }
             SummaryListEventKind::LongPress => {
@@ -3094,6 +3208,8 @@ mod tests {
             next_attempt: 0,
             state,
             recipients: Vec::new(),
+            reported: false,
+            replaces: None,
         };
         let rows = [
             ("a-failed-and-gone", OutboxState::Failed, false),
@@ -3203,6 +3319,8 @@ mod tests {
             next_attempt: 0,
             state: OutboxState::Failed,
             recipients: Vec::new(),
+            reported: false,
+            replaces: None,
         };
         outbox
             .put(
@@ -3261,6 +3379,8 @@ mod tests {
             next_attempt: 0,
             state: OutboxState::Failed,
             recipients: Vec::new(),
+            reported: false,
+            replaces: None,
         };
         outbox
             .put(

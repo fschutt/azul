@@ -60,6 +60,13 @@ play = "COMMUNICATION"   # new: the Google Play category
 microsoft = "Productivity"   # new: the Microsoft Store category
 freedesktop = ["Network", "Email"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
+[[permission]]
+kind = "notifications"
+used = true
+used_in = "apps/mail/src/announce.rs:193"   # from code: the first use in the sources
+# effect: POST_NOTIFICATIONS
+purpose = { en = "New mail appears as a notification.", de = "Neue E-Mails erscheinen als Benachrichtigung." }   # new
+
 # A mailto: link opens a message window with its recipients, subject and body (apps/mail/src/ui_open.rs, mailto.rs). No [[document]]
 # is declared: a .eml file has no window of its own to open in yet, and what an app declares it has to handle (the ledger of AzMail, G8).
 [links]

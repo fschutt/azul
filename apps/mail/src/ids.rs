@@ -73,6 +73,22 @@ pub const OPTION_NAVIGATION_PANE: AzString =
 pub const OPTION_NEWEST_FIRST: AzString = AzString::from_const_str("__azmail_option_newest_first");
 pub const OPTION_PLAIN_TEXT: AzString = AzString::from_const_str("__azmail_option_plain_text");
 pub const OPTION_RECENT_ONLY: AzString = AzString::from_const_str("__azmail_option_recent_only");
+pub const INFO_RESTORE_MAIL: AzString = AzString::from_const_str("__azmail_info_restore_mail");
+/// The n-th block of the Restore Mail page.
+pub fn held_pull(index: usize) -> AzString {
+    AzString::from(format!("__azmail_held_{index}"))
+}
+/// The Contacts place, its search field, and the n-th row.
+pub const CONTACTS: AzString = AzString::from_const_str("__azmail_contacts");
+pub const CONTACTS_SEARCH: AzString = AzString::from_const_str("__azmail_contacts_search");
+pub fn contact_row(index: usize) -> AzString {
+    AzString::from(format!("__azmail_contact_{index}"))
+}
+pub const OPTION_NOTIFY_CONTENT: AzString = AzString::from_const_str("__azmail_option_notify_content");
+/// The switch of the n-th account's notifications.
+pub fn option_notify(index: usize) -> AzString {
+    AzString::from(format!("__azmail_option_notify_{index}"))
+}
 pub const OPTION_THREADS: AzString = AzString::from_const_str("__azmail_option_threads");
 pub const OPTION_ISP_DATABASE: AzString = AzString::from_const_str("__azmail_option_isp_database");
 /// Options > Mail: the drop-down of the methods of moving mail.
@@ -110,6 +126,8 @@ pub fn chip(category: crate::categories::Category) -> AzString {
 pub const MIGRATE_FROM: AzString = AzString::from_const_str("__azmail_migrate_from");
 /// The drop-down of the new account.
 pub const MIGRATE_TO: AzString = AzString::from_const_str("__azmail_migrate_to");
+/// The person's own OAuth app ID.
+pub const MIGRATE_APP_ID: AzString = AzString::from_const_str("__azmail_migrate_app_id");
 /// The "Start moving" button.
 pub const MIGRATE_START: AzString = AzString::from_const_str("__azmail_migrate_start");
 /// The "Stop" button.
@@ -202,6 +220,8 @@ pub const COMPOSE_SUBJECT: AzString = AzString::from_const_str("__azmail_compose
 pub const COMPOSE_LINK: AzString = AzString::from_const_str("__azmail_compose_link");
 /// The big Send button.
 pub const COMPOSE_SEND: AzString = AzString::from_const_str("__azmail_compose_send");
+/// Who did not get the mail this window writes again.
+pub const COMPOSE_REFUSED: AzString = AzString::from_const_str("__azmail_compose_refused");
 /// A phone's message window: the tools at the top (Close, Attach, Save draft, Discard, Send).
 pub const COMPOSE_TOOLS: AzString = AzString::from_const_str("__azmail_compose_tools");
 /// A phone's message window: the formatting tools at the foot.
