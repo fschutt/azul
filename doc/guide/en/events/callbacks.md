@@ -177,8 +177,8 @@ Events bubble from target to root unless stopped:
 Write diagnostics through `CallbackInfo` so output reaches the framework's log sink rather than raw stdout:
 
 ```rust,ignore
-info.log(AppLogLevel::Info, "export finished".into());
-info.warn("texture atlas is full".into());
+info.log(AppLogLevel::Info, "export finished");
+info.warn("texture atlas is full");
 ```
 
 `record_counter()`, `record_gauge()`, and `record_histogram()` emit application metrics with a name, value, and label set.
@@ -215,8 +215,8 @@ info.begin_interactive_move();       // hand the drag to the OS
 ## Image and font caches
 
 ```rust,ignore
-info.add_image_to_cache("logo".into(), image_ref);
-info.remove_image_from_cache("logo".into());
+info.add_image_to_cache("logo", image_ref);
+info.remove_image_from_cache("logo");
 info.reload_system_fonts();
 ```
 

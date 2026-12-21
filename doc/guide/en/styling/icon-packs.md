@@ -29,7 +29,7 @@ default-search-keys:
 
 ## Introduction
 
-An icon pack stores named icons on `AppConfig.icon_provider` and resolves `Dom::create_icon("home".into())` (or `<icon>` elements) before layout. Built-in helpers cover font glyphs, raster images, SVG documents, and HVIF vector icons, or you can register arbitrary `Dom` subtrees and custom resolver callbacks.
+An icon pack stores named icons on `AppConfig.icon_provider` and resolves `Dom::create_icon("home")` (or `<icon>` elements) before layout. Built-in helpers cover font glyphs, raster images, SVG documents, and HVIF vector icons, or you can register arbitrary `Dom` subtrees and custom resolver callbacks.
 
 ```rust,ignore
 use azul::prelude::*;
@@ -38,30 +38,30 @@ let mut config = AppConfig::create();
 // 1. Register a font-icon pack (e.g. Material Icons).
 let material: FontRef = /* loaded once at startup */;
 config.icon_provider.register_font_icon(
-    "material".into(),
-    "home".into(),
+    "material",
+    "home",
     material.clone(),
-    "\u{e88a}".into(),
+    "\u{e88a}",
 );
 config.icon_provider.register_font_icon(
-    "material".into(),
-    "settings".into(),
+    "material",
+    "settings",
     material,
-    "\u{e8b8}".into(),
+    "\u{e8b8}",
 );
 
 // 2. Register an image-icon pack.
 config.icon_provider.register_image_icon(
-    "app".into(),
-    "logo".into(),
+    "app",
+    "logo",
     image_ref,
 );
 
 // 3. Use in a Dom.
 let dom = Dom::create_div().with_children(vec![
-    Dom::create_icon("home".into()),
-    Dom::create_icon("logo".into()),
-].into());
+    Dom::create_icon("home"),
+    Dom::create_icon("logo"),
+]);
 ```
 
 ## How lookup works
@@ -136,8 +136,8 @@ Because the first matching pack (by rank/order) wins, use `set_pack_rank` or reg
 
 ```rust,no_run
 use azul::prelude::*;
-let _ = Dom::create_button("Settings".into(), SmallAriaInfo::label("Settings".into()))
-    .with_child(Dom::create_icon("settings".into()))
+let _ = Dom::create_button("Settings", SmallAriaInfo::label("Settings"))
+    .with_child(Dom::create_icon("settings"))
     .with_css("
         display: inline-flex; gap: 6px; padding: 6px 12px;
         background: system:button-face;
@@ -151,5 +151,5 @@ With `inherit_text_color` enabled, `@theme dark` updates the cascaded `color` an
 ## Disabling and overriding
 
 - `IconProviderHandle::set_resolver(custom)` replaces the resolver for the provider.
-- `IconProviderHandle::unregister_pack("material".into())` unloads a pack at runtime.
+- `IconProviderHandle::unregister_pack("material")` unloads a pack at runtime.
 - `add_icon_remap_rule` / `add_theme_icon_remap_rule` and per-theme `~/.azul/icons/<theme>/remap.json` files remap icon names and recoloring rules dynamically, honoring `AZ_RICING` as described in [System Themes](themes.md#how-user-theming-layers-with-component-css).

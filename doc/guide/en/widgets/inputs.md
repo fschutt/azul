@@ -75,8 +75,8 @@ re-indexing.
 use azul::prelude::*;
 
 let dom = TextInput::create()
-    .with_text("hello".into())
-    .with_placeholder("type something...".into())
+    .with_text("hello")
+    .with_placeholder("type something...")
     .dom();
 ```
 

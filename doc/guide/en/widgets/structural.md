@@ -63,7 +63,7 @@ let dom = Dom::create_div()
             .with_on_click(RefAny::new(()), on_tab)
             .dom()
     )
-    .with_child(Dom::create_p_with_text("Settings go here.".into()));
+    .with_child(Dom::create_p_with_text("Settings go here."));
 ```
 
 `TabHeader` keeps `active_tab: usize` and emits `TabHeaderState { active_tab }`
@@ -96,12 +96,12 @@ fn on_click(_d: RefAny, _i: CallbackInfo, _idx: usize) -> Update {
     Update::RefreshDom
 }
 
-let root = TreeViewNode::create("Project".into())
+let root = TreeViewNode::create("Project")
     .with_expanded(true)
-    .with_child(TreeViewNode::create("src".into()).with_expanded(true)
-        .with_child(TreeViewNode::create("main.rs".into()))
-        .with_child(TreeViewNode::create("lib.rs".into())))
-    .with_child(TreeViewNode::create("Cargo.toml".into()));
+    .with_child(TreeViewNode::create("src").with_expanded(true)
+        .with_child(TreeViewNode::create("main.rs"))
+        .with_child(TreeViewNode::create("lib.rs")))
+    .with_child(TreeViewNode::create("Cargo.toml"));
 
 let dom = TreeView::create(root)
     .with_on_node_click(RefAny::new(()), on_click)
@@ -169,17 +169,17 @@ dividers and stack their title below the content.
 ```rust,no_run
 use azul::prelude::*;
 
-let home = RibbonTab::create("Home".into())
-    .with_group(RibbonGroup::create("Clipboard".into()).with_item(
-        RibbonItem::LargeButton(RibbonButton::create("content_copy".into(), "Copy".into())),
+let home = RibbonTab::create("Home")
+    .with_group(RibbonGroup::create("Clipboard").with_item(
+        RibbonItem::LargeButton(RibbonButton::create("content_copy", "Copy")),
     ))
-    .with_group(RibbonGroup::create("Font".into()).with_item(
-        RibbonItem::SmallButton(RibbonButton::create("".into(), "Bold".into())),
+    .with_group(RibbonGroup::create("Font").with_item(
+        RibbonItem::SmallButton(RibbonButton::create("", "Bold")),
     ));
 
-let view = RibbonTab::create("View".into())
-    .with_group(RibbonGroup::create("Zoom".into()).with_item(
-        RibbonItem::SmallButton(RibbonButton::create("".into(), "Zoom in".into())),
+let view = RibbonTab::create("View")
+    .with_group(RibbonGroup::create("Zoom").with_item(
+        RibbonItem::SmallButton(RibbonButton::create("", "Zoom in")),
     ));
 
 let dom = Ribbon::create(RibbonTabVec::from_vec(vec![home, view]))

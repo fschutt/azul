@@ -36,8 +36,8 @@ Date and time methods return `IcuResult`; number, plural, and list formatting me
 ## Numbers
 
 ```rust,ignore
-let n = info.format_integer("de-DE".into(), 1_234_567);      // "1.234.567"
-let x = info.format_decimal("de-DE".into(), 1234, 2);        // "12,34"
+let n = info.format_integer("de-DE", 1_234_567);      // "1.234.567"
+let x = info.format_decimal("de-DE", 1234, 2);        // "12,34"
 ```
 
 `format_decimal()` takes an integer value and decimal-place scale (`i16`) to avoid IEEE-754 rounding error.
@@ -45,9 +45,9 @@ let x = info.format_decimal("de-DE".into(), 1234, 2);        // "12,34"
 ## Dates and times
 
 ```rust,ignore
-let d = info.format_date("fr-FR".into(), date, FormatLength::Long);
-let t = info.format_time("fr-FR".into(), time, /* include_seconds */ false);
-let dt = info.format_datetime("fr-FR".into(), datetime, FormatLength::Short);
+let d = info.format_date("fr-FR", date, FormatLength::Long);
+let t = info.format_time("fr-FR", time, /* include_seconds */ false);
+let dt = info.format_datetime("fr-FR", datetime, FormatLength::Short);
 ```
 
 `FormatLength` (`Short`, `Medium`, `Long`) selects locale-specific field order and verbosity.
@@ -61,8 +61,8 @@ Provide all six CLDR categories (`zero`, `one`, `two`, `few`, `many`, `other`) a
 ```rust,ignore
 let s = info.pluralize(
     locale, count,
-    "no files".into(), "one file".into(), "two files".into(),
-    "{} files".into(), "{} files".into(), "{} files".into(),
+    "no files", "one file", "two files",
+    "{} files", "{} files", "{} files",
 );
 ```
 

@@ -51,7 +51,7 @@ let src = r#"
     </article>
 "#;
 
-let doc = Xml::from_str(src.into()).into_result().unwrap();
+let doc = Xml::from_str(src).into_result().unwrap();
 assert_eq!(doc.root.as_ref().len(), 1);
 match &doc.root.as_ref()[0] {
     XmlNodeChild::Element(node) => {
@@ -68,7 +68,7 @@ match &doc.root.as_ref()[0] {
 use azul::{dom::XmlNodeChild, xml::Xml};
 
 let xml = "<a href=\"/foo?x=1&amp;y=2\">link</a>";
-let doc = Xml::from_str(xml.into()).into_result().unwrap();
+let doc = Xml::from_str(xml).into_result().unwrap();
 if let XmlNodeChild::Element(a) = &doc.root.as_ref()[0] {
     let href = a.attributes.inner.as_ref().iter()
         .find(|p| p.key.as_str() == "href")
@@ -86,7 +86,7 @@ if let XmlNodeChild::Element(a) = &doc.root.as_ref()[0] {
 use azul::xml::Xml;
 use azul::dom::Dom;
 
-let doc = Xml::from_str(html.into()).into_result().unwrap();
+let doc = Xml::from_str(html).into_result().unwrap();
 let dom: Dom = Dom::create_from_parsed_xml(doc);
 ```
 
@@ -109,7 +109,7 @@ Parse errors carry line and column positions. The top-level enum is `XmlError`. 
 use azul::{error::XmlError, xml::Xml};
 
 let bad = "<a><b></a>"; // mismatched close
-match Xml::from_str(bad.into()).into_result() {
+match Xml::from_str(bad).into_result() {
     Ok(_) => {} // tolerated by HTML5-lite walking
     Err(XmlError::MalformedHierarchy(e)) => {
         eprintln!("expected </{}>, got </{}>", e.expected, e.got);
@@ -140,7 +140,7 @@ let html = r#"
     </html>
 "#;
 
-let doc = Xml::from_str(html.into()).into_result().unwrap();
+let doc = Xml::from_str(html).into_result().unwrap();
 let resources = doc.scan_external_resources();
 
 for r in resources.as_ref() {

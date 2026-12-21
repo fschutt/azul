@@ -51,9 +51,9 @@ use azul::error::ResultDbDbError;
 
 extern "C" fn on_start(data: RefAny, _info: CallbackInfo) -> Update {
     // A local-only store called "notes"; `:memory:` would be throwaway.
-    let config = DbConfig::create("notes".into())
-        .with_backup_sync_url("https://sync.example.org/notes".into()) // optional
-        .with_auth_token("...".into());
+    let config = DbConfig::create("notes")
+        .with_backup_sync_url("https://sync.example.org/notes") // optional
+        .with_auth_token("...");
     let _request = Db::open(config, data, on_opened);
     Update::DoNothing
 }
@@ -137,10 +137,10 @@ let schema = DbSchema {
         conflict_policy: DbConflictPolicy::LastWriteWins,
     }].into(),
 };
-let config = DbConfig::create("notes".into()).with_schema(schema);
+let config = DbConfig::create("notes").with_schema(schema);
 ```
 
-Values are indexed when they are JSON objects: `key_path` names the field whose value becomes the index key. `db.query_index("notes".into(), "by_tag".into(), DbKeyRange::only(DbValue::Text("work".into())), 0, data, on_rows)` returns matching rows in index-key order.
+Values are indexed when they are JSON objects: `key_path` names the field whose value becomes the index key. `db.query_index("notes", "by_tag", DbKeyRange::only(DbValue::Text("work".into())), 0, data, on_rows)` returns matching rows in index-key order.
 
 ## Sync, scope and budget
 

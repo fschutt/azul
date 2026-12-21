@@ -74,10 +74,10 @@ Rules enforced across platforms:
 match Keyring::support(KeyringProtection::Biometric) {
     KeyringSupport::Hardware | KeyringSupport::Library => {
         info.keyring_store_protected(
-            "vault-key".into(),
+            "vault-key",
             vault_key,
             KeyringProtection::Biometric,
-            KeyringPrompt::create("Turn on unlocking with this device".into()),
+            KeyringPrompt::create("Turn on unlocking with this device"),
         );
     }
     KeyringSupport::NotEnrolled => { /* "set up a fingerprint or face first" */ }
@@ -85,7 +85,7 @@ match Keyring::support(KeyringProtection::Biometric) {
 }
 
 // Before the sheet: say what is about to happen (no sheet shows for this question).
-match Keyring::needs_prompt("vault-key".into()) {
+match Keyring::needs_prompt("vault-key") {
     KeyringNeed::Biometric => { /* "Touch ID or Face ID will ask" */ }
     KeyringNeed::UserPresence => { /* "your fingerprint or passcode will ask" */ }
     KeyringNeed::Invalidated => { /* the fingers changed: ask for the password, store the key again */ }
@@ -94,8 +94,8 @@ match Keyring::needs_prompt("vault-key".into()) {
 
 // Unlocking (the unlock button's callback). The sheet comes now, with this text:
 info.keyring_unlock(
-    "vault-key".into(),
-    KeyringPrompt::create("Unlock your vault".into()),
+    "vault-key",
+    KeyringPrompt::create("Unlock your vault"),
 );
 
 // The answer arrives at a later callback of the KeyringResult event:

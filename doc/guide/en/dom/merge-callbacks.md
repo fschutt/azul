@@ -157,7 +157,7 @@ pub fn video_pane(config: VideoConfig) -> Dom {
         last_frame_idx: 0,
     });
     Dom::create_div()
-        .with_class("video-pane".into())
+        .with_class("video-pane")
         .with_dataset(OptionRefAny::Some(state))
         .with_merge_callback(reconcile_video)
         // The reconciler matches nodes by identity, and an explicit key is the
