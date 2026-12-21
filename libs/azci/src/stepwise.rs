@@ -34,6 +34,8 @@ pub struct StepRun {
     pub passed: bool,
     /// The last lines of what the step printed (secrets blanked by the runner).
     pub tail: Vec<String>,
+    /// The file with all of it: it stays when the files of the step go.
+    pub log: std::path::PathBuf,
     /// The exit code, when the guest gave one.
     pub exit: Option<i32>,
     /// The limit of the step ended the guest job: AzCI asked it to stop.
@@ -148,11 +150,12 @@ impl Workspace {
         if carry {
             apply(&writes, &job.work(), &self.work())?;
         }
-        let tail = tail_of(&job.log_path());
+        let log = job.log_path();
+        let tail = tail_of(&log);
         let exit = state.exit;
         let why = if carry { "the step passed; its files are in the workspace" } else { "the step passed; the files of a run apart are dropped" };
         drop_work_of_passed(&job, state.status == Status::Passed, why);
-        Ok(StepRun { code: job.code, passed: state.status == Status::Passed, state, wall_ms, reads, trace_bytes, parse_ms, writes, tail, exit, limited })
+        Ok(StepRun { code: job.code, passed: state.status == Status::Passed, state, wall_ms, reads, trace_bytes, parse_ms, writes, tail, log, exit, limited })
     }
 }
 

@@ -33,6 +33,7 @@ use crate::{
     clock::seconds,
     job::{Code, Spec, Status, Store, LOST_AFTER_MS},
     ready::{self, Scope},
+    said,
     lanes::{LaneModel, Reason},
     native_linux, runner, secrets,
     shell::{self, Shell},
@@ -40,6 +41,7 @@ use crate::{
     step_class::{self, Class, Context as ClassContext, PathState},
     step_plan,
     stepwise::{tail_of, Workspace},
+    swallow,
     system::{signal_text, Ended, LIMIT_EXIT},
     tool_use, workaround,
     workflow::{self, Arch, Job, What, Workflow},
@@ -413,6 +415,8 @@ pub struct Ran {
     pub tail: Vec<String>,
     /// The job of the store that holds the whole log, for a step that failed outside a guest.
     pub log: Option<Code>,
+    /// What the whole output says about failures and about programs that were not found.
+    pub said: said::Said,
 }
 
 /// Where the steps run.
@@ -494,7 +498,7 @@ impl Exec for GuestExec<'_> {
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.code, exit));
         let stopped = guest_stop(run.state.status, exit, run.state.signal, run.limited, limit_s);
-        Ok(Ran { exit, stopped, ms: run.wall_ms, tail: run.tail, log: None })
+        Ok(Ran { exit, stopped, ms: run.wall_ms, said: said::read(&run.log), tail: run.tail, log: None })
     }
 
     fn begin(&mut self, total: usize) {
@@ -659,6 +663,7 @@ impl Exec for NativeExec {
         let ended = crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
+        let said = said::read(&log);
         let (exit, stopped) = match ended {
             Ended::Code(code) => (Some(code), None),
             Ended::Limit => (Some(LIMIT_EXIT), Some(limit_text(limit_s))),
@@ -680,7 +685,7 @@ impl Exec for NativeExec {
             }
             None => None,
         };
-        Ok(Ran { exit, stopped, ms, tail, log })
+        Ok(Ran { exit, stopped, ms, tail, log, said })
     }
 }
 
@@ -699,15 +704,34 @@ fn missing_handler(number: usize) -> String {
     )
 }
 
-/// The first program that the shells of step `number` did not find: from the file of [`missing_handler`], else from the last lines of
-/// the step (a shell that lost the variables of the step says it there only).
-fn missing_program(work: &Path, number: usize, tail: &[String]) -> Option<String> {
-    let noted = crate::fsio::read_text_capped(&work.join(missing_file(number)), MOST_MISSING_BYTES).ok();
+/// The first program that step `number` did not find: from the file of [`missing_handler`], else from its output (a shell that lost the
+/// variables of the step, and a program that starts others, say it there only).
+fn missing_program(work: &Path, number: usize, said: &said::Said) -> Option<String> {
+    // a link that the step put there is not followed: the file would be one of this machine
+    let file = link_on_the_way(work, &missing_file(number)).is_none().then(|| work.join(missing_file(number)));
+    let noted = file.and_then(|file| crate::fsio::read_text_capped(&file, MOST_MISSING_BYTES).ok());
     let noted = noted.and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()).map(short_line));
-    noted.or_else(|| {
-        let head = tail.iter().find_map(|line| line.trim_end().strip_suffix(": command not found"))?;
-        head.rsplit([' ', ':']).next().filter(|word| !word.is_empty()).map(short_line)
-    })
+    noted.or_else(|| said.missing.clone())
+}
+
+/// What the output of a step with exit status 0 says about a failure: whether the step failed, and the text for its report. `None` when it
+/// says nothing. In a guest the status can be a lie, so a failure that neither the script nor `continue-on-error` lets pass fails the step; on
+/// a machine of its own the status stands, and the line is a note.
+fn judge_output(said: &said::Said, planned: &Planned, script: &str, interpreter: &str, place: Place, read: &dyn Fn(&str) -> Option<String>) -> Option<(bool, String)> {
+    let may_fail = matches!(&planned.act, Act::Run { keep_going: true, .. });
+    let told = |failure: &said::Failure| format!("the output says that {} failed: \"{}\"", failure.runner, failure.line);
+    if place == Place::Native {
+        return said.failures.first().map(|failure| (false, format!("exit 0, and {}", told(failure))));
+    }
+    let lets = |failure: &&said::Failure| may_fail || swallow::on_purpose(script, kind_of(interpreter), failure.programs, read);
+    if let Some(failure) = said.failures.iter().find(|failure| !lets(failure)) {
+        return Some((true, format!("exit 0, but {}", told(failure))));
+    }
+    let who = if may_fail { "continue-on-error lets" } else { "the script lets" };
+    let note = said.failures.first().map(|failure| format!("exit 0, and {}, which {who} pass", told(failure)));
+    let unread = (said.unread > 0).then(|| format!("{} MiB in the middle of the output were not read for failures", said.unread.div_ceil(1 << 20)));
+    let text: Vec<String> = note.into_iter().chain(unread).collect();
+    (!text.is_empty()).then(|| (false, text.join("; ")))
 }
 
 /// The text of the script that runs one step: the variables of the job, what the earlier steps carried on, the variables of the
@@ -1434,18 +1458,30 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
             report.ms = ran.ms;
             report.tail = ran.tail;
             // a guest has fewer programs than the machine the step was written for: a step that went on without one has no result
-            let missing = if exec.place() == Place::Guest { missing_program(&work, number, &report.tail) } else { None };
+            let missing = if exec.place() == Place::Guest { missing_program(&work, number, &ran.said) } else { None };
             if let Some(run) = &pending {
                 crate::rustc_cache::settle(run, ran.exit == Some(0), script);
             }
             if let (Some(0), Some(program)) = (ran.exit, &missing) {
                 report.state = StepState::Failed;
                 report.reason = format!("the program {program} is not in the guest, and the step ended with exit 0 without it: that is no result");
+            } else if let (Some(0), Some(line), Place::Guest) = (ran.exit, &ran.said.interactive, exec.place()) {
+                // the engine says of every input that it is a terminal: `python3 - <<'PY'` prints an error and goes on
+                report.state = StepState::Failed;
+                report.reason = format!("exit 0, but a program read its script as an interactive terminal, where an error ends nothing: \"{line}\": that is no result. A script in a file has one");
             } else if ran.exit == Some(0) {
-                report.state = StepState::Passed;
+                let below = swallow::below(&work);
+                // a script is named from the folder of the step
+                let read = |path: &str| dir.and_then(|dir| below(&format!("{}/{path}", dir.trim_end_matches('/')))).or_else(|| below(path));
+                let (failed, text) = judge_output(&ran.said, planned, script, interpreter, exec.place(), &read).unwrap_or_default();
+                report.state = if failed { StepState::Failed } else { StepState::Passed };
+                report.reason = text;
             } else {
                 report.state = StepState::Failed;
                 report.reason = format!("{}: {}", end_text(ran.exit, ran.stopped.as_deref()), reason_of_failure(&report.tail, exec.place()));
+                if let Some(program) = missing.filter(|program| !report.reason.contains(program.as_str())) {
+                    report.reason.push_str(&format!("; the program {program} is not in the guest"));
+                }
                 if let Some(code) = ran.log {
                     report.reason.push_str(&format!("; the whole log: azci logs {code}"));
                 }

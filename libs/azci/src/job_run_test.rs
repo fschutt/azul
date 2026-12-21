@@ -112,9 +112,12 @@ impl Exec for Fake {
             fs::write(self.work.join(missing_file(self.commands.len())), format!("{}\n", self.missing.join("\n"))).unwrap();
         }
         let (exit, tail) = if self.answers.is_empty() { (0, Vec::new()) } else { self.answers.remove(0) };
+        let output = self.work.join("fake-output");
+        fs::write(&output, tail.join("\n")).unwrap();
+        let said = said::read(&output);
         match (&self.stop, exit) {
-            (Some(stopped), code) if code != 0 => Ok(Ran { exit: None, stopped: Some(stopped.clone()), ms: 1500, tail, log: self.log }),
-            _ => Ok(Ran { exit: Some(exit), stopped: None, ms: 1500, tail, log: self.log.filter(|_| exit != 0) }),
+            (Some(stopped), code) if code != 0 => Ok(Ran { exit: None, stopped: Some(stopped.clone()), ms: 1500, tail, log: self.log, said }),
+            _ => Ok(Ran { exit: Some(exit), stopped: None, ms: 1500, tail, log: self.log.filter(|_| exit != 0), said }),
         }
     }
 
@@ -1113,11 +1116,77 @@ fn a_step_that_ends_with_exit_0_without_a_program_of_it_fails_the_job_and_names_
     let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
     assert!(report.steps[0].reason.contains("the program jq is not in the guest"), "{}", report.steps[0].reason);
     assert_eq!(report.exit_code(), 1);
+    // a step that failed says it too, when its own reason is another one
+    let mut exec = Fake::new("missing-red", Place::Guest, vec![(3, vec!["it went wrong".to_string()])]);
+    exec.missing = vec!["grep"];
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert!(report.steps[0].reason.starts_with("exit 3") && report.steps[0].reason.contains("the program grep is not in the guest"), "{}", report.steps[0].reason);
     // a native node is the machine the step was written for: its exit code stands
     let mut exec = Fake::new("missing-native", Place::Native, Vec::new());
     exec.missing = vec!["grep"];
     let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
     assert_eq!((report.result().as_str(), report.exit_code()), ("passed", 0));
+}
+
+/// A job of one step with this script, whose output is `lines` and whose exit status is 0.
+fn told(name: &str, place: Place, step: &str, lines: &[&str]) -> Report {
+    let flow = format!("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: it\n{step}");
+    let workflow = of(&flow);
+    let plan = plan_of_first(&workflow);
+    let mut exec = Fake::new(name, place, vec![(0, lines.iter().map(|line| line.to_string()).collect())]);
+    fs::create_dir_all(exec.work.join("sub")).unwrap();
+    fs::write(exec.work.join("sub/lets.sh"), "cargo test -p x || true\n").unwrap();
+    run(&plan, &workflow.jobs[0], &[], &mut exec, &Options::default(), &[])
+}
+
+const RED: &str = "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s";
+
+#[test]
+fn a_guest_step_with_exit_0_whose_output_says_a_failure_fails_and_quotes_the_line() {
+    let report = told("said-red", Place::Guest, "        run: cargo test -p x\n", &["running 2 tests", RED, "", "done"]);
+    assert_eq!((report.result().as_str(), report.exit_code()), ("failed", 1));
+    assert!(report.steps[0].reason.contains("cargo failed") && report.steps[0].reason.contains(RED), "{}", report.steps[0].reason);
+    assert!(text(&report).contains(RED), "{}", text(&report));
+    // another command that may fail changes nothing
+    let report = told("said-other", Place::Guest, "        run: |\n          npm test || true\n          cargo test -p x\n", &[RED]);
+    assert_eq!(report.exit_code(), 1);
+    let green = told("said-green", Place::Guest, "        run: cargo test -p x\n", &["test result: ok. 2 passed; 0 failed; 0 ignored"]);
+    assert_eq!((green.result().as_str(), green.steps[0].reason.as_str()), ("passed", ""));
+}
+
+#[test]
+fn a_failure_that_the_step_lets_pass_stays_passed_and_is_told() {
+    for (at, step) in [
+        "        run: cargo test -p x || true\n",
+        "        continue-on-error: true\n        run: cargo test -p x\n",
+        "        run: bash sub/lets.sh\n",
+        "        working-directory: sub\n        run: bash lets.sh\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let report = told(&format!("said-lets-{at}"), Place::Guest, step, &[RED]);
+        assert_eq!((report.result().as_str(), report.exit_code()), ("passed", 0), "{step}: {}", report.steps[0].reason);
+        assert!(report.steps[0].reason.contains("pass") && report.steps[0].reason.contains(RED), "{}", report.steps[0].reason);
+    }
+}
+
+#[test]
+fn a_script_that_an_interpreter_read_as_a_person_types_is_no_result_whatever_the_step_lets_pass() {
+    let lines = ["Python 3.13.15 (main) on wasix", "Type \"help\", \"copyright\", \"credits\" or \"license\" for more information.", ">>> went on"];
+    for (at, step) in ["        run: python3 - < x.py\n", "        run: python3 - < x.py || true\n", "        continue-on-error: true\n        run: python3 - < x.py\n"].iter().enumerate() {
+        let report = told(&format!("said-person-{at}"), Place::Guest, step, &lines);
+        assert_eq!(report.exit_code(), 1, "{step}");
+        assert!(report.steps[0].reason.contains("interactive terminal"), "{}", report.steps[0].reason);
+    }
+    assert_eq!(told("said-person-native", Place::Native, "        run: python3 -i x.py\n", &lines).exit_code(), 0);
+}
+
+#[test]
+fn on_a_native_node_the_exit_status_stands_and_the_line_is_a_note() {
+    let report = told("said-native", Place::Native, "        run: cargo test\n", &[RED]);
+    assert_eq!((report.result().as_str(), report.exit_code()), ("passed", 0));
+    assert!(report.steps[0].reason.contains(RED), "{}", report.steps[0].reason);
 }
 
 /// The bash of macOS is 3.2, which has no command_not_found_handle; the guest has 5.
@@ -1143,12 +1212,20 @@ fn a_program_that_is_not_found_is_noted_when_the_script_hides_it() {
             assert!(out.status.success(), "{script}: {out:?}");
             // `sh` is another shell on some systems, and has no such function there
             if interpreter.starts_with("bash") {
-                assert_eq!(missing_program(&work, step, &[]).as_deref(), Some("azci-no-such-program"), "{script}");
+                assert_eq!(missing_program(&work, step, &said::Said::default()).as_deref(), Some("azci-no-such-program"), "{script}");
             }
         }
     }
+    #[cfg(unix)]
+    {
+        let work = scratch("missing-link");
+        fs::create_dir_all(work.join(WORK)).unwrap();
+        fs::write(work.join("secret"), "a line of this machine\n").unwrap();
+        std::os::unix::fs::symlink(work.join("secret"), work.join(missing_file(1))).unwrap();
+        assert_eq!(missing_program(&work, 1, &said::Said::default()), None);
+    }
     let work = scratch("missing-none");
-    assert_eq!(missing_program(&work, 1, &["all is well".to_string()]), None);
+    assert_eq!(missing_program(&work, 1, &said::Said::default()), None);
 }
 
 #[test]
