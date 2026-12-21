@@ -127,3 +127,19 @@ fn the_settings_over_a_call_keep_its_devices_and_open_none_outside_one() {
     kit::close_settings(&s.kit);
     assert!(ui::media_behind(&snapshot(&s), &app).is_empty(), "the call's own screen has them");
 }
+
+#[test]
+fn the_chat_follows_its_end_and_leaves_who_reads_further_up() {
+    assert!(controls::follows(true, false, 5000.0, 30.0), "just opened: the newest line");
+    assert!(controls::follows(false, true, 5000.0, 30.0), "what this side writes");
+    assert!(controls::follows(false, false, 30.0, 30.0), "the end was in view");
+    assert!(!controls::follows(false, false, 500.0, 30.0), "someone reads further up");
+}
+
+#[test]
+fn every_letter_of_the_shortcuts_reaches_its_command() {
+    for s in &keys::SHORTCUTS {
+        let letter = s.keys.chars().last().expect("a letter");
+        assert!(controls::LETTERS.iter().any(|(_, l)| *l == letter), "{}", s.keys);
+    }
+}

@@ -8,6 +8,7 @@ use super::*;
 pub(crate) fn set_panel(s: &mut MeetState, panel: SidePanel) {
     s.panel = panel;
     if s.panel == SidePanel::Chat {
+        s.call.to_newest = true;
         if let Some(id) = call_room_id(s) {
             if s.chats.get_mut(&id).is_some_and(chatroom::ChatRoom::mark_read) {
                 remember_room(s, &id);
@@ -44,6 +45,40 @@ pub(crate) fn chat_field_change(s: &mut MeetState) -> Option<String> {
     }
     s.chat_field_room = room;
     Some(chat_draft(s))
+}
+
+/// How far over its end the chat still counts as read to the end.
+const NEAR_THE_END: f32 = 40.0;
+
+/// Whether the newest line, `height` high, comes into view with `below` px of the list under what is shown: a chat that was just
+/// opened, a line of this side, a list that showed its end before the line came. Who reads further up stays there.
+pub(crate) fn follows(opened: bool, mine: bool, below: f32, height: f32) -> bool {
+    opened || mine || below <= height + NEAR_THE_END
+}
+
+/// The newest line of the chat was put into the list ([`follows`]).
+pub(crate) extern "C" fn on_newest_line(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let line = info.get_hit_node();
+    let list = info.get_node_id_by_id_attribute(line.dom, ids::CHAT_MESSAGES);
+    // 0 is no node; a node's raw id is its index + 1
+    let Some(index) = list.into_raw().checked_sub(1) else {
+        return Update::DoNothing;
+    };
+    let (opened, mine) = data.downcast_mut::<MeetState>().map_or((false, false), |mut s| {
+        let opened = std::mem::take(&mut s.call.to_newest);
+        let last = active_room_id(&s).and_then(|id| s.chats.get(&id)?.messages().last().map(|m| m.mine));
+        (opened, last == Some(true))
+    });
+    let height = info.get_node_rect(line).into_option().map_or(0.0, |r| r.size.height);
+    let below = info
+        .get_scroll_node_info(line.dom, NodeId::create(index))
+        .into_option()
+        .map_or(0.0, |at| at.max_scroll_y - at.current_offset.y);
+    if follows(opened, mine, below, height) {
+        // past the end: the engine stops at it
+        info.scroll_to(line.dom, list, LogicalPosition::create(0.0, 1.0e7));
+    }
+    Update::DoNothing
 }
 
 /// The chat field as typed.
@@ -315,28 +350,44 @@ pub(crate) fn mode_option(index: usize) -> OptionDarkLightMode {
     }
 }
 
-/// The letter of the keys the table of the shortcuts names.
+/// The letters of AzMeet's shortcuts (`keys::SHORTCUTS`).
+pub(crate) static LETTERS: [(VirtualKeyCode, char); 12] = [
+    (VirtualKeyCode::C, 'C'),
+    (VirtualKeyCode::D, 'D'),
+    (VirtualKeyCode::E, 'E'),
+    (VirtualKeyCode::G, 'G'),
+    (VirtualKeyCode::H, 'H'),
+    (VirtualKeyCode::I, 'I'),
+    (VirtualKeyCode::L, 'L'),
+    (VirtualKeyCode::O, 'O'),
+    (VirtualKeyCode::P, 'P'),
+    (VirtualKeyCode::R, 'R'),
+    (VirtualKeyCode::S, 'S'),
+    (VirtualKeyCode::T, 'T'),
+];
+
 fn letter_of(key: VirtualKeyCode) -> Option<char> {
-    Some(match key {
-        VirtualKeyCode::C => 'C',
-        VirtualKeyCode::D => 'D',
-        VirtualKeyCode::E => 'E',
-        VirtualKeyCode::G => 'G',
-        VirtualKeyCode::H => 'H',
-        VirtualKeyCode::I => 'I',
-        VirtualKeyCode::O => 'O',
-        VirtualKeyCode::P => 'P',
-        VirtualKeyCode::Q => 'Q',
-        VirtualKeyCode::R => 'R',
-        VirtualKeyCode::S => 'S',
-        VirtualKeyCode::T => 'T',
-        _ => return None,
-    })
+    LETTERS.iter().find(|(code, _)| *code == key).map(|(_, letter)| *letter)
 }
 
-/// The window's keys: the kit's first (Mod+, the settings, F1 the shortcuts, Escape closes
-/// them), then AzMeet's (`keys::SHORTCUTS`, the rule in `keys::command_for`).
-pub(crate) extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+/// The window's keys. In a call each of them brings the faded controls back: what it changes is seen.
+pub(crate) extern "C" fn on_key(mut data: RefAny, info: CallbackInfo) -> Update {
+    let tab = info.get_current_keyboard_state().current_virtual_keycode.into_option() == Some(VirtualKeyCode::Tab);
+    let woke = data.downcast_mut::<MeetState>().is_some_and(|mut s| {
+        let now = now_ms(&s);
+        ui_screen(&s) == ui::UiScreen::Call && s.call.key(now, tab)
+    });
+    let update = key_pressed(data, info);
+    if woke {
+        update.max(Update::RefreshDom)
+    } else {
+        update
+    }
+}
+
+/// The kit's keys first (Mod+, the settings, F1 the shortcuts, Escape closes them), then AzMeet's (`keys::SHORTCUTS`, the rule in
+/// `keys::command_for`).
+fn key_pressed(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let kit_ref = data.downcast_ref::<MeetState>().map(|s| s.kit.clone());
     if let Some(update) = kit_ref.and_then(|k| kit::handle_key(&k, &mut info)) {
         return update;

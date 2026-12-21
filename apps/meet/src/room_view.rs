@@ -24,6 +24,8 @@ pub(crate) fn open_room_view(s: &mut MeetState, id: &str, join: bool) {
         chat.join();
     }
     chat.mark_read();
+    s.call.leaving = None;
+    s.call.to_newest = true;
     s.open_room = Some(id.to_string());
     s.room_copied = false;
     s.notice = Text::default();
@@ -37,6 +39,7 @@ pub(crate) fn open_room_view(s: &mut MeetState, id: &str, join: bool) {
 /// The room view left: the start screen, the room's chat no longer kept up.
 pub(crate) fn close_room_view(s: &mut MeetState) {
     s.open_room = None;
+    s.call.leaving = None;
     s.room_copied = false;
     chat_link::close(s);
 }
@@ -59,7 +62,7 @@ pub(crate) extern "C" fn on_room_leave(mut data: RefAny, _info: CallbackInfo) ->
     let Some(id) = s.open_room.clone() else {
         return Update::DoNothing;
     };
-    s.call.leaving = false;
+    s.call.leaving = None;
     // Its announcement goes while the device is still a member to sign the leave.
     chat_link::close(s);
     if let Some(chat) = s.chats.get_mut(&id) {
@@ -284,6 +287,7 @@ pub(crate) extern "C" fn mic_toggle(mut data: RefAny, _info: CallbackInfo) -> Up
 pub(crate) extern "C" fn deafen_toggle(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(mut guard) = data.downcast_mut::<MeetState>() {
         let s = &mut *guard;
+        s.call.popup = None;
         s.deafened = !s.deafened;
         if s.deafened {
             if let Some(shared) = s.playout.as_ref() {

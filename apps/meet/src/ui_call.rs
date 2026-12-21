@@ -51,8 +51,8 @@ const KEYFRAMES: &str = "\
 ";
 
 /// The row at the top, the row of the bar at the bottom, the edge at the sides.
-const TOP: f32 = 56.0;
-const BOTTOM: f32 = 88.0;
+pub(crate) const TOP: f32 = 56.0;
+pub(crate) const BOTTOM: f32 = 88.0;
 const EDGE: f32 = 16.0;
 /// The bar's height, and the size of a round button.
 const BAR: f32 = 64.0;
@@ -106,7 +106,7 @@ pub(crate) fn geometry(window: &Window, stage: bool, tiles: usize, panel: bool, 
     let below = BOTTOM + if captions { CAPTIONS + 8.0 } else { 0.0 };
     if window.small() {
         let sheet = panel.then(|| {
-            let height = (h * 0.72).min(h - 48.0).max(0.0);
+            let height = (h * 0.72).min(h - window.keyboard - 8.0).max(0.0);
             Rect::new(0.0, h - window.keyboard - height, w, height)
         });
         let bleeds = window.phone && !stage && (tiles == 0 || (tiles == 1 && corner != Some(false)));
@@ -405,11 +405,16 @@ pub(crate) fn call(view: &CallView, data: &RefAny, actions: &Actions, window: &W
             )
             .as_str(),
         )
-        .with_callback(EventFilter::Hover(HoverEventFilter::MouseMove), data.clone(), call_ui::on_move);
-    // The microphone's capture has no picture; it stands first, so no change of the stage mounts it anew.
+        .with_callback(EventFilter::Hover(HoverEventFilter::MouseMove), data.clone(), call_ui::on_move)
+        .with_callback(EventFilter::Hover(HoverEventFilter::MouseLeave), data.clone(), call_ui::on_move_out);
+    // The captures without a picture on the stage stand first, so no change of the stage mounts them anew: the microphone (a test
+    // clip records while the call is muted, too), and this side's screen while there is no room for its tile: it is still sent.
     let mut capture = Dom::create_div().with_css("position: absolute; left: 0px; top: 0px; width: 1px; height: 1px; overflow: hidden;");
-    if view.mic && !view.tone_mic {
+    if (view.mic || view.sound_check.records()) && !view.tone_mic {
         capture.add_child(ui::microphone(data));
+    }
+    if let Some(screen) = screen_without_a_place(view, geometry) {
+        capture.add_child(own_picture(view, screen, data, Rect::new(0.0, 0.0, 1.0, 1.0)));
     }
     root.add_child(capture);
     root.add_child(tiles(view, data, window, geometry));
@@ -447,6 +452,10 @@ pub(crate) fn call(view: &CallView, data: &RefAny, actions: &Actions, window: &W
         }
         root.add_child(group);
     }
+    // Over the faded controls, under what does not fade.
+    if view.call.idle {
+        root.add_child(scrim(data, call_ui::on_wake));
+    }
     if let Some(banner) = crate::ui_transcribe::banner(view, window.w, if small { TOP } else { 12.0 }) {
         root.add_child(banner);
     }
@@ -471,7 +480,7 @@ fn own_place(geometry: &Geometry) -> Option<bool> {
     (geometry.plan.stage.is_none() && !geometry.plan.tiles.is_empty()).then_some(geometry.plan.me_floats)
 }
 
-/// What lies between a menu and the stage: a click on it shuts the menu.
+/// What lies between a menu and the stage: a click on it shuts the menu. Over the faded controls it brings them back.
 fn scrim(data: &RefAny, shut: ButtonOnClickCallbackType) -> Dom {
     Dom::create_div()
         .with_id(ids::SCRIM)
@@ -493,9 +502,8 @@ fn tiles(view: &CallView, data: &RefAny, window: &Window, geometry: &Geometry) -
     for (r, t) in plan.tiles.iter().zip(others.iter().copied()) {
         layer.add_child(tile(view, t, data, window, geometry, *r, false));
     }
-    if let Some((r, left)) = plan.more {
-        let names: Vec<&str> = others.iter().skip(plan.tiles.len()).map(|t| t.name.as_str()).collect();
-        layer.add_child(more_tile(data, r, &names, left));
+    if let Some((r, _)) = plan.more {
+        layer.add_child(more_tile(data, r, &without_a_place(&others, plan.tiles.len())));
     }
     if let (Some(r), Some(t)) = (plan.me, own) {
         layer.add_child(tile(view, t, data, window, geometry, r, true));
@@ -503,11 +511,32 @@ fn tiles(view: &CallView, data: &RefAny, window: &Window, geometry: &Geometry) -
     layer
 }
 
-/// This side's own camera, and the other tiles besides the stage, in order.
+/// This side's own camera, and the other tiles besides the stage, in order: the shared screens before the people, this side's first,
+/// so that they are the last to go without a place.
 #[must_use]
 pub(crate) fn split(view: &CallView) -> (Option<&TileView>, Vec<&TileView>) {
     let own = |t: &&TileView| t.me && t.kind() == TileKind::Camera;
-    (view.tiles.iter().find(own), view.tiles.iter().filter(|t| !own(t)).collect())
+    let mut others: Vec<&TileView> = view.tiles.iter().filter(|t| !own(t)).collect();
+    others.sort_by_key(|t| (t.kind() == TileKind::Camera, !t.me));
+    (view.tiles.iter().find(own), others)
+}
+
+/// The names of the people whose tiles come after the first `shown` of `others`, each once.
+fn without_a_place<'a>(others: &[&'a TileView], shown: usize) -> Vec<&'a str> {
+    let mut people: Vec<(u64, &str)> = Vec::new();
+    for t in others.iter().skip(shown) {
+        if people.iter().all(|(key, _)| *key != t.tile.key) {
+            people.push((t.tile.key, t.name.as_str()));
+        }
+    }
+    people.into_iter().map(|(_, name)| name).collect()
+}
+
+/// This side's shared screen while there is no room for its tile.
+#[must_use]
+fn screen_without_a_place<'a>(view: &'a CallView, geometry: &Geometry) -> Option<&'a TileView> {
+    let (_, others) = split(view);
+    others.into_iter().skip(geometry.plan.tiles.len()).find(|t| t.me && t.kind() == TileKind::Screen)
 }
 
 /// One tile in its box: the picture or the person's round face on their colour, the name at the lower left, the sign of the
@@ -660,8 +689,8 @@ fn face_px(r: Rect) -> f32 {
 }
 
 /// The tile that counts the people there is no room for: the first of their faces, and how many they are. It opens the people.
-fn more_tile(data: &RefAny, r: Rect, names: &[&str], left: usize) -> Dom {
-    let words = t_args("azmeet-others", &[("count", Arg::from(left.to_string()))]);
+fn more_tile(data: &RefAny, r: Rect, names: &[&str]) -> Dom {
+    let words = t_args("azmeet-others", &[("count", Arg::from(names.len().to_string()))]);
     let px = (face_px(r) * 0.8).max(28.0);
     let mut faces = Dom::create_div().with_css("display: flex; flex-direction: row; align-items: center; justify-content: center;");
     for (i, name) in names.iter().take(3).enumerate() {
@@ -872,7 +901,8 @@ fn cards(view: &CallView, data: &RefAny, actions: &Actions, window: &Window, geo
         );
     }
     rows.extend(crate::ui_transcribe::rows(view, data, actions));
-    if !view.knocks.is_empty() {
+    // the open people panel has them at its top
+    if !view.knocks.is_empty() && view.panel != PanelView::People {
         rows.push(ui::knocks_dom(&STAGE_GROUND, &view.knocks, data, actions));
     }
     if rows.is_empty() {
