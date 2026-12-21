@@ -115,6 +115,15 @@ fn the_tiles_name_the_sections_and_count_what_they_hold() {
     assert_eq!(tiles[0].count, 1);
     assert_eq!(tiles[2].words, "azworkspace-tile-mail-works");
     assert_eq!(tiles[3].words, "azworkspace-tile-updates-none");
+    assert!(!tiles[0].empty() && !tiles[3].empty() && tiles[5].empty(), "no page yet is no page that is fine");
+}
+
+/// Finding 28 of the usability review: a workspace with nothing in it has no green light.
+#[test]
+fn an_empty_workspace_has_no_tile_that_says_fine_but_the_updates() {
+    let ws = Workspace::default();
+    let tiles = tiles(&ws, &lines(&ws, 0), 0);
+    assert!(tiles.iter().all(|tile| tile.empty() || tile.section == Section::Updates), "{:?}", tiles.iter().map(|tile| (tile.words, tile.level)).collect::<Vec<_>>());
 }
 
 #[test]

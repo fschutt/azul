@@ -354,6 +354,13 @@ pub(crate) struct Tile {
     pub(crate) level: Level,
 }
 
+impl Tile {
+    /// Nothing of it is there yet: no light says that it is fine.
+    pub(crate) fn empty(&self) -> bool {
+        self.level == Level::Ok && (self.words == "azworkspace-tile-mail-not-set" || (self.count == 0 && !matches!(self.section, Section::Mail | Section::Updates)))
+    }
+}
+
 /// The cards of the Overview: one per section that holds things to count (the first four keep their places).
 pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize) -> Vec<Tile> {
     let levels = section_levels(lines);

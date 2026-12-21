@@ -716,6 +716,16 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         match key {
             Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
             Some(VirtualKeyCode::Escape) if m.about_open => m.about_open = false,
+            // the button that leads: a second press while it works is not taken
+            Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) if !m.about_open => {
+                let act = match m.ws.login.leads() {
+                    ws_login::Doing::Create => ws_login::LoginAct::Create,
+                    ws_login::Doing::LogIn => ws_login::LoginAct::LogIn,
+                };
+                drop(guard);
+                info.prevent_default();
+                return ws_actions::run(&mut data, &mut info, ws_actions::Act::Login(act));
+            }
             _ => return Update::DoNothing,
         }
         info.prevent_default();

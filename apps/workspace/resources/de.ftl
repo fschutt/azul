@@ -777,7 +777,6 @@ azworkspace-services-servers = Server, über ssh
 azworkspace-services-domains = Domains, öffentliche Namensabfragen
 azworkspace-services-dns = Namensserver jeder Zone
 azworkspace-language-title = Sprache
-azworkspace-language-note = Folgt der Systemsprache. Mit --language en oder --language de starten, um zu wählen.
 
 ## Graphs and alerts (the metrics of the administration core)
 azworkspace-part-servers = Server
@@ -4039,3 +4038,4 @@ azworkspace-pages-remove-offline = Nimmt die Seite von ihren Servern und aus der
 azworkspace-pages-remove-database = { $host } nutzt die Datenbank { $name }. Trennen Sie diese zuerst.
 azworkspace-pages-done-remove = Die Seite ist offline.
 azworkspace-busy-pages-remove = Seite geht offline
+azworkspace-overview-empty = Noch nichts eingerichtet

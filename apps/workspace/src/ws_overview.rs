@@ -20,7 +20,7 @@ use crate::{
     ws_actions::Act,
     ws_guide::{self, Has, Step},
     ws_lines::{self, fix_label, Line, Tile},
-    ws_look::{self, button, controls, dot, frame_page, heading, idle_button, line_row, muted, primary},
+    ws_look::{self, button, controls, dot, frame_page, grey_dot, heading, idle_button, line_row, muted, primary},
     Manager,
 };
 
@@ -29,7 +29,7 @@ pub(crate) const CARD: &str = "gap: 8px; padding: 12px; min-width: 150px; flex-g
                     border: 1px solid system:separator; border-radius: 8px; box-sizing: border-box;";
 
 /// A row of cards that wraps.
-fn cards(id: &str, children: Vec<Dom>) -> Dom {
+pub(crate) fn cards(id: &str, children: Vec<Dom>) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px; flex-shrink: 0;")
         .with_children(DomVec::from_vec(children))
@@ -41,7 +41,11 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
     let level = ws_lines::overall(lines);
     let count = ws_lines::to_look_at(lines);
-    let headline = if count == 0 {
+    // without a server and a domain there is nothing to look at, and nothing is fine yet
+    let empty = count == 0 && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty();
+    let headline = if empty {
+        t("azworkspace-overview-empty")
+    } else if count == 0 {
         t("azworkspace-overview-fine")
     } else {
         t_args("azworkspace-overview-look", &[("count", Arg::from(count))])
@@ -55,14 +59,11 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         // the guide's next step is the one thing to do first
         button(app, "azworkspace-check-now", "workspace-check-now", Act::CheckNow)
     };
-    let status = pieces::flex_row(
-        "gap: 10px;",
-        vec![
-            dot(level),
-            pieces::block("font-weight: bold; font-size: 17px; flex-grow: 1;", pieces::text(headline)),
-            check,
-        ],
-    )
+    let mut status = vec![if empty { grey_dot() } else { dot(level) }, pieces::block("font-weight: bold; font-size: 17px; flex-grow: 1; min-width: 0px;", pieces::text(headline))];
+    if !empty {
+        status.push(check);
+    }
+    let status = pieces::flex_row("gap: 10px;", status)
     .with_id("workspace-overview-status");
     let mut children = vec![status];
     // a computer with no Azlin app: one card whose button starts the install (a phone installs none)
@@ -151,7 +152,7 @@ fn tile_card(app: &RefAny, tile: &Tile) -> Dom {
         CARD,
         vec![
             pieces::block("font-weight: bold;", pieces::text(name.as_str())),
-            pieces::flex_row("gap: 8px;", vec![dot(tile.level), pieces::block("font-size: 17px;", pieces::text(words))]),
+            pieces::flex_row("gap: 8px; min-width: 0px;", vec![if tile.empty() { grey_dot() } else { dot(tile.level) }, pieces::block("font-size: 17px; min-width: 0px;", pieces::text(words))]),
             button(app, "azworkspace-tile-open", &format!("{id}-open"), Act::Open(tile.section)),
         ],
     )
