@@ -196,15 +196,16 @@ pub(crate) fn day_of(ts_ms: u64, offset_secs: i64) -> i64 {
 /// How the messages of the list are drawn: runs of one writer share a name line, a new day has a heading, and the first message after
 /// the read marker of someone else's has the line that counts the new ones.
 #[must_use]
-pub(crate) fn plan_rows(messages: &[&Message], marker: &Marker, me: &str, offset_secs: i64) -> Vec<RowPlan> {
+pub(crate) fn plan_rows(messages: &[&Message], marker: &Marker, me: &str, offset: impl Fn(u64) -> i64) -> Vec<RowPlan> {
     let first_unread = messages
         .iter()
         .position(|m| (m.ts, m.id.as_str()) > (marker.ts, marker.id.as_str()) && m.sender != me && !m.deleted);
     let mut out: Vec<RowPlan> = Vec::new();
+    let mut day_before = None;
     for (index, m) in messages.iter().enumerate() {
-        let day = day_of(m.ts, offset_secs);
+        let day = day_of(m.ts, offset(m.ts));
         let prev = index.checked_sub(1).map(|i| messages[i]);
-        let new_day = prev.is_none_or(|p| day_of(p.ts, offset_secs) != day);
+        let new_day = day_before.replace(day) != Some(day);
         let unread_line = (first_unread == Some(index))
             .then(|| messages[index..].iter().filter(|x| x.sender != me && !x.deleted).count());
         let head = new_day

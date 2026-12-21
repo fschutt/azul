@@ -11,7 +11,7 @@ use azul_chat_core::{
     limits,
     space::{Space, SpaceState},
 };
-use azul_room_core::chatroom::Changes;
+use azul_room_core::{chatroom::Changes, entry::Kind};
 
 use crate::{
     net::{self, Net, Tracking},
@@ -105,7 +105,7 @@ pub(crate) fn track(s: &mut ChatApp, room: &str, fresh: bool) {
     if !live_before {
         send_unsent(s, room);
     }
-    if evicted && s.notice.is_empty() {
+    if evicted && s.notice.is_empty() && s.current.as_deref() == Some(room) {
         s.notice = t_args(limits::Limit::LiveRooms.key(), &[("limit", Arg::from(limits::MAX_LIVE_ROOMS))]);
     }
     match how {
@@ -130,6 +130,7 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
         let log = s.logs.entry(room.to_string()).or_default();
         net::land(log, changes, &s.me)
     };
+    let known: Vec<String> = s.index.find(room).map(|sp| sp.people.iter().map(|p| p.device.clone()).collect()).unwrap_or_default();
     let people = net::merged_people(s.index.find(room).map(|sp| sp.people.as_slice()).unwrap_or_default(), s.net.people(room));
     let people_changed = s.index.find(room).is_some_and(|sp| sp.people != people);
     if people_changed {
@@ -137,6 +138,10 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
             sp.people = people;
         }
         shown = true;
+        welcome(s, room, &known);
+    }
+    if landed.records.iter().any(|r| r.entry.kind == Kind::Place) {
+        take_places(s, room);
     }
     if landed.records.is_empty() {
         if people_changed {
@@ -153,7 +158,8 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
     if !landed.fresh.is_empty() {
         follow(s, reading, ui::list_at_end(info));
     }
-    notify(s, info, room, &landed.fresh, reading);
+    let fresh: Vec<net::Fresh> = landed.fresh.into_iter().filter(|f| !s.index.is_blocked(&f.sender)).collect();
+    notify(s, info, room, &fresh, reading);
     shown
 }
 
@@ -180,8 +186,64 @@ fn notify(s: &ChatApp, info: &mut CallbackInfo, room: &str, fresh: &[net::Fresh]
     info.post_notification(
         Notification::create(format!("azchat-{room}"), title)
             .with_body(body)
-            .with_sound(if space.muted { NotificationSound::Silent } else { NotificationSound::Default }),
+            .with_sound(if space.muted || !s.sound_on { NotificationSound::Silent } else { NotificationSound::Default }),
     );
+}
+
+/// What conversation `home` says about its team becomes the team and the channels of this device: the new channels are kept up to date,
+/// the ones that were taken away are let go.
+pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
+    let before: Vec<String> = s.index.spaces.iter().filter(|sp| sp.team == home).map(|sp| sp.id.clone()).collect();
+    let made = match s.logs.get(home) {
+        Some(log) => s.index.take_places(home, log.places()),
+        None => return,
+    };
+    for room in &made {
+        s.logs.entry(room.clone()).or_default();
+        if s.net.live_count() < limits::MAX_LIVE_ROOMS {
+            track(s, room, false);
+        }
+        crate::face::tell(s, room);
+    }
+    let was_open = s.current.clone();
+    for room in before.iter().filter(|room| s.index.find(room).is_none()).cloned().collect::<Vec<_>>() {
+        crate::actions::let_go(s, &room);
+    }
+    if was_open.is_some() && s.current.is_none() {
+        s.open(home);
+    }
+    if s.current.as_deref() == Some(home) && s.team.is_none() && s.index.team(home).is_some() {
+        s.team = Some(home.to_string());
+    }
+    crate::actions::save_index(s);
+}
+
+/// Somebody who was not in `room` before (`known`: who was) is there now. A newcomer cannot read what was sealed before they came: this
+/// device tells its person's picture again, and one device of those that are here tells what the conversation is.
+fn welcome(s: &mut ChatApp, room: &str, known: &[String]) {
+    let Some(sp) = s.index.find(room) else { return };
+    let newcomers = sp.people.iter().filter(|p| p.device != s.me && !known.contains(&p.device)).count();
+    if newcomers == 0 || known.is_empty() {
+        return;
+    }
+    if sp.people.len() <= crate::face::MAX_TOLD {
+        crate::face::tell(s, room);
+    }
+    let speaks = known.iter().filter(|d| s.is_here(d)).min().is_some_and(|first| *first == s.me);
+    if !speaks {
+        return;
+    }
+    for entry in s.logs.get(room).map(net::told_again).unwrap_or_default() {
+        s.write_in(room, entry);
+    }
+}
+
+/// The meeting of a voice channel is known to the service (it forgets one that was empty for long).
+pub(crate) fn keep_meeting(s: &mut ChatApp, room: &str, link: &str) {
+    let invite = link.split_once('#').and_then(|(_, secret)| azul_room_core::crypto::Invite::new(room, secret));
+    if let Some(invite) = invite {
+        s.net.register_meeting(room, &invite.invite_key());
+    }
 }
 
 /// The scheme of the link of a meeting: AzMeet registers it and opens the meeting.

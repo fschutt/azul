@@ -225,6 +225,11 @@ impl Entry {
         e
     }
 
+    /// The writer has no picture any more.
+    pub fn no_face(ts: u64) -> Entry {
+        Entry::place(place::FACE, "", "", None, false, ts)
+    }
+
     /// This record within the limits every reader holds it to: the text trimmed and cut, the lists and the names cut, a
     /// file bigger than [`MAX_INLINE_BYTES`] inline turned into a name only. `None` when nothing of the record is left
     /// (an empty message without files, an edit or a reaction without its target, a call without a link, a kind this
@@ -262,7 +267,7 @@ impl Entry {
                 Some(place::TOPIC) => !self.title.is_empty() || !self.text.is_empty(),
                 Some(place::TEXT | place::VOICE) => self.link.as_ref().is_some_and(|l| !l.is_empty()) && (!self.on || !self.title.is_empty()),
                 Some(place::PIN) => has_target,
-                Some(place::FACE) => self.files.len() == 1 && self.files.iter().all(|f| !f.data.is_empty() && f.data.len() <= MAX_FACE_BYTES / 3 * 4 + 4),
+                Some(place::FACE) => !self.on || self.files.len() == 1 && self.files.iter().all(|f| !f.data.is_empty() && f.data.len() <= MAX_FACE_BYTES / 3 * 4 + 4),
                 _ => false,
             },
             Kind::Other => false,

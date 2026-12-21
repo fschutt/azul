@@ -76,6 +76,7 @@ fn an_edit_gives_the_composer_back_what_was_typed_before_it() {
 
 #[test]
 fn a_message_past_the_limit_is_not_cut_and_not_sent() {
+    let _words = crate::l10n::in_english();
     let mut app = sample_app();
     let listed = app.current_log().map_or(0, Log::len);
     app.draft = "x".repeat(limits::MAX_MESSAGE_BYTES + 1);
@@ -135,11 +136,99 @@ fn a_new_message_scrolls_only_a_list_that_stands_at_its_end() {
 fn a_search_hit_past_the_listed_messages_brings_the_older_ones() {
     let mut app = sample_app();
     let ids: Vec<String> = app.current_log().map(|l| l.top_level(limits::MAX_LISTED).iter().map(|m| m.id.clone()).collect()).unwrap_or_default();
-    app.visible = 1;
+    app.at_end = true;
     actions::show_row(&mut app, &ids[0]);
-    assert!(app.visible >= ids.len());
+    assert!(!app.at_end && !app.win.follows, "the list no longer stands at its end");
+    assert_eq!(app.win.first, 0, "the row is built");
     assert_eq!(app.scroll, Some(ScrollTo::Row(0)));
     app.scroll = None;
     actions::show_row(&mut app, "no such message");
     assert_eq!(app.scroll, None);
+}
+
+#[test]
+fn the_column_of_a_team_and_the_direct_messages_hold_different_rows() {
+    let app = sample_app();
+    let facts = Facts::of(&app);
+    let titles = |team: Option<&str>| facts.column(team).map(|r| r.title.clone()).collect::<Vec<_>>();
+    assert_eq!(titles(app.team.as_deref()), vec!["general", "design", "releases", "random"]);
+    assert_eq!(titles(None), vec!["Mika", "Anna", "Chiara, Dmitri", "Bernd"]);
+    assert_eq!(facts.unread_in(None), (3, 3), "a request and two words of Anna");
+    assert_eq!(facts.rows.len(), app.index.spaces.len(), "every conversation is in a column");
+}
+
+#[test]
+fn a_new_team_has_a_first_channel_and_a_channel_and_a_voice_channel_join_it() {
+    let _words = crate::l10n::in_english();
+    let mut app = sample_app();
+    let make = |app: &mut ChatApp, kind: NewKind, name: &str| {
+        app.reading = Reading::New(NewForm { name: name.to_string(), ..NewForm::of(kind) });
+        actions::create(app);
+    };
+    make(&mut app, NewKind::Team, "Garden");
+    let team = app.current_team().cloned().expect("the new team is shown");
+    assert_eq!(team.name, "Garden");
+    make(&mut app, NewKind::Channel, "#seeds");
+    make(&mut app, NewKind::Voice, "Shed");
+    let names: Vec<String> = app.index.channels_of(&team.id).iter().map(|sp| sp.title.clone()).collect();
+    assert_eq!(names, vec!["general", "seeds"]);
+    assert_eq!(app.current_team().map(|t| t.voice.len()), Some(1));
+    let link = app.current_team().and_then(|t| t.voice.first().map(|v| v.link.clone())).expect("a link");
+    assert!(azul_chat_core::space::read_meet_link(&link).is_some(), "{link}");
+    // somebody else who reads the home gets the same team
+    let mut theirs = Index::default();
+    theirs.put(Space::new(&team.id, SpaceKind::Channel, ""));
+    theirs.take_places(&team.id, app.logs[&team.id].places());
+    assert_eq!(theirs.channels_of(&team.id).len(), 2);
+    let spaces = app.index.spaces.len();
+    app.over = Over::Leave(team.id.clone());
+    actions::leave(&mut app, &team.id);
+    assert_eq!((app.index.spaces.len(), app.index.team(&team.id).is_none()), (spaces - 2, true));
+    assert!(app.current.is_some(), "another conversation is open");
+}
+
+#[test]
+fn a_blocked_person_is_not_heard_in_a_channel_and_is_again_when_unblocked() {
+    let mut app = sample_app();
+    let listed = |app: &ChatApp| app.current_log().map_or(0, |l| l.top_level(limits::MAX_LISTED).len());
+    let before = listed(&app);
+    app.typing.push((app.current.clone().expect("open"), String::from("dev-bernd"), u64::MAX));
+    assert_eq!(app.who_types(), vec!["Bernd"]);
+    app.index.block("dev-bernd");
+    app.prepare();
+    assert!(listed(&app) < before);
+    assert!(app.who_types().is_empty());
+    actions::unblock(&mut app, "dev-bernd");
+    app.prepare();
+    assert_eq!(listed(&app), before);
+    let direct = app.index.spaces.iter().find(|sp| sp.kind == SpaceKind::Direct && sp.people.iter().any(|p| p.device == "dev-bernd"));
+    assert_eq!(direct.map(|sp| sp.state), Some(SpaceState::Active), "the direct message is back too");
+}
+
+#[test]
+fn a_long_list_builds_a_hundred_rows_however_long_it_is() {
+    let mut app = sample_app();
+    assert_eq!(crate::e2e_ops::fill(&mut app, 10_000).map(|n| n > 10_000), Some(true));
+    app.prepare();
+    assert!(app.win.end - app.win.first <= crate::list_window::MOST);
+    assert!(app.win.top > 100_000.0, "the room over the rows stands for the others");
+}
+
+#[test]
+fn the_menu_of_a_message_offers_what_its_writer_may_do() {
+    use crate::{over::MenuOf, ui_over::keys_of};
+    let app = sample_app();
+    let id_of = |mine: bool| {
+        app.current_log().and_then(|l| l.messages().find(|m| (m.sender == app.me) == mine && !m.deleted && !m.text.is_empty()).map(|m| m.id.clone()))
+    };
+    let mine = keys_of(&app, &MenuOf::Message(id_of(true).expect("mine")));
+    let theirs = keys_of(&app, &MenuOf::Message(id_of(false).expect("theirs")));
+    assert!(mine.contains(&"azchat-tool-edit") && mine.contains(&"azchat-tool-delete") && !mine.contains(&"azchat-tool-report"));
+    assert!(theirs.contains(&"azchat-tool-report") && !theirs.contains(&"azchat-tool-edit"));
+    let team = keys_of(&app, &MenuOf::Team);
+    for key in ["azchat-invite", "azchat-new-channel", "azchat-new-voice", "azchat-mark-read", "azchat-leave-team"] {
+        assert!(team.contains(&key), "{key}");
+    }
+    assert!(keys_of(&app, &MenuOf::Me).contains(&"azchat-storage-title"));
+    assert!(keys_of(&app, &MenuOf::Person(String::from("dev-anna"))).contains(&"azchat-block"));
 }

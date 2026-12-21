@@ -124,7 +124,7 @@ impl Places {
 
     /// The picture of a person (base64 of a small image).
     pub fn face(&self, device: &str) -> Option<&str> {
-        self.faces.get(device).map(|(_, data)| data.as_str())
+        self.faces.get(device).map(|(_, data)| data.as_str()).filter(|data| !data.is_empty())
     }
 
     /// Takes in a record of [`Kind::Place`]. Whether it changed something.
@@ -167,8 +167,8 @@ impl Places {
                 if known.is_some_and(|(old, _)| *old >= at) || (known.is_none() && self.faces.len() >= MAX_FACES) {
                     return false;
                 }
-                let Some(file) = e.files.first() else { return false };
-                self.faces.insert(record.sender.clone(), (at, file.data.clone()));
+                let data = if e.on { e.files.first().map(|f| f.data.clone()).unwrap_or_default() } else { String::new() };
+                self.faces.insert(record.sender.clone(), (at, data));
                 true
             }
             Some(place::PIN) => {
@@ -201,6 +201,8 @@ pub struct Log {
     edit_at: HashMap<String, Order>,
     react_at: HashMap<(String, String, String), Order>,
     places: Places,
+    /// The people this device blocked: what they write is kept and not shown (unblocked, it is there again).
+    hidden: BTreeSet<String>,
     kept: usize,
 }
 
@@ -216,6 +218,7 @@ impl Default for Log {
             edit_at: HashMap::new(),
             react_at: HashMap::new(),
             places: Places::default(),
+            hidden: BTreeSet::new(),
             kept: MAX_KEPT,
         }
     }
@@ -309,6 +312,18 @@ impl Log {
         &self.places
     }
 
+    /// The people whose messages are not shown from now on.
+    pub fn hide(&mut self, people: &BTreeSet<String>) {
+        if self.hidden != *people {
+            self.hidden = people.clone();
+        }
+    }
+
+    /// Whether message `m` is shown: its writer is not blocked.
+    pub fn shows(&self, m: &Message) -> bool {
+        self.hidden.is_empty() || !self.hidden.contains(&m.sender)
+    }
+
     /// Whether message `id` is pinned.
     pub fn is_pinned(&self, id: &str) -> bool {
         self.places.pins.get(id).is_some_and(|(_, on)| *on)
@@ -321,7 +336,7 @@ impl Log {
             .pins
             .iter()
             .filter(|(_, (_, on))| *on)
-            .filter_map(|(id, (at, _))| self.get(id).filter(|m| !m.deleted).map(|m| (at, m)))
+            .filter_map(|(id, (at, _))| self.get(id).filter(|m| !m.deleted && self.shows(m)).map(|m| (at, m)))
             .collect();
         out.sort_by(|a, b| b.0.cmp(a.0));
         out.into_iter().map(|(_, m)| m).collect()
@@ -339,7 +354,7 @@ impl Log {
             .iter()
             .filter_map(|(root, answers)| {
                 let last = answers.iter().filter(|o| self.messages.contains_key(*o)).max()?;
-                self.get(root).filter(|m| !m.deleted).map(|m| (last, m))
+                self.get(root).filter(|m| !m.deleted && self.shows(m)).map(|m| (last, m))
             })
             .collect();
         out.sort_by(|a, b| b.0.cmp(a.0));
@@ -461,7 +476,7 @@ impl Log {
             .messages
             .values()
             .rev()
-            .filter(|m| m.reply_to.as_ref().is_none_or(|p| !self.by_id.contains_key(p)))
+            .filter(|m| self.shows(m) && m.reply_to.as_ref().is_none_or(|p| !self.by_id.contains_key(p)))
             .take(limit)
             .collect();
         out.reverse();
@@ -476,6 +491,7 @@ impl Log {
             .into_iter()
             .flatten()
             .filter_map(|o| self.messages.get(o))
+            .filter(|m| self.shows(m))
             .collect();
         out.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
         out
@@ -485,7 +501,7 @@ impl Log {
     pub fn reply_count(&self, root: &str) -> usize {
         self.replies
             .get(root)
-            .map_or(0, |v| v.iter().filter(|o| self.messages.contains_key(*o)).count())
+            .map_or(0, |v| v.iter().filter(|o| self.messages.get(*o).is_some_and(|m| self.shows(m))).count())
     }
 
     /// The newest answer of a message.
@@ -500,7 +516,7 @@ impl Log {
             if (order.0, order.1.as_str()) <= (marker.ts, marker.id.as_str()) {
                 break;
             }
-            if m.sender == me || m.deleted {
+            if m.sender == me || m.deleted || !self.shows(m) {
                 continue;
             }
             out.count += 1;
@@ -530,7 +546,7 @@ impl Log {
         self.messages
             .values()
             .rev()
-            .filter(|m| !m.deleted && (m.text.to_lowercase().contains(&q) || m.name.to_lowercase().contains(&q)))
+            .filter(|m| !m.deleted && self.shows(m) && (m.text.to_lowercase().contains(&q) || m.name.to_lowercase().contains(&q)))
             .take(MAX_SEARCH_HITS)
             .collect()
     }

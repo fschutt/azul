@@ -245,6 +245,8 @@ pub(crate) struct Incoming {
     pub took: usize,
     /// What goes out in answer or is passed on.
     pub out: Vec<Out>,
+    /// A person writes just now: the conversation and their device.
+    pub typing: Option<(String, String)>,
 }
 
 /// The connections of this device, by conversation.
@@ -257,6 +259,8 @@ pub(crate) struct Links {
     conns: Vec<Conn>,
     /// The devices that announced themselves for a conversation: node id to (conversation, device key).
     known: BTreeMap<String, (String, String)>,
+    /// When a device was last listed on a rendezvous, by its device key.
+    seen: BTreeMap<String, u64>,
     pending: Vec<Pending>,
     /// Announcements to take off a rendezvous: (conversation, its room id, time to sign).
     leaving: Vec<(String, String, u64)>,
@@ -344,6 +348,7 @@ impl Links {
         }
         for p in verified.iter().filter(|p| p.node_id != self.node) {
             self.known.insert(p.node_id.clone(), (room.to_string(), p.device.clone()));
+            self.seen.insert(p.device.clone(), now);
         }
         let waiting: Vec<Pending> = self.pending.iter().filter(|p| self.known.contains_key(&p.node_id)).cloned().collect();
         self.pending.retain(|p| !self.known.contains_key(&p.node_id));
@@ -446,6 +451,12 @@ impl Links {
     /// The device keys connected for `room`.
     pub(crate) fn devices_of<'a>(&'a self, room: &str) -> BTreeSet<&'a str> {
         self.conns.iter().filter(|c| c.room == room).map(|c| c.device.as_str()).collect()
+    }
+
+    /// The devices that are connected, or were listed less than `span` ms ago.
+    pub(super) fn present(&self, now: u64, span: u64) -> BTreeSet<String> {
+        let listed = self.seen.iter().filter(|(_, at)| now.saturating_sub(**at) < span).map(|(device, _)| device.clone());
+        self.conns.iter().map(|c| c.device.clone()).chain(listed).collect()
     }
 
     /// How many connections carry chat.
@@ -648,6 +659,13 @@ impl Net {
         out
     }
 
+    /// The word that this device's person writes in `room`, for every device connected for it.
+    pub(crate) fn typing_out(&self, room: &str) -> Vec<Out> {
+        let Some(slot) = self.slots.get(room) else { return Vec::new() };
+        let bytes = super::typing_bytes(&slot.chat.room);
+        self.links.conns.iter().filter(|c| c.room == room).map(|c| Out { handle: c.handle, bytes: bytes.clone() }).collect()
+    }
+
     /// A message from the device behind connection `handle`: a record of the conversation it carries (taken in; passed on to the other
     /// devices of the conversation when it was new here), or the list of records the device holds (it gets the ones it lacks). A
     /// connection that carries no conversation, a record of another conversation, or anything else is not taken.
@@ -660,6 +678,12 @@ impl Net {
         let Some(slot) = self.slots.get_mut(&key) else {
             return incoming;
         };
+        if let Some(room) = super::here::read_typing(bytes) {
+            if room == slot.chat.room {
+                incoming.typing = self.links.conns.iter().find(|c| c.handle == handle).map(|c| (key, c.device.clone()));
+            }
+            return incoming;
+        }
         if let Some(record) = ChatRecord::decode(bytes) {
             if record.room != slot.chat.room {
                 return incoming;

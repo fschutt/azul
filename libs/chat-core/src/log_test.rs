@@ -233,3 +233,19 @@ fn a_quoting_answer_stands_in_the_list_and_the_newest_thread_is_named_first() {
     assert_eq!(log.threads(1).len(), 1);
     assert_eq!(log.last_own("ben").map(|m| m.id.as_str()), Some("m3"));
 }
+
+#[test]
+fn what_a_blocked_person_writes_is_not_shown_counted_or_found_and_is_there_again_unblocked() {
+    let mut log = Log::new();
+    log.apply(&msg("m1", "ada", "hello", 10));
+    log.apply(&msg("m2", "ben", "hello", 11));
+    log.apply(&rec("a1", "ben", Entry::message("in the thread", Some("m1"), 0), 12));
+    let blocked: BTreeSet<String> = [String::from("ben")].into();
+    log.hide(&blocked);
+    assert_eq!(log.top_level(10).len(), 1);
+    assert_eq!(log.search("hello").len(), 1);
+    assert_eq!(log.unread(&Marker::default(), "me").count, 1);
+    assert_eq!((log.reply_count("m1"), log.thread("m1").len()), (0, 0));
+    log.hide(&BTreeSet::new());
+    assert_eq!((log.top_level(10).len(), log.reply_count("m1")), (2, 1));
+}

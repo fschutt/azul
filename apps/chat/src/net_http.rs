@@ -123,9 +123,11 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
 
 /// Every [`TICK_MS`]: each conversation's next request.
 extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let mut shown = false;
     let jobs = match data.downcast_mut::<ChatApp>() {
         Some(mut guard) => {
             let s = &mut *guard;
+            shown = s.look_around(wall_ms());
             match s.identity.as_ref() {
                 Some(me) if s.net.enabled() => s.net.jobs(me, wall_ms(), s.current.as_deref()),
                 _ => Vec::new(),
@@ -136,7 +138,11 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
     for job in jobs {
         spawn(&mut info.callback_info, &data, job);
     }
-    TimerCallbackReturn::continue_unchanged()
+    if shown {
+        TimerCallbackReturn::continue_and_refresh_dom()
+    } else {
+        TimerCallbackReturn::continue_unchanged()
+    }
 }
 
 /// Starts the timer that sends the conversations' requests (once, with the window).

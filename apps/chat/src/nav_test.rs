@@ -86,7 +86,7 @@ fn a_run_of_one_writer_shares_a_name_line_and_a_pause_or_another_writer_starts_o
     let c = msg("3", "ada", DAY + 10 * MIN);
     let d = msg("4", "ben", DAY + 11 * MIN);
     let list = [&a, &b, &c, &d];
-    let plan = plan_rows(&list, &Marker::default(), "ada", 0);
+    let plan = plan_rows(&list, &Marker::default(), "ada", |_| 0);
     assert_eq!(plan.iter().map(|p| p.head).collect::<Vec<_>>(), vec![true, false, true, true]);
 }
 
@@ -96,9 +96,9 @@ fn a_new_day_has_a_heading_in_the_local_time_zone() {
     let late = msg("1", "ada", DAY + 23 * 60 * MIN + 30 * MIN);
     let next = msg("2", "ada", DAY + 23 * 60 * MIN + 40 * MIN);
     let list = [&late, &next];
-    let utc = plan_rows(&list, &Marker::default(), "ben", 0);
+    let utc = plan_rows(&list, &Marker::default(), "ben", |_| 0);
     assert_eq!(utc[0].day, Some(1));
-    let east = plan_rows(&list, &Marker::default(), "ben", 3600);
+    let east = plan_rows(&list, &Marker::default(), "ben", |_| 3600);
     assert_eq!(east[0].day, Some(2));
     assert_eq!(east[1].day, None);
     assert!(east[1].head, "ten minutes is more than the gap of five: the second starts a new name line");
@@ -112,11 +112,11 @@ fn the_line_of_new_messages_stands_over_the_first_unread_of_someone_else() {
     let d = msg("4", "cleo", DAY + 3 * MIN);
     let list = [&a, &b, &c, &d];
     let marker = Marker { ts: DAY, id: String::from("1") };
-    let plan = plan_rows(&list, &marker, "ada", 0);
+    let plan = plan_rows(&list, &marker, "ada", |_| 0);
     assert_eq!(plan[2].unread_line, Some(2));
     assert!(plan[2].head, "the line also starts a name line");
     assert_eq!(plan.iter().filter(|p| p.unread_line.is_some()).count(), 1);
-    let read = plan_rows(&list, &Marker { ts: DAY + 3 * MIN, id: String::from("4") }, "ada", 0);
+    let read = plan_rows(&list, &Marker { ts: DAY + 3 * MIN, id: String::from("4") }, "ada", |_| 0);
     assert!(read.iter().all(|p| p.unread_line.is_none()));
 }
 
@@ -127,7 +127,7 @@ fn a_call_is_never_in_a_run_and_the_reaction_set_is_fixed() {
     b.call = Some(String::from("azlin://meet/x"));
     let c = msg("3", "ada", DAY + 2 * MIN);
     let list = [&a, &b, &c];
-    let plan = plan_rows(&list, &Marker::default(), "ben", 0);
+    let plan = plan_rows(&list, &Marker::default(), "ben", |_| 0);
     assert_eq!(plan.iter().map(|p| p.head).collect::<Vec<_>>(), vec![true, true, true]);
     assert_eq!(reaction_look("thumb").icon, "thumb_up");
     assert_eq!(reaction_look("nonsense").words, "azchat-react-other");

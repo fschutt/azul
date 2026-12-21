@@ -12,12 +12,19 @@ pub(crate) struct Snapshot {
     pub phone: bool,
     /// The conversations the device lists (requests included).
     pub spaces: usize,
-    /// The open conversation's title as the sidebar says it; empty where none is open.
+    /// The team whose channels are listed; empty for the direct messages.
+    pub team: String,
+    /// The open conversation's title as the column says it; empty where none is open.
     pub current: String,
     /// What the open conversation is: `channel`, `direct`, `group` or `request`; empty where none is open.
     pub kind: &'static str,
     /// The messages the open conversation lists (the top-level ones, the cap taken into account).
     pub listed: usize,
+    /// The rows of them that are built, and the first of those.
+    pub built: usize,
+    pub first: usize,
+    /// The list stands at its end.
+    pub at_end: bool,
     /// Unread messages over every conversation that is not muted.
     pub unread: usize,
     /// What the main view shows: `conversation`, `new`, `join`, `members`, `report` or `storage`.
@@ -26,18 +33,25 @@ pub(crate) struct Snapshot {
     pub thread: String,
     /// The answers in the open thread.
     pub thread_answers: usize,
-    /// The text of the chosen message (the toolbar stands under it); empty where none is.
-    pub chosen: String,
-    /// The composer is editing a message.
+    /// What lies over the window: `nothing`, `menu`, `react`, `signs`, `jump`, `delete` or `leave`.
+    pub over: &'static str,
+    /// What the right pane shows: `none`, `people`, `pins`, `thread` or `search`.
+    pub side: &'static str,
+    /// The pinned messages of the open conversation.
+    pub pinned: usize,
+    /// The composer is editing a message; it answers one.
     pub editing: bool,
+    pub quoting: bool,
+    /// The length of the voice message that is recorded, ms; 0 while none is.
+    pub recording: u64,
+    pub mic: bool,
+    pub sound: bool,
     /// What the composer holds.
     pub draft: String,
     /// The search field's text.
     pub query: String,
-    /// `expanded`, `rail` or `handle`.
-    pub sidebar: &'static str,
-    /// The ribbon's tab (File is 0).
-    pub tab: usize,
+    /// The channels are shown (a phone's drawer is open).
+    pub channels: bool,
     /// The status line's notice.
     pub notice: String,
     /// The settings page replaces the window.
@@ -81,19 +95,28 @@ impl Snapshot {
             "\"success\":true".to_string(),
             format!("\"phone\":{}", self.phone),
             format!("\"spaces\":{}", self.spaces),
+            format!("\"team\":{}", quoted(&self.team)),
             format!("\"current\":{}", quoted(&self.current)),
             format!("\"kind\":{}", quoted(self.kind)),
             format!("\"listed\":{}", self.listed),
+            format!("\"built\":{}", self.built),
+            format!("\"first\":{}", self.first),
+            format!("\"at_end\":{}", self.at_end),
             format!("\"unread\":{}", self.unread),
             format!("\"reading\":{}", quoted(self.reading)),
             format!("\"thread\":{}", quoted(&self.thread)),
             format!("\"thread_answers\":{}", self.thread_answers),
-            format!("\"chosen\":{}", quoted(&self.chosen)),
+            format!("\"over\":{}", quoted(self.over)),
+            format!("\"side\":{}", quoted(self.side)),
+            format!("\"pinned\":{}", self.pinned),
             format!("\"editing\":{}", self.editing),
+            format!("\"quoting\":{}", self.quoting),
+            format!("\"recording\":{}", self.recording),
+            format!("\"mic\":{}", self.mic),
+            format!("\"sound\":{}", self.sound),
             format!("\"draft\":{}", quoted(&self.draft)),
             format!("\"query\":{}", quoted(&self.query)),
-            format!("\"sidebar\":{}", quoted(self.sidebar)),
-            format!("\"tab\":{}", self.tab),
+            format!("\"channels\":{}", self.channels),
             format!("\"notice\":{}", quoted(&self.notice)),
             format!("\"settings\":{}", self.settings),
             format!("\"backup_waiting\":{}", self.backup_waiting),

@@ -85,8 +85,8 @@ pub(crate) struct Shown {
 /// The decoded pictures.
 #[derive(Default)]
 pub(crate) struct Pictures {
-    /// By the person's device: how long the data was, and the face (none: it does not decode).
-    faces: HashMap<String, (usize, Option<ImageRef>)>,
+    /// By the person's device: the length and the end of the data it was made of, and the face (none: it does not decode).
+    faces: HashMap<String, (usize, String, Option<ImageRef>)>,
     /// By message and place among its files.
     shown: HashMap<(String, usize), Option<Shown>>,
     order: VecDeque<(String, usize)>,
@@ -95,15 +95,20 @@ pub(crate) struct Pictures {
 impl Pictures {
     /// The face of `device` is `data` (base64) from now on.
     pub(crate) fn keep_face(&mut self, device: &str, data: &str) {
-        if self.faces.get(device).is_some_and(|(len, _)| *len == data.len()) {
+        let end = data.get(data.len().saturating_sub(48)..).unwrap_or_default();
+        if self.faces.get(device).is_some_and(|(len, was, _)| *len == data.len() && was == end) {
             return;
         }
         let image = decode_base64(data).and_then(|bytes| decode(&bytes, (FACE_PX, FACE_PX)));
-        self.faces.insert(device.to_string(), (data.len(), image));
+        self.faces.insert(device.to_string(), (data.len(), end.to_string(), image));
+    }
+
+    pub(crate) fn forget_face(&mut self, device: &str) {
+        self.faces.remove(device);
     }
 
     pub(crate) fn face(&self, device: &str) -> Option<&ImageRef> {
-        self.faces.get(device).and_then(|(_, image)| image.as_ref())
+        self.faces.get(device).and_then(|(_, _, image)| image.as_ref())
     }
 
     /// Decodes the pictures among `files` of message `id` that are not here yet.
