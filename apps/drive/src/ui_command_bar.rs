@@ -18,7 +18,9 @@
 //! A shell line runs on a PTY through azlin-termkit, the plumbing of AzTerm and AzCode. Programs colour and behave as in a terminal.
 //! The output streams into a small pane above the line. It is azul's TerminalView: colours, selection, copy, and keys when the pane is
 //! clicked, for a program that asks something. Ctrl+C or Stop interrupts. A second Stop ends the program.
-//! The arrow keys bring back earlier lines. They are kept per profile in the data tree (`drive/command-history.txt`).
+//! The arrow keys bring back earlier lines. They are in memory only: a line may hold a password, a token or a link with its key, so no
+//! line is written to the disk. The file of an earlier version (`drive/command-history.txt`) is removed at the start
+//! ([`remove_old_history`]).
 //! When a command ends, the folder is listed again and the git chip looks again.
 //!
 //! A program that takes the whole screen (an editor, a pager) is named before it runs. If one switches to the alternate screen anyway,
@@ -50,10 +52,10 @@ use azul::{
 };
 use azul_appkit::{
     command_bar::{attach_shortcut, focus_bar, put_text},
-    command_bar_rules::{BarState, History, Mode, DEFAULT_MAX_HISTORY},
+    command_bar_rules::{BarState, Mode},
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
 };
-use azul_storage::{config::DriveLocation, Drive, LocalDrive};
+use azul_storage::{config::DriveLocation, Drive, DriveError, LocalDrive};
 use azul_termkit::{
     pane,
     session::{Session, SpawnOptions},
@@ -72,8 +74,8 @@ use crate::{
 const BAR_ID: &str = "__azdrive_command_bar";
 /// The output's TerminalView.
 const OUTPUT_ID: &str = "__azdrive_command_bar_output";
-/// The history's file in the data tree.
-const HISTORY_KEY: &str = "drive/command-history.txt";
+/// The file in the data tree that an earlier version kept the lines in.
+const OLD_HISTORY_KEY: &str = "drive/command-history.txt";
 /// Lines of output a command keeps.
 const SCROLLBACK: usize = 5_000;
 /// The output pane's height (px).
@@ -163,26 +165,10 @@ pub(crate) struct Notice {
     pub open_terminal: bool,
 }
 
-/// Where the history file is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum HistoryFile {
-    /// Not read yet (it is read when the bar first opens).
-    #[default]
-    Unread,
-    /// Being read: lines run meanwhile join it when it arrives.
-    Reading,
-    /// Read: every line run is written back.
-    Read,
-}
-
 /// The command bar's state: the kit's bar and what the shell commands keep.
 pub(crate) struct CommandBar {
     /// The kit's bar: its text, the popup's rows, the history of the lines run.
     pub bar: BarState,
-    pub history_file: HistoryFile,
-    /// A write of the history file runs; `history_dirty` asks for one more after it.
-    pub history_writing: bool,
-    pub history_dirty: bool,
     pub run: Option<Run>,
     /// The output pane shows (while there is a run).
     pub output_open: bool,
@@ -197,9 +183,6 @@ impl Default for CommandBar {
     fn default() -> Self {
         CommandBar {
             bar: BarState::default(),
-            history_file: HistoryFile::Unread,
-            history_writing: false,
-            history_dirty: false,
             run: None,
             output_open: false,
             notice: None,
@@ -914,139 +897,13 @@ fn notice_row(app: &RefAny, notice: &Notice) -> Dom {
     row
 }
 
-/// The bar's history is read once, when it is first used.
-pub(crate) fn open(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    read_history(info, app, s);
-}
-
-// ==== The history file ====
-
-/// A job for the history's worker thread.
-enum HistoryJob {
-    Read(LocalDrive),
-    Write(LocalDrive, String),
-}
-
-struct HistoryInit {
-    job: Option<HistoryJob>,
-}
-
-/// What the history's thread hands back: the file's text (a read), or `None` (a write ended).
-struct HistoryDone {
-    text: Option<String>,
-}
-
-/// Reads the history file once, on a worker thread (the first time the bar opens).
-fn read_history(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    if s.command_bar.history_file != HistoryFile::Unread {
-        return;
+/// Removes the history file of an earlier version, which kept the lines in the clear. Its lines are not read in: what is in
+/// memory only from now on does not come back from a file.
+pub(crate) fn remove_old_history(drive: &LocalDrive) {
+    match drive.delete(OLD_HISTORY_KEY) {
+        Ok(()) | Err(DriveError::NotFound { .. }) => {}
+        Err(e) => eprintln!("[azdrive] the old command history could not be removed: {e}"),
     }
-    let Some(drive) = s.settings_drive.clone() else {
-        // No data tree (a `--shot` run): the history lives for the session only.
-        s.command_bar.history_file = HistoryFile::Read;
-        return;
-    };
-    s.command_bar.history_file = HistoryFile::Reading;
-    spawn_history(info, app, HistoryJob::Read(drive));
-}
-
-/// Writes the history file (one write at a time; a line run meanwhile writes again after).
-fn save_history(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    let bar = &mut s.command_bar;
-    if bar.history_file != HistoryFile::Read {
-        // The lines run so far join the file's when it arrives, and are written then.
-        return;
-    }
-    if bar.history_writing {
-        bar.history_dirty = true;
-        return;
-    }
-    let Some(drive) = s.settings_drive.clone() else {
-        return;
-    };
-    let bar = &mut s.command_bar;
-    bar.history_writing = true;
-    bar.history_dirty = false;
-    let text = bar.bar.history().to_text();
-    spawn_history(info, app, HistoryJob::Write(drive, text));
-}
-
-fn spawn_history(info: &mut CallbackInfo, app: &RefAny, job: HistoryJob) {
-    info.add_thread(
-        ThreadId::unique(),
-        Thread::create(
-            RefAny::new(HistoryInit { job: Some(job) }),
-            app.clone(),
-            history_thread,
-        ),
-    );
-}
-
-extern "C" fn history_thread(
-    mut init: RefAny,
-    mut sender: ThreadSender,
-    _receiver: ThreadReceiver,
-) {
-    let Some(job) = init
-        .downcast_mut::<HistoryInit>()
-        .and_then(|mut init| init.job.take())
-    else {
-        return;
-    };
-    let done = match job {
-        // No file yet (the first run) reads as an empty history.
-        HistoryJob::Read(drive) => HistoryDone {
-            text: Some(
-                drive
-                    .get(HISTORY_KEY)
-                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                    .unwrap_or_default(),
-            ),
-        },
-        HistoryJob::Write(drive, text) => {
-            if let Err(e) = drive.put(HISTORY_KEY, text.as_bytes()) {
-                eprintln!("[azdrive] the command history could not be written: {e}");
-            }
-            HistoryDone { text: None }
-        }
-    };
-    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
-        on_history_done,
-        RefAny::new(done),
-    )));
-}
-
-extern "C" fn on_history_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let handle = app.clone();
-    let Some(text) = msg.downcast_mut::<HistoryDone>().map(|mut done| done.text.take()) else {
-        return Update::DoNothing;
-    };
-    let Some(mut guard) = app.downcast_mut::<DriveState>() else {
-        return Update::DoNothing;
-    };
-    let s = &mut *guard;
-    match text {
-        Some(text) => {
-            // The file's lines first (those of the old bar made into `/sh` lines), then those run while it was read.
-            let mut merged = History::from_text(&crate::ui_bar_host::migrate_history(&text), DEFAULT_MAX_HISTORY);
-            let ran = s.command_bar.bar.history().entries().to_vec();
-            for line in &ran {
-                merged.push(line);
-            }
-            s.command_bar.bar.set_history(merged);
-            s.command_bar.history_file = HistoryFile::Read;
-            if !ran.is_empty() {
-                save_history(&mut info, &handle, s);
-            }
-        }
-        None => {
-            s.command_bar.history_writing = false;
-            if s.command_bar.history_dirty {
-                save_history(&mut info, &handle, s);
-            }
-        }
-    }
-    Update::DoNothing
 }
 
 #[cfg(test)]

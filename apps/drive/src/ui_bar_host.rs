@@ -51,7 +51,6 @@ impl BarHost for DriveState {
     }
 
     fn search(&mut self, info: &mut CallbackInfo, app: &RefAny, needle: &str) -> SearchStatus {
-        ui_command_bar::open(info, app, self);
         // while the File pages are shown the line narrows their list, which reads the bar's text itself: no folder is searched
         if self.backstage_shown().is_some() {
             return SearchStatus::default();
@@ -91,9 +90,7 @@ impl BarHost for DriveState {
         Reply::Done
     }
 
-    fn reveal(&mut self, info: &mut CallbackInfo, app: &RefAny) -> bool {
-        // the history of the lines run is read the first time the bar takes the keyboard
-        ui_command_bar::open(info, app, self);
+    fn reveal(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
         // the bar stands in the band of the File tab: that tab comes forward
         let changed = self.ribbon_tab != RibbonTabKind::File;
         self.ribbon_tab = RibbonTabKind::File;
@@ -229,43 +226,6 @@ fn end_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
         s.selection.retain(&order);
         actions::request_view_work(info, app, s);
     }
-}
-
-/// The lines of the history file of the old bar read as the new bar's lines. A line of the old bar was a shell line, a `/` action, a `:`
-/// command or a `?` search: a shell line becomes `/sh <line>`, a `:` command a `/` command, a `/` action stays and a search is dropped
-/// (the recent searches keep them).
-#[must_use]
-pub(crate) fn migrate_history(text: &str) -> String {
-    let mut out = String::new();
-    for line in text.lines() {
-        let line = line.trim_end();
-        if line.is_empty() || line.starts_with('?') {
-            continue;
-        }
-        let migrated = if line == "/" {
-            String::from("/help")
-        } else if let Some(name) = line.strip_prefix(':') {
-            format!("/{}", name.trim())
-        } else if is_action_line(line) {
-            line.to_string()
-        } else {
-            format!("/sh {line}")
-        };
-        out.push_str(&migrated);
-        out.push('\n');
-    }
-    out
-}
-
-/// Whether a line that starts with a slash is an action of the old bar (`/status`, `/git log`) and not a path to a program
-/// (`/usr/bin/env`): its first word is a lower-case letter, then letters, digits and dashes.
-fn is_action_line(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix('/') else {
-        return false;
-    };
-    let name = rest.split_whitespace().next().unwrap_or("");
-    name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 #[cfg(test)]
