@@ -33,6 +33,10 @@ use crate::{
 /// that packs, the command line and AzDrive, passes this one, so that one folder gives one file whichever of them packs it.
 pub const AZPROXY_VERSION: &str = "0.3.0";
 
+/// The oldest azproxy that reads what the packager writes: `min_azproxy` of the text it makes itself. It rises only with the
+/// format, never with a release, so that the servers of a network that are not updated yet go on taking new pages.
+pub const LEAST_AZPROXY: &str = "0.2.0";
+
 /// A file of fewer bytes than this gets no variant: the headers cost more than the bytes save.
 pub const VARIANT_MIN_BYTES: u64 = 512;
 /// A file of more bytes than this gets no variant: the time of the best level of the codec grows with the size.

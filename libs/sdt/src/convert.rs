@@ -56,7 +56,7 @@ impl<S: ReadAt> Content for OldBody<'_, S> {
 
 fn authored_text(manifest: &Manifest, how: &Conversion<'_>) -> String {
     let mut out = String::new();
-    out.push_str(&format!("format = 2\nmin_azproxy = {}\n\n[site]\nname = {}\n", quote(how.program_version), quote(&manifest.name)));
+    out.push_str(&format!("format = 2\nmin_azproxy = {}\n\n[site]\nname = {}\n", quote(crate::pack::LEAST_AZPROXY), quote(&manifest.name)));
     let hosts: Vec<String> = how.hosts.iter().map(|host| quote(host)).collect();
     let kind = if manifest.declared.app.is_some() { "client-run" } else { "static" };
     out.push_str(&format!("hosts = [{}]\nkind = \"{kind}\"\n\n[routes]\n", hosts.join(", ")));

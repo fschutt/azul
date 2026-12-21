@@ -27,7 +27,7 @@ use crate::{
     json::{to_text, Json},
     keys::OwnerKeys,
     limits::Limits,
-    pack::{self, Ledger, Packaged, AZPROXY_VERSION},
+    pack::{self, Ledger, Packaged, AZPROXY_VERSION, LEAST_AZPROXY},
     pattern::Pattern,
     text::{base64_std, hex},
 };
@@ -293,7 +293,7 @@ fn site_toml(desc: &AppDescription, pages: &[Inline], rules: &[Rule]) -> Result<
     let app = desc.name.as_str();
     let mut text = String::new();
     text.push_str("# Written by the build of the app (package_app). It holds the routes, the runtimes and the headers of the site.\n");
-    text.push_str(&format!("format = 2\nmin_azproxy = {}\n\n", quoted(AZPROXY_VERSION)));
+    text.push_str(&format!("format = 2\nmin_azproxy = {}\n\n", quoted(LEAST_AZPROXY)));
     text.push_str(&format!("[site]\nname = {}\nhosts = {}\nkind = \"client-run\"\n\n[package]\nroot = \".\"\n\n", quoted(app), list_of(&desc.hosts)));
     for (from, to, only_if_missing) in rules {
         text.push_str(&format!("[[rewrite]]\nfrom = {}\nto = {}\nonly_if_missing = {only_if_missing}\n\n", quoted(from), quoted(to)));
