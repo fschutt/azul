@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# release-servers.sh SHA SERIAL OUT_DIR [HOST]
+# release-servers.sh SHA SERIAL OUT_DIR HOST
 #
 # Makes a release of the server programs (azproxy and azrun) as far as it goes without the release key. Run it on the computer
 # that holds the key. It
 #   1. checks that AZPROXY_RELEASE_PUBLIC_KEY holds the public release key (5,248 hex digits): a build of AzWorkspace or of the
 #      azproxy command line without it can check no release and update nothing, so there is no release without it;
-#   2. runs build-servers.sh of this folder on HOST (ssh, default azbuild-vps1) for the commit SHA, which must be pushed;
+#   2. runs build-servers.sh of this folder on HOST (ssh; a build host, never a server with live sites: the
+#      build fills some gigabytes) for the commit SHA, which must be pushed;
 #   3. brings the four programs to OUT_DIR and compares each with the SHA-256 that the build wrote;
 #   4. writes OUT_DIR/azproxy/manifest with the serial SERIAL, not signed, with OUT_DIR/azproxy/<the programs>;
 #   5. stops, and prints the command that signs it and the ones that check and publish it.
@@ -17,8 +18,8 @@ set -euo pipefail
 export LC_ALL=C
 
 die() { printf 'release-servers.sh: %s\n' "$*" >&2; exit 2; }
-[ $# -ge 3 ] || die "usage: release-servers.sh SHA SERIAL OUT_DIR [HOST]"
-SHA="$1" SERIAL="$2" HOST="${4:-azbuild-vps1}"
+[ $# -eq 4 ] || die "usage: release-servers.sh SHA SERIAL OUT_DIR HOST"
+SHA="$1" SERIAL="$2" HOST="$4"
 key="$(printf '%s' "${AZPROXY_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')"
 case "$key" in *[!0-9a-fA-F]*) die "AZPROXY_RELEASE_PUBLIC_KEY is not hex" ;; esac
 [ "${#key}" = 5248 ] || die "AZPROXY_RELEASE_PUBLIC_KEY must hold the public release key (5248 hex digits, got ${#key}): programs built without it can check no release"
