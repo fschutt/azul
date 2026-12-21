@@ -54,6 +54,8 @@ tree)
   done
   # libtoolize: sed and grep from PATH, and /bin/sh as its shell (it may name /usr/bin/env)
   sed -i -e 's#\(/usr\)\{0,1\}/bin/\(sed\|grep\)\b#\2#g' -e '1s,^#!.*,#!/bin/sh,' "$A/bin/libtoolize"
+  # libtoolize asks for an m4 on PATH unless M4 names one
+  sed -i -e '1a : "${M4=/autotools/bin/m4}"; export M4' "$A/bin/libtoolize"
   # autoreconf finds the others in its own folder, also where /autotools/bin is not on PATH
   sed -i -E "s#(\|\| ')(aclocal|automake|libtoolize)(')#\1/autotools/bin/\2\3#" "$A/bin/autoreconf"
   for t in aclocal automake libtoolize; do grep -q "'/autotools/bin/$t'" "$A/bin/autoreconf" || { echo "autotools: autoreconf does not name /autotools/bin/$t" >&2; grep -n "$t'" "$A/bin/autoreconf" >&2; exit 4; }; done
