@@ -263,7 +263,7 @@ impl AzMailSubmitter {
             .collect();
         self.drain();
         for (id, status) in results {
-            let SendStatus::Failed { reason } = status else {
+            let Some(reason) = status.failure() else {
                 continue;
             };
             let Some((old, eml)) = before.get(&id) else {
@@ -371,9 +371,10 @@ impl Submitter for AzMailSubmitter {
             }
             // Some recipients got it, or it waits for some: the mail is not refused (the
             // program must not send it again to the ones who have it).
-            SendStatus::Failed { reason } if outcome.delivered > 0 || outcome.pending > 0 => {
-                Verdict::Accepted(format!("Partly delivered: {reason}"))
+            SendStatus::Undelivered(delivery) if taken => {
+                Verdict::Accepted(format!("Partly delivered: {}", delivery.text()))
             }
+            SendStatus::Undelivered(delivery) => Verdict::Refused(delivery.text()),
             SendStatus::Failed { reason } => Verdict::Refused(reason),
         }
     }
