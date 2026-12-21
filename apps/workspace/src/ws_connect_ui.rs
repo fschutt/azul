@@ -12,7 +12,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
-    connect::{ConnectFix, Proof, Step, Way},
+    connect::{CertKind, ConnectFix, Step, Way},
     domain_connect::{page_variables, TemplateState},
 };
 
@@ -20,7 +20,7 @@ use crate::{
     screen::Facts,
     ws::Field,
     ws_actions::Act,
-    ws_connect::{dc_offered, index, manual, serve_of, targets, ConnectAct, ConnectField, ConnectSheet, ConnectUi, Row, Target},
+    ws_connect::{dc_offered, index, manual, serve_of, served, targets, ConnectAct, ConnectField, ConnectSheet, ConnectUi, Row, Target},
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton},
     ws_look::{self, button, code, controls, dot, grey_dot, idle_button, muted, plain, primary},
@@ -32,6 +32,40 @@ pub(crate) fn act(a: ConnectAct) -> Act {
 
 fn key(field: ConnectField) -> Field {
     Field::PageConnect(field)
+}
+
+/// The certificate of a page on its card: what each server showed when it was last looked at, and the button that looks.
+pub(crate) fn certificate_part(st: &ConnectUi, model: &Workspace, app: &RefAny, page: &str) -> Vec<Dom> {
+    if served(model, page).is_none() {
+        return Vec::new();
+    }
+    let mut rows = vec![ws_look::heading(&t("azworkspace-sitecert-title"))];
+    for (i, (server, kind)) in st.kinds.get(page).into_iter().flatten().enumerate() {
+        let light = match kind {
+            CertKind::Kept { .. } => dot(Level::Ok),
+            CertKind::ByHand { .. } => dot(Level::Warn),
+            _ => dot(Level::Fail),
+        };
+        let words = format!("{}: {}", model.proxy_label(server), ws_look::say(&kind.words()));
+        rows.push(pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![light, plain(&words)]).with_id(format!("workspace-page-cert-{i}").as_str()));
+    }
+    rows.push(controls(vec![button(app, "azworkspace-sitecert-look", "workspace-page-cert-look", act(ConnectAct::Look { page: page.to_string() }))]));
+    rows
+}
+
+/// "Update the servers first": which ones, and the way there.
+fn not_ready(st: &ConnectUi, app: &RefAny) -> Option<Dom> {
+    if st.not_ready.is_empty() {
+        return None;
+    }
+    let too_old = st.not_ready.iter().any(|(_, version)| version.is_ok());
+    let mut rows = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(t(if too_old { "azworkspace-pageconnect-update-first" } else { "azworkspace-pageconnect-look-first" })))];
+    rows.extend(st.not_ready.iter().map(|(name, version)| {
+        let what = version.as_ref().map_or_else(ws_look::say, |version| format!("azproxy {version}"));
+        plain(&format!("{name}: {what}"))
+    }));
+    rows.push(controls(vec![primary(app, "azworkspace-pageconnect-open-updates", "workspace-connect-open-updates", act(ConnectAct::OpenUpdates))]));
+    Some(pieces::column("gap: 6px; padding: 8px 10px; border: 1px solid rgba(200, 140, 20, 0.6); border-radius: 6px; min-width: 0px;", rows).with_id("workspace-connect-not-ready"))
 }
 
 /// The button of the page card: dim, with the reason, for a person who may not change the pages.
@@ -131,15 +165,18 @@ fn credentials(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, p
     let chips: Vec<Dom> = ways.iter().map(|way| chip(app, &way_label(*way), &format!("workspace-connect-way-{}", way_slug(*way)), act(ConnectAct::Way(*way)), *way == picked)).collect();
     rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     match picked {
-        Way::Cloudflare => rows.push(ws_look::secret_field(
-            app,
-            key(ConnectField::Token),
-            st.drafts.token.as_str(),
-            "azworkspace-pageconnect-token",
-            "azworkspace-pageconnect-token-placeholder",
-            "workspace-connect-token",
-            "gap: 3px;",
-        )),
+        Way::Cloudflare => {
+            rows.push(ws_look::secret_field(
+                app,
+                key(ConnectField::Token),
+                st.drafts.token.as_str(),
+                "azworkspace-pageconnect-token",
+                "azworkspace-pageconnect-token-placeholder",
+                "workspace-connect-token",
+                "gap: 3px;",
+            ));
+            rows.push(muted(&t("azworkspace-pageconnect-token-note")).with_id("workspace-connect-token-note"));
+        }
         Way::Provider(_) if !st.key_saved => {
             rows.push(ws_look::secret_field(
                 app,
@@ -180,7 +217,7 @@ fn target_label(model: &Workspace, target: &Target) -> String {
 }
 
 fn target(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
-    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
+    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().chain(not_ready(st, app)).collect();
     let list = targets(model);
     if list.is_empty() {
         rows.push(muted(&t("azworkspace-pageconnect-no-target")).with_id("workspace-connect-no-target"));
@@ -227,10 +264,11 @@ fn detail(st: &ConnectUi, step: Step, row: &Row) -> String {
         Row::Running if step == Step::Records && st.way() == Some(Way::DomainConnect) && st.dc_url.is_some() => t("azworkspace-pageconnect-row-dc-waiting"),
         Row::Running if step == Step::Resolves && !st.missing.is_empty() => t("azworkspace-pageconnect-row-dns"),
         Row::Running => t("azworkspace-pageconnect-row-running"),
-        Row::Done if step == Step::Certificate => t(match st.proof {
-            Some(Proof::Dns) => "azworkspace-pageconnect-proof-dns",
-            _ => "azworkspace-pageconnect-proof-http",
-        }),
+        // who issued it and that the servers renew it, as every server showed it
+        Row::Done if step == Step::Certificate => match st.page.as_ref().and_then(|page| st.kinds.get(page)).and_then(|kinds| kinds.first()) {
+            Some((_, kind)) => ws_look::say(&kind.words()),
+            None => t("azworkspace-pageconnect-row-done"),
+        },
         Row::Done if step == Step::Registered && st.served => t("azworkspace-pageconnect-row-served"),
         Row::Done => t("azworkspace-pageconnect-row-done"),
         Row::Skipped => t("azworkspace-pageconnect-row-skipped"),
@@ -273,6 +311,9 @@ fn step_row(st: &ConnectUi, app: &RefAny, page: &str, step: Step) -> Dom {
         let mut buttons = Vec::new();
         if stop.fix == ConnectFix::ReplaceRecords && !matches!(st.way(), Some(Way::Manual | Way::DomainConnect)) {
             buttons.push(primary(app, "azworkspace-pageconnect-replace", "workspace-connect-replace", act(ConnectAct::Replace)));
+        }
+        if stop.fix == ConnectFix::ReplaceCertificate {
+            buttons.push(primary(app, "azworkspace-pageconnect-replace", "workspace-connect-replace-certificate", act(ConnectAct::ReplaceCertificate)));
         }
         if matches!(stop.fix, ConnectFix::NewToken | ConnectFix::TokenPermission | ConnectFix::AddZone) && st.way() == Some(Way::Cloudflare) {
             buttons.push(button(app, "azworkspace-pageconnect-new-token", "workspace-connect-new-token", act(ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() }))));

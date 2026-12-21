@@ -1260,7 +1260,7 @@ Open .sdt file on a desktop window (1280 x 800, flora): the sheet says the name,
 
 ## workspace_desktop_from_nothing
 
-The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Every step is a press or a typed text.
+The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.
 
 1. A new account: nothing is set up, and the guide has every first step
 2. Add a server: a key was made
@@ -1268,6 +1268,11 @@ The first minutes of a new owner on a desktop window (1280 x 800, flora): the wo
 4. The server is in the list
 5. The same new owner may add a page
 6. And a database
+7. The page of the first site: its servers show a self-signed certificate that was made by hand
+8. Connect: the servers are too old, so nothing is started and the way to Updates is there
+9. Updates: both servers run the newest release now
+10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
+11. All green: a certificate of Let's Encrypt, renewed by the server
 
 ## workspace_phone_fleet
 
@@ -1293,7 +1298,7 @@ Open .sdt file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says
 
 ## workspace_phone_from_nothing
 
-The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Every step is a press or a typed text.
+The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.
 
 1. A new account: nothing is set up, and the guide has every first step
 2. Add a server: a key was made
@@ -1301,3 +1306,8 @@ The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flor
 4. The server is in the list
 5. The same new owner may add a page
 6. And a database
+7. The page of the first site: its servers show a self-signed certificate that was made by hand
+8. Connect: the servers are too old, so nothing is started and the way to Updates is there
+9. Updates: both servers run the newest release now
+10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
+11. All green: a certificate of Let's Encrypt, renewed by the server

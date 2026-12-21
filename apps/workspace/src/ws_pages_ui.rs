@@ -25,6 +25,7 @@ use crate::{
     screen::Facts,
     ws::Field,
     ws_actions::Act,
+    ws_connect::ConnectUi,
     ws_deploy::{DeployAct, DeploySheet, DeployUi},
     ws_groups::date_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, PICKED},
@@ -90,7 +91,7 @@ fn page_row(app: &RefAny, row: &PageRow, index: usize, selected: bool) -> Dom {
 }
 
 /// The tab of the pages: the list, and the open page beside it (a phone shows it as a sheet).
-pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, f: &Facts<'_>, app: &RefAny) -> Dom {
+pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, connect: &ConnectUi, f: &Facts<'_>, app: &RefAny) -> Dom {
     let add = if f.may_manage_servers(model) {
         button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)))
     } else {
@@ -109,7 +110,7 @@ pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &
     match open {
         Some(id) if !f.phone => children.push(pieces::flex_row(
             "gap: 14px; align-items: flex-start; min-width: 0px;",
-            vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![page_card(model, deploy, files, f, app, &id)])],
+            vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![page_card(model, deploy, files, connect, f, app, &id)])],
         )),
         _ => children.push(list),
     }
@@ -123,7 +124,7 @@ pub(crate) fn has_older(page: &Page) -> bool {
 
 /// One page: how it is served, its address and machines or its share link, its versions, and what
 /// can be done with it.
-pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Dom {
+pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, connect: &ConnectUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Dom {
     let (Some(page), Some(row)) = (model.page(id), model.page_rows(f.today).into_iter().find(|r| r.id == id)) else {
         return card("workspace-page-detail", vec![muted(&t("azworkspace-pages-none-open"))]);
     };
@@ -155,7 +156,10 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
     rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     rows.push(muted(&t(if page.mode == PageMode::Proxy { "azworkspace-pages-mode-note-proxy" } else { "azworkspace-pages-mode-note-link" })));
     match page.mode {
-        PageMode::Proxy => rows.extend(proxy_part(model, f, app, page)),
+        PageMode::Proxy => {
+            rows.extend(proxy_part(model, f, app, page));
+            rows.extend(crate::ws_connect_ui::certificate_part(connect, model, app, id));
+        }
         PageMode::Link => rows.extend(link_part(model, f, app, page)),
     }
     rows.extend(versions_part(model, f, app, page));

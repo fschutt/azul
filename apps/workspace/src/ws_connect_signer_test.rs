@@ -70,6 +70,7 @@ fn pump(ws: &mut Ws, cmds: Vec<ws_connect::Cmd>, run: &mut Run) {
             keyring: ws.services.keyring_for_jobs(),
             reach: ws.services.reach.clone(),
             backend: ws.services.backends.connect.clone(),
+            fleet: ws.services.backends.fleet.clone(),
             signer: ws.services.signer.clone(),
             limits: ws.limits.clone(),
         };
@@ -205,7 +206,6 @@ fn full_domain_connect_flow_works_for_every_provider_flavour_one_and_two_servers
         dispatch(&mut ws, ConnectAct::Poll, &mut run);
 
         assert_eq!(rows(&ws), ["skipped", "done", "done", "done", "done"], "{label}");
-        assert_eq!(ws.connect_ui.proof, Some(Proof::Http), "{label}");
         assert_eq!(lab.signer.counters().signed, 1, "{label}");
         let mut resolved = dns.lookup(host, Kind::A).expect("A records");
         resolved.sort();

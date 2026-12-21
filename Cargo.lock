@@ -961,6 +961,7 @@ dependencies = [
  "rustls",
  "rustls-rustcrypto-azul",
  "serde_json",
+ "webpki-roots 1.0.12",
  "zeroize",
 ]
 

@@ -76,8 +76,10 @@ azlin-workspace-core = { path = "../workspace-core", optional = true }
 azlin-tls-server = { path = "../tls-server" }
 # The client side of TLS (the database of a site, the mail of its visitors): the types only, the policy comes from `azlin-tls`.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-# The TLS policy of a client, the same for every program: which key exchange groups the relay offers to the database of a site.
+# The TLS policy of a client, the same for every program: which key exchange groups the relay offers to the database of a site, and the
+# look at the certificate that a visitor is shown (`certlook.rs`: the owner's side, and `probe --tls` on the server) with the Mozilla roots.
 azlin-tls = { path = "../tls" }
+webpki-roots = "1.0"
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 

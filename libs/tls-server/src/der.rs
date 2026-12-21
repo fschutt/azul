@@ -191,6 +191,45 @@ pub fn facts(certificate: &[u8]) -> Option<Facts> {
     Some(Facts { not_before: time(not_before_tag, not_before)?, not_after: time(not_after_tag, not_after)?, names, addresses: named_addresses, public_key: public_key.to_vec(), serial: serial.to_vec(), authority_key, self_issued: issuer == subject })
 }
 
+/// `organizationName` (2.5.4.10) and `commonName` (2.5.4.3): the two that name an issuer to a person.
+static OID_ORGANIZATION: [u8; 3] = [0x55, 0x04, 0x0A];
+static OID_COMMON_NAME: [u8; 3] = [0x55, 0x04, 0x03];
+
+/// The text of the attribute `wanted` of a name.
+fn attribute(name: &[u8], wanted: &[u8]) -> Option<String> {
+    let mut sets = name;
+    while let Some((0x31, set, after)) = element(sets) {
+        sets = after;
+        let (pair, _) = expect(set, 0x30)?;
+        let (oid, value) = expect(pair, 0x06)?;
+        let (_, text, _) = element(value)?;
+        if oid == wanted {
+            let text: String = String::from_utf8_lossy(text).chars().filter(|c| !c.is_control()).take(64).collect();
+            return Some(text.trim().to_string()).filter(|text| !text.is_empty());
+        }
+    }
+    None
+}
+
+/// Who issued a certificate, as it says itself (the organization, else the common name; plain text of at most 64 characters), and
+/// whether it is its own issuer. The words prove nothing: the chain does, and that is the work of the TLS code.
+#[must_use]
+pub fn issuer(certificate: &[u8]) -> Option<(String, bool)> {
+    let (certificate, _) = expect(certificate, 0x30)?;
+    let (tbs, _) = expect(certificate, 0x30)?;
+    let mut rest = tbs;
+    if let Some((0xA0, _, after)) = element(rest) {
+        rest = after;
+    }
+    let (_serial, rest) = expect(rest, 0x02)?;
+    let (_algorithm, rest) = expect(rest, 0x30)?;
+    let (issuer, rest) = expect(rest, 0x30)?;
+    let (_validity, rest) = expect(rest, 0x30)?;
+    let (subject, _) = expect(rest, 0x30)?;
+    let name = attribute(issuer, &OID_ORGANIZATION).or_else(|| attribute(issuer, &OID_COMMON_NAME)).unwrap_or_default();
+    Some((name, issuer == subject))
+}
+
 /// The year, the month and the day (proleptic Gregorian calendar) of seconds since 1970.
 fn civil(seconds: u64) -> (i64, i64, i64) {
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);

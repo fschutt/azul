@@ -28,7 +28,7 @@ fn home_of(dir: &TempDir) -> PathBuf {
 
 fn connect(home: &PathBuf, keyring: &Arc<CountingKeyring>) -> AzproxyConnect {
     let store: Arc<dyn KeyringStore> = keyring.clone();
-    AzproxyConnect { home: Some(home.clone()), ssh_dir: None, exe_dir: None, keyring: Some(store), ssh: None }
+    AzproxyConnect { home: Some(home.clone()), ssh_dir: None, exe_dir: None, keyring: Some(store), ssh: None, https_port: HTTPS_PORT }
 }
 
 fn failed(why: String) -> Words {
@@ -130,7 +130,7 @@ fn an_imported_key_goes_into_the_keyring_of_azproxy() {
 
 #[test]
 fn without_a_keyring_nothing_runs() {
-    let real = AzproxyConnect { home: None, ssh_dir: None, exe_dir: None, keyring: None, ssh: None };
+    let real = AzproxyConnect { home: None, ssh_dir: None, exe_dir: None, keyring: None, ssh: None, https_port: HTTPS_PORT };
     let words = real.register(&Serve::Network("main".to_string()), "shop.example.com", &Points::Folder("site".to_string())).unwrap_err();
     assert_eq!(words.key, "azworkspace-connect-no-keychain");
 }
@@ -142,4 +142,19 @@ fn the_site_list_of_azproxy_says_which_hosts_are_served() {
     assert_eq!(lists_host(json, "blog.example.com"), Ok(false));
     assert!(lists_host(b"{}", "shop.example.com").is_err());
     assert!(lists_host(b"not json", "shop.example.com").is_err());
+}
+
+#[test]
+fn what_a_server_says_of_a_certificate_is_read_from_its_own_row() {
+    let list = br#"{"proxies":[
+        {"name":"vps1","reachable":true,"sites":[{"host":"wp.example.org","certificate":{"state":"serving","days_left":26,"ended":false,"renewal":null,"failing":false}}]},
+        {"name":"vps2","reachable":true,"sites":[{"host":"wp.example.org","certificate":{"state":"self-signed","days_left":396,"ended":false,"renewal":"asks again in 1 h","failing":true}}]},
+        {"name":"vps3","reachable":false,"sites":[]}],"sites":[]}"#;
+    assert_eq!(said_of(list, "vps1", "wp.example.org"), Some(("serving".to_string(), false)), "nobody renews a file of a person");
+    assert_eq!(said_of(list, "vps2", "wp.example.org"), Some(("self-signed".to_string(), false)), "a renewal that fails is none");
+    assert_eq!(said_of(list, "vps3", "wp.example.org"), None, "a silent server says nothing");
+    assert_eq!(said_of(list, "vps1", "other.example.org"), None);
+    let one = br#"{"proxies":[],"sites":[{"host":"wp.example.org","certificate":{"state":"serving","days_left":61,"ended":false,"renewal":"renewed in 31 days","failing":false}}]}"#;
+    assert_eq!(said_of(one, "vps1", "wp.example.org"), Some(("serving".to_string(), true)));
+    assert_eq!(said_of(b"nothing", "vps1", "wp.example.org"), None);
 }

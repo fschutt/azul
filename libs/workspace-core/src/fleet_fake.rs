@@ -22,6 +22,8 @@ struct State {
     breaks: Option<String>,
     no_release: bool,
     needs_newer: bool,
+    /// Every proxy runs the newest release from the start.
+    all_new: bool,
     calls: Vec<String>,
     serial: u64,
 }
@@ -40,6 +42,14 @@ impl FakeFleet {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Servers that are all up to date.
+    #[must_use]
+    pub fn up_to_date() -> FakeFleet {
+        let fleet = FakeFleet::default();
+        fleet.state().all_new = true;
+        fleet
     }
 
     /// The update fails on `proxy`.
@@ -104,7 +114,7 @@ impl FleetBackend for FakeFleet {
                 if state.silent.contains(name) {
                     return (name.clone(), Err(FleetError::Unreachable));
                 }
-                let new = state.updated.contains(name);
+                let new = state.all_new || state.updated.contains(name);
                 let standing = match (state.no_release, new) {
                     (true, _) => Standing::Unknown,
                     (_, true) => Standing::Current,

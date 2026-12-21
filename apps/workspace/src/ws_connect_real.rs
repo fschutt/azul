@@ -10,6 +10,7 @@
 //! stops and offers the import; no key is ever made here. Every call blocks: only a job makes it.
 
 use std::{
+    net::ToSocketAddrs,
     path::{Path, PathBuf},
     sync::{mpsc::Sender, Arc, Mutex, PoisonError},
     time::Duration,
@@ -22,7 +23,7 @@ use azproxy::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    connect::{cert_args, deploy_args, ConnectBackend, Points, Proof, Serve, NO_OWNER_KEY},
+    connect::{cert_args, deploy_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, NO_OWNER_KEY},
     secret_stores::Zeroizing,
     page_file::PushStep,
     ssh::{HostKey, Output, SshTransport, Target},
@@ -47,7 +48,12 @@ pub(crate) struct AzproxyConnect {
     keyring: Option<Arc<dyn KeyringStore>>,
     /// The way to the servers: it reads the keys that the app keeps.
     ssh: Option<Arc<dyn SshTransport>>,
+    /// Where the servers answer HTTPS: 443, another port in the tests.
+    https_port: u16,
 }
+
+/// The port of HTTPS.
+const HTTPS_PORT: u16 = 443;
 
 fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).and_then(|value| value.into_string().ok())
@@ -67,13 +73,14 @@ impl AzproxyConnect {
             exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
             keyring: None,
             ssh: None,
+            https_port: HTTPS_PORT,
         }
     }
 
     /// azproxy with its home and its ssh folder in the folders of a test.
     #[cfg(test)]
     pub(crate) fn at(home: PathBuf, ssh_dir: PathBuf, keyring: Option<Arc<dyn KeyringStore>>) -> AzproxyConnect {
-        AzproxyConnect { home: Some(home), ssh_dir: Some(ssh_dir), exe_dir: None, keyring, ssh: None }
+        AzproxyConnect { home: Some(home), ssh_dir: Some(ssh_dir), exe_dir: None, keyring, ssh: None, https_port: HTTPS_PORT }
     }
 
     /// The same, with the keyring of azproxy's keys of a job. Makes no keyring call itself.
@@ -89,7 +96,7 @@ impl AzproxyConnect {
     /// The same, saying on `say` where each server is while a file goes to it. `proxies` names the proxy of each host.
     pub(crate) fn watched(&self, proxies: Vec<(String, String)>, say: Sender<(String, PushStep)>) -> AzproxyConnect {
         let inner = self.ssh.clone().unwrap_or_else(|| Arc::new(crate::ws_keyssh::KeySsh::new(None)));
-        AzproxyConnect { home: self.home.clone(), ssh_dir: self.ssh_dir.clone(), exe_dir: self.exe_dir.clone(), keyring: self.keyring.clone(), ssh: Some(Arc::new(WatchedSsh { inner, proxies, say: Mutex::new(say) })) }
+        AzproxyConnect { home: self.home.clone(), ssh_dir: self.ssh_dir.clone(), exe_dir: self.exe_dir.clone(), keyring: self.keyring.clone(), https_port: self.https_port, ssh: Some(Arc::new(WatchedSsh { inner, proxies, say: Mutex::new(say) })) }
     }
 
     /// The keychain azproxy gets for one command: the keyring, never a file.
@@ -230,6 +237,29 @@ pub(crate) fn lists_host(json: &[u8], host: &str) -> Result<bool, String> {
     Ok(sites.iter().any(|site| site.get("host").and_then(serde_json::Value::as_str) == Some(host)))
 }
 
+/// What the server at `server` shows for `host`; `None` when it shows no certificate or does not answer.
+fn look_at(server: &str, port: u16, host: &str) -> Option<Shown> {
+    let address = (server, port).to_socket_addrs().ok()?.next()?;
+    let shown = azproxy::certlook::shown(host, address, azproxy::certlook::browser_roots(), azproxy::certlook::WAIT).ok()??;
+    Some(Shown { issuer: shown.issuer, own: shown.own, trusted: shown.trusted })
+}
+
+/// What the server `name` says of the certificate of `host` in the JSON of `azproxy site list`: the word of its state, and whether
+/// it renews it. The list of a network has a row for each server, the one of a server its `sites` only. `None`: the server did not
+/// answer or does not have the site.
+pub(crate) fn said_of(json: &[u8], name: &str, host: &str) -> Option<(String, bool)> {
+    let value = serde_json::from_slice::<serde_json::Value>(json).ok()?;
+    let text = |value: &serde_json::Value, key: &str| value.get(key).and_then(serde_json::Value::as_str).map(str::to_string);
+    let rows = value.get("proxies").and_then(serde_json::Value::as_array).filter(|proxies| !proxies.is_empty());
+    let server = match rows {
+        Some(proxies) => proxies.iter().find(|proxy| text(proxy, "name").as_deref() == Some(name))?,
+        None => &value,
+    };
+    let certificate = server.get("sites")?.as_array()?.iter().find(|site| text(site, "host").as_deref() == Some(host))?.get("certificate")?;
+    let failing = certificate.get("failing").and_then(serde_json::Value::as_bool) == Some(true);
+    Some((text(certificate, "state").unwrap_or_default(), text(certificate, "renewal").is_some() && !failing))
+}
+
 impl ConnectBackend for AzproxyConnect {
     fn is_sample(&self) -> bool {
         false
@@ -249,14 +279,50 @@ impl ConnectBackend for AzproxyConnect {
         self.call(keychain, &deploy_args(points, host, serve), None).map(|_| ()).map_err(failed)
     }
 
-    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words> {
+    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>, replace: bool) -> Result<(), Words> {
         let token = if proof == Proof::Dns { token } else { None };
         if proof == Proof::Dns && token.is_none() {
             return Err(Words::new("azworkspace-connect-port-80-closed").arg("host", host));
         }
         let failed = |why: String| Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", why);
         let keychain = self.keychain_with_key(&failed)?;
-        self.call(keychain, &cert_args(host, serve, proof), token).map(|_| ()).map_err(failed)
+        self.call(keychain, &cert_args(host, serve, proof, replace), token).map(|_| ()).map_err(failed)
+    }
+
+    fn certificates(&self, serve: &Serve, host: &str) -> Result<Vec<(String, CertKind)>, Words> {
+        let failed = |why: String| Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", why);
+        let home = self.home().ok_or_else(|| Words::new("azworkspace-connect-no-keychain"))?;
+        let names = match serve {
+            Serve::Network(name) => home.network(name).map_err(|failure| failed(failure.message))?.members,
+            Serve::Proxy(name) => vec![name.clone()],
+        };
+        let mut args = vec!["site".to_string(), "list".to_string()];
+        args.extend(serve.flag());
+        args.push("--json".to_string());
+        // the exit status is not 0 when one server is silent; what the others said still counts
+        let listing = self.run(self.keychain()?, &args, None).out;
+        let port = self.https_port;
+        // every server is asked at the same time: a silent one costs its wait once
+        std::thread::scope(|scope| {
+            let looks: Vec<_> = names
+                .iter()
+                .take(azworkspace_core::connect::MOST_ADDRESSES)
+                .map(|name| {
+                    let server = home.record(name).ok().and_then(|record| record.login.split_once('@').map(|(_, server)| server.to_string()));
+                    scope.spawn(move || (name.clone(), server.and_then(|server| look_at(&server, port, host))))
+                })
+                .collect();
+            looks
+                .into_iter()
+                .filter_map(|look| look.join().ok())
+                .map(|(name, shown)| {
+                    // without its word nobody knows who renews the certificate
+                    let (state, renews) = said_of(&listing, &name, host).ok_or_else(|| Words::new("azworkspace-connect-cert-not-said").arg("server", &name).arg("host", host))?;
+                    let kind = CertKind::of(shown.as_ref(), &state, renews);
+                    Ok((name, kind))
+                })
+                .collect()
+        })
     }
 
     fn import_owner_key(&self, text: &Secret) -> Result<(), Words> {
