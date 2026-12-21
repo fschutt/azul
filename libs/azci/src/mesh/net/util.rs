@@ -101,7 +101,7 @@ impl Home {
     /// The home in `dir` for another program than azci (AzWorkspace): it reads the keys in the keyring `keys` and in the files,
     /// and moves none, because the azci of this computer may have no keyring.
     pub fn for_reading(dir: PathBuf, keys: Arc<dyn KeyringStore>) -> Home {
-        Home { moves: false, makes: false, ..Home::with_keys(dir, keys) }
+        Home { moves: false, makes: false, ..Home::with_keys(dir, crate::keychain::keys_for_another_program(keys)) }
     }
 
     pub(super) fn moves_keys(&self) -> bool {

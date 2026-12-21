@@ -447,6 +447,21 @@ impl KeyringStore for SessionKeyring {
     }
 }
 
+/// Holds the entry `key` of `service` in every process of this user: the lock that the apps' keyring of the same service takes, for
+/// a [`KeyringStore::hold`] of a keyring that is reached another way.
+///
+/// # Errors
+///
+/// As [`KeyringStore::hold`].
+pub fn hold_entry_of(service: &str, key: &str) -> Result<crate::lock::HeldLock, KeyringError> {
+    use crate::lock;
+    match lock::user_config_dir() {
+        Some(config) => lock::LockDir::new(lock::keyring_lock_root(&config).join(lock::namespace_folder(service))).lock(key, ENTRY_LOCK_WAIT),
+        None => lock::in_process(key, ENTRY_LOCK_WAIT),
+    }
+    .map_err(|e| KeyringError::Failed(e.to_string()))
+}
+
 /// How long a holder of a keyring entry ([`KeyringStore::hold`]) waits for another: the entries
 /// changed in several steps are changed in a blink, not across a network call.
 pub const ENTRY_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);

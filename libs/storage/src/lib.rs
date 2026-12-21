@@ -103,6 +103,8 @@ pub mod restore;
 pub mod s3;
 /// A secret text that cannot be printed or serialized.
 pub mod secret;
+/// The login keychain of macOS through Apple's own tool.
+pub mod security_tool;
 /// A drive over a tree of documents the platform keeps for the person (a folder the system granted to the app).
 pub mod saf;
 pub mod scoped;

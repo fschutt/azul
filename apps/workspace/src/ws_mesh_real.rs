@@ -44,7 +44,7 @@ pub(crate) struct AzciMesh {
     exe_dir: Option<PathBuf>,
     /// The keyring of the SSH keys the app keeps, for an SSH node whose key is `store:NAME`.
     keyring: Option<Arc<dyn KeyringStore>>,
-    /// The same keyring for the look at the machines, which runs by itself: it never asks the person.
+    /// The same keyring for the keys of azci, which are not the entries of this app: it never asks the person.
     quiet: Option<Arc<dyn KeyringStore>>,
     /// The transport of a test; none: OpenSSH for a key file, `StoreSsh` for `store:NAME`.
     ssh: Option<Arc<dyn SshTransport>>,
@@ -335,7 +335,7 @@ impl MeshBackend for AzciMesh {
 
     fn remove(&self, name: &str) -> Result<(), MeshError> {
         let (store_root, home) = self.store_and_home()?;
-        match install::remove_machine(store_root, &Self::mesh_home(home, self.keyring.as_ref()), name) {
+        match install::remove_machine(store_root, &Self::mesh_home(home, self.quiet.as_ref()), name) {
             Ok(_) => Ok(()),
             Err(RemoveError::NotFound(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name))),
             Err(RemoveError::Ambiguous(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-ambiguous").arg("name", name))),

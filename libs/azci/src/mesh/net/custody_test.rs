@@ -305,3 +305,38 @@ fn a_renamed_owner_key_is_still_the_same_key() {
     std::fs::rename(&kept, home.owner_key_file()).unwrap();
     assert_eq!(keys::load_owner(&home).unwrap().unwrap().verify.to_bytes(), first.verify.to_bytes());
 }
+
+/// A keyring that is locked: a new machine gets its key in the file, and a later command moves it when the keyring is open.
+#[test]
+fn a_locked_keyring_leaves_a_new_key_in_the_file() {
+    let keep = scratch("custody-new-locked");
+    let ring = Arc::new(CountingKeyring::new());
+    let gate = KeyringGate::closed();
+    struct Locked(Arc<CountingKeyring>, KeyringGate);
+    impl KeyringStore for Locked {
+        fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+            if self.1.is_open() { self.0.get(key) } else { Err(KeyringError::Denied) }
+        }
+        fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+            if self.1.is_open() { self.0.set(key, secret) } else { Err(KeyringError::Denied) }
+        }
+        fn delete(&self, key: &str) -> Result<(), KeyringError> {
+            self.0.delete(key)
+        }
+        fn protection(&self) -> Protection {
+            Protection::Os
+        }
+    }
+    let home = || Home::with_keys(keep.to_path_buf(), Arc::new(Locked(ring.clone(), gate.clone())));
+    let first = keys::load_or_create(&home()).unwrap().id_hex();
+    let owner = keys::create_owner(&home()).unwrap();
+    assert!(!has_reference(&keep) && ring.names().is_empty());
+    assert_eq!(state(&home()).unwrap().0, "file");
+    gate.open("the person logged in");
+    for _ in 0..2 {
+        assert_eq!(keys::load_or_create(&home()).unwrap().id_hex(), first);
+        assert_eq!(keys::load_owner(&home()).unwrap().unwrap().verify.to_bytes(), owner.verify.to_bytes());
+        time_passes(&home());
+    }
+    assert_eq!(state(&home()).unwrap().0, "keyring");
+}

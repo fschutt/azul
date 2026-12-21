@@ -3,13 +3,13 @@
 //! `node.key` and `owner.key` hold the keys, with mode 0600, or references to entries of the keyring that the Azlin apps share
 //! (`azul_storage::key_file`; items `mesh/node/<id>` and `mesh/owner/<id>`). `azci status` says where the key is and why.
 //!
-//! The keys go into the keyring when `azci set keys keyring` says so, or, without a word of the person, when every azci of this computer,
-//! this one and its next version, finds them there without asking: on macOS, for an azci that is signed with a certificate of Apple. macOS ties an entry
-//! to the program that made it, and takes any other azci for another program after each update; it would show a dialog
-//! then, and the listener, which never shows one, would stop. The azci of the install script reaches no keyring on Linux and Windows.
+//! The keys go into the keyring by themselves where every azci of the computer, this one and its next version, finds them there without a
+//! question: on macOS (`login_keychain.rs`). On Linux and Windows the azci of the install script reaches no keyring yet, so the keys go there
+//! only when `azci set keys keyring` says that every azci of this computer does.
 //!
-//! Whatever the setting says, no key goes into a keyring in a session over ssh and under sudo: nobody opens a keyring there, or it is the keyring of
-//! another user. The listener and the followers of jobs move nothing at all; the commands of the person do.
+//! No key goes into a keyring in a session over ssh and under sudo: nobody opens a keyring there, or it is the keyring of another user. The
+//! listener and the followers of jobs move nothing at all; the commands of the person do. A keyring that is locked or refuses leaves the key
+//! in its file, and a line says so.
 //!
 //! `azci set keys file` brings the keys back into their files.
 
@@ -22,7 +22,7 @@ use std::{
 
 use azlin_secrets::Zeroizing;
 use azul_storage::{
-    key_file::{self, KeyFileError, Kept, KeyName, NoKeyring, Peek},
+    key_file::{self, KeyFileError, Kept, KeyName, NoKeyring, Peek, Reason},
     keyring::{KeyringError, KeyringStore, Protection},
     lock::HeldLock,
     secret::SecretText,
@@ -97,6 +97,9 @@ pub fn state(home: &Home) -> Option<(&'static str, String)> {
 pub fn load(home: &Home, path: &Path, check: key_file::Check<'_>) -> Result<Option<SecretText>, String> {
     let read = if home.moves_keys() { key_file::load } else { key_file::load_in_place };
     let Some(loaded) = read(home.keyring(), path, check).map_err(s)? else { return Ok(None) };
+    if let (true, Kept::File(why @ (Reason::Refused | Reason::Failed(_)))) = (home.moves_keys(), &loaded.kept) {
+        eprintln!("{}", stays_in_file(path, why));
+    }
     if loaded.moved {
         eprintln!("AzCI: the key of {} is in the keyring of this computer now; the file holds a reference to it", path.display());
     }
@@ -112,8 +115,22 @@ pub fn create(home: &Home, path: &Path, text: &SecretText, check: key_file::Chec
     match key_file::create(ring, path, text, check) {
         Ok(Kept::Keyring | Kept::File(_)) => Ok(true),
         Err(KeyFileError::Exists { .. }) => Ok(false),
+        // the keyring is locked or refuses: the machine gets its key all the same
+        Err(KeyFileError::Keyring { why, .. }) => {
+            eprintln!("{}", stays_in_file(path, &why));
+            match key_file::create(&NoKeyring, path, text, check) {
+                Ok(_) => Ok(true),
+                Err(KeyFileError::Exists { .. }) => Ok(false),
+                Err(why) => Err(why.to_string()),
+            }
+        }
         Err(why) => Err(why.to_string()),
     }
+}
+
+/// The one line for a key that belongs into the keyring and is in its file.
+fn stays_in_file(path: &Path, why: &Reason) -> String {
+    format!("AzCI: {} holds the key itself, for this user alone (mode 0600), and not a reference to the keyring: {why}", path.display())
 }
 
 /// Puts the key that `path` refers to back into the file. `Ok(false)`: it is there, or there is none.

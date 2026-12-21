@@ -1,18 +1,28 @@
-//! The login keychain of macOS for the azci without the window, which links no azul. The entries are the ones azul reads and writes:
-//! generic passwords with the namespace as the service and the entry name as the account.
+//! The login keychain of macOS for the keys of a machine, without a dialog. The entries are generic passwords with the namespace as the
+//! service and the entry name as the account, as azul's.
 //!
-//! An entry belongs to the program that made it: macOS asks the person when another program, or another build of an azci without a
-//! certificate of Apple ([`signed_by_a_developer`]), reads it. A quiet keychain ([`crate::keychain::Dialogs::Never`]) switches the dialogs of this process off
-//! for the time of one operation and answers `Denied` instead.
+//! An entry belongs to the program that made it. An azci that is signed with a certificate of Apple ([`signed_by_a_developer`]) makes and reads
+//! its entries itself: its next version is the same program to macOS. Any other azci is another program with each build, so it goes through
+//! Apple's own tool (`azul_storage::security_tool`), which stays the same. An azci that gets a certificate one day finds the entries of
+//! the time before through the tool ([`OwnThenTool`]).
+//!
+//! No operation shows a dialog: the ones of this process switch them off for their time and answer `Denied` instead, and the tool is not
+//! started while the keychain is locked ([`is_open`]).
 
+use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::sync::{Mutex, PoisonError};
 
-use azul_storage::keyring::KeyringError;
+#[cfg(not(target_os = "macos"))]
+use azul_storage::{
+    keyring::{KeyringError, KeyringStore, Protection},
+    lock::HeldLock,
+};
 #[cfg(target_os = "macos")]
 use azul_storage::{
-    keyring::{KeyringStore, Protection, ENTRY_LOCK_WAIT},
-    lock::{self, HeldLock, LockDir},
+    security_tool::SecurityTool,
+    keyring::{hold_entry_of, KeyringError, KeyringStore, Protection},
+    lock::HeldLock,
 };
 #[cfg(target_os = "macos")]
 use security_framework::{
@@ -39,6 +49,47 @@ fn meaning(status: i32) -> Option<KeyringError> {
     }
 }
 
+/// The keyring `own` of a program, and Apple's tool for the entries that were made through it. What `own` gives is good. An entry that `own`
+/// does not have, or does not give because it belongs to the tool, is asked of the tool. New entries go into `own`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct OwnThenTool {
+    pub own: Arc<dyn KeyringStore>,
+    pub tool: Arc<dyn KeyringStore>,
+}
+
+impl KeyringStore for OwnThenTool {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        let own = match self.own.get(key) {
+            // nothing the person did needs a keyring so far: the tool is one as well
+            Ok(Some(text)) => return Ok(Some(text)),
+            Err(KeyringError::Deferred) => return Err(KeyringError::Deferred),
+            own => own,
+        };
+        match (own, self.tool.get(key)) {
+            (_, Ok(Some(text))) => Ok(Some(text)),
+            (own, Ok(None)) | (own @ Err(_), Err(_)) => own,
+            // "not there" of one of them is no "not there" while the other one did not answer
+            (Ok(_), Err(why)) => Err(why),
+        }
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.own.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.own.delete(key).and(self.tool.delete(key))
+    }
+
+    fn protection(&self) -> Protection {
+        self.own.protection()
+    }
+
+    fn hold(&self, key: &str) -> Result<HeldLock, KeyringError> {
+        self.own.hold(key)
+    }
+}
+
 /// The signatures that macOS names by their team in the partition list of an entry (`teamid:`): the Mac App Store, Developer ID, and Apple's
 /// certificates for Mac development and distribution. The next version of such a program is the same one to macOS. Any other signature, an
 /// ad hoc one and one with a certificate of one's own, is named by the hash of the file (`cdhash:`), so each build is another program and
@@ -61,28 +112,48 @@ pub fn signed_by_a_developer() -> bool {
 #[cfg(target_os = "macos")]
 static TURN: Mutex<()> = Mutex::new(());
 
+/// Whether the login keychain is open: a small entry goes in and out again, with the dialogs off. Its name is new each time, because an
+/// entry of another build would be refused for that reason.
+#[cfg(target_os = "macos")]
+pub fn is_open() -> bool {
+    let probe = LoginKeychain::new("io.azlin.azci");
+    let moment = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let name = format!("open/{}-{moment}", std::process::id());
+    let open = probe.set(&name, "open").is_ok();
+    if open {
+        let _ = probe.delete(&name);
+    }
+    open
+}
+
+/// The keyring for the keys of a machine in the service `service`.
+#[cfg(target_os = "macos")]
+pub fn machine_keys(service: &str) -> Arc<dyn KeyringStore> {
+    let once = std::sync::OnceLock::new();
+    let tool = Arc::new(SecurityTool::new(service, Arc::new(move || *once.get_or_init(is_open))));
+    if signed_by_a_developer() {
+        Arc::new(OwnThenTool { own: Arc::new(LoginKeychain::new(service)), tool })
+    } else {
+        tool
+    }
+}
+
 /// The entries of one service in the login keychain.
 #[cfg(target_os = "macos")]
 pub struct LoginKeychain {
     service: String,
-    quiet: bool,
 }
 
 #[cfg(target_os = "macos")]
 impl LoginKeychain {
-    pub fn new(service: &str, quiet: bool) -> LoginKeychain {
-        LoginKeychain { service: service.to_string(), quiet }
+    pub fn new(service: &str) -> LoginKeychain {
+        LoginKeychain { service: service.to_string() }
     }
 
     fn run<T>(&self, op: impl FnOnce() -> Result<T, security_framework::base::Error>) -> Result<Option<T>, KeyringError> {
         let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        // on again when this value is dropped, before the turn passes
-        let _dialogs_off = if self.quiet {
-            // a dialog that cannot be switched off is one that would be shown
-            Some(SecKeychain::disable_user_interaction().map_err(|_| KeyringError::Denied)?)
-        } else {
-            None
-        };
+        // On again when this value is dropped, before the turn passes. A dialog that cannot be switched off is one that would be shown.
+        let _dialogs_off = SecKeychain::disable_user_interaction().map_err(|_| KeyringError::Denied)?;
         match op() {
             Ok(done) => Ok(Some(done)),
             Err(error) => meaning(error.code()).map_or(Ok(None), Err),
@@ -112,13 +183,8 @@ impl KeyringStore for LoginKeychain {
         Protection::Os
     }
 
-    /// The locks of the entries that azul's keyring of the same service takes, so that azci and the apps take turns.
     fn hold(&self, key: &str) -> Result<HeldLock, KeyringError> {
-        match lock::user_config_dir() {
-            Some(config) => LockDir::new(lock::keyring_lock_root(&config).join(lock::namespace_folder(&self.service))).lock(key, ENTRY_LOCK_WAIT),
-            None => lock::in_process(key, ENTRY_LOCK_WAIT),
-        }
-        .map_err(|e| KeyringError::Failed(e.to_string()))
+        hold_entry_of(&self.service, key)
     }
 }
 
