@@ -1602,6 +1602,9 @@ usage = [
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut seen = Vec::new();
         for entry in std::fs::read_dir(root.join("apps")).expect("apps/").flatten() {
+            if !entry.path().is_dir() {
+                continue; // apps/app_common.toml, notes
+            }
             if let Some(identity) = app_toml_identity(&entry.path()).expect("a whole app.toml") {
                 assert!(identity.id.starts_with("io.azlin."), "{identity:?}");
                 assert!(identity.name.starts_with("Azlin "), "{identity:?}");
