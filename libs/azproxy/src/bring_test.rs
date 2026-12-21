@@ -17,7 +17,7 @@ fn site(host: &str, live: Option<(u64, char)>, follows: Option<&str>, mode: &str
         bytes: 0,
         changed: 0,
         follows: follows.map(str::to_string),
-        certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 80, ended: false, renewal: acme.then(|| "renews by itself".to_string()), failing: false }),
+        certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 80, ended: false, renewal: acme.then(|| "renews by itself".to_string()), failing: false, shares: None }),
         problem: None,
         publisher: None,
         pinned: false,
@@ -48,7 +48,7 @@ fn a_new_server_follows_links_gets_the_live_build_and_is_told_what_is_left_out()
     ]);
     let steps = plan(&picture, "new1", "main", &kept);
     assert_eq!(steps[0], Step::Follow { host: "link.test".to_string(), link: "https://drive.example.org/l/abc#pk=00".to_string(), from: "fra1".to_string() });
-    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true });
+    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true, shares: None });
     let Step::Skip { why, .. } = &steps[2] else { panic!("{steps:?}") };
     assert_eq!(why, "version 2 is live on fra1, and the build of it is not on this computer: azproxy deploy FOLDER --site old.test --network main");
     let Step::Skip { why, .. } = &steps[3] else { panic!("{steps:?}") };
@@ -64,7 +64,7 @@ fn a_second_run_finds_the_site_in_place_and_a_site_with_nothing_live_is_named_on
         ("new1", Ok(vec![site("files.test", Some((7, 'a')), None, "auto", false)])),
     ]);
     let steps = plan(&picture, "new1", "main", &kept);
-    assert_eq!(steps, vec![Step::Have { host: "files.test".to_string(), version: 7 }, Step::Skip { host: "wait.test".to_string(), why: "no server of the network has a version of it live".to_string() }]);
+    assert_eq!(steps, vec![Step::Have { host: "files.test".to_string(), version: 7, acme: None }, Step::Skip { host: "wait.test".to_string(), why: "no server of the network has a version of it live".to_string() }]);
 }
 
 #[test]
@@ -72,4 +72,25 @@ fn a_drive_place_is_not_followed_by_hand() {
     let picture = listing(vec![("fra1", Ok(vec![site("d.test", Some((1, 'a')), Some("bucket s3.example.org pages"), "auto", false)])), ("new1", Ok(Vec::new()))]);
     let steps = plan(&picture, "new1", "main", &kept);
     assert!(matches!(&steps[0], Step::Skip { why, .. } if why.contains("a place of a drive")), "{steps:?}");
+}
+
+#[test]
+fn a_site_that_has_the_certificate_of_another_one_is_not_put_on_acme_and_one_that_lacks_its_own_is_named() {
+    let with = |host: &str, shares: Option<&str>, renewal: &str| {
+        let mut row = site(host, Some((7, 'a')), None, "auto", true);
+        row.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 80, ended: false, renewal: Some(renewal.to_string()), failing: false, shares: shares.map(str::to_string) });
+        row
+    };
+    let kept = |host: &str| Some((PathBuf::from(format!("/b/{host}")), root('a')));
+    let here = vec![with("shop.test", Some("www.test"), "comes with www.test"), with("www.test", None, "renews by itself")];
+    let steps = plan(&listing(vec![("fra1", Ok(here.clone())), ("new1", Ok(Vec::new()))]), "new1", "main", &kept);
+    let orders: Vec<(&str, bool, Option<&str>)> = steps.iter().map(|step| match step { Step::Push { host, acme, shares, .. } => (host.as_str(), *acme, shares.as_deref()), other => panic!("{other:?}") }).collect();
+    assert_eq!(orders, [("shop.test", false, Some("www.test")), ("www.test", true, None)]);
+    // A second run after one that brought the files and not the certificate.
+    let mut lacks = with("www.test", None, "asking for the first certificate");
+    lacks.certificate.as_mut().unwrap().state = "self-signed".to_string();
+    let steps = plan(&listing(vec![("fra1", Ok(vec![here[1].clone()])), ("new1", Ok(vec![lacks]))]), "new1", "main", &kept);
+    assert_eq!(steps, [Step::Have { host: "www.test".to_string(), version: 7, acme: Some("fra1".to_string()) }]);
+    let steps = plan(&listing(vec![("fra1", Ok(vec![here[1].clone()])), ("new1", Ok(vec![here[1].clone()]))]), "new1", "main", &kept);
+    assert_eq!(steps, [Step::Have { host: "www.test".to_string(), version: 7, acme: None }]);
 }

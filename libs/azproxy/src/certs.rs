@@ -139,8 +139,10 @@ pub fn import(store: &Store, bundle: &[u8], limits: &Limits, policy: Policy, now
     let loaded = check(bundle, limits, policy, now, Some(&host))?;
     let (chain, key) = split_bundle(bundle, limits)?;
     perm::make_private_dir(&store.tls_dir())?;
-    // A certificate that a person puts here is this site's own from now on.
-    let _ = std::fs::remove_file(crate::acme_site::from_file(store));
+    // A certificate that a person puts here is this site's own from now on, and what the tries for the one before it found is not about it.
+    for path in [crate::acme_site::Origin::file(store), store.acme_state_file()] {
+        let _ = std::fs::remove_file(path);
+    }
     perm::write_file(&store.bundle_file(), &join_bundle(&chain, &key), 0o600, true)?;
     Ok(loaded)
 }
@@ -454,7 +456,7 @@ pub(crate) mod remote_cert {
             "set -eu\n{privilege}ROOT={root}\nBIN={binary}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
              if ! \"$BIN\" cert-check --site \"$SITE\" < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
              az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
-             az_rm \"$ROOT/sites/$SITE/tls/from\"\n\
+             az_rm \"$ROOT/sites/$SITE/tls/from\" \"$ROOT/sites/$SITE/state/acme.txt\"\n\
              az_put 0600 \"$ROOT/sites/$SITE/tls/bundle.pem\" < \"$TMP/bundle\"\n\
              cat \"$TMP/check\"\n\
              LINE=''\n\

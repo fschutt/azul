@@ -871,7 +871,7 @@ mod cert_acme {
         let line = format!("acme-check --config {} --site example.test --key-file {} --settings-file {}", config.display(), key.display(), settings.display());
         let (code, out, err) = go(&env, &line);
         assert_eq!(code, 0, "{err}");
-        assert_eq!(out, format!("AZ-ACME-THUMBPRINT={thumbprint}\nAZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=80\nAZ-ACME-DIRECTORY=acme-staging-v02.api.letsencrypt.org\n"));
+        assert_eq!(out, format!("AZ-ACME-THUMBPRINT={thumbprint}\nAZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=80\nAZ-ACME-DIRECTORY=acme-staging-v02.api.letsencrypt.org\nAZ-ACME-ORDER=changed\n"));
         assert!(!dir.path().join("lib").exists(), "the state folder was not made: nothing is written");
         let without = config_with_https(&dir, None);
         let (_, out, _) = go(&env, &line.replace(&config.display().to_string(), &without.display().to_string()));
@@ -901,6 +901,10 @@ mod cert_acme {
             assert_eq!(found, code, "{line}: {err}");
             assert!(out.is_empty() && err.starts_with("azproxy: "), "{line}: {out:?} {err:?}");
         }
+        let named = dir.path().join("named.txt");
+        std::fs::write(&named, format!("{}names b.test\n", std::fs::read_to_string(&settings).unwrap())).unwrap();
+        let (code, out, err) = go(&env, &good.replace(&settings.display().to_string(), &named.display().to_string()));
+        assert!(code == 2 && out.is_empty() && err.contains("this server has no site b.test"), "{code} {out:?} {err:?}");
         let broken = dir.path().join("broken.txt");
         std::fs::write(&broken, "not settings\n").unwrap();
         let (code, out, err) = go(&env, &good.replace(&settings.display().to_string(), &broken.display().to_string()));
@@ -922,6 +926,7 @@ mod cert_acme {
     fn the_line_for_a_server_that_still_holds_the_key_names_the_command_that_makes_a_new_account() {
         let line = acme_key_left("web", "azproxy cert HOST --acme --new-account");
         assert!(line.starts_with("Next: azproxy cert HOST --acme --new-account   (") && line.contains("is still on web;") && line.ends_with(")\n"), "{line}");
+        assert!(line.contains("The token of a zone that was given with --dns-01 is still there too"), "{line}");
         assert_eq!(line.lines().count(), 1);
     }
 
@@ -2074,7 +2079,7 @@ mod deploy_acme {
         let facts = format!("AZ-ACME-THUMBPRINT={thumb}\nAZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=80\nAZ-ACME-DIRECTORY=ca.test\nAZ-ACME-PORT80=ours\n");
         let armed = format!("{facts}AZ-SITE=www.example.test\nAZ-STATE=armed\n");
         let went = format!("AZ-ACME-CERT=serving, 89 days left, {SHA}\nAZ-ACME-NOTE=89 days left, serving.\nAZ-ACME-OUTCOME=issued\nAZ-SITE=www.example.test\nAZ-STATE=changed\n");
-        let ssh = Scripted::on("192.0.2.10", 22, 1).answering(vec![output(0, &facts, ""), output(0, &armed, ""), output(0, &went, "")]);
+        let ssh = Scripted::on("192.0.2.10", 22, 1).answering(vec![output(0, "AZ-SETTINGS-BEGIN\nAZ-SETTINGS-END\n", ""), output(0, &facts, ""), output(0, &armed, ""), output(0, &went, "")]);
         azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
         let zone: Zone = Arc::default();
         let authority = Arc::new(ca(&zone));
@@ -2096,7 +2101,7 @@ mod deploy_acme {
         assert_eq!(status, 0, "{err}");
         assert!(out.ends_with("Next: azproxy status --proxy web1\n"), "{out}");
         assert!(!err.contains("is on the servers"), "{err}");
-        assert_eq!(ssh.scripts().len(), 3, "the check, the settings and the order");
+        assert_eq!(ssh.scripts().len(), 4, "what the server has, the check, the settings and the order");
     }
 
     #[test]

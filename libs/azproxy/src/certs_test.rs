@@ -566,3 +566,4 @@ fn a_certificate_that_has_run_out_is_looked_at_again_whatever_the_date_of_the_fi
     put(&store, &bundle_of(&fresh));
     assert_eq!(keeper.look(&store, &limits(), 1_800_100_000 + 20).0.state, State::Serving);
 }
+

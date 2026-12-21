@@ -6,7 +6,8 @@
 //! `sites/HOST/acme.txt`: the settings of the site (the authority's directory, the contact the person typed or `-`, the terms the person
 //! agreed to, the proof, further names of the certificate). A site that has this file is kept by ACME: the proxy asks for its certificate
 //! and renews it, until `azproxy acme off HOST` takes the file away ([`leave`]). `sites/HOST/acme-dns.txt`: what writes the record of the
-//! proof over DNS ([`crate::acme_dns`]). `sites/OTHER/tls/from`: the certificate of this site is the one of the host named there. `sites/HOST/state/acme.txt`:
+//! proof over DNS ([`crate::acme_dns`]). `sites/OTHER/tls/from`: the certificate of this site is the one of the host named there
+//! ([`Origin`]). `sites/HOST/state/acme.txt`:
 //! what the last tries found, in the words of the authority. `sites/HOST/state/acme-now`: a request for a certificate now.
 //!
 //! **The answer to the authority (`http-01`).** The authority asks `http://HOST/.well-known/acme-challenge/TOKEN` and may ask any server
@@ -36,9 +37,16 @@
 use std::path::PathBuf;
 
 use azdrive_cli::tools::{exit::Failure, perm};
+use azlin_sdt::text::{hex, unhex};
 use azul_crypto::compat::sha256;
 
-use crate::{acme, certs, der, limits::Limits, store::Store, strict::Lines, tls::Policy};
+use crate::{
+    acme, certs, der,
+    limits::Limits,
+    store::Store,
+    strict::Lines,
+    tls::{self, Policy},
+};
 
 /// The first line of `sites/HOST/acme.txt`.
 pub const SETTINGS_HEADER: &str = "azproxy-acme 1";
@@ -332,6 +340,13 @@ impl State {
         self.said = clean(said);
     }
 
+    /// Moves the next try of a server to a place of its own, up to a quarter of the wait later, so that servers whose tries failed at one
+    /// moment do not meet again at the next.
+    pub fn apart(&mut self, seed: &[u8]) {
+        let seed = [seed, &self.failures.to_be_bytes()[..]].concat();
+        self.next += spread(&seed, backoff(self.failures.max(1)) / 4);
+    }
+
     /// The authority gave a rate limit: wait as long as it says (between an hour and a week; a day when it says nothing). That is not a
     /// failure, and the count of failures stays.
     pub fn limited(&mut self, now: u64, retry_after: Option<u64>, said: &str) {
@@ -357,12 +372,14 @@ pub struct Held {
     /// The serial and the authority's key identifier: the name of the certificate for the renewal information.
     pub serial: Vec<u8>,
     pub authority_key: Option<Vec<u8>>,
+    /// The certificate is its own issuer (`openssl req -x509`): no authority gave it.
+    pub self_issued: bool,
 }
 
 impl Held {
     #[must_use]
     pub fn of(facts: &der::Facts) -> Held {
-        Held { not_before: facts.not_before, not_after: facts.not_after, serial: facts.serial.clone(), authority_key: facts.authority_key.clone() }
+        Held { not_before: facts.not_before, not_after: facts.not_after, serial: facts.serial.clone(), authority_key: facts.authority_key.clone(), self_issued: facts.self_issued }
     }
 
     /// The name for the renewal information, when the certificate has an authority key identifier.
@@ -412,6 +429,14 @@ pub fn first_try(seed: &[u8], limits: &Limits, held: &Held, state: &State) -> u6
     due.min(latest)
 }
 
+/// The time at which a server that takes the certificate from another one asks by itself, when no newer one came: [`last_chance`] and, after
+/// it, a place of its own within a day (less for a short certificate). The servers of a network have one account and ask for the same
+/// names, so two that asked at the same moment would be given the same proof and take each other's DNS record away.
+#[must_use]
+pub fn taking_due(seed: &[u8], held: &Held) -> u64 {
+    last_chance(held) + spread(seed, DAY.min(held.lifetime() / 60))
+}
+
 /// The time of the last try that still leaves [`RETRY_DAYS`] days of tries before the end of a certificate.
 #[must_use]
 pub fn last_chance(held: &Held) -> u64 {
@@ -444,20 +469,108 @@ pub fn leave(site: &Store) -> Result<bool, Failure> {
     Ok(was)
 }
 
-/// The file that says whose certificate this site has: the text is the host whose certificate names this one too.
-#[must_use]
-pub fn from_file(site: &Store) -> PathBuf {
-    site.tls_dir().join("from")
+/// Whose certificate a site has, when it came from another site of the proxy: `sites/HOST/tls/from`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// The host whose certificate names this site too.
+    pub host: String,
+    /// The SHA-256 of the bundles that came from there: the one that is put in place now and the one before it. The file is written before
+    /// the bundle, so a proxy that ends between the two still knows both. A bundle that is none of them was put there by a person.
+    pub bundles: Vec<[u8; 32]>,
 }
 
-/// The host whose certificate this site has, when it came from another site of this proxy that is kept by ACME still, with the store of
-/// that site.
+impl Origin {
+    /// The file of a site.
+    #[must_use]
+    pub fn file(site: &Store) -> PathBuf {
+        site.tls_dir().join("from")
+    }
+
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let hashes: String = self.bundles.iter().map(|sha| format!("{}\n", hex(sha))).collect();
+        format!("{}\n{hashes}", self.host)
+    }
+
+    /// The origin of the bundle that the site has; `None` for a site that has no such file, and for one whose bundle did not come from there.
+    #[must_use]
+    pub fn of(site: &Store, limits: &Limits) -> Option<Origin> {
+        let text = Store::read_text(&Origin::file(site)).ok()?;
+        let mut lines = text.lines();
+        let host = lines.next().filter(|host| crate::store::valid_site_name(host))?.to_string();
+        let bundles: Vec<[u8; 32]> = lines.take(2).map_while(unhex::<32>).collect();
+        let bundle = perm::read_capped(&site.bundle_file(), certs::bundle_cap(limits) as u64).ok()?;
+        bundles.contains(&sha256(&bundle)).then_some(Origin { host, bundles })
+    }
+}
+
+/// The host whose certificate this site has, with the store of that site: when the bundle came from there, that site is kept by ACME, and its
+/// settings name this host still. A site whose name was dropped has a certificate that nothing renews, and must not say otherwise.
 #[must_use]
-pub fn provider_of(site: &Store) -> Option<(String, Store)> {
-    let text = Store::read_text(&from_file(site)).ok()?;
-    let host = text.trim().to_string();
-    let provider = Store::new(site.proxy_root()).site(&host).ok()?;
-    provider.acme_file().is_file().then_some((host, provider))
+pub fn provider_of(site: &Store, limits: &Limits) -> Option<(String, Store)> {
+    let own = site.site_name()?;
+    let origin = Origin::of(site, limits)?;
+    let provider = Store::new(site.proxy_root()).site(&origin.host).ok()?;
+    let settings = Settings::load(&provider).ok()?;
+    tls::names_host(&settings.names, &own).then_some((origin.host, provider))
+}
+
+/// What a request for a certificate means for a site that has one or none already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// The certificate in place is what was asked for, and it is renewed the way that was asked for.
+    Nothing,
+    /// The same request again, and it is not fulfilled: there is no certificate, the last try failed, or the one in place is not one of the
+    /// authority for these names.
+    Again,
+    /// Another authority, another proof or other names than before (or the site was not kept by ACME): what the last tries found is about
+    /// something else.
+    Changed,
+}
+
+impl Wanted {
+    /// The word of `AZ-ACME-ORDER`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Wanted::Nothing => "no",
+            Wanted::Again => "again",
+            Wanted::Changed => "changed",
+        }
+    }
+
+    /// Compares `settings`, which were asked for just now, with what the site has. Nothing is written.
+    #[must_use]
+    pub fn of(site: &Store, host: &str, settings: &Settings, limits: &Limits, now: u64) -> Wanted {
+        let same = |before: &Settings| before.directory == settings.directory && before.way == settings.way && before.names.len() == settings.names.len() && before.names.iter().all(|name| settings.names.contains(name));
+        if !Settings::load(site).is_ok_and(|before| same(&before)) {
+            return Wanted::Changed;
+        }
+        let names = acme::names_of(host, &settings.names).unwrap_or_default();
+        let fulfilled = loaded_of_site(site, host, limits, now).is_some_and(|loaded| !loaded.facts.self_issued && names.iter().all(|name| loaded.facts.names.contains(name)));
+        if fulfilled && State::load(site).outcome != Outcome::Failed {
+            Wanted::Nothing
+        } else {
+            Wanted::Again
+        }
+    }
+
+    /// Leaves the request for the renewer: `acme-now`, and for a changed one the state of the tries before it goes away with its wait. To be
+    /// written before the settings: a command that ends between the two is then a request that was made, and not one that looks fulfilled.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn leave(self, site: &Store) -> Result<(), Failure> {
+        if self == Wanted::Changed {
+            let _ = std::fs::remove_file(site.acme_state_file());
+        }
+        if self == Wanted::Nothing {
+            Ok(())
+        } else {
+            perm::write_file(&site.acme_now_file(), b"", 0o600, true)
+        }
+    }
 }
 
 /// The name of the server that orders the certificate of this site, when it is not this server: the text of `sites/HOST/acme-orderer`.
@@ -510,8 +623,8 @@ pub fn decide(seed: &[u8], now: u64, held: Option<&Held>, state: &State, limits:
 }
 
 /// [`decide`] for a server that may take the certificate from another one (`takes`, see [`orderer_of_site`]): with a certificate that is
-/// good it waits until [`RETRY_DAYS`] days before its end, the last day it can ask and still have a week of tries, instead of its place in
-/// the window; with none, or one that has run out, it asks as any server does.
+/// good it waits until [`RETRY_DAYS`] days before its end, the last day it can ask and still have days of tries ([`taking_due`]), instead of
+/// its place in the window; with none, or one that has run out, it asks as any server does.
 #[must_use]
 pub fn decide_taking(seed: &[u8], now: u64, held: Option<&Held>, state: &State, limits: &Limits, asked: bool, takes: bool) -> Decision {
     let held_off = matches!(state.outcome, Outcome::Failed | Outcome::Limit) && state.next > now;
@@ -524,7 +637,7 @@ pub fn decide_taking(seed: &[u8], now: u64, held: Option<&Held>, state: &State, 
         None => order(Why::First),
         Some(held) if now >= held.not_after => order(Why::Expired),
         Some(held) => {
-            let due = if takes { last_chance(held) } else { first_try(seed, limits, held, state) };
+            let due = if takes { taking_due(seed, held) } else { first_try(seed, limits, held, state) };
             if now < due {
                 Decision::Wait(due)
             } else {
@@ -586,7 +699,7 @@ pub fn note_with(seed: &[u8], now: u64, held: Option<&Held>, state: &State, sett
                 }
                 Outcome::Limit => format!("{count} left, serving; waiting for the CA's weekly limit{said}. Next try {next}."),
                 Outcome::Never | Outcome::Issued if orderer.is_some() => {
-                    let due = last_chance(held);
+                    let due = taking_due(seed, held);
                     let who = orderer.unwrap_or_default();
                     if now >= due {
                         format!("{count} left, serving. The certificate of {who} did not come in time: this proxy asks the authority now.")
@@ -697,9 +810,19 @@ pub fn seed_of(proxy: &Store, host: &str) -> Vec<u8> {
 /// match, the file is damaged).
 #[must_use]
 pub fn held_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Option<Held> {
+    loaded_of_site(site, host, limits, now).map(|loaded| Held::of(&loaded.facts))
+}
+
+fn loaded_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Option<tls::Loaded> {
     let bytes = perm::read_capped(&site.bundle_file(), certs::bundle_cap(limits) as u64 + 1).ok()?;
-    let loaded = certs::check(&bytes, limits, Policy::Hybrid, now, Some(host)).ok()?;
-    Some(Held::of(&loaded.facts))
+    certs::check(&bytes, limits, Policy::Hybrid, now, Some(host)).ok()
+}
+
+/// The certificate of a site that is kept by ACME, as the renewer counts it: a file that is its own issuer (made by hand before the site was
+/// put on ACME) serves, and is none that the authority gave, so the first one is still to be asked for.
+#[must_use]
+pub fn held_from_authority(held: Option<Held>) -> Option<Held> {
+    held.filter(|held| !held.self_issued)
 }
 
 /// A few words for one row of `azproxy status --network` and `site list`, and whether the renewal is failing (a row to look at): `None`
@@ -707,14 +830,19 @@ pub fn held_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Opti
 #[must_use]
 pub fn short_of_site(site: &Store, now: u64) -> Option<(String, bool)> {
     let host = site.site_name()?;
+    let limits = Limits::default();
     if !site.acme_file().is_file() {
-        let (provider, store) = provider_of(site)?;
+        let (provider, store) = provider_of(site, &limits)?;
         let (words, failing) = short_of_site(&store, now)?;
-        return Some((format!("comes with {provider}{}", if failing { format!(" ({words})") } else { String::new() }), failing));
+        // Whatever keeps the renewed one from coming here (a pass brings it within seconds), the row says so.
+        let theirs = held_of_site(&store, &provider, &limits, now).map_or(0, |held| held.not_after);
+        let late = held_of_site(site, &host, &limits, now).is_none_or(|held| held.not_after < theirs && State::load(&store).issued.saturating_add(3600) < now);
+        let more = if failing { format!(" ({words})") } else if late { " (URGENT: the renewed one did not come)".to_string() } else { String::new() };
+        return Some((format!("comes with {provider}{more}"), failing || late));
     }
     Settings::load(site).ok()?;
     let state = State::load(site);
-    let held = held_of_site(site, &host, &Limits::default(), now);
+    let held = held_from_authority(held_of_site(site, &host, &limits, now));
     let (words, failing) = short(now, held.as_ref(), &state);
     match orderer_of_site(site) {
         Some(orderer) if words == "renews by itself" => Some((format!("takes the certificate of {orderer}"), false)),
@@ -743,12 +871,13 @@ pub fn short(now: u64, held: Option<&Held>, state: &State) -> (String, bool) {
 pub fn note_of_site(site: &Store, limits: &Limits, now: u64, held: Option<&Held>) -> Option<String> {
     let host = site.site_name()?;
     if !site.acme_file().is_file() {
-        let (provider, _) = provider_of(site)?;
+        let (provider, _) = provider_of(site, limits)?;
         let held = held.filter(|held| now < held.not_after)?;
         return Some(format!("{} left, serving. It is the certificate of {provider}, which names this host too and is renewed there.", days(held.not_after.saturating_sub(now) / DAY)));
     }
     let settings = Settings::load(site).ok()?;
     let state = State::load(site);
+    let held = held.filter(|held| !held.self_issued);
     Some(note_with(&seed_of(site, &host), now, held, &state, &settings, limits, orderer_of_site(site).as_deref()))
 }
 

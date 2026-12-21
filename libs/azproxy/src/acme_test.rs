@@ -182,6 +182,10 @@ fn a_record_that_cannot_be_put_takes_the_ones_before_it_away_and_nothing_is_look
     assert_eq!(failure.code, "dns-hook-failed");
     let kinds: Vec<&str> = hook.0.calls.iter().map(|call| call.split(' ').next().unwrap()).collect();
     assert_eq!(kinds, ["present", "present", "cleanup", "cleanup"]);
+    let mut first = bench.hook();
+    first.fail_present = true;
+    assert!(Client::new(&bench.ca, &bench.account, bench.settings(), &|_| {}).unwrap().issue(&names, &bench.certificate_key, Proof::Dns01(&mut first), &mut Vec::<u8>::new()).is_err());
+    assert_eq!(first.calls.len(), 2, "the second record is not tried after the first one failed: {:?}", first.calls);
     assert!(bench.zone.lock().unwrap().is_empty() && !bench.ca.log().iter().any(|line| line.contains("/chall/")));
 }
 
@@ -842,6 +846,24 @@ fn a_saved_certificate_with_days_left_is_used_again_without_asking_the_authority
     assert_eq!(second.bundle, first.bundle);
     assert_eq!(bench.ca.log().len(), requests, "no request was sent");
     assert!(err.contains("days left: it is used again") && err.contains("--renew"), "{err}");
+}
+
+#[test]
+fn a_saved_certificate_with_more_names_than_are_asked_for_is_not_given_out() {
+    let dir = TempDir::new("azproxy-acme");
+    let home = Home::new(dir.path());
+    let bench = bench();
+    let limits = limits();
+    let run = |names: &[String], seed: u8| {
+        let mut hook = bench.hook();
+        obtain(&home, &request(&bench, names, &limits, false), &bench.ca, Some(&mut hook), &mut SeqRng::counting(seed, 4096), &|_| {}, &mut Vec::<u8>::new()).unwrap()
+    };
+    let wide = vec![HOST.to_string(), "*.other.test".to_string()];
+    assert!(run(&wide, 1).fresh);
+    assert!(!run(&wide, 50).fresh, "the same names: the saved one");
+    let narrow = run(&only(HOST), 100);
+    assert!(narrow.fresh);
+    assert_eq!(certs::check(&narrow.bundle, &limits, Policy::Hybrid, NOW, Some(HOST)).unwrap().facts.names, [HOST], "the key of the wildcard does not go to a server that asked for one host");
 }
 
 #[test]

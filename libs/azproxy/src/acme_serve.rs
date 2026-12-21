@@ -26,13 +26,16 @@ use azdrive_cli::{
     tools::{exit::Failure, perm},
     transport::UreqTransport,
 };
-use azul_crypto::{compat::Es256Key, Rng};
+use azul_crypto::{
+    compat::{sha256, Es256Key},
+    Rng,
+};
 use azul_storage::Transport;
 
 use crate::{
     acme::{self, Client, Proof},
     acme_dns,
-    acme_site::{self, Decision, Held, Settings, State, Way},
+    acme_site::{self, Decision, Held, Origin, Settings, State, Way},
     certs,
     limits::Limits,
     server::Clock,
@@ -107,6 +110,18 @@ pub struct Memory {
 /// The date and the length of a file; `None` for one that is not there.
 type Stamp = Option<(SystemTime, u64)>;
 
+/// Whether the folder of the certificate of a site takes a file of the size of a bundle: one is written, out to the disk, and taken away.
+fn room_for_bundle(site: &Store, limits: &Limits) -> Result<(), Failure> {
+    perm::make_private_dir(&site.tls_dir())?;
+    let probe = site.tls_dir().join("room");
+    let written = perm::write_file(&probe, &vec![b'\n'; certs::bundle_cap(limits).min(ROOM_BYTES)], 0o600, true);
+    let _ = std::fs::remove_file(probe);
+    written
+}
+
+/// The bytes of the file of [`room_for_bundle`]: more than the chains of the authorities that give certificates over ACME.
+const ROOM_BYTES: usize = 32 * 1024;
+
 fn stamp_of(path: &Path) -> Stamp {
     std::fs::metadata(path).ok().and_then(|meta| Some((meta.modified().ok()?, meta.len())))
 }
@@ -124,16 +139,17 @@ impl Renewer<'_> {
     /// One pass over the sites that have an `acme.txt`, with no memory of the passes before it (a test, or a caller that runs one pass).
     /// A line for the log for each try and each window that was asked for.
     pub fn pass(&self, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) {
-        self.pass_with(now, rng, &mut Memory::default(), log);
+        self.pass_with(&|| now, rng, &mut Memory::default(), log);
     }
 
-    /// One pass over the sites that have an `acme.txt`; `memory` is what the passes before it left.
-    pub fn pass_with(&self, now: u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
+    /// One pass over the sites that have an `acme.txt`; `memory` is what the passes before it left. The clock is read for each site: an
+    /// order over DNS waits for minutes, and a hold or a request that came in that time is not one of the future.
+    pub fn pass_with(&self, clock: &dyn Fn() -> u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
         for host in self.proxy.site_names() {
             let Ok(site) = self.proxy.site(&host) else { continue };
             if site.acme_file().is_file() {
-                self.site(&host, &site, now, rng, memory, log);
-                self.share(&host, &site, now, memory, log);
+                self.site(&host, &site, clock(), rng, memory, log);
+                self.share(&host, &site, clock(), memory, log);
             }
         }
     }
@@ -152,8 +168,7 @@ impl Renewer<'_> {
             if target.acme_file().is_file() || memory.compared.get(&other) == Some(&seen) {
                 continue;
             }
-            let from = Store::read_text(&acme_site::from_file(&target)).ok();
-            let had_it = from.as_deref().map(str::trim) == Some(host);
+            let had_it = Origin::of(&target, self.limits).is_some_and(|origin| origin.host == host);
             if had_it || acme_site::held_of_site(&target, &other, self.limits, now).is_none() {
                 match self.give(host, site, &other, &target, now) {
                     Ok(true) => log(&format!("{other}: takes the certificate of {host}, which names it")),
@@ -165,16 +180,19 @@ impl Renewer<'_> {
         }
     }
 
-    /// Copies the bundle of `host` into the folder of the site `other`; false when it is there already.
+    /// Copies the bundle of `host` into the folder of the site `other`; false when it is there already. The origin is written first, with the
+    /// bundle that is there now and the new one, so that a copy that is cut off is made again.
     fn give(&self, host: &str, site: &Store, other: &str, target: &Store, now: u64) -> Result<bool, Failure> {
         let cap = certs::bundle_cap(self.limits) as u64;
         let bundle = perm::read_capped(&site.bundle_file(), cap)?;
-        if perm::read_capped(&target.bundle_file(), cap).is_ok_and(|have| have == bundle) {
+        let have = perm::read_capped(&target.bundle_file(), cap).ok();
+        if have.as_ref() == Some(&bundle) {
             return Ok(false);
         }
         certs::check(&bundle, self.limits, Policy::Hybrid, now, Some(other))?;
         perm::make_private_dir(&target.tls_dir())?;
-        perm::write_file(&acme_site::from_file(target), format!("{host}\n").as_bytes(), 0o600, true)?;
+        let bundles = std::iter::once(&bundle).chain(&have).map(|bundle| sha256(bundle)).collect();
+        perm::write_file(&Origin::file(target), Origin { host: host.to_string(), bundles }.to_text().as_bytes(), 0o600, true)?;
         perm::write_file(&target.bundle_file(), &bundle, 0o600, true)?;
         Ok(true)
     }
@@ -201,6 +219,12 @@ impl Renewer<'_> {
         };
         let damaged = file.is_err();
         self.step(host, site, &mut state, now, rng, log);
+        // The site was removed, or taken off ACME, while this pass waited for the authority: nothing is written that would bring it back.
+        if !site.acme_file().is_file() {
+            memory.states.remove(host);
+            memory.unsaved.remove(host);
+            return;
+        }
         if state != on_disk || damaged {
             match state.save(site) {
                 Ok(()) => {
@@ -229,7 +253,7 @@ impl Renewer<'_> {
             }
         };
         let seed = acme_site::seed_of(site, host);
-        let held = acme_site::held_of_site(site, host, self.limits, now);
+        let held = acme_site::held_from_authority(acme_site::held_of_site(site, host, self.limits, now));
         let takes = acme_site::orderer_of_site(site).is_some();
         let mut decision = acme_site::decide_taking(&seed, now, held.as_ref(), state, self.limits, asked, takes);
         // The window the authority suggests for this certificate: asked again when its time has come, and only when the person gave no
@@ -279,12 +303,17 @@ impl Renewer<'_> {
     fn order(&self, host: &str, site: &Store, settings: &Settings, state: &mut State, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) {
         let fail = |state: &mut State, said: &str, log: &mut dyn FnMut(&str)| {
             state.failed(now, said);
+            state.apart(&acme_site::seed_of(site, host));
             log(&format!("{host}: no certificate: {said} (try {} since {}; next {})", state.failures, crate::der::utc_text(state.since), crate::der::utc_text(state.next)));
         };
         let account = match acme::read_key(&self.proxy.acme_account_file(), "the account key") {
             Ok(account) => account,
             Err(failure) => return fail(state, &format!("{} Run azproxy cert {host} --acme from the computer that manages this proxy.", failure.message), log),
         };
+        // A certificate that cannot be written is lost with its key, and the authority gives five in a week.
+        if let Err(failure) = room_for_bundle(site, self.limits) {
+            return fail(state, &format!("the authority was not asked, because a certificate could not be kept: {}", failure.message), log);
+        }
         let transport = match (self.connect)(&settings.directory, now) {
             Ok(transport) => transport,
             Err(why) => return fail(state, &format!("the connection to the authority cannot be made: {why}"), log),
@@ -305,7 +334,7 @@ impl Renewer<'_> {
             Ok(api) => api,
             Err(why) => return fail(state, &format!("the connection to the DNS host cannot be made: {why}"), log),
         };
-        let mut hook = match dns.as_ref().map(|dns| dns.hook_over(api.as_deref())).transpose() {
+        let mut hook = match dns.as_ref().map(|dns| dns.hook_over(api.as_deref(), now)).transpose() {
             Ok(hook) => hook,
             Err(failure) => return fail(state, &failure.message, log),
         };
@@ -328,6 +357,7 @@ impl Renewer<'_> {
             log(&format!("{host}: {line}"));
         }
         match issued {
+            Ok(_) if !site.acme_file().is_file() => log(&format!("{host}: the site was removed or taken off ACME while the authority was asked: its certificate is not put in place")),
             Ok(chain) => {
                 let bundle = certs::join_bundle(&chain, acme::key_pem(&key).as_bytes());
                 let put = certs::check(&bundle, self.limits, Policy::Hybrid, now, Some(host)).and_then(|loaded| {
@@ -356,7 +386,7 @@ impl Renewer<'_> {
         let mut rng = azul_crypto::rng::OsRng;
         let mut memory = Memory::default();
         while !stop.load(Ordering::SeqCst) {
-            self.pass_with(clock(), &mut rng, &mut memory, log);
+            self.pass_with(&|| clock(), &mut rng, &mut memory, log);
             for _ in 0..PASS_SECONDS * 10 {
                 if stop.load(Ordering::SeqCst) {
                     return;
