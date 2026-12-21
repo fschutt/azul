@@ -15,6 +15,6 @@ make -k -j"${AZCI_JOBS:-2}" -C src >> make.log 2>&1 || true
 mkdir -p "$AZCI_STAGE/bin"
 if [ -f src/gperf ] && [ "$(head -c 4 src/gperf | od -An -tx1 | tr -d ' \n')" = 0061736d ]; then
   cp src/gperf "$AZCI_STAGE/bin/gperf"; chmod 0755 "$AZCI_STAGE/bin/gperf"
-else echo "gperf-wasix: gperf not built: $(grep -m1 -iE '(error|undefined)' make.log | cut -c1-200)" >&2; exit 4; fi
+else echo "gperf-wasix: gperf not built: $(grep -m3 -E 'error:|undefined|\*\*\*' make.log | cut -c1-300 | tr '\n' '|')" >&2; exit 4; fi
 cp COPYING "$AZCI_STAGE/COPYING"
 echo "gperf-wasix/build.sh: gperf in $AZCI_STAGE/bin"
