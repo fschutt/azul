@@ -124,3 +124,15 @@ fn a_cluster_that_becomes_shards_leaves_no_rows_behind() {
     assert_eq!(shards(vec![shard("g1", "a"), shard("g2", "b")]).keeps_the_data_of(&cluster), Ok(()), "both have every row");
     assert!(shards(vec![shard("x", "a"), shard("y", "b")]).keeps_the_data_of(&cluster).unwrap_err().contains("no server of the cluster"));
 }
+
+#[test]
+fn a_switch_says_who_was_the_primary() {
+    let mut topology = replicas();
+    topology.nodes[1].former = 3;
+    let text = topology.to_toml();
+    assert_eq!((text.matches("former = 3").count(), Topology::parse(&text)), (1, Ok(topology.clone())));
+    assert_eq!(super::super::command::from_json(&super::super::command::to_json(&topology)), Ok(topology.clone()));
+    // A primary was no other one before: whoever makes it the primary again need not think of the mark.
+    let again = text.replace("role = \"primary\"", "role = \"X\"").replacen("role = \"replica\"", "role = \"primary\"", 1).replace("role = \"X\"", "role = \"replica\"");
+    assert!(Topology::parse(&again).unwrap().nodes.iter().all(|node| node.role != Role::Primary || node.former == 0));
+}

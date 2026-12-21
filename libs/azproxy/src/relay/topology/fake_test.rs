@@ -173,11 +173,11 @@ impl SqlBackend for Wire {
                     let mut waiting = db.waiting.lock().unwrap();
                     let half = usize::from(db.half_a_write.load(SeqCst));
                     let state = if waiting.is_empty() || db.has_workers.load(SeqCst) { "Slave has read all relay log; waiting for more updates" } else { "Reading event from the relay log" };
-                    let names = ["Connection_name", "Master_Log_File", "Read_Master_Log_Pos", "Relay_Master_Log_File", "Exec_Master_Log_Pos", "Slave_SQL_Running", "Slave_SQL_Running_State", "Gtid_IO_Pos", "Gtid_Slave_Pos"];
+                    let names = ["Connection_name", "Master_Log_File", "Read_Master_Log_Pos", "Relay_Master_Log_File", "Exec_Master_Log_Pos", "Slave_SQL_Running", "Slave_SQL_Running_State", "Gtid_IO_Pos", "Using_Gtid"];
                     let gtid = |write: Option<&(u64, u64)>| if db.by_place.load(SeqCst) { String::new() } else { write.map_or(String::new(), |(server, number)| format!("0-{server}-{number}")) };
                     let applied = db.log.lock().unwrap().iter().rev().find(|(server, _)| *server != db.id).copied();
-                    let (received, applied) = (gtid(waiting.last().or(applied.as_ref())), gtid(applied.as_ref()));
-                    let row = vec![db.source_name.lock().unwrap().clone(), "bin.1".to_string(), "900".to_string(), "bin.1".to_string(), (900 - waiting.len() - half).to_string(), "Yes".to_string(), state.to_string(), received, applied];
+                    let (received, using) = (gtid(waiting.last().or(applied.as_ref())), if db.by_place.load(SeqCst) { "No" } else { "Slave_Pos" }.to_string());
+                    let row = vec![db.source_name.lock().unwrap().clone(), "bin.1".to_string(), "900".to_string(), "bin.1".to_string(), (900 - waiting.len() - half).to_string(), "Yes".to_string(), state.to_string(), received, using];
                     if !waiting.is_empty() {
                         let write = waiting.remove(0);
                         db.log.lock().unwrap().push(write);

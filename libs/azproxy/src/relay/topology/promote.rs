@@ -122,9 +122,9 @@ fn swapped(topology: &Topology, name: &str, old: &str) -> Topology {
     next.epoch = next.epoch.saturating_add(1);
     for node in &mut next.nodes {
         if node.name == name {
-            node.role = Role::Primary;
+            (node.role, node.former) = (Role::Primary, 0);
         } else if node.name == old {
-            node.role = Role::Replica;
+            (node.role, node.former) = (Role::Replica, next.epoch);
         }
     }
     next
@@ -311,7 +311,7 @@ impl Switch<'_> {
                     stood = Some((place, since));
                     // As long as it may take: a thread that waits for a lock moves nothing.
                     if since.elapsed() + self.pace.step >= self.pace.wait {
-                        self.note(format!("{name} has no GTIDs, so nobody could compare what it received with what it applied. It stood still for {} seconds", since.elapsed().as_secs()));
+                        self.note(format!("{name} tells no GTIDs, or too many, so nobody could compare what it received with what it applied. It stood still for {} seconds", since.elapsed().as_secs()));
                         return Ok(());
                     }
                     if Instant::now() >= deadline {
@@ -369,6 +369,10 @@ impl Switch<'_> {
             if !is_open() {
                 return Err(format!("{name} is still closed for writes"));
             }
+        }
+        if names.len() > 1 || names.iter().any(|source| !source.is_empty()) {
+            let shown: Vec<&str> = names.iter().map(|source| if source.is_empty() { "(no name)" } else { source.as_str() }).collect();
+            self.note(format!("{name} follows none of its sources any more ({}): one that has nothing to do with this site has to be set up again", shown.join(", ").chars().take(300).collect::<String>()));
         }
         // Every one is tried, whatever happened to the one before it.
         let failed = forget.iter().filter(|order| run(&admin, order).or_else(|error| run(&admin, &order.replace("REPLICA", "SLAVE")).map_err(|_| error)).is_err()).count();

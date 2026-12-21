@@ -158,6 +158,39 @@ fn a_source_of_before_does_not_stop_a_quiet_site() {
     run(&router, b"ada", WRITE).unwrap();
 }
 
+/// After `promote --lost` the machine of the old primary starts again by itself: open, and with writes that nobody else has.
+#[test]
+fn an_old_primary_that_comes_back_does_not_stop_the_proxies_that_know_the_switch() {
+    let (servers, mut topology) = followers(2);
+    let router = begun(&servers, &topology);
+    // For this proxy db2 was the primary before, and db1 is it now.
+    topology.nodes[1].former = 3;
+    let knows = begun(&servers, &topology);
+    servers[1].follows.store(false, SeqCst);
+    servers[1].read_only.store(false, SeqCst);
+    servers[1].advance(10);
+    let quiet = |router: &Router| {
+        for _ in 0..3 {
+            servers[0].advance(1);
+            router.look_at_all();
+            a_minute_later(router);
+        }
+        router.report(0)["trouble"].is_null()
+    };
+    assert!(quiet(&knows), "it was given up");
+    run(&knows, b"ada", WRITE).unwrap();
+    assert!(!quiet(&router), "a proxy that was not told sees two that take writes");
+    // It is set up again and follows: from then on it is a replica like any other.
+    servers[1].log.lock().unwrap().clear();
+    servers[1].read_only.store(true, SeqCst);
+    servers[1].follows.store(true, SeqCst);
+    assert!(quiet(&knows));
+    servers[1].follows.store(false, SeqCst);
+    servers[1].read_only.store(false, SeqCst);
+    servers[1].advance(1);
+    assert!(!quiet(&knows));
+}
+
 #[test]
 fn a_read_that_a_replica_refuses_goes_to_the_primary() {
     struct Refuses;

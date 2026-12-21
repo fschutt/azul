@@ -190,14 +190,10 @@ fn a_topology_that_is_written_counts_when_the_configuration_beside_it_is_damaged
 
 #[test]
 fn a_replica_that_takes_writes_is_found() {
-    use super::super::fake::{followers, still};
+    use super::super::fake::{connect, followers};
     use std::sync::atomic::Ordering::SeqCst;
     let (servers, topology) = followers(3);
-    let look = || {
-        let router = still(&servers, &topology);
-        router.look_at_all();
-        open_replicas(&router.report(NOW))
-    };
+    let look = || open_replicas(&topology, connect(&servers));
     assert!(look().is_empty(), "the primary is no replica");
     servers[2].read_only.store(false, SeqCst);
     assert_eq!(look(), ["db3"]);

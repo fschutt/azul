@@ -64,18 +64,31 @@ pub struct Admin {
     pub password: Zeroizing<String>,
 }
 
+/// What to do about a server of the network that is gone for good. Without it, the other ones could never be told anything again.
+fn way_out(to: &Servers, proxy: &str) -> String {
+    match to {
+        Servers::Network(network) => format!(". If {proxy} is gone for good, take it out first: azproxy network remove {network} {proxy}. It must not come back with the old topology"),
+        Servers::Proxy(_) => String::new(),
+    }
+}
+
+/// How a server gets the topology of another one.
+fn copy_words(site: &str, proxy: &str) -> String {
+    format!("azproxy relay topology --site {site} --proxy OTHER > topology.toml, then azproxy relay topology set --moved --site {site} --proxy {proxy} < topology.toml")
+}
+
 /// Whether the switch to `name` may start: every proxy answers, uses the same epoch, and none of them reaches a primary that is called lost.
 ///
 /// # Errors
 ///
 /// A refusal with the reason.
-pub fn may_switch(seen: &[OnServer<Json>], name: &str, lost: bool) -> Result<(), Failure> {
+pub fn may_switch(seen: &[OnServer<Json>], to: &Servers, name: &str, lost: bool) -> Result<(), Failure> {
     let refused = |why: String| Err(Failure::new(exit::REFUSED, "relay-topology", why));
     let mut epoch = None;
     for one in seen {
         let row = match &one.result {
             Ok(row) => row,
-            Err(failure) => return refused(format!("{} does not answer ({}): it could go on writing to the old primary, so nothing is switched", one.proxy, failure.message)),
+            Err(failure) => return refused(format!("{} does not answer ({}): it could go on writing to the old primary, so nothing is switched{}", one.proxy, failure.message, way_out(to, &one.proxy))),
         };
         if let Some(trouble) = row["trouble"].as_str() {
             return refused(format!("{} does not use the topology of its file ({trouble}): put that right first", one.proxy));
@@ -119,12 +132,12 @@ pub fn remove(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str) -> 
     for one in &seen {
         let have = match &one.result {
             Ok(have) => have,
-            Err(failure) => return refused(format!("{} does not answer ({}), so nobody knows which primary it has. Nothing was changed", one.proxy, failure.message)),
+            Err(failure) => return refused(format!("{} does not answer ({}), so nobody knows which primary it has. Nothing was changed{}", one.proxy, failure.message, way_out(to, &one.proxy))),
         };
         match first {
             None => first = Some((one.proxy.as_str(), have)),
             Some((_, same)) if same == have => {}
-            Some((other, _)) => return refused(format!("{} and {other} have another topology: set the right one on every server first. Nothing was changed", one.proxy)),
+            Some((other, _)) => return refused(format!("{} and {other} do not have the same topology. Nothing was changed. Copy the right one first: {}", one.proxy, copy_words(site, &one.proxy))),
         }
     }
     call(ssh, home, to, site, &["topology", "remove"], None)
@@ -140,7 +153,7 @@ pub fn promote(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, na
         return Err(Failure::new(exit::REFUSED, "relay-topology", format!("{proxy} is in the network {network}, and every server of it has to know the new primary: use --network {network}")));
     }
     let seen = nodes(ssh, home, to, site)?;
-    may_switch(&seen, name, lost)?;
+    may_switch(&seen, to, name, lost)?;
     let first = seen.first().ok_or_else(|| Failure::new(exit::REFUSED, "relay-topology", "this network has no server"))?.proxy.clone();
     let mut line = vec!["relay", "promote", name, "--site", site, "--json"];
     if lost {
@@ -157,8 +170,10 @@ pub fn promote(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, na
     for proxy in names_of(home, to)?.into_iter().filter(|proxy| *proxy != first) {
         // Twice, because a proxy that was not told goes on with the old primary. The same topology again changes nothing.
         let tell = || ask(ssh, home, &proxy, &["relay", "topology", "set", "--moved", "--site", site, "--json"], Some(toml.as_bytes()), None);
-        if let Err(failure) = tell().or_else(|_| tell()) {
-            missed.push((proxy, failure));
+        match tell().or_else(|_| tell()) {
+            // Every server says the same about a replica that is open: once is enough.
+            Ok(answer) => notes.extend(answer["warning"].as_str().map(str::to_string).filter(|warning| !notes.contains(warning))),
+            Err(failure) => missed.push((proxy, failure)),
         }
     }
     if !missed.is_empty() {
@@ -199,7 +214,7 @@ pub(in crate::relay) fn command(parsed: &Parsed, env: &Env, ssh: &dyn SshTranspo
                 say(out, &format!("{note}\n"))?;
             }
             for (proxy, failure) in &done.missed {
-                say(out, &format!("{proxy} was not told ({}). Give it the topology of another server: azproxy relay topology --site {site} --proxy OTHER > topology.toml, then azproxy relay topology set --moved --site {site} --proxy {proxy} < topology.toml\n", failure.message))?;
+                say(out, &format!("{proxy} was not told ({}). Give it the topology of another server: {}\n", failure.message, copy_words(site, proxy)))?;
             }
         }
         return Ok(if done.missed.is_empty() { exit::OK } else { exit::TRY_LATER });
