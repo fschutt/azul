@@ -12,7 +12,7 @@ export LD_LIBRARY_PATH="$AZ_LINK_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cargo build --locked -p azlin-azci --no-default-features --features metrics-db --target-dir "$target/headless-azci"
 cargo build --locked -p azlin-workspace --bin AzWorkspace
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap 'rm -r "${work:?}"' EXIT
 export AZ_KEYRING=file AZ_KEYRING_FILE="$work/keyring.json" AZ_BACKEND=headless
 export AZWORKSPACE_TEST_AZCI="$PWD/$target/headless-azci/debug/azci" AZWORKSPACE_TEST_PROGRAM="$PWD/$target/debug/AzWorkspace"
 case "$target" in /*)
